@@ -15,11 +15,13 @@
 //!
 //! Every case below that asserts anything about the STORED row takes `env_lock()` and
 //! clears `SPECSTREAM_API_KEY` before it opens the `Db`, because the verb resolves
-//! **env first, then the row** — the crate's own layering
-//! (`fulcrum-harness-0.8.0/src/web/config.rs:95-110`) — so a developer's exported key
+//! **env first, then the row** — the crate's own layering, the `Self { … }` build
+//! inside `fulcrum-harness`'s `WebConfig::from_web_settings` (env-first for every
+//! credential, unchanged 0.8.0 → the pinned 0.10.0) — so a developer's exported key
 //! flips a "no key configured" assertion that is GREEN on CI. That is the failure class
 //! ADR 0121 names in as many words, and the crate's defence against it (`clear_web_env`,
-//! `web/config.rs:147`) is `#[cfg(test)]` inside the crate and therefore unreachable
+//! the test-only sibling of `from_web_settings` in the same crate module) is
+//! `#[cfg(test)]` inside the crate and therefore unreachable
 //! from `src-tauri`. The two guards in `storage/db/tests/search_providers.rs` and
 //! `commands/settings.rs` are the in-tree copies; this is the third, and the verb's own
 //! `exec/search.rs` module header states the resolution order this pins.

@@ -25,9 +25,11 @@ verified-by: >-
   every crate claim below was read at `fulcrum-harness-0.10.0` (`web/config.rs`, `web/net.rs`,
   `web/tools.rs`, `web/providers/registry.rs`, `web/providers/keenable.rs`, `web/providers/brave.rs`,
   `harness/loop/gate.rs`, `harness/launch.rs`, `harness/loop.rs`, `tools/exec/registry.rs`,
-  `worker/host_tools.rs`, `definition_permission.rs`, `provider_auth/budget.rs`) and RE-CHECKED at the
-  0.8.0 that `exec/search.rs`'s own doc-comment still cites, because the two differ in version and the
-  citation names the older one. `reqwest` re-measured at the locked `0.12.28`
+  `worker/host_tools.rs`, `definition_permission.rs`, `provider_auth/budget.rs`) and RE-CHECKED at
+  0.8.0 as well, because the pin moved since the plan this work was written against; the ladder and
+  the `no_proxy()` arm are identical at both, and every citation of them below — and in the code
+  comments — names the symbol rather than a version-pinned registry path, which a reader's machine
+  may not hold. `reqwest` re-measured at the locked `0.12.28`
   (`async_impl/client.rs`, `proxy.rs`) and `hyper-util` at the locked `0.1.20`
   (`client/proxy/matcher.rs`), with `cargo tree -e features` to settle which features are actually
   enabled for which copy. Measured here, not carried: `router.rs` measures 1309 code lines under the
@@ -114,8 +116,9 @@ result rows under it is §1 firing.
 `proxy_from_env` implements the **first two legs** of the crate's proxy ladder — `HTTPS_PROXY`, then
 `HTTP_PROXY`, each `.trim()`-filtered so blank means absent — and not the third. The crate's ladder is
 three legs (`WebConfig::from_web_settings`): `non_empty_env("HTTPS_PROXY")` → `non_empty_env("HTTP_PROXY")`
-→ `web.and_then(|w| non_empty_str(&w.proxy))`. Re-read at the pinned 0.10.0 and at the 0.8.0 the code
-comment cites; both carry all three legs, so the fact holds across the version drift in that citation.
+→ `web.and_then(|w| non_empty_str(&w.proxy))`. Re-read at the pinned 0.10.0 and at 0.8.0; both carry
+all three legs, so the fact holds across the version drift and the code comment names this symbol
+rather than a version-pinned path.
 The third leg — the field the Settings ▸ Web search row writes — is not read anywhere below `exec::run`.
 
 **Why it cannot be read today.** The host-tool entry point is `exec::run(db, origin, is_subagent, tool,

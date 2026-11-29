@@ -68,8 +68,10 @@
 //! # The proxy: two legs of the crate's ladder, and why the third is missing
 //!
 //! The crate resolves a web proxy as `HTTPS_PROXY` → `HTTP_PROXY` → `settings.proxy`
-//! (`fulcrum-harness-0.8.0/src/web/config.rs:107-109`). This file implements the FIRST
-//! TWO and not the third, and the third is not laziness: `exec::run` carries no
+//! — the `proxy` arm of `fulcrum-harness`'s `WebConfig::from_web_settings`, cited by
+//! symbol because that ladder is unchanged from 0.8.0 through the pinned 0.10.0.
+//! This file implements the FIRST TWO and not the third, and the third is not
+//! laziness: `exec::run` carries no
 //! `config_dir`, so nothing below it can call `load_settings`, and reaching one means
 //! threading a parameter through `router.rs`, which is size-ratcheted with ZERO
 //! headroom. A process-global config-dir singleton was rejected as the worse option —
@@ -167,7 +169,8 @@ async fn specstream_search_inner(
         // ── 1. The credential: env FIRST, then the stored row ───────────────
         //
         // Read PER CALL and never cached at startup, matching the crate's layering
-        // (`web/config.rs:95-110`) at the site that resolves it. Storage answers from
+        // (the env-first `or_else` chain in `WebConfig::from_web_settings`) at the
+        // site that resolves it. Storage answers from
         // the row and ONLY from the row (`db/search_providers.rs`'s own rule), so the
         // precedence has exactly one home — here — and the Settings screen and the live
         // request cannot drift apart.
@@ -323,8 +326,8 @@ async fn specstream_search_inner(
 }
 
 /// The two env legs of the crate's proxy ladder — `HTTPS_PROXY` then `HTTP_PROXY`,
-/// the order and the empty-means-absent rule copied from
-/// `fulcrum-harness-0.8.0/src/web/config.rs:107-109`.
+/// the order and the empty-means-absent rule copied from the `proxy` arm of
+/// `fulcrum-harness`'s `WebConfig::from_web_settings` (unchanged 0.8.0 → 0.10.0).
 ///
 /// The module header states why the third leg (`settings.web.proxy`) is absent and why
 /// omitting this function entirely would be worse than omitting the third: `safe_fetch`
@@ -519,8 +522,9 @@ mod tests {
         LadderEnv(key, prev)
     }
 
-    /// The ladder's ORDER and its empty-means-absent rule — the crate's, at
-    /// `fulcrum-harness-0.8.0/src/web/config.rs:107-109`, reproduced and pinned.
+    /// The ladder's ORDER and its empty-means-absent rule — the crate's, in the
+    /// `proxy` arm of `fulcrum-harness`'s `WebConfig::from_web_settings` (unchanged
+    /// 0.8.0 → the pinned 0.10.0), reproduced and pinned.
     ///
     /// `HTTPS_PROXY` wins when both are set (the crate's order), a whitespace-only
     /// value is ABSENT rather than a proxy string `safe_fetch` would reject as an

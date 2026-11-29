@@ -17,8 +17,10 @@
 //! `board.rs` reads four tables, `stages.rs` owns one. This is a new subject, so it
 //! gets a new sibling, and `tests/` grows the mirror child.
 //!
-//! WHY THE RESOLUTION ORDER IS NOT HERE. The crate's own layering
-//! (`fulcrum-harness-0.8.0/src/web/config.rs:95-110`) resolves **env first, then the
+//! WHY THE RESOLUTION ORDER IS NOT HERE. The crate's own layering — each credential
+//! in `fulcrum-harness`'s `WebConfig::from_web_settings` is `non_empty_env(…)`
+//! `.or_else(…)` over the settings block (env-first throughout, unchanged
+//! 0.8.0 → the pinned 0.10.0) — resolves **env first, then the
 //! stored value**, and the eventual consumer must match it. This file does NOT
 //! implement that: env-first lives at the RESOLUTION site — the caller that decides
 //! which credential to hand the HTTP request — and storage answers from the row and
