@@ -543,31 +543,51 @@ fn the_subagent_vocabulary_is_one_type_across_the_boundary() {
     );
 }
 
-/// The §2c config DTOs are ONE type across the boundary (`StartEnv`'s fields and
-/// the desktop's `Settings` agree), which is what the first build after the crate
-/// gained `config_types` proved the hard way — six
+/// The four §2c config DTOs that STILL cross the boundary are ONE type on each
+/// side (`StartEnv`'s `providers` / `agent_overrides` / `web` fields and
+/// `ProviderConfig.oidc` inside the first, plus the desktop's re-exports, agree:
+/// `ProviderConfig`, `AgentOverrideFields`, `OidcConfig`, `WebSettings`), which is
+/// what the first build after the crate gained `config_types` proved the hard way — six
 /// `expected ProviderConfig, found config::ProviderConfig` errors at
 /// `session/mod.rs:1527`, `worker/core.rs:288/355/356`, `worker/manager/mod.rs:445`
 /// (paths AS THEY WERE THEN — `worker/**` is crate-owned since T8, so only
 /// `session/mod.rs` still exists on the desktop disk).
 ///
+/// # `Settings` and `FontSettings` are no longer in this list — a DECISION
+///
+/// §2c held SIX DTOs. Two of them, `Settings` and `FontSettings`, are declared in
+/// the DESKTOP now (`src-tauri/src/config/settings_types.rs`), so this test's
+/// identity-fn half no longer names them and there is no identity left to pin: one
+/// declaration is one type by construction. They had moved into the crate for ONE
+/// reason — `harness/launch.rs` named `Settings` outside any `#[cfg(test)]` block —
+/// and ADR 0122's follow-through deleted that reason at the engine end:
+/// `override_layer` now takes the `HashMap<String, AgentOverrideFields>` it always
+/// actually read, and `packaged_settings` is gone. No crate code names either type,
+/// so keeping a two-sided identity fn would pin a boundary that no longer exists.
+/// Removing them is this commit acting on purpose, not an oversight: it is exactly
+/// the mutation this test's own docblock calls out ("a re-export quietly replaced by
+/// a local mirror"), performed where the mirror is now the ONLY declaration.
+///
 /// # Non-vacuity — the mutation that reddens each half of this pin
 ///
 /// Two independent mechanisms, because they catch different breakages:
 ///
-///   * **The identity fns** prove the TYPE. Each takes the `archimedes_lib::`
-///     spelling and returns the `fulcrum_harness::` spelling of the same value. If
+///   * **The identity fns** prove the TYPE — for the FOUR that still cross. Each
+///     takes the `archimedes_lib::` spelling and returns the `fulcrum_harness::`
+///     spelling of the same value. If
 ///     the two spellings ever denote two DIFFERENT structs (a desktop twin, or a
 ///     re-export quietly replaced by a local mirror), the `return` is `E0308` —
 ///     the pin does not compile, so it cannot pass on a broken tree. A source-text
 ///     `contains` on this file could be satisfied by some OTHER function holding
 ///     an identically-typed parameter, which is exactly why this half is a
 ///     compile-time identity fn and not a grep.
-///   * **The serde assertions** prove the BYTES. An identity fn cannot notice a
+///   * **The serde assertions** prove the BYTES — and they still bite for all SIX,
+///     because for `Settings` and `FontSettings` the bytes asserted below now come
+///     from the DESKTOP's own declaration. An identity fn cannot notice a
 ///     field rename or a re-case on one side (both spellings are still one type,
 ///     so it keeps compiling), so each DTO also round-trips JSON and asserts the
 ///     wire key spelling and the missing-field defaults. Drop
-///     `rename_all = "camelCase"` from the crate's `FontSettings`, or change
+///     `rename_all = "camelCase"` from the desktop's `FontSettings`, or change
 ///     `default_font_size()` from 14, and the assertion below fails on the JSON.
 #[test]
 fn the_config_dtos_are_one_type_across_the_boundary() {
@@ -580,16 +600,6 @@ fn the_config_dtos_are_one_type_across_the_boundary() {
         o: archimedes_lib::config::AgentOverrideFields,
     ) -> fulcrum_harness::config_types::AgentOverrideFields {
         o
-    }
-    fn settings_move_across(
-        s: archimedes_lib::config::Settings,
-    ) -> fulcrum_harness::config_types::Settings {
-        s
-    }
-    fn fonts_move_across(
-        f: archimedes_lib::config::FontSettings,
-    ) -> fulcrum_harness::config_types::FontSettings {
-        f
     }
     fn oidc_move_across(
         c: archimedes_lib::config::OidcConfig,
@@ -630,13 +640,11 @@ fn the_config_dtos_are_one_type_across_the_boundary() {
     );
 
     // ── `Settings` — the whole app-settings document ──────────────────────────
-    // Serialize the DESKTOP spelling, read the crate's bytes: the camelCase keys
-    // and the `true`-by-default bools are the wire contract the renderer's
+    // Serialize the desktop's own declaration and read its bytes back: the camelCase
+    // keys and the `true`-by-default bools are the wire contract the renderer's
     // `AppSettings` declares required.
-    let settings_json = serde_json::to_string(&settings_move_across(
-        archimedes_lib::config::Settings::default(),
-    ))
-    .expect("the settings document is always encodable");
+    let settings_json = serde_json::to_string(&archimedes_lib::config::Settings::default())
+        .expect("the settings document is always encodable");
     assert!(
         settings_json.contains("\"theme\":\"dark\""),
         "`theme` keeps its spelling and `default_theme()`'s value — got {settings_json}"
@@ -658,8 +666,8 @@ fn the_config_dtos_are_one_type_across_the_boundary() {
         "`session_naming_model` carries NO `skip_serializing_if`, so absence is an explicit null — got {settings_json}"
     );
     // And the reverse direction: a pre-feature sparse file parses to the same
-    // defaults through the CRATE spelling.
-    let sparse: fulcrum_harness::config_types::Settings =
+    // defaults through the desktop spelling.
+    let sparse: archimedes_lib::config::Settings =
         serde_json::from_str("{}").expect("a pre-feature settings file parses to the defaults");
     assert_eq!(sparse.theme, "dark");
     assert!(sparse.session_naming_enabled);
@@ -672,7 +680,7 @@ fn the_config_dtos_are_one_type_across_the_boundary() {
     // missing-field default leaves them `None` (the frontend's own CSS stack
     // applies then). So parsing `{}` is NOT `FontSettings::default()`, and this is
     // where that asymmetry is recorded.
-    let bare_font: fulcrum_harness::config_types::FontSettings =
+    let bare_font: archimedes_lib::config::FontSettings =
         serde_json::from_str("{}").expect("an absent font block is legal");
     assert_eq!(
         bare_font.size_px, 14,
@@ -688,13 +696,12 @@ fn the_config_dtos_are_one_type_across_the_boundary() {
         archimedes_lib::config::FontSettings::default(),
         "the hand-written `Default` names the shipped families; serde absence does not"
     );
-    let font_json =
-        serde_json::to_string(&fonts_move_across(archimedes_lib::config::FontSettings {
-            size_px: 16,
-            ui_family: Some("Inter".to_string()),
-            code_family: None,
-        }))
-        .expect("encodable");
+    let font_json = serde_json::to_string(&archimedes_lib::config::FontSettings {
+        size_px: 16,
+        ui_family: Some("Inter".to_string()),
+        code_family: None,
+    })
+    .expect("encodable");
     assert!(
         font_json.contains("\"sizePx\":16") && font_json.contains("\"uiFamily\":\"Inter\""),
         "`FontSettings` serializes camelCase — got {font_json}"

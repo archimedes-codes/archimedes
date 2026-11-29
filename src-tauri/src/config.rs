@@ -13,13 +13,20 @@
 //! AccessRule`; no `commands` / `storage` imports) — the domain (`agent`) and
 //! the IPC layer (`commands`) both depend on it, never the other way.
 //!
-//! (T5/S5b) The VALUE types are no longer here at all — `Settings`,
-//! `FontSettings`, `ProviderConfig`, `AgentOverrideFields`, `OidcConfig` and
-//! `WebSettings` all live in `fulcrum_harness::config_types` (re-exported below),
-//! because `harness` names them and `harness` is in the crate. What this module
-//! OWNS — and what no crate file may ever name — is the DISK: `load_settings`,
-//! `write_settings` and `settings_path`. The engine has the shape of the
-//! settings; the desktop has the file.
+//! (app-owns-settings) The four WIRE types are here as re-exports — `ProviderConfig`,
+//! `OidcConfig` and `AgentOverrideFields` from `fulcrum_harness::config_types` (the lower
+//! `pub use` below) and `WebSettings` from `fulcrum_harness::web::config` (the upper one)
+//! — because each is embedded in a type the crate must own: `StartEnv.providers` and
+//! `DesktopConfig.providers` are a `Vec<ProviderConfig>` (`worker_types.rs:225`, `:418`),
+//! both `agent_overrides` fields are a `HashMap<String, AgentOverrideFields>` (`:203`,
+//! `:417`), `OidcConfig` is `ProviderConfig`'s own field, and both `web` fields are a
+//! `WebSettings` (`:168`, `:415`). The DOCUMENT is not: `Settings` and `FontSettings` are
+//! DECLARED here, in `settings_types`, and re-exported below. Nothing in the crate names
+//! them any more — `override_layer` takes the map it actually reads and
+//! `packaged_settings` is gone — so the desktop owns the shape of the settings document
+//! and a new setting is a desktop commit. What this module OWNS, and what no crate file
+//! may ever name, is unchanged: the DISK. `load_settings`, `write_settings` and
+//! `settings_path` stay exactly where ADR 0091 put them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,38 +48,37 @@ use crate::agent::policy::AccessRule;
 /// resolving for all 20 pre-existing call sites with no edits.
 pub use fulcrum_harness::web::config::WebSettings;
 
-/// (Fulcrum T5/S4 + S5b) The §2c config SPLIT is now COMPLETE. S2 moved
-/// `WebSettings`; S4 moved the other three value DTOs the packaged `StartEnv`
-/// embeds — `ProviderConfig` (its `providers` field is a `Vec<ProviderConfig>`),
-/// `AgentOverrideFields` (the `agent_overrides` map's value) and `OidcConfig`
-/// (`ProviderConfig`'s own field, so it could not be left behind one level
-/// deeper); S5b moved the last two, `Settings` and `FontSettings`, because
-/// `harness/launch.rs` then named `Settings` in PRODUCTION — `override_layer`
-/// took `Option<&Settings>` and a now-DELETED wrapper built one — and
-/// `harness` moved into the crate. THAT REASON IS GONE (ADR 0122):
-/// `override_layer` now takes the override MAP, so nothing in the crate names
-/// the type outside a test. The type stays here for a different and still
-/// sufficient reason: **`Settings` is the parse target of the desktop's
-/// `load_settings`**, and **`FontSettings` moves with it because `Settings.font`
-/// is a `pub` field type**. They live in
-/// `fulcrum_harness::config_types` for the same reason `WebSettings` does, and the
-/// rule is unchanged and load-bearing: **the value types move, `load_settings`
-/// stays**, because `load_settings` IS the T3 disk boundary and moving it would
-/// put the desktop's `settings.json` loader inside the engine. The crate owns
-/// the SHAPE of the settings; the DESKTOP still owns the FILE.
+/// The four §2c types that are STILL in the crate. `WebSettings` moved in S2;
+/// `ProviderConfig`, `AgentOverrideFields` and `OidcConfig` in S4, and they stay because
+/// each is embedded in a wire type the crate owns — `StartEnv.providers` is a
+/// `Vec<ProviderConfig>`, `StartEnv.agent_overrides` is the `agent_overrides` map's value,
+/// `ProviderConfig.oidc` is an `Option<OidcConfig>`. Leaving any of them here would make a
+/// crate type name a desktop type through a field: the package cycle, arriving through a field.
 ///
-/// Re-exported rather than re-aliased because the desktop has ~40 sites naming
-/// `crate::config::ProviderConfig` (and `…::Settings`) — the re-export keeps
-/// every one compiling untouched, and it is what makes `Settings.providers` and
-/// `StartEnv.providers` THE SAME TYPE rather than two look-alikes. (They were
-/// not, mid-move: the first `cargo build` after the crate gained `config_types`
-/// failed with six `expected ProviderConfig, found config::ProviderConfig`
-/// errors at exactly the packaging sites — `session/mod.rs:1527`,
-/// `worker/core.rs:288,355,356`, `worker/manager/mod.rs:445` — which is the
-/// compiler proving the split had to finish here and not halfway.)
-pub use fulcrum_harness::config_types::{
-    AgentOverrideFields, FontSettings, OidcConfig, ProviderConfig, Settings,
-};
+/// `Settings` and `FontSettings` are no longer in this list, and that is deliberate. They
+/// moved in S5b for the ONE reason stated above; ADR 0122's follow-through deleted that
+/// reason at the engine end — `override_layer` now takes the
+/// `HashMap<String, AgentOverrideFields>` it always actually read, and `packaged_settings`
+/// is gone. With no crate-side consumer the types came back to `settings_types`, where a
+/// new desktop-only setting is a desktop commit: no publish, no pin bump, no release
+/// ceremony. They are re-exported so `crate::config::Settings` keeps resolving at every
+/// site that names it today — which is the whole reason ~42 of the ~51 references need no
+/// edit, and it is a declaration now, not a re-export.
+///
+/// The type-identity half, scoped to what it was always about: re-exported rather than
+/// re-aliased because the desktop has ~40 sites naming `crate::config::ProviderConfig`,
+/// and the re-export is what makes `Settings.providers` and `StartEnv.providers` THE SAME
+/// TYPE rather than two look-alikes. (They were not, mid-move: the first `cargo build`
+/// after the crate gained `config_types` failed with six `expected ProviderConfig, found
+/// config::ProviderConfig` errors at exactly the packaging sites — `session/mod.rs:1527`,
+/// `worker/core.rs:288,355,356`, `worker/manager/mod.rs:445`, paths AS THEY WERE THEN —
+/// which is the compiler proving the split had to finish here and not halfway.) That
+/// failure mode is STILL live for these four and is what `tests/fulcrum_seams.rs`'s
+/// identity fns pin. It is NOT live for `Settings`: one declaration is one type by
+/// construction, so those fns no longer name it — see that test's docblock for why.
+pub use fulcrum_harness::config_types::{AgentOverrideFields, OidcConfig, ProviderConfig};
+mod settings_types;
+pub use settings_types::{FontSettings, Settings};
 
 fn settings_path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
@@ -1100,25 +1106,6 @@ mod tests {
             !json.contains("\"subagentModels\""),
             "a hand-built `Settings` cannot re-emit the retired key: {json}"
         );
-    }
-
-    #[test]
-    fn font_settings_default_is_size_14_not_zero() {
-        // Guards against a regression to a `#[derive(Default)]` (which would
-        // give `size_px: 0`, a second "default" diverging from the serde
-        // missing-field default of 14).
-        assert_eq!(FontSettings::default().size_px, 14);
-    }
-
-    #[test]
-    fn font_settings_default_is_noto_sans_ui_and_fira_code_code() {
-        // The app default (a fresh settings file): Noto Sans for the UI and
-        // Fira Code for code — both the `index.html` Google Fonts families
-        // (the quoted CSS family names the frontend's `applySettingsFont`
-        // splices into the `--font-sans` / `--font-mono` stacks).
-        let font = FontSettings::default();
-        assert_eq!(font.ui_family, Some("\"Noto Sans\"".to_string()));
-        assert_eq!(font.code_family, Some("\"Fira Code\"".to_string()));
     }
 
     #[test]
