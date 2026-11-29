@@ -167,8 +167,15 @@ sit above a Stripe auto top-up defaulting to a **$1,000/month** ceiling — rese
 this file carries rather than re-measures. And `credits_remaining` is never surfaced (§7), so a brave
 rate-limit — ordinary and expected, and used to be free — now spends the user's money invisibly. The
 engine DOES report which provider answered, in the tool result's `details.provider`
-(`web/tools.rs:185`), but nothing in `src/` reads that field (measured: no `details.provider` reader;
-`toolOutput.ts`'s `web_search` arm reads `query` only), so no surface renders it.
+(`web/tools.rs:185`). **What that sentence measured is now false and the gap it supported is not
+closed.** It read "nothing in `src/` reads that field … so no surface renders it"; `src/lib/toolOutput.ts`'s
+`searchProviderOf` now reads `details.provider` and `ToolCallCardHeader.tsx` renders it as the tool row's
+trailing badge. That attribution landed on this branch, and `docs/features/specstream-search-known-gaps.md`
+(added here) draws the same distinction in its closing section — visible is not explainable. The reason
+this gap stays open is the flag and not the field: `ResolvedProvider` carries `was_auto_resolved` while
+`SearchOutcome` carries only `provider` and `results`, so a row can name `keenable` and can never say
+*because brave returned 429*, and carrying that flag out of the failover arm is a crate change alongside
+the attribute below. Which engine answered is visible now; that a metered failover is what chose it is not.
 
 **Deliberately not fixed, and why: the fix is a crate release, so it is out of this repo's reach.** The
 right shape is a per-provider attribute on the `SearchProvider` trait — a "this one is paid / failover
