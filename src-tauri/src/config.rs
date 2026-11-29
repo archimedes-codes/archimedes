@@ -47,8 +47,14 @@ pub use fulcrum_harness::web::config::WebSettings;
 /// `AgentOverrideFields` (the `agent_overrides` map's value) and `OidcConfig`
 /// (`ProviderConfig`'s own field, so it could not be left behind one level
 /// deeper); S5b moved the last two, `Settings` and `FontSettings`, because
-/// `harness/launch.rs` names `Settings` in PRODUCTION (`override_layer` /
-/// `packaged_settings`) and `harness` moved into the crate. They live in
+/// `harness/launch.rs` then named `Settings` in PRODUCTION — `override_layer`
+/// took `Option<&Settings>` and a now-DELETED wrapper built one — and
+/// `harness` moved into the crate. THAT REASON IS GONE (ADR 0122):
+/// `override_layer` now takes the override MAP, so nothing in the crate names
+/// the type outside a test. The type stays here for a different and still
+/// sufficient reason: **`Settings` is the parse target of the desktop's
+/// `load_settings`**, and **`FontSettings` moves with it because `Settings.font`
+/// is a `pub` field type**. They live in
 /// `fulcrum_harness::config_types` for the same reason `WebSettings` does, and the
 /// rule is unchanged and load-bearing: **the value types move, `load_settings`
 /// stays**, because `load_settings` IS the T3 disk boundary and moving it would
