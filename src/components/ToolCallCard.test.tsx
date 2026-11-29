@@ -862,3 +862,127 @@ describe("a collapsed card renders no blank row", () => {
     expect(header!.childElementCount).toBeGreaterThan(0);
   });
 });
+
+// Which Search engine ANSWERED a `web_search` is wire provenance
+// (`details.provider`, `web/tools.rs:183`) that nothing in the transcript used
+// to read, so on brave + keenable at `auto` a free brave `429` failing over
+// into a metered per-credit API was indistinguishable from a free answer.
+describe("the transcript names the Search engine that answered", () => {
+  /** The collapsed header row (the toggle `<button>`) — the badge's only slot. */
+  function renderSearch(props: {
+    status: "completed" | "pending" | "failed";
+    rawOutput: unknown;
+  }) {
+    const { container } = render(
+      <ToolCallCard
+        title="web_search"
+        status={props.status}
+        rawInput={{ query: "best rag reranker" }}
+        rawOutput={props.rawOutput}
+      />,
+    );
+    const header = container.querySelector("button");
+    expect(header).not.toBeNull();
+    return { container, header: header as HTMLButtonElement };
+  }
+
+  const answered = {
+    content: [{ type: "text", text: "1. [Rerankers](https://x.test/a)" }],
+    details: {
+      responseId: "resp_9f2",
+      provider: "brave",
+      resultCount: 1,
+      results: [{ title: "Rerankers", url: "https://x.test/a" }],
+    },
+  };
+
+  it("shows the answering engine id next to the summary", () => {
+    const { header } = renderSearch({ status: "completed", rawOutput: answered });
+    const badge = within(header).getByText("brave");
+    // The raw id, VERBATIM — no display-name map (a map is a second provider
+    // list, and this repo's provider lists drift).
+    expect(badge.textContent).toBe("brave");
+    // The row still reads as a search row: verb + query + provider together.
+    expect(header.textContent).toContain("Searched");
+    expect(header.textContent).toContain("best rag reranker");
+    // Inert: the row IS a `<button>`, so the badge must be a plain span
+    // (the sibling `range` / `DiffCount` shape — no background, no border).
+    expect(badge.tagName).toBe("SPAN");
+    expect(badge.className).toContain("text-ui-sm");
+    expect(badge.className).not.toMatch(/(^|\s)bg-/);
+    expect(badge.className).not.toMatch(/(^|\s)border-/);
+  });
+
+  it("renders nothing extra when the result carries no provider", () => {
+    // The negative half of the rule: an unknown engine never renders as a
+    // known one, and never as a placeholder.
+    const { header } = renderSearch({
+      status: "completed",
+      rawOutput: {
+        content: [{ type: "text", text: "1. [x](https://x.test/a)" }],
+        details: { responseId: "resp_1", resultCount: 1, results: [] },
+      },
+    });
+    expect(within(header).queryByText("brave")).toBeNull();
+    expect(header.textContent).toBe("Searchedbest rag reranker");
+  });
+
+  it("renders nothing extra when the frame has no details at all", () => {
+    const { header } = renderSearch({
+      status: "completed",
+      rawOutput: { content: [{ type: "text", text: "ok" }] },
+    });
+    expect(header.textContent).toBe("Searchedbest rag reranker");
+  });
+
+  it("still attributes a FAILED search — a metered call that failed is the case that matters", () => {
+    const { header } = renderSearch({
+      status: "failed",
+      rawOutput: {
+        content: [{ type: "text", text: "" }],
+        details: { error: "web_search: 429 from keenable", provider: "keenable" },
+      },
+    });
+    expect(within(header).getByText("keenable")).toBeTruthy();
+    expect(within(header).getByText("Failed")).toBeTruthy();
+  });
+
+  it("attributes every shipped provider id without knowing any of them", () => {
+    // The reader is a reader: four ids, one code path, no per-provider branch.
+    for (const provider of ["brave", "duckduckgo", "keenable", "specstream"]) {
+      const { unmount } = render(
+        <ToolCallCard
+          title="web_search"
+          status="completed"
+          rawInput={{ query: "q" }}
+          rawOutput={{ details: { provider } }}
+        />,
+      );
+      expect(screen.getByText(provider)).toBeTruthy();
+      unmount();
+    }
+  });
+
+  it("leaves the badge inert — nothing interactive ends up inside the toggle button", () => {
+    const { container, header } = renderSearch({
+      status: "completed",
+      rawOutput: answered,
+    });
+    expect(within(header).queryByRole("link")).toBeNull();
+    expect(within(header).queryAllByRole("button")).toHaveLength(0);
+    expect(
+      container.querySelectorAll("button button, button a, button input"),
+    ).toHaveLength(0);
+  });
+
+  it("shows the provider on the COLLAPSED row only in the header (the body stays as it was)", () => {
+    const { container, header } = renderSearch({
+      status: "completed",
+      rawOutput: answered,
+    });
+    fireEvent.click(header);
+    // One badge in the whole card — the reader is derived once, in the header.
+    expect(container.textContent?.split("brave").length - 1).toBe(1);
+    expect(within(header).getByText("brave")).toBeTruthy();
+  });
+});

@@ -1,6 +1,7 @@
 import { CheckIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 import {
   failureText,
+  searchProviderOf,
   summarizeToolCall,
   toolIcon,
   toolVerb,
@@ -141,6 +142,11 @@ export function ToolCallCardHeader({
   const Icon = toolIcon(title);
   const summary = summarizeToolCall(title, rawInput);
   const failure = status === "failed" ? failureText(rawOutput) : undefined;
+  // Which Search engine answered (the trailing-metadata slot). `undefined` for
+  // every other tool and for a result that carries no provider, so the badge
+  // renders nothing — an unknown engine is never shown as a known one. Read
+  // from `rawOutput`, which is already a prop, so no new prop is needed.
+  const provider = searchProviderOf(rawOutput);
 
   // The failure tooltip's copy button (copy → check for 1.5s; a no-op when
   // there is no failure text), owned by `useCopyButton`. The BUTTON stays here —
@@ -205,6 +211,21 @@ export function ToolCallCardHeader({
         </span>
       ) : null}
       {stat && <DiffCount stat={stat} />}
+      {/* Which Search engine answered (`details.provider`) — the raw id, no
+          display-name map (a map is a second provider list next to the Rust
+          registry + Settings' select, and this repo's provider lists drift).
+          A plain span in the trailing-metadata slot, the `DiffCount`/`range`
+          shape: no background, no border, and NOT an <a>/<button>/<input> —
+          this row is itself a <button>, and `ToolCallCard.test.tsx` pins
+          `button button, button a, button input` at 0 and the header's
+          link count at null. Deliberately NOT `SettingsBadge` (its class is
+          pinned byte-exact in settings/primitives.test.tsx, it is text-ui-base
+          where transcript rows are text-ui-sm, and every importer lives under
+          components/settings/) nor `ui/badge.tsx` (zero production importers
+          + a recorded decision against it here). */}
+      {provider && (
+        <span className="shrink-0 text-ui-sm text-foreground-subtlest">{provider}</span>
+      )}
       {status === "failed" && (
         <TooltipProvider>
           <Tooltip>

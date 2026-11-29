@@ -7,6 +7,7 @@ import {
   failureText,
   readLineRange,
   normalizeToolOutput,
+  searchProviderOf,
   summarizeSubagentFor,
   summarizeToolCall,
   cleanModelName,
@@ -192,6 +193,62 @@ describe("failureText", () => {
   });
   it("returns undefined for undefined", () => {
     expect(failureText(undefined)).toBeUndefined();
+  });
+});
+
+describe("searchProviderOf (which Search engine answered)", () => {
+  it("returns the provider id off the tool-result frame's details", () => {
+    // The six shipped ids plus the id a later task adds — the reader is a
+    // reader, it does not know or care which ids exist (a display-name map
+    // here would be a second provider list to drift).
+    for (const id of ["brave", "duckduckgo", "keenable", "specstream"]) {
+      expect(searchProviderOf({ details: { provider: id } })).toBe(id);
+    }
+    // The real web_search envelope: the reader ignores the sibling keys.
+    expect(
+      searchProviderOf({
+        content: [{ type: "text", text: "1. [Title](https://x.test/a)" }],
+        details: {
+          responseId: "resp_1",
+          provider: "brave",
+          resultCount: 1,
+          results: [{ title: "Title", url: "https://x.test/a" }],
+        },
+      }),
+    ).toBe("brave");
+    // A FAILED search still carries its provider, and that is the case the
+    // user most needs attributed (a metered call that failed).
+    expect(
+      searchProviderOf({
+        content: [{ type: "text", text: "" }],
+        details: { error: "web_search: 429", provider: "keenable" },
+      }),
+    ).toBe("keenable");
+  });
+  it("returns undefined when details carries no provider", () => {
+    expect(searchProviderOf({ details: {} })).toBeUndefined();
+    expect(searchProviderOf({ details: { resultCount: 5 } })).toBeUndefined();
+  });
+  it("returns undefined for a non-object or absent details (never throws)", () => {
+    expect(searchProviderOf({ details: null })).toBeUndefined();
+    expect(searchProviderOf({ details: "brave" })).toBeUndefined();
+    expect(searchProviderOf({ details: 7 })).toBeUndefined();
+    expect(searchProviderOf({})).toBeUndefined();
+    expect(searchProviderOf(null)).toBeUndefined();
+    expect(searchProviderOf(undefined)).toBeUndefined();
+    expect(searchProviderOf("a string")).toBeUndefined();
+    expect(searchProviderOf(7)).toBeUndefined();
+    expect(searchProviderOf([])).toBeUndefined();
+  });
+  it("returns undefined for an empty provider and never coerces a non-string", () => {
+    expect(searchProviderOf({ details: { provider: "" } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: 1 } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: true } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: null } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: ["brave"] } })).toBeUndefined();
+    expect(
+      searchProviderOf({ details: { provider: { id: "brave" } } }),
+    ).toBeUndefined();
   });
 });
 

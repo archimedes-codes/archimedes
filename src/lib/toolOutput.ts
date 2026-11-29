@@ -639,6 +639,42 @@ export function readLineRange(rawInput: unknown): string | undefined {
 }
 
 /**
+ * The Search engine that answered a `web_search`, or `undefined` for any other
+ * tool or a result with no provider. Reads the tool-result frame's
+ * `details.provider`.
+ *
+ * This is provenance the user cannot otherwise recover: the six shipped
+ * providers are free and metered MIXED together, so on `brave` + `keenable` at
+ * `auto` a brave `429` failing over into a per-credit API is invisible in the
+ * transcript. Hence the two rules of this reader:
+ *
+ *  • it renders the provider id VERBATIM (`brave`, `duckduckgo`, `keenable`,
+ *    `specstream`, …). A display-name map here would be a SECOND provider list
+ *    next to the Rust registry and Settings' select, and hand-maintained
+ *    provider lists drifting is this repo's recurring defect class;
+ *  • it never invents a value. No `details`, no `provider`, an empty string or
+ *    a non-string all give `undefined` — the caller renders NOTHING, so a
+ *    search whose engine is unknown never looks like a search whose engine is
+ *    known.
+ *
+ * A FAILED result is read exactly like a successful one: a metered call that
+ * failed is the case that most needs attributing, and the frame carries the
+ * provider on both paths.
+ */
+export function searchProviderOf(rawOutput: unknown): string | undefined {
+  if (typeof rawOutput !== "object" || rawOutput === null) return undefined;
+  const result = rawOutput as Record<string, unknown>;
+  // The narrow is applied to `details` (not read through a parenthesised cast
+  // at the use site) so the key below is spelled `details.provider`: that is
+  // the idiom `toolDetailsRegistry.test.ts`'s details-frame walk collects, and
+  // a read it cannot see is a read it would file as unread.
+  const details = result.details as Record<string, unknown> | undefined;
+  if (typeof details !== "object" || details === null) return undefined;
+  const provider = details.provider;
+  return typeof provider === "string" && provider !== "" ? provider : undefined;
+}
+
+/**
  * The failure reason for a failed tool call (the failure tooltip):
  * `details.error` wins, then the first non-empty `content` text item,
  * then a bare-string result as-is. `undefined` when nothing usable.
