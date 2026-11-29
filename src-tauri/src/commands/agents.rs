@@ -253,8 +253,8 @@ pub(crate) fn agent_definition_reports(
     defs.iter()
         .map(|def| {
             // The `Some(..)` is not optional — `override_layer` takes
-            // `Option<&Settings>` and the command always HAS settings.
-            let layer = override_layer(Some(settings), &def.name);
+            // `Option<&HashMap<..>>` and the command always HAS the map.
+            let layer = override_layer(Some(&settings.agent_overrides), &def.name);
             let resolved = resolve_agent_launch(&LaunchConfig::default(), def, &layer, catalog);
             AgentDefinitionReportDto {
                 name: def.name.clone(),
