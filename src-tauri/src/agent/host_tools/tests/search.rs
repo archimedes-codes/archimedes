@@ -747,3 +747,300 @@ async fn list_tools_advertises_specstream_search_to_settings() {
         "and the Settings list is still exactly engine ++ host, each name once"
     );
 }
+
+/// THE LIVE CHECK: the real verb, the real endpoint, a real key, real money.
+///
+/// ```text
+/// SPECSTREAM_API_KEY=ss_… cargo test --lib -- \
+///     agent::host_tools::tests::search -- --ignored --nocapture
+/// ```
+///
+/// # What this proves and why nothing above it does
+///
+/// Every other case in this file answers a `wiremock` body this file wrote. Those
+/// bodies were transcribed from the vendor's OpenAPI and never observed, so they
+/// prove the verb agrees with OUR READING of the contract; a vendor whose live
+/// envelope differs from its own schema — a renamed field, `data` nested one level
+/// deeper, `published` spelled `published_at` — passes all of them and answers a
+/// real Session with `no results`. This is the case that reads the real envelope,
+/// and it is the plan's last exit condition: the transcript row it prints names
+/// `specstream` and its results are real pages.
+///
+/// # Why it is IN this crate and not under `src-tauri/tests/`
+///
+/// Its subject is the door a model's call actually arrives at — [`run`], the same
+/// `pub(crate)` entry `router.rs`'s `HostToolCall` arm calls, so the dispatch arm,
+/// the key resolution inside it and the verb all run. `exec::run` is `pub(crate)`
+/// (only `host_tool_specs` is `pub`, and that for the headless IPC test), so an
+/// integration test under `tests/` could reach at best `exec::specstream_search`
+/// — a private-to-`exec` verb fn, unreachable from there at all — and would have to
+/// re-implement the dispatch it is supposed to be checking. An in-crate test is the
+/// only place the real door is callable.
+///
+/// # NO `clear_search_env()` HERE — and that is the check, not an oversight
+///
+/// Every other case in this file clears `SPECSTREAM_API_KEY` first, because its
+/// assertion is about the ABSENCE of a key and a developer's exported key would
+/// redden it on CI. This one reads the AMBIENT environment on purpose: the ambient
+/// key IS the fixture, the thing the plan asked a person to set and ask for. Adding
+/// `clear_search_env()` (or `set_search_env`) here would not make this test more
+/// hermetic, it would make it a copy of the no-key case above and silently retire
+/// the only measurement of the vendor's real shape. `env_lock()` IS taken, and for
+/// the opposite reason: it keeps a sibling case from clearing the var between this
+/// test's read of it and the verb's own read inside the call.
+///
+/// # Why it asserts STRUCTURE and never CONTENT
+///
+/// The vendor's ranking changes between runs and a page that ranks differently today
+/// is not a desktop bug, so nothing here names a title, a domain or a version. What
+/// IS pinned is the shape the frozen frontend reads — the three `details` keys, the
+/// `resultCount`↔array agreement, a usable `url` and `title` per entry, and
+/// `publishedDate` absent-or-non-empty (never `""`, which renders an empty date
+/// chip) — because every one of those was inferred from a document rather than
+/// observed. The human-facing half (which page actually came back, what it cost) is
+/// printed, not asserted, and `--nocapture` is what shows it.
+///
+/// # Why `assert_no_banned_substrings` is deliberately NOT applied to this text
+///
+/// That helper binds OUR OWN sentences — the refusal strings and the formatting this
+/// file's `[…](…)` assertion covers — because a spec-shaped word like `read` in a
+/// tool result quietly voids `worker_e2e`'s `!tools_section.contains("read")` pin.
+/// A LIVE result body is third-party prose this app does not author, and "read"
+/// occurs in ordinary English ("Determine current stable rust version" pages are
+/// full of it); asserting it away would make the check fail on the vendor's word
+/// choice, which is not a defect here. The cases that own our wording assert it.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+#[ignore = "SPENDS REAL MONEY (~$0.005 per run at SpecStream's metered rate — do NOT run \
+            this in a loop) and needs a real `SPECSTREAM_API_KEY` in the environment: it \
+            is the ONE case that reads the vendor's LIVE response shape, which every \
+            other case here only assumed from the OpenAPI. It proves the plan's exit \
+            condition — the transcript row names `specstream` and the results are real \
+            pages. Run with `cargo test --lib -- agent::host_tools::tests::search -- \
+            --ignored --nocapture`. With no key anywhere it asserts the config refusal \
+            instead of failing, so a CI box without one stays green; CI never runs it \
+            unasked because it is `#[ignore]`d."]
+async fn specstream_search_answers_the_live_vendor_with_a_real_key() {
+    // Serializes the env read (see the module doc above) — NOT a clear.
+    let _lock = crate::test_support::env_lock();
+    let (_dir, db) = search_db("ht-verb-ss-live-").await;
+
+    // WHICH world this run is in, read with the SAME precedence the verb uses (env
+    // first, then the stored row) so the branch below matches what the call will do
+    // rather than guessing from one of the two places a key can live.
+    let env_key = std::env::var("SPECSTREAM_API_KEY")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let stored_key = db
+        .search_provider_api_key("specstream")
+        .expect("a fresh db answers the key lookup with `None`, not an error")
+        .filter(|v| !v.trim().is_empty());
+
+    // THE REAL DOOR: `run`, the `pub(crate)` entry `router.rs`'s `HostToolCall` arm
+    // calls, with the frame arguments it passes. Not the verb fn, not a re-built
+    // dispatch — a check that re-implemented the arm it is checking could pass with
+    // the arm missing.
+    let outcome = run(
+        &db,
+        Some("sess-live"),
+        false,
+        "specstream_search",
+        json!({ "query": "What is the latest stable Rust release version?", "num_results": 3 }),
+    )
+    .await;
+
+    if env_key.is_none() && stored_key.is_none() {
+        // THE NO-KEY WORLD (CI, or a laptop with nothing configured). This is still
+        // a check and not a skip: the door must answer the CONFIG refusal, naming
+        // both places a key lives, rather than panicking on a `None` or spending a
+        // request with no credential.
+        let err = outcome.expect_err(
+            "with no key in the environment and no stored row the verb refuses — it \
+             never answers an unconfigured search with an empty success",
+        );
+        assert!(
+            err.contains("no SpecStream API key"),
+            "and the refusal is the CONFIG sentence, so a person with no key knows \
+             this run proved the door and not the vendor — got {err}"
+        );
+        assert!(
+            err.contains("Settings") && err.contains("SPECSTREAM_API_KEY"),
+            "and it names BOTH places a key can live; got {err}"
+        );
+        println!(
+            "NO KEY IN THIS WORLD — asserted the config refusal instead of a live call:\n  {err}"
+        );
+        return;
+    }
+
+    println!(
+        "key source: {} — calling the live vendor (this spends ~$0.005)",
+        if env_key.is_some() {
+            "SPECSTREAM_API_KEY"
+        } else {
+            "the stored Settings row"
+        }
+    );
+
+    // THE LIVE CALL. A transport or vendor failure is a REPORTED failure: the whole
+    // point of the case is to find out whether the real envelope parses, so an
+    // egress block, a 401 or a 402 must land as a red with the vendor's own words
+    // in it and not as a pass.
+    let result = outcome.unwrap_or_else(|err| {
+        panic!(
+            "the live call FAILED — read this as the transport/vendor verdict it is, \
+             not as a flake: {err}"
+        )
+    });
+
+    assert!(
+        !result.is_error,
+        "a live 2xx is an answer, not an error result"
+    );
+    let text = text_of(&result);
+    assert!(!text.trim().is_empty(), "the transcript row is not empty");
+    assert!(
+        text.contains("]("),
+        "and it carries the `[title](url)` markdown link shape the crate's own \
+         `web/tools.rs` produces — a live answer with no link means the sources \
+         parsed to nothing or the shape moved; got {text}"
+    );
+
+    // ── The frozen `details` vocabulary, against bytes nobody chose ──────────
+    let details = result.details.clone().expect("`details` rides the answer");
+    let details_json = details.to_string();
+    let keys: Vec<String> = {
+        let mut k: Vec<String> = details
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        k.sort();
+        k
+    };
+    assert_eq!(
+        keys,
+        vec!["provider", "resultCount", "results"],
+        "EXACTLY the three frozen producer keys, on live bytes — a fourth is four \
+         coordinated edits in `toolDetailsRegistry.test.ts` plus its length pin, and \
+         a missing one is a badge that never renders; got {keys:?}"
+    );
+    assert_eq!(
+        details["provider"], "specstream",
+        "the badge the transcript row shows — this is the half of the plan's exit \
+         condition that names the provider"
+    );
+
+    let results = details["results"]
+        .as_array()
+        .expect("`results` is an array");
+    let count = details["resultCount"]
+        .as_u64()
+        .expect("`resultCount` is a number, not a string");
+    assert!(
+        count >= 1,
+        "a live search for a real question returns at least one source; got {count}"
+    );
+    assert_eq!(
+        count as usize,
+        results.len(),
+        "`resultCount` AGREES with the array the UI renders — a live vendor that \
+         reports a count its `sources` array cannot fill is the case a mock body \
+         this file wrote could never show"
+    );
+
+    for (i, entry) in results.iter().enumerate() {
+        let url = entry["url"].as_str().unwrap_or_default();
+        assert!(
+            url.starts_with("http"),
+            "result {i} has a non-empty `http`-schemed `url` — the link the row \
+             renders; got {:?}",
+            entry["url"]
+        );
+        assert!(
+            entry["title"]
+                .as_str()
+                .is_some_and(|t| !t.trim().is_empty()),
+            "and result {i} has a non-empty `title` — an empty one renders an \
+             anchor with no label; got {:?}",
+            entry["title"]
+        );
+        // Absent is fine (the vendor omitted `published` for 2 of 3 sources in the
+        // probe, so it really does omit it); `""` is not — that is an empty date chip.
+        if let Some(published) = entry.get("publishedDate") {
+            assert!(
+                !published.as_str().unwrap_or_default().trim().is_empty(),
+                "and `publishedDate` is ABSENT or non-empty, never `\"\"` (the \
+                 `SearchResultItem` `.filter` guard, now against a live omission); \
+                 got {published}"
+            );
+        }
+    }
+
+    assert!(
+        !details_json.contains("responseId"),
+        "no `responseId` in `details` — `web/cache.rs`'s `global_cache()` is a \
+         `static OnceLock` in the WORKER, so a handle minted HERE can never resolve; \
+         got {details_json}"
+    );
+    assert!(
+        !text.contains("responseId"),
+        "and none in the text either; got {text}"
+    );
+
+    // ── The cost sentence: in the TEXT, never in `details` ───────────────────
+    // Asserted PRESENT rather than "present if priced", and that is deliberate: the
+    // vendor meters this call (`price_usd: 0.005` in the probe, and the mock case
+    // above pins the sentence), so a live answer WITHOUT it is a metering change the
+    // transcript row would hide from the user — the same class of surprise as a
+    // renamed field, and worth a red for the same reason.
+    const COST_HEAD: &str = "This call cost $";
+    let cost_line = text
+        .lines()
+        .find(|line| line.contains(COST_HEAD))
+        .unwrap_or_else(|| {
+            panic!(
+                "the price-derived cost sentence is missing from the text — either the \
+                 vendor stopped reporting `price_usd` or the sentence moved, and a \
+                 metered verb that stops telling the user what it costs is exactly \
+                 what this line exists to catch; got {text}"
+            )
+        });
+    assert!(
+        !details_json.contains("metered rate"),
+        "and the cost rides the TEXT only — it is not a fourth `details` key; \
+         got {details_json}"
+    );
+
+    // ── The evidence a person reads (printed, because it changes per run) ────
+    let first = &results[0];
+    println!("resultCount      = {count}");
+    println!(
+        "first title      = {}",
+        first["title"].as_str().unwrap_or_default()
+    );
+    println!(
+        "first url        = {}",
+        first["url"].as_str().unwrap_or_default()
+    );
+    println!("cost line        = {cost_line}");
+    println!(
+        "publishedDate    = {:?}",
+        first.get("publishedDate").and_then(|v| v.as_str())
+    );
+    println!("other urls       = {:?}", {
+        let rest: Vec<&str> = results
+            .iter()
+            .skip(1)
+            .map(|e| e["url"].as_str().unwrap_or_default())
+            .collect();
+        rest
+    });
+    println!(
+        "provider badge   = {}",
+        details["provider"].as_str().unwrap_or_default()
+    );
+    println!("text bytes       = {}", text.len());
+    println!("LIVE CHECK PASSED: the verb parsed the vendor's real envelope into {count} sources.");
+}
