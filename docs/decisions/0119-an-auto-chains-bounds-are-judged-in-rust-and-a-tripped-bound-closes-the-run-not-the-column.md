@@ -522,7 +522,14 @@ was**, and `pnpm-lock.yaml` carries no n8n package. The only place the tree name
 - **The fallbacks are a shipped default, not an unlimited sentinel, and they are not a measurement.**
   20 steps and $10.00 are argued in `db/auto_guards.rs` (the doc comment on each constant, which
   names the shipped board's five columns) from `DEFAULT_STAGES` — which lives in `db/stages.rs` —
-  and from what a legitimate multi-hop chain costs; they are **not** derived from
+  and from what a legitimate multi-hop chain costs.
+  **Amended by ADR 0124, 2026-12-01: the shipped board has SIX columns now,** the sixth being the
+  seeded **Archive stage**. The bound's argument is UNAFFECTED, for a reason a re-reader should not
+  have to rediscover: the Archive is never `auto`, is not a working column, and a chain that arrives
+  there ENDS — Rust answers `starts_nothing` and `chainEndsHere` is already true — so it adds no hop
+  and no spend to the worst legitimate chain the constant was sized against. 20 steps sized against a
+  five-hop working board is still 20 against a five-hop working board plus one terminal column. The
+  comment's phrase is what ages, not the number. Both figures remain **not** derived from
   observed traffic on this deployment. ADR 0116 is the cautionary precedent for a bound sized from the
   wrong distribution and justified by an upstream band nobody verified — do not re-justify these two
   numbers that way, and if they are ever re-sized, size them from `workflow_runs` rows, which is the

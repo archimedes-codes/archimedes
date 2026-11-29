@@ -7,7 +7,18 @@ import {
   type BoardSlice,
   type MoveTaskMode,
 } from "./taskMove";
-import { moveTask, type StageWithTasks, type TaskCardView, type TaskRow } from "../lib/tauri";
+import {
+  getBoard,
+  listSessions,
+  moveTask,
+  type SessionInfo,
+  type StageWithTasks,
+  type TaskCardView,
+  type TaskRow,
+} from "../lib/tauri";
+import { useSessions } from "./sessions";
+import { useTasks } from "./tasks";
+import { resetStores } from "../test/resetStores";
 import type { StoreApi } from "zustand";
 
 /**
@@ -51,7 +62,7 @@ const SPACE = "/w/alpha";
 
 vi.mock("../lib/tauri", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("../lib/tauri");
-  return { ...actual, moveTask: vi.fn() };
+  return { ...actual, moveTask: vi.fn(), listSessions: vi.fn(), getBoard: vi.fn() };
 });
 
 function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
@@ -66,6 +77,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: 1,
     updatedAt: 1,
+    archived: false,
     ...overrides,
   };
 }
@@ -137,9 +149,33 @@ function loadedBoard(): StageWithTasks[] {
   ];
 }
 
+/** A promise plus its resolver, so a `list_sessions` read can be PARKED at a chosen
+ *  instant. Every other mock in this file resolves immediately, and a read that
+ *  resolves on its own cannot be made to lose a race — the out-of-order arrival the
+ *  ticket case below pins has to be manufactured by hand rather than hoped for. The
+ *  same helper `workflowChain.test.ts` uses for the same reason. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = (value) => r(value);
+  });
+  return { promise, resolve };
+}
+
+/** A macrotask, to flush a `void`ed refresh whose ordering microtasks cannot pin. */
+const macrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  // The sidebar refresh's read. Defaulted to EMPTY rather than rejected: the cases
+  // that do not archive anything must not be able to fail on it, and a bare `vi.fn()`
+  // would resolve `undefined` into `mergeArchivedRows` — a crash, not a no-op.
+  vi.mocked(listSessions).mockResolvedValue([]);
+  // The board read `refresh` performs above. Defaulted to the EMPTY board rather than
+  // left as a bare `vi.fn()`: a case that never calls `refresh` must not be able to
+  // fail on it, and `undefined` would crash `readBoard`'s slice write.
+  vi.mocked(getBoard).mockResolvedValue([]);
 });
 
 describe("moveTaskVerb — the slice-free arm (NO_BOARD, D19)", () => {
@@ -207,6 +243,7 @@ describe("moveTaskVerb — the slice-free arm (NO_BOARD, D19)", () => {
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
       boostNote: "no live Session to compact",
+      archived: false,
     });
     const store = makeSlice();
     await expect(move(store, NO_BOARD)).resolves.toBe("implement");
@@ -274,5 +311,319 @@ describe("moveTaskVerb — the board-required arm (every existing caller)", () =
     const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
     await expect(move(store, BOARD_REQUIRED, "backlog")).resolves.toBe("backlog");
     expect(moveTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0124)", () => {
+  // The Rust cascade flags every Session linked to an archived card and closes the
+  // live ones; the store's row lists were never told. `moveTaskVerb` is the ONE place
+  // that sees `outcome.archived`, so the merge that lands those rows in the
+  // sidebar's Archived section hangs off it — and it hangs off BOTH arms, because the
+  // chain's slice-free move archives cards too.
+  //
+  // It is `mergeArchivedRows` and NOT `setHistorySessions`, whose own doc warns "do NOT
+  // re-run this mid-run": that setter filters live ids out of BOTH lists, so it erased
+  // the sticky live+archived entry this describe's second case pins. The merge is
+  // APPEND-ONLY on `archivedSessions`, so the hazard is closed by what it does rather
+  // than by the database-authority argument — which still holds (the cascade's write
+  // completed before this read starts), and still governs `historySessions`, the arm the
+  // merge does replace. It is a `.catch` and not an `await` because a `list_sessions`
+  // read that LOSES the race would repaint from a pre-cascade snapshot — a stale sidebar
+  // beats a drag that never finishes, and the move itself already succeeded either way.
+  const archivedRow: SessionInfo = {
+    sessionId: "sess_1",
+    cwd: SPACE,
+    capabilities: {},
+    archived: true,
+  };
+  /** A SECOND archived row, for the case that races two reads: the newer snapshot is
+   *  the one with TWO rows in it, so the older snapshot is distinguishable by content
+   *  and not merely by which mock returned it. */
+  const secondArchivedRow: SessionInfo = {
+    sessionId: "sess_2",
+    cwd: SPACE,
+    capabilities: {},
+    archived: true,
+  };
+
+  it("an archived outcome re-reads the row lists exactly once", async () => {
+    resetStores();
+    vi.mocked(listSessions).mockResolvedValue([archivedRow]);
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalledTimes(1));
+    // The argument is `true`: WITHOUT it the read omits archived rows entirely and the
+    // section the whole feature writes to would be repainted EMPTY.
+    expect(listSessions).toHaveBeenCalledWith(true);
+    expect(useSessions.getState().archivedSessions).toEqual([archivedRow]);
+    expect(useSessions.getState().historySessions).toEqual([]);
+  });
+
+  it("the refresh KEEPS a sticky live+archived row in `archivedSessions`", async () => {
+    // THE MID-RUN HAZARD, and the reason the refresh is a MERGE and not the boot
+    // re-split. `resumeSession` deliberately leaves a resumed archived Session in
+    // `archivedSessions` WHILE it is live (the Archived view filters live ids out, so
+    // the row renders once, in its Space group) — the sticky pair. `setHistorySessions`
+    // computes `liveIds` from `state.sessions` and drops those ids from BOTH lists, so
+    // running it here erased the pair, and the erasure is not cosmetic:
+    // `handleSessionClosed`'s sticky guard reads `isArchived` off THIS list, so the next
+    // close files the row under `historySessions`, and `unarchiveSession` no-ops on the
+    // id it can no longer find.
+    //
+    // The arrival fact makes this reachable on EVERY archive now, not only on one whose
+    // linked Sessions were closed: `MoveTaskOutcome.archived` answers for the ARRIVAL, so
+    // a zero-link card refreshes these rows too, mid-run.
+    resetStores();
+    // The sticky pair, seeded the way `resumeSession` leaves it: live AND archived.
+    useSessions.setState({
+      sessions: [{ ...archivedRow, archived: false }],
+      archivedSessions: [archivedRow],
+    });
+    // The database agrees the row is archived — it is the LIVE copy that carries no flag.
+    vi.mocked(listSessions).mockResolvedValue([archivedRow]);
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalledTimes(1));
+    // STILL there. A refresh that never REMOVES an id the store already holds cannot
+    // un-archive anything, whatever the snapshot's live-id arithmetic says.
+    expect(
+      useSessions.getState().archivedSessions.map((s) => s.sessionId),
+    ).toEqual(["sess_1"]);
+    // And the live row is untouched — the refresh owns the stored lists, not `sessions`.
+    expect(
+      useSessions.getState().sessions.map((s) => s.sessionId),
+    ).toEqual(["sess_1"]);
+  });
+
+  it("an ordinary move re-read nothing (no cascade, no reason to refetch)", async () => {
+    resetStores();
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    expect(listSessions).not.toHaveBeenCalled();
+  });
+
+  it("the SLICE-FREE arm re-reads too — the chain archives cards through this verb", async () => {
+    // The arm an auto-advance chain into the Archive runs on. A refresh bolted to the
+    // loaded arm alone would leave every chained archive with a stale sidebar, which is
+    // the half of the feature a person is most likely to notice.
+    resetStores();
+    vi.mocked(listSessions).mockResolvedValue([archivedRow]);
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    const store = makeSlice();
+    await expect(move(store, NO_BOARD)).resolves.toBe("implement");
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalledTimes(1));
+    expect(useSessions.getState().archivedSessions).toEqual([archivedRow]);
+  });
+
+  it("a REFUSED read leaves the move accepted (the drag is not held by a repaint)", async () => {
+    // The `.catch` and not the `await`, pinned: a rejected `list_sessions` must not
+    // turn an archived card into a failed drag. The verb still answers the destination,
+    // the slice keeps the card, and `error` stays clean — the sidebar is merely stale,
+    // which is what the next board read fixes.
+    resetStores();
+    vi.mocked(listSessions).mockRejectedValue({ kind: "command", message: "read failed" });
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+      await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+      await vi.waitFor(() => expect(listSessions).toHaveBeenCalledTimes(1));
+      expect(store.slice().error).toBeNull();
+      expect(useSessions.getState().archivedSessions).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("an OLDER archive read that lands last does not repaint a NEWER snapshot", async () => {
+    // THE READ-ORDERING TICKET. Two archives are in flight — two drags, or a drag and
+    // a chain — and each fires its own `list_sessions(true)`. The merge REPLACES
+    // `historySessions` from whichever snapshot it is handed (only `archivedSessions` is
+    // append-only), so without a ticket whichever reply ARRIVES last wins, and the older
+    // read answers about a world the second archive has already moved on from: the
+    // sidebar loses a row it should show, with no error and no hint, until the next
+    // board read.
+    //
+    // WHERE THIS PIN LIVES NOW, and why it moved. It used to assert on
+    // `archivedSessions`, because `setHistorySessions` replaced BOTH lists and an older
+    // snapshot could un-archive the second card's row. The refresh is append-only on
+    // that arm now — which is what keeps a sticky live+archived row alive — so an older
+    // reply can no longer shrink it, and an assertion there would pass with the ticket
+    // DELETED (verified: removing the `ticket !== archivedRefreshEpoch` guard left that
+    // shape green). The stale write still lands, and it still shows, in the arm that IS
+    // replaced: `historySessions`. That is what this asserts now, so the guard is still
+    // the thing that fails the case.
+    //
+    // The rule is START order, not arrival order — arrival order is what the bug is
+    // made of, so it cannot also be the tie-breaker. This is the in-repo precedent at
+    // `sessions.ts`'s `refreshTaskNumbers` / `taskNumbersEpoch`, reused rather than
+    // reinvented, INCLUDING its no-reset property: that epoch is a module `let`
+    // `resetStores.ts` names as unreachable and gives no named reset, because a ticket
+    // counter needs none — every read takes the next number, so a later test's single
+    // read always holds the newest ticket whatever an earlier test left the counter at.
+    //
+    // The two moves are driven one after the other so the DISPATCH order is fixed by
+    // the test and not raced; both reads are parked, so neither can resolve while the
+    // other is being issued.
+    resetStores();
+    // A STORED (un-archived) row, present in the NEWER snapshot and absent from the
+    // older one — the row the stale reply would drop out of the History list.
+    const storedRow: SessionInfo = {
+      sessionId: "sess_3",
+      cwd: SPACE,
+      capabilities: {},
+      archived: false,
+    };
+    const older = deferred<SessionInfo[]>();
+    const newer = deferred<SessionInfo[]>();
+    vi.mocked(listSessions)
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => newer.promise);
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+
+    await move(makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } }), BOARD_REQUIRED);
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalledTimes(1));
+    await move(makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } }), BOARD_REQUIRED);
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalledTimes(2));
+
+    // The LATER read answers FIRST, and it lands: two archived rows plus the stored one,
+    // the newest truth.
+    newer.resolve([archivedRow, secondArchivedRow, storedRow]);
+    await vi.waitFor(() =>
+      expect(useSessions.getState().archivedSessions).toEqual([
+        archivedRow,
+        secondArchivedRow,
+      ]),
+    );
+    expect(useSessions.getState().historySessions).toEqual([storedRow]);
+
+    // ...then the OLDER read answers. Its snapshot predates the second archive AND does
+    // not know the stored row, so writing it would blank the History list. Discarded.
+    older.resolve([archivedRow]);
+    await macrotask();
+    expect(useSessions.getState().historySessions).toEqual([storedRow]);
+    expect(useSessions.getState().archivedSessions).toEqual([
+      archivedRow,
+      secondArchivedRow,
+    ]);
+    expect(listSessions).toHaveBeenCalledTimes(2);
+  });
+
+  it("the ticket does not make the refresh awaited (a parked read still cannot hold a drag)", async () => {
+    // THE OTHER HALF, and the reason the ticket had to be a module counter rather than
+    // a promise the verb returns or awaits. `moveTaskVerb` must never be blocked by the
+    // repaint: the move already succeeded, the card is already archived, and an `await`
+    // here turns a cosmetic sidebar refresh into a drag that hangs. The verb therefore
+    // resolves while the read is STILL PARKED — observable only because the read is
+    // deferred, which is what this does.
+    resetStores();
+    const parked = deferred<SessionInfo[]>();
+    vi.mocked(listSessions).mockImplementation(() => parked.promise);
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    // The verb resolved and the optimistic paint is in place, and NOTHING has been
+    // written to the sessions store yet — the refresh is still outstanding.
+    expect(useSessions.getState().archivedSessions).toEqual([]);
+    expect(
+      store.slice().boardsBySpace[SPACE]?.find((c) => c.stage.slug === "implement")?.tasks,
+    ).toHaveLength(1);
+    // Release it so the parked promise is not left dangling for the next case.
+    parked.resolve([]);
+    await macrotask();
+  });
+});
+
+describe("moveTaskVerb — the derived `archived` flag across a move (ADR 0124)", () => {
+  // `TaskRow.archived` is DERIVED in the Rust read (`stage_slug = 'archive'`), so an
+  // optimistic spread that keeps the old `task` and rewrites only `stageSlug` leaves the
+  // flag stale for the life of the slice. The honest fix is NOT a third stale-write
+  // site in the paint: it is that a board `refresh` re-reads the row and the DB is
+  // already right. These two cases pin both halves — the staleness (so nobody "fixes"
+  // it by adding a write that can disagree with the server) and the repair.
+  //
+  // BOTH CASES RESET FIRST, and they are the only two in this file that drive the REAL
+  // `useTasks` store rather than a hand-rolled `BoardSlice`. AGENTS.md's rule is
+  // explicit: a new test that asserts on store state must reset first, or it can pass
+  // for a reason nobody intends — and `flagOf` reads `boardsBySpace` straight out of
+  // that store, so without a reset the first assertion is partly a claim about whatever
+  // the previous case left behind. The sibling describe above already calls
+  // `resetStores()` in every test; this is the same discipline, and it takes the
+  // store's OWN `reset()` too because `tasks.ts` guards its `load`/`refresh` epoch with
+  // a module `let` that `resetStores.ts` cannot reach (its header says so) and the first
+  // case below calls `refresh`.
+  beforeEach(() => {
+    resetStores();
+    useTasks.getState().reset();
+  });
+
+  const flagOf = (id: string): boolean | undefined =>
+    useTasks
+      .getState()
+      .boardsBySpace[SPACE]?.flatMap((c) => c.tasks)
+      .find((t) => t.task.id === id)?.task.archived;
+
+  it("the optimistic paint leaves the flag stale, and a `refresh` re-reads it from the DB", async () => {
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    // The Archive answers the card back the way the read does: `stageSlug` moved AND
+    // `archived` derived from it.
+    vi.mocked(getBoard).mockResolvedValue([
+      column("backlog", []),
+      {
+        ...column("implement", [taskRow({ stageSlug: "implement" })]),
+        tasks: [{ ...card(taskRow({ stageSlug: "implement" })), task: { ...taskRow({ stageSlug: "implement" }), archived: true } }],
+      },
+    ]);
+    useTasks.setState({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await moveTaskVerb(useTasks.setState, useTasks.getState, SPACE, "tsk_1", "implement");
+    // STALE, and deliberately so: the spread rewrites `stageSlug` and carries the rest
+    // of the row untouched, so the flag still says `false`.
+    expect(flagOf("tsk_1")).toBe(false);
+    await useTasks.getState().refresh(SPACE);
+    expect(flagOf("tsk_1")).toBe(true);
+  });
+
+  it("the slice-free arm paints NOTHING, so it leaves no stale flag behind", async () => {
+    // The chain's arm has no slice to make stale — the whole reason it skips the paint.
+    useTasks.setState({ boardsBySpace: {} });
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "none",
+      boostNote: null,
+      archived: true,
+    });
+    await expect(
+      moveTaskVerb(useTasks.setState, useTasks.getState, SPACE, "tsk_1", "implement", NO_BOARD),
+    ).resolves.toBe("implement");
+    expect(useTasks.getState().boardsBySpace[SPACE]).toBeUndefined();
   });
 });

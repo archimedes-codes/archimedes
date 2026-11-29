@@ -96,7 +96,7 @@ import { normalizeToolOutput } from "./toolOutput";
  * NO TS reader names by name (the settle-handler that will consume it reads it off a
  * tool result's `rawOutput`, not through a `READERS`-walk function, so a
  * `LIVE_READER_READS` entry would be a lie the reader walk could not corroborate), so
- * it went to Part 2c with a reason and to Part 3 with a fixture group of its NINE
+ * it went to Part 2c with a reason and to Part 3 with a fixture group of its TEN
  * keys, and the Part-2b reader union is UNCHANGED at 25.
  *
  * THE HOLE THIS ENTRY EXPOSES, recorded because it is the more important finding.
@@ -243,7 +243,7 @@ type ProducerKey = (typeof PRODUCER_KEYS)[number];
  *  instruction `mark_done` answers with, emitted by the DESKTOP's
  *  `agent/host_tools/exec/session.rs` (`to_details("advanceAdvice", &advice)`). Same
  *  sanctioned shape as the D2 four and as `calls`: a Part-2c reason AND a Part-3
- *  fixture group spelling all NINE wire keys, landed in the same commit as the
+ *  fixture group spelling all TEN wire keys, landed in the same commit as the
  *  producer. What is NOT the same, and is recorded rather than smoothed over: the
  *  D2 four entered this list because a person was enumerating producers; this one
  *  entered because a reviewer noticed the producer had already shipped without it.
@@ -1267,6 +1267,11 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
           createdAt: 1,
           updatedAt: 2,
           artifactKeys: ["research", "spec"],
+          // ADR 0124: `archived` is DERIVED in the Rust read (`stage_slug = 'archive'`),
+          // so it is a real column-backed key on every row and serde always emits it.
+          // `false` is the honest value for a `doing` card. The key order matches
+          // `shape.rs`'s `expected(&[…])` list, which is the wire's serialisation order.
+          archived: false,
         },
       ],
     },
@@ -1295,6 +1300,12 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
         createdAt: 1,
         updatedAt: 2,
         artifactKeys: [],
+        // The twelfth key, same as the `board` row above and for the same reason
+        // (ADR 0124: derived from `stage_slug`, always emitted). The narrower arm the
+        // comment above names — the write verbs' `TaskRow` — is this SAME list MINUS
+        // `artifactKeys`, so `archived` rides in BOTH arms; `shape.rs` pins the
+        // narrower set at eleven keys including it.
+        archived: false,
       },
     },
   },
@@ -1328,7 +1339,7 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     registerKeys: ["advanceAdvice"],
     payload: {
       // THE ADVANCING ARM, because it is the WIDER of the two: `advance: true`
-      // carries a whole destination row, and every other arm is this same nine keys
+      // carries a whole destination row, and every other arm is this same TEN keys
       // with `destination: null` — serde emits the key either way, so the key SET is
       // arm-invariant and one fixture pins it. `stop` is likewise PRESENT and `null`
       // here; unlike `AdvanceVerdict`, a `null` stop does NOT mean `advance` (the
@@ -1345,7 +1356,17 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
       //
       // The Rust half of this agreement is pinned by
       // `agent::host_tools::tests::shape::every_details_payload_key_set_matches_the_frozen_frontend_fixtures`,
-      // which asserts the live payload's EXACT key set against these nine names.
+      // which asserts the live payload's EXACT key set against these ten names.
+      //
+      // `startsNothing` is the tenth and it is the key the frontend's own guard is
+      // written against: `advanceAdvice.ts`'s `isAdvanceAdvice` refuses a payload that
+      // lacks it, precisely because `destinationOf` computes `launches:
+      // !advice.startsNothing` and `!undefined` is `true` — a payload that lost the
+      // field would launch a Session inside the Archive. `false` is the ordinary value
+      // and the honest one here: `doing` is an ordinary column and an ordinary column
+      // starts work when a card lands in it. `shape.rs` asserts the same `false`
+      // against the live payload. The `true` arm is a destination in the Archive, which
+      // is `mapping.rs`'s pin.
       advanceAdvice: {
         advance: true,
         stop: null,
@@ -1369,6 +1390,7 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
         taskId: "tsk_1a2b",
         spacePath: "/w/alpha",
         alreadyLaunched: false,
+        startsNothing: false,
       },
     },
   },

@@ -55,6 +55,7 @@ const task = (over: Partial<TaskRow> = {}): TaskRow => ({
   sortOrder: 0,
   createdAt: 1,
   updatedAt: 1,
+  archived: false,
   ...over,
 });
 

@@ -108,6 +108,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: 1,
     updatedAt: 1,
+    archived: false,
     ...overrides,
   };
 }
@@ -145,6 +146,7 @@ function refusal(reason: string, over: Partial<AdvanceAdvice> = {}): AdvanceAdvi
     taskId: "tsk_1",
     spacePath: SPACE,
     alreadyLaunched: false,
+    startsNothing: false,
     ...over,
   };
 }
@@ -185,6 +187,28 @@ const CLAIM_CATALOGS = (): TaskLaunchCatalogs => ({
   skills: [skill("implement")],
   agents: [],
 });
+
+/** The destination the OUTER launch is aimed at — the column whose turn settles and
+ *  starts the chain, as opposed to [`CLAIM_DESTINATION`], which is where the chain sends
+ *  the card. It is a literal rather than a `destinationOf(...)` read because no advice
+ *  names it: these cases drive the launch a click or a chain step makes BEFORE any
+ *  advice exists. A row and not a slug, because `launchTaskSession` takes a row now —
+ *  and these cases run with no board slice, which is the arm only a row unlocks.
+ *
+ *  `onEnterSkill: null` and NOT `"research"`, and that is a deliberate match to what this
+ *  case was already doing: the file's catalogs (`claimCatalogs`, `CLAIM_CATALOGS`) carry
+ *  `implement` only, because `implement` is the Skill the CLAIM launches, and
+ *  `missingSkill` REFUSES a launch whose Skill the catalog lacks. A bare slug plus no
+ *  slice used to resolve to a Skill-less destination, so the outer launch never reached
+ *  that refusal; naming a Skill here would redden on `missingSkill` and turn a guard-race
+ *  case into a catalog case. The Skill the outer column carries is not what these cases
+ *  pin — the card's key is. */
+const OUTER_DESTINATION: TaskLaunchDestination = {
+  slug: "research",
+  label: "Research",
+  onEnterSkill: null,
+  promptPrefix: null,
+};
 
 /** The catalog a SUCCESSFUL claim needs. The shared mock answers `[]` for both catalog
  *  reads (which is what keeps the ordinary launch cases honest about a missing Skill),
@@ -232,7 +256,7 @@ beforeEach(() => {
   // a case that installs a one-shot rejection must not decide what THIS case answers.
   vi.mocked(startTaskSession).mockResolvedValue(info());
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
   vi.mocked(taskNumbers).mockResolvedValue([]);
   vi.mocked(workflowAdvanceAdvice).mockResolvedValue(UNCLAIMED);
   vi.mocked(getTask).mockResolvedValue(taskRow());
@@ -534,7 +558,18 @@ describe("consumeAdvanceAdvice — the claim's launch reservation", () => {
         : Promise.resolve(info());
     });
 
-    void launchTaskSession(SPACE, taskRow(), "research", CLAIM_CATALOGS());
+    // The card is in `research` and the outer launch is aimed at `research`, so
+    // `resolveStage` answers the same-slug no-op and the OUTER launch writes nothing:
+    // every `moveTask` call below is the CHAIN's move into `implement`, which is what
+    // the "ONE move for the link" assertion at the bottom is counting. A card already in
+    // its launched column is also the truth of a settle — the settle fires because the
+    // Session launched on ENTERING this column just ended.
+    void launchTaskSession(
+      SPACE,
+      taskRow({ stageSlug: OUTER_DESTINATION.slug }),
+      OUTER_DESTINATION,
+      CLAIM_CATALOGS(),
+    );
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
     settleTurn("end_turn");
     await vi.waitFor(() => expect(startTaskSession).toHaveBeenCalledTimes(2));
@@ -950,6 +985,12 @@ describe("consumeAdvanceAdvice — the claim's launch reservation", () => {
       );
       vi.mocked(startTaskSession).mockResolvedValue(info());
       expect((await relaunchCard()).sessionId).toBe("sess_new");
+      // FLUSH the chain that arm 4's launch started before the reporter is booby-trapped.
+      // `relaunchCard` resolves at the DISPATCH (the guard is released there, on purpose),
+      // so the `void`ed chain is still mid-flight, and its own transcript report would
+      // otherwise land inside the throwing `addSystemLine` below — an unhandled rejection
+      // about a chain this case never meant to break. One macrotask drains it.
+      await macrotask();
 
       // Arm 5: the launch throws AND the reporter throws with it.
       const addSystemLine = vi.spyOn(useSessions.getState(), "addSystemLine");

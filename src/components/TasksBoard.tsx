@@ -211,19 +211,31 @@ export default function TasksBoard({
    *
    *  The DROP never reaches this function, and that is deliberate (spec §6.4): a drop
    *  that started a Session would render the board over the transcript its own `ask`
-   *  gate needs, and `ask_flow` blocks with no timeout. */
+   *  gate needs, and `ask_flow` blocks with no timeout.
+   *
+   *  THE WHOLE DESTINATION IS PASSED, not `destination.slug`, and that is what makes
+   *  the Archive door honest. `store/taskLaunch` reads `launches: false` off the
+   *  destination the CALLER supplied — deliberately not off the row it rebuilds from
+   *  the board slice, because `launches` is not a column field a person edits — so a
+   *  bare slug here would drop the flag and the pill would start a Session inside the
+   *  Archive. The trust claim that shape carries ("I hold the row") is true at this
+   *  call site by construction: the pill is painted from this board's own slice, so the
+   *  slice-free move arm it unlocks is unreachable from here, and the STALE case (a
+   *  loaded slice that lacks the column) is still refused and still noted.
+   *
+   *  A `{ sessionId: null, startedNothing: true }` answer needs no handling here, and
+   *  that is checked rather than assumed: this route never navigated (the launch's own
+   *  `addSession` selects the row, and the board has no view of its own to leave), it
+   *  writes no error because the outcome is not a throw, and the visible answer is on
+   *  the board itself — the card leaves `done` and the Archive's count goes up. Pinned
+   *  in `TasksBoard.test.tsx`, and in `taskLaunch.test.ts` at the verb. */
   const launchFromCard = async (
     task: TaskRow,
     destination: TaskLaunchDestination,
   ): Promise<void> => {
     if (activeSpacePath === null) return;
     try {
-      await launchTaskSession(
-        activeSpacePath,
-        task,
-        destination.slug,
-        catalogs,
-      );
+      await launchTaskSession(activeSpacePath, task, destination, catalogs);
     } catch (err) {
       useTasks.setState({ error: describeIpcError(err) });
     }
@@ -624,8 +636,24 @@ export default function TasksBoard({
             <EmptyListLine>This Space has no stages yet.</EmptyListLine>
           ) : (
             stages.map((column) => (
+              // The condensed Archive lives INSIDE `TaskColumn` (ADR 0124): the board
+              // passes no `collapsed` prop and owns no collapse flag, because the arm
+              // is a property of ONE column and the reorder hook's `ids` slice must
+              // stay the full slice whatever the arm renders. Threading a flag from
+              // here would put a second owner on a fact the column already decides
+              // from its own slug — and the hook is a per-column instance, so the
+              // state has to be per-column too.
+              //
+              // `spacePath` is NOT such a flag and it has to be here: the `key` below
+              // is the column's SLUG, `archive` is the same slug in every Space, and
+              // `App` mounts this board with no key and no Space prop — so a Space
+              // switch re-renders the same `TaskColumn` instance rather than mounting
+              // a new one. The column therefore needs to be TOLD which Space it is
+              // rendering, or the Archive's expand choice carries from one Space to
+              // every other. `tasks/TaskColumn.test.tsx` pins it.
               <TaskColumn
                 key={column.stage.slug}
+                spacePath={activeSpacePath}
                 column={column}
                 over={overStageSlug === column.stage.slug}
                 draggingTaskId={draggingTaskId}

@@ -70,6 +70,10 @@ pub(super) async fn list_board(db: &Arc<Db>, params: &Value) -> Result<ToolResul
                     created_at: row.created_at,
                     updated_at: row.updated_at,
                     artifact_keys: Db::artifact_keys(&db, &id)?,
+                    // Carried, not re-derived. The read already returns the derived
+                    // bool on the storage row; a `stage_slug == "archive"` here would
+                    // be a SECOND owner of a fact SQL already computes once.
+                    archived: row.archived,
                 })
             })
             .collect::<Result<Vec<BoardRow>, BoardError>>()
@@ -115,6 +119,11 @@ pub(super) async fn get_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult,
                     created_at: row.created_at,
                     updated_at: row.updated_at,
                     artifact_keys: Db::artifact_keys(&db, &id)?,
+                    // Carried from the `TaskRow` this read already returns — the same
+                    // lossy-twin rule as `list_board` above: this literal is a
+                    // `TaskDetail`, not the storage row, so the field has to be
+                    // re-stated HERE as well or the `true` arm never reaches a model.
+                    archived: row.archived,
                 })
             })
             .transpose()

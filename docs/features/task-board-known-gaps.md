@@ -7,11 +7,13 @@ verified-by: re-measured at the tip of the task-board-selected-space run — the
 # Task board — known gaps
 
 Accepted, unfixed defects and deliberately-unbuilt scope in the per-Space Task board (the
-`tasks` / `stages` / `task_sessions` / `task_artifacts` / `workflow_runs` tables, their **twenty-six**
-IPC commands — re-measured 2026-11-24 by `grep -c "tauri::command" src-tauri/src/commands/tasks.rs`,
-which reads **19** at `main` and **26** here, the seven added by the workflow-graph branch being the
-two Stage fields, the guard pair and the three run-record commands; the file's own header carries the
-delegation split — the seven model-facing verbs, now this repo's own **Host tool**s rather than the
+`tasks` / `stages` / `task_sessions` / `task_artifacts` / `workflow_runs` tables, their **twenty-seven**
+IPC commands — re-measured 2026-12-01 by `grep -c '#\[tauri::command\]' src-tauri/src/commands/tasks.rs`
+(the BRACKETED needle — see the dated note below the unbracketed one counts prose too), which reads
+**27** here and **27** at `main`; the earlier measurements this paragraph used to carry are kept below
+as the dated decay record they are, and the 27 is a dated reading too — re-run that command rather than
+quoting this number. The historical split the older clause drew still holds: the seven model-facing
+verbs, now this repo's own **Host tool**s rather than the
 crate's `TaskStore` seam (ADR 0102 / issue #183), and the board surface).
 **Re-measured 2026-11-25 and BOTH halves of that evidence are now stale while the headline count is
 coincidentally still right — use the bracketed needle.** `grep -c '#\[tauri::command\]'
@@ -23,6 +25,14 @@ to carry). **The unbracketed needle the clause above prescribes now reads 27, no
 `commands/tasks.rs`'s own header comment spells that counting command in prose — the trap
 `tauriBoundary.test.ts` records, a doc-comment that reproduces a grep needle makes the grep count prose.
 So "twenty-six" stands, and the command that was cited for it must be re-run with the brackets.
+**Re-measured 2026-12-01 and "twenty-six" no longer stands: the board's commands are
+TWENTY-SEVEN.** `grep -c '#\[tauri::command\]' src-tauri/src/commands/tasks.rs` reads **27** at this
+tip and **27** at `main`, so the 27th is NOT this branch's — the bracketed needle read 26 at the
+2026-11-25 measurement above and `workflow_advance_advice` landed after it (on `main`, via the
+`mark_done` run), which is the third time this one number has moved under this file's own prose.
+The unbracketed needle reads **28** here for the reason the clause above names — the file's header
+comment spells the counting command in prose — so the bracketed form is the only one to quote, and
+**the figure above is a dated reading: re-run that command, do not carry 27.**
 They live here because the roadmap family that recorded them
 (`docs/roadmap/kanban-task-board-*.md`) is deleted on ship and nothing under `docs/roadmap/`
 is recoverable afterwards — no `git checkout`, no stash, no dangling blob. This is the
@@ -55,8 +65,14 @@ is wrong.
 **Why this is not currently a bug** — verified, not assumed:
 
 - There is **no delete verb for tasks**. `grep -rn "DELETE FROM tasks" src-tauri/src` gives **2**
-  lines and only one is code — the other is a prose comment in `storage/db.rs` — and the code site
-  is inside `storage/db/tests/mod.rs`, simulating a delete to pin numbering.
+  lines and only one is code — the other is a prose comment — and the code site simulates a delete to
+  pin numbering. **The two paths this bullet used to name are both wrong** (re-measured 2026-12-01:
+  the count holds at **2**, the locations moved with the ADR 0113 subject split). The prose comment is
+  in `storage/db/mod.rs` — above the `task_artifacts` no-foreign-key note — and the code site is in
+  `storage/db/tests/tasks.rs`. `storage/db.rs` no longer exists at all, and `storage/db/tests/mod.rs`
+  survives only as the module declarations, so the site is not in it either. That is the decay class
+  `docs/agents/test-counts-and-splits.md` warns about: a count survives a split, a path does not.
+  Locate this pair by the `DELETE FROM tasks` string, not by a file name.
 - `delete_space` runs `DELETE FROM spaces WHERE path = ?1` and nothing else, and the deliberate
   absence of a foreign key (ADR 0090's whole point — closing a Space tab must not cascade a
   board away) means board rows survive it. So no reachable path deletes one task.
@@ -471,11 +487,18 @@ a legal value from a stored union is a migration for no gain.
   subject split, the first by ADR 0113's mirror and the second by the ADR 0112-forced split of
   the Stage test child, so the count held and the paths did not); no `#[tauri::command]` takes
   `on_enter` as an argument, `create_stage`'s
-  `INSERT` lists `on_enter_skill` and not `on_enter`, and neither the `StageEditor` dialog nor the
+  `INSERT` lists `on_enter_skill` and not `on_enter`, and neither the `StageEditor` dialog (a name
+  kept here because it is what held the field until ADR 0120 deleted it — `src/components/StageEditor.tsx`
+  no longer exists; the stage fields live in `workflows/NodeSettingsBody.tsx`, rendered by
+  `NodeSettingsPanel.tsx`) nor the
 **workflow settings panel** that ADR 0120 replaces it with has any `onEnter` affordance
   at all. The DDL's `DEFAULT 'none'` is therefore the only writer in the shipped app. A `fresh`
   column exists only in a database someone edited by hand — which is why this gap has stayed
   harmless, and why the honest framing is "unimplementable from the UI" rather than "unimplemented".
+  (Re-checked 2026-12-01: the panel's only `on_enter` mention is a comment about why a relocation
+  must not call `moveTask` per card, and `grep -rn "on_enter" src-tauri/src/commands/tasks.rs` shows
+  the word only ever READ — `move_task` reporting the destination's value — never taken as an
+  argument. The gap stands.)
 
   **Amended 2026-11-24 — still exactly true, and no longer merely harmless: it is now load-bearing.**
   The auto-advance chain (ADR 0119 §6) was offered a `Db::move_task` bypass on the stated grounds that
@@ -550,6 +573,59 @@ fix an existing Space — and it is now also the REASON legacy `discuss` columns
 declines to migrate them (they are user data, `gate()` can only latch on a missing COLUMN, and a
 data-only gate would need a mechanism the repo does not have), so a pre-existing board keeps its
 `discuss` column until someone deletes it in the **Stage editor**.
+
+**Amended 2026-12-01 (ADR 0124) — the seed is SIX slugs again, and this is the THIRD amendment in
+this one section and the SECOND time it reverses the amendment directly above it.** Read that before
+the content: 2026-11-11 said six, 2026-11-13 reversed it to five, and this reverses the count again.
+A reader who has been counting corrections since the first paragraph is not confused, they are
+keeping up correctly — the section's number has genuinely moved three times in seven weeks, which is
+the whole reason the amendments are kept rather than tidied into one "correct" figure.
+
+**And this amendment reverses something bigger than the number: it reverses this section's own point.**
+Both amendments above rest on the sentence *"the lazy seed still cannot fix an existing Space"*, and
+that sentence is now FALSE for one row. `seed_default_stages` grows an `INSERT OR IGNORE` for the
+**Archive stage** that runs **outside** its `count == 0` early return, so a Space that already had the
+five defaults gains the sixth on its next board read — the first time the lazy seed has ever healed a
+board. `stages` is keyed `PRIMARY KEY (space_path, slug)`, which is what makes that insert naturally
+idempotent: no once-only flag, no marker column, no `gate()` migration, and a Space that already made
+its own column named `archive` keeps its own row untouched.
+
+**The half of this section that SURVIVES, unchanged and still the gap:** the shape objection stands —
+`create_task` seeds too, which is wider than spec §3's laziness, because a card cannot live in a Space
+with no columns and `start_task_session` is reachable without the board ever being opened. That
+widening is untouched by ADR 0124 (the fixture insert rides the same call, so it fires from both
+doors — `get_board` and `create_task` — which is what the two callers have always done). And the
+*"cannot fix an existing Space"* mechanism still explains everything except the Archive: ADR 0107's
+refusal to migrate a leftover `discuss` column rests on `gate()` being able to latch only on a missing
+COLUMN, and that is still true — the Archive needed no latch precisely because it is a row the seed
+guarantees forever, not a migration that runs once. So the surviving sentence is: **the lazy seed
+heals exactly one row, the Archive fixture, and nothing else.**
+
+**Two names the 2026-11-13 amendment cites are now dead, both re-measured 2026-12-01 — and both were
+TRUE the day they were written.** `get_board_seeds_the_five_default_stages_once` and
+`fresh_database_gets_the_three_new_columns_from_schema_and_seeds_five` both existed in the tree at
+`c55f68cf` (2026-11-14), the commit that wrote this amendment; `git grep -c "fn
+get_board_seeds_the_five_default_stages_once" c55f68cf -- src-tauri` and the same for the second name
+each print **1**. They went stale by RENAME, not by invention:
+`12854f94` (2026-11-24) renamed the second to
+`fresh_database_gets_every_gated_column_from_schema_and_seeds_five`, and this change renamed both —
+to `get_board_seeds_the_five_default_stages_plus_the_archive` and
+`fresh_database_gets_every_gated_column_from_schema_and_seeds_six`. **Locate these by
+`grep -rn "fn get_board_seeds\|fn fresh_database_gets" src-tauri/src`, never by a remembered string** —
+the roster has moved under this section's prose twice in seven weeks and a quoted name is exactly the
+thing that rots. (ADR 0124 records the second name as one that "no such test" exists for; that is true
+of ITS spelling, `…_from_a_schema_and_seeds_five` — "from **a** schema" — which has never been in
+`src-tauri/`, and false of the spelling this section and 0107 actually print. Either way the rule is
+the same, and it is the rule `docs/agents/test-counts-and-splits.md` gives: name a test to grep for,
+not a line or a memory.)
+
+**What the six are, stated plainly for the next reader who touches this:** `DEFAULT_STAGES` is still
+`[(&str, &str, Option<&str>); 5]` — backlog / research / approved / doing / done, `research` the only
+Skill-bearing entry, `on_enter` still OUT of the tuple so the DDL's `DEFAULT 'none'` stays the single
+source of that value. The sixth slug `archive` is seeded by a sibling function and is deliberately NOT
+a sixth tuple entry: a tuple entry is inserted only at ZERO rows, so every existing Space would keep
+living without the column, which is the failure ADR 0124 was written to prevent. **A future reader who
+"corrects" the tuple to six re-breaks it.**
 
 ## 6. A card cannot show its state or attachments; Sessions and cost now can — was #174
 

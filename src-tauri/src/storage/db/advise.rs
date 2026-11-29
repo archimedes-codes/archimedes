@@ -110,6 +110,7 @@
 
 use rusqlite::{params, Connection};
 
+use super::archive::is_archive_slug;
 use super::rows::{stage_row_from, STAGE_COLUMNS};
 use super::session_card::card_of_session_on;
 use super::workflow_runs::ChainStop;
@@ -250,6 +251,10 @@ fn decide(
             task_id: None,
             space_path: None,
             already_launched: false,
+            // No destination, so nothing is arrived at and nothing can start. Every
+            // `advance: false` arm says `false` for this same reason — the field is
+            // about a DESTINATION, and a refusal has none.
+            starts_nothing: false,
         });
     };
     let task_id = card.task_id.clone();
@@ -343,6 +348,7 @@ fn decide(
             task_id: Some(task_id),
             space_path: Some(space_path),
             already_launched,
+            starts_nothing: false,
         });
     }
 
@@ -373,6 +379,7 @@ fn decide(
             task_id: Some(task_id),
             space_path: Some(space_path),
             already_launched,
+            starts_nothing: false,
         });
     }
 
@@ -410,6 +417,7 @@ fn decide(
             task_id: Some(task_id),
             space_path: Some(space_path),
             already_launched,
+            starts_nothing: false,
         });
     }
 
@@ -457,6 +465,7 @@ fn decide(
             task_id: Some(task_id.clone()),
             space_path: Some(space_path.clone()),
             already_launched,
+            starts_nothing: false,
         });
     };
 
@@ -509,6 +518,7 @@ fn decide(
             task_id: Some(task_id),
             space_path: Some(space_path),
             already_launched,
+            starts_nothing: false,
         });
     }
 
@@ -533,6 +543,17 @@ fn decide(
         task_id: Some(task_id),
         space_path: Some(space_path),
         already_launched,
+        // THE ONLY ARM `starts_nothing` CAN BE `true` ON — and the reason it is a read
+        // of the destination row rather than a slug comparison somewhere downstream:
+        // this is the one arm that HAS a destination. Every other arm answers
+        // `advance: false` with `destination: None`, so there is no column arriving at
+        // which to start anything, and they all say `false`.
+        //
+        // The predicate is `is_archive_slug` and not a literal, so the Archive has one
+        // owner (`archive.rs`) here as everywhere else, and it is applied to `dest.slug`
+        // — the row this advice already carries — so the fact and the column it describes
+        // cannot be edited apart.
+        starts_nothing: is_archive_slug(&dest.slug),
     })
 }
 
@@ -590,6 +611,11 @@ fn not_automatic(
         task_id: Some(task_id.to_string()),
         space_path: Some(space_path.to_string()),
         already_launched: false,
+        // No destination on this arm either, so nothing is arrived at. Note this stays
+        // `false` even when the LAUNCHED column is the Archive — the field answers a
+        // question about the destination, and a card that never left the Archive has no
+        // destination to ask about.
+        starts_nothing: false,
     }
 }
 

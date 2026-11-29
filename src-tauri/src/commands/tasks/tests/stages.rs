@@ -148,15 +148,13 @@ fn delete_stage_refusals_reach_the_wire_naming_what_was_refused() {
         "the refusal names the Stage whose graph leads here, got `{message}`"
     );
 
-    // Refusal 3: the last column.
+    // Refusal 3: the last column. ADR 0124 moved this arm out of reach on a board that has been
+    // READ — the Archive is seeded on every read and refuses to be deleted, so a read board never
+    // drops below two columns. `create_stage` does not seed, so a hand-made column on an untouched
+    // Space really can be the only row, and that is the board this refusal still guards.
     let solo = "/cmd-stage/solo";
-    db.get_board(solo).expect("seed a second board");
     db.create_stage(solo, "only", "Only", None)
         .expect("create_stage");
-    for slug in ["backlog", "research", "approved", "doing", "done"] {
-        db.delete_stage(solo, slug, Some("only"))
-            .expect("empty the seeded columns into `only`");
-    }
     let err = board_call(Ok::<_, String>(db.delete_stage(solo, "only", None)))
         .expect_err("the last column is not deletable");
     assert_eq!(err.kind(), "not_found");

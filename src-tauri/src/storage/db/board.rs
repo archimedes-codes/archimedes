@@ -40,6 +40,9 @@ impl Db {
     /// the board pays nothing and no migration writes for every existing Space.
     /// The count-check and the five inserts share ONE lock with the board read
     /// that follows, so two first-reads of the same Space cannot both seed.
+    /// The seed then inserts ADR 0124's Archive fixture OUTSIDE that count check,
+    /// so a Space that already had the five gains the sixth on THIS read — the
+    /// first time the lazy seed has ever healed an existing board.
     pub fn get_board(&self, space_path: &str) -> Result<Vec<StageWithTasks>, BoardError> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         seed_default_stages(&mut guard, space_path)?;

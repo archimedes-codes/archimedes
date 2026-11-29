@@ -71,6 +71,10 @@ function advice(over: Partial<AdvanceAdvice> = {}): AdvanceAdvice {
     taskId: "tsk_1",
     spacePath: "/w/alpha",
     alreadyLaunched: false,
+    // The tenth key. `false` is the ordinary value — every destination but the
+    // Archive starts a Session — and the guard refuses a payload that lost the key,
+    // so a fixture that omitted it would be refused by its own subject.
+    startsNothing: false,
     ...over,
   };
 }
@@ -126,8 +130,8 @@ describe("isAdvanceAdvice — the guard over a rawOutput.details payload", () =>
     }
   });
 
-  it("rejects a payload missing any one of the nine keys", () => {
-    // Nine keys, and `shape.rs` pins the set from Rust's side. Dropping the guard's
+  it("rejects a payload missing any one of the ten keys", () => {
+    // Ten keys, and `shape.rs` pins the set from Rust's side. Dropping the guard's
     // check on one of them means a payload that lost it downstream reads as a
     // well-formed advice and the caller branches on `undefined`.
     const keys = [
@@ -140,12 +144,36 @@ describe("isAdvanceAdvice — the guard over a rawOutput.details payload", () =>
       "taskId",
       "spacePath",
       "alreadyLaunched",
+      "startsNothing",
     ];
     for (const key of keys) {
       const partial: Record<string, unknown> = { ...advice() };
       delete partial[key];
       expect(isAdvanceAdvice(partial)).toBe(false);
     }
+  });
+
+  it("refuses an advice whose `startsNothing` is absent, and accepts one present as `false`", () => {
+    // THE TENTH KEY, and the negative case is the only thing that makes the guard real:
+    // a check written as `a.startsNothing !== false` would pass every test above.
+    //
+    // WHY ABSENCE MUST BE A REFUSAL rather than a shrug to `undefined`: Task 5's
+    // chain reads this field to decide whether arriving at the destination starts a
+    // Session. A payload that lost the key downstream would otherwise be honoured, and
+    // for the ONE destination where it matters — the Archive — the failure is a
+    // freshly launched Session inside a column whose whole meaning is "this is
+    // finished". Refusing the advice stops the chain; that is the safe direction.
+    //
+    // `false` is the ordinary value (every non-Archive destination, and every
+    // refusal), so the accepting arm is pinned right beside it.
+    const without: Record<string, unknown> = { ...advice() };
+    delete without.startsNothing;
+    expect(isAdvanceAdvice(without)).toBe(false);
+    expect(isAdvanceAdvice({ ...advice(), startsNothing: false })).toBe(true);
+    expect(isAdvanceAdvice({ ...advice(), startsNothing: true })).toBe(true);
+    // And a non-boolean is not a boolean-shaped answer either.
+    expect(isAdvanceAdvice(malformed({ startsNothing: "no" }))).toBe(false);
+    expect(isAdvanceAdvice(malformed({ startsNothing: null }))).toBe(false);
   });
 
   it("rejects a key whose type is wrong", () => {
@@ -250,11 +278,39 @@ describe("readAdvanceAdvice — the frame decides", () => {
 
 describe("destinationOf — one row answers all four fields (ADR 0098)", () => {
   it("builds slug, label, onEnterSkill and promptPrefix from the single row", () => {
+    // `launches` is the FIFTH key and the only one NOT read from the row: Task 5 wires
+    // the advice's own `startsNothing` onto it (`!startsNothing`), because the
+    // executor's "arrive, do not start" field already exists and belongs to `SAVE_ONLY`.
+    // `false` is the ordinary value of `startsNothing`, so an ordinary destination
+    // launches — the key's presence is not the interesting case, its being `false` is.
     expect(destinationOf(advice())).toEqual({
       slug: "implement",
       label: "Implement",
       onEnterSkill: "implement",
       promptPrefix: "TDD first.",
+      launches: true,
+    });
+  });
+
+  it("carries `startsNothing` onto `launches`, so the Archive's destination starts nothing", () => {
+    // The whole of Task 5's wiring, at the seam that owns the destination shape. A
+    // destination built from an Archive advice says `launches: false`, which is what
+    // `launchTaskSession` reads to move the card and start no Session — and
+    // `createTaskFromDraft` already refuses to launch on the same field, so a
+    // save-only destination pointed at the Archive is covered by both paths.
+    expect(
+      destinationOf(
+        advice({
+          destination: stage({ slug: "archive", label: "Archive" }),
+          startsNothing: true,
+        }),
+      ),
+    ).toEqual({
+      slug: "archive",
+      label: "Archive",
+      onEnterSkill: "implement",
+      promptPrefix: "TDD first.",
+      launches: false,
     });
   });
 
@@ -267,6 +323,7 @@ describe("destinationOf — one row answers all four fields (ADR 0098)", () => {
       label: "Implement",
       onEnterSkill: null,
       promptPrefix: null,
+      launches: true,
     });
   });
 

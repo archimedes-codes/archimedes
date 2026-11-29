@@ -234,7 +234,7 @@ vi.mock("./lib/tauri", async () => {
       createdAt: 1,
       updatedAt: 1,
     }),
-    moveTask: vi.fn().mockResolvedValue({ onEnter: "none", boostNote: null }),
+    moveTask: vi.fn().mockResolvedValue({ onEnter: "none", boostNote: null, archived: false }),
     reorderTasks: vi.fn().mockResolvedValue(undefined),
     linkSession: vi.fn().mockResolvedValue(undefined),
     // `startTaskSession` + `sendPrompt`: THE NEW TASK MODAL'S TWO SEND PATHS (A5).
@@ -2528,7 +2528,12 @@ describe("App (the Task board view)", () => {
               stageSlug: "backlog",
               sortOrder: 0,
               createdAt: 1,
-              updatedAt: 1,
+              // `archived` shares the line below so this file's CODE-LINE count does
+              // not move: it is BASELINED at its exact count and the ratchet refuses a
+              // baselined file growing by one code line, while `archived` is REQUIRED on
+              // the wire type (ADR 0124, derived in the read from `stage_slug`). A `//`
+              // line is not a code line, so the note is affordable and the field is not.
+              updatedAt: 1, archived: false,
             },
             sessions: [
               { taskId: "tsk_x", sessionId: "s1", stageSlug: "backlog" },

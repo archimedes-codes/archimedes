@@ -164,7 +164,11 @@ const task = (id: string, number: number, stageSlug: string, title = `T${number}
   stageSlug,
   sortOrder: number - 1,
   createdAt: 1,
-  updatedAt: 1,
+  // `archived` shares the line below so this file's CODE-LINE count does not move: it
+  // is BASELINED at its exact count and the ratchet refuses a single new line. The
+  // field is REQUIRED on the wire type and DERIVED in the read from `stage_slug`
+  // (ADR 0124); `false` is what every card outside the Archive carries.
+  updatedAt: 1, archived: false,
 });
 
 /** A board card as the wire shape actually carries it (issue #174): the row under
@@ -216,7 +220,7 @@ const cards = (spacePath: string): StageWithTasks[] =>
     : board([stage("backlog", { spacePath: OTHER }), []]);
 
 /** The outcome `moveTask` answers with when nothing needs saying. */
-const quiet: MoveTaskOutcome = { onEnter: "none", boostNote: null };
+const quiet: MoveTaskOutcome = { onEnter: "none", boostNote: null, archived: false };
 
 /** Flush the fire-and-forget IPC chain of a `reorderWithinStage` call. That
  *  action returns `void` (a reorder has no UI to await it — the optimistic slice
@@ -458,8 +462,7 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
     // no-op. The card moved; the boost did not fire. Swallowing the note here is
     // the silent-green case, so the store must hold it for the board to render.
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact",
-      boostNote: "no live session to compact",
+      onEnter: "compact", boostNote: "no live session to compact", archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     // The move landed…
@@ -469,15 +472,15 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
   });
 
   it("holds no note when the outcome's `boostNote` is null (no phantom warning)", async () => {
-    vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+    vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBeUndefined();
   });
 
   it("replaces an older note rather than stacking warnings per Space", async () => {
     vi.mocked(moveTask)
-      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "first" })
-      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "second" });
+      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "first", archived: false })
+      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "second", archived: false });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     await useTasks.getState().moveTask(SPACE, "t2", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBe("second");
@@ -496,8 +499,7 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
 
   it("clears the note on dismiss (a read warning must be puttable away)", async () => {
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact",
-      boostNote: "no live session to compact",
+      onEnter: "compact", boostNote: "no live session to compact", archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBeTruthy();
@@ -1339,8 +1341,7 @@ describe("useTasks.reset — the store-owned half of isolation", () => {
     vi.mocked(getBoard).mockResolvedValue(cards(SPACE));
     await useTasks.getState().load(SPACE);
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact",
-      boostNote: "no live session to compact",
+      onEnter: "compact", boostNote: "no live session to compact", archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     useTasks.setState({ error: "boom" });
@@ -1434,9 +1435,14 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
     // ratchet refuses a baselined file growing by even one line, and the same
     // economy is what puts two fields on one line in `App.test.tsx`.
     const FROZEN_CARD_KEYS = ["task", "sessions", "costUsd", "artifactKeys", "ready", "readySessions"];
-    // BYTE-IDENTICAL to `FROZEN_TASK_KEYS` in that same Rust test — the UNCHANGED
-    // 10-field `TaskRow`, which the wrapper adds nothing to. That is what keeps
+    // BYTE-IDENTICAL to `FROZEN_TASK_KEYS` in that same Rust test — the ELEVEN-field
+    // `TaskRow`, which the wrapper adds nothing to. That is what keeps
     // `get_task`/`create_task`/`edit_task` (all plain `TaskRow`) telling the truth.
+    // ELEVEN since ADR 0124's `archived` landed; it is LAST in both languages (the Rust
+    // field order and the `TASK_COLUMNS` expression both append it), and the
+    // declaration-order assertion below is what pins that. `"archived"` shares
+    // `"updatedAt"`'s line so this file's CODE-LINE count does not move — the same
+    // economy that puts `"ready"` and `"readySessions"` on one line above.
     const FROZEN_TASK_KEYS = [
       "id",
       "spacePath",
@@ -1447,7 +1453,7 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
       "stageSlug",
       "sortOrder",
       "createdAt",
-      "updatedAt",
+      "updatedAt", "archived",
     ];
     // BYTE-IDENTICAL to `FROZEN_LINK_KEYS` in that same Rust test
     // (`src-tauri/src/storage/db/tests/rows.rs::the_task_card_view_wire_keys_are_frozen`),

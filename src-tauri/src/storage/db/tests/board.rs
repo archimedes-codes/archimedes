@@ -23,10 +23,16 @@ use super::support::*;
 // itself as STAYING THREE-VARIANT (it is the crate seam's type), and the board
 // needs two absence cases the seam has no business carrying.
 
-/// (lazy seeding) `get_board` on a Space with no stage rows inserts the FIVE
-/// defaults in `sort_order` order, and a SECOND call seeds nothing.
+/// (lazy seeding) `get_board` on a Space with no stage rows inserts the FIVE defaults plus the
+/// Archive fixture in `sort_order` order, and a SECOND call seeds nothing more.
+///
+/// SIX rows and not five, and the sixth arrives on EVERY read rather than only this one: the five
+/// are the SEED a Space gets once (the `count == 0` loop) and the Archive is a FIXTURE the seed
+/// guarantees forever (ADR 0124's `INSERT OR IGNORE` outside that loop). The second read below is
+/// what distinguishes the two — a sixth DEFAULT_STAGE would also produce six here, and would not
+/// survive the re-read assertion unchanged only in the sense that nothing would catch it.
 #[test]
-fn get_board_seeds_the_five_default_stages_once() {
+fn get_board_seeds_the_five_default_stages_plus_the_archive() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-stage-seed-", "scratch");
     let db = Db::open(&dir.join("t.db")).expect("db should open");
     let space = board_space("fresh");
@@ -51,9 +57,11 @@ fn get_board_seeds_the_five_default_stages_once() {
             ("approved", "Approved", 2, "none"),
             ("doing", "Doing", 3, "none"),
             ("done", "Done", 4, "none"),
+            ("archive", "Archive", 5, "none"),
         ],
-        "the five defaults, in sort_order, label = slug capitalised, on_enter at \
-         the DDL's DEFAULT 'none' (ADR 0107: the seeded `discuss` Stage is gone)"
+        "the five defaults plus ADR 0124's fixture column, in sort_order, label = slug \
+         capitalised, on_enter at the DDL's DEFAULT 'none' (ADR 0107: the seeded `discuss` \
+         Stage is gone; ADR 0124: the Archive is seeded, not migrated)"
     );
     let skills: Vec<(&str, Option<&str>)> = board
         .iter()
@@ -72,6 +80,7 @@ fn get_board_seeds_the_five_default_stages_once() {
             ("approved", None),
             ("doing", None),
             ("done", None),
+            ("archive", None),
         ],
         "ADR 0098: exactly the one launch column carries a Skill, and the seed \
          spells it (not a second copy of `on_enter`)"
@@ -88,13 +97,14 @@ fn get_board_seeds_the_five_default_stages_once() {
     let again = db.get_board(&space).expect("second get_board");
     assert_eq!(
         again.len(),
-        5,
-        "a second board read must NOT re-seed — the seed is lazy AND idempotent"
+        6,
+        "a second board read must NOT re-seed — the five-row seed is lazy AND idempotent, and \
+         the Archive's `INSERT OR IGNORE` is a no-op against `PRIMARY KEY (space_path, slug)`"
     );
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        5,
-        "still exactly five stage rows after two reads"
+        6,
+        "still exactly six stage rows after two reads"
     );
 }
 
@@ -341,6 +351,7 @@ fn get_board_groups_tasks_under_their_stage_in_stage_order() {
             ("approved", vec![]),
             ("doing", vec![]),
             ("done", vec!["one", "two"]),
+            ("archive", vec![]),
         ],
         "every stage appears (empty columns too), in sort_order, each carrying its own cards"
     );
@@ -1015,7 +1026,7 @@ fn reorder_tasks_persists_the_new_within_stage_order_in_one_pass() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-task-reorder-", "scratch");
     let db = Db::open(&dir.join("t.db")).expect("db should open");
     let space = board_space("reorder");
-    db.get_board(&space).expect("seed the five stages");
+    db.get_board(&space).expect("seed the six stages");
 
     // Three cards in `backlog` (the first stage, so `stage_slug: None` lands
     // them there) and two in `done`. The `done` pair is the control group: it
@@ -1291,7 +1302,7 @@ fn next_slugs_that_is_not_a_json_array_reads_as_unconfigured() {
         let board = db
             .get_board(&space)
             .expect("a bad cell must never blank the board");
-        assert_eq!(board.len(), 5, "the whole board still arrives for {junk:?}");
+        assert_eq!(board.len(), 6, "the whole board still arrives for {junk:?}");
         assert_eq!(
             board[0].stage.next_slugs, None,
             "`{junk:?}` reads as unconfigured, never as an error"

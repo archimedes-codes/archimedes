@@ -1,6 +1,8 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { ChevronsLeftRightIcon } from "lucide-react";
 import TaskCard, { type TaskCardProps } from "../TaskCard";
 import { EmptyListLine } from "../EmptyListLine";
+import { Button } from "../ui/button";
 import { cn } from "../lib/utils";
 import { useDragReorder } from "../../hooks/useDragReorder";
 import {
@@ -8,6 +10,7 @@ import {
   type DragCardHandlers,
   type DropTargetHandlers,
 } from "../../hooks/useDragCard";
+import { ARCHIVE_STAGE_SLUG } from "../../lib/archiveStage";
 import type { StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
 
 /**
@@ -19,8 +22,65 @@ import type { StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
  * column's card ids in THIS column's order, which is the slice `reorderTasks` writes
  * (`sort_order` is per-Space, so a slice spanning two columns would renumber a card
  * the user never dragged).
+ *
+ * ## THE CONDENSED ARM, and the one hazard it carries (ADR 0124)
+ *
+ * The **Archive** is a column a Space accumulates hundreds of cards in, and the owner
+ * asked for it "made condensed by default and click-to-expand". So this component has
+ * two arms and ONE set of hooks: `useDragReorder` and the `useState` sit above the
+ * branch and run unconditionally, and `ids` keeps reading the FULL `column.tasks`
+ * slice in BOTH arms. That is the hazard, and the rule that closes it: **the slice is
+ * always the truth; the arm only changes what renders.** An arm that handed the hook
+ * the rendered (collapsed, empty) slice would answer a reorder from a list that is not
+ * the column, and `reorderTasks` writes the slice INDEX as each card's stored
+ * `sort_order` — so a short list renumbers cards nobody dragged.
+ * `tasks/TaskColumn.test.tsx` pins it behaviourally (expand, drag one archived card
+ * onto its sibling, the whole slice comes back).
+ *
+ * THE OTHER THING THE STRIP MUST KEEP is the drop contract, and it is non-negotiable:
+ * `{...{[STAGE_COLUMN_ATTRIBUTE]: column.stage.slug}}` and `{...columnDrop}` stay on
+ * the collapsed root, because `useDragCard`'s hit test resolves a pointer over
+ * `document.querySelectorAll("[data-stage-slug]")`. A strip that rendered a plain
+ * button instead of the column would make the Archive invisible to a drag, and
+ * un-archiving by drag would die with it — silently, because every other drag test has
+ * no Archive on its board.
+ *
+ * DROP VERSUS EXPAND, and the choice is made rather than left open: **a drop into the
+ * Archive lands the card and leaves the column CONDENSED; the control is the only
+ * thing that opens it.** A card arriving is the archive doing its job, and a strip that
+ * sprang open on every arrival would undo the shrink on precisely the board with the
+ * most cards. The test that pins this is
+ * `TasksBoard.test.tsx > a card dropped on the condensed strip moves it into the
+ * Archive`, which asserts the write happened AND the strip is still condensed.
+ *
+ * The expand flag is `useState` in the component — the `ArchivedSection` shape — and it
+ * is NOT persisted: nothing in `src/` persists store state (`persist(` has zero hits,
+ * `zustand/middleware` zero), and a board layout the person cannot find a control for is
+ * worse than a strip that re-collapses on the next visit. `null` means "untouched"; a
+ * click is final for that Space's mount.
+ *
+ * ONE SPACE IS NOT ANOTHER. The flag is keyed on the Space the column belongs to, and
+ * the reason is a prop the board has to hand down: `TasksBoard` keys its columns by
+ * `stage.slug`, `App` mounts the board with no key and no Space prop, and the slug
+ * `archive` is identical across Spaces — so a Space switch re-renders THIS instance
+ * instead of mounting a new one, and an unkeyed flag opened every Space's Archive off
+ * the back of the one a person actually clicked. `tasks/TaskColumn.test.tsx` pins it by
+ * re-rendering one instance against two Spaces (a second `render()` gets a fresh
+ * `useState` and would pass on the broken code).
  */
+/** The count pill's recipe — ONE literal, because `slabFloatSeparation.test.ts`
+ *  censuses this file for exactly one `bg-background rounded-full` fill and the count
+ *  now renders in BOTH arms. The fill is the page step (`bg-background` measures
+ *  1.10/1.34 in Dracula, 1.11/1.28 in default-dark, 1.06/1.06 in default-light) because
+ *  it has to read against BOTH surfaces it can sit against — the column's `bg-panel` and
+ *  a card's `bg-card` — and `bg-chat` is 1.00 against `bg-card` in default-dark by
+ *  construction. The per-palette census is `src/lib/slabFloatSeparation.test.ts`; a
+ *  second literal here would read as a drifted pill, not as a shared recipe. */
+const COUNT_PILL =
+  "shrink-0 rounded-full bg-background px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle";
+
 export function TaskColumn({
+  spacePath,
   column,
   over,
   draggingTaskId,
@@ -33,6 +93,13 @@ export function TaskColumn({
   launchStepFor,
   onReorder,
 }: {
+  /** Which Space this column belongs to — the board's `activeSpacePath`.
+   *
+   *  NOT a store read, for the same reason every other fact on this list is handed in:
+   *  this column subscribes to nothing. It is here because the Archive's expand choice
+   *  is a fact ABOUT A SPACE and the component instance is not per-Space — see the
+   *  header's "THE EXPAND CHOICE IS PER SPACE". */
+  spacePath: string;
   column: StageWithTasks;
   /** The pointer is over THIS column with a card from another column in hand. */
   over: boolean;
@@ -92,6 +159,74 @@ export function TaskColumn({
   // board is the drift it exists to prevent.
   const reorder = useDragReorder({ ids, onReorder });
 
+  // ── THE CONDENSED ARM (ADR 0124). The flag is a `useState<boolean | null>` in the
+  // `ArchivedSection` shape and it sits ABOVE the branch, so both hooks run on every
+  // render whatever the arm decides; `null` is "untouched" and a click is final for
+  // this Space. The discriminator is the SLUG and nothing else — `rename_stage` writes
+  // `label` alone, so a column a person labelled "Archive" is user data and keeps its
+  // full column (`tasks/TaskColumn.test.tsx` pins that negative).
+  const isArchive = column.stage.slug === ARCHIVE_STAGE_SLUG;
+  // THE EXPAND CHOICE IS PER SPACE, and it is keyed rather than reset by an effect
+  // because the instance is NOT per-Space. `TasksBoard` keys its columns by
+  // `stage.slug` and `App` mounts the board with no key and no Space prop (the board
+  // reads `activeSpacePath` itself), and the slug `archive` is the SAME STRING in every
+  // Space — so switching Spaces RE-RENDERS this same instance and a `useState` that
+  // knows nothing about Spaces carried the previous Space's answer across. An effect
+  // that reset the flag on a Space change would fix the leak and cost a render, and it
+  // would make "back to the Space I expanded" collapse again; a map keyed on the Space
+  // costs one render only when the Space's own choice changes and keeps that answer.
+  //
+  // STILL COMPONENT STATE, NOT STORAGE — ADR 0124's "not persisted" rule is unchanged.
+  // Nothing here writes anywhere but this component, so a Space's choice dies with the
+  // board mount exactly as the strip's did before.
+  const [expandedBySpace, setExpandedBySpace] = useState<Record<string, boolean>>({});
+  const userChoice = isArchive ? (expandedBySpace[spacePath] ?? null) : null;
+  const setUserChoice = (next: boolean): void =>
+    setExpandedBySpace((current) =>
+      current[spacePath] === next ? current : { ...current, [spacePath]: next },
+    );
+  if (isArchive && userChoice !== true) {
+    // A `w-14` strip in place of the `w-72` column and its cards: the label, the SAME
+    // `{column.tasks.length}` the full column prints (a strip that hides its size is a
+    // mystery box), and the control that opens it. It wears the column's own fill and
+    // seam tokens so it reads as a narrow COLUMN on its neighbours' rung rather than as
+    // a control painted on the island, and it keeps the drop contract — see the header.
+    //
+    // A DROP ON THIS STRIP LANDS THE CARD AND LEAVES THE STRIP CONDENSED. That is the
+    // chosen behaviour, argued in the header and pinned by
+    // `TasksBoard.test.tsx > a card dropped on the condensed strip moves it into the
+    // Archive`; the control below is the only thing that opens the column.
+    return (
+      <div
+        {...{ [STAGE_COLUMN_ATTRIBUTE]: column.stage.slug }}
+        {...columnDrop}
+        data-testid={`task-column-${column.stage.slug}`}
+        data-over={over ? "true" : undefined}
+        className={cn(
+          "flex w-14 shrink-0 flex-col items-center gap-2 rounded-xl border border-card-border bg-panel p-2",
+          over && "border-brand bg-selected",
+        )}
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Expand Archive column"
+          aria-expanded={false}
+          title={`Expand the Archive (${column.tasks.length} archived)`}
+          className="shrink-0 text-foreground-subtlest hover:bg-surface-hover hover:text-foreground"
+          onClick={() => setUserChoice(true)}
+        >
+          <ChevronsLeftRightIcon className="size-4" />
+        </Button>
+        <span className="w-full truncate text-center text-ui-xs text-foreground-subtle">
+          {column.stage.label}
+        </span>
+        <span className={COUNT_PILL}>{column.tasks.length}</span>
+      </div>
+    );
+  }
+
   return (
     <div
       // The marker `useDragCard`'s hit test reads to resolve which column a pointer
@@ -124,16 +259,30 @@ export function TaskColumn({
         <span className="min-w-0 flex-1 truncate text-ui-base text-foreground-subtle">
           {column.stage.label}
         </span>
-        {/* The count is a COUNT and not a caption, so it gets a fill — and the
-            fill must differ from BOTH surfaces it can sit against (the column's
-            `bg-panel` and the card's `bg-card`) in EVERY palette, which is the
-            check `slabFloatSeparation.test.ts` now runs per palette. `bg-chat`
-            passed that in Dracula (1.22 / 1.21) and is 1.00 — invisible — against
-            `bg-card` in default-dark by construction, so the pill takes the page step:
-            `bg-background` measures 1.10/1.34, 1.11/1.28, 1.06/1.06. */}
-        <span className="shrink-0 rounded-full bg-background px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle">
-          {column.tasks.length}
-        </span>
+        {/* The count is a COUNT and not a caption, so it gets a fill — and the fill is
+            the shared `COUNT_PILL` recipe, which carries the per-palette reasoning and
+            is the ONE `bg-background rounded-full` literal this file owns (the count
+            renders in both arms; `slabFloatSeparation.test.ts`'s census counts that
+            literal, not the two render sites). */}
+        <span className={COUNT_PILL}>{column.tasks.length}</span>
+        {/* The Archive's collapse control — the SAME button as the strip's, in the
+            other state (`aria-expanded` flips, the name flips). ONE control per arm so
+            a test reading `queryByRole("button", { name: /Archive column/ })` gets one
+            match and a reader cannot mistake the pair for two affordances. */}
+        {isArchive && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Collapse Archive column"
+            aria-expanded={true}
+            title="Collapse the Archive"
+            className="shrink-0 text-foreground-subtlest hover:bg-surface-hover hover:text-foreground"
+            onClick={() => setUserChoice(false)}
+          >
+            <ChevronsLeftRightIcon className="size-4" />
+          </Button>
+        )}
         {/* The column's `on_enter` is what makes a kanban column more than a label, so
             it is visible rather than buried. */}
         {column.stage.onEnter !== "none" && (

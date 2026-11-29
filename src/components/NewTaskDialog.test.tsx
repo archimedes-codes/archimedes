@@ -108,6 +108,7 @@ const taskRow = (over: Partial<TaskRow> = {}): TaskRow => ({
   sortOrder: 0,
   createdAt: 1,
   updatedAt: 1,
+  archived: false,
   ...over,
 });
 
@@ -228,7 +229,7 @@ beforeEach(() => {
     archived: false,
   });
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
   vi.mocked(setSessionConfigOption).mockResolvedValue([]);
 });
 

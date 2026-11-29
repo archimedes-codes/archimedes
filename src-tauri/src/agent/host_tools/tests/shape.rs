@@ -58,8 +58,7 @@ async fn seeded(
     let dir = crate::test_support::ScratchDir::in_env_temp(prefix, "db");
     let db = Arc::new(Db::open(&dir.join("db.sqlite")).expect("a temp db opens"));
     let space = "/host-tools/shape";
-    db.get_board(space)
-        .expect("get_board seeds the five stages");
+    db.get_board(space).expect("get_board seeds the six stages");
     let task = db
         .create_task(space, "a card", Some("the body"), None)
         .expect("create_task");
@@ -108,7 +107,7 @@ fn details_of(result: &crate::agent::tools::ToolResult, verb: &str) -> Value {
 async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     let (_dir, db, task_id) = seeded("ht-shape-keysets-", true).await;
 
-    // `details.board[]` — the 11 keys of the fixture's one row.
+    // `details.board[]` — the 12 keys of the fixture's one row.
     let board = run(
         &db,
         None,
@@ -133,6 +132,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
             "createdAt",
             "updatedAt",
             "artifactKeys",
+            "archived",
         ]),
         "`details.board`'s row keys must be EXACTLY the fixture's — the frozen 40-key \
          tuple in toolDetailsRegistry.test.ts describes this payload"
@@ -162,8 +162,9 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
             "createdAt",
             "updatedAt",
             "artifactKeys",
+            "archived",
         ]),
-        "`details.task` (the `TaskDetail` arm) is the same 11 keys as a board row"
+        "`details.task` (the `TaskDetail` arm) is the same 12 keys as a board row"
     );
 
     // `details.moveOutcome` — all three, in the fixture's spelling.
@@ -253,11 +254,26 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
             "taskId",
             "spacePath",
             "alreadyLaunched",
+            "startsNothing",
         ]),
-        "`details.advanceAdvice` is EXACTLY the nine keys Task 4's `advanceAdvice.ts` \
+        "`details.advanceAdvice` is EXACTLY the ten keys Task 4's `advanceAdvice.ts` \
          guard is written against — the frozen 40-key producer tuple in \
          toolDetailsRegistry.test.ts describes this payload, and its field names are the \
          wire contract with the TypeScript wave"
+    );
+    // `startsNothing` is the fact the auto-advance chain launches on, and it is the
+    // one field on this payload that is DERIVED FROM THE DESTINATION rather than
+    // echoed from it. The fixture above advances `backlog → research` (the default
+    // board's fallback neighbour), so the honest value here is `false`: an ordinary
+    // column starts work when a card lands in it. The `true` arm is a destination in
+    // the Archive, and that is `mapping.rs`'s pin — it needs a graph edge pointing at
+    // the Archive, which the default board has none of.
+    assert_eq!(
+        details_of(&advised, "mark_done")["advanceAdvice"]["startsNothing"],
+        false,
+        "`backlog → research` is an ordinary column and an ordinary column starts a \
+         Session — a `true` here would mean the chain refuses to launch on every board \
+         in existence, which is the opposite of what this field is for"
     );
     // The nested row is a `StageRow` and its OWN key set is the 12 the `StageDto`
     // mirror declares — a ninth key on the advice is caught above, a drift inside the
@@ -311,6 +327,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
         "sortOrder",
         "createdAt",
         "updatedAt",
+        "archived",
     ]);
     assert_eq!(
         keys_of(&details_of(&created, "create_task")["task"]),
@@ -319,7 +336,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     );
     write_keys.sort();
     write_keys.dedup();
-    assert_eq!(write_keys.len(), 10, "the narrower arm is 10 keys, not 11");
+    assert_eq!(write_keys.len(), 11, "the narrower arm is 11 keys, not 12");
 }
 
 /// The key set of a JSON object, sorted, for the equality assertions above.

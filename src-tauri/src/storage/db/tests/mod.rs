@@ -73,6 +73,11 @@ mod artifacts;
 mod advise;
 mod advise_cost;
 mod advise_outcome;
+// The Archive is its own production sibling (`db/archive.rs`), so it gets its own same-named
+// child — the mirror rule names the file, not the verb. Its subject is the ONE slug a slug may
+// name (ADR 0124): the fixture column the seed inserts on every board read, the derived `archived`
+// read, and the two storage-side refusals that keep the fixture standing.
+mod archive;
 mod auto_guards;
 mod board;
 // The forward-reachability BFS (D8/D15) has its own child because its production

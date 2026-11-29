@@ -101,6 +101,15 @@ so both doors inherit it.
 - **A1** `list_board` calls `Db::list_tasks` (no seed) while `get_board` calls `Db::get_board` (seeds five
   stages). Deliberate and pinned (`fulcrum_seams.rs:1320-1325`). The model's `list_board` says "the board
   is empty" over a Space that shows five columns the moment a human opens it.
+  **Corrected 2026-11-28: the asymmetry stands and the count does not.** `list_board` still routes to
+  `Db::list_tasks`, which seeds nothing, while `Db::get_board` still calls `seed_default_stages` — so the
+  finding this bullet records is unchanged. What moved is the number: the board a human opens now shows
+  **SIX** columns, the five `DEFAULT_STAGES` entries plus ADR 0124's seeded **Archive stage**, which
+  `seed_default_stages` re-inserts on every board read from OUTSIDE its `count > 0` early return. "Seeds
+  five stages" was true of the tuple and false of the board the day the fixture landed. Re-measure with
+  `grep -n "DEFAULT_STAGES: \[" src-tauri/src/storage/db/stages.rs` (still `; 5]`) and
+  `grep -n "seed_archive_stage" src-tauri/src/storage/db/stages.rs` (one call, placed after the
+  `count == 0` guard so it runs on BOTH arms of it).
 - **A3** the `compact` boost fires only on the human drag; the seam hardcodes `note: None` (`db.rs:3677`).
   A model can move a card into a `compact` column and nothing compacts. ADR 0092's rule, not an oversight.
 - **A4** the human door can `Clear` a field; the seam cannot (R5).

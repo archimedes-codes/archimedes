@@ -164,6 +164,9 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   sortOrder: number - 1,
   createdAt: 1,
   updatedAt: 1,
+  // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
+  // and `false` is every card outside the Archive.
+  archived: false,
 });
 
 const card = (id: string, number: number, stageSlug: string): TaskCardView => ({
@@ -1267,5 +1270,56 @@ describe("the node panel's delete, and the picker that has no escape hatch", () 
       ),
     );
     expect(within(panel()).getByTestId("stage-slug-done")).toBeTruthy();
+  });
+});
+
+describe("the Archive node's delete refusal (ADR 0124)", () => {
+  // The refusal needs NO new surface, and this file is where that claim is pinned.
+  // `board_error_map.rs` rides `ArchiveUndeletable` on `NotFound` and re-spells its own
+  // sentence, because nothing on this side branches on a distinct wire `kind` for a
+  // board refusal — `store/tasks.ts` reverts on ANY rejection and renders `message`. So
+  // the person sees the ADR's own words in the panel's one error line, and a proactive
+  // disabled delete button would need a second TypeScript-side slug authority to say
+  // what the server already says. The node stays on screen: the refusal wrote nothing.
+  const archiveSeed = (): StageWithTasks[] => [
+    ...SEED,
+    { stage: stage("archive", { sortOrder: 3, label: "Archive" }), tasks: [] },
+  ];
+
+  it("a refused Archive delete leaves the node on screen and says it is a fixture column", async () => {
+    // The sentence is Rust's, verbatim from `board_error_map.rs`'s
+    // `BoardError::ArchiveUndeletable` arm — quoted here so a reword on either side
+    // reddens something. An EMPTY Archive takes the no-destination arm of
+    // `requestDelete`, so this is the click a person actually makes.
+    vi.mocked(deleteStage).mockRejectedValue({
+      kind: "not_found",
+      message: "stage archive is the Archive and cannot be deleted — it is a fixture column (ADR 0124)",
+    });
+    renderNode("archive", archiveSeed());
+    fireEvent.click(button("Delete archive"));
+    await waitFor(() =>
+      expect(errorLine()?.textContent).toContain(
+        "stage archive is the Archive and cannot be deleted",
+      ),
+    );
+    expect(errorLine()?.textContent).toContain("fixture column (ADR 0124)");
+    // The node is still there — the refusal is a refusal and not a delete.
+    expect(within(panel()).getByTestId("stage-slug-archive")).toBeTruthy();
+    expect(stageOf("archive")).toBeTruthy();
+  });
+
+  it("the refusal reaches the line through the store's error cell, not a second surface", async () => {
+    // ONE error surface in the panel (the shell's `IpcErrorLine`). Asserting the count
+    // is what keeps a future "proactive disabled button + its own caption" from
+    // becoming a second answer to "why did nothing happen".
+    vi.mocked(deleteStage).mockRejectedValue({
+      kind: "not_found",
+      message: "stage archive is the Archive and cannot be deleted — it is a fixture column (ADR 0124)",
+    });
+    renderNode("archive", archiveSeed());
+    expect(within(panel()).queryAllByRole("alert")).toHaveLength(0);
+    fireEvent.click(button("Delete archive"));
+    await waitFor(() => expect(errorLine()).toBeTruthy());
+    expect(within(panel()).queryAllByRole("alert")).toHaveLength(1);
   });
 });

@@ -133,12 +133,26 @@ export interface TaskLaunchCatalogs {
  *  [`launchTaskSession`], because a caller that reads `null` as a refusal will close a run
  *  another launch is standing on.
  *
+ *  `startedNothing` is the third answer, and it is the one that is NOT a refusal: the
+ *  destination said arriving here starts nothing (the Archive, ADR 0124 — and the same
+ *  field `SAVE_ONLY` carries), the move happened, and no Session was launched. It is
+ *  OPTIONAL, and that is measured rather than timid: every construction site already
+ *  returns a full literal, so making it required reddens nothing today — but the ~14
+ *  existing `{ sessionId, note }` literals in `taskLaunch*.test.ts` and
+ *  `workflowChain.test.ts` keep compiling only while it stays optional.
+ *  **Present-and-`true` is the only interesting value; absence means an ordinary
+ *  launch-or-refusal.** `workflowChain.finishLink` reads it FIRST for exactly that
+ *  reason: a `startedNothing` outcome has `sessionId: null` by construction, so a
+ *  caller that tests `sessionId` first records a benign ordering as `launch_refused`.
+ *
  *  `note` is a WARNING and never a failure — the Session started, the card exists.
  *  It is the "your Research column is gone" case, which is this repo's documented
  *  silent-green shape made visible: a configured effect that did not fire. */
 export interface TaskLaunchOutcome {
   sessionId: string | null;
   note: string | null;
+  /** The destination declared `launches: false`, so the move ran and no Session did. */
+  startedNothing?: boolean;
 }
 
 /** A create's outcome: the card the server wrote, plus what the launch did. */
@@ -278,29 +292,32 @@ export function resetTaskLaunchInFlight(): void {
  *  it too: a new card falls back to the board's FIRST column so a draft is never lost
  *  for want of a column.
  *
- *  `trusted` is D19's arm, and it keys on ONE of the two refusals below: an absent
- *  slice (NEVER LOADED) becomes a write rather than a note, because the caller is an
- *  auto-advance chain whose destination came from a `StageDto` Rust read out of the
- *  DATABASE, and a board slice is by construction not mounted in the window that
- *  settles (that is the defect that left `workflow_runs` holding zero rows). The
- *  SECOND refusal — a loaded slice that does not contain the slug, i.e. STALE — is
- *  deliberately NOT bypassed. It is the case `TaskDetailDialog` renders as a NOTE
- *  ("T3 stayed in `doing`") and not an error; collapsing the two would send that move
- *  to the server, where `Db::move_task` refuses it with `missing_stage` and the dialog
- *  shows a failure where it showed a note. No pin covers the note, so nothing would
- *  redden — hence this paragraph rather than one shared `absent` return. */
+ *  `trusted` WAS D19's arm and it is now unconditional, so the parameter is gone. Every
+ *  caller of `launchTaskSession` holds a `TaskLaunchDestination` — the `string` overload
+ *  that could arrive holding nothing has been deleted — so an absent slice always means
+ *  "the caller read this row out of the database and no board is mounted", which is the
+ *  slice-free WRITE and not a note.
+ *
+ *  The SECOND refusal — a loaded slice that does not contain the slug, i.e. STALE — is
+ *  deliberately NOT bypassed and is unchanged. It is the case `TaskDetailDialog` renders
+ *  as a NOTE ("T3 stayed in `doing`") and not an error; collapsing the two would send
+ *  that move to the server, where `Db::move_task` refuses it with `missing_stage` and the
+ *  dialog shows a failure where it showed a note. A loaded slice is a slice this window
+ *  can positively see is out of date, and no claim about a row can outrank that.
+ *  `taskLaunch.test.ts` pins the note. */
 function resolveStage(
   spacePath: string,
   task: TaskRow,
   destination: TaskLaunchDestination,
-  trusted = false,
 ): { slug: string | null; absent?: true; sliceFree?: true } {
   const wanted = destination.slug;
   const columns = useTasks.getState().boardsBySpace[spacePath];
-  // Absent board slice is "NEVER LOADED", not "no columns" — and neither proves a
-  // destination column exists, so a caller that holds no row of its own answers
-  // "cannot write it". Guessing is a refused write and an error line under a click that
-  // succeeded. A TRUSTED caller does hold a row: the advice's, read from the database.
+  // Absent board slice is "NEVER LOADED", not "no columns", and it does not prove the
+  // destination column exists. But every caller of this function holds a row read out of
+  // the DATABASE (`TaskLaunchDestination`, and the `string` overload that could arrive
+  // holding nothing is deleted), so the honest answer is the slice-free WRITE: the row is
+  // the evidence, and a board slice is by construction not mounted in the window an
+  // unattended chain settles in.
   if (columns === undefined) {
     // F5: A card ALREADY in the destination needs no move, and the same-slug guard used to
     // sit BELOW this early return, so the slice-free arm asked for a move it could not
@@ -317,19 +334,19 @@ function resolveStage(
     // lacks. The Session then starts on the `TaskRow` as held, which is the stage the card
     // is really in — exactly what the `<task stage>` block has to carry.
     //
-    // Gated on `trusted`, and the loaded arm's identical guard below is deliberately NOT
-    // lifted up here: a LOADED slice that lacks the column is the STALE case, and that one
-    // must keep its note even when the stored slug matches — `TaskDetailDialog` renders the
-    // note, and `workflowChain.finishLink` records it as `launch_refused`, both of which
-    // are the honest reading of a slice this window can positively see is out of date. Only
-    // the arm with NO slice to contradict changes.
-    if (trusted && task.stageSlug === wanted) return { slug: null };
+    // And the loaded arm's identical guard below is deliberately NOT lifted up here: a
+    // LOADED slice that lacks the column is the STALE case, and that one must keep its
+    // note even when the stored slug matches — `TaskDetailDialog` renders the note, and
+    // `workflowChain.finishLink` records it as `launch_refused`, both of which are the
+    // honest reading of a slice this window can positively see is out of date. Only the
+    // arm with NO slice to contradict changes.
+    if (task.stageSlug === wanted) return { slug: null };
     // `sliceFree` is the mode the MOVE needs, not just this function's answer: with no
     // slice, `useTasks.moveTask`'s default arm refuses ("No board loaded for this
     // Space.") and a refusal here is a throw and a `launch_refused` on a write that
     // would have succeeded. So the caller is told which arm it is in rather than
     // re-deriving it from the store a second time.
-    return trusted ? { slug: wanted, sliceFree: true } : { slug: null, absent: true };
+    return { slug: wanted, sliceFree: true };
   }
   // A loaded slice without the slug is STALE, and stale is never trusted (above). THE
   // ORDER OF THIS CHECK AND THE ONE BELOW IS NOW PINNED, not prose: `keeps the note for a
@@ -443,29 +460,51 @@ function shouldInlineSkill(
  * A rejection after the Session exists leaves the Session live and listed: that is
  * the honest outcome, and the user can retry from the sidebar row.
  *
- * ## The destination is a slug OR a row, and the difference is the D19 arm
+ * ## The destination is a ROW, and the row is the trust claim
  *
- * `toStageSlug` names the DESTINATION column, and it replaced a mode for the reason
+ * `destination` names the DESTINATION column, and it replaced a mode for the reason
  * ADR 0098 gives: the destination Stage IS the mode. Its row supplies the label the
  * instruction sentence names, the Skill the message loads, and the extra prompt the
  * message opens with — so the button a person clicked and the prompt that goes out
  * cannot disagree about what that column means.
  *
- *  - Pass a **`string`** (every board surface) and the row is read from the
- *    `boardsBySpace` slice the board renders. No slice → the move is skipped and the
- *    launch reports the skip in its `note`. That is right for a click: the person is
- *    standing in front of a board that just changed under them.
- *  - Pass a **[`TaskLaunchDestination`]** (the auto-advance chain, both of its entry
- *    points) and the caller is declaring *I hold the row; there is no board here*.
- *    When the slice is absent the move still happens, through `taskMove`'s slice-free
- *    arm, because the row came out of the database and the slice is by construction
- *    unmounted in the window that settles. That is D19, and it is the reason
- *    `workflow_runs` held zero rows while 456 Sessions ran.
+ *  - A **[`TaskLaunchDestination`]** (the auto-advance chain, both of its entry points,
+ *    and both hand-clicked doors) is the caller declaring *I hold the row; there is no
+ *    board here*. When the slice is absent the move still happens, through `taskMove`'s
+ *    slice-free arm, because the row came out of the database and the slice is by
+ *    construction unmounted in the window that settles. That is D19, and it is the
+ *    reason `workflow_runs` held zero rows while 456 Sessions ran. A board surface that
+ *    holds a row it read from the slice makes the same claim truthfully: the slice-free
+ *    arm it unlocks is unreachable when a slice IS loaded, and the STALE case (a loaded
+ *    slice lacking the column) is still refused and still noted.
  *
- * It is ONE parameter with two shapes rather than a destination plus a `trusted:
- * boolean`, because two arguments can disagree: a `true` beside a slug the caller has
- * no row for would be exactly the invented-Skill launch this module refuses. A row
- * either is held or it is not.
+ * THE PARAMETER USED TO BE `string | TaskLaunchDestination`, and the `string` arm is
+ * GONE. A bare slug meant "read the row off the board slice", which is right for a
+ * click and was right for every click once — but under that signature it also derived
+ * `supplied === null` (the old body spelled it `typeof toStageSlug === "string" ? null :
+ * toStageSlug`), and `supplied` is the ONLY thing the `launches === false` arm reads,
+ * because `launches` is what the CALLER declared and not a column field this module may
+ * rebuild. So a bare slug aimed at the Archive started a Session INSIDE the Archive: no
+ * type error, no test failure, no note. Measured at this HEAD before the change — `{ sessionId: "s",
+ * startedNothing: undefined }` for `launchTaskSession(SPACE, task, "archive", …)` against
+ * a board that holds an `archive` column.
+ *
+ * `supplied` is a REQUIRED `TaskLaunchDestination` now, so it is never `null` and never a
+ * slug: the arm below reads `supplied.launches` with NO optional chain — a `?.` there
+ * would read as a nullable the type forbids, which is the confusion this narrowing was
+ * meant to end. The shape is pinned at compile time by `taskLaunch.test.ts`'s
+ * `refuses a bare stage slug at the type level (the deleted overload)`.
+ *
+ * No production caller passed a bare slug any more (both board surfaces and both chain
+ * doors hand over the whole destination), which is exactly why the arm was a hole rather
+ * than a feature: a shape nobody uses, that a NEW caller can still reach by accident,
+ * with the worst available consequence. Deleting it turns that silent runtime hole into
+ * a compile error, which is the only kind of guard `tsc` can give here.
+ *
+ * It was ONE parameter with two shapes rather than a destination plus a
+ * `trusted: boolean`, on the argument that two arguments can disagree — and that
+ * argument survives the narrowing: a row either is held or it is not, and the type now
+ * says it is.
  *
  * When a slice IS loaded, the slice's row wins even for a supplied destination — the
  * existing behaviour, byte for byte, and the right ordering: a mounted board is a
@@ -475,31 +514,26 @@ function shouldInlineSkill(
 export async function launchTaskSession(
   spacePath: string,
   task: TaskRow,
-  toStageSlug: string | TaskLaunchDestination,
+  supplied: TaskLaunchDestination,
   catalogs: TaskLaunchCatalogs,
 ): Promise<TaskLaunchOutcome> {
-  // A supplied destination IS the trust claim (see the header), so `trusted` and
-  // `sliceFree` are derived from the argument's shape and cannot contradict it.
-  const supplied = typeof toStageSlug === "string" ? null : toStageSlug;
-  // Narrowed from `toStageSlug` directly rather than from `supplied`, which TS cannot
-  // correlate back to the argument's shape.
-  const wantedSlug = typeof toStageSlug === "string" ? toStageSlug : toStageSlug.slug;
+  // The parameter IS the trust claim (see the header): holding the row is the whole
+  // declaration, so `trusted` and `sliceFree` are no longer derived from an argument's
+  // SHAPE — there is only one shape, and it is the trusted one.
+  const wantedSlug = supplied.slug;
   const stage = useTasks.getState().boardsBySpace[spacePath]?.find(
     (c) => c.stage.slug === wantedSlug,
   )?.stage;
-  // Three readings, in this order, and each is the honest one for its case:
+  // Two readings, in this order, and each is the honest one for its case:
   //  - the SLICE's row: what the board on screen renders, and what a click meant;
   //  - else the SUPPLIED row: the `StageDto` Rust read from the database, which is the
-  //    whole reason this launch can happen with nothing mounted;
-  //  - else a Skill-less destination labelled with the slug. That is not a shrug, it is
-  //    the only honest reading: the label fallback is the same one the detail modal's
-  //    stage line uses ("we could not name it" is a different claim from "it has no
-  //    column"), and `onEnterSkill: null` means we never invent a Skill for a row we
-  //    cannot read. `resolveStage` then answers `absent` for the same slice, so the
-  //    caller sees the skipped-column note rather than a Session launched on an invented
-  //    Skill. `promptPrefix` follows the same rule for the same reason: no row, no text
-  //    — the field is the COLUMN's prose, and a message cannot be framed by a cell
-  //    neither the slice nor the caller supplied.
+  //    whole reason this launch can happen with nothing mounted.
+  //
+  // There used to be a THIRD — a Skill-less destination labelled with the slug, for a
+  // caller that held neither. It is gone because the caller always holds a row now, and
+  // a fallback nothing can reach is not a guard, it is a second answer waiting to be
+  // wrong. The label/skill/prefix it invented-by-absence were the same reading
+  // `resolveStage`'s `absent` arm already refuses to launch on.
   //
   // This is the read that makes the Stage editor's "extra prompt" field mean
   // something: it is the same `boardsBySpace` slice the board renders, so the text a
@@ -507,20 +541,14 @@ export async function launchTaskSession(
   // second owner and no fetch. What it deliberately does NOT do here is decide
   // anything about auto-advance — the advice decided it, and this module's job ends at
   // "the prefix reaches the message".
-  const destination: TaskLaunchDestination =
-    (stage
-      ? {
-          slug: wantedSlug,
-          label: stage.label,
-          onEnterSkill: stage.onEnterSkill,
-          promptPrefix: stage.promptPrefix,
-        }
-      : supplied) ?? {
-      slug: wantedSlug,
-      label: wantedSlug,
-      onEnterSkill: null,
-      promptPrefix: null,
-    };
+  const destination: TaskLaunchDestination = stage
+    ? {
+        slug: wantedSlug,
+        label: stage.label,
+        onEnterSkill: stage.onEnterSkill,
+        promptPrefix: stage.promptPrefix,
+      }
+    : supplied;
   const refusal = missingSkill(destination, catalogs);
   if (refusal !== null) throw refusal;
   // Guarded on the CARD id and not per-destination: launching two buttons against one
@@ -578,7 +606,6 @@ export async function launchTaskSession(
       spacePath,
       task,
       destination,
-      supplied !== null,
     );
     let note: string | null = null;
     if (slug !== null) {
@@ -610,6 +637,36 @@ export async function launchTaskSession(
       }
     } else if (absent) {
       note = missingColumnNote(task, destination.slug);
+    }
+    // ── THE DESTINATION SAID ARRIVING HERE STARTS NOTHING (ADR 0124).
+    //
+    // The move above has definitely happened by now — and that is the arm's whole
+    // position: it sits AFTER the `landed !== slug` throw, because a refused move is a
+    // failure whatever the destination intended, and softening it here would report an
+    // archive that never happened (`launchTaskSession`'s throw is what makes
+    // `workflowChain.finishLink` record `launch_refused`). It sits BEFORE
+    // `startAndSendLinked`, because a Session running against a card the person just
+    // filed in the Archive is the one thing the feature exists to prevent.
+    //
+    // It reads `supplied` and NOT the resolved `destination`, and that is the whole
+    // subtlety. When a board slice is mounted, `launchTaskSession` rebuilds the
+    // destination from the slice's row — correct for the three fields that go into the
+    // MESSAGE (label, Skill, extra prompt: a mounted board is a fresher read, the
+    // documented precedence) and wrong for this one, because `launches` is not a column
+    // field a person edits. It is what the CALLER declared, so it survives the rebuild
+    // by being read off the declaration. `SAVE_ONLY` reaches this arm through the same
+    // line as the Archive does: one mechanism, three users — `SAVE_ONLY`, the Auto-chain
+    // (whose `launches` comes from Rust's `startsNothing`), and the destination
+    // `lib/workflowGraph` builds for a hand-clicked pill or step button that resolves to
+    // the Archive. All three hand it in as the destination parameter; that is what every
+    // launch surface passes, and it is the reason the bare-slug overload is gone rather
+    // than merely unused.
+    //
+    // `note` travels with the answer. A `launches: false` destination whose column the
+    // loaded slice lacks says both true things — nothing started, and the column this
+    // Space does not have — rather than dropping the warning the caller already earned.
+    if (supplied.launches === false) {
+      return { sessionId: null, note, startedNothing: true };
     }
     // The block must carry the stage the card is ACTUALLY in at the moment the
     // Session starts, not the one the modal read when it painted. After a launch into

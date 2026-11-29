@@ -51,6 +51,7 @@
 
 use rusqlite::params;
 
+use crate::storage::db::archive::ARCHIVE_SLUG;
 use crate::storage::db::{ChainStop, Db, StageRow};
 use crate::storage::{DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS};
 
@@ -216,8 +217,10 @@ fn a_claim_in_an_auto_column_answers_a_destination_row_with_no_board_ever_opened
     let stages = db.list_stages(&space).expect("list_stages");
     assert_eq!(
         stages.len(),
-        5,
-        "the five seeded columns are there with no board open and no slice in this test"
+        6,
+        "the five seeded columns AND ADR 0124's Archive are there with no board open and no \
+         slice in this test — `create_task`'s seed runs the Archive insert on the same path the \
+         five run on, so the no-slice proof now reads six rows"
     );
 }
 
@@ -946,28 +949,37 @@ fn a_space_with_no_bookkeeping_row_is_bounded_by_the_fallbacks() {
 ///
 /// The reachable path is `delete_stage` against a `tasks` table with no production
 /// delete verb (ADR 0090): a card can outlive most of its board's columns.
+///
+/// SINCE ADR 0124 THE SURVIVOR IS THE ARCHIVE, and the route changed because the floor did. The
+/// Archive is seeded on every read and refuses to be deleted, so the smallest board a Space that
+/// has ever been opened can hold is ONE column — the Archive itself — and every other column can be
+/// emptied into it. The previous version of this test emptied the board into a hand-made `research`
+/// column and asserted one survivor; with the Archive also present that leaves TWO, so the fixture
+/// now collapses the board into the fixture column, which is both the shape the test names and the
+/// only one-column board the product can now produce.
 #[test]
 fn a_board_with_one_column_resolves_no_destination() {
     let (_dir, db, space, task_id) = fixture("adv-one-column");
     claim(&db, "s-orphan", &task_id, "backlog");
 
-    // Empty the board to one column. `delete_stage` refuses a column that holds cards
-    // and refuses the LAST column, so the card is relocated as it goes.
+    // Empty the board to the Archive alone. `delete_stage` refuses a column that holds cards and
+    // refuses the Archive, so the card rides into the Archive as the last column goes.
     for slug in ["done", "doing", "approved"] {
         db.delete_stage(&space, slug, None)
             .expect("delete a column holding no cards");
     }
-    db.delete_stage(&space, "backlog", Some("research"))
+    db.delete_stage(&space, "backlog", Some(ARCHIVE_SLUG))
         .expect("relocate the card, then delete its column");
-    // The frozen lane still names the deleted `backlog`; point it at the survivor so
-    // this case pins the ONE-COLUMN board and not the gone-column arm, which has its
-    // own test below.
-    relink(&db, &task_id, "s-orphan", "research");
-    set_auto(&db, &space, "research", true);
+    db.delete_stage(&space, "research", Some(ARCHIVE_SLUG))
+        .expect("the last ordinary column empties into the Archive too");
+    // The frozen lane still names the deleted `backlog`; point it at the survivor so this case
+    // pins the ONE-COLUMN board and not the gone-column arm, which has its own test below.
+    relink(&db, &task_id, "s-orphan", ARCHIVE_SLUG);
+    set_auto(&db, &space, ARCHIVE_SLUG, true);
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
         1,
-        "one column survives — `delete_stage` refuses the last"
+        "one column survives — the Archive, which `delete_stage` refuses to remove"
     );
 
     let a = advice(&db, "s-orphan", None, None);

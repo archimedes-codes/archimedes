@@ -383,10 +383,42 @@ pub struct TaskRow {
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Is this card in the Archive? DERIVED in the read —
+    /// `(stage_slug = 'archive') AS archived` is the eleventh entry of
+    /// [`TASK_COLUMNS`] — and deliberately NOT a stored column (ADR 0124). Both
+    /// spellings that would store it were measured and refused: a `STORED`
+    /// generated column cannot be added to an existing table at all (`cannot add a
+    /// STORED column`), and an `AFTER UPDATE OF stage_slug` trigger would be this
+    /// repo's first `TRIGGER` among 22 column-add `gate()`s, plus a backfill, plus
+    /// schema-pin tests meeting a row type they have never read — all bought for a
+    /// fact the read can compute. The consequence that matters: there is no FOURTH
+    /// writer to forget, and `tasks.stage_slug` already has three
+    /// (`create_task`'s `INSERT`, `move_task`'s `UPDATE`, `delete_stage`'s bulk
+    /// relocation).
+    ///
+    /// NOT INDEXABLE, and that is accepted at board scale: a Space's cards arrive
+    /// through one `get_board`, so there is no `WHERE archived` this could make
+    /// cheap. If a Space ever holds enough archived cards for the scan to matter,
+    /// the answer is the table rebuild this ADR declined to pre-pay for, and it
+    /// will be a measured decision rather than a pre-emptive one.
+    ///
+    /// A `bool` and NOT an `Option<bool>`: the SQL expression is a comparison
+    /// against a `NOT NULL` column, so it cannot be NULL — there is no absent
+    /// state to represent, and an `Option` here would invent one (the same
+    /// argument `set_stage_auto`'s parameter makes for the `auto` flag).
+    pub archived: bool,
 }
 
 /// The ONE `tasks` SELECT list every read uses — see [`SESSION_COLUMNS`].
-pub(super) const TASK_COLUMNS: [&str; 10] = [
+///
+/// The eleventh entry is an EXPRESSION and not a column name, and it is LAST on
+/// purpose: `TASK_COLUMNS.join(", ")` is interpolated into three reads
+/// (`get_board`, `list_tasks`, `get_task`) and `task_row_from` reads positions
+/// `0..=10`, so appending is the only edit that moves no existing index — the same
+/// convention `STAGE_COLUMNS` followed for `next_outcomes` and the board's link
+/// statement followed for `ready`. See [`TaskRow::archived`] for why the value is
+/// derived here rather than stored on the row (ADR 0124).
+pub(super) const TASK_COLUMNS: [&str; 11] = [
     "id",
     "space_path",
     "number",
@@ -397,9 +429,15 @@ pub(super) const TASK_COLUMNS: [&str; 10] = [
     "sort_order",
     "created_at",
     "updated_at",
+    // The slug string appears here AND in `ARCHIVE_SLUG`, and that duplication is
+    // real — SQLite cannot interpolate a Rust `const` into a `CREATE TABLE`. What
+    // keeps the two honest is a VALUE comparison,
+    // `the_derived_archived_expression_and_the_slug_const_agree`, not a source-text
+    // grep (AGENTS.md: a pin that passes on the broken thing is worse than no pin).
+    "(stage_slug = 'archive') AS archived",
 ];
 
-pub(super) const TASK_ROW_FIELDS: usize = 10;
+pub(super) const TASK_ROW_FIELDS: usize = 11;
 // Compile-time arity tie ONLY — see SESSION_ROW_FIELDS for the honest scope.
 const _: [(); TASK_COLUMNS.len()] = [(); TASK_ROW_FIELDS];
 
@@ -420,6 +458,13 @@ pub(super) fn task_row_from(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         sort_order: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        // The DERIVED Archive flag — the only entry in this ladder that is not a
+        // column of the table. `get::<_, i64>` rather than `get::<_, bool>`: SQLite
+        // answers a comparison with an INTEGER, and this is the same runtime
+        // conversion `session_row_from` applies to `archived`/`is_subagent`. A DDL
+        // change that made the expression non-numeric is a loud
+        // `InvalidColumnType`, not a silent mis-map.
+        archived: row.get::<_, i64>(10)? != 0,
     })
 }
 
@@ -730,6 +775,13 @@ pub struct AdvanceAdvice {
     /// cost can never trip a ceiling, so the close would hand the chain a fresh
     /// ceiling allowance).
     pub already_launched: bool,
+    /// Does arriving at [`Self::destination`] start a Session? `false` for exactly one destination,
+    /// the **Archive stage**: a card can land there through the Auto-chain, but a column whose whole
+    /// meaning is "this is finished" must not answer by starting work on it. Derived HERE, from the
+    /// destination row, and not in TypeScript — `advise.rs`'s header records what a second decider
+    /// costs. `true` for every other column, so this changes nothing for every board that has no
+    /// Archive edge.
+    pub starts_nothing: bool,
 }
 
 /// One named **Task artifact** (issue #180, spec §1, ADR 0100): a markdown
@@ -784,7 +836,8 @@ pub struct ArtifactMeta {
     pub bytes: usize,
 }
 
-/// What a `move_task` reports: the destination stage's `on_enter`.
+/// What a `move_task` reports: the destination stage's `on_enter`, and whether the
+/// destination is the Archive.
 ///
 /// Lives HERE rather than in `commands/tasks.rs` (which the plan sketched it in)
 /// because `Db::move_task` is what reads `on_enter` inside its own lock — and
@@ -797,6 +850,17 @@ pub struct MoveOutcome {
     /// write. The storage layer never acts on it: running a compaction needs
     /// the `SessionManager`, which lives in the command layer.
     pub on_enter: String,
+    /// Does this destination ARCHIVE the card — and with it every Session linked to it? A FACT,
+    /// never an act: running the cascade needs the `SessionManager`, which `storage` cannot name
+    /// (`storage` never names `crate::agent` — `db/advise.rs`'s header records it as measured).
+    ///
+    /// The two facts are INDEPENDENT, and the code must not read one from the other: a column can
+    /// be `auto` and named `archive` by a person who drew the edge, and both effects should then
+    /// fire. `on_enter` stays the boost's discriminator and this stays the archive's, because
+    /// `on_enter` means "what boost runs on entry" and ADR 0124 refused to widen it into a
+    /// lifecycle act (that was the rejected fourth-value option, whose reasoning names `fresh`
+    /// already sitting in the column inert).
+    pub archives: bool,
 }
 
 // ── The board DTOs the HOST TOOLS answer with (ADR 0102 / issue #183 D1) ──────
@@ -857,6 +921,17 @@ pub struct BoardRow {
     /// that the content costs a second call is what keeps one board read from
     /// putting the whole corpus in one tool result.
     pub artifact_keys: Vec<String>,
+    /// Is this card in the Archive? The storage row's DERIVED value
+    /// (`TaskRow::archived`, the eleventh entry of [`TASK_COLUMNS`]) carried across
+    /// the lossy-twin rule — the storage [`TaskRow`] is NOT passed through this arm
+    /// (`exec/mod.rs` and `exec/board.rs` state that rule in full), so a new field on
+    /// the storage row has to be RE-STATED at both mapping literals or it silently
+    /// never crosses the wire.
+    ///
+    /// This is what makes the owner's "always included, no `include_archived`
+    /// argument" honest: a model reading the board can tell an archived card from a
+    /// live one without asking, and nothing has to be told to look.
+    pub archived: bool,
 }
 
 /// One card AS THE `get_task` HOST TOOL ANSWERS IT: [`TaskRow`] plus the artifact
@@ -880,6 +955,10 @@ pub struct TaskDetail {
     pub updated_at: i64,
     /// As on [`BoardRow`]: required, and never the document.
     pub artifact_keys: Vec<String>,
+    /// As on [`BoardRow`]: the storage row's derived value, re-stated at this
+    /// mapping literal because the lossy-twin rule means the storage [`TaskRow`]
+    /// never crosses this boundary whole.
+    pub archived: bool,
 }
 
 /// One card's move AS THE `move_task` HOST TOOL ANSWERS IT — the WIDER answer

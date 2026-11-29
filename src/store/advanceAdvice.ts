@@ -116,10 +116,17 @@ function isDestinationRow(v: unknown): v is StageDto {
 
 /** Runtime guard for a value that claims to be an [`AdvanceAdvice`].
  *
- *  Checks all NINE keys `shape.rs` pins from Rust's side. Absence is a refusal and
+ *  Checks all TEN keys `shape.rs` pins from Rust's side. Absence is a refusal and
  *  not a `undefined`-tolerant shrug: every caller branches on these fields, and a
  *  payload that lost one downstream would otherwise be read as a well-formed advice
- *  with an `undefined` where a decision should be. */
+ *  with an `undefined` where a decision should be.
+ *
+ *  `startsNothing` is the tenth, and its absence is the one refusal with a real cost
+ *  behind it: Task 5's chain reads it to decide whether arriving at the destination
+ *  starts a Session, so honouring a payload that lost the key could launch a Session
+ *  inside the Archive. Refusing stops the chain, which is the safe direction. It is a
+ *  `boolean` and NOT `boolean | null` — `false` is the ordinary value, so there is no
+ *  absent state for a consumer to mishandle. */
 export function isAdvanceAdvice(v: unknown): v is AdvanceAdvice {
   if (typeof v !== "object" || v === null) return false;
   const a = v as Record<string, unknown>;
@@ -138,7 +145,8 @@ export function isAdvanceAdvice(v: unknown): v is AdvanceAdvice {
     isStringOrNull(a.taskId) &&
     "spacePath" in a &&
     isStringOrNull(a.spacePath) &&
-    typeof a.alreadyLaunched === "boolean"
+    typeof a.alreadyLaunched === "boolean" &&
+    typeof a.startsNothing === "boolean"
   );
 }
 
@@ -201,9 +209,21 @@ export function readAdvanceAdvice(update: AcpSessionUpdate): AdvanceAdvice | nul
  *  every future arm that carries a row for its own reasons an instruction to launch.
  *
  *  All four fields come from the one row (ADR 0098), so the move, the Skill token and
- *  the extra prompt cannot name three different columns. `launches` is left unset:
- *  that field belongs to the New Task modal's save-only button, and an advice that
- *  says `advance: true` means launch. */
+ *  the extra prompt cannot name three different columns.
+ *
+ *  `launches` is the fifth field and the only one NOT read from the row: it comes from
+ *  the advice's own `startsNothing`, inverted. Task 3 computes that in Rust from the
+ *  DESTINATION row (and only from it — it stays `false` when the column being LEFT is
+ *  the Archive), and Task 5 needs it at the executor, which already has a field for
+ *  "arrive, do not start": the one `SAVE_ONLY` uses. So the wire fact rides the field
+ *  that already means it rather than becoming a sixth key or a second argument two
+ *  arguments that can disagree. `!advice.startsNothing` is the whole wiring, and it
+ *  means a save-only destination pointed at the Archive is covered twice over —
+ *  `createTaskFromDraft` already refuses to launch on `launches === false`.
+ *
+ *  The inversion is deliberate on `false` being the ordinary value: an advice about
+ *  every column a board can lead you to says `startsNothing: false` and therefore
+ *  `launches: true`, which is what every existing destination means by absence. */
 export function destinationOf(advice: AdvanceAdvice): TaskLaunchDestination | null {
   if (!advice.advance) return null;
   const row = advice.destination;
@@ -213,6 +233,7 @@ export function destinationOf(advice: AdvanceAdvice): TaskLaunchDestination | nu
     label: row.label,
     onEnterSkill: row.onEnterSkill,
     promptPrefix: row.promptPrefix,
+    launches: !advice.startsNothing,
   };
 }
 

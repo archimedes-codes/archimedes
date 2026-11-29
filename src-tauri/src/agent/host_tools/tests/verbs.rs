@@ -24,8 +24,7 @@ async fn seeded(prefix: &str) -> (crate::test_support::ScratchDir, Arc<Db>, Stri
     let dir = crate::test_support::ScratchDir::in_env_temp(prefix, "db");
     let db = Arc::new(Db::open(&dir.join("db.sqlite")).expect("a temp db opens"));
     let space = "/host-tools/verbs";
-    db.get_board(space)
-        .expect("get_board seeds the five stages");
+    db.get_board(space).expect("get_board seeds the six stages");
     let task = db
         .create_task(space, "a card", Some("the body"), None)
         .expect("create_task");

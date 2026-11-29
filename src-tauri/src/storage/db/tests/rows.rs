@@ -291,7 +291,7 @@ fn task_row_from_maps_the_select_const_columns_in_order() {
          columns — a column added to the const list without a matching field in \
          task_row_from is the drift this guard exists to catch"
     );
-    const EXPECTED_TASK_COLUMNS: [&str; 10] = [
+    const EXPECTED_TASK_COLUMNS: [&str; 11] = [
         "id",
         "space_path",
         "number",
@@ -302,6 +302,7 @@ fn task_row_from_maps_the_select_const_columns_in_order() {
         "sort_order",
         "created_at",
         "updated_at",
+        "(stage_slug = 'archive') AS archived",
     ];
     assert_eq!(
         TASK_COLUMNS.as_slice(),
@@ -320,6 +321,13 @@ fn task_row_from_maps_the_select_const_columns_in_order() {
     );
     assert_eq!(got.spec_path, None);
     assert_eq!(got.stage_slug, "backlog");
+    assert!(
+        !got.archived,
+        "the DERIVED eleventh column reads `false` for a card in `backlog` — it is \
+         `(stage_slug = 'archive') AS archived` computed by the SELECT, not a stored \
+         flag, so this assertion is what proves the ladder reads position 10 and not a \
+         column of the table"
+    );
 }
 
 /// (the mapper drift guard for `stages`) the same shape as the task one.
@@ -502,8 +510,12 @@ fn the_task_card_view_wire_keys_are_frozen() {
         "ready",
         "readySessions",
     ];
-    // The TS mirror of these TEN is `export interface TaskRow` in the same file.
-    const FROZEN_TASK_KEYS: [&str; 10] = [
+    // The TS mirror of these ELEVEN is `export interface TaskRow` in the same file.
+    // `archived` is the eleventh and it is LAST, matching the Rust field order and the
+    // `TASK_COLUMNS` expression appended last — the TS-side mirror test
+    // (`src/store/tasks.test.ts`) pins this list's DECLARATION order too, so a name
+    // added anywhere but the end reddens that file and not this one.
+    const FROZEN_TASK_KEYS: [&str; 11] = [
         "id",
         "spacePath",
         "number",
@@ -514,6 +526,7 @@ fn the_task_card_view_wire_keys_are_frozen() {
         "sortOrder",
         "createdAt",
         "updatedAt",
+        "archived",
     ];
     // The TS mirror of these THREE is `export interface TaskSessionRow` in the
     // SAME file (`src/lib/tauri/types.ts`), spelled byte-identically by its
@@ -534,6 +547,7 @@ fn the_task_card_view_wire_keys_are_frozen() {
             sort_order: 0,
             created_at: 0,
             updated_at: 0,
+            archived: false,
         },
         sessions: vec![TaskSessionRow {
             task_id: "tsk_frozen".to_string(),
@@ -576,7 +590,7 @@ fn the_task_card_view_wire_keys_are_frozen() {
     expected_task_keys.sort_unstable();
     assert_eq!(
         task_keys, expected_task_keys,
-        "`task` is the UNCHANGED 10-field `TaskRow` in camelCase — the wrapper adds \
+        "`task` is the UNCHANGED eleven-field `TaskRow` in camelCase — the wrapper adds \
          nothing to it, which is what keeps get_task/create_task/edit_task honest"
     );
 

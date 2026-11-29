@@ -30,6 +30,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: CREATED,
     updatedAt: UPDATED,
+    archived: false,
     ...overrides,
   };
 }

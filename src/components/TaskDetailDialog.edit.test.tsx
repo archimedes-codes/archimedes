@@ -69,6 +69,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_600_000,
+    archived: false,
     ...overrides,
   };
 }
@@ -170,7 +171,7 @@ beforeEach(() => {
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
 
   vi.mocked(editTask).mockImplementation(async (id, title, body, specPath) =>
     taskRow({
@@ -430,7 +431,11 @@ describe("TaskDetailDialog — Stage switching", () => {
 
   it("a boostNote renders as a role=status line in the Properties column", async () => {
     seedBoard(taskRow(), [column("doing", "In Progress")]);
-    vi.mocked(moveTask).mockResolvedValue({ onEnter: "compact", boostNote: "No live session" });
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "compact",
+      boostNote: "No live session",
+      archived: false,
+    });
     renderHarness();
     fireEvent.click(within(dialog()).getByRole("combobox", { name: "Stage" }));
     fireEvent.click(await screen.findByRole("option", { name: "In Progress" }));

@@ -82,6 +82,33 @@ impl From<BoardError> for TasksError {
             BoardError::LastStage { slug } => TasksError::NotFound(format!(
                 "stage {slug} is this space's last column and cannot be deleted"
             )),
+            // ADR 0124's fixture refusal, riding `NotFound` with the Stage refusals above it and
+            // re-spelling its own sentence for the same reason every arm here does: nothing
+            // branches on a distinct `kind` for a board refusal — `store/tasks.ts` reverts its
+            // optimistic paint on ANY rejection kind and renders `message` — so a new wire string
+            // would be one more no reader reads. The sentence names the FORCED reason (the seed
+            // re-inserts, so a permitted delete would revive the column silently), which is the
+            // whole answer a person deleting the column needs: it is not a bug, it is a fixture.
+            BoardError::ArchiveUndeletable { slug } => TasksError::NotFound(format!(
+                "stage {slug} is the Archive and cannot be deleted — it is a fixture column \
+                 (ADR 0124)"
+            )),
+            // ADR 0124's Archive door for a MODEL, re-spelled for the reason every arm
+            // here gives: nothing branches on a distinct `kind` for a board refusal, so a
+            // new wire string would be one more no reader reads. It rides `NotFound` with
+            // the two move refusals above it — the Strict arm and the forward arm — for the
+            // same reason they do.
+            //
+            // Unlike the forward arm below, this one is NOT a path a person can take: it
+            // fires only for `MoveAuthor::Model`, and the IPC command passes
+            // `MoveAuthor::Person`. It exists because the match is exhaustive over an enum
+            // storage grows, and `commands/tasks/tests/board.rs`'s
+            // `both_archive_refusals_map_to_the_wire_with_the_storage_sentence_untouched`
+            // compares THIS copy against `BoardError`'s `Display`, because a re-spelled
+            // sentence with no pin is a sentence that drifts green.
+            BoardError::ArchiveMoveRefused { task_id, to } => TasksError::NotFound(format!(
+                "cannot move {task_id} to {to}: only a person may move a card into the Archive"
+            )),
             BoardError::StageSlugTaken { slug, available } => TasksError::NotFound(format!(
                 "a stage with slug {slug} already exists in this space \
                  (valid slugs: {available})"

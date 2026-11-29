@@ -63,9 +63,13 @@
 //! both compile, one file speaking two dialects does not.
 //!
 //! What the storage layer does NOT do, and this layer therefore must: run a
-//! stage's `on_enter` boost. Compacting needs the `SessionManager`, and `Db`
-//! cannot name it — which is why `Db::move_task` returns the destination's
-//! `on_enter` and the compaction happens HERE (spec §5).
+//! stage's `on_enter` boost, and run the Archive cascade. Compacting needs the
+//! `SessionManager`, and `Db` cannot name it — which is why `Db::move_task` returns the
+//! destination's `on_enter` and the compaction happens HERE (spec §5). The cascade is the
+//! same boundary with a second act on the other side of it: `Db::move_task` answers
+//! `archives` and `Db::delete_stage` answers the ids it relocated, and
+//! [`archive_cascade`] is what turns each of those facts into flagged Sessions, because
+//! flagging and closing needs the `SessionManager` too.
 //!
 //! `start_task_session` (A4, spec §3) is the one command that needs BOTH managed
 //! types: the `SessionManager` to start the Session and the `Db` to record the
@@ -81,11 +85,15 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::State;
 
+use crate::agent::worker::manager::WorkerManager;
 use crate::agent::{debuglog, EventSink, SessionError, SessionInfo, SessionManager, TasksError};
 use crate::storage::{
-    AdvanceAdvice, AdvanceVerdict, Artifact, ArtifactMeta, AutoGuards, Db, FieldPatch, MoveAuthor,
-    StageRow, StageWithTasks, TaskNumberRow, TaskRow, TaskSessionRow,
+    AdvanceAdvice, AdvanceVerdict, Artifact, ArtifactMeta, AutoGuards, BatchingPersistence, Db,
+    FieldPatch, MoveAuthor, StageRow, StageWithTasks, TaskNumberRow, TaskRow, TaskSessionRow,
 };
+
+mod archive_cascade;
+use archive_cascade::{archive_linked_sessions, archive_relocated_cards};
 
 /// What a `move_task` reports: the destination stage's `on_enter`, plus — only
 /// when this layer owed the caller a boost it could not deliver — why.
@@ -106,6 +114,31 @@ pub struct MoveTaskOutcome {
     /// `None` when nothing was owed, or when the boost was requested. A NOTE,
     /// never a failure: the card moved either way.
     pub boost_note: Option<String>,
+    /// Did this move ARRIVE in the Archive — and so cascade, archiving every
+    /// Session linked to the card and closing the live ones? A RECORD of an act
+    /// this layer already performed ([`archive_cascade`]), never an offer: the
+    /// cascade is not the caller's to opt out of, and `false` on a move that
+    /// merely left the Archive is the arm that touches no Session at all.
+    ///
+    /// THE ARRIVAL FACT, and nothing else — `MoveOutcome::archives` copied through,
+    /// which is `stage_slug == 'archive'` on the slug the write landed on. It is
+    /// deliberately NOT read off the cascade: that answer counts the LINK ROWS the flag
+    /// ran through, so it is `0` for a card that did arrive and has no linked Session
+    /// (`task_sessions` has no FK on `task_id` and a card created without a Session is
+    /// the ordinary case for the column), and `0` again if the flag step panicked. Both
+    /// would have made this field deny a card that is sitting in the Archive, against
+    /// its own name and against `src/lib/tauri/types.ts`'s mirror of it. The count is a
+    /// diagnostic and reaches the debug log instead.
+    ///
+    /// The consequence the one TS reader sees: `taskMove.ts`'s
+    /// `if (outcome.archived) refreshArchivedRows()` now also fires on a zero-link
+    /// arrival, which is one extra history read of rows that are already correct —
+    /// cheaper than a flag that means something other than its name.
+    ///
+    /// INDEPENDENT of `onEnter`, exactly as `MoveOutcome::archives` is independent
+    /// of `MoveOutcome::on_enter`: a column can be `auto` and named `archive` by a
+    /// person who drew the edge, and then both effects fire.
+    pub archived: bool,
 }
 
 /// The sentence for a `compact` stage that had nothing to compact.
@@ -462,8 +495,9 @@ fn handoff_instructions(from_stage: Option<&str>, to_stage: &str) -> String {
     )
 }
 
-/// The board for one Space: the five default stages seed lazily on this read
-/// (spec §2), so opening a board is what creates a Space's columns.
+/// The board for one Space: the five default stages and ADR 0124's Archive fixture
+/// seed lazily on this read (spec §2), so opening a board is what creates a Space's
+/// columns — and what heals the Archive into a Space that predates the fixture.
 #[tauri::command]
 pub async fn get_board(
     state: State<'_, Arc<Db>>,
@@ -640,17 +674,59 @@ pub async fn edit_task(
 /// Move a card to another column, then run that column's `on_enter`.
 ///
 /// The write happens first and alone (one lock, one read of the destination —
-/// `Db::move_task`); the boost is this layer's job because the boost needs the
-/// `SessionManager`, which storage cannot name.
+/// `Db::move_task`); the boost and the Archive cascade are this layer's job because both
+/// need the `SessionManager`, which storage cannot name.
 #[tauri::command]
 pub async fn move_task(
     state: State<'_, Arc<Db>>,
     sm: State<'_, Arc<SessionManager>>,
+    // The two the Archive cascade needs beside the manager: the batching decorator
+    // `set_session_archived_core` flushes through, and the `WorkerManager` whose registry
+    // answers "is this Session running?" — the same pair `commands/history.rs`'s own
+    // Archive command takes, and both managed in `lib.rs`.
+    batched: State<'_, Arc<BatchingPersistence>>,
+    wm: State<'_, Arc<WorkerManager>>,
     space_path: String,
     task_id: String,
     to_stage: String,
 ) -> Result<MoveTaskOutcome, TasksError> {
-    let db = state.inner().clone();
+    move_task_inner(
+        state.inner(),
+        sm.inner(),
+        batched.inner(),
+        wm.inner(),
+        &space_path,
+        &task_id,
+        &to_stage,
+    )
+    .await
+}
+
+/// [`move_task`]'s testable core (the [`start_task_session_inner`] /
+/// [`edit_task_core`] precedent — `tauri::State` has no public constructor, so the
+/// command is one call and everything the wire does is reachable from a `#[tokio::test]`).
+///
+/// THREE effects, in this order, and the order is load-bearing:
+///
+///  1. read the FROM stage and the card's links — BEFORE the write erases the first;
+///  2. the move, one lock, one read of the destination;
+///  3. the two INDEPENDENT post-acts: the `compact` boost when `onEnter` says so, and the
+///     Archive cascade when the destination is the Archive.
+///
+/// Step 3's two arms are independent and neither is derived from the other — a column can
+/// be `auto` and named `archive` by the person who drew the edge, and then both fire — and
+/// BOTH run after step 2's `spawn_blocking` has returned, which is the module rule: the
+/// move's storage guard is dropped by then, and the `&self` `Db` verbs the cascade calls
+/// would otherwise HANG rather than fail.
+pub(crate) async fn move_task_inner(
+    db: &Arc<Db>,
+    sm: &Arc<SessionManager>,
+    batched: &Arc<BatchingPersistence>,
+    wm: &Arc<WorkerManager>,
+    space_path: &str,
+    task_id: &str,
+    to_stage: &str,
+) -> Result<MoveTaskOutcome, TasksError> {
     // The FROM stage must be read BEFORE the write erases it, and the links with
     // it — that pair is what `pick_compact_target` chooses against. It is a
     // separate lock from the move's, and that is fine: the numbering invariant
@@ -658,7 +734,7 @@ pub async fn move_task(
     // feeds a note cannot corrupt it.
     let (from_stage, links): (Option<String>, Vec<TaskSessionRow>) = {
         let db_read = db.clone();
-        let task_id_read = task_id.clone();
+        let task_id_read = task_id.to_string();
         board_call(
             tauri::async_runtime::spawn_blocking(move || {
                 let from_stage = db_read.get_task(&task_id_read)?.map(|task| task.stage_slug);
@@ -669,13 +745,13 @@ pub async fn move_task(
         )?
     };
     let outcome = {
-        let db_move = db;
-        let space_move = space_path;
-        let task_move = task_id;
+        let db_move = db.clone();
+        let space_move = space_path.to_string();
+        let task_move = task_id.to_string();
         // Cloned, not moved: `to_stage` is read again below for the handoff
         // sentence, and the sentence must name the stage the card actually
         // landed in — the same string, validated by the write.
-        let stage_move = to_stage.clone();
+        let stage_move = to_stage.to_string();
         board_call(
             tauri::async_runtime::spawn_blocking(move || {
                 // `MoveAuthor::Person`, and it is the door that makes it that and
@@ -688,19 +764,38 @@ pub async fn move_task(
         )?
     };
 
+    // The second effect, beside the first and NOT instead of it: arriving in the Archive
+    // archives the card's Sessions. The cascade's ANSWER is now a diagnostic and not the
+    // definition of the field below it — it counts the LINK ROWS the flag ran through, so
+    // reading the field off it made a card that did arrive and had nothing linked report
+    // the opposite of the truth, and a card whose flag step panicked report it too. The
+    // field is the ARRIVAL FACT from storage; the count goes to the debug log, where a
+    // support log is grepped by id, which is the same reason the cascade's own failures
+    // are logged with the id in them.
+    if outcome.archives {
+        let flagged = archive_linked_sessions(db, batched, wm, sm, &links).await;
+        debuglog::log(&format!("archive cascade: {flagged} link(s) for {task_id}"));
+    }
+
     // The destination slug for the handoff sentence is the one the CALLER
     // supplied: `move_task` validated it against this Space's `stages` rows
     // before writing, so naming it is naming a stage that exists. A slug is what
     // a stage is addressed by below this layer, so the text is accurate whether
     // or not the row's `label` differs from it.
     let boost_note = if outcome.on_enter == "compact" {
-        compact_linked_session(&sm, from_stage.as_deref(), &to_stage, &links).await
+        compact_linked_session(sm, from_stage.as_deref(), to_stage, &links).await
     } else {
         None
     };
     Ok(MoveTaskOutcome {
         on_enter: outcome.on_enter,
         boost_note,
+        // The ARRIVAL FACT, straight from storage, and NOT a reading of the cascade
+        // above: `outcome.archives` is `is_archive_slug(to_stage)` evaluated on the
+        // slug the write landed on, so the field answers the question its name asks
+        // ("did this move arrive in the Archive?") on every arm — including the one
+        // with no linked Session, and the one where the flag step panicked.
+        archived: outcome.archives,
     })
 }
 
@@ -805,10 +900,13 @@ pub async fn task_numbers(state: State<'_, Arc<Db>>) -> Result<Vec<TaskNumberRow
 //
 // The board's columns stop being frozen data. Six verbs edit a Stage row, and one
 // per-Space flag decides whether the graph those rows describe is advice or a
-// rule. All eight take ONLY `Arc<Db>` — none of them starts or compacts a Session,
-// so none of them needs `Arc<SessionManager>`, and the file's "two entries need a
-// second managed type" note stays true of `move_task` and `start_task_session`
-// alone.
+// rule. SEVEN of the eight take ONLY `Arc<Db>` — none of them starts or compacts a
+// Session, so none of them needs `Arc<SessionManager>`. The eighth is
+// [`delete_stage`], which grew the `SessionManager`, the `BatchingPersistence` and the
+// `WorkerManager` with ADR 0124's Archive cascade: relocating a column's cards INTO the
+// Archive archives their Sessions, and that act needs all three. The file's "entries
+// needing a second managed type" note is therefore true of `move_task`,
+// `start_task_session` and `delete_stage` — three, not the two it originally named.
 
 /// Add a column to one Space's board.
 ///
@@ -1087,23 +1185,83 @@ pub async fn reorder_stages(
 /// NEVER a `move_task` per card — `move_task` reads the destination's `on_enter`
 /// and the boost happens in THIS layer, so reusing it here would fire one
 /// compaction per card as a side effect of deleting a column (spec §4.1 spells the
-/// asymmetry out because reusing the verb reads like good deduplication). That is
-/// also why this command returns `()` and not an outcome: there is no
-/// `MoveOutcome` to report, by design.
+/// asymmetry out because reusing the verb reads like good deduplication).
+///
+/// THE VERB STILL RETURNS `()` TO THE WIRE, AND THAT IS NOT WHAT IT DOES. It returns
+/// `()` because there is no `MoveOutcome` to report — the relocation deliberately never
+/// runs a destination's `on_enter`, so the payload a `move_task` would answer with does
+/// not exist here, and `store/tasks.ts` has one shape for a delete and one for a drag.
+/// What it does internally is the Archive cascade: storage answers the ids the bulk
+/// `UPDATE` moved (only its own `WHERE` knows the set), and when those cards landed in
+/// the Archive every Session linked to any of them is flagged archived and the live ones
+/// are closed ([`archive_relocated_cards`]). An act with nothing to report is still an
+/// act, and a `()` that hid it would be the silent-green shape this repo keeps
+/// documenting — so the ids are consumed here rather than mapped away.
+///
+/// The cascade is NOT a per-card `move_task` and cannot become one: it flags and closes,
+/// it never reads an `on_enter`, so the five-compactions bug stays impossible. That is
+/// what `the_relocation_does_not_call_move_task` guards, and it stays green because the
+/// cascade reaches the cards through `Db::task_sessions`, not through the move verb.
 #[tauri::command]
 pub async fn delete_stage(
     state: State<'_, Arc<Db>>,
+    sm: State<'_, Arc<SessionManager>>,
+    batched: State<'_, Arc<BatchingPersistence>>,
+    wm: State<'_, Arc<WorkerManager>>,
     space_path: String,
     slug: String,
     relocate_to: Option<String>,
 ) -> Result<(), TasksError> {
-    let db = state.inner().clone();
-    board_call(
+    delete_stage_inner(
+        state.inner(),
+        sm.inner(),
+        batched.inner(),
+        wm.inner(),
+        &space_path,
+        &slug,
+        relocate_to.as_deref(),
+    )
+    .await
+}
+
+/// [`delete_stage`]'s testable core (the [`start_task_session_inner`] /
+/// [`move_task_inner`] precedent — `tauri::State` has no public constructor, so the two
+/// statements the wire runs are reachable from a `#[tokio::test]` only if they live here:
+/// the storage verb, and the cascade its relocated ids feed.
+///
+/// The CASCADE is what makes this worth a core rather than a bare delegation: an
+/// implementation that answered `Ok(())` and dropped `relocated` on the floor would keep
+/// every storage test green, keep `the_relocation_does_not_call_move_task` green, and
+/// archive nothing.
+pub(crate) async fn delete_stage_inner(
+    db: &Arc<Db>,
+    sm: &Arc<SessionManager>,
+    batched: &Arc<BatchingPersistence>,
+    wm: &Arc<WorkerManager>,
+    space_path: &str,
+    slug: &str,
+    relocate_to: Option<&str>,
+) -> Result<(), TasksError> {
+    // Cloned TWICE rather than moved: the cascade below needs an `Arc<Db>` of its own, and
+    // it must run AFTER this closure returns — the delete's storage lock has to be
+    // released before the cascade's `&self` reads, because the mutex is not reentrant.
+    let db_cascade = db.clone();
+    let db_delete = db_cascade.clone();
+    let space_move = space_path.to_string();
+    let slug_move = slug.to_string();
+    let relocate_move = relocate_to.map(str::to_string);
+    let relocated = board_call(
         tauri::async_runtime::spawn_blocking(move || {
-            db.delete_stage(&space_path, &slug, relocate_to.as_deref())
+            db_delete.delete_stage(&space_move, &slug_move, relocate_move.as_deref())
         })
         .await,
-    )
+    )?;
+    // AFTER the hop, so the delete's storage lock is released — the cascade's link read
+    // calls `&self` `Db` verbs and the connection mutex is not reentrant. Empty unless
+    // the destination was the Archive, which is what makes this call free on every other
+    // relocation.
+    archive_relocated_cards(&db_cascade, batched, wm, sm, relocated).await;
+    Ok(())
 }
 
 /// The Strict-workflow opt-in (ADR 0099): does this Space's transition graph BIND

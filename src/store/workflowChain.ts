@@ -5,6 +5,7 @@ import type { AdvanceAdvice, StopReason, TaskRow } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 import {
   destinationOf,
+  isAdvanceAdvice,
   REASON_ALREADY_ADVANCED,
   sentenceFor,
 } from "./advanceAdvice";
@@ -340,6 +341,52 @@ const UNKNOWN_SENTENCE =
   "The auto-advance chain stopped: the advance verb refused to advance the card and " +
   "gave a reason this build does not recognise (`unknown`). The card stays where it is.";
 
+/** Ask the decider, and REFUSE a payload this build cannot read.
+ *
+ *  The ONE door both chain arms walk through, and its whole job is to put the same
+ *  runtime check on this door that the other door already had. The claim path
+ *  (`taskLaunch.consumeAdvanceAdvice`) reads its advice out of a frame through
+ *  `advanceAdvice.readAdvanceAdvice`, which runs `isAdvanceAdvice` — ten keys, absence
+ *  is a refusal. This module used to call `workflowAdvanceAdvice` and hand the result
+ *  straight to `destinationOf`, and the wrapper is a bare `invoke<AdvanceAdvice>`: a
+ *  generic, not a check. `tsc` therefore promises a shape nobody verifies, and
+ *  `destinationOf` computes `launches: !advice.startsNothing` — `!undefined` is `true`,
+ *  so a payload that lost the tenth key LAUNCHED A SESSION INSIDE THE ARCHIVE. That is
+ *  the exact outcome `advanceAdvice.ts`'s `isAdvanceAdvice` header says refusing the
+ *  field exists to protect, and guarding the claim door does not cover it: the two
+ *  doors read two different carriers (an ACP frame vs. a command reply) and neither
+ *  one's guard can see the other.
+ *
+ *  WHY THROW RATHER THAN RETURN `null`. Both call sites already have a documented
+ *  answer to "the advice call failed", and it is not a third answer invented here:
+ *   - the ordinary arm's header says a REJECTION PROPAGATES — this side cannot know
+ *     whether the step landed, so it will not invent a `stop_reason` for a write it
+ *     did not read, and it will not move a card on an answer it never saw;
+ *   - the non-finishing arm reads one field (`alreadyLaunched`) inside a `try` whose
+ *     fallback is the OLD unconditional close, because a run this side could not read
+ *     is a run it must leave closed rather than leak into the next chain.
+ * An unreadable payload is the same epistemic state as a failed call, so both arms get
+ * the behaviour they already document. A `null` return would instead need a NEW branch
+ * at each site, and the one at the ordinary arm would sit beside the `sentenceFor`
+ * `unknown` stop and the `alreadyLaunched` gate — three refusal shapes for one cause,
+ * which is the drift this file's header is written against.
+ *
+ * `unknown` is the parameter type the predicate wants and the honest type of an
+ * `invoke` reply; the payload is deliberately NOT cast first. */
+async function askAdvanceAdvice(
+  sessionId: string,
+  costDeltaUsd: number | null,
+): Promise<AdvanceAdvice> {
+  const payload: unknown = await workflowAdvanceAdvice(sessionId, costDeltaUsd);
+  if (!isAdvanceAdvice(payload)) {
+    throw new Error(
+      "The advance advice for this Session came back in a shape this build cannot " +
+        "read, so the chain refused to obey it.",
+    );
+  }
+  return payload;
+}
+
 /** The chain step: settle in, advice obeyed, next link dispatched or run closed.
  *
  *  Every early return is a DIFFERENT reason and each is recorded with its own, so the
@@ -387,7 +434,7 @@ export async function advanceWorkflowChainOnSettle(
     let alreadyLaunched = false;
     let advice: AdvanceAdvice | null = null;
     try {
-      advice = await workflowAdvanceAdvice(settle.sessionId, costDeltaUsd);
+      advice = await askAdvanceAdvice(settle.sessionId, costDeltaUsd);
       alreadyLaunched = advice.alreadyLaunched;
     } catch (err) {
       console.error(
@@ -415,7 +462,12 @@ export async function advanceWorkflowChainOnSettle(
   // card on the strength of an answer it never saw. `sendLaunchMessage`'s `.catch` is the
   // one owner of that case and reports it the way this file reports everything else it
   // cannot rethrow — a line in the Session it failed in.
-  const advice = await workflowAdvanceAdvice(settle.sessionId, costDeltaUsd);
+  //
+  // AN UNREADABLE PAYLOAD REJECTS FOR THE SAME REASON: [`askAdvanceAdvice`] runs the
+  // claim door's ten-key predicate over the reply, because a bare `invoke<AdvanceAdvice>`
+  // is a generic and not a check, and a payload missing `startsNothing` would otherwise
+  // be read as `launches: true` — a Session inside the Archive.
+  const advice = await askAdvanceAdvice(settle.sessionId, costDeltaUsd);
 
   // ── 3. The instruction. `destinationOf` is the ONLY reading of `advance`: `advance` is
   // the authority and a row is never a proxy for it. It returns null for every
@@ -571,6 +623,36 @@ async function finishLink(
   };
   try {
     const outcome = await settle.launch(next);
+    // ── `startedNothing` IS READ FIRST, and the position is the whole point.
+    // The outcome carries `sessionId: null` BY CONSTRUCTION — nothing was started is
+    // what it means — so any arm that tests `sessionId` before this one records a
+    // benign ordering as `launch_refused`. That is not a cosmetic slip: `launch_refused`
+    // is the record's spelling of "this step could not do its job", and a card that
+    // moved into the Archive and correctly started no Session is the opposite of that.
+    // It is also the exact class of bug this file's header is full of (the guard-trip
+    // arm used to say "it was already being launched" for a launch that had finished).
+    //
+    // `chainEndsHere` is TRUE here whatever the column's `auto` flag says, and it does
+    // not have to be: the Archive is `auto = 0`, so the existing derivation already
+    // ends the chain, and a column that both starts nothing and continues the chain
+    // would be a chain with no next turn to fire. The sentence therefore does not read
+    // that flag — it names the destination and the reason, which is the truth of this
+    // outcome on its own terms.
+    //
+    // The `mayClose` gate is the same one the sibling arms keep: closing a run the
+    // claim path already stepped hands the next link a fresh `steps = 1` with
+    // `cost_usd` NULL, which is the spend bound failing open.
+    if (outcome.startedNothing === true) {
+      const sentence =
+        `The card moved to \`${next.label}\`, which archives it and starts nothing, ` +
+        "so the chain ends here (`manual`).";
+      if (mayClose) {
+        await stopChain(settle, advice, "manual", sentence);
+        return;
+      }
+      tellWhyStopped(settle.sessionId, sentence);
+      return;
+    }
     if (outcome.sessionId === null) {
       // THE GUARD ARM, and the sentence is about THIS STEP rather than about a cause. It
       // used to say "it was already being launched", and since the other-door fix that is

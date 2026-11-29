@@ -251,8 +251,9 @@ export interface TaskCardProps {
      *  with NO Skill, which is never gated and so never waits. The board computes
      *  this; the card cannot, because it holds no catalog. */
     launchReady: boolean;
-    /** Opens a Session on this card via
-     *  `launchTaskSession(spacePath, task, destination.slug, catalogs)`. */
+    /** Opens a Session on this card via `launchTaskSession(spacePath, task,
+     *  destination, catalogs)` — the whole destination, because `launches: false`
+     *  is read off that object and a bare slug would let the Archive start one. */
     onLaunch: (destination: TaskLaunchDestination) => void;
   };
 }

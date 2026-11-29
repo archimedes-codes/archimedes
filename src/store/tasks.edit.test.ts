@@ -75,6 +75,7 @@ const task = (
   sortOrder: number - 1,
   createdAt: 1,
   updatedAt: 1,
+  archived: false,
   ...over,
 });
 

@@ -322,6 +322,9 @@ mod tests {
             task_id: Some("tsk_under_test".to_string()),
             space_path: Some("/exec/session".to_string()),
             already_launched: false,
+            // A refusal carries no destination, so nothing is arrived at — the same
+            // value every `advance: false` arm in `advise.rs` answers with.
+            starts_nothing: false,
         }
     }
 

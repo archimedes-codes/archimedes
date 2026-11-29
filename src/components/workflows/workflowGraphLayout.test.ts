@@ -50,6 +50,9 @@ const card = (id: string, stageSlug: string): TaskCardView => ({
     sortOrder: 0,
     createdAt: 1,
     updatedAt: 1,
+    // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
+    // and `false` is every card outside the Archive.
+    archived: false,
   } satisfies TaskRow,
   sessions: [],
   costUsd: null,

@@ -5,7 +5,12 @@ import {
   costDeltaOf,
   type WorkflowSettle,
 } from "./workflowChain";
-import { consumeAdvanceAdvice, launchTaskSession, type TaskLaunchCatalogs } from "./taskLaunch";
+import {
+  consumeAdvanceAdvice,
+  launchTaskSession,
+  type TaskLaunchCatalogs,
+  type TaskLaunchOutcome,
+} from "./taskLaunch";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 import { resetTaskLaunchInFlight } from "./taskLaunch";
 import { useInteractive } from "./interactive";
@@ -133,6 +138,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: 1,
     updatedAt: 1,
+    archived: false,
     ...overrides,
   };
 }
@@ -278,6 +284,9 @@ function advice(over: Partial<AdvanceAdvice> = {}): AdvanceAdvice {
     taskId: "tsk_1",
     spacePath: SPACE,
     alreadyLaunched: false,
+    // The tenth advice key. `false` is the ordinary value — every destination but the
+    // Archive starts a Session — and `refusal()` inherits it from here.
+    startsNothing: false,
     ...over,
   };
 }
@@ -285,6 +294,28 @@ function advice(over: Partial<AdvanceAdvice> = {}): AdvanceAdvice {
 /** A refusal, with the two fields every refusal shares set the way Rust sets them. */
 function refusal(reason: string, over: Partial<AdvanceAdvice> = {}): AdvanceAdvice {
   return advice({ advance: false, destination: null, stop: null, reason, ...over });
+}
+
+/** A launch spy's answer: "nothing was started". The `launch` seam in the guard cases
+ *  below is a spy rather than the real verb because the property under test is WHETHER
+ *  this module dispatches at all, and a real launch that reached `startTaskSession`
+ *  would make the case pass or fail on `taskLaunch`'s behaviour instead of on the
+ *  guard's. */
+const NOTHING_OUTCOME: TaskLaunchOutcome = { sessionId: null, note: null };
+
+/** A payload with ONE KEY DELETED, spelled the way the wire would deliver it.
+ *
+ *  The cast is the point of the helper and not a shortcut: `src/lib/tauri/commands/tasks.ts`
+ *  answers this call with a bare `invoke<AdvanceAdvice>`, so NOTHING between the wire and
+ *  this module checks the payload's shape — `tsc` is handed a lie by the generic and
+ *  cannot object. Building the fixture through `Partial` + `delete` and casting back is
+ *  the only way this file can express "the key is not there", and the cast is what makes
+ *  the case honest: it reproduces exactly the state the type system promises cannot
+ *  happen. */
+function missingKey(key: keyof AdvanceAdvice, over: Partial<AdvanceAdvice> = {}): AdvanceAdvice {
+  const payload: Partial<AdvanceAdvice> = { ...advice(over) };
+  delete payload[key];
+  return payload as AdvanceAdvice;
 }
 
 /** The transcript lines this Session holds, as text. */
@@ -357,7 +388,7 @@ beforeEach(() => {
   ]);
   vi.mocked(startTaskSession).mockResolvedValue(info());
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
   vi.mocked(taskNumbers).mockResolvedValue([]);
   vi.mocked(workflowRunClose).mockResolvedValue(undefined);
   // The decider's answer for this test — and a DEDUPE, not a constant.
@@ -390,6 +421,7 @@ const ALREADY_ADVANCED: AdvanceAdvice = {
   taskId: "tsk_1",
   spacePath: SPACE,
   alreadyLaunched: true,
+  startsNothing: false,
 };
 
 /** Which Sessions the decider has already answered for, reset per test — the dedupe's
@@ -1379,5 +1411,194 @@ describe("the auto-advance chain — a refused launch", () => {
     // reported a refusal on a launch that worked would be a lie in the transcript.
     expect(vi.mocked(workflowRunClose).mock.calls).toEqual([["tsk_1", "manual"]]);
     expect(lines().some((t) => /launch_refused/.test(t))).toBe(false);
+  });
+});
+
+describe("the auto-advance chain — a destination that starts nothing (the Archive)", () => {
+  // Task 3's `startsNothing`, obeyed. The Archive is `auto = 0`, so the chain ALREADY
+  // ended there; what it did not do was skip the LAUNCH. `advanceAdvice.destinationOf`
+  // now carries the wire fact onto the destination's existing `launches` field and
+  // `launchTaskSession` refuses to start on it, so the card moves and no Session
+  // exists. The record then has to say what actually happened: a chain that ends
+  // because its destination archives the card is not a chain that was REFUSED, and
+  // `finishLink` therefore reads `startedNothing` BEFORE its `sessionId === null` arm.
+  // Without that first position the outcome is `launch_refused` — a false sentence
+  // about a benign ordering, and this file's header is full of that class of bug.
+  const archiveAdvice = (over: Partial<AdvanceAdvice> = {}): AdvanceAdvice =>
+    advice({
+      destination: stage("archive", { label: "Archive", sortOrder: 5 }),
+      startsNothing: true,
+      ...over,
+    });
+
+  it("moves the card, starts NO Session, closes `manual`, and never says `launch_refused`", async () => {
+    seedBoard(
+      column("backlog", { sortOrder: 0 }),
+      column("research", { sortOrder: 1, skill: "research", auto: true }),
+      column("archive", { label: "Archive", sortOrder: 5 }),
+    );
+    answerWith(archiveAdvice());
+    await advanceWorkflowChainOnSettle(settle());
+    // The move happens — the card really lands in the Archive, through the full verb.
+    await vi.waitFor(() =>
+      expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "archive"),
+    );
+    // And NOTHING is started: `startTaskSession` is the only door to a Session and the
+    // only `sendPrompt` in this file comes from a launch.
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(sendPrompt).toHaveBeenCalledTimes(0);
+    // The run closes `manual` — the graph ran out, nothing tripped.
+    await vi.waitFor(() =>
+      expect(workflowRunClose).toHaveBeenCalledWith("tsk_1", "manual"),
+    );
+    expect(vi.mocked(workflowRunClose).mock.calls).toEqual([["tsk_1", "manual"]]);
+    // The sentence names the Archive and the reason, and the refusal spelling is
+    // ABSENT — the pin that fails if `startedNothing` is read after `sessionId`.
+    const transcript = lines().join("\n");
+    expect(transcript).toContain("Archive");
+    expect(transcript).toContain("starts nothing");
+    expect(transcript).not.toContain("launch_refused");
+  });
+
+  it("the hand-back: a claim holding the card still ends the chain `manual`, not refused", async () => {
+    // THE TWO-DOOR VARIANT, so the hand-back is pinned for this outcome too. The
+    // card's `mark_done` claim holds the guard and performs the move itself; the
+    // SETTLE's launch trips on that key and is handed the claim's outcome — which is
+    // `{ sessionId: null, startedNothing: true }`. Read in the wrong order that `null`
+    // is a `launch_refused` and the run closes against a chain that finished cleanly;
+    // read first, it is the same `manual` close the single-door case earns.
+    useTasks.setState({ boardsBySpace: {} });
+    answerWith(archiveAdvice());
+    claimCatalogs();
+    const cardRead = deferred(() => taskRow({ stageSlug: "research" }));
+    vi.mocked(getTask).mockImplementation(() => cardRead.promise);
+    expect(consumeAdvanceAdvice("sess_claim", claimFrame(archiveAdvice()))).toBe(true);
+
+    await advanceWorkflowChainOnSettle(settle());
+    // Bound to the claim: nothing of its own, yet.
+    expect(startTaskSession).not.toHaveBeenCalled();
+
+    cardRead.resolve();
+    await vi.waitFor(() => expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "archive"));
+    await macrotask();
+    // ONE move for the link, no Session anywhere, and the close is the honest one.
+    expect(moveTask).toHaveBeenCalledTimes(1);
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(lines().join("\n")).not.toContain("launch_refused");
+    expect(vi.mocked(workflowRunClose).mock.calls).toEqual([["tsk_1", "manual"]]);
+  });
+
+  it("does NOT close when the link already launched, whatever it started", async () => {
+    // D20's gate on the NEW arm. `startedNothing` answers only about the DESTINATION,
+    // so an `advance: true` payload that also says `alreadyLaunched: true` is a link
+    // whose run is still live, and closing it re-INSERTs `steps = 1` with a NULL
+    // `cost_usd` — the spend bound failing open. DEFENSIVE, exactly like the sibling
+    // pins: Rust cannot answer that pair today.
+    answerWith(archiveAdvice({ alreadyLaunched: true }));
+    await advanceWorkflowChainOnSettle(settle());
+    await vi.waitFor(() =>
+      expect(lines().some((t) => /starts nothing/.test(t))).toBe(true),
+    );
+    expect(workflowRunClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("the auto-advance chain — the settle door refuses an advice it cannot read", () => {
+  // THE SECOND DOOR'S HALF OF THE `startsNothing` GUARD. The claim door reads its
+  // payload through `advanceAdvice.readAdvanceAdvice`, which runs `isAdvanceAdvice` —
+  // a TEN-key check, so an absent `startsNothing` means "refuse". This door used to
+  // consume the payload with NO runtime check at all: `workflowAdvanceAdvice` is a bare
+  // `invoke<AdvanceAdvice>`, so `tsc` is handed a promise of a shape nothing verifies,
+  // and `destinationOf` computed `launches: !advice.startsNothing` — `!undefined` is
+  // `true`. A payload that lost the key therefore LAUNCHED A SESSION INSIDE THE
+  // ARCHIVE, which is the exact outcome `advanceAdvice.ts`'s header says refusing the
+  // field protects. The claim door being guarded is not a defence: the two doors are
+  // independent readers of two different carriers (a frame vs. a command reply), and
+  // only this one is driven here.
+  //
+  // The assertion is on `settle.launch` and not on `sendPrompt`, because `launch` is
+  // the seam this module owns: it is the argument the caller hands over, and a launch
+  // that never reaches it cannot start anything no matter what `taskLaunch` does.
+  it("a payload MISSING `startsNothing` never reaches `settle.launch`", async () => {
+    // THE FINDING, pinned. `advance: true` with a destination row and no
+    // `startsNothing`: the OLD code read that as `launches: true` and dispatched.
+    // The archive destination makes it the worst shape — a Session inside the Archive
+    // — and the same guard covers every other column, so this is not an
+    // Archive-specific clause.
+    const launch = vi.fn(async (): Promise<TaskLaunchOutcome> => NOTHING_OUTCOME);
+    answerWith(missingKey("startsNothing", {
+      destination: stage("archive", { label: "Archive", sortOrder: 5 }),
+    }));
+    // The rejection is captured rather than awaited through `expect(…).rejects` so the
+    // DISPATCH assertion below runs first — the property this case exists for is that
+    // nothing is launched, and a red that names the throw would hide it.
+    const failure = await advanceWorkflowChainOnSettle(
+      settle({ launch }),
+    ).then(() => null, (err: unknown) => err as Error);
+
+    // Nothing was dispatched, so nothing could be launched.
+    expect(launch).not.toHaveBeenCalled();
+    expect(moveTask).not.toHaveBeenCalled();
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    // The settle REJECTS, which is how this module already reports a payload it cannot
+    // read: the caller's `.catch` in `sendLaunchMessage` logs it and says so in the
+    // transcript. `finishLink` is `void`ed, so a case that launched anyway would
+    // otherwise have no red at all.
+    expect(failure).toBeInstanceOf(Error);
+    expect(String((failure as Error).message)).toContain("advance advice");
+    // And the run is NOT closed. This is the same arm a rejected advice call takes —
+    // "this side cannot know whether the step landed, so it will not invent a
+    // `stop_reason` for a write it did not read" — and a payload this side cannot read
+    // is the same epistemic state. Closing here would hand the next link a fresh
+    // `steps = 1` with `cost_usd` NULL: the spend bound failing open.
+    expect(workflowRunClose).not.toHaveBeenCalled();
+  });
+
+  it("a payload with a MALFORMED `startsNothing` is refused the same way", async () => {
+    // Absence is one way to lose a field; a type change is the other. `isAdvanceAdvice`
+    // requires `typeof === "boolean"`, so a `null` or a string refuses too — and the
+    // guard's whole value is that it is the SAME predicate rather than a second,
+    // narrower one this file wrote for the missing-key case only.
+    const launch = vi.fn(async (): Promise<TaskLaunchOutcome> => NOTHING_OUTCOME);
+    answerWith(advice({ startsNothing: null as unknown as boolean }));
+    const failure = await advanceWorkflowChainOnSettle(
+      settle({ launch }),
+    ).then(() => null, (err: unknown) => err as Error);
+
+    expect(launch).not.toHaveBeenCalled();
+    expect(moveTask).not.toHaveBeenCalled();
+    expect(failure).toBeInstanceOf(Error);
+  });
+
+  it("a well-formed payload still dispatches (the guard is not a blanket refusal)", async () => {
+    // The negative that keeps the guard honest: every existing case in this file runs
+    // through the ten-key payload, so a guard that simply always threw would leave
+    // THIS one red and the other hundred green. `advice()` is the ordinary advancing
+    // arm and it must reach `launch` exactly as it did before.
+    const launch = vi.fn(async (): Promise<TaskLaunchOutcome> => NOTHING_OUTCOME);
+    answerWith(advice());
+    await advanceWorkflowChainOnSettle(settle({ launch }));
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+  });
+
+  it("the non-finishing arm closes rather than trusting an unreadable payload", async () => {
+    // The OTHER `workflowAdvanceAdvice` call in this module, and the reason the guard
+    // sits behind a helper both call sites use. That arm reads ONE field
+    // (`alreadyLaunched`) and its documented fallback on a payload it cannot read is
+    // the OLD unconditional close — "a run this side could not read is a run it must
+    // leave CLOSED rather than leak into the next chain". Routing it through the same
+    // predicate keeps that fallback reachable instead of letting it read
+    // `undefined`-as-`false` off a broken payload in silence.
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      answerWith(missingKey("startsNothing"));
+      await advanceWorkflowChainOnSettle(settle({ reason: "cancelled" }));
+      expect(workflowRunClose).toHaveBeenCalledWith("tsk_1", "cancelled");
+      expect(lines().some((t) => /cancelled/.test(t))).toBe(true);
+      expect(moveTask).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

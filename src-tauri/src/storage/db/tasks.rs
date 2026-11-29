@@ -18,6 +18,7 @@ use rusqlite::params;
 
 use fulcrum_harness::clock::now_ms;
 
+use super::archive::is_archive_slug;
 use super::rows::{task_row_from, TaskRow, TASK_COLUMNS};
 use super::seams::space_key;
 use super::stages::{
@@ -176,7 +177,9 @@ impl Db {
                 )
                 .ok()
                 // UNREACHABLE in practice — `seed_default_stages` just ensured
-                // five rows exist. Surfaced as an error rather than unwrapped so
+                // at least five rows exist (the five defaults, or the Archive
+                // fixture, or whatever the Space's owner arranged). Surfaced as
+                // an error rather than unwrapped so
                 // the "no card without a column" invariant stays total, without
                 // widening `DbError` (which the crate seam forbids) to carry a
                 // kanban-shaped case. `available_slugs` cannot realistically fail
@@ -463,6 +466,41 @@ impl Db {
         match author {
             MoveAuthor::Person => {}
             MoveAuthor::Model => {
+                // THE ARCHIVE IS REFUSED BEFORE THE WALK — and it is SECOND IN THE
+                // CHAIN, not first: the `board_strict` gate above `match author` reads
+                // the card's own row and may answer `StrictMoveRefused` first, and it
+                // refuses too, so nothing lands either way.
+                //
+                // WHY IT IS NOT ENOUGH TO LET THE FORWARD GATE DO THIS. On the DEFAULT
+                // board it does — the seed inserts the Archive at `MAX(sort_order) + 1`
+                // and the `sort_order + 1` fallback walks into it, which is why every
+                // archive test written against a seeded board was green. But the
+                // fallback is per-row and never applies over a configured `Some(vec)`
+                // (`db/edges.rs`), and `reorder_stages` writes any `sort_order` with no
+                // Archive check (`db/stages.rs`), so a configured graph that does not
+                // name the Archive, a `sort_order` hole left by a deleted column, or a
+                // board dragged with the Archive first each leave it UNreachable — and
+                // the walk says `false` and the write lands. The plan's claim is about
+                // the DOOR, so it is enforced on the door and not on one board shape.
+                //
+                // THE FORCED REASON IS THE CASCADE, and it is why this cannot be fixed
+                // one layer up. A card arriving here flags every Session linked to it
+                // and closes the live ones, and that needs the `SessionManager` — which
+                // `storage` cannot name — so the act lives in
+                // `commands/tasks/archive_cascade.rs`, which this door does not reach:
+                // `agent/host_tools/exec/board.rs` holds an `Arc<Db>` and nothing else.
+                // A model-authored arrival would read `archived: true` off the derived
+                // column with every linked Session still live.
+                //
+                // `is_archive_slug` and not a literal, so the Archive keeps its one
+                // owner (`db/archive.rs`) — the same rule `advise.rs`'s `starts_nothing`
+                // arm follows for the destination row it holds.
+                if is_archive_slug(to_stage) {
+                    return Err(BoardError::ArchiveMoveRefused {
+                        task_id: task_id.to_string(),
+                        to: to_stage.to_string(),
+                    });
+                }
                 let from_stage: String = guard.query_row(
                     "SELECT stage_slug FROM tasks WHERE id = ?1",
                     params![task_id],
@@ -498,6 +536,17 @@ impl Db {
             params![space_path, to_stage],
             |row| row.get(0),
         )?;
-        Ok(MoveOutcome { on_enter })
+        // `archives` is the SECOND fact and it is a READ of the slug the write just
+        // landed on, not a second query: `to_stage` was validated against this
+        // Space's `stages` rows above (both the early `stage_slug_exists` guard and
+        // the `touched == 0` arm below it), so naming the slug is naming a row that
+        // exists. Storage reports and does not act — the cascade needs the
+        // `SessionManager`, which `storage` cannot name — and `on_enter` beside it
+        // stays the boost's discriminator. See [`MoveOutcome::archives`] for why the
+        // two are independent facts rather than one.
+        Ok(MoveOutcome {
+            on_enter,
+            archives: is_archive_slug(to_stage),
+        })
     }
 }

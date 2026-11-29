@@ -6,6 +6,7 @@ import { resetTaskLaunchInFlight } from "../store/taskLaunch";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { resetStores } from "../test/resetStores";
+import { ARCHIVE_STAGE_SLUG } from "../lib/archiveStage";
 import { makeMessage, makeSessionRow } from "../test/fixtures";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
@@ -93,6 +94,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_600_000,
+    archived: false,
     ...overrides,
   };
 }
@@ -251,7 +253,7 @@ beforeEach(() => {
     archived: false,
   });
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
 });
 
 describe("TaskDetailDialog — what the card cannot show", () => {
@@ -1279,6 +1281,96 @@ describe("TaskDetailDialog — the wide two-column shell", () => {
       .map((b) => b.getAttribute("aria-label") ?? "")
       .filter((label) => label !== "");
     expect(labelled).toEqual(["Discuss", "Research"]);
+  });
+});
+
+describe("TaskDetailDialog — the Archive step button starts nothing (ADR 0124)", () => {
+  // The modal's step buttons are the SECOND hand-clicked door into the Archive, and
+  // like the card's pill it has NO Rust advice call in its path — so the Auto-chain's
+  // `startsNothing` never reaches it. What reaches it is the destination object the
+  // modal resolved from the row, through `launchTaskSession`'s one `launches: false`
+  // arm (the same arm `SAVE_ONLY` and the advice use).
+  //
+  // The fixture is the SEED: five defaults at `sortOrder` 0..4 with `nextSlugs` NULL
+  // (both Rust seeds omit the column and its `gate()` does no backfill), plus the
+  // Archive at `MAX + 1` = 5. So `nextStepSlugs(done)` answers `archive` from the
+  // documented `sortOrder + 1` fallback and the button exists — the graph is NOT
+  // suppressed, because Rust's `forward_reachable` reads the same fallback and a
+  // control whose move Rust refuses under `board_strict` is the divergence both
+  // headers forbid.
+  const seedWithArchive = (): StageWithTasks[] => [
+    column("backlog", "Backlog", [], { sortOrder: 0 }),
+    column("research", "Research", [], { sortOrder: 1 }),
+    column("approved", "Approved", [], { sortOrder: 2 }),
+    column("doing", "Doing", [], { sortOrder: 3 }),
+    column("done", "Done", [taskRow({ stageSlug: "done" })], { sortOrder: 4 }),
+    column(ARCHIVE_STAGE_SLUG, "Archive", [], { sortOrder: 5 }),
+  ];
+
+  it("the Archive button moves the card, starts NO Session, and does not leave the board", async () => {
+    // THREE claims, and the third is the one that would otherwise be a lie. With no
+    // Session to show, `onLaunched` (which switches the view to the transcript) must
+    // NOT fire — the person would land on a workspace showing some other Session and
+    // no idea their click had worked. Staying on the board is the honest carry: the
+    // board is the surface that shows the Archive column and its count.
+    const { onLaunched, onClose } = renderDialog({
+      task: taskRow({ stageSlug: "done" }),
+      boards: seedWithArchive(),
+    });
+    const archive = await screen.findByRole("button", { name: "Archive" });
+    expect((archive as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(archive);
+    await waitFor(() =>
+      expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", ARCHIVE_STAGE_SLUG),
+    );
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onLaunched).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // And the click is not reported as a failure — nothing went wrong.
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+  });
+
+  it("a DRAWN `done → archive` edge starts nothing too — configured and fallback agree", async () => {
+    // A person who wires the edge themselves gets the same answer as the fallback
+    // route above, because both resolve the SAME destination through the SAME arm.
+    const { onLaunched } = renderDialog({
+      task: taskRow({ stageSlug: "done" }),
+      boards: [
+        ...seedWithArchive().slice(0, 4),
+        column("done", "Done", [taskRow({ stageSlug: "done" })], {
+          sortOrder: 4,
+          nextSlugs: [ARCHIVE_STAGE_SLUG],
+        }),
+        column(ARCHIVE_STAGE_SLUG, "Archive", [], { sortOrder: 5 }),
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
+    await waitFor(() =>
+      expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", ARCHIVE_STAGE_SLUG),
+    );
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(onLaunched).not.toHaveBeenCalled();
+  });
+
+  it("a NON-Archive step button still launches, and still leaves the board", async () => {
+    // The control group, in the same fixture: the change is about ONE destination and
+    // every other column the graph points at keeps its behaviour byte for byte.
+    const { onLaunched } = renderDialog({
+      task: taskRow({ stageSlug: "doing" }),
+      boards: [
+        column("doing", "Doing", [taskRow({ stageSlug: "doing" })], {
+          sortOrder: 3,
+          nextSlugs: ["review"],
+        }),
+        column("review", "Review", [], { sortOrder: 4 }),
+        column(ARCHIVE_STAGE_SLUG, "Archive", [], { sortOrder: 5 }),
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await waitFor(() => expect(startTaskSession).toHaveBeenCalledTimes(1));
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "review");
+    expect(onLaunched).toHaveBeenCalledTimes(1);
   });
 });
 

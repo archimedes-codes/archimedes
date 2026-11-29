@@ -33,6 +33,10 @@ import {
   type RecencyEvidence,
 } from "../lib/sessionRecency";
 import { describeIpcError } from "../lib/ipcError";
+import {
+  mergeArchivedRowLists,
+  splitStoredRows,
+} from "../lib/storedSessionRows";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import type { SessionUpdateBatchItem } from "../lib/batchSessionUpdates";
 import type { Message } from "../lib/sessionTypes";
@@ -1032,6 +1036,16 @@ export interface SessionsState {
   reorderSpaces: (paths: string[]) => Promise<void>;
   /** Populate the history list from `list_sessions` (boot). */
   setHistorySessions: (rows: SessionInfo[]) => void;
+  /** Merge a mid-run `list_sessions` snapshot into the two stored lists, APPEND-ONLY
+   *  on `archivedSessions` (ADR 0124's sidebar refresh).
+   *
+   *  The mid-run twin of {@link setHistorySessions}, and the only one a running app
+   *  may call: that one REPLACES both lists by re-splitting, which drops a sticky
+   *  live+archived entry and silently un-archives it on the next close. This one adds
+   *  the rows the snapshot flags and removes nothing from `archivedSessions`, so the
+   *  store's membership is a floor: `handleSessionClosed`'s sticky guard,
+   *  `unarchiveSession` and `archivedInSpace` all keep reading the truth. */
+  mergeArchivedRows: (rows: SessionInfo[]) => void;
   /**
    * Merge refreshed stored-session rows into the per-id maps (#85) — the
    * post-refresh path, so a corrected context window reaches a STORED session
@@ -1913,21 +1927,14 @@ export const useSessions = create<SessionsState>((set, get) => ({
       };
     }),
 
-  setHistorySessions: (rows) =>
-    set((state) => {
-      // Split by the archived flag; live ids go in NEITHER list (they are
-      // already in `sessions`). Boot-only: do NOT re-run this mid-run
-      // (re-splitting would drop sticky live+archived entries and silently
-      // un-archive on the next close).
-      const liveIds = new Set(state.sessions.map((s) => s.sessionId));
-      const archived = rows.filter(
-        (r) => r.archived && !liveIds.has(r.sessionId),
-      );
-      const history = rows.filter(
-        (r) => !r.archived && !liveIds.has(r.sessionId),
-      );
-      return { historySessions: history, archivedSessions: archived };
-    }),
+  setHistorySessions: (rows) => set((state) => splitStoredRows(state.sessions, rows)),
+
+  mergeArchivedRows: (rows) =>
+    // The MID-RUN sibling of the setter above, and the ONLY one a running app may
+    // call: the same snapshot, APPEND-ONLY on `archivedSessions`, so a sticky
+    // live+archived entry survives. See `mergeArchivedRowLists` for why replacing the
+    // list here silently un-archives on the next close.
+    set((state) => mergeArchivedRowLists(state, state.sessions, rows)),
 
   setSessionRecency: (rows) => {
     // ONE payload, TWO readings: the recency a decision needs and the position

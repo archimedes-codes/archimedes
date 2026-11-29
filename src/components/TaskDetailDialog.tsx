@@ -19,7 +19,8 @@ import { launchTaskSession } from "../store/taskLaunch";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { describeIpcError } from "../lib/ipcError";
-import { nextStepSlugs } from "../lib/workflowGraph";
+import { destinationStartsNothing, nextStepSlugs } from "../lib/workflowGraph";
+import type { TaskLaunchDestination } from "../lib/taskPrompt";
 import {
   Dialog,
   DialogContent,
@@ -55,6 +56,13 @@ import type { TaskRow, TaskSessionRow } from "../lib/tauri";
  * The launch selects the new Session in the store, but the board view covers the chat
  * column. Without `onLaunched` the click starts a real Session and the user sees nothing.
  * It is REQUIRED for that reason.
+ *
+ * ONE arm does NOT call it, and that is the same argument inverted: a destination that
+ * starts nothing (the Archive, ADR 0124 — the edge `nextStepSlugs`' `sortOrder + 1`
+ * fallback hands `done` on an untouched board) has no transcript to uncover, so
+ * switching the view would show the person some other Session and hide the board whose
+ * Archive count is the answer to their click. The dialog closes; the board stays. Pinned
+ * in `TaskDetailDialog.test.tsx`.
  */
 export interface TaskDetailDialogProps {
   /** The card, whole. The board's slice already carries every field, so no `getTask`
@@ -174,6 +182,14 @@ export default function TaskDetailDialog({
   // one derivation shared with the board's launch pill. An edge whose slug is no longer a
   // column is KEPT and labelled with the slug, so a stale edge still reaches the skipped-
   // column note; the pill drops such an edge instead, because it has no note to show.
+  //
+  // `launches` travels with the edge (ADR 0124). Without it this footer is the SECOND
+  // hand-clicked door that starts a Session inside the Archive: the Archive is seeded at
+  // `MAX(sort_order) + 1`, i.e. `done`'s `sortOrder + 1` fallback neighbour, so this very
+  // map answers an Archive button on an untouched board — and no Rust advice call sits in
+  // this path to carry `startsNothing`. `destinationStartsNothing` is `nextStepOf`'s own
+  // predicate, so the pill and these buttons cannot disagree about the same column, and
+  // the value is what `store/taskLaunch`'s single `launches === false` arm obeys.
   const edges = useMemo(() => {
     const current = columns?.find((c) => c.stage.slug === task.stageSlug);
     if (!current) return [];
@@ -185,6 +201,7 @@ export default function TaskDetailDialog({
         // An unresolvable row contributes NO Skill, so its button is never gated.
         onEnterSkill: stage?.onEnterSkill ?? null,
         promptPrefix: stage?.promptPrefix ?? null,
+        ...(destinationStartsNothing(slug) ? { launches: false } : {}),
       };
     });
   }, [columns, task.stageSlug]);
@@ -192,18 +209,42 @@ export default function TaskDetailDialog({
   // The Stage's rollup for the Properties Status row: the same rule the board paints.
   const rollup = sessionStatusRollupOf(sessions.map((r) => statusById[r.sessionId]));
 
-  const launch = async (toStageSlug: string): Promise<void> => {
+  const launch = async (destination: TaskLaunchDestination): Promise<void> => {
     if (spacePath === null) return;
     if (busy) return;
     setBusy(true);
     setError(null);
     setNote(null);
     try {
-      const outcome = await launchTaskSession(spacePath, task, toStageSlug, catalogs);
+      // THE WHOLE DESTINATION, not `destination.slug`. `store/taskLaunch` reads
+      // `launches: false` off the destination the CALLER supplied and not off the row it
+      // rebuilds from the slice (that field is not a column a person edits), so passing a
+      // bare slug here would drop the flag and start a Session inside the Archive. The
+      // trust claim that shape carries is true at this call site — the button was painted
+      // from this board's own slice — and the STALE case is still refused and still noted.
+      const outcome = await launchTaskSession(spacePath, task, destination, catalogs);
       if (outcome.note !== null) {
         // THE NOTE WINS OVER THE NAVIGATION: the Session started, but the card did not move,
         // and a note about a card belongs on the surface showing the card.
         setNote(outcome.note);
+        return;
+      }
+      // ── THE MOVE HAPPENED AND NO SESSION DID (the Archive, ADR 0124). Read BEFORE
+      // anything tests `sessionId`, for the reason `workflowChain.finishLink` gives: this
+      // outcome carries `sessionId: null` BY CONSTRUCTION, so a `null`-first reading calls
+      // a benign nothing a failure. And it is NOT a failure — which is why no `error` and
+      // no `note` is written here.
+      //
+      // What it does change is the NAVIGATION. `onLaunched` is the board's
+      // `setView("workspace")`, and its whole purpose is to uncover the transcript the
+      // launch just selected. With no Session there is no transcript to uncover: switching
+      // the view would land the person on a workspace showing whatever Session was last
+      // open, beside a board they clicked on and no idea their click did anything. So the
+      // dialog closes (its job is done — the card moved) and the VIEW STAYS on the board,
+      // which is the surface that shows the result: the card leaves `done` and the
+      // Archive's count goes up, both from the optimistic slice `moveTask` just painted.
+      if (outcome.startedNothing === true) {
+        onClose();
         return;
       }
       // Leave the board first so the transcript is on screen when this frame paints.
@@ -504,7 +545,7 @@ export default function TaskDetailDialog({
                 key={dest.slug}
                 type="button"
                 variant={index === 0 ? "default" : "outline"}
-                onClick={() => void launch(dest.slug)}
+                onClick={() => void launch(dest)}
                 disabled={disabled}
                 aria-label={dest.label}
                 title={

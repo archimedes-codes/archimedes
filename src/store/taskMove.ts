@@ -1,9 +1,11 @@
 import type { StoreApi } from "zustand";
 import {
+  listSessions,
   moveTask as moveTaskCommand,
   type StageWithTasks,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+import { useSessions } from "./sessions";
 
 /**
  * The **cross-column move** — the one verb that changes which column a card lives in.
@@ -88,6 +90,118 @@ export type MoveTaskMode = "board-required" | "no-board";
 export const BOARD_REQUIRED: MoveTaskMode = "board-required";
 /** The advice-driven launch's mode: a missing slice is not a refusal. */
 export const NO_BOARD: MoveTaskMode = "no-board";
+
+/** The dispatch counter behind [`refreshArchivedRows`], and the read-ordering ticket
+ *  it hands out. Module `let` for the same reason `sessions.ts`'s `taskNumbersEpoch`
+ *  is one: it is bookkeeping about WHICH DISPATCH is newest, not state any component
+ *  renders, and `src/test/resetStores.ts` cannot reach module scope.
+ *
+ *  NO NAMED RESET, and the two in-repo precedents disagree, so this one picks. A
+ *  ticket counter needs none: every dispatch takes the next number, so a later test's
+ *  read always holds the newest ticket whatever an earlier test left the counter at,
+ *  and a stale reply can only ever come from a dispatch inside the SAME test. That is
+ *  the reading `sessions.ts`'s `taskNumbersEpoch` takes — listed in `resetStores.ts`'s
+ *  own header as unreachable, and it carries no reset. `tasks.ts` reads it the other
+ *  way: `loadEpoch` DOES get one, via `useTasks.reset()`, because a `load` still in
+ *  flight there can land AFTER a reset and repopulate a slice the next case believes is
+ *  clean. Neither hazard reaches this counter: a dropped reply writes nothing, and the
+ *  reply that survives is always the newest dispatch, so there is no stale write left to
+ *  arrive late — which is why this file adds no reset and why a test of the ordering
+ *  needs none either. */
+let archivedRefreshEpoch = 0;
+
+/** Re-read the Session row lists so the sidebar's **Archived** section holds the cards
+ *  the Archive just swallowed (ADR 0124).
+ *
+ * ## Why this verb owns it
+ *
+ * The Rust cascade flags every Session linked to an archived card and closes the live
+ * ones, but it cannot tell the frontend's row lists: `moveTaskVerb` is the ONE place
+ * that sees `outcome.archived`, and `useSessions.mergeArchivedRows(await listSessions(true))`
+ * is the merge that lands those rows in the Archived section. Both arms need it —
+ * the chain archives cards through the slice-free arm too — so it is a helper rather
+ * than two copies that can drift.
+ *
+ * ## The hazard, and what closes it HERE rather than in the doc
+ *
+ * `setHistorySessions` re-SPLITS by the archived flag and its own doc warns **"do NOT
+ * re-run this mid-run"** (re-splitting drops sticky live+archived entries and silently
+ * un-archives on the next close). That warning used to be the only thing standing
+ * between this call and the bug, and it was not enough: `setHistorySessions` derives
+ * `liveIds` from `state.sessions` and filters those ids out of BOTH lists, so a
+ * resumed-archived Session — which `resumeSession` deliberately keeps in
+ * `archivedSessions` while live — was erased by this very call. The consequence is not
+ * cosmetic: `handleSessionClosed`'s sticky guard reads `isArchived` off that list, so
+ * the next close filed the row under `historySessions`, and `unarchiveSession` no-ops
+ * on an entry it cannot find.
+ *
+ * So the refresh calls `mergeArchivedRows` instead — the same split, APPEND-ONLY on
+ * `archivedSessions`. It cannot remove an id the store already holds, so the mid-run
+ * hazard is closed by what the action DOES rather than by a comment warning about it.
+ * The database-authority argument still holds and still matters (the cascade's write
+ * completed before this read starts, so the store is being told what the row already
+ * says); the append-only rule is what makes that true for a row that is live AND
+ * archived. Pinned by `taskMove.test.ts`'s
+ * `the refresh KEEPS a sticky live+archived row in `archivedSessions``.
+ *
+ * ## What this refresh does NOT cover
+ *
+ * Three things, each of which is a reason to keep the store's own writers in place —
+ * this helper is a repaint of the sidebar's two stored lists and nothing more:
+ *
+ *  1. **Un-archiving.** `mergeArchivedRows` is append-only, so a row the database
+ *     stopped flagging (unarchived in another window, or by a surface this store has
+ *     not been told about) stays in `archivedSessions` until the next boot. That is the
+ *     price of append-only and it is the cheaper error — see the doc on
+ *     `mergeArchivedRowLists`.
+ *  2. **The live lists.** `sessions` and every per-id map (`contextUsage`,
+ *     `configOptions`, `cost`) are untouched here; a refreshed `title` or context window
+ *     reaches a live Session through `mergeRefreshedSessionRows`, not through this path.
+ *  3. **Anything the cascade did not do.** `outcome.archived` is the ARRIVAL fact
+ *     (`MoveTaskOutcome.archived`), so this also fires for a card with no linked
+ *     Session at all. It is one extra read of rows that are already correct; the
+ *     cascade's Session count is a Rust-side diagnostic and never reaches the store.
+ *
+ * ## Why a `.catch` and not an `await`
+ *
+ * A `list_sessions` that LOSES the race would repaint from a PRE-CASCADE snapshot — a
+ * stale sidebar. Two archives in flight (two drags, or a drag and a chain) dispatch two
+ * reads and the merge REPLACES `historySessions` from whichever snapshot it is handed
+ * (only `archivedSessions` is append-only), so without ordering the reply that merely
+ * ARRIVES LAST wins. Failure is therefore logged and swallowed, and nothing here
+ * is awaited: the move already succeeded, the card is already archived, and an `await`
+ * would turn a cosmetic repaint into a drop that hangs.
+ *
+ * ## The ticket, and why it is the whole answer
+ *
+ * The ticket is taken BEFORE the `await`, so it records DISPATCH order — the only order
+ * that means anything, since arrival order is the thing that goes wrong. A reply whose
+ * ticket is no longer the newest describes an older world and is dropped: the newer
+ * read's snapshot is at least as fresh, and applying the older one would UN-archive a
+ * row the database already flags, silently.
+ *
+ * THE IN-REPO PRECEDENT IS `sessions.ts`'s `refreshTaskNumbers` / `taskNumbersEpoch`,
+ * which solves exactly this problem exactly this way; this is that pattern, not a second
+ * invention beside it. Dropping a reply is safe in a way it would not be for a write:
+ * nothing is lost, because the reply that supersedes it is already on its way to the
+ * store, and the next board read repaints regardless.
+ *
+ * `true` is load-bearing: `list_sessions` WITHOUT it omits archived rows entirely and
+ * the section this exists to fill would be repainted EMPTY. */
+function refreshArchivedRows(): void {
+  archivedRefreshEpoch += 1;
+  const ticket = archivedRefreshEpoch;
+  void listSessions(true)
+    .then((rows) => {
+      // A newer refresh has been dispatched since: its snapshot is at least as new as
+      // this one, so THIS reply is the stale half and it never reaches the store.
+      if (ticket !== archivedRefreshEpoch) return;
+      useSessions.getState().mergeArchivedRows(rows);
+    })
+    .catch((err) => {
+      console.error("Failed to refresh the sidebar's archived sessions:", err);
+    });
+}
 
 /** The cross-column drop: writes `stage_slug` and runs the destination's `onEnter`.
  *  Optimistic, reverted on rejection.
@@ -194,6 +308,10 @@ export async function moveTaskVerb(
         boostNotes: { ...state.boostNotes, [spacePath]: outcome.boostNote! },
       }));
     }
+    // The cascade's other half: the DB flagged the card's Sessions and closed the live
+    // ones, and only this read tells the sidebar. See `refreshArchivedRows` for why it
+    // is safe here and why it is not awaited.
+    if (outcome.archived) refreshArchivedRows();
     return toStageSlug;
   } catch (err) {
     // Restore the slice this action replaced — do NOT refetch. `get_board` seeds
@@ -242,7 +360,12 @@ async function moveWithoutBoard(
   toStageSlug: string,
 ): Promise<string | null> {
   try {
-    await moveTaskCommand(spacePath, taskId, toStageSlug);
+    const outcome = await moveTaskCommand(spacePath, taskId, toStageSlug);
+    // The cascade's other half, on the arm a chain into the Archive runs on. A
+    // refresh bolted to the loaded arm alone would leave every CHAINED archive with a
+    // stale sidebar — the half of the feature a person is most likely to notice — so
+    // both arms call the one helper. See `refreshArchivedRows` for the safety argument.
+    if (outcome.archived) refreshArchivedRows();
     return toStageSlug;
   } catch (err) {
     console.error(`Failed to move task ${taskId} to ${toStageSlug}:`, err);

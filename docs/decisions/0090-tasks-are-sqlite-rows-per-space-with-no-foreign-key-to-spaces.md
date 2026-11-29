@@ -52,6 +52,13 @@ session**. Re-opening the folder makes it an ordinary card again.
 - **Stages seed lazily, not by migration.** `get_board(space_path)` inserts the defaults
   (`backlog`, `research`, `approved`, `doing`, `done`) on first read of a Space with no stage
   rows, so a Space that never opens the board pays nothing.
+  **(Amended by ADR 0124, 2026-12-01:** the roster a Space ends up with is SIX slugs, not these
+  five. `seed_default_stages` grows an `INSERT OR IGNORE` for the **Archive stage** fixture that
+  runs OUTSIDE the `count == 0` early return, so a Space that already had the five gains the sixth
+  on its next board read. This bullet's lazy-at-zero mechanism is unchanged and still true of the
+  five defaults — it is precisely because that gate still closes the five off from an existing
+  Space that the fixture needed its own insert. The five listed here are still `DEFAULT_STAGES`
+  verbatim; the Archive is not a member of that tuple and is seeded by a sibling function**.)
 - **`read`-then-`insert` must share one mutex lock.** The per-Space `MAX(number) + 1` is two
   statements; `Db` holds one `Connection` in a `StdMutex` so writes are already serialised,
   but the two calls must not take the lock separately.

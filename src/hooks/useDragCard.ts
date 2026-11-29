@@ -23,7 +23,8 @@ import type { StageWithTasks } from "../lib/tauri";
  *
  * TWO SURFACES, NOT ONE, and the empty column is why.
  * A card-level `onDragOver`/`onDrop` can only fire over a CARD. The seeded default
- * board (`backlog`/`research`/`approved`/`doing`/`done`, ADR 0090) is FIVE columns
+ * board (`backlog`/`research`/`approved`/`doing`/`done`, ADR 0090, plus the Archive the
+ * seed inserts on every read, ADR 0124) is SIX columns
  * and usually zero cards, so a card-level-only target could never land a card in
  * an empty column — which is the most common drop on a fresh board, and it would
  * fail silently because the release would fall through to the window backstop.

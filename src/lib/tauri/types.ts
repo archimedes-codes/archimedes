@@ -470,7 +470,7 @@ export interface AdvanceVerdict {
  * What one Session's `markDone` claim ANSWERS with: whether its card advances, where
  * to, and the numbers the decision was measured against. The mirror of the Rust
  * `AdvanceAdvice` (`src-tauri/src/storage/db/advise.rs`), which serialises EXACTLY
- * these nine keys — pinned by
+ * these ten keys — pinned by
  * `agent::host_tools::tests::shape::every_details_payload_key_set_matches_the_frozen_frontend_fixtures`.
  *
  * TWO DOORS, ONE ANSWER. The same Rust function answers the model's `mark_done` tool
@@ -550,6 +550,29 @@ export interface AdvanceAdvice {
    *  The mechanical test for "close the run only when the chain ends here": a `true`
    *  here means the link is owned by someone else's launch and the run must stay OPEN. */
   alreadyLaunched: boolean;
+  /** Does arriving at {@link AdvanceAdvice.destination} start a Session? `false` for
+   *  exactly ONE destination — the **Archive stage** (`ARCHIVE_STAGE_SLUG`,
+   *  `src/lib/archiveStage.ts`, ADR 0124): a card can land there through the Auto-chain,
+   *  but a column whose whole meaning is "this is finished" must not answer by starting
+   *  work on it. `true` for every other column, so this changes nothing for a board with
+   *  no Archive edge.
+   *
+   *  DERIVED IN RUST from the destination row (`is_archive_slug(&dest.slug)`, arm 7 — the
+   *  only arm that HAS a destination) and NOT re-derived here by comparing slugs:
+   *  `advise.rs`'s header records what a second decider costs — `workflow_runs` held 0
+   *  rows against 456 Sessions created in a week.
+   *
+   *  READ IT ALONGSIDE `advance`, NEVER AS A CHAIN-STOP SIGNAL. It is `false` on every
+   *  refusal, because a refusal has no destination to arrive at, and it stays `false`
+   *  even when the column the Session was LAUNCHED in is the Archive — the field answers
+   *  only about the destination. `advance` remains the only field a caller obeys.
+   *
+   *  REQUIRED, never optional, for the reason every sibling here carries it: an optional
+   *  field compiles against every fixture in the repo and then does the wrong thing when
+   *  real data arrives — and here the wrong thing is launching a Session inside the
+   *  Archive. Rust twin: `pub starts_nothing: bool` in the `AdvanceAdvice` of
+   *  `src-tauri/src/storage/db/rows.rs`. */
+  startsNothing: boolean;
 }
 
 /**
@@ -573,6 +596,28 @@ export interface TaskRow {
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
+  /** Is this card in the **Archive stage** (ADR 0124)?
+   *
+   *  DERIVED IN THE READ, never stored and never written: it is the SQL expression
+   *  `(stage_slug = 'archive') AS archived` — the eleventh entry of `TASK_COLUMNS` in
+   *  `src-tauri/src/storage/db/rows.rs`, whose own twin test
+   *  (`the_derived_archived_expression_and_the_slug_const_agree`) compares it against
+   *  `ARCHIVE_SLUG` by VALUE. That is why it needs no column, no migration and no
+   *  `include_archived` argument: the answer is already in the row, so EVERY card
+   *  answer carries it and a model reading the board tells an archived card from a live
+   *  one without asking for the card.
+   *
+   *  REQUIRED, never optional, and this is the field where the rule bites hardest: an
+   *  absent `archived` on a card sitting in the Archive renders a LIVE card — the
+   *  silent-green shape `types.ts` documents at its `positionX`/`nextOutcomes`
+   *  precedent, where optionality was chosen only because absence and `null` mean the
+   *  same thing to the only reader. Here they do not.
+   *
+   *  LAST, in both languages: it matches the Rust field order and the SQL expression
+   *  appended last, and `the task card view wire keys are frozen (mirror of the Rust
+   *  pin)` in `src/store/tasks.test.ts` pins DECLARATION order, so a name added anywhere
+   *  but the end reddens that file. Rust twin: `pub archived: bool`. */
+  archived: boolean;
 }
 
 
@@ -663,7 +708,7 @@ export interface ArtifactMeta {
  *
  * The TS mirror of Rust's `TaskCardView` (`src-tauri/src/storage/db/rows.rs`), which
  * is what `get_board` puts in `StageWithTasks.tasks`. The SIX keys
- * (`task`/`sessions`/`costUsd`/`artifactKeys`/`ready`/`readySessions`) and the ten
+ * (`task`/`sessions`/`costUsd`/`artifactKeys`/`ready`/`readySessions`) and the eleven
  * inside `task` are frozen TWICE: by `the_task_card_view_wire_keys_are_frozen` in
  * `src-tauri/src/storage/db/tests/rows.rs`, and by its mirror
  * `the task card view wire keys are frozen (mirror of the Rust pin)` in
@@ -673,7 +718,8 @@ export interface ArtifactMeta {
  * (This paragraph used to say FIVE keys and cite `storage/db.rs` and
  * `db/tests/mod.rs`; both paths moved in the `db` split and nobody re-read the
  * prose. The key COUNT is the one that was load-bearing and it was stale by
- * `readySessions`, which is precisely how a drift pin stops being a drift pin.)
+ * `readySessions`, which is precisely how a drift pin stops being a drift pin. The
+ * eleven inside `task` is that same count, and `archived` is what aged it from ten.)
  *
  * A WRAPPER, deliberately NOT a field on [`TaskRow`]: `get_task`, `create_task`
  * and `edit_task` all answer a plain `TaskRow`, and had `TaskRow` grown a
@@ -687,7 +733,7 @@ export interface ArtifactMeta {
  * every fixture in the repo and then renders nothing when real data arrives.
  */
 export interface TaskCardView {
-  /** The card — the UNCHANGED 10-field [`TaskRow`]. */
+  /** The card — the ELEVEN-field [`TaskRow`], `archived` included. */
   task: TaskRow;
   /** Linked Sessions, OLDEST FIRST (what `Db::task_sessions` publishes), so the
    *  card's "newest" is `sessions[sessions.length - 1]`. */
@@ -779,6 +825,37 @@ export interface StageWithTasks {
 export interface MoveTaskOutcome {
   onEnter: "none" | "compact" | "fresh";
   boostNote: string | null;
+  /** Did this move ARRIVE in the **Archive stage** (ADR 0124)?
+   *
+   *  THE ARRIVAL FACT, and nothing else. It records that the card landed on the
+   *  Archive's slug, so the cascade ran: it archived every Session linked to the card
+   *  and closed the live ones **when there were any**. A card that arrives with no
+   *  linked Session answers `true` and closed nothing — the ordinary case for a column
+   *  nobody has run a Session from.
+   *
+   *  A RECORD of an act Rust already performed, never an offer: the cascade is not the
+   *  caller's to opt out of. `false` on a move that merely LEFT the Archive is the arm
+   *  that touches no Session at all.
+   *
+   *  Deliberately NOT read off the cascade's count: that is `0` for a card that did
+   *  arrive with nothing linked (`task_sessions` has no FK on `task_id`), which would
+   *  make this field deny a card sitting in the Archive against its own name. The count
+   *  is a diagnostic and reaches the Rust debug log.
+   *
+   *  The one TS reader sees the consequence: `taskMove.ts`'s
+   *  `if (outcome.archived) refreshArchivedRows()` fires on a zero-link arrival too —
+   *  one extra history read of rows that are already correct, which is cheaper than a
+   *  flag that means something other than its name.
+   *
+   *  INDEPENDENT of `onEnter`, exactly as Rust's `MoveOutcome::archives` is independent
+   *  of `MoveOutcome::on_enter`: a column can be `auto` AND named `archive` by a person
+   *  who drew the edge, and then both effects fire.
+   *
+   *  REQUIRED like every sibling here, and it costs no fixture at all: every
+   *  construction site of this DTO is in Rust, so the TypeScript side never builds one
+   *  (measured — `npx tsc --noEmit` reports zero errors for this field). Rust twin:
+   *  `pub archived: bool` in `MoveTaskOutcome`, `src-tauri/src/commands/tasks.rs`. */
+  archived: boolean;
 }
 
 

@@ -8,6 +8,8 @@ import {
   type TaskLaunchCatalogs,
 } from "./taskLaunch";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
+import { nextStepOf } from "../lib/workflowGraph";
+import { ARCHIVE_STAGE_SLUG } from "../lib/archiveStage";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
 import { resetStores } from "../test/resetStores";
@@ -126,6 +128,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     sortOrder: 0,
     createdAt: 1,
     updatedAt: 1,
+    archived: false,
     ...overrides,
   };
 }
@@ -236,6 +239,12 @@ function destination(
   };
 }
 
+// THE COMPILE-TIME PIN on `launchTaskSession`'s destination parameter is the last case
+// of the `launches: false` describe below: `refuses a bare stage slug at the type level
+// (the deleted overload)`. It is inside that `it`'s body and not here because a
+// module-scope helper would trip `noUnusedLocals`, and the assertion has to be inside a
+// function to be a type position at all.
+
 /** A refusal, spelled through the nine wire keys `shape.rs` pins.
  *
  *  The default for EVERY case in this file: an ordinary launch's Session never called
@@ -256,6 +265,7 @@ function refusal(reason: string, over: Partial<AdvanceAdvice> = {}): AdvanceAdvi
     taskId: "tsk_1",
     spacePath: SPACE,
     alreadyLaunched: false,
+    startsNothing: false,
     ...over,
   };
 }
@@ -315,7 +325,7 @@ beforeEach(() => {
   useSessions.setState({ sessions: [], historySessions: [], archivedSessions: [] });
   vi.mocked(startTaskSession).mockResolvedValue(info());
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
   vi.mocked(createTask).mockResolvedValue(taskRow());
   // Restated after `clearAllMocks` for the same reason `deleteSession`'s default is
   // restated in `SessionsSection.test.tsx`: a case that installed a one-shot
@@ -357,7 +367,7 @@ describe("taskLaunch — the discuss launch", () => {
       column("backlog", [taskRow()], { artifactKeys: ["research", "spec"] }),
       column("discuss", [], { label: "Discuss", skill: "discuss" }),
     );
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent).toContain("<artifacts>research, spec</artifacts>");
     // Inside the `<task>` block, before its body — not floating in the head.
@@ -373,7 +383,7 @@ describe("taskLaunch — the discuss launch", () => {
     // The other half: the store read must not INVENT an empty list into an element.
     // The seeded board's card carries `artifactKeys: []`, and spec §5 is explicit
     // that an empty element asserts something the truth does not support.
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent).not.toContain("<artifacts");
   });
@@ -381,9 +391,12 @@ describe("taskLaunch — the discuss launch", () => {
   it("sends no <artifacts> element when the board slice was never loaded", async () => {
     // The fresh-draft path reaches `sendLaunchMessage` with a row `create_task`
     // just returned, and an unloaded slice is "never read" — which must NOT become
-    // a guess. An absent card in the slice resolves to no keys, i.e. no element.
+    // a guess. An absent card in the slice resolves to no keys, i.e. no element. The
+    // destination is a row (every destination is, now), so the launch takes the
+    // slice-free arm and still reaches the message; the read under test is the card's
+    // `artifactKeys`, and there is no slice to read them from.
     useTasks.setState({ boardsBySpace: {} });
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(), destination(), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent).not.toContain("<artifacts");
   });
@@ -406,7 +419,7 @@ describe("taskLaunch — the discuss launch", () => {
         prefix: "Weigh the trade-offs out loud before proposing anything.",
       }),
     );
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent.indexOf("Weigh the trade-offs out loud")).toBe(0);
     expect(sent.indexOf("Weigh the trade-offs out loud")).toBeLessThan(
@@ -430,7 +443,7 @@ describe("taskLaunch — the discuss launch", () => {
     // such a column must produce the message this feature did not exist for, byte for
     // byte — the describe's `seedBoard` gives `discuss` no prefix, so this asserts the
     // leading bytes against a literal rather than against another call.
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent.startsWith("Let's work on Discuss.\n\n$discuss\n\n<task ")).toBe(
       true,
@@ -441,7 +454,7 @@ describe("taskLaunch — the discuss launch", () => {
   });
 
   it("starts a linked Session, selects it, and sends ONE first message", async () => {
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
 
     // `stageSlug: null` and NOT the card's slug spelled out: the Rust command
     // resolves a null to the card's CURRENT stage, so there is one answer to
@@ -485,7 +498,7 @@ describe("taskLaunch — the discuss launch", () => {
   /// now built from the destination Stage's LABEL (spec §6.1), so the trigger phrase
   /// is whatever that Stage's description advertises rather than a hardcoded line.
   it("sends a visible skill as the bare token and inlines no body", async () => {
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent).toContain("$discuss");
     expect(sent).not.toContain("<skill");
@@ -515,7 +528,7 @@ describe("taskLaunch — the discuss launch", () => {
     hidden.skills = hidden.skills.map((k) =>
       k.name === "discuss" ? { ...k, disableModelInvocation: true } : k,
     );
-    await launchTaskSession(SPACE, taskRow(), "discuss", hidden);
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), hidden);
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent).toContain('<skill name="discuss"');
     expect(sent).toContain("DISCUSS BODY");
@@ -533,7 +546,7 @@ describe("taskLaunch — the discuss launch", () => {
   /// not run — and the turn still settles.
   it("reports a failed first send inside the session it failed in", async () => {
     vi.mocked(sendPrompt).mockRejectedValue(new Error("session is not live"));
-    const launched = await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    const launched = await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     // The launch itself SUCCEEDS — the Session exists, the navigation is correct,
     // and a rejection here would strand the user on the board with a dead Session.
     expect(launched.sessionId).toBe("sess_new");
@@ -545,7 +558,7 @@ describe("taskLaunch — the discuss launch", () => {
   });
 
   it("settles the turn on success, so the composer is not left locked", async () => {
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     expect(useSessions.getState().inTurn["sess_new"]).toBeFalsy();
   });
 
@@ -556,7 +569,7 @@ describe("taskLaunch — the discuss launch", () => {
     // transcript, pinned by the case above. What this case still owns is the
     // `inTurn` settle, and it now needs a microtask flush because the settle happens
     // on a promise nothing awaits.
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     await vi.waitFor(() =>
       expect(useSessions.getState().inTurn["sess_new"]).toBeFalsy(),
     );
@@ -571,7 +584,7 @@ describe("taskLaunch — the discuss launch", () => {
   it("does not start a Session when the start itself fails", async () => {
     vi.mocked(startTaskSession).mockRejectedValue(new Error("no provider"));
     await expect(
-      launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS()),
+      launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS()),
     ).rejects.toThrow("no provider");
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(useSessions.getState().sessions).toHaveLength(0);
@@ -585,8 +598,7 @@ describe("taskLaunch — the discuss launch", () => {
     await expect(
       launchTaskSession(
         SPACE,
-        taskRow(),
-        "discuss",
+        taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }),
         { skills: [skill("research")], agents: [] },
       ),
     ).rejects.toThrow(/discuss/);
@@ -601,7 +613,7 @@ describe("taskLaunch — the research launch (the column transition)", () => {
       column("backlog", [taskRow()]),
       column("research", [], { label: "Research", skill: "research" }),
     );
-    await launchTaskSession(SPACE, taskRow(), "research", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), CATALOGS());
     expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "research");
     // ORDER IS LOAD-BEARING, not stylistic. The link records the stage the card is
     // in when linked, and that stage is what a later drag into a `compact` column
@@ -617,7 +629,7 @@ describe("taskLaunch — the research launch (the column transition)", () => {
       column("backlog", [taskRow()]),
       column("research", [], { label: "Research", skill: "research" }),
     );
-    await launchTaskSession(SPACE, taskRow(), "research", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), CATALOGS());
     const sent = vi.mocked(sendPrompt).mock.calls[0]![1];
     expect(sent).toContain("$research");
     expect(sent).not.toContain("$discuss");
@@ -639,12 +651,12 @@ describe("taskLaunch — the research launch (the column transition)", () => {
     );
     // The row asks for `ml-research`, the catalog has `discuss` and `research` only.
     await expect(
-      launchTaskSession(SPACE, taskRow(), "research", CATALOGS()),
+      launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), CATALOGS()),
     ).rejects.toThrow(/ml-research/);
     expect(startTaskSession).not.toHaveBeenCalled();
     // The other half: the SAME column against a catalog that DOES carry its own
     // skill launches — and does not refuse because `discuss` is missing from it.
-    await launchTaskSession(SPACE, taskRow(), "research", {
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), {
       skills: [skill("ml-research")],
       agents: [],
     });
@@ -663,8 +675,7 @@ describe("taskLaunch — the research launch (the column transition)", () => {
     seedBoard(column("backlog", [taskRow()]), column("doing"));
     const outcome = await launchTaskSession(
       SPACE,
-      taskRow(),
-      "research",
+      taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }),
       CATALOGS(),
     );
     expect(moveTask).not.toHaveBeenCalled();
@@ -684,8 +695,7 @@ describe("taskLaunch — the research launch (the column transition)", () => {
     );
     const outcome = await launchTaskSession(
       SPACE,
-      taskRow({ stageSlug: "research" }),
-      "research",
+      taskRow({ stageSlug: "research" }),destination({ slug: "research", label: "Research", onEnterSkill: "research" }),
       CATALOGS(),
     );
     expect(moveTask).not.toHaveBeenCalled();
@@ -699,8 +709,7 @@ describe("taskLaunch — the research launch (the column transition)", () => {
     );
     const outcome = await launchTaskSession(
       SPACE,
-      taskRow(),
-      "research",
+      taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }),
       CATALOGS(),
     );
     expect(outcome.note).toBeNull();
@@ -743,8 +752,15 @@ describe("taskLaunch — the research launch (the column transition)", () => {
     // `workflowChain.finishLink` records the launch as `launch_refused` from it. Dropping
     // it tells a person the card is where they wanted it on the strength of a stored slug
     // the board on screen contradicts — the slice is the fresher read, and a stale slice
-    // is never trusted (the F5 slice-free arm above is the ONLY arm with nothing to
-    // contradict, which is why the guard is gated on `trusted` there and not lifted here).
+    // is never trusted. THE TWO SAME-SLUG GUARDS ARE NOT SYMMETRIC, and that asymmetry
+    // is the design: the slice-free arm's is UNCONDITIONAL — inside that arm a card
+    // already in the destination is a no-op with nothing that can preempt it, because
+    // there is no slice to contradict the row — while this arm's is NOT: it sits BELOW
+    // the staleness check on purpose, so a loaded slice that lacks the column keeps its
+    // note even when the stored slug matches. Neither one is gated on a `trusted`
+    // parameter: `resolveStage` takes the destination alone now that the `string`
+    // overload is gone, so every caller holds a row and what decides the arm is whether
+    // a slice exists at all.
     seedBoard(column("backlog", []), column("doing", []));
     const outcome = await launchTaskSession(
       SPACE,
@@ -762,18 +778,25 @@ describe("taskLaunch — the research launch (the column transition)", () => {
     expect(outcome.sessionId).toBe("sess_new");
   });
 
-  it("still reports the skipped column when the board was never loaded", async () => {
-    // `boardsBySpace` absent is "never loaded", NOT "no columns". Both mean we
-    // cannot prove a `research` column exists, and guessing wrong is a refused
-    // write — so the honest answer is "no move", with the note.
+  it("writes through the SLICE-FREE arm when the board was never loaded (no note)", async () => {
+    // `boardsBySpace` absent is "never loaded", NOT "no columns". For a caller that
+    // holds a row — and EVERY caller does now, because the `string` overload that could
+    // arrive holding nothing is deleted — that is D19's arm: the row came out of the
+    // database, a board slice is by construction unmounted in the window a chain settles
+    // in, so the write goes ahead and there is nothing to note.
+    //
+    // This case used to assert the OPPOSITE ("no move, with the note"), because it drove
+    // the untrusted arm through the deleted overload. The note itself is still pinned, by
+    // the STALE case above — a LOADED slice that lacks the column is a slice this window
+    // can positively see is out of date, and no claim about a row outranks that.
     const outcome = await launchTaskSession(
       SPACE,
       taskRow(),
-      "research",
+      destination({ slug: "research", label: "Research", onEnterSkill: "research" }),
       CATALOGS(),
     );
-    expect(moveTask).not.toHaveBeenCalled();
-    expect(outcome.note).toContain("research");
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "research");
+    expect(outcome.note).toBeNull();
     expect(startTaskSession).toHaveBeenCalledTimes(1);
   });
 });
@@ -1000,8 +1023,8 @@ describe("taskLaunch — re-entrancy", () => {
         slots.resolve = resolve;
       }),
     );
-    const first = launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
-    const second = launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    const first = launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
+    const second = launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     slots.resolve?.(info());
     const [a, b] = await Promise.all([first, second]);
     expect(startTaskSession).toHaveBeenCalledTimes(1);
@@ -1053,7 +1076,7 @@ describe("taskLaunch — re-entrancy", () => {
       new Promise<TaskNumberRow[]>((resolve) => (slots.badges = resolve)),
     );
 
-    const launched = launchTaskSession(SPACE, taskRow(), "research", {
+    const launched = launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), {
       // The chain's NEXT column asks for `implement`, so this case names both Skills
       // itself rather than leaning on the shared `CATALOGS()` (which deliberately has only
       // `discuss` and `research`, because several of its cases pin a missing-Skill refusal).
@@ -1156,7 +1179,7 @@ describe("taskLaunch — re-entrancy", () => {
       skills: [skill("research"), skill("implement")],
       agents: [],
     });
-    const parent = launchTaskSession(SPACE, taskRow(), "research", chainCatalogs());
+    const parent = launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), chainCatalogs());
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
     slots.settle?.("end_turn");
     // The chain has taken the card's key and is parked inside its own Session start.
@@ -1170,7 +1193,7 @@ describe("taskLaunch — re-entrancy", () => {
     await parent;
     // A launch of the same card while the chain still owns the guard is refused rather
     // than starting a SECOND Session for one intent.
-    const third = await launchTaskSession(SPACE, taskRow(), "implement", chainCatalogs());
+    const third = await launchTaskSession(SPACE, taskRow(),destination({ slug: "implement", label: "Implement", onEnterSkill: "implement" }), chainCatalogs());
     expect(third.sessionId).toBeNull();
     expect(startTaskSession).toHaveBeenCalledTimes(2);
   });
@@ -1182,9 +1205,9 @@ describe("taskLaunch — re-entrancy", () => {
       .mockRejectedValueOnce(new Error("transient"))
       .mockResolvedValue(info());
     await expect(
-      launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS()),
+      launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS()),
     ).rejects.toThrow("transient");
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     expect(startTaskSession).toHaveBeenCalledTimes(2);
   });
 });
@@ -1212,7 +1235,7 @@ describe("taskLaunch — the Task badge map refetch after a launch (D10)", () =>
     );
     vi.mocked(taskNumbers).mockResolvedValue(rows());
 
-    await launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
 
     // The fetch happened, and it took NO argument — the read is app-wide (D3), not
     // per-Space, so a launch cannot scope it to the Space it came from.
@@ -1280,7 +1303,7 @@ describe("taskLaunch — the Task badge map refetch after a launch (D10)", () =>
       }),
     );
 
-    const launched = launchTaskSession(SPACE, taskRow(), "discuss", CATALOGS());
+    const launched = launchTaskSession(SPACE, taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }), CATALOGS());
     // Let the awaits up to the refetch settle, then look at what has already gone out.
     await Promise.resolve();
     await Promise.resolve();
@@ -1309,8 +1332,7 @@ describe("taskLaunch — the Task badge map refetch after a launch (D10)", () =>
       vi.mocked(taskNumbers).mockRejectedValue(new Error("ipc down"));
       const launched = await launchTaskSession(
         SPACE,
-        taskRow(),
-        "discuss",
+        taskRow(),destination({ slug: "discuss", label: "Discuss", onEnterSkill: "discuss" }),
         CATALOGS(),
       );
       expect(launched.sessionId).toBe("sess_new");
@@ -1384,8 +1406,7 @@ describe("the auto-advance chain — the settle edge is wired", () => {
     );
     const launched = await launchTaskSession(
       SPACE,
-      taskRow(),
-      "research",
+      taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }),
       CHAIN_CATALOGS(),
     );
     expect(launched.sessionId).toBe("sess_new");
@@ -1420,7 +1441,7 @@ describe("the auto-advance chain — the settle edge is wired", () => {
         skill: "research",
       }),
     );
-    await launchTaskSession(SPACE, taskRow(), "research", CHAIN_CATALOGS());
+    await launchTaskSession(SPACE, taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }), CHAIN_CATALOGS());
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(workflowAdvanceAdvice).toHaveBeenCalledTimes(1));
     // The refusal is recorded and said — `unclaimed` has no surface but the transcript and
@@ -1443,8 +1464,7 @@ describe("the auto-advance chain — the settle edge is wired", () => {
       vi.mocked(workflowAdvanceAdvice).mockRejectedValue(new Error("db is busy"));
       const launched = await launchTaskSession(
         SPACE,
-        taskRow(),
-        "research",
+        taskRow(),destination({ slug: "research", label: "Research", onEnterSkill: "research" }),
         CHAIN_CATALOGS(),
       );
       expect(launched.sessionId).toBe("sess_new");
@@ -1459,5 +1479,143 @@ describe("the auto-advance chain — the settle edge is wired", () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe("taskLaunch — a destination that starts nothing (`launches: false`, the Archive)", () => {
+  // `TaskLaunchDestination.launches` had ONE user — `SAVE_ONLY`, read by
+  // `createTaskFromDraft` — and `launchTaskSession` never looked at it. That is the
+  // arm ADR 0124 needs: arriving in the Archive moves the card and starts nothing, and
+  // the destination already carries the field, so the two share one mechanism.
+  //
+  // The arm reads `supplied` and NOT the resolved destination, and that is the whole
+  // subtlety: when a board slice is mounted, `launchTaskSession` rebuilds the
+  // destination from the slice's row — which is correct for the fields that go into the
+  // MESSAGE (label, Skill, extra prompt, the documented precedence) and wrong for this
+  // one, because `launches` is not a column field a person edits. It is what the
+  // CALLER declared, so it survives the rebuild by being read off the declaration.
+  const archiveDestination = (): TaskLaunchDestination =>
+    destination({
+      slug: "archive",
+      label: "Archive",
+      onEnterSkill: null,
+      promptPrefix: null,
+      launches: false,
+    });
+
+  it("performs the move and answers `{ sessionId: null, startedNothing: true }`", async () => {
+    seedBoard(
+      column("backlog", [taskRow()]),
+      column("archive", [], { label: "Archive" }),
+    );
+    const outcome = await launchTaskSession(SPACE, taskRow(), archiveDestination(), CATALOGS());
+    // THE MOVE IS NOT SKIPPED. The card is what gets archived; only the launch is.
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "archive");
+    expect(useTasks.getState().boardsBySpace[SPACE]?.find((c) => c.stage.slug === "archive")?.tasks.map((t) => t.task.id)).toContain("tsk_1");
+    // Nothing started, nothing sent, and the outcome SAYS it started nothing rather
+    // than leaving a `null` for the caller to guess a refusal out of.
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(outcome.sessionId).toBeNull();
+    expect(outcome.note).toBeNull();
+    expect(outcome.startedNothing).toBe(true);
+  });
+
+  it("STILL THROWS when the move is refused — the arm sits after the check", async () => {
+    // The order is the point: `launches === false` must not soften a refused move into
+    // a silent success. `landed !== slug` throws before the arm is reached, so
+    // `workflowChain.finishLink` records `launch_refused` for a card that stayed put —
+    // the same sentence it records for a launch that refused. Moving the arm above the
+    // check would report an archive that never happened.
+    seedBoard(
+      column("backlog", [taskRow()]),
+      column("archive", [], { label: "Archive" }),
+    );
+    // A `board_strict` board whose edge does not exist reverts the paint, so the verb
+    // answers the column the card is REALLY in (`backlog`), not `archive`.
+    vi.mocked(moveTask).mockRejectedValue({ kind: "strict_move_refused", message: "no edge" });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        launchTaskSession(SPACE, taskRow(), archiveDestination(), CATALOGS()),
+      ).rejects.toThrow(/would not move the card into `archive`/);
+      expect(startTaskSession).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("a `launches: false` destination with NO move to make still starts nothing", async () => {
+    // The card is already in the Archive: `resolveStage` answers `slug: null` (no
+    // write, no note) and the arm then refuses the launch. Without the arm this is the
+    // shape that would start a Session INSIDE the Archive — a card already archived,
+    // and a Worker running against it.
+    seedBoard(column("archive", [taskRow({ stageSlug: "archive" })], { label: "Archive" }));
+    const outcome = await launchTaskSession(
+      SPACE,
+      taskRow({ stageSlug: "archive" }),
+      archiveDestination(),
+      CATALOGS(),
+    );
+    expect(moveTask).not.toHaveBeenCalled();
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ sessionId: null, note: null, startedNothing: true });
+  });
+
+  it("the hand-clicked door's destination starts nothing (`nextStepOf` into the Archive)", async () => {
+    // THE COMPOSITION, pinned where the mechanism lives. The pill and the detail
+    // modal's step buttons have NO Rust advice call in their path, so `startsNothing`
+    // never reaches them the way it reaches the Auto-chain; what reaches them is the
+    // destination `lib/workflowGraph::nextStepOf` builds from the six seeded columns
+    // (`next_slugs` NULL everywhere, the Archive at `sort_order` 5 = `done`'s
+    // `sortOrder + 1` neighbour). This is that exact destination object — derived, not
+    // hand-written — fed to the one launch verb, so the pin breaks if either half of
+    // the wiring is dropped: the flag, or this arm's obedience to it.
+    const columns = [
+      column("backlog", [taskRow()], { sortOrder: 0 }),
+      column("research", [], { sortOrder: 1, skill: "research" }),
+      column("approved", [], { sortOrder: 2 }),
+      column("doing", [], { sortOrder: 3 }),
+      column("done", [], { sortOrder: 4 }),
+      column(ARCHIVE_STAGE_SLUG, [], { label: "Archive", sortOrder: 5 }),
+    ];
+    seedBoard(...columns);
+    const pillDestination = nextStepOf(columns, columns[4]!.stage)!;
+    expect(pillDestination.slug).toBe(ARCHIVE_STAGE_SLUG);
+    await launchTaskSession(SPACE, taskRow(), pillDestination, CATALOGS());
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", ARCHIVE_STAGE_SLUG);
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("`SAVE_ONLY` still files the card and starts nothing (one mechanism, two users)", async () => {
+    // The behaviour `SAVE_ONLY` had before this arm existed, re-pinned at the launch
+    // verb rather than the create: a `launches: false` destination through
+    // `launchTaskSession` now also starts nothing, and the create path's answer is
+    // unchanged — `{ sessionId: null, note: null }` beside the card it wrote.
+    seedBoard(column("backlog", [], { label: "Backlog" }));
+    const created = await createTaskFromDraft(SPACE, "Wire the board", null, SAVE_ONLY, CATALOGS());
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(created.task.id).toBe("tsk_1");
+    expect(created.sessionId).toBeNull();
+    expect(created.note).toBeNull();
+  });
+
+  it("refuses a bare stage slug at the type level (the deleted overload)", () => {
+    // THE COMPILE-TIME PIN on `launchTaskSession`'s destination parameter — the guard
+    // this file's helper comment used to CLAIM existed and did not. It sits inside a
+    // function body because `noUnusedLocals` refuses a module-scope one, and because a
+    // type position has to be an expression `tsc` actually checks.
+    //
+    // WHY A PIN AND NOT A COMMENT: a bare slug was the old `string` arm's shape, and it
+    // meant `supplied === null`, so `launches === false` never fired and a launch aimed
+    // at the Archive started a Session INSIDE the Archive — no error, no note, no test
+    // red. The runtime arm is pinned above; this is the half that says the SHAPE can
+    // never come back. Proven to bite by re-adding `| string` to the signature and
+    // watching `tsc` report TS2578 (unused directive) — a directive that cannot fail is
+    // the "pin that passes on the broken thing" shape AGENTS.md refuses.
+    // @ts-expect-error a bare slug would skip the `launches === false` arm
+    void (() => launchTaskSession(SPACE, taskRow(), "archive", CATALOGS()));
   });
 });

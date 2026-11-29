@@ -297,6 +297,23 @@ pub enum BoardError {
     #[error("stage {slug} is this space's last column and cannot be deleted")]
     LastStage { slug: String },
 
+    /// `delete_stage` refuses the Archive slug, and the reason it is FORCED rather than tidy is the
+    /// seed: `archive::seed_archive_stage` re-inserts the row on every board read and every
+    /// card-creating write, so a delete that succeeded would revive the column silently on the next
+    /// read — the board would show a column the person had just deleted, with nothing in the log to
+    /// explain it. A column that cannot be deleted is honest; one that returns after you delete it is
+    /// a bug report (ADR 0124's Consequence, which names this refusal as bought by the no-migration
+    /// choice rather than chosen for symmetry with `LastStage` beside it).
+    ///
+    /// Refused FIRST among the write's preconditions — before the destination check and before the
+    /// card count — so a refused Archive delete neither relocates a card nor removes a row, which is
+    /// the same refuse-before-write rule the three #179 refusals beside it follow. The sentence below
+    /// is what the person reads verbatim, and it says WHY rather than just refusing.
+    #[error(
+        "stage {slug} is the Archive and cannot be deleted — it is a fixture column (ADR 0124)"
+    )]
+    ArchiveUndeletable { slug: String },
+
     /// `create_stage` refuses a slug collision rather than suffixing it. A silent
     /// `spike-2` is a slug nobody typed, and a slug is the thing a card's
     /// `<task stage="…">` block and `move_task`'s error both report (spec §5), so
@@ -361,6 +378,73 @@ pub enum BoardError {
         from: String,
         to: String,
     },
+
+    /// `move_task` refuses an ARCHIVE destination under `MoveAuthor::Model`, whatever
+    /// the graph says, and the reason it is FORCED rather than tidy is the cascade:
+    /// arriving in the Archive flags every Session linked to the card and closes the
+    /// live ones, and running that needs the `SessionManager` — which `storage` cannot
+    /// name (`db/advise.rs`'s header records that edge as measured). The cascade lives
+    /// in `commands/tasks/archive_cascade.rs`, reached from `move_task_inner` and
+    /// `delete_stage_inner`. The model's door (`agent/host_tools/exec/board.rs`) holds
+    /// an `Arc<Db>` and NO `SessionManager`, so a card it filed would read
+    /// `archived: true` off the derived column with every linked Session still live —
+    /// the invariant ADR 0124 valued above the delete-relocation symmetry.
+    ///
+    /// WHY THE FORWARD GATE ABOVE IS NOT ENOUGH, which is what this variant exists to
+    /// answer. `ForwardMoveRefused` refuses a destination the graph says is REACHABLE,
+    /// and on the DEFAULT board the Archive is reachable because the seed inserts it at
+    /// `MAX(sort_order) + 1` and the `sort_order + 1` fallback walks into it. That is a
+    /// refusal that belongs to the board's SHAPE and not to the door. The fallback
+    /// applies per row and never over a configured `Some(vec)`
+    /// (`storage/db/edges.rs`), and `reorder_stages` writes any `sort_order` it is
+    /// handed with no Archive check (`storage/db/stages.rs`), so a Space whose owner
+    /// drew its own edges, a `sort_order` hole left by a deleted column, or a board
+    /// dragged with the Archive first all leave `archive` UNreachable — and a model's
+    /// move then lands. This arm is checked BEFORE the walk, so the plan's "no tool
+    /// verb can move a card into or launch a Session in the Archive" holds on every
+    /// board shape rather than on the one a fresh install has. SECOND IN THE CHAIN and
+    /// not first, though: the `board_strict` gate above the `match` on the author reads
+    /// the card's row and may answer `StrictMoveRefused` on a strict Space before this
+    /// arm is consulted — it refuses too, so nothing lands either way.
+    ///
+    /// THE SENTENCE IS THE DELIVERABLE, as [`BoardError::ForwardMoveRefused`]'s doc
+    /// argues for the gate beside it, and it carries the same two banned substrings'
+    /// ban for the same reason (`agent/host_tools/tests/verbs.rs`). It names WHO can do
+    /// the move — a person, by dragging the card — so a model told this does not retry
+    /// with a different column or conclude the board is locked. `(ADR 0124)` stays OUT
+    /// of it on purpose: this sentence reaches a model, and no model-facing arm in this
+    /// enum cites an ADR; `ArchiveUndeletable` beside it does, because that one is what
+    /// a PERSON reads when their delete is refused.
+    ///
+    /// WHAT THE SENTENCE IS ABOUT, and the one thing it deliberately does NOT cover —
+    /// read this before "fixing" the wording back into a claim about the Archive in
+    /// general. This refusal is about a MOVE: an existing card, filed elsewhere, that
+    /// something is trying to bring into the Archive. A card BORN in the Archive is
+    /// legal, and by decision rather than by oversight. `Db::create_task`'s
+    /// explicit-slug arm validates `stage_slug_exists` and nothing more
+    /// (`db/tasks.rs`), so `create_task(space, title, None, Some("archive"))` is
+    /// admitted, and `agent/host_tools/exec/board.rs` passes `stage_slug` straight
+    /// through, so a model can reach it. Two reasons that stays open:
+    ///
+    ///   * it is INERT. A card created there has never stood in a column a Session
+    ///     could have been launched from, so `task_sessions` holds no row for it and
+    ///     the cascade this variant exists to protect has nothing to flag and nothing
+    ///     to close — the invariant ADR 0124 cares about holds trivially. That is not
+    ///     an argument, it is pinned: `db/tests/archive.rs`'s
+    ///     `a_card_born_in_the_archive_has_no_linked_sessions_to_cascade` reads the
+    ///     table and asserts the zero, with a linked-card control beside it so the
+    ///     assertion cannot pass on a broken read;
+    ///   * refusing it would be a NEW WIRE REFUSAL — a fresh sentence on a verb that
+    ///     today answers `Ok` — bought to close a case that harms nothing, which is
+    ///     exactly the trade ADR 0124 declined.
+    ///
+    /// So the sentence says MOVE and not FILE. An earlier wording said "only a person
+    /// files a card in the Archive", and that is FALSE as written: filing by creation is
+    /// open to a model. A refusal whose sentence overstates its own reach is worse than
+    /// a narrow one, because the model reading it learns the wrong rule and then cannot
+    /// predict its own tools.
+    #[error("cannot move {task_id} to {to}: only a person may move a card into the Archive")]
+    ArchiveMoveRefused { task_id: String, to: String },
 
     /// `set_stage_next` refuses a slug equal to its own origin. A self-loop is a
     /// button that moves a card to the column it is already in — a control that
@@ -476,10 +560,11 @@ pub enum BoardError {
 ///
 /// The catch-all exists because `move_task` is not the only verb-shaped method on
 /// this type and the match has to be exhaustive over an enum the command layer
-/// grows. `StageNotEmpty`, `StageReferenced`, `LastStage`, `StageSlugTaken`,
-/// `EmptyStageSlug`, `SelfLoop` and `EdgeOutcomeCount` are all STAGE-management
-/// refusals, and there is no stage HOST tool at all — the seven verbs are board and
-/// artifact, never stage. Folding them into `Invalid` rather than panicking is
+/// grows. `StageNotEmpty`, `StageReferenced`, `LastStage`, `ArchiveUndeletable`,
+/// `StageSlugTaken`, `EmptyStageSlug`, `SelfLoop` and `EdgeOutcomeCount` are all
+/// STAGE-management refusals, and there is no stage HOST tool at all — the seven
+/// verbs are board and artifact, never stage. Folding them into `Invalid` rather
+/// than panicking is
 /// deliberate: a future verb that starts raising one gets a correct-if-generic
 /// sentence, where a `unreachable!` would panic inside a `spawn_blocking` and turn a
 /// storage refusal into the `JoinError` the router reports as `Io`.
@@ -529,6 +614,19 @@ impl From<BoardError> for HostToolError {
             | BoardError::StageNotEmpty { .. }
             | BoardError::StageReferenced { .. }
             | BoardError::LastStage { .. }
+            // ADR 0124's fixture refusal, and it rides the SAME arm for the SAME reason: there is
+            // no stage HOST tool at all, so this refusal is unreachable through a model's door
+            // today. It is here because the match is exhaustive over an enum the storage layer
+            // grows, and a `unreachable!` would panic inside a `spawn_blocking` and turn a storage
+            // refusal into the `JoinError` the router reports as `Io`.
+            | BoardError::ArchiveUndeletable { .. }
+            // ADR 0124's Archive door for a MODEL, and unlike the two refusals above it
+            // this one IS REACHABLE — `move_task` is a host tool and this is the refusal
+            // its Archive destination gets on a board the forward gate cannot see
+            // (see the variant's doc). `Invalid` for the same reason as
+            // `ForwardMoveRefused` beside it: the arguments parsed, the card and the
+            // column exist, and the door is what makes the move inadmissible.
+            | BoardError::ArchiveMoveRefused { .. }
             | BoardError::StageSlugTaken { .. }
             | BoardError::EmptyStageSlug
             | BoardError::SelfLoop { .. }
@@ -1613,24 +1711,37 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
 // `LAST_ACTIVITY`, `SCHEMA`) and nothing else. A sibling may read those by full
 // path WITHOUT widening, because Rust privacy is "the defining module and its
 // descendants" and every sibling is a descendant of this one. What a sibling
-// declares `pub` is ONLY what a re-export below names, and every one of those
-// re-exports is the retention/`rows` precedent doing its job: a `pub` item in a
+// declares `pub` is normally only what a re-export below names, and every one of
+// those re-exports is the retention/`rows` precedent doing its job: a `pub` item in a
 // private module is unreachable outside `storage/` without the line, and each
-// entry states who needs it. Nothing is declared `pub(crate)` at all. The 29
-// `pub(super)` items the children do carry fall into THREE
-// categories, and naming all three is the point — the sentence this block replaced
-// claimed the first category was the only one:
+// entry states who needs it. TWO sentences here were true until ADR 0124 and are now
+// qualified, and both qualify in the SAME direction — a `pub`/`pub(crate)` item with
+// NO re-export line, because a re-export nothing in the non-test build reads is an
+// `unused_imports` error under CI's `-D warnings` (the `REASON_ADVANCED` rule below):
+// `advise` declares nine `pub(crate)` consts and `archive` declares one
+// `pub(crate)` fn and one `pub` const, none of them re-exported, all of them read
+// through the sibling path by their consumer (`db/tests/archive.rs` reads
+// `ARCHIVE_SLUG`; `stages.rs` reads `is_archive_slug`). A test child is a descendant
+// of this module, so it needs no widening. The `pub(super)` items the children carry
+// fall into THREE categories, and naming all three is the point — the sentence this
+// block replaced claimed the first category was the only one. NO TOTAL IS ASSERTED
+// HERE, deliberately: an item count in prose rots the moment a child declares one, and
+// AGENTS.md's rule is that a count a compiler cannot derive is either measured in a
+// test or not written. `grep -cE 'pub\(super\) (fn|const|static|struct|enum|use|mod|type|trait) '`
+// over this module's non-test siblings is the instrument that answers the question, and
+// it is not worth a line of a docblock:
 //
-//   * SIBLING→SIBLING, the majority (20): `rows`' column consts and row mappers,
+//   * SIBLING→SIBLING, the majority: `rows`' column consts and row mappers,
 //     read by every subject that runs a `SELECT`, plus `stages`' five helpers,
-//     `seams`' `space_key`, and `auto_guards`' guard projection — which
+//     `archive`'s `seed_archive_stage` (called by `stages`' seed), `seams`'
+//     `space_key`, and `auto_guards`' guard projection — which
 //     `workflow_runs` reads while it holds the one lock that read has to ride.
-//   * PARENT→CHILD (4): the four `migrations` data steps, imported by `mod.rs` just
+//   * PARENT→CHILD: the `migrations` data steps, imported by `mod.rs` just
 //     below and called from inside `open`'s `gate` closures. `pub(super)` is what the
 //     PARENT needs here, not a sibling reaching sideways — so none of them can be a
 //     plain `fn`, and `pub(super)` is the honest spelling of a child's API its parent
 //     uses.
-//   * TEST-ONLY (5): `SESSION_` / `MESSAGE_` / `SPACE_` / `STAGE_` / `TASK_ROW_FIELDS`
+//   * TEST-ONLY: `SESSION_` / `MESSAGE_` / `SPACE_` / `STAGE_` / `TASK_ROW_FIELDS`
 //     in `rows`, imported by nothing in `src/` except `db/tests/rows.rs`. They are the
 //     arity side of the drift guards, so their only consumer is the test tree.
 
@@ -1642,6 +1753,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
 // cannot name. `MoveOutcome::on_enter` and `MoveToolOutcome::note` are the in-repo
 // template for returning a fact as data for exactly that reason.
 mod advise;
+mod archive;
 mod artifacts;
 mod auto_guards;
 mod board;
@@ -1714,6 +1826,17 @@ pub use tasks::MoveAuthor;
 // runtime obeys is inside it.
 pub use auto_guards::AutoGuards;
 pub use workflow_runs::{AdvanceVerdict, ChainStop, WorkflowRunRow};
+
+// `archive`'s THREE items get NO re-export line, and the reason is the `REASON_ADVANCED` rule two
+// blocks below applied to an eighth const: `mod archive;` is private here, so a `pub use` of its
+// items is a shim nothing in the NON-TEST build reads — `is_archive_slug` is called by siblings
+// through `super::archive::…` and `ARCHIVE_SLUG` is named by nobody outside `storage/db/` at all —
+// and an unused shim is an `unused_imports` error under CI's `-D warnings`. The consumers that DO
+// exist are the test tree, and it reads a private sibling's items by path exactly as
+// `db/tests/board.rs` reads `rows::TASK_SESSION_COLUMNS` and `db/tests/stage_lifecycle.rs` reads
+// `stages::stage_slug_exists`: `db::tests` is a descendant of `db`, so `archive` is nameable from
+// there and no widening is needed to make it so. This is the same reason `seed_archive_stage` is
+// `pub(super)` and not `pub` — the parent-and-sibling API is the whole API this child has.
 
 // `PrunedCounts` and the two bounds are the retention subject's PUBLIC surface, and
 // they need this line to be nameable at all: `mod db;` is private in
