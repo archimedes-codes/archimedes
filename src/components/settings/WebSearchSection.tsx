@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import { EyeIcon, EyeOffIcon, PlayIcon } from "lucide-react";
 import {
+  externalOpen,
   testSearchProvider,
   type AppSettings,
   type WebSettings,
@@ -33,6 +34,40 @@ interface TestResultState {
   result: { hits: number } | { error: string } | null;
 }
 
+/** Where each Search provider's API key is minted. Keys are the provider ids the crate
+ *  knows (`SEARCH_PROVIDERS`); a key here with no crate provider is dead code.
+ *
+ *  This table is the only frontend-local option, and it is local because there is
+ *  no data source to read it from: `WebSettings` carries only the key fields,
+ *  `defaultProvider` and `proxy` — no `keyUrl` — and `keyUrl` exists solely on
+ *  `KnownProvider`/`ProviderConfig`, the MODEL catalog, which is a different
+ *  vocabulary (an OpenAI-compatible model provider is not a Search provider). The
+ *  crate's `SEARCH_PROVIDERS` and `AVAILABILITY_ORDER` are Rust constants no
+ *  desktop table can join at runtime, so the ids here are a hand-copy — the same
+ *  shape of copy `src-tauri/tests/search_provider_vocabulary.rs` exists to guard,
+ *  though that pin reads the two provider LISTS and not this object.
+ *
+ *  `duckduckgo` is deliberately absent: it is keyless, its row already renders a
+ *  `Keyless` badge, and a "Get key" link there would send a user to mint a
+ *  credential that does not exist.
+ *
+ *  Every URL below is the page a person actually mints the key on (for SearXNG,
+ *  which asks for a self-hosted instance and no key at all, the documentation
+ *  home is the honest destination), and each was fetched and confirmed to answer
+ *  200 — NOT 404 — when this was written. A vendor console host was avoided where
+ *  a documentation host covers the same destination: those consoles sit behind
+ *  Cloudflare and answer 403 to a non-browser client, which a human following the
+ *  link in a real browser would never see, but which cannot be verified from here. */
+const PROVIDER_KEY_URLS: Record<string, string> = {
+  brave: "https://api-dashboard.search.brave.com/app/keys",
+  tavily: "https://app.tavily.com/home",
+  perplexity: "https://docs.perplexity.ai/docs/getting-started/quickstart",
+  // The row collects an INSTANCE URL, not a key — this is where a person stands
+  // one up (and where the JSON API they are pointing at is documented).
+  searxng: "https://docs.searxng.org/",
+  keenable: "https://docs.keenable.ai/api-keys",
+};
+
 function KeyedProviderRow({
   provider,
   label,
@@ -40,6 +75,7 @@ function KeyedProviderRow({
   apiKey,
   inputLabel,
   placeholder,
+  keyUrl,
   settings,
   onCommit,
 }: {
@@ -49,6 +85,7 @@ function KeyedProviderRow({
   apiKey: string;
   inputLabel: string;
   placeholder: string;
+  keyUrl?: string;
   settings: AppSettings;
   onCommit: (val: string) => void;
 }): ReactElement {
@@ -120,6 +157,26 @@ function KeyedProviderRow({
               )}
             </Button>
           </div>
+          {keyUrl ? (
+            // An External open (ADR 0051), NOT a `_blank` target: this app
+            // installs no `on_new_window` handler, so wry denies the new-window
+            // request and the link is a dead control. Same mechanism and same
+            // appearance as the model-provider row in `ProviderSection.tsx` —
+            // including passing no `cwd`, because these URLs are absolute. It is
+            // not `OpenAnchor`, which threads a `cwd` from `useSpaceCwd()` and
+            // would call `externalOpen(href, cwd)`; `SettingsPage.test.tsx` pins
+            // the one-argument form.
+            <a
+              href={keyUrl}
+              className="text-ui-base text-foreground-subtle hover:underline"
+              onClick={(e) => {
+                e.preventDefault();
+                void externalOpen(keyUrl);
+              }}
+            >
+              Get key
+            </a>
+          ) : null}
         </div>
       }
     />
@@ -128,9 +185,11 @@ function KeyedProviderRow({
 
 function SearxngRow({
   settings,
+  keyUrl,
   onCommit,
 }: {
   settings: AppSettings;
+  keyUrl?: string;
   onCommit: (val: string) => void;
 }): ReactElement {
   const [testing, setTesting] = useState(false);
@@ -184,6 +243,23 @@ function SearxngRow({
             className="w-48 sm:w-64"
             onCommit={onCommit}
           />
+          {/* Same link, same mechanism as `KeyedProviderRow` above (see the
+              comment there for why this is an External open and not `_blank`).
+              The row asks for a self-hosted instance rather than a key, so the
+              destination is the SearXNG docs; the label stays "Get key" so the
+              control reads the same in all five rows. */}
+          {keyUrl ? (
+            <a
+              href={keyUrl}
+              className="text-ui-base text-foreground-subtle hover:underline"
+              onClick={(e) => {
+                e.preventDefault();
+                void externalOpen(keyUrl);
+              }}
+            >
+              Get key
+            </a>
+          ) : null}
         </div>
       }
     />
@@ -272,6 +348,7 @@ export default function WebSearchSection({
         apiKey={settings.web.braveApiKey}
         inputLabel="Brave API key"
         placeholder="Brave API key"
+        keyUrl={PROVIDER_KEY_URLS.brave}
         settings={settings}
         onCommit={(val) => updateField("braveApiKey", val)}
       />
@@ -283,6 +360,7 @@ export default function WebSearchSection({
         apiKey={settings.web.tavilyApiKey}
         inputLabel="Tavily API key"
         placeholder="Tavily API key"
+        keyUrl={PROVIDER_KEY_URLS.tavily}
         settings={settings}
         onCommit={(val) => updateField("tavilyApiKey", val)}
       />
@@ -294,11 +372,13 @@ export default function WebSearchSection({
         apiKey={settings.web.perplexityApiKey}
         inputLabel="Perplexity API key"
         placeholder="Perplexity API key"
+        keyUrl={PROVIDER_KEY_URLS.perplexity}
         settings={settings}
         onCommit={(val) => updateField("perplexityApiKey", val)}
       />
 
       <SearxngRow
+        keyUrl={PROVIDER_KEY_URLS.searxng}
         settings={settings}
         onCommit={(val) => updateField("searxngUrl", val)}
       />
@@ -310,6 +390,7 @@ export default function WebSearchSection({
         apiKey={settings.web.keenableApiKey}
         inputLabel="Keenable API key"
         placeholder="Keenable API key"
+        keyUrl={PROVIDER_KEY_URLS.keenable}
         settings={settings}
         onCommit={(val) => updateField("keenableApiKey", val)}
       />
