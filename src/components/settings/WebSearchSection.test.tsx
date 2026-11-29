@@ -1,7 +1,13 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import WebSearchSection from "./WebSearchSection";
-import { externalOpen, testSearchProvider, type AppSettings } from "@/lib/tauri";
+import {
+  externalOpen,
+  getSearchProviderKeys,
+  setSearchProviderKey,
+  testSearchProvider,
+  type AppSettings,
+} from "@/lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual = await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
@@ -9,6 +15,15 @@ vi.mock("@/lib/tauri", async () => {
     ...actual,
     testSearchProvider: vi.fn(),
     externalOpen: vi.fn(),
+    // The desktop-owned Search-provider key read (ADR 0121, Task 5). Mocked because
+    // this factory spreads `importActual`, so an un-mocked export resolves to the REAL
+    // wrapper, calls `invoke`, and rejects in jsdom — and the SpecStream row fetches it
+    // on MOUNT, so every case in this file would print that rejection. The default is
+    // the "nothing stored, no env override" answer, which is what a fresh install is.
+    getSearchProviderKeys: vi.fn().mockResolvedValue([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]),
+    setSearchProviderKey: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -58,8 +73,13 @@ describe("WebSearchSection", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders title, description, and all provider rows", () => {
+  it("renders title, description, and all provider rows", async () => {
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    // Await the SpecStream row's mount read before asserting (see `rowFor`): without it
+    // the status update lands after the test finishes and React prints an `act(...)`
+    // warning on every case that renders the section — the green-but-noisy shape that
+    // hides a real fetch failure.
+    await screen.findByText("SpecStream");
 
     expect(screen.getByText("Web Search")).toBeTruthy();
     expect(
@@ -78,9 +98,10 @@ describe("WebSearchSection", () => {
     expect(screen.getByText("Proxy")).toBeTruthy();
   });
 
-  it("preserves other web fields when updating a field", () => {
+  it("preserves other web fields when updating a field", async () => {
     const onSave = vi.fn();
     render(<WebSearchSection settings={mockSettings} onSave={onSave} />);
+    await screen.findByText("SpecStream");
 
     const braveInput = screen.getByLabelText("Brave API key");
     fireEvent.change(braveInput, { target: { value: "new-brave-key" } });
@@ -138,7 +159,7 @@ describe("WebSearchSection", () => {
     });
   });
 
-  it("renders a stored keenable default in the Default provider trigger", () => {
+  it("renders a stored keenable default in the Default provider trigger", async () => {
     // The Default-provider `Select` goes through `closedSelectValue`, whose
     // closed array is a SECOND copy of the provider vocabulary (the `SelectItem`
     // list above it is a separate copy). Drop a provider from that array and the
@@ -160,6 +181,7 @@ describe("WebSearchSection", () => {
         onSave={vi.fn()}
       />,
     );
+    await screen.findByText("SpecStream");
 
     const trigger = screen.getByRole("combobox", { name: "Default provider" });
     expect(
@@ -264,7 +286,7 @@ describe("WebSearchSection", () => {
     }
   });
 
-  it("every keyed row links to the page where its key is minted", () => {
+  it("every keyed row links to the page where its key is minted", async () => {
     // The `PROVIDER_KEY_URLS` table, read off the rendered DOM. Two shapes of
     // mistake this catches that a "there is a link somewhere" assertion would
     // not: a row wired to ANOTHER provider's URL (each row is scoped through its
@@ -277,6 +299,7 @@ describe("WebSearchSection", () => {
     // would make this a tautology. They are the pages a person actually mints
     // the key on, each verified to answer 200 at the time this was written.
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    await screen.findByText("SpecStream");
 
     const rows: { label: string; input: string; url: string }[] = [
       {
@@ -296,27 +319,41 @@ describe("WebSearchSection", () => {
         input: "Test Keenable",
         url: "https://docs.keenable.ai/api-keys",
       },
+      // SpecStream is the SIXTH link and the only row addressed by its label rather
+      // than by a `Test <label>` button: it is desktop-owned, so it owns no Test button
+      // (`test_search_provider` would refuse the id) and its own link case below drives
+      // the activation. It is in THIS list so the count below cannot quietly drop it, and
+      // it is NOT in `PROVIDER_ROWS` above for the separate reason that table is compared
+      // to `WebSettings`' fields and to the crate's provider vocabulary.
+      { label: "SpecStream", input: "", url: "https://specstream.ai/" },
     ];
 
     for (const row of rows) {
-      // Every configuration row carries exactly one `Test <label>` button, so
-      // it addresses the row's own container — the link must live inside it.
-      const container = screen
-        .getByLabelText(row.input)
-        .closest(".border-t") as HTMLElement;
+      // A crate provider row is addressed through its own `Test <label>` button (the
+      // row's one guaranteed unique handle); the SpecStream row has no Test button, so
+      // it is addressed by its label. Either way the link must live INSIDE the row.
+      const anchor =
+        row.input === ""
+          ? screen.getByText(row.label)
+          : screen.getByLabelText(row.input);
+      const container = anchor.closest(".border-t") as HTMLElement;
       const link = within(container).getByRole("link", { name: "Get key" });
       expect(link.getAttribute("href")).toBe(row.url);
     }
 
-    // Five links and no sixth: `duckduckgo` is keyless and must NOT get one.
-    expect(screen.getAllByRole("link", { name: "Get key" })).toHaveLength(5);
+    // SIX links and no seventh: `duckduckgo` is keyless and must NOT get one (it has no
+    // Test button either, so it is not addressable here — the case immediately below
+    // pins its absence). A count that moved without a row being added or removed is a
+    // link appearing in a row that should not carry one.
+    expect(screen.getAllByRole("link", { name: "Get key" })).toHaveLength(6);
   });
 
-  it("the keyless DuckDuckGo row renders no Get key link", () => {
+  it("the keyless DuckDuckGo row renders no Get key link", async () => {
     // `duckduckgo` is deliberately absent from `PROVIDER_KEY_URLS` — it needs no
     // key, and the row already says so with a `Keyless` badge. A link here would
     // tell the user to go mint a credential that does not exist.
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    await screen.findByText("SpecStream");
 
     const container = screen
       .getByLabelText("Test DuckDuckGo")
@@ -325,7 +362,7 @@ describe("WebSearchSection", () => {
     expect(within(container).getByText("Keyless")).toBeTruthy();
   });
 
-  it("a Get key link is an External open and not a new window", () => {
+  it("a Get key link is an External open and not a new window", async () => {
     // The mechanism, not the destination. A `target="_blank"` anchor is a DEAD
     // control in this app — no `on_new_window` handler is installed, so wry
     // denies the new-window request (ADR 0051) — which is why the activation is
@@ -334,6 +371,7 @@ describe("WebSearchSection", () => {
     // argument; that arity is pinned here too, because `OpenAnchor` would pass a
     // `cwd` and this link never has one to pass.
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    await screen.findByText("SpecStream");
 
     const container = screen
       .getByLabelText("Test Keenable")
@@ -379,3 +417,229 @@ const PROVIDER_ROWS: {
   { id: "keenable", label: "Keenable", input: "Keenable API key", field: "keenableApiKey" },
   { id: "duckduckgo", label: "DuckDuckGo", input: "" },
 ];
+
+describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () => {
+  // The row is DIFFERENT from the six crate-side rows above in the way that matters:
+  // its state comes from a QUERY (`get_search_provider_keys`), not from the settings
+  // document, because the key lives in SQLite — `WebSettings` is the crate's type and a
+  // new field on it is the crate release ADR 0121 exists to avoid. Two consequences are
+  // pinned below: the field is never pre-filled (the read carries no secret, so the row
+  // is write-only), and the state survives a reload rather than living in `useState`.
+
+  const seed = (rows: {
+    providerId: string;
+    configured: boolean;
+    hasEnvOverride: boolean;
+  }[]) => {
+    vi.mocked(getSearchProviderKeys).mockResolvedValue(rows);
+  };
+
+  it("renders the row between the provider rows and the Default provider row", async () => {
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    expect(await screen.findByText("SpecStream")).toBeTruthy();
+
+    // The ORDER, read off the rendered rows rather than asserted by label lookup:
+    // `SettingsRow` renders one `.border-t` shell per row, in document order, so the
+    // position of this row's shell among them is the position the user sees. It sits
+    // AFTER the last crate provider row (DuckDuckGo) and BEFORE `Default provider` —
+    // the two neighbours the plan names.
+    const shells = Array.from(document.querySelectorAll(".border-t"));
+    const text = shells.map((el) => el.textContent ?? "");
+    const specstream = text.findIndex((t) => t.includes("SpecStream"));
+    const duckduckgo = text.findIndex((t) => t.includes("DuckDuckGo"));
+    const defaults = text.findIndex((t) => t.includes("Default provider"));
+    expect(duckduckgo).toBeGreaterThanOrEqual(0);
+    expect(defaults).toBeGreaterThanOrEqual(0);
+    expect(specstream).toBeGreaterThan(duckduckgo);
+    expect(specstream).toBeLessThan(defaults);
+  });
+
+  it("is NOT a fifth crate provider row: no Test button, and the closed select untouched", async () => {
+    // `src-tauri/tests/search_provider_vocabulary.rs` `include_str!`s this file, parses
+    // the `closedSelectValue` array and the `<SelectItem>` list, and compares both to
+    // the crate's `SEARCH_PROVIDERS` / `AVAILABILITY_ORDER`. A desktop-owned provider is
+    // in NEITHER, so adding it to either reddens a RUST test — and a `KeyedProviderRow`
+    // would hand it a `testSearchProvider("specstream", …)` call the Rust
+    // `test_search_provider` refuses with `Unknown search provider`. The row therefore
+    // owns no Test button, and this is the pin that keeps it that way.
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    await screen.findByText("SpecStream");
+
+    expect(screen.queryByLabelText("Test SpecStream")).toBeNull();
+    expect(testSearchProvider).not.toHaveBeenCalled();
+
+    // And the row is not reachable through the Default-provider select either: the
+    // trigger's option list is the crate's seven, and `specstream` is not among them.
+    const trigger = screen.getByRole("combobox", { name: "Default provider" });
+    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
+      "Auto (fallback order)",
+    );
+  });
+
+  it("reads the key status on MOUNT (a page-level fetch, never an App boot fetch)", async () => {
+    // `SettingsPage.tsx`'s `getProviderBudget` comment names the trap this obeys:
+    // `src/App.test.tsx` mocks the barrel by spreading `vi.importActual`, so a BOOT
+    // fetch it does not mock resolves to the real wrapper, rejects outside a webview,
+    // and the boot `Promise.all`'s `.catch` swallows the reason — three of that file's
+    // tests go red and only one names the fetch. Fetching here keeps the read inside
+    // the section that renders it.
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows `not configured`, an empty masked field, and no env caption", async () => {
+    seed([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+    const row = await rowFor("SpecStream");
+    expect(within(row).getByText("not configured")).toBeTruthy();
+    expect(within(row).queryByText("configured")).toBeNull();
+
+    // NEVER pre-filled, and masked. The read carries no secret (that is the DTO's
+    // whole shape), so a value here could only be a leftover from another provider's
+    // field or a re-typed draft the user did not type.
+    const input = within(row).getByLabelText("SpecStream API key") as HTMLInputElement;
+    expect(input.type).toBe("password");
+    expect(input.value).toBe("");
+    expect(input.getAttribute("placeholder")).toBe("Not configured");
+
+    // The caption is the env-override arm's, and it is absent when nothing overrides.
+    expect(
+      within(row).queryByText(/SPECSTREAM_API_KEY is set/),
+    ).toBeNull();
+  });
+
+  it("shows `configured` after a save WITHOUT ever putting the key back in the field", async () => {
+    // The write-then-read round trip, as the row actually does it: the save calls the
+    // command, then re-reads the status, and the badge flips. The field stays empty
+    // THROUGH the save — the re-read cannot answer "what did I just type" because the
+    // wire has no key field, and a row that re-filled from local state would be a
+    // secret held in the DOM the read was designed not to return.
+    seed([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    let row = await rowFor("SpecStream");
+    const input = within(row).getByLabelText("SpecStream API key") as HTMLInputElement;
+
+    vi.mocked(getSearchProviderKeys).mockResolvedValue([
+      { providerId: "specstream", configured: true, hasEnvOverride: false },
+    ]);
+    fireEvent.change(input, { target: { value: "ssk-typed-by-hand" } });
+    fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
+
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", "ssk-typed-by-hand"),
+    );
+    await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(2));
+    row = await rowFor("SpecStream");
+    expect(within(row).getByText("configured")).toBeTruthy();
+    expect(
+      (within(row).getByLabelText("SpecStream API key") as HTMLInputElement).value,
+    ).toBe("");
+  });
+
+  it("clears with an empty field and reports `not configured` again", async () => {
+    seed([
+      { providerId: "specstream", configured: true, hasEnvOverride: false },
+    ]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+    expect(within(row).getByText("configured")).toBeTruthy();
+
+    // The field starts EMPTY even for a configured provider, so "clear" means typing
+    // nothing and pressing Save: `""` is the clear on the Rust side (storage trims
+    // and deletes the row), and the row must not refuse to send it.
+    fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", ""),
+    );
+  });
+
+  it("says SPECSTREAM_API_KEY takes precedence when the environment overrides", async () => {
+    // The reason `hasEnvOverride` crosses the wire at all: env-first resolution is
+    // invisible, so a person editing the field while the variable is exported sees no
+    // effect and concludes the app is broken. The caption must show for a STORED key
+    // too — storing one does not retire the precedence.
+    seed([
+      { providerId: "specstream", configured: true, hasEnvOverride: true },
+    ]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    expect(
+      within(row).getByText(/SPECSTREAM_API_KEY is set and takes precedence/),
+    ).toBeTruthy();
+    // Both bits at once: a stored key that is NOT in force.
+    expect(within(row).getByText("configured")).toBeTruthy();
+  });
+
+  it("links to where the SpecStream key is minted, through the External open", async () => {
+    // Same mechanism as the five crate rows (Task 3): one `externalOpen` argument, no
+    // `target`, no `OpenAnchor`. Keys are created in the workspace under Agents & API,
+    // so the destination is the site root — `https://specstream.ai/settings/api-keys`
+    // is a 404 (measured), and a deep link that 404s is worse than the page a person can
+    // navigate from.
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+    const link = within(row).getByRole("link", { name: "Get key" });
+
+    expect(link.getAttribute("href")).toBe("https://specstream.ai/");
+    expect(link.hasAttribute("target")).toBe(false);
+    expect(fireEvent.click(link)).toBe(false);
+    expect(externalOpen).toHaveBeenCalledWith("https://specstream.ai/");
+    // Indexed rather than `.at(-1)`: `tsconfig.json` sets `lib: ["ES2020", "DOM"]` and
+    // `Array.prototype.at` is ES2022, so `pnpm build`'s `tsc` refuses it.
+    const calls = vi.mocked(externalOpen).mock.calls;
+    expect(calls[calls.length - 1]).toHaveLength(1);
+  });
+
+  it("degrades to `not configured` when the status read fails", async () => {
+    // A rejected read must not blank the section or strand the Save button: the row
+    // cannot tell "no key" from "cannot look", and the honest degrade is the same one
+    // every other Settings fetch in this page makes — render the empty state.
+    vi.mocked(getSearchProviderKeys).mockRejectedValueOnce(
+      new Error("database is busy"),
+    );
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+    expect(within(row).getByText("not configured")).toBeTruthy();
+  });
+
+  it("does not write the key into the settings document", async () => {
+    // The key is NOT an `AppSettings` field (that is the whole ADR 0121 constraint), so
+    // saving it must never produce a `web` patch. A row that reused `onSave` would send
+    // a field the Rust `WebSettings` deserializer does not know and silently drop.
+    const onSave = vi.fn();
+    seed([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]);
+    render(<WebSearchSection settings={mockSettings} onSave={onSave} />);
+    const row = await rowFor("SpecStream");
+    const input = within(row).getByLabelText("SpecStream API key") as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "ssk-mine" } });
+    fireEvent.blur(input);
+    fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
+
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", "ssk-mine"),
+    );
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+/** The rendered `SettingsRow` shell for a label, once its async status read has landed.
+ *  `SettingsRow` owns the `.border-t` shell and `WebSearchSection` renders one per row,
+ *  so the row is addressable by the label it renders — the same trick the `Get key`
+ *  cases above use through the Test button, and needed here because this row HAS no
+ *  Test button (it is not a crate provider and `test_search_provider` would refuse it). */
+async function rowFor(label: string): Promise<HTMLElement> {
+  const rows = await screen.findAllByText(label);
+  const labelled = rows[0]!;
+  const shell = labelled.closest(".border-t") as HTMLElement | null;
+  if (shell === null) throw new Error(`no SettingsRow shell renders \`${label}\``);
+  return shell;
+}

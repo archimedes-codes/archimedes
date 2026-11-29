@@ -2093,3 +2093,39 @@ export interface ProviderBudgetDto {
   providerId: string;
   rows: ProviderBudgetRowDto[];
 }
+
+// ---------------------------------------------------------------------------
+// The desktop-owned Search provider (ADR 0121, Task 5)
+// ---------------------------------------------------------------------------
+
+/**
+ * The STATE of one desktop-owned Search provider's API key (the landed
+ * `SearchProviderKeyDto`, `commands/search_providers.rs` — `rename_all =
+ * "camelCase"`, `Serialize`-only).
+ *
+ * NO KEY FIELD, and that is the shape rather than an omission: the read is a
+ * projection of whether a row EXISTS, so a stored secret cannot cross IPC to be
+ * rendered in a text field. The Settings row this feeds is therefore WRITE-ONLY — an
+ * empty field, a "Not configured" placeholder, and a badge for the state. The
+ * model-provider rows echo their stored key; this one cannot.
+ *
+ * `hasEnvOverride` is why the DTO is not just a boolean: credential resolution is
+ * env-first, then the stored row (`agent/host_tools/exec/search.rs`, matching the
+ * crate's `web/config.rs` layering), so with `SPECSTREAM_API_KEY` exported the stored
+ * value is IGNORED. Precedence a person cannot see reads as a broken app — editing the
+ * field changes nothing — so the row states it.
+ *
+ * The value is QUERIED, not carried in the settings document, which is why there is no
+ * `AppSettings` field for it and no copy of it in the settings fixtures (the 13-file
+ * cascade a real settings field costs does not fire here; `subagent_dead_bound_secs` is
+ * the precedent for a setting with no TS mirror at all — this has a mirror, just not a
+ * settings-document field).
+ */
+export interface SearchProviderKeyDto {
+  /** The storage key this row describes (`"specstream"` today). */
+  providerId: string;
+  /** A key IS stored for this provider. `false` is an answer, not a failure. */
+  configured: boolean;
+  /** `SPECSTREAM_API_KEY` is set and non-blank, so the stored value is not in force. */
+  hasEnvOverride: boolean;
+}

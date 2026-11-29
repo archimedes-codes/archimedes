@@ -7,8 +7,8 @@
 5543	src/store/sessions.test.ts
 3326	src-tauri/src/agent/session/tests/mod.rs
 2322	src-tauri/tests/worker_e2e.rs
-2130	src/components/settings/SettingsPage.test.tsx
-1849	src/App.test.tsx
+2134	src/components/settings/SettingsPage.test.tsx
+1852	src/App.test.tsx
 1760	src/components/ChatStream.test.tsx
 1559	src/lib/paletteCompleteness.test.ts
 1528	src/components/SpacesList.test.tsx

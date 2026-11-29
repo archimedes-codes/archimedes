@@ -499,6 +499,20 @@ pub fn run() {
             // The direct OIDC PKCE login (issue #127) — the command T8's "log in
             // with OIDC" button calls. Platform-neutral Rust, one entry.
             commands::settings::provider_login_oidc,
+            // The desktop-owned Search-provider key (ADR 0121, Task 5): the read that
+            // answers its STATE and the write that stores or clears it. Both take
+            // `Arc<Db>` alone — one SELECT of the ids that have a row, one upsert — no
+            // SessionManager, no sink. They are NOT settings-document commands: the key
+            // lives in `search_provider_keys` because `WebSettings` is the crate's type
+            // and a new field on it is the crate release this whole route exists to
+            // avoid, so the value is QUERIED by the Settings row rather than carried in
+            // `get_settings`. The read answers `configured` / `hasEnvOverride` and never
+            // the secret, which is why the row is write-only. Consumed by
+            // `src/lib/tauri/commands/searchProviders.ts` in this same commit —
+            // `scripts/check-commands.sh` refuses either half alone, and `make check`
+            // runs neither it nor any other `scripts/*.test.sh`.
+            commands::search_providers::get_search_provider_keys,
+            commands::search_providers::set_search_provider_key,
             commands::mcp::list_mcp_servers_effective,
             commands::agents::list_agent_definitions_for_space,
             commands::agents::list_agent_definition_reports,

@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { EyeIcon, EyeOffIcon, PlayIcon } from "lucide-react";
 import {
   externalOpen,
+  getSearchProviderKeys,
+  setSearchProviderKey,
   testSearchProvider,
   type AppSettings,
+  type SearchProviderKeyDto,
   type WebSettings,
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
@@ -23,6 +26,7 @@ import {
   closedSelectValue,
 } from "./primitives";
 import { TextField } from "./controls";
+import { Input } from "@/components/ui/input";
 
 export interface WebSearchSectionProps {
   settings: AppSettings | null;
@@ -66,7 +70,25 @@ const PROVIDER_KEY_URLS: Record<string, string> = {
   // one up (and where the JSON API they are pointing at is documented).
   searxng: "https://docs.searxng.org/",
   keenable: "https://docs.keenable.ai/api-keys",
+  // The desktop-owned provider (ADR 0121) is NOT a crate `SEARCH_PROVIDERS` id, so it
+  // joins neither the Default-provider select's closed option array nor its option menu —
+  // `src-tauri/tests/search_provider_vocabulary.rs` `include_str!`s this file and parses
+  // BOTH of those lists to compare them against the crate's constants, so putting this id
+  // in either reddens a RUST test. It gets its own row and its own entry here.
+  //
+  // The destination is the site root and NOT a console deep link: keys are minted in
+  // the workspace under **Agents & API**, and `https://specstream.ai/settings/api-keys`
+  // answers 404 (measured) — a link that 404s strands the person further from the key
+  // than the page they can navigate from. `https://specstream.ai/` answers 200.
+  specstream: "https://specstream.ai/",
 };
+
+/** The ONE desktop-owned Search provider's storage key — the id
+ *  `commands/search_providers.rs` writes and `agent/host_tools/exec/search.rs` reads.
+ *  A hand-copy of a Rust `const` (the crate vocabulary is not nameable from TypeScript,
+ *  the same reason `PROVIDER_KEY_URLS` above is a hand-copy), pinned on the Rust side by
+ *  `the_provider_id_spells_what_the_verb_reads`. */
+const SPECSTREAM_PROVIDER_ID = "specstream";
 
 function KeyedProviderRow({
   provider,
@@ -266,6 +288,153 @@ function SearxngRow({
   );
 }
 
+/**
+ * The desktop-owned Search provider's key row (ADR 0121) — deliberately unlike the six
+ * rows above it, in the two ways that are load-bearing.
+ *
+ * **Its state is QUERIED, not passed down.** The six crate rows read
+ * `settings.web.<provider>ApiKey` out of the settings document the page owns. This key
+ * CANNOT be in that document — `WebSettings` is the crate's type and a new field on it
+ * is the crate release ADR 0121 exists to avoid — so the value lives in
+ * `search_provider_keys` and the row asks for its own state. The consequence is that the
+ * badge is rendered from what the DATABASE answers (on mount, and again after every
+ * save), so it says what is stored rather than what was last typed, and it survives a
+ * reload without a `useState` to survive it for.
+ *
+ * **It is write-only.** `get_search_provider_keys` answers `configured` /
+ * `hasEnvOverride` and NO key, so the field is never pre-filled and its placeholder is
+ * the state sentence. The keyed rows above echo a stored key into a `password` input and
+ * hand the person an eye icon to reveal it; that pattern is not extended here, because an
+ * IPC response carrying a credential is loggable, frame-serialisable and cacheable by
+ * whoever calls next.
+ *
+ * It is NOT a fifth `KeyedProviderRow`: `testSearchProvider("specstream", …)` would be
+ * refused by the Rust `test_search_provider` (`Unknown search provider` — the id is not
+ * in the crate's `SEARCH_PROVIDERS`), and the row owns no Test button for that reason.
+ *
+ * The fetch is SECTION-level, exactly as `SettingsPage.tsx` does for `getProviderBudget`,
+ * whose comment names the trap: `src/App.test.tsx` mocks the barrel by spreading
+ * `vi.importActual`, so a boot fetch it does not mock reaches the real wrapper, rejects
+ * outside a webview, and reddens tests that never mention it.
+ */
+function SpecStreamRow(): ReactElement {
+  const [status, setStatus] = useState<SearchProviderKeyDto | null>(null);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const readStatus = () => {
+    getSearchProviderKeys()
+      .then((rows) =>
+        setStatus(rows.find((row) => row.providerId === SPECSTREAM_PROVIDER_ID) ?? null),
+      )
+      // A failed read degrades to the unconfigured rendering rather than blanking the
+      // row: the row cannot tell "no key" from "cannot look", and the sentence the
+      // alternative gives the person is worse than the one that may be wrong.
+      .catch(() => setStatus(null));
+  };
+
+  useEffect(() => {
+    readStatus();
+    // MOUNT ONLY, and the empty array is correct rather than an oversight to silence:
+    // `readStatus` closes over nothing that changes between renders, so naming it as a
+    // dependency would re-fetch on every render. The repo runs no eslint (AGENTS.md —
+    // `pnpm build`'s `tsc` is the frontend's only gate), so there is no rule to disable
+    // here; the sentence is the annotation.
+  }, []);
+
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaved(false);
+    setSaveError(null);
+    try {
+      // The draft goes out VERBATIM, including the empty string — `""` IS the clear
+      // (storage trims, and an empty result deletes the row), so the row must not
+      // short-circuit it or the badge would show `configured` over a key the person
+      // just tried to remove.
+      await setSearchProviderKey(SPECSTREAM_PROVIDER_ID, draft);
+      setDraft("");
+      setSaved(true);
+    } catch (e) {
+      setSaveError(describeIpcError(e));
+    } finally {
+      setSaving(false);
+      // Re-read rather than assume: the badge is the database's answer, and the whole
+      // point of a queried status is that the row does not remember its own write.
+      readStatus();
+    }
+  };
+
+  const configured = status?.configured ?? false;
+  const hasEnvOverride = status?.hasEnvOverride ?? false;
+
+  return (
+    <SettingsRow
+      label="SpecStream"
+      description={
+        <>
+          API key for the <code>specstream_search</code> tool — stored on this machine,
+          not in the settings file
+          {hasEnvOverride
+            ? ". SPECSTREAM_API_KEY is set and takes precedence over the key stored here."
+            : "."}
+        </>
+      }
+      controlLayout="wide"
+      control={
+        <div className="flex w-full items-center justify-end gap-2">
+          {saving ? (
+            <SettingsBadge>saving…</SettingsBadge>
+          ) : saveError !== null ? (
+            <SettingsBadge title={saveError}>error</SettingsBadge>
+          ) : saved ? (
+            <SettingsBadge>saved</SettingsBadge>
+          ) : null}
+          <SettingsBadge>{configured ? "configured" : "not configured"}</SettingsBadge>
+          {/* A live `Input`, NOT a `TextField`: the Save button's click is what commits
+              the draft, and a blur-only draft would still hold the empty string when the
+              click lands (jsdom fires no blur on a click) — the
+              `ProviderAuthSection.tsx` paste-token row states the same rule. */}
+          <Input
+            type="password"
+            // NEVER the stored key: the read has no key field to supply one from, and
+            // this value is the draft the person is typing, nothing more.
+            value={draft}
+            placeholder="Not configured"
+            aria-label="SpecStream API key"
+            className="w-48 sm:w-64"
+            onChange={(event) => setDraft(event.currentTarget.value)}
+          />
+          <Button
+            type="button"
+            size="sm"
+            disabled={saving}
+            aria-label="Save SpecStream key"
+            onClick={() => void save()}
+          >
+            Save
+          </Button>
+          {/* Same mechanism as the five crate rows (see `KeyedProviderRow`): an External
+              open, one argument, never `target="_blank"` and never `OpenAnchor` —
+              `SettingsPage.test.tsx` pins the arity. */}
+          <a
+            href={PROVIDER_KEY_URLS.specstream}
+            className="text-ui-base text-foreground-subtle hover:underline"
+            onClick={(e) => {
+              e.preventDefault();
+              void externalOpen(PROVIDER_KEY_URLS.specstream);
+            }}
+          >
+            Get key
+          </a>
+        </div>
+      }
+    />
+  );
+}
+
 function DuckDuckGoRow({ settings }: { settings: AppSettings }): ReactElement {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<TestResultState["result"]>(null);
@@ -396,6 +565,13 @@ export default function WebSearchSection({
       />
 
       <DuckDuckGoRow settings={settings} />
+
+      {/* The desktop-owned provider sits BELOW the crate-provider group and ABOVE the
+          `Default provider` select — it is not one of the six the select can name
+          (`AVAILABILITY_ORDER` is a crate constant and `WebConfig::from_web_settings`
+          filters an unlisted `defaultProvider` down to `"auto"`, so an option here would
+          be a control that cannot do anything). */}
+      <SpecStreamRow />
 
       <SettingsRow
         label="Default provider"
