@@ -99,6 +99,19 @@ import { normalizeToolOutput } from "./toolOutput";
  * it went to Part 2c with a reason and to Part 3 with a fixture group of its TEN
  * keys, and the Part-2b reader union is UNCHANGED at 25.
  *
+ * NO KEY HAS ENTERED SINCE — the tuple stands at 40 — but ONE KEY MOVED, and the
+ * split rule says a move is exactly what these lists are for: `provider` (web_search,
+ * `web/tools.rs:183`) was filed here as "provenance, dumped" and it is now READ.
+ * `src/lib/toolOutput.ts`'s `searchProviderOf` names `details.provider` and the
+ * `ToolCallCard` header renders the id as the row's trailing-metadata badge, so the
+ * user can tell `brave` from `keenable` — the distinction `keenable-search-known-gaps`
+ * §2 turns on, where a free brave `429` fails over into a metered per-credit API and
+ * nothing used to say so. `provider` therefore left Part 2c's exception table,
+ * joined `LIVE_READER_READS` and `READER_UNION_FIELDS`, and became the SIXTH spanning
+ * key: the producer tuple is UNCHANGED at 40 (`expect(PRODUCER_KEYS.length).toBe(40)`
+ * still holds — no producer key was added, one was MOVED) and the Part-2b reader union
+ * is now 26. Its evidence region is `TOOL_CALL_CARD_EVIDENCE`.
+ *
  * THE HOLE THIS ENTRY EXPOSES, recorded because it is the more important finding.
  * Nothing in this file reddened when the producer started emitting `advanceAdvice`.
  * That is not a defect in the four guards as written — each does what it claims — it
@@ -273,10 +286,10 @@ const FROZEN_TUPLE_PIN: AssertEqual<typeof PRODUCER_KEYS, FrozenProducerTuple> =
 //
 //   • the TOOL-RESULT frame — `{content, details}` (`result.content`,
 //     `result.details`). Not part of the `details` vocabulary; it is the frame
-//     AROUND it. Kept in its own column so the 25-field union stays clean.
+//     AROUND it. Kept in its own column so the 26-field union stays clean.
 //   • the DETAILS frame — the envelope the producers emit, and one of its
 //     per-subagent ENTRIES (`details.progress[i]`, `details.results[i]`). Reads
-//     here are what the 25-field reader union enumerates.
+//     here are what the 26-field reader union enumerates.
 //   • the RAW-INPUT frame — the tool call's own `rawInput` (`summarizeToolCall`).
 //     Its field names (`command`, `path`, `url`, `operation`, …) collide with
 //     producer keys while being a DIFFERENT frame, so they are never counted as
@@ -296,7 +309,7 @@ const CARD = "src/components/SubagentDelegatingCard.tsx";
 
 /** One named reader: the file that owns it, and the accessor idioms to collect.
  *  `envelope` collects reads of the DETAILS frame / its entries — the columns the
- *  25-field union enumerates. `resultFrame` and `inputFrame` are the other two
+ *  26-field union enumerates. `resultFrame` and `inputFrame` are the other two
  *  frames, collected so the "did this reader contribute anything at all" guard can
  *  be answered honestly for a reader that legitimately reads no `details` field. */
 type ReaderSpec = {
@@ -406,6 +419,29 @@ const CODEMODE_CARD_EVIDENCE = {
   prefixes: ["(?<![\\w$.])details"],
 };
 
+/** The `ToolCallCard` header's `details` read — the Search engine that answered
+ *  a `web_search`, rendered as the row's trailing-metadata badge.
+ *
+ *  Its own evidence region for the reason `CODEMODE_CARD_EVIDENCE` states: the
+ *  `READERS` walk matches `function <name>(` and the badge is rendered by a
+ *  COMPONENT (`ToolCallCardHeader`), which cannot join `READERS`. The read
+ *  itself sits one level down, in `searchProviderOf` — the exported reader the
+ *  header calls — so the region is that function's declaration region in
+ *  `toolOutput.ts` and the pair below is labelled with the function's name,
+ *  which is the thing the region actually corroborates.
+ *
+ *  The prefix collects `details`-accessed keys ONLY, and the lookbehind keeps
+ *  `result.details` (the TOOL-RESULT frame, not the details frame) out of the
+ *  collection, exactly as `failureText`'s does. Over this region that captures
+ *  the ONE frame key `provider` — nothing else in the function touches
+ *  `details.`. */
+const TOOL_CALL_CARD_EVIDENCE = {
+  file: TOOL_OUTPUT,
+  from: "export function searchProviderOf(",
+  to: "export function failureText(",
+  prefixes: ["(?<![\\w$.])details"],
+};
+
 /** One declaration region: from the named declaration to the NEXT top-level one.
  *  Cheaper and steadier than brace-matching, and it cannot bleed into a sibling
  *  function — which matters, because a bleed would credit a reader with keys it
@@ -499,13 +535,28 @@ const CODEMODE_CARD_READS = new Set(
   [...collect(codemodeCardSource.slice(codemodeCardFrom, codemodeCardTo), CODEMODE_CARD_EVIDENCE.prefixes)].sort(),
 );
 
+const toolCallCardSource = stripJsComments(readFileSync(TOOL_CALL_CARD_EVIDENCE.file, "utf8"));
+const toolCallCardFrom = toolCallCardSource.indexOf(TOOL_CALL_CARD_EVIDENCE.from);
+const toolCallCardTo = toolCallCardSource.indexOf(TOOL_CALL_CARD_EVIDENCE.to, toolCallCardFrom);
+if (toolCallCardFrom < 0 || toolCallCardTo < 0) {
+  throw new Error(
+    `the tool-call-card evidence region is BLIND: could not locate "${TOOL_CALL_CARD_EVIDENCE.from}" .. ` +
+      `"${TOOL_CALL_CARD_EVIDENCE.to}" in ${TOOL_CALL_CARD_EVIDENCE.file} — the search-provider reader was renamed, ` +
+      `so the \`details.provider\` read the registry credits the ToolCallCard header with is unverified`,
+  );
+}
+const TOOL_CALL_CARD_READS = new Set(
+  [...collect(toolCallCardSource.slice(toolCallCardFrom, toolCallCardTo), TOOL_CALL_CARD_EVIDENCE.prefixes)].sort(),
+);
+
 /** Everything the readers read off the DETAILS frame or its entries — the set the
- *  25-field union must account for. Both cards' reads are included: they are live
+ *  26-field union must account for. Both cards' reads are included: they are live
  *  production code, and excluding them would understate the reader side. */
 const READER_ENVELOPE_KEYS = new Set<string>([
   ...walk.flatMap((row) => row.envelope),
   ...CARD_READS,
   ...CODEMODE_CARD_READS,
+  ...TOOL_CALL_CARD_READS,
 ]);
 
 /** Part 2a — the LIVE reader reads, as `reader → key` pairs the walk must find.
@@ -535,6 +586,12 @@ const LIVE_READER_READS: readonly string[] = [
   // name on the TS side: the `CodemodeCard`'s row derivation reads
   // `details.calls` and nothing else off the details frame.
   "CodemodeCard → calls",
+  // `provider` — emitted by web_search (web/tools.rs:183) and read by name on
+  // the TS side: `searchProviderOf` reads `details.provider` and nothing else
+  // off the details frame, and its only consumer is the `ToolCallCard` header's
+  // trailing-metadata badge (which is why the read is credited to the reader
+  // the region brackets, not to the component).
+  "searchProviderOf → provider",
 ];
 
 /** Part 2b — the LEGACY ENVELOPE. Exactly the fields the TS reader reads that NO
@@ -580,7 +637,7 @@ const LEGACY_ENVELOPE_FIELDS: readonly { key: string; why: string }[] = [
  *  WHOLE, never as new keys"), so they are NOT members of
  *  `LEGACY_ENVELOPE_FIELDS` — that list stays the 5 container-level keys. They
  *  still need a column of their own, because the third column is what makes the
- *  25-field union partition cleanly: without it, 15 real reads sit in neither
+ *  26-field union partition cleanly: without it, 15 real reads sit in neither
  *  annotated list and the "no unattached field" guard would have nothing to check
  *  them against.
  *
@@ -605,21 +662,24 @@ const ENVELOPE_ENTRY_FIELDS: readonly { key: string; container: string; why: str
   { key: "toolCount", container: "progress", why: "the tool-count fallback when the transcript carries no tool-call rows (:349)" },
 ];
 
-/** Part 2b — the 25-field reader union (the grounding report's §3c list, plus
- *  `calls` — the codemode nested-call list the `CodemodeCard` reads). Every
+/** Part 2b — the 26-field reader union (the grounding report's §3c list, plus
+ *  `calls` — the codemode nested-call list the `CodemodeCard` reads — plus
+ *  `provider`, the Search engine a `web_search` answered with, which the
+ *  `ToolCallCard` header now names through `searchProviderOf`). Every
  *  member is read by a named reader or by the card's live chain — the assertion
  *  below proves it mechanically instead of trusting the transcription.
  *
- *  NOT one flat "legacy" bucket: `error`, `status`, `exitCode`, `results` and
- *  `calls` are LIVE producer keys the reader ALSO reads (the spanning keys), and
- *  the remaining 20 are envelope-only (25 − 5). The dual annotation lives in
- *  Part 2c's set difference; nothing here carries a naive "TS-only" flag. */
+ *  NOT one flat "legacy" bucket: `error`, `status`, `exitCode`, `results`,
+ *  `calls` and `provider` are LIVE producer keys the reader ALSO reads (the
+ *  spanning keys), and the remaining 20 are envelope-only (26 − 6). The dual
+ *  annotation lives in Part 2c's set difference; nothing here carries a naive
+ *  "TS-only" flag. */
 const READER_UNION_FIELDS = [
   "error", "agent", "task", "status", "model", "currentTool", "currentToolArgs",
   "currentToolStartedAt", "toolCalls", "recentOutput", "output", "progress",
   "results", "childSessionId", "exitCode", "finalOutput", "usage",
   "progressSummary", "tokens", "percent", "contextPercent", "cost", "calls",
-  "durationMs", "toolCount",
+  "durationMs", "toolCount", "provider",
 ] as const;
 
 /** The entry-field spellings, as a literal tuple.
@@ -702,7 +762,7 @@ const ENVELOPE_READER_FIELDS: readonly EnvelopeReaderField[] =
 type UnreadProducerKey = Exclude<ProducerKey, Extract<ProducerKey, (typeof ENVELOPE_READER_FIELDS)[number]>>;
 
 const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
-  advanceAdvice: "mark_done (agent/host_tools/exec/session.rs, the `to_details(\"advanceAdvice\", …)` arm) — the launch instruction {advance,stop,destination,reason,maxSteps,ceilingUsd,taskId,spacePath,alreadyLaunched}. UNREAD BY THIS WALK, WHICH IS NOT THE SAME AS UNREAD: the value IS consumed, but from a tool result's `rawOutput` (the transcript frame), and no function in `READERS` — `toolOutput.ts` / `subagentActivity.ts`, the two files this walk opens — names the key, so there is no accessor for the census to find and no envelope-frame field to add to the 25-field union. Entering it as `LIVE_READER_READS` would assert a reader the walk cannot corroborate, which is the lie this table exists to prevent, so it is annotated here on the `moveOutcome`/`task`/`board` precedent instead",
+  advanceAdvice: "mark_done (agent/host_tools/exec/session.rs, the `to_details(\"advanceAdvice\", …)` arm) — the launch instruction {advance,stop,destination,reason,maxSteps,ceilingUsd,taskId,spacePath,alreadyLaunched}. UNREAD BY THIS WALK, WHICH IS NOT THE SAME AS UNREAD: the value IS consumed, but from a tool result's `rawOutput` (the transcript frame), and no function in `READERS` — `toolOutput.ts` / `subagentActivity.ts`, the two files this walk opens — names the key, so there is no accessor for the census to find and no envelope-frame field to add to the 26-field union. Entering it as `LIVE_READER_READS` would assert a reader the walk cannot corroborate, which is the lie this table exists to prevent, so it is annotated here on the `moveOutcome`/`task`/`board` precedent instead",
   bytes: "write (fs_tools.rs:121) — shown only inside normalizeToolOutput's JSON dump; the header reads rawInput.path, not details.bytes",
   artifactMeta: "write_artifact (agent/host_tools/exec.rs, the `artifactMeta` envelope) — the host tool's write answer {key,updatedAt,bytes}; no TS card names it, so it rides normalizeToolOutput's JSON dump. D2 deliberately ships NO reader: the artifact chip list comes from the board's `artifactKeys`, not from a tool result",
   board: "list_board (agent/host_tools/exec.rs — both the empty-board and the populated arm) — the host tool's row payload `[{spacePath,number,title,stageSlug,artifactKeys,…}]`; the board UI renders `get_board`, never a tool result, so the rows are dumped as opaque text",
@@ -720,7 +780,6 @@ const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
   occurrences: "edit (fs_tools.rs:183) — dumped; the editChangeStat chip is computed from RAW INPUT edits",
   operation: "manage_todo_list (interactive/mod.rs:227,243,310,349) — the header's `operation` comes from RAW INPUT; the Checklist reads the separate todos_update push",
   path: "read/write/edit/ls/read_skill (fs_tools.rs, skills.rs:196) — the header's `path` comes from RAW INPUT (summarizeToolCall/fileSummaries); details.path is dumped",
-  provider: "web_search (web/tools.rs:183) — provenance, dumped",
   reason: "sudo_exec (interactive/mod.rs sudo arms) — the modal already showed the reason at prompt time; the result's copy is dumped. NOTE the name collision: summarizeToolCall's `reason` reads the COMPACTION card's rawInput, a different frame",
   renderer: "fetch_content (web/tools.rs:315, optional) — dumped",
   rendererNote: "fetch_content (web/tools.rs:318, optional) — dumped",
@@ -816,13 +875,13 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     expect(undeclared).toEqual([]);
   });
 
-  it("every field of the 25-field union is actually read (the union has no invented member)", () => {
+  it("every field of the 26-field union is actually read (the union has no invented member)", () => {
     const unread = READER_UNION_FIELDS.filter(
       (k) => !READER_ENVELOPE_KEYS.has(k) && !CARD_READS.has(k),
     );
     expect(unread).toEqual([]);
-    expect(READER_UNION_FIELDS.length).toBe(25);
-    expect(new Set(READER_UNION_FIELDS).size).toBe(25);
+    expect(READER_UNION_FIELDS.length).toBe(26);
+    expect(new Set(READER_UNION_FIELDS).size).toBe(26);
   });
 
   it("Part 2a: every enumerated LIVE reader read is still a real read", () => {
@@ -838,6 +897,7 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
       ...walk.flatMap((row) => row.envelope.map((k) => `${row.reader} → ${k}`)),
       ...cardPairs("SubagentDelegatingCard", CARD_READS),
       ...cardPairs("CodemodeCard", CODEMODE_CARD_READS),
+      ...cardPairs("searchProviderOf", TOOL_CALL_CARD_READS),
     ]);
     const missing = LIVE_READER_READS.filter((pair) => !found.has(pair));
     expect(missing).toEqual([]);
@@ -880,11 +940,11 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     expect(entryReasonless).toEqual([]);
   });
 
-  it("the three reader columns partition the 25-field union EXACTLY (no key in two columns, none in none)", () => {
+  it("the three reader columns partition the 26-field union EXACTLY (no key in two columns, none in none)", () => {
     // The registry's shape, stated as a fact: a reader field is either a LIVE
     // producer key the reader also reads (spanning), a container-level legacy
     // envelope field, or a field nested inside one of those containers. Three
-    // columns, disjoint, and their union is the whole 25 — which is what makes the
+    // columns, disjoint, and their union is the whole 26 — which is what makes the
     // lists auditable instead of three overlapping prose lists.
     const legacyKeys = LEGACY_ENVELOPE_FIELDS.map((f) => f.key);
     const entryKeys = ENVELOPE_ENTRY_FIELDS.map((f) => f.key);
@@ -940,12 +1000,19 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     const annotated = Object.keys(UNREAD_BY_NAME_REASONS).sort();
     expect(exceptions).toEqual(annotated);
 
-    // The five spanning keys (`calls`, `error`, `exitCode`, `results`, `status`)
-    // are live producer keys the reader ALSO reads, so they must NOT be in the
-    // exception list — that is the whole difference between this table and a
+    // The six spanning keys (`calls`, `error`, `exitCode`, `provider`, `results`,
+    // `status`) are live producer keys the reader ALSO reads, so they must NOT be
+    // in the exception list — that is the whole difference between this table and a
     // naive "TS-only-by-name" bucket. The literal is in the derive's SORTED order
     // (`SPANNING_KEYS` ends in `.sort()`), not append-last.
-    expect(SPANNING_KEYS).toEqual(["calls", "error", "exitCode", "results", "status"]);
+    expect(SPANNING_KEYS).toEqual([
+      "calls",
+      "error",
+      "exitCode",
+      "provider",
+      "results",
+      "status",
+    ]);
     for (const key of SPANNING_KEYS) expect(annotated).not.toContain(key);
 
     const reasonless = annotated.filter((k) => (reasonFor(k) ?? "").trim().length < 20);
@@ -973,6 +1040,7 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     console.info("[toolDetailsRegistry] details-frame reads:\n  " + report.join("\n  "));
     console.info("[toolDetailsRegistry] card envelope reads: [" + [...CARD_READS].sort().join(", ") + "]");
     console.info("[toolDetailsRegistry] codemode card reads: [" + [...CODEMODE_CARD_READS].sort().join(", ") + "]");
+    console.info("[toolDetailsRegistry] search-provider reader reads: [" + [...TOOL_CALL_CARD_READS].sort().join(", ") + "]");
     expect(report.length).toBe(READERS.length);
   });
 });
