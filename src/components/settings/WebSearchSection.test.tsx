@@ -1,13 +1,14 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import WebSearchSection from "./WebSearchSection";
-import { testSearchProvider, type AppSettings } from "@/lib/tauri";
+import { externalOpen, testSearchProvider, type AppSettings } from "@/lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual = await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
   return {
     ...actual,
     testSearchProvider: vi.fn(),
+    externalOpen: vi.fn(),
   };
 });
 
@@ -261,6 +262,96 @@ describe("WebSearchSection", () => {
       });
       onSave.mockClear();
     }
+  });
+
+  it("every keyed row links to the page where its key is minted", () => {
+    // The `PROVIDER_KEY_URLS` table, read off the rendered DOM. Two shapes of
+    // mistake this catches that a "there is a link somewhere" assertion would
+    // not: a row wired to ANOTHER provider's URL (each row is scoped through its
+    // own Test button, so a swapped pair fails on the pair, not on the count),
+    // and a provider added to `WebSettings` with no entry in the table — that
+    // row simply has no link, which is what the per-row `getByRole` reports.
+    //
+    // The URLs are literals here rather than a read of the component's constant,
+    // deliberately: the constant is the thing under test, and reading it back
+    // would make this a tautology. They are the pages a person actually mints
+    // the key on, each verified to answer 200 at the time this was written.
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+    const rows: { label: string; input: string; url: string }[] = [
+      {
+        label: "Brave Search",
+        input: "Test Brave Search",
+        url: "https://api-dashboard.search.brave.com/app/keys",
+      },
+      { label: "Tavily", input: "Test Tavily", url: "https://app.tavily.com/home" },
+      {
+        label: "Perplexity",
+        input: "Test Perplexity",
+        url: "https://docs.perplexity.ai/docs/getting-started/quickstart",
+      },
+      { label: "SearXNG", input: "Test SearXNG", url: "https://docs.searxng.org/" },
+      {
+        label: "Keenable",
+        input: "Test Keenable",
+        url: "https://docs.keenable.ai/api-keys",
+      },
+    ];
+
+    for (const row of rows) {
+      // Every configuration row carries exactly one `Test <label>` button, so
+      // it addresses the row's own container — the link must live inside it.
+      const container = screen
+        .getByLabelText(row.input)
+        .closest(".border-t") as HTMLElement;
+      const link = within(container).getByRole("link", { name: "Get key" });
+      expect(link.getAttribute("href")).toBe(row.url);
+    }
+
+    // Five links and no sixth: `duckduckgo` is keyless and must NOT get one.
+    expect(screen.getAllByRole("link", { name: "Get key" })).toHaveLength(5);
+  });
+
+  it("the keyless DuckDuckGo row renders no Get key link", () => {
+    // `duckduckgo` is deliberately absent from `PROVIDER_KEY_URLS` — it needs no
+    // key, and the row already says so with a `Keyless` badge. A link here would
+    // tell the user to go mint a credential that does not exist.
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+    const container = screen
+      .getByLabelText("Test DuckDuckGo")
+      .closest(".border-t") as HTMLElement;
+    expect(within(container).queryByRole("link", { name: "Get key" })).toBeNull();
+    expect(within(container).getByText("Keyless")).toBeTruthy();
+  });
+
+  it("a Get key link is an External open and not a new window", () => {
+    // The mechanism, not the destination. A `target="_blank"` anchor is a DEAD
+    // control in this app — no `on_new_window` handler is installed, so wry
+    // denies the new-window request (ADR 0051) — which is why the activation is
+    // routed to `external_open` instead. `SettingsPage.test.tsx` pins the same
+    // shape for the model-provider row and asserts `externalOpen` receives ONE
+    // argument; that arity is pinned here too, because `OpenAnchor` would pass a
+    // `cwd` and this link never has one to pass.
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+    const container = screen
+      .getByLabelText("Test Keenable")
+      .closest(".border-t") as HTMLElement;
+    const link = within(container).getByRole("link", { name: "Get key" });
+
+    expect(link.hasAttribute("target")).toBe(false);
+    expect(link.hasAttribute("rel")).toBe(false);
+
+    // `fireEvent.click` returns false when a handler called `preventDefault`.
+    expect(fireEvent.click(link)).toBe(false);
+    expect(vi.mocked(externalOpen)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(externalOpen)).toHaveBeenCalledWith(
+      "https://docs.keenable.ai/api-keys",
+    );
+    // The arity, explicitly — `toHaveBeenCalledWith(url)` above already refuses a
+    // second argument, and this makes the intent legible at the call site.
+    expect(vi.mocked(externalOpen).mock.calls[0]).toHaveLength(1);
   });
 });
 
