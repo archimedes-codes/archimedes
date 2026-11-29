@@ -1,4 +1,4 @@
-//! The EIGHT host `ToolSpec`s, as the DESKTOP advertises them.
+//! The NINE host `ToolSpec`s, as the DESKTOP advertises them.
 //!
 //! Seven of them were `fulcrum-harness` 0.7.0's `harness/tool_specs.rs` entries 20–26.
 //! F3 deleted them from the crate (`tool_specs()` 26 → 19) and ADR 0102 §2.3 moves the
@@ -7,7 +7,10 @@
 //! this file is where the desktop's side of that advertised surface now lives, and
 //! it is the first spec text this repo has ever owned. The eighth, `mark_done`, is the
 //! first spec text this repo has ever WRITTEN — it has no 0.7.0 ancestor, and the
-//! byte-identity rule below therefore does not reach it.
+//! byte-identity rule below therefore does not reach it. The ninth,
+//! `specstream_search`, is the first whose SUBJECT IS NEITHER A CARD NOR THE CALLER:
+//! it is ADR 0121's Search provider, and like `mark_done` it has no 0.7.0 ancestor, so
+//! the byte-identity rule reaches neither of the last two and they APPEND.
 //!
 //! # The seven texts are carried over VERBATIM, and that is a correctness rule
 //!
@@ -195,6 +198,49 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": []
+            }),
+        },
+        // The NINTH, and ADR 0121's first shipping Search provider — the second HOST
+        // TOOL, and the proof the mechanism is general: `mark_done`'s subject was the
+        // calling Session, this one's is the live web, and neither is a card. The NAME
+        // is load-bearing in a way no other name here is. It CANNOT be `web_search`,
+        // because `host_entries` (`tools/exec/registry.rs`) DROPS — silently, with only
+        // a `refused_host_tool_names` log — any host spec whose name `tool_specs()`
+        // already carries, and `web_search` is one of the crate's 19. A verb spelled
+        // that way would compile, would pass every desktop-side test that hand-builds
+        // its own spec list, and would never be advertised to a model. `super::tests::
+        // surface::the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` is
+        // the pin that keeps it that way.
+        //
+        // The vocabulary was written against the ban at the top of this file, and a
+        // Search verb is the worst-shaped one this repo has to write for it: the
+        // natural sentences are all "READ the results" / "alREADY indexed" / "a THREAT
+        // of sources" — every one of them trips the live test. What is below says
+        // "get back", "fetch", "show" and "refuse" instead, and `super::tests::
+        // surface::no_host_tool_spec_names_read_or_subagent` scans these three strings
+        // (name, description, the serialized parameters) on every run.
+        //
+        // `query` is OUR public name for the argument and the vendor's field is `q`;
+        // the mapping lives in `super::exec::search`, so the model never learns the
+        // vendor's spelling and a future provider with a different one costs no prompt.
+        // `num_results` is advertised 1 to 20 and the executor CLAMPS to that range —
+        // the advertised bound and the sent bound are one decision in one file, because
+        // a vendor whose own bounds are 1..100 (GET) or unstated (POST body) is not a
+        // bound this tool should forward a model's typo into.
+        ToolSpec {
+            name: "specstream_search".into(),
+            description: "Ask SpecStream for live web results and get back ranked sources \
+                          with a title, url, and snippet for each. Needs a SpecStream API \
+                          key configured in Settings; without one the call refuses with a \
+                          message saying so."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "What to look for on the live web" },
+                    "num_results": { "type": "integer", "description": "How many sources to return, 1 to 20" }
+                },
+                "required": ["query"]
             }),
         },
     ]

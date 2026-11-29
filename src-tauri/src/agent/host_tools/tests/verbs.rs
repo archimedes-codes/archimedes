@@ -12,6 +12,10 @@
 //! (say `get_artifact` calling `write_artifact`) and the case below naming that verb
 //! reddens; delete the `spawn_blocking` and the runtime's own "no reactor" behaviour
 //! is not what catches it — the assertions on the returned payload are.
+//!
+//! The NINTH verb's cases are NOT here. `specstream_search` is a new production child
+//! (`exec/search.rs`), so ADR 0113 gives it its own mirror, `tests/search.rs`, and this file
+//! stays what it has always been: the seven board verbs and the Session verb.
 
 use std::sync::Arc;
 
@@ -33,7 +37,11 @@ async fn seeded(prefix: &str) -> (crate::test_support::ScratchDir, Arc<Db>, Stri
 
 /// The text of a single-text-block result, for the assertions that read the
 /// model-facing sentence rather than the payload.
-fn text_of(result: &crate::agent::tools::ToolResult) -> String {
+///
+/// `pub(super)` because `tests/search.rs` — the mirror child of the new
+/// `exec/search.rs` — asserts model-facing sentences too, and a second copy of this
+/// three-line reader would be a second owner of "what the model actually sees".
+pub(super) fn text_of(result: &crate::agent::tools::ToolResult) -> String {
     match result.content.first() {
         Some(crate::agent::tools::ContentBlock::Text { text }) => text.clone(),
         other => panic!("expected a text block, got {other:?}"),

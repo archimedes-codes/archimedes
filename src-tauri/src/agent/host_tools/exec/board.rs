@@ -3,9 +3,9 @@
 //! This file is those seven arms and nothing else: the `list_board` …
 //! `write_artifact` bodies, carried over from the single `exec.rs` file VERBATIM so a
 //! reviewer sees a pure move. The dispatch, the shared shaping, the parameter
-//! readers and the blocking-pool wrapper live in [`super`], because the eight verbs
-//! and the two halves of the `details` envelope share them and only one of them is a
-//! board verb.
+//! readers and the blocking-pool wrapper live in [`super`], because the nine verbs
+//! and the two halves of the `details` envelope share them and only seven of them are
+//! board verbs.
 //!
 //! # The lossy-twin rule applies to EVERY arm here
 //!
