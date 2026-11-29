@@ -1647,6 +1647,34 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 -- a re-open.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
     ON workflow_runs(task_id) WHERE finished_at IS NULL;
+-- The API key of a Search provider that lives on THIS side of the boundary
+-- (ADR 0121: a Search provider is Host-tool territory, so the next one ships in
+-- `agent/host_tools/` and not in the crate). Its credential cannot ride
+-- `WebSettings`, because that type is still `fulcrum_harness::web::config::WebSettings`
+-- and a new field on it is the breaking crate release this route exists to avoid —
+-- so the row below IS the carrier, and the verb that needs the key already holds
+-- `db: &Arc<Db>` through `exec::run`, which is why this costs no signature change.
+--
+-- `api_key` is `NOT NULL` with NO `DEFAULT`, and both are decisions. An empty key is
+-- represented by the row's ABSENCE and never by `""`, so "not configured" has exactly
+-- ONE spelling and no empty-string second state for a consumer to special-case — the
+-- same rule `spaces.auto_max_steps` states for its `NULL` (ADR 0082: a stored value
+-- and an unset one are different answers, and a `DEFAULT` collapses them). A `DEFAULT
+-- ''` here would let a Settings save store a blank credential that reads back as a
+-- CONFIGURED provider.
+--
+-- KEYED BY `provider_id` AND NOTHING ELSE — no enum of known providers, no
+-- per-provider column. The storage layer is provider-agnostic on purpose, so a second
+-- desktop-owned provider costs one more row and zero new schema, and this file's
+-- production code names no provider at all.
+--
+-- NO foreign key: nothing owns a `provider_id`. It names a provider the desktop
+-- registers, not a row in this database.
+CREATE TABLE IF NOT EXISTS search_provider_keys (
+    provider_id TEXT PRIMARY KEY,
+    api_key     TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1767,6 +1795,11 @@ mod parent_link;
 mod retention;
 mod rows;
 mod seams;
+// The API key of a desktop-owned Search provider (ADR 0121) is its own subject: it
+// is the only table in this unit that stores a credential, its read is deliberately
+// blind to the environment the eventual consumer resolves first, and its projection
+// cannot carry the secret it backs.
+mod search_providers;
 // The session→card read (D16) is its own subject: it answers a question no other
 // sibling asks (which card does THIS Session own, and what does that card sit on),
 // and its only caller is the decider above — which is why its read lives on

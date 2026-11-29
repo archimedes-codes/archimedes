@@ -90,6 +90,10 @@ mod parent_link;
 mod retention;
 mod rows;
 mod seams;
+// The desktop-owned Search-provider key store is its own production sibling
+// (`db/search_providers.rs`), so it gets its own same-named child (ADR 0113's
+// mirror rule names the file, not the verb).
+mod search_providers;
 // The session→card read (D16) is its own child because its production sibling is
 // its own file — the mirror rule names the file, not the verb.
 mod session_card;
