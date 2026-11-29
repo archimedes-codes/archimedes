@@ -14,8 +14,11 @@ justification for the boundary is realised, not hypothetical. But the settings h
 `Settings` from nothing but `HashMap<String, AgentOverrideFields>` — the crate's own code proves the
 narrower input suffices. So we reaffirm **ADR 0091's disk boundary unchanged** (the crate reads no
 `settings.json`; `load_settings` stays desktop; the two pins that encode it stay) and narrow the **type**
-half: the crate's seam takes the map it actually reads, not the desktop's whole settings document, so a
-desktop-only setting stops requiring a crate release. This narrows 0091; it does not supersede it.
+half: the crate's seam takes the map it actually reads, not the desktop's whole settings document, so the
+harness no longer names that document at all. That is the whole of what the narrowing buys. `Settings`
+itself stays in `fulcrum_harness::config_types` as the parse target of the desktop's `load_settings`, so a
+new field on the settings document still costs a crate release; making that free means moving the type,
+which this ADR lists below as the option it did not take. This narrows 0091; it does not supersede it.
 
 **Why this and not the larger move.** The measured cost is 13 crates.io pin bumps and 14 hand-run,
 irreversible `cargo publish`es in 18 days, and the desktop's own release ceremony on top. But ADR 0102's
@@ -64,3 +67,41 @@ with two different ADRs of the same numbers on `main`, are recorded with evidenc
 - The hardest remaining settings gate is **`WebSettings`, not `Settings`** — a new field there is
   source-BREAKING and forced a MINOR (fulcrum `477d3d4`). Narrowing `Settings` alone will not make a new
   Search provider's key free.
+
+## Amendment (post-approval)
+
+**AMENDED 2026-11-29 — the opening paragraph's payoff clause, which overclaimed what the narrowing buys.**
+What stands unchanged: the narrowing itself (the seam takes `HashMap<String, AgentOverrideFields>`; the
+crate forgets the settings document); **ADR 0091's disk boundary** (the crate reads no `settings.json`,
+`load_settings` stays desktop, the pins stay); both questions under *Not decided here*, still open; the
+rejection of a `search_providers` seam; and this ADR's `status: accepted`. This is not a supersession and
+no `superseded-by` value applies — the decision is intact, one sentence about its payoff was wrong.
+
+**What was wrong.** The clause said the narrowing makes "a desktop-only setting" stop requiring a crate
+release. It conflates two different things: the narrowing removes the **harness's dependency on**
+`Settings`, it does not transfer **ownership of** `Settings`. The type stays in
+`fulcrum_harness::config_types` and stays the parse target of the desktop's `load_settings`, so a new
+field on the settings document is still a change to a published crate — a crate release, per field. And
+`FontSettings` is carried by that decision either way: it lives here because it is the `pub` field type of
+`Settings.font`, and a `pub` field must be at least as visible as the struct exposing it, so no narrowing
+of the seam can leave it behind. The paragraph now states the narrower truth — the harness stops *naming*
+the document — and points at the type move as the thing that would actually make a field free.
+
+**The sequence, since the type move has since been scheduled.** Two steps, two releases. **0.9.0** takes
+the narrowing: the harness stops naming `Settings`, which is all the original decision ever delivered.
+**0.10.0** takes the *Considered Options* entry this ADR did not take — the whole `Settings` type (with
+`FontSettings` riding on `Settings.font`) moves to the desktop, and only then does a new field on the
+settings document stop costing a crate release. The cost that entry counted is paid there, not here: a
+breaking public-API removal across the re-export surface. Neither release answers the two open questions
+above; moving a struct is not a verdict on whether a second Host may exist. **`WebSettings` is not in
+either release** — it is a wire type, a field of both `StartEnv` and `DesktopConfig`, so it cannot move,
+and a new Search provider's key still costs a crate MINOR. That is the harder gate this ADR's
+*Consequences* already names, and this amendment does not soften it.
+
+**Evidence.** `fulcrum/src/config_types.rs:181-189` records the original reason the two types live in the
+crate (`harness/launch.rs` names `Settings` outside any `#[cfg(test)]` block) and why `FontSettings` moved
+with it — read it before believing any claim that a settings field is cheap to add. On the desktop side,
+`src-tauri/src/agent/retention.rs:76-78` and `src-tauri/src/storage/db/retention.rs:87-88` both justify a
+`const` over a `settings.json` key by exactly this cost, and **both remain correct** after the narrowing —
+they are the code that was counting on the cost being real, which is why the sentence mattered. Line
+numbers decay: re-derive both citations by grepping `settings.json` over `src-tauri/src`.
