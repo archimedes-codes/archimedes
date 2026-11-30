@@ -1067,8 +1067,8 @@ describe("the scanner actually reads the tree", () => {
     // `src-tauri/` change: a model-facing verb would need one, which is exactly why the
     // mark is a convention (ADR 0102 / #183 is the real fix). See
     // `docs/features/session-ready-marker.md`.
-    expect(mockers).toHaveLength(69);
-    // 68 of the 69 SPREAD `vi.importActual`, which is the shape that makes the
+    expect(mockers).toHaveLength(70);
+    // 69 of the 70 SPREAD `vi.importActual`, which is the shape that makes the
     // seam forgiving: an unlisted export still resolves. The new mockers spread
     // too (they list the arms their own tests drive and leave every other barrel
     // export — `invoke` included — to the real module), so the remaining one
@@ -1079,7 +1079,7 @@ describe("the scanner actually reads the tree", () => {
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-).toBe(68);
+).toBe(69);
   });
 });
 
