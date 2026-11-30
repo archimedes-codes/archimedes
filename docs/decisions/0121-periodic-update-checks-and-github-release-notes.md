@@ -1,0 +1,44 @@
+---
+status: accepted
+date: 2026-11-30
+superseded-by:
+---
+
+# Periodic 12-hour background update checks and Rust-side GitHub Release notes fetch (amends ADR 0053)
+
+**ADR 0053** established two things: (1) the auto-updater is driven from Rust behind our own commands with no `@tauri-apps/plugin-updater` / ACL exposure in the webview, and (2) nothing checks for updates on launch — Settings → Updates' manual button is the only trigger.
+
+This ADR **keeps** ADR 0053's Rust-owned seam, capability boundary, three-way check result, progress coalescing, and **manual-only download/install**, and **amends** only its final consequence: the Client now performs an automatic background update check every **12 hours** (default ON, user-disableable), surfaces a subtle indicator dot when an update is available, and enriches available updates with the full markdown **GitHub Release body** fetched in Rust.
+
+## Context
+
+In practice, a manual-only check buried inside Settings → Updates meant users rarely discovered shipped updates, and even when they clicked "Check for updates", the panel displayed only `latest.json`'s one-line summary (`vX.Y.Z — N changes: URL`) rather than the actual changelog describing what changed.
+
+## Decision
+
+1. **Default-on 12-hour automatic checks with an opt-out toggle.**
+   - `Settings.auto_check_updates` (`autoCheckUpdates` on the wire) defaults to `true` (`#[serde(default = "default_true")]`) so existing installs participate automatically, while users who want zero background update traffic can switch it off in Settings → Updates.
+   - The check cadence (`12h`) is tracked client-side via `localStorage` (`lastCheckedAt`) so periodic checks do not rewrite `settings.json`. On launch (after a short settle delay) the Client checks only if ≥ 12 hours have elapsed since the last check, and re-checks on a 12-hour timer while running.
+   - **Background checks fail silently.** An offline boot or transient 5xx during an automatic check must never surface `checkFailed` in the UI; only an explicit manual click on **Check for updates** enters the `checkFailed` error state.
+   - **Download and install remain strictly manual.** Nothing is ever downloaded, staged, or installed without an explicit user click.
+
+2. **GitHub Release body fetched in Rust with strict fallback to `latest.json`.**
+   - When `check_update` finds a newer version, Rust (`src-tauri/src/commands/update.rs`) issues a bounded-timeout `GET https://api.github.com/repos/{owner}/{repo}/releases/tags/v{version}` using the existing `reqwest` dependency, deriving `{owner}/{repo}` from the configured updater endpoint URL.
+   - The fetch accepts an optional `github_token: Option<&str>` (currently `None`) so a future **Connections → GitHub** integration can supply authenticated requests without reshaping the updater seam.
+   - If the GitHub API returns a non-empty markdown `body`, it becomes `CheckOutcome::Available.notes` (rendered in the UI through the shared `AgentMarkdown` renderer per ADR 0101) alongside `releaseUrl`. On any error, timeout, or rate-limit (60 unauthenticated requests/hour per IP — well above a 12h cadence), `check_update` **silently falls back** to `latest.json`'s `notes` field and derived release URL. A release-notes fetch failure can never fail an update check.
+
+3. **Unobtrusive availability indicator.**
+   - When the shared updater store holds `available` or `downloaded`, a small red indicator dot renders on the **Settings door** icon in the **Session list** command band and on the **Updates** entry in Settings' **Menu panel**.
+
+## Considered Options
+
+- **Keep manual-only checks forever (rejected).** Leaves users on stale releases indefinitely because Settings → Updates is rarely visited.
+- **Upload a separate `releasenotes.md` release asset during CI (rejected).** Adds release-pipeline surface, leaves already-published releases without notes, and goes stale whenever release notes are curated or edited on GitHub after publish.
+- **Fetch the GitHub Releases API from the React webview (rejected).** Splits updater networking across Rust and JS, weakens ADR 0053's single-owner Rust seam, and makes wiring a future Rust-held GitHub token harder.
+
+## Consequences
+
+- **One lightweight HTTPS check per 12 hours by default**, plus one GitHub API `GET` only when a newer version is actually found. Users can disable periodic checks with one toggle.
+- **ADR 0053's capability boundary stays intact:** zero additions to `capabilities/default.json`, zero new Rust crates, and `install_update` remains exclusively user-triggered.
+- **Curated GitHub release notes appear live in-app** without re-releasing or re-signing `latest.json`.
+- **Unauthenticated rate-limit ceiling (60 req/hr/IP)** is bounded by fetching only when a new version is discovered on a 12h cadence, and degrades cleanly to `latest.json`'s one-line summary if ever hit on a shared NAT IP.
