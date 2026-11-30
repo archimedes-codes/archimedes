@@ -1,13 +1,21 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  cleanup,
+  within,
+} from "@testing-library/react";
 import WebSearchSection from "./WebSearchSection";
-import { testSearchProvider, type AppSettings } from "@/lib/tauri";
+import { externalOpen, testSearchProvider, type AppSettings } from "@/lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual = await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
   return {
     ...actual,
     testSearchProvider: vi.fn(),
+    externalOpen: vi.fn(),
   };
 });
 
@@ -261,6 +269,67 @@ describe("WebSearchSection", () => {
       });
       onSave.mockClear();
     }
+  });
+
+  describe("external links", () => {
+    // The row a test button belongs to. Every configuration row carries exactly
+    // one `Test <label>` button, so its nearest bordered ancestor is that row.
+    const rowFor = (label: string): HTMLElement =>
+      screen.getByLabelText(`Test ${label}`).closest(".border-t") as HTMLElement;
+
+    it("links each keyed provider row to its API-key dashboard", () => {
+      render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+      const expected: [string, string][] = [
+        ["Brave Search", "https://api-dashboard.search.brave.com/app/keys"],
+        ["Tavily", "https://app.tavily.com/home"],
+        ["Perplexity", "https://www.perplexity.ai/settings/api"],
+        ["Keenable", "https://app.keenable.ai/console"],
+      ];
+      for (const [label, href] of expected) {
+        const link = within(rowFor(label)).getByRole("link", { name: "Get key" });
+        expect(link.getAttribute("href")).toBe(href);
+      }
+    });
+
+    it("links the SearXNG row to its documentation", () => {
+      render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+      const link = within(rowFor("SearXNG")).getByRole("link", { name: "Docs" });
+      expect(link.getAttribute("href")).toBe("https://docs.searxng.org/");
+    });
+
+    it("opens external links through externalOpen and cancels in-app navigation", () => {
+      render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+      const link = within(rowFor("Tavily")).getByRole("link", { name: "Get key" });
+      // `fireEvent.click` returns `false` only when a handler called
+      // `preventDefault` — the webview must not navigate to the dashboard.
+      const notCancelled = fireEvent.click(link);
+      expect(notCancelled).toBe(false);
+      expect(externalOpen).toHaveBeenCalledTimes(1);
+      expect(externalOpen).toHaveBeenCalledWith("https://app.tavily.com/home");
+    });
+
+    it("keeps the Keenable privacy warning alongside its Get key link", () => {
+      render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+      const row = rowFor("Keenable");
+      expect(
+        within(row).getByText(/Keenable logs queries with no fixed retention/),
+      ).toBeTruthy();
+      expect(
+        within(row).getByRole("link", { name: "Get key" }).getAttribute("href"),
+      ).toBe("https://app.keenable.ai/console");
+    });
+
+    it("gives DuckDuckGo no external link", () => {
+      render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+
+      expect(within(rowFor("DuckDuckGo")).queryAllByRole("link")).toHaveLength(0);
+      // Exactly the four keyed-provider links plus SearXNG's Docs link.
+      expect(screen.getAllByRole("link")).toHaveLength(5);
+    });
   });
 });
 
