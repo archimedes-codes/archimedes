@@ -356,9 +356,13 @@ Recorded so a future reader does not file these as findings.
 - **Zero results is `Ok`, on purpose, and it costs real money.** A metered call that legitimately found
   nothing must not be re-spent chasing a failure that never happened — the `board.rs` rule, applied where
   it has a price.
-- **`specstream_search` has no entry in `toolOutput.ts`'s `VERBS` or `TOOL_ICONS`.** The row falls back
-  to the raw tool name and `WrenchIcon`. That is how **every** host verb is treated today — none of the
-  nine appears in either map — so it is the house treatment, not a SpecStream omission.
+- **`specstream_search` is housed in `toolOutput.ts` — the only host verb that is.** It appears in
+  `VERBS` (`Searched`/`Searching`), `TOOL_ICONS` (`GlobeIcon`, the `web_search` glyph) and
+  `summarizeToolCall` (`str("query")`), so its row reads `GlobeIcon · Searched · <query> · specstream`.
+  That is a deliberate exception, not the house treatment: the other eight host verbs appear in none of
+  the three, and none of them carries a provider badge. This one does, and unhoused it read
+  `WrenchIcon · specstream_search · {"query":"…","num_results":3} · specstream` — the raw argument blob
+  in the summary slot and the engine name twice.
 - **The key never crosses IPC.** `SearchProviderKeyDto` carries `configured` and `hasEnvOverride` and no
   key field, so the Settings row is write-only by construction. A posture, deliberately chosen, not a gap.
 
