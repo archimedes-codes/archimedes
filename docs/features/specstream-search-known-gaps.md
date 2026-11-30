@@ -51,9 +51,23 @@ verified-by: >-
   populations its key set holds and cites `DESKTOP_OWNED_SEARCH_PROVIDERS` for the desktop-owned one. §3
   is reframed accordingly: the docblock half is recorded as done and the section now carries only the
   half still open, the mechanical guard over the object's key set, plus the fact found while writing it
-  up — `DESKTOP_OWNED_SEARCH_PROVIDERS` is a private `const`, so that guard cannot name the authority on
-  "desktop-owned" from an integration test until it is widened. No gap was opened or closed by this; §3
-  changed shape, not status.
+  up — `DESKTOP_OWNED_SEARCH_PROVIDERS` was, at that sitting, a private `const`, so that guard could not
+  name the authority on "desktop-owned" from an integration test until it was widened. That was true when
+  it was written; the next amendment records it as spent.
+  AMENDED 2026-11-30, §3 only, second pass: the widening that clause named as the prerequisite LANDED —
+  `DESKTOP_OWNED_SEARCH_PROVIDERS` is `pub` in `commands/search_providers.rs` now, beside the already `pub`
+  `SPECSTREAM_PROVIDER_ID`, so an integration test can name both authorities and the blocking half of that
+  clause is discharged. What §3 carries is therefore unchanged in substance and unchanged in status: the
+  mechanical guard over the object's key set is still the whole of the open item, and the paragraph that
+  prescribed the widening now records it as done and names the one remaining sentence — parse the object's
+  keys against `SEARCH_PROVIDERS ∪ DESKTOP_OWNED_SEARCH_PROVIDERS`, both halves named by the real
+  authorities. The reason that matters, which survives the widening untouched, is that a guard written
+  against the `pub` id alone would re-spell the desktop-owned set inside the test and so move the drift
+  instead of removing it. That paragraph also carried a bare per-branch commit hash as evidence of the
+  `const`'s age; it is replaced by the fact it stood for, because this repo squash-merges — `AGENTS.md`
+  records it — and a pre-squash hash resolves nowhere once the branch is deleted, which turns a durable
+  claim into an unverifiable one. No gap was opened or closed by this pass either; §3 changed shape, not
+  status.
 ---
 
 # SpecStream Search provider — known gaps
@@ -233,22 +247,23 @@ constant back "would make this a tautology") and asserts exactly six `Get key` l
 `PROVIDER_KEY_URLS` that is neither a crate provider nor a desktop-owned one. That is now the whole of this
 gap: the object's key set is the one provider vocabulary in this repo with no rule on it.
 
-**The guard that would close it, and the one decision it needs.** The test that makes drift loud asserts
-**every key of `PROVIDER_KEY_URLS` is either in `SEARCH_PROVIDERS` or a known desktop-owned id** — the same
-"parse, don't grep" shape the vocabulary pin already uses, pointed at the object instead of the two lists,
-and it belongs in `search_provider_vocabulary.rs`, which already holds the `include_str!`, the
-`strip_block_comments` step and both parsers. The decision is what the desktop half of that rule is allowed
-to name, and it is narrower than it looks: `SPECSTREAM_PROVIDER_ID` is `pub`
-(`archimedes_lib::commands::search_providers::SPECSTREAM_PROVIDER_ID`, one const since 7f9ae5ac) but
-`DESKTOP_OWNED_SEARCH_PROVIDERS` — the list that is actually the authority on "desktop-owned" — is a
-private `const` of that module, so an integration test cannot name it today. A guard written against the
-`pub` id alone would re-spell the desktop-owned set inside the test and so move the drift rather than
+**The guard that would close it, and what its desktop half is allowed to name.** The test that makes drift
+loud asserts **every key of `PROVIDER_KEY_URLS` is either in `SEARCH_PROVIDERS` or a known desktop-owned
+id** — the same "parse, don't grep" shape the vocabulary pin already uses, pointed at the object instead of
+the two lists, and it belongs in `search_provider_vocabulary.rs`, which already holds the `include_str!`,
+the `strip_block_comments` step and both parsers. The decision is what the desktop half of that rule is
+allowed to name, and the widening has settled it: `SPECSTREAM_PROVIDER_ID` is `pub`
+(`archimedes_lib::commands::search_providers::SPECSTREAM_PROVIDER_ID`, one const, consolidated so the verb
+and the Settings layer cannot drift to two spellings) and `DESKTOP_OWNED_SEARCH_PROVIDERS` — the list that
+is actually the authority on "desktop-owned" — is `pub` in that module now, so an integration test can name
+it; the widening landed ahead of the guard, and the guard is still the open half. A guard written against
+the `pub` id alone would re-spell the desktop-owned set inside the test and so move the drift rather than
 remove it: `commands/search_providers.rs`'s own docblock advertises that a second desktop-owned provider is
 "one row plus one entry in `DESKTOP_OWNED_SEARCH_PROVIDERS`" (and `exec/search.rs` repeats it), so that
-provider would land in the list and stay invisible to a pin written against the `pub` id. The honest shape
-is therefore to widen that `const` to `pub` — one word, in the module whose docblock already calls itself
-the layer that "knows which providers are desktop-owned" — and parse the object's keys against
-`SEARCH_PROVIDERS ∪ DESKTOP_OWNED_SEARCH_PROVIDERS`. **The docblock amendment is done; that test is not.**
+provider would land in the list and stay invisible to a pin written against the `pub` id. The widening is
+done — that `const` is `pub` now — so the remaining shape is the one sentence: parse the object's keys
+against `SEARCH_PROVIDERS ∪ DESKTOP_OWNED_SEARCH_PROVIDERS`, both halves named by the real authorities
+rather than re-spelled in the test. **The docblock amendment and the widening are done; that test is not.**
 
 ## 4. No spend/credits readout; `price_usd` reaches the model but not the UI
 

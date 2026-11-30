@@ -61,17 +61,29 @@
 //! verb cannot disagree, there being one spelling left to rename — and renaming its
 //! value reddens that test, the value being also the primary key of a persisted row.
 //!
-//! What is pinned by NOTHING is the TypeScript side. `SPECSTREAM_PROVIDER_ID` in
-//! `src/components/settings/WebSearchSection.tsx` is a hand-copy with no
-//! cross-language join to this const, and the file that DOES join Rust and frontend
-//! provider vocabulary — `src-tauri/tests/search_provider_vocabulary.rs` — parses
-//! exactly two things out of that `.tsx`: the `closedSelectValue(…)` option array and
-//! the `<SelectItem>` menu. `specstream` is deliberately in NEITHER (it is not a crate
-//! `SEARCH_PROVIDERS` id, so naming it in either would redden a Rust test for a
-//! correct choice), so that file cannot see the literal either. Renaming the TS copy
-//! is silent: no Rust test observes it. Recorded, not closed here — closing it means a
-//! third parse in that vocabulary test, which is a different change from the one that
-//! consolidated the const.
+//! What is pinned by NOTHING on THIS side is the TypeScript copy.
+//! `SPECSTREAM_PROVIDER_ID` in `src/components/settings/WebSearchSection.tsx` is a
+//! hand-copy with no cross-language join to this const, and the file that DOES join
+//! Rust and frontend provider vocabulary —
+//! `src-tauri/tests/search_provider_vocabulary.rs` — parses exactly two things out of
+//! that `.tsx`: the `closedSelectValue(…)` option array and the `<SelectItem>` menu.
+//! `specstream` is deliberately in NEITHER (it is not a crate `SEARCH_PROVIDERS` id,
+//! so naming it in either would redden a Rust test for a correct choice), so that file
+//! cannot see the literal either. Renaming the TS copy is LOUD on its own side — the
+//! literal is observed by assertions across `WebSearchSection.test.tsx`,
+//! `SettingsPage.test.tsx`, `App.test.tsx` and `tauri.test.ts`, so a rename reddens the
+//! TypeScript suite — and silent on THIS side: no Rust test observes it. How many
+//! assertions observe it is deliberately not carried here, because a carried figure
+//! moves with every test added and a stale one reads as a broken guard; measure it when
+//! you need it: `grep -c '"specstream"' src/components/settings/WebSearchSection.test.tsx
+//! src/components/settings/SettingsPage.test.tsx src/App.test.tsx src/lib/tauri.test.ts`.
+//! What nothing can observe is the DRIFT: no
+//! single test reads both literals, so a one-sided rename is a mismatch neither suite
+//! can see — the TypeScript suite goes green again the moment its own copy is renamed
+//! to match itself, and this side never notices the verb answering "no API key
+//! configured" under a key nobody writes any more. Recorded, not closed here — closing
+//! it means a third parse in that vocabulary test, which is a different change from the
+//! one that consolidated the const.
 
 use std::sync::Arc;
 
