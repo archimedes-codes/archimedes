@@ -197,17 +197,17 @@ afterEach(() => {
  * row — it still exists because General still renders). The Permissions
  * section's own marker is the trust switch, awaited via `go("Permissions")`. */
 async function loaded(): Promise<void> {
-  await screen.findByText("Default model");
+  await screen.findByText("Name sessions automatically");
 }
 
 /** Navigate to a section (click its sidebar button) and wait for it. */
 async function go(
-  section: "Appearance" | "Providers" | "MCP" | "Web search" | "Permissions",
+  section: "Appearance" | "Models" | "MCP" | "Web search" | "Permissions",
 ): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: section }));
   if (section === "Appearance") await screen.findByText("Theme");
-  else if (section === "Providers")
-    await screen.findByRole("button", { name: "Add provider" });
+  else if (section === "Models")
+    await screen.findByRole("button", { name: "Custom provider" });
   else if (section === "Web search")
     await screen.findByText(
       "Configure Search providers and proxy for web_search and fetch_content tools.",

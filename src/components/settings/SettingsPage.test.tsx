@@ -390,17 +390,17 @@ beforeEach(() => {
 
 /** Wait for the page's `getSettings` load to land in state (a marker row). */
 async function loaded(): Promise<void> {
-  await screen.findByText("Default model");
+  await screen.findByText("Name sessions automatically");
 }
 
 /** Navigate to a section (click its sidebar button) and wait for it. */
 async function go(
-  section: "Appearance" | "Providers" | "MCP" | "Web search" | "Permissions",
+  section: "Appearance" | "Models" | "MCP" | "Web search" | "Permissions",
 ): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: section }));
   if (section === "Appearance") await screen.findByText("Theme");
-  else if (section === "Providers")
-    await screen.findByRole("button", { name: "Add provider" });
+  else if (section === "Models")
+    await screen.findByRole("button", { name: "Custom provider" });
   else if (section === "Web search")
     await screen.findByText(
       "Configure Search providers and proxy for web_search and fetch_content tools.",
@@ -425,19 +425,19 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     // out (N1). Asserted by absence so a re-added button fails here.
     expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Appearance" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Providers" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Models" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     // The default section is General.
     await loaded();
-    expect(screen.getByText("Default model")).toBeTruthy();
+    expect(screen.getByText("Name sessions automatically")).toBeTruthy();
 
     // Appearance: the Theme + Font size rows.
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(await screen.findByText("Theme")).toBeTruthy();
     expect(screen.getByText("Font size")).toBeTruthy();
 
-    // Providers: the provider row (name "Tama").
-    fireEvent.click(screen.getByRole("button", { name: "Providers" }));
+    // Models: the provider row (name "Tama").
+    fireEvent.click(screen.getByRole("button", { name: "Models" }));
     expect(await screen.findByDisplayValue("Tama")).toBeTruthy();
   }, 15000);
 
@@ -540,7 +540,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   it("a_provider_field_commits_on_blur_and_refreshes_discovery", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const nameInput = await screen.findByDisplayValue("Tama");
     fireEvent.change(nameInput, { target: { value: "Tama2" } });
     // Commit on blur: the id is derived from the name (`Tama` → `Tama2`
@@ -587,7 +587,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     ]);
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     fireEvent.click(await screen.findByRole("button", { name: "Refresh models" }));
     await waitFor(() =>
       expect(useSessions.getState().contextUsage["stored-1"]).toEqual({
@@ -612,10 +612,10 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   it("add_provider_appends_a_row_and_the_name_commit_derives_the_id", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     // The existing provider row is loaded (one "Provider name" input).
     await screen.findByDisplayValue("Tama");
-    fireEvent.click(screen.getByRole("button", { name: "Add provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "Custom provider" }));
     // The new empty row: a second "Provider name" input, empty, editable
     // (a placeholder id until a name is committed).
     const nameInputs = screen.getAllByPlaceholderText("Provider name");
@@ -656,7 +656,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const nameInput = await screen.findByDisplayValue("Tama");
     // Rename: `Tama` → `Another Name` → the id is the slug (`another-name`).
     fireEvent.change(nameInput, { target: { value: "Another Name" } });
@@ -696,7 +696,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const nameInput = await screen.findByDisplayValue("Tama");
     fireEvent.change(nameInput, { target: { value: "Another Name" } });
     fireEvent.blur(nameInput);
@@ -739,7 +739,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const nameInput = await screen.findByDisplayValue("Tama");
     fireEvent.change(nameInput, { target: { value: "Another Name" } });
     fireEvent.blur(nameInput);
@@ -763,7 +763,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   it("a_blank_name_keeps_the_provider_id", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const nameInput = await screen.findByDisplayValue("Tama");
     fireEvent.change(nameInput, { target: { value: "" } });
     fireEvent.blur(nameInput);
@@ -776,7 +776,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   it("the_provider_row_shows_all_its_fields", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     // The labeled fields (the fix for the clipped single-line layout —
     // the Name / Base URL / API key fields are all visible, not
     // overflowed out of the 280px control column).
@@ -815,7 +815,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     await screen.findByDisplayValue("Tama");
     fireEvent.click(screen.getByRole("button", { name: "Remove provider" }));
     // The confirm dialog (the provider's model count in the copy).
@@ -837,103 +837,6 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     ]);
   });
 
-  it("the_default_model_picker_dialog_lists_the_catalog_and_system_default", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    // The model pickers are DIALOGS (the catalog is too long for a Radix
-    // dropdown) — the trigger is a button, not a combobox.
-    const trigger = screen.getByRole("button", { name: "Default model" });
-    fireEvent.click(trigger);
-    // The catalog entry (the BARE model id + the provider's display-name
-    // cue — `tama` → `Tama` from the configured providers; the composed
-    // `tama/Qwen3.8` key is the VALUE, never the row text) + the
-    // "System default" row.
-    expect(screen.getByText(/Qwen3\.8/)).toBeTruthy();
-    expect(screen.getByText(/\(Tama\)/)).toBeTruthy();
-    expect(screen.queryByText(/tama\/Qwen3\.8/)).toBeNull();
-    // "System default" appears TWICE — the trigger's placeholder AND the
-    // dialog's row — so the row is picked scoped to the dialog.
-    const dialog = within(
-      document.querySelector("[data-slot=dialog-content]") as HTMLElement,
-    );
-    expect(dialog.getByText("System default")).toBeTruthy();
-    // Choosing the model saves the COMPOSED key (the row's text is the
-    // bare id, the value is `provider/id`).
-    fireEvent.click(dialog.getByText(/Qwen3\.8/));
-    await waitFor(() =>
-      expect(saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ defaultModel: "tama/Qwen3.8" }),
-      ),
-    );
-    // Choosing "System default" saves `defaultModel: null`. Re-capture the
-    // dialog content — Radix REMOUNTS it on the second open (the first
-    // selection closed the dialog and unmounted the old content node, so
-    // the reference captured above is detached and inert).
-    fireEvent.click(trigger);
-    const reopenedDialog = within(
-      document.querySelector("[data-slot=dialog-content]") as HTMLElement,
-    );
-    fireEvent.click(reopenedDialog.getByText("System default"));
-    await waitFor(() =>
-      expect(saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ defaultModel: null }),
-      ),
-    );
-  });
-
-  it("the_default_thinking_level_select_offers_the_union_of_the_models_levels_and_commits_the_choice", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    const trigger = await screen.findByRole("combobox", {
-      name: "Default thinking level",
-    });
-    fireEvent.click(trigger);
-    // The union across the two models (deduped, FIRST-SEEN order — NOT
-    // lexicographic): the overlapping `medium` / `high` appear once, in
-    // the first model's advertised order, then `xhigh` from the second.
-    expect(
-      await screen.findByRole("option", { name: "Model default" }),
-    ).toBeTruthy();
-    const options = await screen.findAllByRole("option");
-    expect(options.map((o) => o.textContent)).toEqual([
-      "Model default",
-      "high",
-      "medium",
-      "low",
-      "xhigh",
-    ]);
-    // Choosing a level saves it.
-    fireEvent.click(screen.getByRole("option", { name: "xhigh" }));
-    await waitFor(() =>
-      expect(saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ defaultThinkingLevel: "xhigh" }),
-      ),
-    );
-  });
-
-  it("the_default_thinking_level_select_commits_null_on_model_default", async () => {
-    // The loaded document remembers a level; choosing "Model default"
-    // commits `null` (the model's own default).
-    vi.mocked(getSettings).mockResolvedValueOnce({
-      ...baseSettings,
-      defaultThinkingLevel: "high",
-    });
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    const trigger = await screen.findByRole("combobox", {
-      name: "Default thinking level",
-    });
-    fireEvent.click(trigger);
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Model default" }),
-    );
-    await waitFor(() =>
-      expect(saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ defaultThinkingLevel: null }),
-      ),
-    );
-  });
-
   it("a_stored_default_thinking_level_outside_the_union_renders_as_its_own_disabled_option", async () => {
     // A stored level no model currently advertises (a provider removed it /
     // the level sets changed — the select offers the UNION): the select
@@ -950,6 +853,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
+    await go("Models");
     const trigger = await screen.findByRole("combobox", {
       name: "Default thinking level",
     });
@@ -977,6 +881,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
+    await go("Models");
     const trigger = await screen.findByRole("combobox", {
       name: "Default thinking level",
     });
@@ -1361,17 +1266,14 @@ describe("SettingsPage (the session-naming rows)", () => {
   it("the naming rows sit with the model rows, above the enabled-tools list", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    // The layout is the plan's: the naming model belongs beside the model
-    // rows, and the enabled-tools list stays last in the section.
+    // The layout is the plan's: the session-naming rows lead General (the model
+    // rows moved to Models), and the enabled-tools list stays last in the section.
     const rows = document.querySelectorAll(".border-t");
     const index = (label: string): number =>
       [...rows].findIndex((r) =>
         [...r.querySelectorAll("div")].some((d) => d.textContent === label),
       );
-    expect(index("Default thinking level")).toBeGreaterThanOrEqual(0);
-    expect(index("Default thinking level")).toBeLessThan(
-      index("Name sessions automatically"),
-    );
+    expect(index("Name sessions automatically")).toBeGreaterThanOrEqual(0);
     expect(index("Name sessions automatically")).toBeLessThan(
       index("Session naming model"),
     );
@@ -1537,7 +1439,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     expect(buttons).toEqual([
       "General",
       "Appearance",
-      "Providers",
+      "Models",
       "MCP",
       "Permissions",
       "Detached sessions",
@@ -1557,10 +1459,10 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     ).toBeTruthy();
     expect(screen.getByText("Version")).toBeTruthy();
     // The previous section's content is gone (one arm renders at a time).
-    expect(screen.queryByText("Default model")).toBeNull();
+    expect(screen.queryByText("Name sessions automatically")).toBeNull();
     // And the arm switches back out.
     fireEvent.click(screen.getByRole("button", { name: "General" }));
-    expect(await screen.findByText("Default model")).toBeTruthy();
+    expect(await screen.findByText("Name sessions automatically")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Check for updates" }),
     ).toBeNull();
@@ -1578,7 +1480,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
       }),
     ).toBeTruthy();
     // The previous section's content is gone (one arm renders at a time).
-    expect(screen.queryByText("Default model")).toBeNull();
+    expect(screen.queryByText("Name sessions automatically")).toBeNull();
     // THE SECOND LEG (fixes the failure-mode conflation): while Permissions
     // is selected, the Updates content must NOT render either. Without this,
     // a nav button that points at the wrong arm — or a ternary that misplaces
@@ -1591,7 +1493,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     ).toBeNull();
     // And the arm switches back out.
     fireEvent.click(screen.getByRole("button", { name: "General" }));
-    expect(await screen.findByText("Default model")).toBeTruthy();
+    expect(await screen.findByText("Name sessions automatically")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Check for updates" }),
     ).toBeNull();
@@ -1639,14 +1541,14 @@ describe("SettingsPage (the Detached sessions section — ADR 0016 amended)", ()
     ).toBeTruthy();
     // The previous section's content is gone (one arm renders at a time) — and
     // Updates is still reachable, i.e. the new arm did not swallow it.
-    expect(screen.queryByText("Default model")).toBeNull();
+    expect(screen.queryByText("Name sessions automatically")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Updates" }));
     expect(
       await screen.findByRole("button", { name: "Check for updates" }),
     ).toBeTruthy();
     // And back out to General.
     fireEvent.click(screen.getByRole("button", { name: "General" }));
-    expect(await screen.findByText("Default model")).toBeTruthy();
+    expect(await screen.findByText("Name sessions automatically")).toBeTruthy();
     expect(screen.queryByText(/^No detached sessions\./)).toBeNull();
   });
 });
@@ -1842,68 +1744,13 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
 });
 
 describe("SettingsPage (the known-providers picker + the provider api field — ADR 0024)", () => {
-  it("picker_renders_the_20_known_providers", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    await go("Providers");
-    // Radix `Select` options render only when the popover is OPEN.
-    const trigger = screen.getByRole("combobox", { name: "Known provider" });
-    fireEvent.click(trigger);
-    // The 20 catalog entries + the leading (disabled) placeholder.
-    const options = await screen.findAllByRole("option");
-    expect(options).toHaveLength(21);
-    expect(options[0].textContent).toBe("Add a known provider…");
-    // The label is `name — apiLabel(api)` (the wire's human label).
-    expect(
-      screen.getByRole("option", { name: "Anthropic — Anthropic" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("option", { name: "OpenAI — OpenAI Responses" }),
-    ).toBeTruthy();
-  });
-
-  it("picker_adds_a_prefilled_row", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    await go("Providers");
-    const trigger = screen.getByRole("combobox", { name: "Known provider" });
-    // Pick the `anthropic` template.
-    fireEvent.click(trigger);
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Anthropic — Anthropic" }),
-    );
-    // The Add button is enabled (a template is selected) → the pre-filled
-    // row (name / base URL / wire / key URL, EMPTY key — the user pastes
-    // the key) is saved via the normal `update` path (immediate save); the
-    // id is the slug of the template's name.
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() =>
-      expect(saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({
-          providers: expect.arrayContaining([
-            expect.objectContaining({
-              id: "anthropic",
-              name: "Anthropic",
-              baseUrl: "https://api.anthropic.com/v1",
-              api: "anthropic-messages",
-              apiKey: "",
-              keyUrl: "https://console.anthropic.com/settings/keys",
-            }),
-          ]),
-        }),
-      ),
-    );
-    // The picker resets to the placeholder.
-    expect(trigger.textContent).toContain("Add a known provider…");
-  });
-
   it("add_provider_button_still_adds_an_empty_row", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
-    // The existing `Add provider` button (no picker selection): an empty
-    // row with the wire defaults (`openai-completions` / `keyUrl: null`).
-    fireEvent.click(screen.getByRole("button", { name: "Add provider" }));
+    await go("Models");
+    // The `Custom provider` button (no quick-add template): an empty row with
+    // the wire defaults (`openai-completions` / `keyUrl: null`).
+    fireEvent.click(screen.getByRole("button", { name: "Custom provider" }));
     await waitFor(() =>
       expect(saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1938,7 +1785,7 @@ describe("SettingsPage (the known-providers picker + the provider api field — 
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     // Switch the wire to `anthropic-messages` (the three-wire select).
     const trigger = await screen.findByRole("combobox", { name: "API" });
     fireEvent.click(trigger);
@@ -1987,7 +1834,7 @@ describe("SettingsPage (the known-providers picker + the provider api field — 
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const trigger = await screen.findByRole("combobox", { name: "API" });
     fireEvent.click(trigger);
     await screen.findByRole("option", { name: "LiteLLM" }); // the await is the assertion (throws if absent)
@@ -2011,7 +1858,7 @@ describe("SettingsPage (the known-providers picker + the provider api field — 
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const link = await screen.findByRole("link", { name: "Get key" });
     expect(link.getAttribute("href")).toBe("https://x");
 
@@ -2034,7 +1881,7 @@ describe("SettingsPage (the known-providers picker + the provider api field — 
     cleanup();
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     // The row is rendered (the name field) — and there is no "Get key" link.
     await screen.findByDisplayValue("Tama");
     expect(screen.queryByRole("link", { name: "Get key" })).toBeNull();
@@ -2047,7 +1894,7 @@ describe("SettingsPage (the known-providers picker + the provider api field — 
     // save-assertions spread).
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const link = await screen.findByRole("link", { name: "Get key" });
     // A `_blank` target is a DEAD control here: this app installs no
     // `on_new_window` handler, so wry denies the new-window request — which is
@@ -2572,7 +2419,7 @@ describe("a stored value the option list does not offer", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const trigger = await screen.findByRole("combobox", { name: "API" });
     expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
       "OpenAI-compatible",
@@ -2594,7 +2441,7 @@ describe("SettingsPage (the provider auth fields + the spend/budget line — #12
   it("the auth-mode select commits the chosen mode through the whole-document save", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const trigger = await screen.findByRole("combobox", { name: "Auth mode" });
     // A pre-feature document has NO `authMode` key, and the row renders the
     // default rather than going blank (Radix shows nothing for an unmatched
@@ -2632,7 +2479,7 @@ describe("SettingsPage (the provider auth fields + the spend/budget line — #12
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     const trigger = await screen.findByRole("combobox", { name: "Auth mode" });
     expect(
       trigger.querySelector("[data-slot=select-value]")?.textContent,
@@ -2685,7 +2532,7 @@ describe("SettingsPage (the provider auth fields + the spend/budget line — #12
     ]);
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     expect(await screen.findByText("Spend / max budget")).toBeTruthy();
     expect(screen.getByText("$12.34 / $100.00")).toBeTruthy();
     // The OTHER provider's rows never leak into this row. (`moneyOf` emits no
@@ -2699,7 +2546,7 @@ describe("SettingsPage (the provider auth fields + the spend/budget line — #12
     // answers deliberately (`Ok(vec![])` when no poller is managed).
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     expect(await screen.findByDisplayValue("Tama")).toBeTruthy();
     expect(screen.queryByText("Spend / max budget")).toBeNull();
     expect(screen.queryByText("$0.00 / $0.00")).toBeNull();
@@ -2714,7 +2561,7 @@ describe("SettingsPage (the provider auth fields + the spend/budget line — #12
     );
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     expect(await screen.findByDisplayValue("Tama")).toBeTruthy();
     expect(screen.queryByText("Spend / max budget")).toBeNull();
     // The row's own affordances survived the failed read.
@@ -2728,7 +2575,7 @@ describe("SettingsPage (the provider auth fields + the spend/budget line — #12
     // would be a truthy provider id that matches no row — a silent no-op tick.
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Providers");
+    await go("Models");
     await screen.findByDisplayValue("Tama");
     fireEvent.click(screen.getByRole("button", { name: "Refresh models" }));
     await waitFor(() =>
@@ -2819,5 +2666,78 @@ describe("SettingsPage (the two islands — ADR 0097)", () => {
     expect(classTokens(pane)).not.toContain("rounded-xl");
     expect(classTokens(pane)).not.toContain("m-1");
     expect(classTokens(pane)).toContain("bg-frame");
+  });
+});
+
+describe("SettingsPage (the full-width layout + the Models integration — the A3 wave)", () => {
+  /** The class STRING via the attribute (the same reader the islands block uses). */
+  const classTokens = (el: Element): string[] =>
+    (el.getAttribute("class") ?? "").split(/\s+/);
+
+  it("the page root grows to fill the workspace row (flex-1), so no section shrink-wraps", async () => {
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    const root = screen.getByTestId("settings-content").parentElement as HTMLElement;
+    expect(classTokens(root)).toContain("flex-1");
+    expect(classTokens(root)).toContain("min-w-0");
+  });
+
+  it("the content wrapper spans the full width (w-full px-5) with no max-width cap", async () => {
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    // The scrolled wrapper is the content island's only child-of-child: the
+    // island holds the scroller, the scroller holds the wrapper.
+    const island = screen.getByTestId("settings-content");
+    const wrapper = island.querySelector(".overflow-y-auto > div") as HTMLElement;
+    expect(wrapper).toBeTruthy();
+    expect(classTokens(wrapper)).toContain("w-full");
+    expect(classTokens(wrapper)).toContain("px-5");
+    expect(classTokens(wrapper)).not.toContain("max-w-4xl");
+    expect(classTokens(wrapper)).not.toContain("mx-auto");
+  });
+
+  it("the Models section sits in the nav as Models (CpuIcon, not the retired Providers label)", async () => {
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    expect(screen.getByRole("button", { name: "Models" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Providers" })).toBeNull();
+  });
+
+  it("a featured logo quick-add saves the new provider through the page's whole-document save", async () => {
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    await go("Models");
+    fireEvent.click(await screen.findByRole("button", { name: "Add DeepSeek" }));
+    await waitFor(() =>
+      expect(saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              id: "deepseek",
+              name: "DeepSeek",
+              baseUrl: "https://api.deepseek.com/anthropic",
+              api: "anthropic-messages",
+              apiKey: "",
+              keyUrl: "https://platform.deepseek.com/api_keys",
+            }),
+          ]),
+        }),
+      ),
+    );
+  });
+
+  it("the Default thinking level commits through the Models section's onSave (the page wires it)", async () => {
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    await go("Models");
+    fireEvent.click(
+      await screen.findByRole("combobox", { name: "Default thinking level" }),
+    );
+    fireEvent.click(await screen.findByRole("option", { name: "medium" }));
+    await waitFor(() =>
+      expect(saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ defaultThinkingLevel: "medium" }),
+      ),
+    );
   });
 });
