@@ -1,6 +1,6 @@
 ---
 status: live
-last-verified: 2026-11-29
+last-verified: 2026-11-30
 verified-by: >-
   Written in one sitting at this branch's HEAD on 2026-11-29 (branch-only, so no hash is quoted as a
   durable handle: this repo squash-merges, and `AGENTS.md` records that a pre-squash hash resolves
@@ -39,6 +39,13 @@ verified-by: >-
   names and `definition_verdict` has exactly one call site; `host_tool_specs()` yields NINE
   `ToolSpec {` literals. NOT executed: no SpecStream API key exists in this environment, so no
   authenticated call was made and nothing below rests on a live 200 — §1 is the section that says so.
+  AMENDED 2026-11-30, one pointer only: the closing section's note about
+  `keenable-search-known-gaps.md` §2 asserted that file's stale `details.provider` measurement was
+  still standing and asked whoever next edits it to fix that. The correction LANDED on this same
+  branch, in the commit that rewrote §2's provider-attribution paragraph, so the pointer now records
+  the ask as discharged and the note's `last-verified` moved with it — a file whose verification date
+  is older than the correction it carries argues against itself. Nothing else in this file changed and
+  no gap here was opened or closed by it.
 ---
 
 # SpecStream Search provider — known gaps
@@ -329,12 +336,13 @@ Recorded so a future reader does not file these as findings.
 
 - **The transcript names the answering engine.** `searchProviderOf` (`src/lib/toolOutput.ts`) reads
   `details.provider` and `ToolCallCardHeader` renders it verbatim, with no display-name map and no
-  invented value. This verb emits `provider: "specstream"`, so the row says `specstream`. (Note for the
-  sibling file: `keenable-search-known-gaps.md` §2 still asserts *"nothing in `src/` reads that field
-  (measured: no `details.provider` reader)"*. That measurement predates `searchProviderOf` and is
-  **false at this HEAD** — the reader exists and the badge renders. §2's conclusion about failover
-  invisibility is unaffected; its parenthetical is stale and should be corrected by whoever next edits
-  that file, not by a drive-by here.)
+  invented value. This verb emits `provider: "specstream"`, so the row says `specstream`. (The
+  sibling `keenable-search-known-gaps.md` §2 used to assert *"nothing in `src/` reads that field
+  (measured: no `details.provider` reader)"* — a measurement that predated `searchProviderOf`. **That
+  correction has LANDED, in this same branch**, in the commit that rewrote §2's provider-attribution
+  paragraph: the file now names `searchProviderOf` and the badge and keeps the gap open on the
+  `was_auto_resolved` half instead. This pointer no longer asks anyone to fix that file — the ask is
+  discharged, and §2's `last-verified` carries the dated stamp that says so.)
 - **No `get_search_content` continuity is not a defect here.** `web/cache.rs`'s `global_cache()` is a
   `static OnceLock` in the Worker and this process cannot write it, so a minted `responseId` would be a
   handle that can never resolve. Emitting none is the honest answer, and it is ADR 0121's accepted cost.

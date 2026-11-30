@@ -132,18 +132,28 @@ the board IS the desktop's SQLite, and the **Worker** has no `Db` (ADR 0025). Me
   The point the number was always standing in for moved, and it is now carried by a different
   instrument entirely: the seven verbs' ANSWER SHAPES are pinned by
   `agent/host_tools/tests/shape.rs`, which asserts each `details` payload's exact key set, and the
-  advertised surface by `agent/host_tools/tests/surface.rs`, which pins the seven names, their
-  disjointness from `tool_specs()`, and the composed 26.
+  advertised surface by `agent/host_tools/tests/surface.rs`, which pins the desktop's verb names
+  (**nine** since `specstream_search`), their disjointness from `tool_specs()`, and the composed
+  **28**. FIGURE REPAIRED 2026-11-30, and it was ALREADY WRONG BEFORE THE BRANCH THAT MADE IT
+  WRONGER: this sentence read "seven … 26" from its 2026-11-25 measurement, `mark_done` made it
+  eight-and-27 on `main` (measured — `git show main:src-tauri/src/agent/host_tools/tests/surface.rs`
+  declares `const HOST_TOOL_NAMES` as `[&str; 8]` and asserts `names.len()` at 27), and
+  `specstream_search` moved it again to nine-and-28. Re-run the greps, do not carry either figure.
 - **The advertised set is now composed from TWO owners, and both halves are counted on this side.**
   `tool_specs()` in the pinned crate is **19** (F3 deleted the seven; it was 26 in 0.7.0 and 19 in
   0.1.0 — the number came full circle, which is a coincidence and not a check), and this repo
-  contributes the other **7** as data: `agent/host_tools/specs.rs` builds seven `ToolSpec`s,
+  contributes the other **9** as data (FIGURE REPAIRED 2026-11-30 — this bullet carried **7** from
+  its 2026-11-25 measurement, `mark_done` made it **8** on `main`, and `specstream_search` makes it
+  **9**; the seven BOARD verbs this section is about are still seven and are the first seven in the
+  list): `agent/host_tools/specs.rs` builds nine `ToolSpec`s,
   `host_tool_specs()` hands them to the ONE production `StartEnv` in
   `session/mod.rs::establish_worker_session` via `with_host_tools`, and the ENGINE composes
   `builtins() ++ host_entries_attached(env.host_tools)`. The desktop never injects a Rust object into
   a Worker — the Worker is a second process of the same binary — so the specs cross as JSON and ADR
-  0091's "the desktop drives; the crate never pulls" holds verbatim. `surface.rs` pins 19, the seven,
-  the disjointness and the composed 26; the crate pins the same 26 on its side. **`list_tools` (the
+  0091's "the desktop drives; the crate never pulls" holds verbatim. `surface.rs` pins 19, the nine,
+  the disjointness and the composed **28**; the crate pins its own 26-name half
+  (`the_composed_advertised_set_is_exactly_the_twenty_six_names`, whose host-bound fixture list is
+  the seven board verbs and cannot see a desktop name from inside the crate). **`list_tools` (the
   Settings checkbox list) reads the SAME composed set** since this commit — before it, the seven host
   verbs were advertised to the model and invisible to Settings, and therefore un-disableable through
   `enabled_tools`. That was ADR 0102 §2.3's second read site and it is closed.
