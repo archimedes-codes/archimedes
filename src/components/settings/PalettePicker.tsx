@@ -1,0 +1,167 @@
+import type { ReactElement } from "react";
+import { CheckIcon } from "lucide-react";
+
+import { cn } from "@/components/lib/utils";
+import { Badge } from "@/components/ui/badge";
+import {
+  DEFAULT_PALETTE_ID,
+  PALETTES,
+  paletteClass,
+  paletteFor,
+  paletteModeFor,
+  type PaletteId,
+  type PaletteMode,
+} from "@/lib/palettes";
+import { modeOf, type SettingsTheme } from "@/lib/theme";
+
+/**
+ * The class list a Palette's preview frame carries, so the frame paints the
+ * READING the app would paint for that Palette in that mode.
+ *
+ * Three parts, in this order: the `dark` token (dark mode only — it is what
+ * switches the `.dark` token set on), the default mode class (`theme-default-*`),
+ * and the Palette's own class (`theme-<id>-<mode>`). The palette class is applied
+ * after the default one in the stylesheet, so it wins the tokens it shares with
+ * the default reading — the same layering `<html>` gets. A light preview NEVER
+ * carries a bare `dark` token: that is the one thing that would paint the dark
+ * reading inside a light card.
+ *
+ * Exported for tests. The output is exact, not a superset: the duplicate-token
+ * collapse is part of the contract, so a repeated class is never emitted.
+ */
+export function previewClassNames(paletteId: string, mode: PaletteMode): string {
+  const parts = [
+    ...(mode === "dark" ? ["dark"] : []),
+    `theme-default-${mode}`,
+    paletteClass(paletteId, mode),
+  ];
+  return [...new Set(parts)].join(" ");
+}
+
+/** The Palette picker's props. The picker owns NO state — the parent saves. */
+interface PalettePickerProps {
+  /** The Theme setting (the MODE axis). Resolved through `modeOf`, so `system`
+   *  reads the OS query, the same way the rest of the app does. */
+  theme: SettingsTheme;
+  /** The stored `palette` (`null` = the Default palette). An off-list value
+   *  resolves to Default via `paletteFor`, so the card the user reads as active
+   *  is the one the app actually paints. */
+  palette: PaletteId | null;
+  /** Called with the chosen Palette's id, or `null` for the Default palette.
+   *  Never called for the card that is already selected. */
+  onChange: (palette: PaletteId | null) => void;
+  /** The radiogroup's accessible name. */
+  ariaLabel?: string;
+}
+
+/**
+ * The Palette picker: a radiogroup of live-previewed palette cards, replacing the
+ * Palette `<Select>` (ADR 0027).
+ *
+ * Each card's preview is a miniature of the app's own chrome — a session-list
+ * sliver, the chat island, and the composer — painted by the SAME class list the
+ * app applies to `<html>`, so the preview is the real reading and not a drawing of
+ * it. The preview is decorative (`aria-hidden`) and carries no text and no `dark:`
+ * utilities: a `dark:` utility inside the preview would resolve against the APP's
+ * `.dark` class, not the palette's, and the preview would lie about its reading.
+ *
+ * A Palette that ships ONE reading (Dracula) pins its mode whatever the Theme
+ * setting says. The card says so ("Dark only") and is described by that note, so
+ * the pin is stated on the control rather than only in the row's prose.
+ */
+export default function PalettePicker({
+  theme,
+  palette,
+  onChange,
+  ariaLabel,
+}: PalettePickerProps): ReactElement {
+  const mode = modeOf(theme);
+  const selectedId = paletteFor(palette).id;
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel ?? "Palette"}
+      className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
+    >
+      {PALETTES.map((def) => {
+        const previewMode = paletteModeFor(def, mode);
+        const selected = def.id === selectedId;
+        const darkOnly = def.modes.length === 1;
+        const noteId = `palette-${def.id}-note`;
+        return (
+          <button
+            key={def.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={def.label}
+            aria-describedby={darkOnly ? noteId : undefined}
+            data-palette={def.id}
+            onClick={() => {
+              if (selected) return;
+              onChange(
+                def.id === DEFAULT_PALETTE_ID ? null : (def.id as PaletteId),
+              );
+            }}
+            className={cn(
+              "relative flex flex-col gap-2 rounded-lg border p-2 text-left transition-colors",
+              selected
+                ? "border-primary bg-primary/10 after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:border-2 after:border-primary"
+                : "border-border hover:bg-hover",
+            )}
+          >
+            <div
+              aria-hidden="true"
+              data-palette-preview={def.id}
+              data-preview-mode={previewMode}
+              className={cn(
+                "flex h-24 overflow-hidden rounded-md border border-border bg-frame",
+                previewClassNames(def.id, previewMode),
+              )}
+            >
+              {/* The session-list sliver: a selected row over two quiet ones. */}
+              <div className="flex w-1/4 shrink-0 flex-col gap-1 p-1.5">
+                <div className="h-1.5 rounded-full bg-selected" />
+                <div className="h-1.5 rounded-full bg-foreground-subtle" />
+                <div className="h-1.5 rounded-full bg-foreground-subtle" />
+              </div>
+              {/* The chat island: two message lines, and the composer at its foot. */}
+              <div className="m-1 flex min-w-0 flex-1 flex-col gap-1 rounded-md bg-chat p-1.5">
+                <div className="h-1.5 w-3/4 rounded-full bg-foreground-subtle" />
+                <div className="h-1.5 w-1/2 rounded-full bg-foreground-subtle" />
+                <div className="mt-auto flex items-center gap-1 rounded bg-composer p-1">
+                  <div className="h-1 w-full rounded-full bg-foreground-subtle" />
+                  <div className="h-1 w-2/3 rounded-full bg-foreground" />
+                  <div className="h-2.5 w-6 shrink-0 rounded-full bg-primary" />
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-ui-base font-medium text-foreground">
+                {def.label}
+              </span>
+              <span className="flex shrink-0 items-center gap-1">
+                {darkOnly ? (
+                  <Badge
+                    variant="outline"
+                    title="Always dark — overrides the Theme setting"
+                    id={noteId}
+                  >
+                    Dark only
+                  </Badge>
+                ) : null}
+                {selected ? (
+                  <CheckIcon
+                    aria-hidden="true"
+                    data-palette-check=""
+                    className="size-3.5 text-primary"
+                  />
+                ) : null}
+              </span>
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
