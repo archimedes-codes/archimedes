@@ -77,8 +77,8 @@ the metered-provider failover gap
 NEW provider lives, and its §2 text asserting *"the fix is a crate release, so it is out of this repo's
 reach"* remains true for the six shipped providers. **The five accepted defects of the verb that
 shipped are recorded in `docs/features/specstream-search-known-gaps.md`** — the unprobed vendor parse
-shape, the missing third leg of the proxy ladder, the `PROVIDER_KEY_URLS` docblock, the absent spend
-readout, and the Abort that settles the model's view without touching the call. That file carries the
+shape, the missing third leg of the proxy ladder, the unguarded `PROVIDER_KEY_URLS` key set, the absent
+spend readout, and the Abort that settles the model's view without touching the call. That file carries the
 defects and this ADR carries the decision; neither restates the other, and a reader who has accepted
 the decision should read that file before deciding what the next desktop-owned provider costs.
 
@@ -109,3 +109,21 @@ commit on the branch that shipped the verb (2026-11-29 / 2026-11-30); the `2026-
 and `docs/decisions/0123-…` carry for the same event is a different convention and is deliberately not
 copied — see the note in `docs/features/keenable-search-known-gaps.md`'s front matter, which records
 the disagreement rather than settling it.
+
+**Amended by `specstream_search`, 2026-11-30 — the third item in the enumeration above moved shape, and
+the count did not.** The list named *"the `PROVIDER_KEY_URLS` docblock"* as an accepted defect; the
+docblock has since been **written**, so as written this sentence listed a closed defect as open. It now
+names what is open: the object's key set has **no mechanical rule on it**. `grep -rn 'PROVIDER_KEY_URLS'
+src-tauri/` returns ZERO matches at this HEAD — `search_provider_vocabulary.rs` parses the two provider
+LISTS and not this object — so an id that is neither a crate provider nor a desktop-owned one is caught by
+nothing, and the only gate the table itself has is the `as const` key-exactness its docblock calls "the
+only gate this table can have". The docblock half is closed: it now names both populations its key set
+holds — *"Keys are the provider ids the crate knows (`SEARCH_PROVIDERS`) plus the desktop-owned ids, whose
+set lives in `commands/search_providers.rs`'s `DESKTOP_OWNED_SEARCH_PROVIDERS`; a key here with neither is
+dead code."* What closes the other half is a guard over those keys, and it has one prerequisite worth
+naming here because it is not obvious from outside: `SPECSTREAM_PROVIDER_ID` is `pub` but
+`DESKTOP_OWNED_SEARCH_PROVIDERS` — the authority on "desktop-owned", the list a second desktop provider
+must join — is a private `const`, so a guard cannot name it from an integration test until it is widened,
+and a test written against the `pub` id alone would re-spell the set and move the drift rather than remove
+it. §3 of that file carries the full shape. **Five stands**: this item changed shape, not status, and it is
+now named after the defect rather than after the comment that used to carry it.
