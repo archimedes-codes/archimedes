@@ -134,8 +134,9 @@ const SPECSTREAM_SEARCH_URL: &str = "https://api.specstream.ai/v1/web-search";
 /// tested-for.
 ///
 /// WHY THIS HOME IS LEGAL. Production `agent/` code names `crate::commands::` ZERO
-/// times (measured: the tree's only three hits are inside `#[cfg(test)]` regions), so
-/// the verb cannot name the IPC layer's const, and the reverse edge is the ordinary one
+/// times (three in code, all three inside `#[cfg(test)]` regions — this very docblock
+/// spells the path a fourth time, in prose), so the verb cannot name the IPC layer's
+/// const, and the reverse edge is the ordinary one
 /// — `commands/settings.rs` already names
 /// `crate::agent::host_tools::host_tool_specs()` to build the very tool list this verb
 /// appears in. `commands/search_providers.rs` reaching the same module is that edge.
@@ -143,6 +144,16 @@ const SPECSTREAM_SEARCH_URL: &str = "https://api.specstream.ai/v1/web-search";
 /// `pub(crate) use` hop in `host_tools/mod.rs` — the hop that file ALREADY carries for
 /// `exec::run`, for the identical reason: `exec` is a private module and the crate's
 /// other half needs two of its names.
+///
+/// THE SENTENCE ABOVE IS PINNED, not measured, and it used to be only measured — which
+/// is what made it worth nothing: `tests/agent_layering_census.rs`
+/// (`agent_production_code_never_names_the_ipc_layer`) walks `src-tauri/src/agent`,
+/// strips comments and the `#[cfg(test)]` regions, and refuses any production line that
+/// names the IPC layer. So a future `agent/` file that names `crate::commands::` reddens
+/// that census instead of quietly making THIS paragraph false while everything still
+/// compiles. Its sibling
+/// `the_walk_is_not_blind_every_live_hit_is_in_a_test_target` pins the "three in code"
+/// figure below, so the number in this sentence cannot rot either.
 ///
 /// Two homes were rejected. `storage/db/search_providers.rs` is nameable by both layers
 /// but its own header states it holds NO provider vocabulary — "keyed by the CALLER's
@@ -411,9 +422,10 @@ async fn specstream_search_inner(
 /// dropped is the noun that mis-describes it, and the advertised range is restated so
 /// the model has something to aim at rather than a second guess.
 ///
-/// Local to this verb because `missing` lives in `exec/mod.rs` above the split and its
-/// other six callers all genuinely take strings; a sibling that only this arm uses does
-/// not belong above them.
+/// Local to this verb because `missing` lives in `exec/mod.rs` above the split: its
+/// two readers, `req_str` and `opt_str`, serve every board and Session verb whose
+/// parameters genuinely are strings — plus this file's own `query`. A sibling that
+/// only this arm uses does not belong above them.
 fn missing_count(key: &str) -> HostToolError {
     HostToolError::Invalid {
         message: format!(

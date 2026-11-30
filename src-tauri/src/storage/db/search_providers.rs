@@ -36,14 +36,22 @@
 //! holds; a new TABLE needs no gate. That is the same reasoning the five Task-board
 //! tables state beside the batch.
 //!
-//! WHY THERE IS NO TIMESTAMP COLUMN. This table shipped with an `updated_at`, written
+//! WHY THERE IS NO TIMESTAMP COLUMN, and why a database that HAS one still opens.
+//! This table shipped with an `updated_at`, written
 //! on every upsert and selected by nothing — not by the read, not by the projection,
 //! not by the DTO. The repo's rule is that a column nothing reads is a column nothing
 //! keeps honest, so it is gone, and with it went the private `now_secs` it existed to
 //! feed: that helper hand-rolled `SystemTime::now().duration_since(UNIX_EPOCH)` in a
 //! unit whose `mod.rs` imports `fulcrum_harness::clock::now_ms` precisely so there is
 //! NO second clock body to drift. Dropping the column removes the drift by removing the
-//! body, which is the better of the two fixes the finding offered. A future "set three
+//! body, which is the better of the two fixes the finding offered. "It is gone" is true
+//! of `SCHEMA` and NOT of every database, though: `CREATE TABLE IF NOT EXISTS` leaves an
+//! existing table alone, so a file written by the earlier commit still carries the column
+//! and the two-column upsert above would fail its `NOT NULL` at the first Settings save.
+//! `Db::open` drops it — the `sessions.agent_id` drop's shape, probed via
+//! `pragma_table_info` inside one transaction — and
+//! `a_database_carrying_the_dropped_updated_at_column_migrates` pins that the save then
+//! succeeds. A future "set three
 //! days ago" caption in Settings re-adds it deliberately — column, projection and DTO
 //! field together, in the one change that gives it a reader.
 

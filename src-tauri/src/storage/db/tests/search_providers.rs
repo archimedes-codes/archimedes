@@ -407,3 +407,170 @@ fn the_api_key_column_is_not_null_with_no_default() {
          storable spelling of \"not configured\""
     );
 }
+
+// ── The one-way drop of the column `SCHEMA` no longer declares ───────────────
+
+/// (R1, the branch-local hazard) A database whose `search_provider_keys` table
+/// still carries the dropped `updated_at INTEGER NOT NULL` column must open
+/// CLEANLY, the column must be GONE afterwards, and
+/// `set_search_provider_api_key` must then SUCCEED.
+///
+/// WHY THIS TEST IS THE DELIVERABLE AND NOT THE MIGRATION. `SCHEMA` declares the
+/// table with TWO columns today; it used to declare three. `CREATE TABLE IF NOT
+/// EXISTS` does not touch a table that already exists, so every developer and
+/// tester who ran the earlier commit of this branch holds a three-column table
+/// while the code writes a two-column upsert — and pressing Save in Settings
+/// answers `NOT NULL constraint failed: search_provider_keys.updated_at`. Nothing
+/// about that shape shows up at compile time, and no CI job has ever held such a
+/// file, which is precisely the class this repo names "green on CI, wrong on a
+/// developer's machine". The migration is invisible without this fixture, because
+/// on the database the rest of the suite builds — a FRESH one — it does nothing at
+/// all. So the fixture builds the OLD shape by hand, the way
+/// `opening_a_pre_rip_out_database_migrates_it` builds the old `sessions` and
+/// `spaces_trusted_column_fresh_and_migrated` builds the old three-column `spaces`:
+/// a raw `Connection`, the pre-migration `CREATE`, rows seeded, then `Db::open` as
+/// the code under test.
+///
+/// THREE assertions, because the migration can fail in three distinct ways:
+///   * the column is GONE (a migration that never ran leaves it);
+///   * the WRITE succeeds (the actual defect — a column can also be dropped by a
+///     migration that bricks the open, so both the open and the write are asserted);
+///   * the pre-existing ROW survives (a drop that recreated the table would pass
+///     the first two and destroy a person's stored key — the one thing this table
+///     holds, and the `agent_id` migration's "the pre-existing row survives" arm
+///     applied to a credential).
+///
+/// And a SECOND `Db::open` on the same file, because idempotence is what keeps a
+/// migration from being a one-shot: the `pragma_table_info` probe is the guard, so
+/// the second open must be a clean no-op rather than an `ALTER` naming a column
+/// that is no longer there — an error at that point is a bricked app, not a
+/// warning.
+#[test]
+fn a_database_carrying_the_dropped_updated_at_column_migrates() {
+    let _lock = crate::test_support::env_lock();
+    let _env = remove_env("SPECSTREAM_API_KEY");
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-ss-migration-", "db");
+    let path = dir.join("db.sqlite");
+
+    // The OLD shape, hand-built: three columns, one row, one connection, then
+    // DROPPED. `Db::open` is the thing under test, so it must not be the thing
+    // that creates this table.
+    {
+        let conn = Connection::open(&path).expect("raw open of the fixture db");
+        conn.execute_batch(
+            "CREATE TABLE search_provider_keys (
+                provider_id TEXT PRIMARY KEY,
+                api_key     TEXT NOT NULL,
+                updated_at  INTEGER NOT NULL
+            );
+            INSERT INTO search_provider_keys (provider_id, api_key, updated_at) \
+             VALUES ('specstream', 'ss_the_pre_existing_key', 1700000000);",
+        )
+        .expect("the old three-column table");
+        // The premise, pinned: this file really is the shape the hazard describes.
+        // Without it the test could be asserting against a two-column database and
+        // the migration would never be reached — the vacuous-guard shape.
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('search_provider_keys') \
+                 WHERE name = 'updated_at'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("the premise probe"),
+            1,
+            "the fixture must start WITH `updated_at`, or this test proves nothing"
+        );
+    }
+
+    let db = Db::open(&path).expect(
+        "a database carrying the dropped column opens — the migration runs, it does \
+         not brick startup",
+    );
+
+    // (a) The column is gone.
+    assert_eq!(
+        super::support::raw_scalar(
+            &db,
+            "SELECT COUNT(*) FROM pragma_table_info('search_provider_keys') \
+             WHERE name = 'updated_at'",
+        ),
+        0,
+        "`updated_at` is dropped by `Db::open` — the table now matches `SCHEMA`"
+    );
+    // The two columns `SCHEMA` declares are BOTH still there, so this is a DROP and
+    // not a recreate-and-lose-half. A probe on the surviving pair is the arm that
+    // distinguishes the two.
+    assert_eq!(
+        super::support::raw_column(
+            &db,
+            "SELECT name FROM pragma_table_info('search_provider_keys') ORDER BY name",
+        ),
+        vec!["api_key".to_string(), "provider_id".to_string()],
+        "exactly the two columns `SCHEMA` declares survive the drop"
+    );
+
+    // (b) THE WRITE THAT USED TO FAIL. This is the defect: the two-column upsert
+    // against the three-column table.
+    db.set_search_provider_api_key("specstream", "ss_the_new_key")
+        .expect(
+            "saving a key succeeds on a migrated database — before the migration \
+             this is `NOT NULL constraint failed: search_provider_keys.updated_at`",
+        );
+    assert_eq!(
+        db.search_provider_api_key("specstream")
+            .expect("the read is Ok"),
+        Some("ss_the_new_key".to_string()),
+        "and the new key is what reads back"
+    );
+
+    // (c) Idempotence: a SECOND open must be a clean no-op. The probe finds no
+    // column, so no `ALTER` is attempted; an attempted `DROP COLUMN` on a column
+    // that is gone is an error, and an error out of `Db::open` is a bricked app.
+    drop(db);
+    let reopened = Db::open(&path)
+        .expect("the already-migrated file reopens (the probe is the idempotence guard)");
+    assert_eq!(
+        reopened
+            .search_provider_api_key("specstream")
+            .expect("the read after the second open is Ok"),
+        Some("ss_the_new_key".to_string()),
+        "and the second open changed nothing"
+    );
+}
+
+/// (R1, the fresh-database half) A FRESH `Db` still works, and the probe is a
+/// no-op on it.
+///
+/// The other direction, and the one that keeps the migration cheap: on a database
+/// the batch just created the probe finds nothing, so no `ALTER` is attempted and
+/// no write is issued. `an_unconfigured_provider_answers_none` already proves the
+/// two-column table arrives from `SCHEMA`; this pins the drop's OWN cost on the
+/// common path — zero columns removed, zero rows touched, and a key save that works
+/// on a database that never had the column. Asserting the column count is TWO
+/// rather than merely asserting the write succeeds is what makes this fail if the
+/// migration ever grows into something that ADDS a column or recreates the table.
+#[test]
+fn a_fresh_database_never_meets_the_dropped_column() {
+    let _lock = crate::test_support::env_lock();
+    let _env = remove_env("SPECSTREAM_API_KEY");
+    let (_dir, db) = fresh_db("drop-noop");
+
+    assert_eq!(
+        super::support::raw_column(
+            &db,
+            "SELECT name FROM pragma_table_info('search_provider_keys') ORDER BY name",
+        ),
+        vec!["api_key".to_string(), "provider_id".to_string()],
+        "a fresh database has EXACTLY the two columns `SCHEMA` declares — the drop \
+         migration adds and removes nothing here"
+    );
+    db.set_search_provider_api_key("specstream", "ss-fresh-key")
+        .expect("a fresh database saves a key");
+    assert_eq!(
+        db.search_provider_api_key("specstream")
+            .expect("the read is Ok"),
+        Some("ss-fresh-key".to_string()),
+        "and reads it back"
+    );
+}

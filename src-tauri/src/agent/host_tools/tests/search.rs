@@ -120,6 +120,32 @@ async fn mock_specstream(status: u16, body: serde_json::Value) -> wiremock::Mock
     server
 }
 
+/// The same door, answering with RAW BYTES instead of a `serde_json::Value`.
+///
+/// WHY A SIBLING AND NOT A WIDENING: `set_body_json` serialises the `Value` it is
+/// handed, so it CANNOT express the body this case needs. `{}` as a `Value` is
+/// indistinguishable from `json!({})` — fine — but a vendor body that is not JSON at
+/// all, a truncated payload, or one carrying a key this struct has never seen is only
+/// expressible as bytes, and `ResponseTemplate::set_body_raw` is the only call that
+/// takes them. Existing call sites keep `mock_specstream` and its `json!` bodies
+/// untouched: a helper that took `impl Into<Body>` would push the choice into every
+/// caller for the benefit of one case, and the type of the argument IS the information
+/// here — "this body was written as JSON" versus "this body is what the wire sent".
+///
+/// The content type is the vendor's, so nothing downstream can tell the two mocks
+/// apart except through the bytes themselves.
+async fn mock_specstream_raw(status: u16, body: &'static str) -> wiremock::MockServer {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/web-search"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(status).set_body_raw(body, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
 /// The mock's endpoint, at the path the verb posts to.
 fn mock_endpoint(server: &wiremock::MockServer) -> String {
     format!("{}/v1/web-search", server.uri())
@@ -733,6 +759,155 @@ async fn specstream_search_answers_zero_results_rather_than_failing() {
          another metered call; got {text}"
     );
     assert_no_banned_substrings(&text, "the zero-results sentence");
+}
+
+/// (the envelope, AT THE SEAM) A `200` whose body is `{}` — no `data` object at all —
+/// is an `Err` whose sentence NAMES THE ENVELOPE, through the verb.
+///
+/// WHY THIS CASE LANDS HERE AND NOT ONLY IN THE INLINE UNIT REGION. The defect was
+/// never "`parse_specstream` returns the wrong thing"; it was a `200` with no `data`
+/// answering `is_error: false` **through the verb**, so the model was told "the search
+/// ran and found nothing" about a response this process had not parsed. The unit pin
+/// calls `parse_specstream` directly and therefore cannot see the two things that made
+/// the bug user-visible: that the error survives the `?` through `specstream_search_inner`
+/// and the deadline wrapper, and that it arrives as a FAILED tool result rather than as
+/// text. This case drives `specstream_search_at` — the same body the shipped wrapper
+/// calls — and asserts both.
+///
+/// `{}` is spelled as RAW BYTES for the reason [`mock_specstream_raw`] gives: the body
+/// is the point, and a helper that re-serialises a `Value` is a body this file wrote
+/// rather than a body a vendor sent. `{"data":null}` and a `{"error":{…}}` envelope take
+/// the same arm and are covered by the inline unit cases; this is the barest one.
+///
+/// The sentence is asserted to name BOTH `data` and the envelope, because an error that
+/// says only "the response could not be parsed" sends a person to the network and not to
+/// the shape — and the whole reason this arm exists is that the shape, not the transport,
+/// is what failed.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn specstream_search_refuses_a_200_whose_envelope_carries_no_data() {
+    let _lock = crate::test_support::env_lock();
+    let _env = clear_search_env();
+    let (_dir, db) = search_db("ht-verb-ss-noenv-").await;
+    db.set_search_provider_api_key("specstream", "ss_test")
+        .expect("store a key");
+
+    let server = mock_specstream_raw(200, "{}").await;
+    let err = exec::specstream_search_at(
+        &db,
+        &json!({ "query": "rust lifetimes" }),
+        &mock_endpoint(&server),
+    )
+    .await
+    .expect_err("an envelope with no `data` is a failure, never an empty answer");
+
+    assert!(
+        err.to_string().contains("data"),
+        "the refusal names `data` — the field that was missing; got {err}"
+    );
+    assert!(
+        err.to_string().contains("envelope"),
+        "and it says the ENVELOPE mismatched, which is the fact the model relays \
+         correctly and the fact a bare parse error does not carry; got {err}"
+    );
+    assert!(
+        !err.to_string().contains("no results"),
+        "and it is NOT the zero-results sentence — that one is a claim about the web \
+         and this response supports no such claim; got {err}"
+    );
+    assert!(
+        !err.to_string().contains("no SpecStream API key"),
+        "and it is not mistaken for the config refusal, which needs a different fix; \
+         got {err}"
+    );
+    assert_no_banned_substrings(&err.to_string(), "the no-`data` envelope refusal");
+}
+
+/// (the response bound, AT THE SEAM) A vendor that sends 30 sources when 3 were asked
+/// for answers with THREE — `details.resultCount` AND `details.results` both at 3.
+///
+/// WHY BOTH HALVES, and why at this door. `page.results(n)` is called directly by the
+/// inline unit case, so the truncation is pinned one layer below the defect: what a
+/// person and a model actually meet is `details`, and `resultCount` is the number the UI
+/// badge renders. A truncation that cut `results` and left `resultCount` at 30 — the
+/// natural mistake, since `details["resultCount"] = json!(results.len())` is a separate
+/// statement from the `results()` call — would pass a unit test on the mapper and put a
+/// count on screen that does not match the list under it. Asserting the pair through
+/// `specstream_search_at` is what makes that combination impossible.
+///
+/// This is also where the `MIN_RESULTS = 1` / `truncate_results(limit > 0)` interaction
+/// becomes load-bearing rather than a unit-test curiosity: `truncate_results` SKIPS the
+/// cut when `limit == 0` (its own `if limit > 0`), so a clamp that ever let `0` through
+/// would deliver all 30 sources. `num_results: 3` is a plain in-range value, so this
+/// case is about the seam and not about the clamp — the clamp's boundaries stay pinned
+/// where they are.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn specstream_search_bounds_a_vendor_that_over_delivers_to_the_count_it_asked_for() {
+    let _lock = crate::test_support::env_lock();
+    let _env = clear_search_env();
+    let (_dir, db) = search_db("ht-verb-ss-bound-").await;
+    db.set_search_provider_api_key("specstream", "ss_test")
+        .expect("store a key");
+
+    // 30 sources, well past both the requested 3 and `MAX_RESULTS`. The premise is
+    // pinned below, because a fixture that quietly built fewer sources than it claims
+    // would make the truncation assertion vacuous.
+    let sources: Vec<serde_json::Value> = (0..30)
+        .map(|i| {
+            json!({
+                "url": format!("https://example.dev/{i}"),
+                "title": format!("Source {i}"),
+                "snippet": format!("snippet number {i}"),
+            })
+        })
+        .collect();
+    assert_eq!(sources.len(), 30, "the fixture is 30 sources");
+    let server = mock_specstream(
+        200,
+        json!({
+            "data": {
+                "request_id": "req_over",
+                "query": "rust lifetimes",
+                "took_ms": 900,
+                "price_usd": 0.03,
+                "sources": sources,
+            }
+        }),
+    )
+    .await;
+
+    let result = exec::specstream_search_at(
+        &db,
+        &json!({ "query": "rust lifetimes", "num_results": 3 }),
+        &mock_endpoint(&server),
+    )
+    .await
+    .expect("an over-delivering vendor is still an answer, just a bounded one")
+    .clone();
+
+    assert!(!result.is_error, "over-delivery is not a failure");
+    let details = result.details.clone().expect("`details` rides the answer");
+    assert_eq!(
+        details["resultCount"], 3,
+        "`resultCount` is the BOUNDED count — the UI badge reads this number and it \
+         must match the list under it"
+    );
+    let results = details["results"].as_array().expect("an array");
+    assert_eq!(
+        results.len(),
+        3,
+        "and the array the model is handed is bounded to what was asked for — an \
+         unbounded one is a vendor-sized payload in a persisted transcript row"
+    );
+    // The FRONT of the list survives, so the bound is a truncation and not a random
+    // sample or a reversal: source 0 is the vendor's top hit. (`details`'s own key set
+    // is pinned to exactly three keys by the bearer-key case above; the text the model
+    // sees is built from this same bounded vector.)
+    assert_eq!(
+        results[0]["url"], "https://example.dev/0",
+        "the first source is the vendor's first"
+    );
 }
 
 /// A non-2xx is a readable error NAMING THE STATUS. The vendor documents `402`

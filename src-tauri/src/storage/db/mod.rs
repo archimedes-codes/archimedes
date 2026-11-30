@@ -1336,6 +1336,74 @@ impl Db {
             tx.execute("ALTER TABLE sessions ADD COLUMN advance_outcome TEXT", [])?;
             Ok(())
         })?;
+        // One-WAY migration for a database this BRANCH left behind: drop
+        // `search_provider_keys.updated_at`. That column shipped with the table and
+        // was then dropped from `SCHEMA` because nothing selected it — and
+        // `CREATE TABLE IF NOT EXISTS` does not touch a table that already exists,
+        // so every developer and tester who ran the EARLIER commit of this branch
+        // holds a database whose table still carries `updated_at INTEGER NOT NULL`.
+        // The two-column upsert in `db/search_providers.rs` then fails that
+        // constraint at the moment a person presses Save in Settings
+        // (`NOT NULL constraint failed: search_provider_keys.updated_at`) with zero
+        // compile-time signal and zero CI signal — this repo's own "green on CI,
+        // wrong on a developer's machine" class, the one ADR 0121 names in as many
+        // words. "The table is unreleased, so no migration is needed" reasons about
+        // RELEASE; the population that holds the old shape is THIS branch.
+        //
+        // THE PROBE, and why it is needed: an `ALTER TABLE … DROP COLUMN` naming a
+        // column that is not there is an error, and an error here is `Db::open`
+        // failing — a bricked app, which is the failure this file has been burned
+        // by twice (`a_crashed_fk_migration_recovers_on_the_next_open`).
+        // `pragma_table_info` answers whether the column exists, so a fresh or
+        // already-migrated database skips the ALTER: the common path costs one
+        // `COUNT` and changes NOTHING. The probe's POLARITY (drop when PRESENT) is
+        // also what makes a database with no `search_provider_keys` table at all —
+        // anyone who never ran this branch — safe: the probe reads zero columns for
+        // a table that does not exist, so the drop is skipped, never attempted.
+        //
+        // ONE transaction, the `sessions.agent_id` drop's shape at the top of this
+        // function for the identical reason: the gate commits its DDL and its data
+        // step together, so a crash cannot leave a half-migrated schema. This drop
+        // has NO data step — the rows stay, only the column goes — so it inherits
+        // the weaker half of that argument, which `gate`'s own doc states for the
+        // single-statement case: a lone DDL is atomic in SQLite anyway. The
+        // transaction is spelled because every other migration here spells it, and
+        // an autocommitting migration is exactly the shape that used to brick
+        // startup on a re-run.
+        //
+        // It sits AFTER `execute_batch(SCHEMA)` for the reason the `workflow_runs`
+        // sweep above gives: that batch is what creates this table, and the ALTER
+        // must never be the first statement to meet a database. Idempotent by
+        // construction — the probe IS the guard — so a second open is a no-op.
+        // Pinned by `a_database_carrying_the_dropped_updated_at_column_migrates`,
+        // which builds the old three-column table by hand and asserts the write
+        // that used to fail now succeeds.
+        //
+        // WHY IT IS THE `agent_id` SHAPE AND NOT A `gate` CALL, since `gate` is this
+        // file's migration factory and skipping it needs saying. `gate` probes for
+        // ABSENCE and runs its closure when the column is MISSING; a drop needs the
+        // opposite polarity, and forcing it through would mean widening the factory
+        // for one call site. The harder reason is the pin: every `gate` call is
+        // parsed out of this file's text by `gated_columns_in_open_source` and
+        // asserted SET-EQUAL to the `GATED` list in `tests/open.rs`, whose fixtures
+        // must each omit EXACTLY ONE gated column. `search_provider_keys` is a table
+        // none of those nineteen fixtures carries at all, so a `GATED` entry for it
+        // would make every fixture omit TWO and redden the isolation invariant the
+        // derivation exists to hold. A one-way drop therefore joins the `agent_id`
+        // drop — the same probe, the same `unchecked_transaction`, the same
+        // commit-or-rollback — outside the `gate` surface, exactly as that migration
+        // does.
+        let has_updated_at: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('search_provider_keys') \
+             WHERE name = 'updated_at'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_updated_at > 0 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch("ALTER TABLE search_provider_keys DROP COLUMN updated_at;")?;
+            tx.commit()?;
+        }
         // One-time migration for pre-existing databases: give
         // `native_messages` its `ON DELETE CASCADE` foreign key (a
         // pre-existing table cannot GAIN an FK in place — recreate it,

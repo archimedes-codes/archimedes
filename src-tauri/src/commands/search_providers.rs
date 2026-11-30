@@ -108,7 +108,15 @@ pub const SPECSTREAM_PROVIDER_ID: &str = crate::agent::host_tools::SPECSTREAM_PR
 /// "nothing to show" — absence of a row is all storage has. This list is the set the
 /// row set is completed from, and it lives here because this layer is the one that
 /// knows which providers are desktop-owned.
-const DESKTOP_OWNED_SEARCH_PROVIDERS: [&str; 1] = [SPECSTREAM_PROVIDER_ID];
+///
+/// `pub` and not `pub(crate)` for ONE reason and no consumer YET: the mechanical
+/// guard `docs/features/specstream-search-known-gaps.md` §3 defers has to name the
+/// AUTHORITY on "desktop-owned" from an integration test, and a guard that could not
+/// reach this list would re-spell the set inside itself — moving the drift instead of
+/// removing it. `SPECSTREAM_PROVIDER_ID` above is already `pub` for the same
+/// cross-target reason. Widening a `const` changes no behaviour; the guard is the
+/// change that gives it a reader outside this module.
+pub const DESKTOP_OWNED_SEARCH_PROVIDERS: [&str; 1] = [SPECSTREAM_PROVIDER_ID];
 
 /// The env var whose presence OVERRIDES whatever is stored, for
 /// [`SPECSTREAM_PROVIDER_ID`] and for no other provider.
