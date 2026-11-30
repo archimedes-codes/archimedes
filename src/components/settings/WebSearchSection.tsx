@@ -456,8 +456,23 @@ function SpecStreamRow(): ReactElement {
       // (storage trims, and an empty result deletes the row), so the row must not
       // short-circuit it or the badge would show `configured` over a key the person
       // just tried to remove.
-      await setSearchProviderKey(SPECSTREAM_PROVIDER_ID, draft);
-      setDraft("");
+      const sent = draft;
+      await setSearchProviderKey(SPECSTREAM_PROVIDER_ID, sent);
+      // The clear is for the value THAT WRITE saved, and the field may not hold that
+      // value any more: the input stays editable while the write is in flight, so a
+      // keystroke that lands inside the window is newer than the value on the wire,
+      // and an unconditional `setDraft("")` would delete work the app never stored.
+      // The field cannot be disabled for the duration instead — disabling it mid-write
+      // is a control that changes state under a person who is typing — and the
+      // functional form is what makes the comparison race-free: it reads the draft as
+      // of the commit, not as of the moment `save()` closed over it.
+      //
+      // This costs the row nothing it was relying on. The ordinary save (draft
+      // untouched between click and success) still clears, because then the draft IS
+      // the value that was sent — and clearing is load-bearing here, not tidiness: the
+      // read is write-only by design, so a field left holding the saved key would put
+      // back into the DOM the secret the wire was built never to return.
+      setDraft((current) => (current === sent ? "" : current));
       setSaved(true);
     } catch (e) {
       setSaveError(describeIpcError(e));

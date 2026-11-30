@@ -541,6 +541,100 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     ).toBe("");
   });
 
+  it("keeps an edit made WHILE the write is in flight — the clear is for the value that was saved", async () => {
+    // THE LOST-EDIT DEFECT. `save()` captured nothing and cleared UNCONDITIONALLY on
+    // success, so a keystroke that landed while `setSearchProviderKey` was pending was
+    // wiped by the `setDraft("")` that followed a write of an EARLIER value. The field
+    // is a credential the person just typed and cannot recover from the app — the read
+    // is write-only by design — so this is lost work with no undo, not a cosmetic
+    // flicker. The clear must therefore be conditional on the draft still holding the
+    // value that was actually sent.
+    //
+    // The write is held open with a deferred so the test controls WHEN it settles: the
+    // edit has to arrive inside the in-flight window, and without that control the
+    // default `mockResolvedValue(undefined)` resolves on the next microtask and the
+    // keystroke would land AFTER the clear — passing for the wrong reason.
+    seed([{ providerId: "specstream", configured: false, hasEnvOverride: false }]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    const write = deferred<void>();
+    vi.mocked(setSearchProviderKey).mockReturnValueOnce(write.promise);
+
+    const save = within(row).getByRole("button", { name: "Save SpecStream key" });
+    fireEvent.change(within(row).getByLabelText("SpecStream API key"), {
+      target: { value: "ssk-first-key" },
+    });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", "ssk-first-key"),
+    );
+
+    // THE EDIT INSIDE THE IN-FLIGHT WINDOW — newer than the value on the wire.
+    fireEvent.change(within(row).getByLabelText("SpecStream API key"), {
+      target: { value: "ssk-typed-during-save" },
+    });
+
+    // The write for the FIRST value now succeeds.
+    await act(async () => {
+      write.resolve();
+    });
+    await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(2));
+
+    // The newer edit SURVIVES the success of the older write. Under the defect this
+    // reads `""`: the clear ran regardless of what the field held by then.
+    expect(
+      (within(row).getByLabelText("SpecStream API key") as HTMLInputElement).value,
+    ).toBe("ssk-typed-during-save");
+
+    // And the newer edit is still SAVEABLE — the row must not have swallowed it into a
+    // state nothing can write. Save again and the second call carries it.
+    vi.mocked(getSearchProviderKeys).mockResolvedValue([
+      { providerId: "specstream", configured: true, hasEnvOverride: false },
+    ]);
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Save SpecStream key" }),
+    );
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenLastCalledWith(
+        "specstream",
+        "ssk-typed-during-save",
+      ),
+    );
+  });
+
+  it("still clears the field when nothing was typed during the write", async () => {
+    // THE OTHER ARM, and the reason the fix is conditional rather than "never clear":
+    // a save with an UNTOUCHED draft is the ordinary case, and the field must still
+    // empty — the row is write-only, so leaving the saved key sitting in the DOM would
+    // put back the secret the wire was designed never to return. This case is what a
+    // "just delete the `setDraft("")`" fix would pass the test above with and fail here.
+    seed([{ providerId: "specstream", configured: false, hasEnvOverride: false }]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    const write = deferred<void>();
+    vi.mocked(setSearchProviderKey).mockReturnValueOnce(write.promise);
+
+    fireEvent.change(within(row).getByLabelText("SpecStream API key"), {
+      target: { value: "ssk-untouched-during-save" },
+    });
+    fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith(
+        "specstream",
+        "ssk-untouched-during-save",
+      ),
+    );
+    await act(async () => {
+      write.resolve();
+    });
+
+    expect(
+      (within(row).getByLabelText("SpecStream API key") as HTMLInputElement).value,
+    ).toBe("");
+  });
+
   it("clears with an empty field and reports `not configured` again", async () => {
     seed([
       { providerId: "specstream", configured: true, hasEnvOverride: false },

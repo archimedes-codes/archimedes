@@ -127,3 +127,12 @@ must join — is a private `const`, so a guard cannot name it from an integratio
 and a test written against the `pub` id alone would re-spell the set and move the drift rather than remove
 it. §3 of that file carries the full shape. **Five stands**: this item changed shape, not status, and it is
 now named after the defect rather than after the comment that used to carry it.
+
+**Amended by `specstream_search`, 2026-11-30 — the first item in the enumeration above moved shape too,
+and the count still did not.** It is named *"the unprobed vendor parse shape"*, and the verb has since
+been run against the live vendor with a real key, so as written this sentence named a probe that has
+been made as one that was not. What §1 of that file now carries is the narrower residual: the envelope
+has been observed **once**, an unreadable `data` is a hard error rather than the empty answer it used to
+be, and what no offline test can catch is vendor **drift** — a field renamed inside `sources[]`, or
+`sources` itself renamed, both of which still parse `Ok`. **Five stands** again; §1 changed shape, not
+status, and the enumeration above is the only place this ADR names that item.

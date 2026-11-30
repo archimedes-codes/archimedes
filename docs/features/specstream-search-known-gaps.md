@@ -37,8 +37,11 @@ verified-by: >-
   matches; `PRODUCER_KEYS` measures 40 names and `expect(PRODUCER_KEYS.length).toBe(40)` is the live
   pin; `grep -rn 'PROVIDER_KEY_URLS' src-tauri/` returns ZERO matches; `POLICIED_TOOLS` carries SEVEN
   names and `definition_verdict` has exactly one call site; `host_tool_specs()` yields NINE
-  `ToolSpec {` literals. NOT executed: no SpecStream API key exists in this environment, so no
-  authenticated call was made and nothing below rests on a live 200 — §1 is the section that says so.
+  `ToolSpec {` literals. NOT executed at the sitting this block was written at: no SpecStream API key
+  existed in that environment, so no authenticated call was made there and nothing written that day
+  rested on a live 200. **That is no longer the state of the branch** — the live vendor check has since
+  been run against a real key, and §1 is the section that carries what it settled; read §1 rather than
+  this sentence for what rests on live bytes.
   AMENDED 2026-11-30, one pointer only: the closing section's note about
   `keenable-search-known-gaps.md` §2 asserted that file's stale `details.provider` measurement was
   still standing and asked whoever next edits it to fix that. The correction LANDED on this same
@@ -68,6 +71,18 @@ verified-by: >-
   records it — and a pre-squash hash resolves nowhere once the branch is deleted, which turns a durable
   claim into an unverifiable one. No gap was opened or closed by this pass either; §3 changed shape, not
   status.
+  AMENDED 2026-11-30, §1 and this block's `NOT executed` sentence: **that sentence was overtaken by the
+  branch it sits on.** It asserted that no SpecStream key exists in this environment and that no
+  authenticated call was ever made, and §1 was written to match. The live check has since been RUN —
+  `specstream_search_answers_the_live_vendor_with_a_real_key` executed against the real vendor, and its
+  own in-file comments carry what the probe saw (`price_usd: 0.005`; `published` omitted for 2 of 3
+  sources), which is the tree's evidence, not a claim carried from a plan. §1 now separates what that
+  single authenticated call settled from the parse-shape question it cannot settle, and the sentence
+  below is kept in its corrected form rather than deleted, because the fact that the file once said the
+  opposite is the reason §1 needed re-reading at all. Also corrected in §1: the shipped `parse_specstream`
+  no longer folds an unreadable envelope into an empty answer — it errors — so the symptom this section
+  told maintainers to look for was no longer the symptom. No gap was opened or closed by this pass; §1
+  changed shape, not status, and the residual it now names is narrower and still real.
 ---
 
 # SpecStream Search provider — known gaps
@@ -89,17 +104,29 @@ This file covers only what the desktop owns. The metered-failover question is NO
 `keenable-search-known-gaps.md` §2, and see the pointer at the end of this file for what this branch
 changed about it.
 
-## 1. The vendor API has never been exercised with a key, so a parse-shape bug is invisible to every test here
+## 1. The vendor's parse shape has been observed exactly once, so vendor drift is caught by nothing but the manual check
 
-Every response shape in `exec/search.rs` is **OpenAPI/doc-sourced, not observed**. `SPECSTREAM_SEARCH_URL`
+Every response shape in `exec/search.rs` was **OpenAPI/doc-sourced at the time this section was written**. `SPECSTREAM_SEARCH_URL`
 is the `const` `https://api.specstream.ai/v1/web-search`; the request body is
 `json!({ "q": query, "num": num_results, "compact": true })`; the response is parsed as
 `SpecStreamResponse { data }` → `SpecStreamPage { sources, price_usd }` → `SpecStreamSource { title,
 url, snippet, published }`, with `published` renamed to the wire name this app already uses,
 `publishedDate`, inside `SpecStreamPage::results`. All of that was read from the vendor's published
 OpenAPI — `WebSearchPage`, and `WebSearchSource` requiring `['url','title','snippet']` — and from
-`docs/research/specstream-search-integration-and-the-desktop-owned-provider.md` §F4, and never against a
-real 200.
+`docs/research/specstream-search-integration-and-the-desktop-owned-provider.md` §F4.
+
+**That has since been checked against one real 200, and this section must be read as what one call
+settled and what it cannot.** The live case
+(`specstream_search_answers_the_live_vendor_with_a_real_key`, `#[ignore]`d because it spends ~$0.005)
+has been run with a real key on this branch. Its own in-file comments record what the probe saw —
+`price_usd: 0.005`, and `published` **omitted** for 2 of 3 sources — and the assertions it makes on
+live bytes are the record of the shape it confirmed: `data` present, `data.sources` an array, every
+`sources[].url` `http`-schemed, every `sources[].title` non-empty, `published` absent-or-non-empty and
+never `""`, `resultCount` agreeing with the array, exactly the three frozen `details` keys, no
+`responseId`, and the cost sentence present in the text. **So the OpenAPI reading of the top-level
+envelope and of the source fields was right.** What one call cannot do is distinguish "the shape is
+this" from "the shape was this, that day, for that query" — which is the whole residual of this
+section, and it is narrower than the one this section used to describe.
 
 **The two names in the brief for this are not equal, and the tree says which is right.** The research doc
 names `WebSearchPage` and `WebSearchSource`; **`WebSearchCall` appears nowhere in this repo** — not in the
@@ -107,13 +134,13 @@ research doc, not in a code comment. The one operation-level fact the code carri
 "`POST /v1/web-search` (`operationId: webSearchPost`) is preferred over the GET twin because the question
 then never appears in an address". Quote the two schema names that exist.
 
-**And the endpoint HAS been hit live — without a key — and the docs were wrong about it.** That is
+**And the endpoint was also hit live WITHOUT a key, and the docs were wrong about it.** That is
 research contradiction **C1**: the docs promise `401 missing_api_key` for an unauthenticated call, and a
-live keyless probe returned **`402` with an x402 crypto-payment request**. So this is not "the API is
-unprobed"; it is "**the authenticated response shape is unprobed, and the one thing that was probed
-diverged from the documentation**". That second half is the reason this gap is worth a section rather
-than a sentence: the instrument that produced every shape in §1 has already been shown to disagree with
-the endpoint on a status code.
+live keyless probe returned **`402` with an x402 crypto-payment request**. Read together with the
+authenticated probe above, the honest summary is that the endpoint has now been met twice and the
+documentation has already been caught wrong once — so "the OpenAPI says so" is a weaker warrant here
+than it would be anywhere else, and that is why the residual below is worth a section rather than a
+sentence.
 
 **What the offline tests do cover.** `host_tools/tests/search.rs` runs the real verb against a `wiremock`
 server over a hand-built `two_source_body()` fixture, and covers: credential precedence
@@ -126,19 +153,51 @@ the three frozen `details` keys
 the non-2xx sentence, and the cost line in the text. `exec/search.rs`'s own inline `mod tests` covers
 `proxy_from_env`'s ladder order, `SpecStreamPage::price_line` and `vendor_error_sentence`'s clip.
 
-**What no test here can catch.** The fixture is written from the same reading of the OpenAPI as the
-struct. If the vendor's real 200 nests differently, names a field differently, or sends `data` as
-something other than an object, `parse_specstream` falls into its `unwrap_or` default and the verb
-answers **"no results from SpecStream"** — a success, with a metered call behind it, on bytes that
-actually carried sources. Every one of those cases passes CI. This is the whole gap in one sentence: a
-vendor parse-shape bug is invisible to every test in this repo, and its symptom is a plausible-looking
-empty answer rather than an error.
+**The symptom this section used to describe is GONE, and a maintainer sent looking for it would be
+looking for the wrong thing.** It used to say that an unreadable envelope fell through an `unwrap_or`
+default and answered **"no results from SpecStream"** — a success on bytes that carried sources. That
+was the shipped behaviour then and it was wrong. `parse_specstream` now returns `Err` on a `data` that
+is **missing** (`{}`, a vendor error envelope on a `200`, a body with only request metadata), **`null`**,
+or **wrongly typed** (`{"data":[]}`, `{"data":"oops"}`, `{"data":7}`, `{"data":{"sources":{…}}}`), and
+the refusal keeps the crate's `[specstream] error:` provider-error shape while NAMING the missing
+`data` object and the envelope. Two pins hold that: the inline
+`an_envelope_with_no_data_object_is_an_error_and_an_empty_page_is_not` (four unreadable envelopes, plus
+the boundary that must NOT move — `sources` omitted on a present `data` is still the legitimate
+zero-results ANSWER) and the seam-level
+`specstream_search_refuses_a_200_whose_envelope_carries_no_data`, which drives the shipped wrapper and
+asserts the failure is not the zero-results sentence and not the config refusal.
 
-**The manual check someone with a key must run.** Export `SPECSTREAM_API_KEY`, ask the agent to search for
-something with a known answer, and confirm two things in the transcript: the tool row's trailing badge
-reads `specstream` (that is `searchProviderOf` reading `details.provider`, rendered by
-`ToolCallCardHeader`), and the links in the result text open. A row that reads `specstream` with no
-result rows under it is §1 firing.
+**What no test here can catch, restated for the shipped parser — and it is now about DRIFT, not about
+the initial reading.** Every `SpecStreamSource` field is `#[serde(default)]` and unknown fields are
+IGNORED on purpose (the vendor's `sources[]` items also carry `site`, `modified`, `excerpt` and
+`highlights`, and a strict struct would turn a vendor addition into a desktop failure with no desktop
+bug). Silence-on-unknown is what leaves two drift paths open, both measured against the shipped
+struct, not argued:
+
+- **A renamed field INSIDE `sources[]`** (`link` for `url`, `heading` for `title`) still parses `Ok` and
+  answers N results with **empty** titles and URLs — the transcript row renders N empty anchors, and
+  the `resultCount` badge agrees with them, so nothing looks wrong. The live probe's per-source
+  assertions are what rule this out *for the shape it saw*; they rule nothing out for the next one.
+- **`sources` itself renamed or absent on a present `data`** still answers the **zero-results** sentence
+  on a paid call — the one surviving route to the symptom above. `data` is guarded; `sources` is
+  deliberately not, because an omitted `sources` genuinely means "an empty page" and the repo's rule
+  (`board.rs`, restated at the call site) is that a metered call that found nothing answers `Ok` rather
+  than inviting a retry that spends the money twice.
+
+A vendor that reorganises its envelope therefore lands on one of two outcomes, and only one of them is
+loud: a `data` that stops matching is an error the model is told about, while a `sources` that stops
+matching is a confident "the search ran and found nothing". Every one of those cases passes CI, because
+CI's fixture and the struct come from the same reading.
+
+**The manual check someone with a key must run.** Export `SPECSTREAM_API_KEY`, then
+`cargo test --lib -- --ignored --nocapture agent::host_tools::tests::search::specstream_search_answers_the_live_vendor_with_a_real_key`
+(it spends ~$0.005; do not loop it). With no key anywhere it asserts the config refusal instead of
+failing, so a CI box without one stays green and a green there proves the door and not the vendor.
+That case carries the transcript assertions; the thing it cannot replace is a **second** run at a
+different time on a different question, which is the only instrument here that can tell drift from
+shape. Read the printed `resultCount` / `first title` / `first url` / `cost line` / `publishedDate`
+lines rather than the exit code alone — **a row whose results carry empty titles is §1 firing now**,
+where an empty result set used to be the tell.
 
 ## 2. `settings.web.proxy` is not honoured by `specstream_search`, and `proxy: None` is an active `no_proxy()`
 
