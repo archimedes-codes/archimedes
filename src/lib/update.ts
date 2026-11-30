@@ -44,6 +44,12 @@ export type CheckOutcome =
       version: string;
       notes: string | null;
       date: string | null;
+      /**
+       * The GitHub release page for this version, or `null` when the endpoint is
+       * not a GitHub release URL. Never a failure: the Rust side derives it from
+       * the endpoint, so it is present even when the GitHub API call fails.
+       */
+      releaseUrl?: string | null;
     };
 
 /** One `update://progress` frame (the Rust side rate-limits these). */

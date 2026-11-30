@@ -58,7 +58,11 @@ use tauri::Manager;
 /// is on the wire rather than inferred from which optional fields happen to be
 /// filled.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "state")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "state"
+)]
 pub enum CheckOutcome {
     /// The endpoint answered and there is nothing newer. Confirmed, not unknown.
     UpToDate,
@@ -66,9 +70,13 @@ pub enum CheckOutcome {
     /// publish date rendered for a human — the plugin carries it as
     /// `Option<OffsetDateTime>`, so the `to_string()` happens HERE: the renderer
     /// has no way to format that type and would otherwise get an object.
+    /// `release_url` is the GitHub release page, or `None` for a non-GitHub
+    /// endpoint; it is resolved by [`super::update_release_notes::resolve`],
+    /// which never fails, so its absence is an answer and never an error.
     Available {
         version: String,
         notes: Option<String>,
+        release_url: Option<String>,
         date: Option<String>,
     },
 }
@@ -227,13 +235,21 @@ pub async fn check_update(app: AppHandle) -> Result<CheckOutcome, UpdateError> {
         .await
     {
         Ok(None) => Ok(CheckOutcome::UpToDate),
-        Ok(Some(update)) => Ok(CheckOutcome::Available {
-            version: update.version,
-            notes: update.body,
-            // `Option<OffsetDateTime>` → the RFC 3339 string the plugin would
-            // otherwise serialize as an object; the renderer has no `time` type.
-            date: update.date.map(|d| d.to_string()),
-        }),
+        Ok(Some(update)) => {
+            // The notes come from GitHub when it has them and from the manifest
+            // when it does not, and the release link is derived from the endpoint.
+            // `resolve` never fails, so a dead GitHub API cannot turn an available
+            // update into an error here.
+            let release = super::update_release_notes::resolve(&app, &update).await;
+            Ok(CheckOutcome::Available {
+                version: update.version,
+                notes: release.body,
+                release_url: release.release_url,
+                // `Option<OffsetDateTime>` → the RFC 3339 string the plugin would
+                // otherwise serialize as an object; the renderer has no `time` type.
+                date: update.date.map(|d| d.to_string()),
+            })
+        }
         Err(e) => Err(UpdateError(map_check_error(&e))),
     }
 }

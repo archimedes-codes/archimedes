@@ -486,4 +486,53 @@ mod tests {
         let cfg = serde_json::json!({ "endpoints": ["not a url", ENDPOINT] });
         assert_eq!(first_github_endpoint(&cfg).as_deref(), Some(ENDPOINT));
     }
+
+    // ── the wire contract the renderer reads ─────────────────────────────
+
+    #[test]
+    fn the_wire_form_is_camel_case_and_carries_release_url() {
+        // The renderer reads `releaseUrl`. A snake_case `release_url` here would
+        // serialize without error and simply never reach the UI — no compile
+        // failure, no runtime error, just a missing link. So the spelling of the
+        // field on the wire is pinned, not inferred from the Rust name.
+        use crate::commands::update::CheckOutcome;
+
+        let outcome = CheckOutcome::Available {
+            version: "0.9.3".to_string(),
+            notes: Some("body".to_string()),
+            release_url: Some("https://github.com/o/r/releases/tag/v0.9.3".to_string()),
+            date: None,
+        };
+        let wire = serde_json::to_value(&outcome).expect("the outcome serializes");
+        assert_eq!(wire["state"], "available");
+        assert_eq!(
+            wire["releaseUrl"], "https://github.com/o/r/releases/tag/v0.9.3",
+            "the wire field must be camelCase `releaseUrl`: {wire}"
+        );
+        assert!(
+            wire.get("release_url").is_none(),
+            "no snake_case `release_url` may leak onto the wire: {wire}"
+        );
+    }
+
+    #[test]
+    fn an_absent_release_url_serializes_as_null_not_missing() {
+        // The renderer's type is `releaseUrl?: string | null`. A `null` is the
+        // honest "no release page" answer (a non-GitHub endpoint); the key must
+        // still be present so the field is never silently dropped.
+        use crate::commands::update::CheckOutcome;
+
+        let outcome = CheckOutcome::Available {
+            version: "0.9.3".to_string(),
+            notes: None,
+            release_url: None,
+            date: None,
+        };
+        let wire = serde_json::to_value(&outcome).expect("the outcome serializes");
+        assert!(
+            wire.get("releaseUrl").is_some(),
+            "key must be present: {wire}"
+        );
+        assert!(wire["releaseUrl"].is_null());
+    }
 }
