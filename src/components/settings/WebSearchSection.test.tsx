@@ -574,6 +574,10 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     ).toBeTruthy();
     // Both bits at once: a stored key that is NOT in force.
     expect(within(row).getByText("configured")).toBeTruthy();
+    // Retry belongs to `unknown` ONLY — a configured DTO is an ANSWER, so the
+    // escape hatch is gone. Without this line, a Retry rendered unconditionally
+    // keeps every other assertion here green.
+    expect(within(row).queryByRole("button", { name: /Retry/ })).toBeNull();
   });
 
   it("links to where the SpecStream key is minted, through the External open", async () => {
@@ -629,31 +633,59 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     // The scenario is the worst one on purpose: the read FAILS while a key IS
     // stored, so the stored row is real and the failure is the only evidence.
     //
-    // The assertions are anchored to the SETTLED failure and not to the initial
-    // render. `status` starts at `undefined`, so the badge is `…` and Save is
-    // disabled BEFORE any promise settles, and `rowFor` resolves as soon as the
-    // label renders — so a row that NEVER CALLED `getSearchProviderKeys` would
-    // pass every assertion below as written (and the click would be a no-op for
-    // the separate reason that a disabled button fires no handler in jsdom). The
-    // `toHaveBeenCalledTimes(1)` proves the read ran and `waitFor` proves the
-    // disabled state is the ANSWER to its rejection rather than the mount default.
+    // Every assertion is made AFTER the rejection has been applied, and that
+    // ordering is the point of the `act` flush below. `status` starts at
+    // `undefined`, so the badge is `…` and Save is disabled on the FIRST render;
+    // a case that asserted before settlement was reading that mount default and
+    // reporting it as the answer to the failure. The flush plus the assertions on
+    // the settled row close that gap — the round-2 defect (`setStatus(null)` in
+    // the `.catch`) produces a settled row that says `not configured` with Save
+    // enabled, so it cannot get past them.
     vi.mocked(getSearchProviderKeys).mockRejectedValueOnce(
       new Error("database is busy"),
     );
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
     const row = await rowFor("SpecStream");
 
+    // DRAIN THE MICROTASK QUEUE FIRST, so every assertion below reads the SETTLED
+    // row and not the mount default. `status` starts at `undefined`, so on the way
+    // in the badge is `…` and Save is disabled; asserting before the rejection has
+    // been applied reads that default and calls it a result.
+    await act(async () => {});
+
+    // THE SETTLED FAILURE, asserted by name. These four lines carry the case: the
+    // round-2 defect (`setStatus(null)` in the `.catch`) lands the rejection as the
+    // "no row" answer, so once it is applied the badge reads `not configured`, the
+    // claim-free arm is gone, Retry disappears and Save comes back enabled — and
+    // all four redden.
+    //
+    // Measured, because the obvious version of this comment would overstate it: the
+    // rejection has ALREADY settled by the time `rowFor` resolves (`rowFor` awaits
+    // `findAllByText`, which flushes microtasks). With the defect restored, a probe
+    // placed right after `rowFor` read `disabled=false, badge="not configured"` —
+    // i.e. the failure is already visible there, before the first poll of any
+    // instrument. So `waitFor` was never what separated this case from the mount
+    // default: under the defect it discriminated by TIMING OUT, and in the passing
+    // case it resolves on its first poll. The flush above makes the ordering a
+    // matter of construction instead of a property of polling timing.
     const save = within(row).getByRole("button", {
       name: "Save SpecStream key",
     }) as HTMLButtonElement;
-    await waitFor(() => expect(save.disabled).toBe(true));
-    // The read ran and FAILED — the disabled Save is the settled consequence of
-    // that rejection, not the pre-settle default.
+    expect(within(row).getByText("…")).toBeTruthy();
+    expect(within(row).queryByText("not configured")).toBeNull();
+    expect(within(row).queryByRole("button", { name: /Retry/ })).not.toBeNull();
+    expect(save.disabled).toBe(true);
+
+    // And the read really ran. Without this line, a row that NEVER CALLED
+    // `getSearchProviderKeys` would pass every assertion above — the same
+    // `undefined` state, arrived at by never reading at all.
     expect(getSearchProviderKeys).toHaveBeenCalledTimes(1);
 
-    // And the disabled button is not merely visually inert — clicking it must not
-    // reach the write. `""` is the clear on the Rust side, so a Save that fired
-    // here would delete the row the failed read simply could not see.
+    // Finally, the disabled button is not merely visually inert — clicking it must
+    // not reach the write. `""` is the clear on the Rust side, so a Save that fired
+    // here would delete the row the failed read simply could not see. This arm
+    // covers the class the badge assertions do not: a row that keeps the
+    // claim-free `…` and still lets the click through.
     fireEvent.click(save);
     fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
     await Promise.resolve();
@@ -722,6 +754,10 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
 
     expect(within(row).getByText("not configured")).toBeTruthy();
     expect(within(row).queryByText("…")).toBeNull();
+    // Retry belongs to `unknown` ONLY. A real `not configured` answer is not a
+    // failure to look the key up, so there is nothing to re-read — the escape hatch
+    // must not appear here or the row claims a read it never made.
+    expect(within(row).queryByRole("button", { name: /Retry/ })).toBeNull();
     const save = within(row).getByRole("button", { name: "Save SpecStream key" });
     expect((save as HTMLButtonElement).disabled).toBe(false);
 

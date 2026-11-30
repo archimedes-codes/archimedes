@@ -101,15 +101,17 @@ const PROVIDER_KEY_URLS = {
  *  the same reason `PROVIDER_KEY_URLS` above is a hand-copy) — and, unlike those,
  *  a hand-copy with NO PIN JOINING IT to the Rust side.
  *  `the_provider_id_spells_what_the_verb_reads` pins the VALUE of the Rust const
- *  (`crate::agent::host_tools::SPECSTREAM_PROVIDER_ID`, one const since 7f9ae5ac); it
+ *  (`crate::agent::host_tools::SPECSTREAM_PROVIDER_ID` — one const, consolidated so
+ *  the verb and the Settings layer cannot drift to two spellings); it
  *  never reads this file, so it cannot see this literal. Nor does
  *  `src-tauri/tests/search_provider_vocabulary.rs`, which parses only the
  *  `closedSelectValue(…)` array and the `<SelectItem>` menu — and `specstream` is
  *  deliberately in neither, because it is not a crate `SEARCH_PROVIDERS` id.
  *  What a rename costs is therefore narrower than it looks, and the distinction IS
  *  the finding. The literal is NOT unobserved — `grep -c '"specstream"'` counts 18
- *  occurrences in `WebSearchSection.test.tsx` (the `providerId` of every `seed(…)`
- *  and the first argument of every `toHaveBeenCalledWith("specstream", …)`), 1 each
+ *  matching lines (one of them a comment) in `WebSearchSection.test.tsx` — the
+ *  `providerId` of every `seed(…)` and the first argument of every
+ *  `toHaveBeenCalledWith("specstream", …)` — 1 each
  *  in `SettingsPage.test.tsx` and `App.test.tsx`, and 5 in `tauri.test.ts`; re-run
  *  that grep rather than carrying these figures, which move with the tests. So
  *  renaming the literal reddens the TypeScript suite — the `rows.find(row =>
@@ -118,10 +120,11 @@ const PROVIDER_KEY_URLS = {
  *  DRIFT those assertions cannot see: every one of them reads ONLY the TypeScript
  *  side, so no single test reads both this literal and the Rust const, and a rename
  *  on ONE side that the other does not follow is a mismatch nothing in the tree can
- *  observe. `commands/search_providers.rs`'s module header makes the same claim from
- *  the other end and scopes it exactly — "Renaming the TS copy is silent: no **Rust**
- *  test observes it" — and that narrow form is the true one; keep the two documents
- *  in step. Keep it byte-identical to
+ *  observe. `commands/search_providers.rs`'s module header scopes the same claim from
+ *  the other end, and it says this in its own words rather than mine: renaming the TS
+ *  copy is LOUD on the TypeScript side and silent on the Rust side (no Rust test
+ *  observes it), and the DRIFT is what nothing can observe from either. Keep the two
+ *  documents in step — including the wording. Keep it byte-identical to
  *  the Rust const. */
 const SPECSTREAM_PROVIDER_ID = "specstream";
 
