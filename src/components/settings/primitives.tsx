@@ -222,11 +222,15 @@ export function SettingsSidebarButton({
   icon: Icon,
   label,
   active,
+  indicator,
   onClick,
 }: {
   icon: LucideIcon;
   label: string;
   active?: boolean;
+  /** Draws the update dot (ADR 0121) on the icon. Decorative: the label is the
+   *  name, so the dot is `aria-hidden` and adds no announcement of its own. */
+  indicator?: boolean;
   onClick?: () => void;
 }): ReactElement {
   return (
@@ -247,8 +251,15 @@ export function SettingsSidebarButton({
                 : "text-foreground-subtle hover:bg-surface-hover hover:text-foreground",
             )}
           >
-            <span className="flex size-4 shrink-0 items-center justify-center text-current">
+            <span className="relative flex size-4 shrink-0 items-center justify-center text-current">
               <Icon className="size-4 text-foreground" />
+              {indicator ? (
+                <span
+                  data-slot="indicator"
+                  aria-hidden="true"
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-destructive"
+                />
+              ) : null}
             </span>
             <span className="min-w-0 flex-1">
               <span className="truncate text-ui-base text-foreground">{label}</span>

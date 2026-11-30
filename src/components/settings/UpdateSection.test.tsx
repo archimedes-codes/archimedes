@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import UpdateSection, { resetUpdaterSectionState } from "./UpdateSection";
+import UpdateSection from "./UpdateSection";
+import { resetUpdateStore } from "@/lib/updateStore";
 import { getAppInfo } from "@/lib/version";
 import {
   checkUpdate,
@@ -26,6 +27,33 @@ vi.mock("@/lib/version", () => ({
   getAppInfo: vi.fn().mockResolvedValue({ version: "0.1.0", platform: "linux" }),
 }));
 
+// The GitHub link is an `OpenAnchor`. The real one reads `useSpaceCwd` and calls
+// the barrel's `externalOpen`; stubbing it here keeps this file off the barrel
+// (the mock-seam rule `tauriBarrel.test.ts` enforces) and lets the test observe
+// the click by its `href` and its `data-` route alone. The stub is `vi.hoisted`
+// so the factory's `vi.fn` exists before `vi.mock` is hoisted above the imports.
+const { openAnchorSpy } = vi.hoisted(() => ({
+  openAnchorSpy: vi.fn(),
+}));
+vi.mock("@/components/OpenAnchor", () => ({
+  default: ({
+    href,
+    className,
+    children,
+  }: {
+    href: string;
+    className?: string;
+    children?: React.ReactNode;
+  }) => {
+    openAnchorSpy(href);
+    return (
+      <a href={href} className={className} data-testid="open-anchor">
+        {children}
+      </a>
+    );
+  },
+}));
+
 const mockedCheck = vi.mocked(checkUpdate);
 const mockedInstall = vi.mocked(installUpdate);
 const mockedRelaunch = vi.mocked(relaunchApp);
@@ -46,13 +74,15 @@ async function openAvailable(): Promise<void> {
 }
 
 beforeEach(() => {
-  // The section's phase now lives in a MODULE-LEVEL store (it has to — the
+  // The section's phase lives in the SHARED updater store (it has to — the
   // install outlives the component), so it survives `cleanup()`. This is the
   // one line that makes each case start from `idle` again, the way a fresh
   // process starts from `idle`; without it the case that leaves a
   // never-settling install in flight would leak `installing` into every case
   // below it. It replaces nothing about the assertions themselves.
-  resetUpdaterSectionState();
+  resetUpdateStore();
+  localStorage.clear();
+  openAnchorSpy.mockClear();
   mockedCheck.mockReset();
   mockedInstall.mockReset();
   mockedRelaunch.mockReset();
@@ -61,6 +91,7 @@ beforeEach(() => {
   // install flow awaits it before awaiting the install).
   mockedListen.mockResolvedValue(vi.fn());
 });
+
 
 afterEach(() => {
   cleanup();
@@ -148,7 +179,7 @@ describe("UpdateSection (the manual updater, ADR 0053)", () => {
     cleanup();
     // A fresh "process" for the second half (the phase lives in a module store
     // now, and the half above left an install in flight forever on purpose).
-    resetUpdaterSectionState();
+    resetUpdateStore();
     render(<UpdateSection />);
     await screen.findByText("0.1.0");
     await openAvailable();
@@ -183,7 +214,7 @@ describe("UpdateSection (the manual updater, ADR 0053)", () => {
     // 2. The `available` arm's INSTALL failure — a different line, in the
     // other phase, so both cited sites are covered.
     cleanup();
-    resetUpdaterSectionState();
+    resetUpdateStore();
     render(<UpdateSection />);
     await screen.findByText("0.1.0");
     await openAvailable();
@@ -348,8 +379,129 @@ describe("UpdateSection (the manual updater, ADR 0053)", () => {
   });
 });
 
+/**
+ * The background check, the auto-check toggle, the markdown notes and the GitHub
+ * link (ADR 0121). These sit in their own block so the existing state-machine
+ * cases above keep their meaning unchanged.
+ */
+describe("UpdateSection — the automatic-check row, the last-checked line, and the notes (ADR 0121)", () => {
+  it("offers a switch for the automatic check, ON by default, with the plan's copy", async () => {
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    const toggle = screen.getByRole("switch", {
+      name: "Check for updates automatically",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Every 12 hours. Updates are never downloaded or installed without your click.")).toBeTruthy();
+  });
+
+  it("turning the switch off persists the opt-out, and it reads back off on a remount", async () => {
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("switch", { name: "Check for updates automatically" }));
+    expect(localStorage.getItem("archimedes:autoCheckUpdates")).toBe("false");
+    expect(
+      screen.getByRole("switch", { name: "Check for updates automatically" }).getAttribute("aria-checked"),
+    ).toBe("false");
+
+    cleanup();
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    expect(
+      screen.getByRole("switch", { name: "Check for updates automatically" }).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("says when the last check answered, in the Session list's bucket format", async () => {
+    // A check that answered 5 minutes ago reads `5m`, the same rule the rest of
+    // the app prints a relative instant with (no "ago" suffix).
+    localStorage.setItem("archimedes:lastUpdateCheckAt", String(Date.now() - 5 * 60_000));
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    expect(sectionText()).toContain("Last checked 5m");
+  });
+
+  it("says Never checked when no check has answered yet", async () => {
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    expect(sectionText()).toContain("Never checked");
+  });
+
+  it("renders the release notes as MARKDOWN, not as a flat line of text", async () => {
+    mockedCheck.mockResolvedValue({
+      ...AVAILABLE,
+      notes: "## What changed\n\n- **Faster** startup\n- Fixed a crash",
+    });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+
+    // The heading and the list render as elements, which a `whitespace-pre-line`
+    // paragraph would never produce.
+    const heading = document.querySelector("h2");
+    expect(heading?.textContent).toBe("What changed");
+    const strong = document.querySelector("strong");
+    expect(strong?.textContent).toBe("Faster");
+    expect(document.querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("caps the notes block and makes it scroll, so a long changelog cannot push the controls off screen", async () => {
+    mockedCheck.mockResolvedValue({ ...AVAILABLE, notes: "A line." });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+    const block = document.querySelector(".max-h-64");
+    expect(block).toBeTruthy();
+    expect(block?.className).toContain("overflow-y-auto");
+    expect(block?.className).toContain("mt-2");
+  });
+
+  it("links to the GitHub release page through OpenAnchor when the endpoint supplied one", async () => {
+    const url = "https://github.com/acme/archimedes/releases/tag/v0.2.0";
+    mockedCheck.mockResolvedValue({ ...AVAILABLE, releaseUrl: url });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+
+    const link = screen.getByRole("link", { name: /View on GitHub/i });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(link.textContent).toContain("View on GitHub ↗");
+    // The click routes through OpenAnchor (the External-open seam), not a
+    // webview navigation: the stub received this exact href.
+    expect(openAnchorSpy).toHaveBeenCalledWith(url);
+  });
+
+  it("shows no GitHub link when there is no release URL to point at", async () => {
+    mockedCheck.mockResolvedValue({ ...AVAILABLE, releaseUrl: null });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+    expect(screen.queryByRole("link", { name: /View on GitHub/i })).toBeNull();
+  });
+
+  it("keeps the store-owned state across a remount: a background-found offer is still shown", async () => {
+    // The background check runs with no section mounted; opening Settings later
+    // must show the offer it found, with its notes and link, not an idle page.
+    const url = "https://github.com/acme/archimedes/releases/tag/v0.2.0";
+    mockedCheck.mockResolvedValue({ ...AVAILABLE, releaseUrl: url });
+    // Drive the background path directly through the store, as `App` does.
+    const { runCheck } = await import("@/lib/updateStore");
+    await runCheck({ silent: true });
+
+    render(<UpdateSection />);
+    expect(await screen.findByText(/0\.2\.0 is available/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /View on GitHub/i }).getAttribute("href")).toBe(url);
+    expect(screen.getByRole("button", { name: "Install update" })).toBeTruthy();
+  });
+});
+
 /** Wait for the install flow's progress subscription to be registered. */
 async function waitForListen(): Promise<void> {
+
   for (let i = 0; i < 50 && mockedListen.mock.calls.length === 0; i += 1) {
     await act(async () => {
       await Promise.resolve();

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactElement } from "react";
 import {
   CpuIcon,
@@ -31,6 +31,7 @@ import {
 } from "@/lib/tauri";
 import { MenuPanel } from "@/components/MenuPanel";
 import { SettingsSidebarButton } from "./primitives";
+import { getUpdatePending, subscribe as subscribeUpdateStore } from "@/lib/updateStore";
 import { useSettingsDocument } from "@/hooks/useSettingsDocument";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
@@ -143,6 +144,9 @@ export default function SettingsPage({
   // within this screen two things owned one document (finding 13a).
   const { settings, patch: update } = useSettingsDocument();
   const [section, setSection] = useState<Section>("general");
+  // The Updates entry's dot (ADR 0121): the SHARED store's pending-offer bit, so
+  // it reads the same truth the Settings door does, whichever view is mounted.
+  const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
   const [models, setModels] = useState<ModelDto[]>([]);
   // The known-providers catalog (ADR 0024 — the Models section's quick-add
   // data source; `[]` = not loaded / the load failed).
@@ -634,6 +638,7 @@ export default function SettingsPage({
                 icon={DownloadIcon}
                 label="Updates"
                 active={section === "updates"}
+                indicator={updatePending}
                 onClick={() => setSection("updates")}
               />
             </div>

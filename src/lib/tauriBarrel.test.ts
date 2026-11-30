@@ -1067,8 +1067,17 @@ describe("the scanner actually reads the tree", () => {
     // `src-tauri/` change: a model-facing verb would need one, which is exactly why the
     // mark is a convention (ADR 0102 / #183 is the real fix). See
     // `docs/features/session-ready-marker.md`.
-    expect(mockers).toHaveLength(70);
-    // 69 of the 70 SPREAD `vi.importActual`, which is the shape that makes the
+    // 70 -> 73 for the **automatic update check and the update dot** (ADR 0121), THREE
+    // new mockers: `components/settings/SettingsPage.updateDot.test.tsx`,
+    // `components/SpacesList.updateDot.test.tsx` and `App.updateCheck.test.tsx`. Each one
+    // mocks `@/lib/tauri` the documented way and SPREADS `vi.importActual`, so the spread
+    // half moves 69 -> 72 and the one wholesale replacement is STILL
+    // `hooks/useWindowMaximized.test.ts`. The updater's own wrappers are a separate seam
+    // (`@/lib/update`, mocked wholesale, see `tauriBoundary.test.ts`'s `PARALLEL_IPC_MODULES`),
+    // so none of the three adds a barrel IPC wrapper or a wire type: the barrel's public
+    // surface is UNCHANGED and both pinned API lists below are untouched.
+    expect(mockers).toHaveLength(73);
+    // 72 of the 73 SPREAD `vi.importActual`, which is the shape that makes the
     // seam forgiving: an unlisted export still resolves. The new mockers spread
     // too (they list the arms their own tests drive and leave every other barrel
     // export — `invoke` included — to the real module), so the remaining one
@@ -1079,7 +1088,7 @@ describe("the scanner actually reads the tree", () => {
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-).toBe(69);
+).toBe(72);
   });
 });
 

@@ -38,6 +38,11 @@ import { useAttentionAlert } from "./hooks/useAttentionAlert";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
 import {
+  getAutoCheck,
+  startAutoUpdateCheck,
+  subscribe as subscribeUpdateStore,
+} from "./lib/updateStore";
+import {
   getNewSpaceDialogOpen,
   setNewSpaceDialogOpen,
   subscribeNewSpaceDialog,
@@ -395,6 +400,12 @@ function App() {
     subscribeNewSpaceDialog,
     getNewSpaceDialogOpen,
   );
+  // The background update check's preference (ADR 0121), read through the shared
+  // store so a toggle in Settings starts or stops the timer live. The check runs
+  // here, in `App`, and NOT in the Settings section: it has to keep its 12-hour
+  // cadence while the user is in the workspace or any other view.
+  const autoUpdateCheck = useSyncExternalStore(subscribeUpdateStore, getAutoCheck);
+  useEffect(() => (autoUpdateCheck ? startAutoUpdateCheck() : undefined), [autoUpdateCheck]);
   const isMaximized = useWindowMaximized();
   useEffect(() => {
     Promise.all([listSessions(true), listSpaces(), sessionRecency()])
