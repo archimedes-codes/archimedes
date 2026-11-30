@@ -237,14 +237,27 @@ export function runCheck(opts: { silent: boolean }): Promise<void> {
 }
 
 /**
+ * Whether an install has begun and not yet settled back to an offer. While this
+ * holds, the phase belongs to the install, and no check outcome may overwrite it.
+ */
+function installIsUnderway(): boolean {
+  return installInFlight || phase.kind === "installing" || phase.kind === "downloaded" || phase.kind === "restarting";
+}
+
+/**
  * The request and its outcome. Reads `checkReportsToUser` when the answer lands,
  * so a manual click that joins mid-flight is honoured.
+ *
+ * If an install began while the request was in flight, the outcome is still
+ * recorded (a check that answered counts for the cadence), but it never paints
+ * over `installing` / `downloaded` / `restarting`. The install owns the phase.
  */
 async function performCheck(): Promise<void> {
   try {
     const outcome = await checkUpdate();
     // The endpoint answered, so the check counts for the cadence whatever the answer.
     recordChecked(Date.now());
+    if (installIsUnderway()) return;
     if (outcome.state === "upToDate") {
       // A silent "nothing new" must not hide an update the user has already been
       // shown (a stale answer from a later check must not erase an earlier offer).
@@ -267,7 +280,9 @@ async function performCheck(): Promise<void> {
       }));
     }
   } catch (error) {
-    if (!checkReportsToUser) return;
+    // A rejected check is not an answer, so it records nothing. A failure that
+    // lands during an install must not paint `checkFailed` over the install.
+    if (!checkReportsToUser || installIsUnderway()) return;
     // The typed code (`release-not-found`, `network:…`) is the diagnostic; the
     // sentence is the human half. Not a "you are current".
     setPhase({ kind: "checkFailed", error: describeIpcError(error) });

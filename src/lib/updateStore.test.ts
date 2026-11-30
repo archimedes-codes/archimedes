@@ -17,7 +17,7 @@ import {
   startAutoUpdateCheck,
   subscribe,
 } from "./updateStore";
-import { checkUpdate, installUpdate, listenUpdateProgress, relaunchApp } from "./update";
+import { checkUpdate, installUpdate, listenUpdateProgress, relaunchApp, type CheckOutcome } from "./update";
 
 // The Rust seam is mocked WHOLESALE (the `UpdateSection.test.tsx` pattern): what
 // these cases pin is the store's state machine, not the wire names — those are
@@ -370,6 +370,46 @@ describe("the in-flight guards", () => {
     await flushPromises();
     void runCheck({ silent: false });
     expect(mockedCheck).not.toHaveBeenCalled();
+  });
+
+  it("a check that lands after an install starts does not overwrite the installing phase", async () => {
+    // The user clicks Install while a manual check is still in flight. The check
+    // answers with a different version; that answer must not repaint the screen
+    // over the install that is now underway.
+    const check = deferred<CheckOutcome>();
+    mockedCheck.mockReturnValue(check.promise);
+    const install = deferred<void>();
+    mockedInstall.mockReturnValue(install.promise);
+
+    const run = runCheck({ silent: false });
+    expect(getPhase()).toEqual({ kind: "checking" });
+
+    const installRun = runInstall("0.2.0", "Notes.", null);
+    expect(getPhase()).toEqual({ kind: "installing", version: "0.2.0", progress: null });
+
+    check.resolve({ state: "available", version: "0.3.0", notes: null, date: null });
+    await run;
+    expect(getPhase()).toEqual({ kind: "installing", version: "0.2.0", progress: null });
+    // The endpoint did answer, so the check still counts for the cadence.
+    expect(getLastCheckedAt()).toBe(NOW);
+
+    install.resolve(undefined);
+    await installRun;
+    expect(getPhase()).toEqual({ kind: "downloaded", version: "0.2.0" });
+  });
+
+  it("a check that fails after an install starts does not overwrite the installing phase", async () => {
+    const check = deferred<CheckOutcome>();
+    mockedCheck.mockReturnValue(check.promise);
+    mockedInstall.mockReturnValue(new Promise(() => {}));
+
+    const run = runCheck({ silent: false });
+    void runInstall("0.2.0", null, null);
+    check.reject("network:timeout");
+    await run;
+    expect(getPhase()).toEqual({ kind: "installing", version: "0.2.0", progress: null });
+    // A rejected check is not an answer, so it must not stamp the cadence.
+    expect(getLastCheckedAt()).toBeNull();
   });
 });
 
