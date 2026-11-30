@@ -427,3 +427,29 @@ describe("AgentMarkdown — the opt-in resolver covers images too (release notes
     expect(container.querySelector("img")!.getAttribute("src")).toBe("/a/b.png");
   });
 });
+
+describe("AgentMarkdown — the img override keeps every attribute except src", () => {
+  // The override exists to resolve `src`. It must not drop anything else the
+  // markdown carried, or every caller — including the transcript, which passes no
+  // resolver — silently loses it.
+  it("keeps an image's title tooltip on the default path (no resolver)", () => {
+    const { container } = render(
+      <AgentMarkdown text={'![Chart](https://example.com/chart.png "Monthly totals")'} />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("title")).toBe("Monthly totals");
+    expect(img.getAttribute("alt")).toBe("Chart");
+  });
+
+  it("keeps the title tooltip while resolving the src through a resolver", () => {
+    const { container } = render(
+      <AgentMarkdown
+        text={'![Chart](/acme/archimedes/raw/v1/chart.png "Monthly totals")'}
+        resolveLink={(dest) => `https://github.com${dest}`}
+      />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("https://github.com/acme/archimedes/raw/v1/chart.png");
+    expect(img.getAttribute("title")).toBe("Monthly totals");
+  });
+});
