@@ -46,6 +46,14 @@ verified-by: >-
   the ask as discharged and the note's `last-verified` moved with it — a file whose verification date
   is older than the correction it carries argues against itself. Nothing else in this file changed and
   no gap here was opened or closed by it.
+  AMENDED 2026-11-30, §3 only: that section asked for a docblock amendment it had not made, and the
+  amendment LANDED in the commit that re-titled §3 — the `PROVIDER_KEY_URLS` docblock now names both
+  populations its key set holds and cites `DESKTOP_OWNED_SEARCH_PROVIDERS` for the desktop-owned one. §3
+  is reframed accordingly: the docblock half is recorded as done and the section now carries only the
+  half still open, the mechanical guard over the object's key set, plus the fact found while writing it
+  up — `DESKTOP_OWNED_SEARCH_PROVIDERS` is a private `const`, so that guard cannot name the authority on
+  "desktop-owned" from an integration test until it is widened. No gap was opened or closed by this; §3
+  changed shape, not status.
 ---
 
 # SpecStream Search provider — known gaps
@@ -194,39 +202,53 @@ the diff. Do not "fix" it by dropping the `proxy` field so reqwest auto-detectio
 make the verb agree with `ALL_PROXY` and `NO_PROXY` while still ignoring `settings.web.proxy`, and it
 would trade a missing leg for a silent one.
 
-## 3. `PROVIDER_KEY_URLS` now holds two populations and its opening sentence is false
+## 3. `PROVIDER_KEY_URLS`'s key set is the one provider vocabulary with no rule on it
 
-`src/components/settings/WebSearchSection.tsx` has a module-level `const PROVIDER_KEY_URLS`, and its
-docblock opens: *"Keys are the provider ids the crate knows (`SEARCH_PROVIDERS`); a key here with no
-crate provider is dead code."* It now carries six keys — `brave`, `tavily`, `perplexity`, `searxng`,
-`keenable`, `specstream` — and **`specstream` is not in `SEARCH_PROVIDERS`**. The sentence and the entry
-three paragraphs below it contradict each other in the same comment block.
+`src/components/settings/WebSearchSection.tsx` has a module-level `const PROVIDER_KEY_URLS` carrying six
+keys — `brave`, `tavily`, `perplexity`, `searxng`, `keenable`, `specstream` — and it holds **two
+populations**: a hand-copy of the crate's provider ids **plus** the desktop-owned ids. Its opening sentence
+used to name only the first — *"Keys are the provider ids the crate knows (`SEARCH_PROVIDERS`); a key here
+with no crate provider is dead code."* — while the inline comment on the `specstream` entry in the object
+below it explained at length that `specstream` is not a crate `SEARCH_PROVIDERS` id and cannot be one.
+**Amended 2026-11-30:** that sentence now names both populations and points at the set the second one
+lives in, `commands/search_providers.rs`'s `DESKTOP_OWNED_SEARCH_PROVIDERS`. The docblock half of this item
+is closed. What a docblock cannot close is the half that follows, and it is still open.
 
-The object is a crate hand-copy **plus one desktop-owned id**. Adding `specstream` to either crate-shaped
-list is not available: the crate's `SEARCH_PROVIDERS: [&str; 6]` and `AVAILABILITY_ORDER` (identical
-lists at 0.10.0) are Rust constants, and `src-tauri/tests/search_provider_vocabulary.rs`
-`include_str!`s this file, parses the `closedSelectValue(…)` option array (`closed_select_options`) and
-the `<SelectItem>` menu (`select_item_values`), and compares both to those constants in both directions —
-so putting `specstream` in either reddens a **Rust** test. That is ADR 0121's accepted cost, and the
-inline comment on the `specstream` key says so in as many words.
+Adding `specstream` to either crate-shaped list is not available: the crate's `SEARCH_PROVIDERS: [&str; 6]`
+and `AVAILABILITY_ORDER` (identical lists at 0.10.0) are Rust constants, and
+`src-tauri/tests/search_provider_vocabulary.rs` `include_str!`s this file, parses the `closedSelectValue(…)`
+option array (`closed_select_options`) and the `<SelectItem>` menu (`select_item_values`), and compares both
+to those constants in both directions — so putting `specstream` in either reddens a **Rust** test. That is
+ADR 0121's accepted cost, and the inline comment on the `specstream` key says so in as many words.
 
-**The claim that needs recording as inaccurate is the guard-scope one.** The docblock's middle paragraph
-already concedes it — "that pin reads the two provider LISTS and not this object" — and the tree agrees:
-`grep -rn 'PROVIDER_KEY_URLS' src-tauri/` returns **0 matches**. Nothing on the Rust side parses this
-object. What the TypeScript side pins is narrower than drift in the vocabulary: `WebSearchSection.test.tsx`'s
-"every keyed row links to the page where its key is minted" reads the rendered links off the DOM against
-six hard-coded URLs and asserts exactly six `Get key` links, so a **wrong URL** or a **missing/extra
-link** is caught. What nothing catches is a new id appearing in `PROVIDER_KEY_URLS` that is neither a
-crate provider nor a desktop-owned one — the object's key set is the one vocabulary in this file with no
-rule on it.
+**The open defect is the guard scope, and the docblock itself states it.** It says so twice: "that pin
+reads the two provider LISTS and not this object", and again in its closing line, where the `as const`
+key-exactness is called "the only gate this table can have". The tree agrees:
+`grep -rn 'PROVIDER_KEY_URLS' src-tauri/` returns **0 matches** — re-measured at this HEAD. Nothing on the
+Rust side parses this object. What the TypeScript side pins is narrower than drift in the vocabulary:
+`WebSearchSection.test.tsx`'s "every keyed row links to the page where its key is minted" reads the rendered
+links off the DOM against six hard-coded URLs (literals on purpose — the comment there says reading the
+constant back "would make this a tautology") and asserts exactly six `Get key` links, so a **wrong URL**, a
+**swapped pair**, or a **missing/extra link** is caught. What nothing catches is a new id appearing in
+`PROVIDER_KEY_URLS` that is neither a crate provider nor a desktop-owned one. That is now the whole of this
+gap: the object's key set is the one provider vocabulary in this repo with no rule on it.
 
-**The fix is a docblock amendment**, not a code change: the first sentence should say what the object is
-(a hand-copy of the crate's provider ids **plus** the desktop-owned ids, whose set lives in
-`commands/search_providers.rs`'s `DESKTOP_OWNED_SEARCH_PROVIDERS`). If a mechanical guard is wanted, the
-one that makes drift loud is a test asserting **every key of `PROVIDER_KEY_URLS` is either in
-`SEARCH_PROVIDERS` or is a known desktop-owned id** — the same "parse, don't grep" shape the vocabulary
-pin already uses, pointed at the object instead of the two lists. **Neither is done in this commit:
-docs only.**
+**The guard that would close it, and the one decision it needs.** The test that makes drift loud asserts
+**every key of `PROVIDER_KEY_URLS` is either in `SEARCH_PROVIDERS` or a known desktop-owned id** — the same
+"parse, don't grep" shape the vocabulary pin already uses, pointed at the object instead of the two lists,
+and it belongs in `search_provider_vocabulary.rs`, which already holds the `include_str!`, the
+`strip_block_comments` step and both parsers. The decision is what the desktop half of that rule is allowed
+to name, and it is narrower than it looks: `SPECSTREAM_PROVIDER_ID` is `pub`
+(`archimedes_lib::commands::search_providers::SPECSTREAM_PROVIDER_ID`, one const since 7f9ae5ac) but
+`DESKTOP_OWNED_SEARCH_PROVIDERS` — the list that is actually the authority on "desktop-owned" — is a
+private `const` of that module, so an integration test cannot name it today. A guard written against the
+`pub` id alone would re-spell the desktop-owned set inside the test and so move the drift rather than
+remove it: `commands/search_providers.rs`'s own docblock advertises that a second desktop-owned provider is
+"one row plus one entry in `DESKTOP_OWNED_SEARCH_PROVIDERS`" (and `exec/search.rs` repeats it), so that
+provider would land in the list and stay invisible to a pin written against the `pub` id. The honest shape
+is therefore to widen that `const` to `pub` — one word, in the module whose docblock already calls itself
+the layer that "knows which providers are desktop-owned" — and parse the object's keys against
+`SEARCH_PROVIDERS ∪ DESKTOP_OWNED_SEARCH_PROVIDERS`. **The docblock amendment is done; that test is not.**
 
 ## 4. No spend/credits readout; `price_usd` reaches the model but not the UI
 

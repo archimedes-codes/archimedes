@@ -39,7 +39,10 @@ interface TestResultState {
 }
 
 /** Where each Search provider's API key is minted. Keys are the provider ids the crate
- *  knows (`SEARCH_PROVIDERS`); a key here with no crate provider is dead code.
+ *  knows (`SEARCH_PROVIDERS`) plus the desktop-owned ids, whose set lives in
+ *  `commands/search_providers.rs`'s `DESKTOP_OWNED_SEARCH_PROVIDERS`; a key here
+ *  with neither is dead code. `specstream` below belongs to the second population,
+ *  and its own comment says why it can never join the first.
  *
  *  This table is the only frontend-local option, and it is local because there is
  *  no data source to read it from: `WebSettings` carries only the key fields,
