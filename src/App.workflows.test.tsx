@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import App from "./App";
 import { getBoard, listSessions, listSpaces, sessionRecency } from "./lib/tauri";
@@ -334,12 +334,18 @@ describe("App (the Workflows view)", () => {
     expect(canvas.contains(panel)).toBe(false);
 
     // And it is the GRAPH, not an empty frame: the two columns the Space's board
-    // reports are on the canvas, joined by the fallback edge.
+    // reports are on the canvas, joined by the fallback edge. React Flow draws an
+    // edge only once both endpoint nodes have a MEASURED size, and that measurement
+    // lands on a `ResizeObserver` tick after the node is in the DOM. So the edge is
+    // awaited, not read once: a single synchronous read races that tick, and it lost
+    // on macOS CI (the edge was still unmeasured, so the query returned null).
     expect(screen.getByTestId("workflow-node-backlog")).toBeTruthy();
     expect(screen.getByTestId("workflow-node-doing")).toBeTruthy();
-    expect(
-      document.querySelector('[data-testid="rf__edge-backlog->doing"]'),
-    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-testid="rf__edge-backlog->doing"]'),
+      ).toBeTruthy(),
+    );
   });
 
   it("the Workflows canvas loads its own board, for the Selected Space", async () => {
