@@ -49,34 +49,73 @@
 //! use search::specstream_search_at;` re-export, `host_tools/mod.rs` attributes its
 //! `mod tests;`, and `exec/search.rs`'s `specstream_search_at` — its `#[cfg(test)]`
 //! attribute sits above a signature that wraps — is the test-only door itself. Five
-//! files, measured. Cutting at the first such line would read fewer than half of
-//! `retention.rs`'s production lines and STOP — a blind walk that reports a clean bill
-//! of health, the exact failure the vacuity floors exist to catch. So the boundary here
-//! SKIPS THE ITEM the attribute governs and keeps reading, instead of truncating the
-//! file.
+//! files, measured: 13 of the 24 production files carry a `#[cfg(test)]` attribute at all
+//! (17 attributes in total), and exactly these five have PRODUCTION lines below the first
+//! one, so exactly these five are where a truncating boundary goes blind. Cutting at the
+//! first such line would keep 95 of `retention.rs`'s 203 production lines — fewer than
+//! half — and STOP there, a blind walk that reports a clean bill of health, the exact
+//! failure the vacuity floors exist to catch. So the boundary here SKIPS THE ITEM the
+//! attribute governs and keeps reading, instead of truncating the file.
 //!
 //! # Skipping an item is a brace count, and a brace count can go blind
 //!
 //! Skipping is only safe if the scan finds the item's real end, and it counts braces to
-//! do it. Two ways that fails, and BOTH are refusals rather than fallbacks, because for
-//! an ABSENCE invariant a region that quietly stops short is indistinguishable from a
-//! region that read everything:
+//! do it. THREE ways that fail, and ALL THREE are refusals rather than fallbacks,
+//! because for an ABSENCE invariant a region that quietly stops short is
+//! indistinguishable from a region that read everything:
 //!
 //!   * the scan reaches the end of the file still open — the item never closed, so
 //!     everything below it would be certified clean unread. [`skip_item`] refuses.
 //!   * the scan stays open past its own item and steps OVER the next `#[cfg(test)]`,
 //!     swallowing it and any production line mis-attributed to it. The loop counts the
 //!     attributes it consumed against those present and refuses on a mismatch.
+//!   * **the jump that lands inside a later item.** The scan comes back to depth zero
+//!     below the item's real end — because a `'}'` char literal several lines further
+//!     down pulls the depth back to zero — so the line it stops on is NOT that item's
+//!     closer, and every production line between the real end and that line leaves the
+//!     region silently. The reconciliation above CANNOT see this one: the jump landed
+//!     ON an attribute rather than PAST one, so `consumed == present` holds. Two
+//!     assertions on the walk's own state close it, in [`production_region_lines`]: the
+//!     line a brace-closed item stops on must hold nothing but its closer, and no
+//!     `#[cfg(test)]` may be met at a brace depth other than zero — the second makes a
+//!     jump over an attribute STRUCTURALLY impossible rather than merely unlikely, since
+//!     a `#[cfg(test)]` attribute at depth 0 is the only shape a correct walk can meet.
 //!
-//! [`an_unterminated_cfg_test_item_errors_rather_than_certifying_the_tail_clean`] plants
-//! both the failure and its control, so neither refusal is an unproven claim. The
-//! vacuity floor is NOT the answer here: 4,000 against a measured 5,108 leaves a fifth
-//! of slack, so one truncated file stays green. The mechanism is reachable, not
-//! theoretical — a brace inside a literal is invisible to a line scanner, and `agent/`
-//! ships them (`errors.rs` parses `"{"` as a JSON test input, `refresh.rs` and
-//! `exec/search.rs` carry JSON bodies), which is why [`brace_delta`] blanks string
-//! interiors before counting and why its own remaining limits are stated there rather
-//! than assumed away.
+//! THE THIRD ARM'S OWN LIMIT, stated here because this header's last two paragraphs were
+//! both overclaims and the reader deserves not to be handed a third: those two assertions
+//! close the shape demonstrated above, but a desync that lands EXACTLY on the lone closer
+//! of a LATER, self-balanced item passes both — the line it stops on IS a lone closer, the
+//! attribute below it is still met at depth 0, and the file's braces balance overall, so
+//! no count of lines, attributes or depths taken over the file can tell that region from a
+//! correct one. Measured: `#[cfg(test)] mod a { fn t() { let _o = '{'; } }`, then
+//! `fn later() { let _c = '}'; let _ = crate::commands::x(); }` keeps ONE line and reports
+//! nothing. Nothing short of a real parser — or [`brace_delta`] learning the `'…'` shape,
+//! which is what the refusal messages point at — closes that, and it is NOT claimed closed
+//! here. What IS closed is the demonstrated shape and the whole class of jumps over an
+//! attribute; what is narrowed for the rest is the reachable set, because every arm here
+//! needs at least one brace in a char literal and `agent/` has none (measured, below).
+//!
+//! Every arm is planted with its own control, so NO refusal in this file is an unproven
+//! claim: [`an_unterminated_cfg_test_item_errors_rather_than_certifying_the_tail_clean`]
+//! the first,
+//! [`a_cfg_test_item_that_swallows_the_next_attribute_is_refused_not_skipped`] the
+//! second, and [`an_attribute_the_walk_meets_inside_an_item_is_refused`] plus
+//! [`an_item_that_ends_on_a_line_owning_more_than_its_closer_is_refused`] the third.
+//! That each test asserts WHICH message fired is deliberate: the arms are neighbours and
+//! a fixture that reddens the wrong one proves nothing. The vacuity floor is NOT the
+//! answer here: 4,000 against a measured 5,108 leaves a fifth of slack, so one truncated
+//! file stays green. The mechanism is reachable in principle, not theoretical — a brace
+//! inside a literal is invisible to a line scanner — which is why [`brace_delta`] blanks
+//! string interiors before counting and why its own remaining limits are stated there
+//! rather than assumed away.
+//!
+//! STATED PLAINLY, because the arms above read like an incident report and are not: NONE
+//! of these shapes is reachable in `agent/` TODAY. Measured — no `'{'` or
+//! `'}'` char literal in any production file (the three `'{0}'` sequences in `errors.rs`
+//! sit inside `#[error("…")]` STRINGS, whose interiors [`brace_delta`] blanks, so they
+//! never reach the count), and no raw string with an odd interior quote count (see
+//! [`brace_delta`]). Nothing here plugs a live hole; it removes a blind spot, which is
+//! the whole job of a guard against a failure that has not happened yet.
 //!
 //! Comments are stripped for a reason that is visible in this very subject: the
 //! docblock whose claim this file pins contains the string `crate::commands::` in its
@@ -183,18 +222,28 @@ fn strip_comments(source: &str) -> Vec<(usize, String)> {
 /// TWO STATED LIMITS, both inherited from having no lexer:
 ///   * `'{'` — a brace in a CHAR literal — is still counted, because telling `'` from
 ///     a quote starts needs more state than this line-scanner carries. No production
-///     file under `agent/` has one today (measured: zero), and
+///     file under `agent/` has one today (measured: zero — the `'{0}'` sequences in
+///     `errors.rs` are inside `#[error("…")]` STRINGS, which this function blanks), and
 ///     [`an_unterminated_cfg_test_item_errors_rather_than_certifying_the_tail_clean`]
 ///     plants one deliberately, to keep that limit provably reachable rather than
 ///     merely asserted away.
-///   * a raw string `r#"{"a":1}"#` is counted as code, because its delimiters are not
-///     `"`-balanced. Measured against the live tree: `agent/` does contain raw strings
-///     with braces (`exec/search.rs`, `harness/store.rs`, `refresh.rs`) and blanking
-///     them changes EVERY skip boundary by nothing — all 17 `#[cfg(test)]` attributes
-///     across the 24 production files resolve to the same closing line either way, and
-///     the production region is byte-identical. So this imprecision is currently
-///     provably harmless, and it is stated because an unlisted inaccuracy in a metric
-///     becomes an argument later.
+///   * a raw string is blanked by accident, not by design, and only halfway. The
+///     `"`-balanced blanking below does not know about `r#"…"#`, so it treats the raw
+///     string's OWN delimiters as a string: `r#"{"a":1}"#` blanks to `r# a #` and
+///     `r#"{"data":null}"#` to `r# data #` — delta 0. So a raw string's interior IS
+///     blanked whenever its interior quote count is EVEN, which is every live case
+///     (measured: 11 brace-carrying raw-string lines across `exec/search.rs`,
+///     `harness/store.rs` and `refresh.rs`, every one with an even quote count, every
+///     one delta 0). The residual is the case that count does NOT cover: an ODD interior
+///     quote count leaves the scan inside the literal when the real string ends, so the
+///     tail after the closing `"#` is read as a string and the opening `"#` as one
+///     opening — `r#"x"{"#` blanks to `r# { ` and yields delta **+1**, silently. Measured
+///     against the live tree: zero such lines, and blanking raw strings properly changes
+///     EVERY skip boundary by nothing — all 17 `#[cfg(test)]` attributes across the 24
+///     production files resolve to the same closing line either way and the production
+///     region is byte-identical (measured: same 5,108 lines, same 17 boundaries). So this
+///     imprecision is currently provably harmless — and the odd-count residual is stated
+///     because an unlisted inaccuracy in a metric becomes an argument later.
 fn brace_delta(trimmed: &str) -> i32 {
     let mut counted = String::with_capacity(trimmed.len());
     let mut chars = trimmed.chars().peekable();
@@ -221,7 +270,9 @@ fn brace_delta(trimmed: &str) -> i32 {
     counted.matches('{').count() as i32 - counted.matches('}').count() as i32
 }
 
-/// The index AFTER the item the `#[cfg(test)]` attribute at `at` governs.
+/// The index AFTER the item the `#[cfg(test)]` attribute at `at` governs, and whether
+/// that item ended at a BRACE returning to depth zero (`true`) or at the `;` of a
+/// braceless one (`false`).
 ///
 /// Why this exists at all — see the module header: `agent/` attributes SINGLE items in
 /// the middle of production files, so the region rule has to be "skip this item", not
@@ -241,7 +292,7 @@ fn brace_delta(trimmed: &str) -> i32 {
 /// is the one failure mode a guard like this must never be able to produce. `source` is
 /// threaded in for exactly that message — a refusal that cannot name its file is a
 /// refusal the reader has to go hunting for.
-fn skip_item(lines: &[(usize, String)], at: usize, source: &Path) -> usize {
+fn skip_item(lines: &[(usize, String)], at: usize, source: &Path) -> (usize, bool) {
     let mut j = at + 1;
     while j < lines.len() && lines[j].1.trim_start().starts_with('#') {
         j += 1;
@@ -254,11 +305,11 @@ fn skip_item(lines: &[(usize, String)], at: usize, source: &Path) -> usize {
         depth += brace_delta(trimmed);
         if before > 0 && depth <= 0 {
             // The `}` that returns a braced item to zero is the item's last line.
-            return k + 1;
+            return (k + 1, true);
         }
         if depth == 0 && trimmed.ends_with(';') {
             // The `;` that closes a braceless item (`mod tests;`, a `use`).
-            return k + 1;
+            return (k + 1, false);
         }
         k += 1;
     }
@@ -273,11 +324,34 @@ fn skip_item(lines: &[(usize, String)], at: usize, source: &Path) -> usize {
          one, so this is a refusal. Either the item's braces really are unbalanced \
          (fix the file), or the scanner lost sync with it: `{attributed}` opens an item \
          whose body holds a brace this line-scanner cannot see through — a brace in a \
-         `'…'` char literal, or in a raw string, both stated limits of \
-         [`brace_delta`] — and then the fix belongs in `brace_delta`, which must learn \
-         the shape rather than stop reading.",
+         `'…'` char literal, or a raw string whose interior quote count is odd, both \
+         stated limits of [`brace_delta`] — and then the fix belongs in `brace_delta`, \
+         which must learn the shape rather than stop reading.",
         file_lines = lines.len(),
     )
+}
+
+/// Whether the line a skipped item stopped on really is that item's closer.
+///
+/// A BRACE-closed item's last line must hold nothing but closers — `}`, `)`, `]`, which
+/// may carry the trailing `;` of a `};`-style item — so `}` and `})` pass and
+/// `fn later() { let _close = '}'; }` does not. A BRACELESS item's terminating line is
+/// the `;` line [`skip_item`] accepted, so that arm restates the boundary it was built
+/// from; the arm with teeth is the braced one, and it is what the third refusal in
+/// [`production_region_lines`] turns on.
+///
+/// Measured, all 17 skip boundaries in `agent/` pass today — 13 land on a lone `}`, 4 on
+/// a `;`-terminated `mod tests;` / `pub(crate) use search::specstream_search_at;` — so
+/// the rule costs nothing on a healthy tree and forbids the one desync shape the
+/// consumed-versus-present reconciliation cannot see.
+fn only_a_closer(trimmed: &str, ended_at_brace: bool) -> bool {
+    // A braceless item ends at its `;`; a braced one at its closer, which may carry the
+    // trailing `;` of a `};`-style item (macro invocation, const initializer).
+    let body = trimmed.strip_suffix(';').unwrap_or(trimmed);
+    if ended_at_brace {
+        return !body.is_empty() && body.chars().all(|c| "})]".contains(c));
+    }
+    !trimmed.is_empty() && trimmed.ends_with(';')
 }
 
 /// The production region of one comment-stripped file: every line that is not inside an
@@ -300,14 +374,50 @@ fn skip_item(lines: &[(usize, String)], at: usize, source: &Path) -> usize {
 /// a clean line. So the loop counts the attributes it actually CONSUMED and compares
 /// against the ones PRESENT: two counts of one fact, where the second is reachable only
 /// by visiting an index, so a jump that lands past an attribute is a mismatch.
+///
+/// THE JUMP-INSIDE-AN-ITEM ARM, which the reconciliation above is blind to. A scan can
+/// also come back to depth zero LATE and land inside a later production item — a `'}'`
+/// char literal below the item pulls the depth down to zero on a line that is not the
+/// item's closer — and then every production line between the real end and that line
+/// leaves the region while `consumed == present` still holds, because the jump landed ON
+/// an attribute rather than PAST one. Two assertions on the walk's own state close it,
+/// both free on the tree as it stands:
+///
+///   * the line a skipped item stops on must hold nothing but its closer
+///     ([`only_a_closer`]) — a boundary that lands mid-item is not a boundary;
+///   * the walk carries its own brace DEPTH across the region it keeps, and an attribute
+///     met at any depth other than zero means the walk is inside an item it thinks it
+///     finished. A `#[cfg(test)]` attribute at depth 0 is the only shape a correct walk
+///     can meet, so this makes a jump OVER an attribute structurally impossible rather
+///     than merely unlikely (measured: all 17 live attributes sit at depth 0).
 fn production_region_lines(stripped: &[(usize, String)], source: &Path) -> Vec<(usize, String)> {
     let mut region: Vec<(usize, String)> = Vec::new();
     let mut consumed = 0;
+    // The walk's brace depth ACROSS the lines it keeps — 0 whenever the scan is between
+    // items, which is where every `#[cfg(test)]` attribute must be found.
+    let mut depth = 0i32;
     let mut i = 0;
     while i < stripped.len() {
         if stripped[i].1.trim().starts_with("#[cfg(test)]") {
+            let seen_at = stripped[i].0;
+            assert!(
+                depth == 0,
+                "Invariant (the layering census must not go blind): `{}` carries a \
+                 `#[cfg(test)]` attribute on line {seen_at} at brace DEPTH {depth}, not \
+                 depth 0 — the region walk is INSIDE an item when it meets the attribute, \
+                 which means an earlier `skip_item` returned early or late and the depth \
+                 it left behind is not the depth the file is really at. Every line between \
+                 that item's true end and this attribute would be certified clean without \
+                 being read, so this is a refusal. Either an item is genuinely attributed \
+                 inside another item (move the `#[cfg(test)]` item to the top level, which \
+                 is where all 17 in `agent/` sit today), or `skip_item`/`brace_delta` lost \
+                 sync with a brace shape the line-scanner cannot see through — a brace in \
+                 a `'…'` char literal, or a raw string with an odd interior quote count, \
+                 both stated limits of [`brace_delta`] — and the fix belongs there.",
+                source.display(),
+            );
             consumed += 1;
-            let next = skip_item(stripped, i, source);
+            let (next, ended_at_brace) = skip_item(stripped, i, source);
             assert!(
                 next > i,
                 "Invariant (the layering census must not go blind): `skip_item` made no \
@@ -315,9 +425,29 @@ fn production_region_lines(stripped: &[(usize, String)], source: &Path) -> Vec<(
                  so the region loop would spin on it forever. A boundary that cannot \
                  advance is not a boundary.",
             );
+            let last = stripped[next - 1].1.trim();
+            assert!(
+                only_a_closer(last, ended_at_brace),
+                "Invariant (the layering census must not go blind): the `#[cfg(test)]` \
+                 item at `{}` line {seen_at} was skipped as ending on line {} — `{last}` \
+                 — but that line owns more than the item's closer, so the scan did not \
+                 find the item's end, it found SOME line where the brace count happened \
+                 to return to zero. A lone closing brace inside a char literal below the \
+                 item does exactly \
+                 that, and everything between the item's real end and that line drops out \
+                 of the production region unseen while the consumed-versus-present \
+                 reconciliation stays green, because the jump landed ON an attribute and \
+                 not past one. Either the item's braces really are unbalanced (fix the \
+                 file), or `brace_delta` is blind to a brace shape in it — a `'…'` char \
+                 literal, or a raw string with an odd interior quote count, both stated \
+                 limits — and the fix belongs there.",
+                source.display(),
+                stripped[next - 1].0,
+            );
             i = next;
             continue;
         }
+        depth += brace_delta(stripped[i].1.trim());
         region.push(stripped[i].clone());
         i += 1;
     }
@@ -384,9 +514,10 @@ fn is_test_target(path: &Path) -> bool {
 
 /// One file's production region, comments and `#[cfg(test)]` items already gone. Panics
 /// on an unreadable file rather than skipping it: a census that quietly stops at the
-/// first odd file passes for the wrong reason. The two blindness refusals — a `#[cfg(test)]`
-/// item that never closes, and a scan that swallows the next one — live in
-/// [`production_region_lines`], which the planted tests drive directly.
+/// first odd file passes for the wrong reason. The FOUR blindness refusals — an item that
+/// never closes, a scan that swallows the next attribute, an attribute met at a non-zero
+/// brace depth, and a boundary line owning more than its closer — live in
+/// [`production_region_lines`] and [`skip_item`], which the planted tests drive directly.
 fn production_region(path: &Path) -> Vec<(usize, String)> {
     if is_test_target(path) {
         return Vec::new();
@@ -442,20 +573,24 @@ fn agent_production_code_never_names_the_ipc_layer() {
     let corpus = scan_agent();
 
     // ── VACUITY FLOORS FIRST. Measured at this commit: 24 production `.rs` files
-    // under `src/agent` (33 including test targets) and 5,108 production code lines.
-    // Both floors sit well below that, so adding a file can never redden them, and a
-    // walk that resolves somewhere else, stops descending, or truncates every file at
-    // a mid-file `#[cfg(test)]` reads ~nothing and would otherwise certify an empty
-    // corpus as clean. Every ABSENCE invariant is true of nothing on a blind scan.
+    // under `src/agent` (33 including test targets) and 5,108 production code lines —
+    // and note which of those numbers is a FLOOR and which is a MEASUREMENT: the
+    // instrument is "a walk that read almost nothing must not certify an empty corpus",
+    // so the floors sit far under the figures and only the figures are quoted. Both sit
+    // well below them, so adding a file can never redden them, and a walk that resolves
+    // somewhere else, stops descending, or truncates every file at a mid-file
+    // `#[cfg(test)]` reads ~nothing and would otherwise certify an empty corpus as clean.
+    // Every ABSENCE invariant is true of nothing on a blind scan.
     //
     // WHAT THESE FLOORS DO NOT CATCH, stated because the margin is real: 4,000 against
     // a measured 5,108 is roughly a fifth of slack, so ONE file truncated by a runaway
     // `#[cfg(test)]` item stays comfortably above the floor. The floor is a blackout
-    // detector, not a truncation detector — catching a runaway is the job of the two
-    // refusals in [`production_region_lines`] (an item that never closes, and a scan
-    // that swallows the next attribute), and those are what
-    // [`an_unterminated_cfg_test_item_errors_rather_than_certifying_the_tail_clean`]
-    // proves have teeth. Do not read this floor as the answer to that failure mode.
+    // detector, not a truncation detector — catching a truncation is the job of the FOUR
+    // refusals in [`production_region_lines`] and [`skip_item`] (an item that never
+    // closes, a scan that swallows the next attribute, an attribute met at a non-zero
+    // brace depth, and a boundary line owning more than its closer), and each is planted
+    // with its own control by the four refusal tests in this file. Do not read this floor
+    // as the answer to that failure mode.
     let walked = corpus.iter().filter(|(_, r)| !r.is_empty()).count();
     let read_lines: usize = corpus.iter().map(|(_, r)| r.len()).sum();
     assert!(
@@ -698,4 +833,240 @@ fn the_walk_is_not_blind_every_live_hit_is_in_a_test_target() {
              no rule at all)."
         );
     }
+}
+
+/// Pull the panic message out of a [`std::panic::catch_unwind`] result, or fail saying
+/// the region CAME BACK instead — which for these fixtures is the finding, not a detail.
+/// Each refusal test names the marker that identifies ITS arm, because the four arms are
+/// neighbours in one loop and a fixture that reddens the wrong one proves nothing.
+fn refusal_message(
+    outcome: Result<Vec<(usize, String)>, Box<dyn std::any::Any + Send>>,
+    fixture: &str,
+) -> String {
+    match outcome {
+        Ok(region) => panic!(
+            "`{fixture}` was REFUSED by nothing — the region kept {} line(s) {:#?} and \
+             returned normally, so whatever this fixture plants went unseen. That is the \
+             blind answer this file exists to refuse.",
+            region.len(),
+            region
+                .iter()
+                .map(|(n, t)| format!("{n}:{t}"))
+                .collect::<Vec<_>>(),
+        ),
+        Err(panic) => panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+            .expect("every refusal in this file panics with a message"),
+    }
+}
+
+/// THE SWALLOW ARM, PLANTED. The reconciliation between the attributes CONSUMED and those
+/// PRESENT existed in the file with no fixture at all: deleting the whole `let present` …
+/// `assert!` block left `cargo test --test agent_layering_census` at `4 passed; 0 failed`.
+/// A refusal no test can reach is not a refusal, it is a comment, so this fixture is the
+/// difference between the two.
+///
+/// The shape is the runaway's, one notch further: TWO `#[cfg(test)]` items, the first
+/// holding a `'{'` char literal that holds the scan open past its own end. That scan
+/// steps clean over the SECOND attribute — `present` is 2, `consumed` is 1 — and the
+/// production violation sitting between them leaves the region unread.
+#[test]
+fn a_cfg_test_item_that_swallows_the_next_attribute_is_refused_not_skipped() {
+    // ── HALF ONE: the swallow REFUSES, and refuses with the RECONCILIATION's message.
+    // `NEVER CLOSES` is the runaway arm's wording and this item does close, just late;
+    // `brace DEPTH` is the depth arm's. Asserting which one fired is the whole point —
+    // without it the fixture could be reddening a neighbour and reading as proof.
+    let swallowed = "fn above() {}\n\
+        #[cfg(test)]\n\
+        mod a {\n\
+          fn t() {\n\
+            let _open = '{';\n\
+          }\n\
+        }\n\
+        fn production_between_the_two() { let _ = crate::commands::x(); }\n\
+        #[cfg(test)]\n\
+        mod b {\n\
+          fn t2() {}\n\
+        }\n\
+        }\n";
+    let message = refusal_message(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            production_region_lines(&strip_comments(swallowed), Path::new("swallowed.rs"))
+        })),
+        "the two-attribute swallow",
+    );
+    assert!(
+        message.contains("swallowed.rs")
+            && message.contains("holds 2")
+            && message.contains("reached only 1"),
+        "the swallow refusal must name the source and BOTH counts — 2 present, 1 reached — \
+         so the reader can see the jump and not just a failed assert; got {message:?}"
+    );
+    assert!(
+        message.contains("stepped OVER the next"),
+        "the swallow refusal must say the scan stepped over an attribute — the reconciliation \
+         firing on its own does not say which shape caused it; got {message:?}"
+    );
+    assert!(
+        !message.contains("NEVER CLOSES"),
+        "this fixture's item DOES close, late, on the file's final closing brace, so the \
+         runaway arm must not be what fired here — a test that reddens a neighbour is not \
+         a test of this arm; got {message:?}"
+    );
+
+    // ── HALF TWO: the CONTROL. Same fixture, char literal removed, so the first item
+    // closes where it really ends. Both attributes are now visited, the region reads past
+    // both, and the guard's own collector reports the violation BETWEEN them — which is
+    // the line half one proves is not lost.
+    let both_seen = "fn above() {}\n\
+        #[cfg(test)]\n\
+        mod a {\n\
+          fn t() {\n\
+            let _count = 1;\n\
+          }\n\
+        }\n\
+        fn production_between_the_two() { let _ = crate::commands::x(); }\n\
+        #[cfg(test)]\n\
+        mod b {\n\
+          fn t2() {}\n\
+        }\n";
+    let region =
+        production_region_lines(&strip_comments(both_seen), Path::new("swallow_control.rs"));
+    assert_eq!(
+        offenders(&[(PathBuf::from("swallow_control.rs"), region.clone())]),
+        vec!["swallow_control.rs:8".to_string()],
+        "with both attributes visited, the production line BETWEEN them must be in the \
+         region and its violation reported — if this reports nothing, half one is proof \
+         of nothing and the scanner cannot see the needle at all; kept {region:#?}",
+    );
+}
+
+/// THE DEPTH ARM. A `#[cfg(test)]` attribute the walk meets at a brace depth other than
+/// zero means the walk believes it finished an item it did not finish: it is standing
+/// INSIDE one. That is the state every other refusal in this file depends on, and until
+/// now nothing asserted it — the walk simply trusted the depth `skip_item` handed back.
+///
+/// On the tree as it stands this costs nothing: all 17 attributes in `agent/`'s 24
+/// production files sit at depth 0, which is the only shape a correct walk can meet, so
+/// the assertion passes today and makes a jump over an attribute structurally impossible
+/// rather than merely unlikely.
+#[test]
+fn an_attribute_the_walk_meets_inside_an_item_is_refused() {
+    // ── HALF ONE: the attribute is INSIDE `fn wrapper`'s braces, so the walk meets it at
+    // depth 1. `#[cfg(test)]` on a nested item is not legal Rust anyway — which is the
+    // point: the only way to reach this state is a scan out of sync with the file, and
+    // then the lines between the item's true end and this attribute are certified clean
+    // unread.
+    let nested = "fn wrapper() {\n\
+        let _data = 1;\n\
+        #[cfg(test)]\n\
+        mod inner {\n\
+          fn t() {}\n\
+        }\n\
+        }\n\
+        fn production_after() { let _ = crate::commands::x(); }\n";
+    let message = refusal_message(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            production_region_lines(&strip_comments(nested), Path::new("nested.rs"))
+        })),
+        "the attribute met at depth 1",
+    );
+    assert!(
+        message.contains("nested.rs") && message.contains("DEPTH 1"),
+        "the depth refusal must name the source and the depth it found the attribute at; \
+         got {message:?}"
+    );
+    assert!(
+        !message.contains("NEVER CLOSES") && !message.contains("stepped OVER the next"),
+        "the depth arm must be what fired here, not a neighbour — this fixture's item \
+         closes and no attribute is skipped over; got {message:?}"
+    );
+
+    // ── HALF TWO: the CONTROL. Same text with `fn wrapper` closed before the attribute,
+    // so the walk meets it at depth 0 — the shape every live attribute has. No refusal,
+    // and the production line below the test module is read and reported.
+    let top_level = "fn wrapper() {\n\
+        let _data = 1;\n\
+        }\n\
+        #[cfg(test)]\n\
+        mod inner {\n\
+          fn t() {}\n\
+        }\n\
+        fn production_after() { let _ = crate::commands::x(); }\n";
+    let region = production_region_lines(&strip_comments(top_level), Path::new("depth_control.rs"));
+    assert_eq!(
+        offenders(&[(PathBuf::from("depth_control.rs"), region.clone())]),
+        vec!["depth_control.rs:8".to_string()],
+        "with the attribute at depth 0 the walk must read past it and report the \
+         production line below; kept {region:#?}",
+    );
+}
+
+/// THE CLOSER ARM — the shape the reconciliation is blind to, and the one that made this
+/// file's completeness claim false. This fixture used to be refused by NEITHER arm: the
+/// `'{'` in the test module holds the scan open, the `'}'` char literal further down pulls
+/// the depth back to zero on a line that is NOT the item's closer, and the region keeps
+/// line 1 alone with `violations = []`. `consumed == present` holds, because the jump
+/// landed ON an attribute rather than past one — so the swallow reconciliation cannot see
+/// it, and the production violation in the middle is certified clean unread.
+///
+/// What closes it is a claim about the boundary rather than about counts: the line a
+/// skipped item stops on must own nothing but that item's closer. All 17 live boundaries
+/// satisfy it (13 land on a lone `}`, 4 on a `;`-terminated `mod tests;` / `use`), so this
+/// too is free on a healthy tree.
+#[test]
+fn an_item_that_ends_on_a_line_owning_more_than_its_closer_is_refused() {
+    // ── HALF ONE: the desync REFUSES now. Note the `'}'` char literal on the last line —
+    // it is what returns the depth to zero, and it is two functions below the item the
+    // attribute governs.
+    let desync = "fn above() {}\n\
+        #[cfg(test)]\n\
+        mod tests {\n\
+          fn t() { let _open = '{'; }\n\
+        }\n\
+        fn production_violation() { let _ = crate::commands::settings::list_tools(); }\n\
+        fn later() { let _close = '}'; }\n";
+    let message = refusal_message(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            production_region_lines(&strip_comments(desync), Path::new("desync.rs"))
+        })),
+        "the item that ends mid-line inside a later function",
+    );
+    assert!(
+        message.contains("desync.rs") && message.contains("owns more than the item's closer"),
+        "the closer refusal must name the source and say the boundary line owns more than a \
+         closer; got {message:?}"
+    );
+    assert!(
+        message.contains("fn later()"),
+        "the closer refusal must QUOTE the line it refused to stop on — that line is the \
+         whole diagnosis; got {message:?}"
+    );
+    assert!(
+        !message.contains("NEVER CLOSES") && !message.contains("stepped OVER the next"),
+        "the closer arm must be what fired, not the runaway or the swallow — this is the \
+         shape the swallow cannot see, so a test that reddens the swallow instead proves \
+         the wrong thing; got {message:?}"
+    );
+
+    // ── HALF TWO: the CONTROL. Same text, char literal gone, so the item closes on its
+    // own `}`. Nothing is refused, the region keeps the two production functions below
+    // it, and the violation is reported — which is what makes half one a refusal about
+    // the boundary and not about the needle.
+    let aligned = "fn above() {}\n\
+        #[cfg(test)]\n\
+        mod tests {\n\
+          fn t() { let _count = 1; }\n\
+        }\n\
+        fn production_violation() { let _ = crate::commands::settings::list_tools(); }\n\
+        fn later() { let _close = '}'; }\n";
+    let region = production_region_lines(&strip_comments(aligned), Path::new("closer_control.rs"));
+    assert_eq!(
+        offenders(&[(PathBuf::from("closer_control.rs"), region.clone())]),
+        vec!["closer_control.rs:6".to_string()],
+        "with the item closing where it really ends, both production lines below it must \
+         be read and the violation reported; kept {region:#?}",
+    );
 }
