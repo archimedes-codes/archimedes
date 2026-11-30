@@ -351,3 +351,105 @@ describe("safeUrlTransform", () => {
   });
 });
 
+
+describe("AgentMarkdown — the opt-in link resolver (release notes)", () => {
+  // The release-notes caller hands in a resolver that maps a relative path to its
+  // GitHub URL, or to `null` (render no anchor). These tests pin that the
+  // resolver sees REAL links only: a code span or a code block is never resolved.
+  const resolve = (dest: string): string | null =>
+    dest.startsWith("docs/") ? `https://github.com/acme/archimedes/blob/v1/${dest}` : dest;
+
+  it("resolves a real relative link through the supplied resolver", () => {
+    const { container } = render(
+      <AgentMarkdown text="See [the guide](docs/guide.md)." resolveLink={resolve} />,
+    );
+    const a = container.querySelector("a")!;
+    expect(a.getAttribute("href")).toBe("https://github.com/acme/archimedes/blob/v1/docs/guide.md");
+  });
+
+  it("leaves a link inside an inline code span exactly as written", () => {
+    const { container } = render(
+      <AgentMarkdown text="Write `[Guide](docs/guide.md)` here." resolveLink={resolve} />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("code")!.textContent).toBe("[Guide](docs/guide.md)");
+  });
+
+  it("leaves a link inside an indented code block exactly as written", () => {
+    const { container } = render(
+      <AgentMarkdown text={"Example:\n\n    [Guide](docs/guide.md)\n"} resolveLink={resolve} />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("[Guide](docs/guide.md)");
+  });
+
+  it("renders no anchor when the resolver answers null, keeping the words as text", () => {
+    const { container } = render(
+      <AgentMarkdown text="See [the guide](docs/guide.md)." resolveLink={() => null} />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("the guide");
+  });
+
+  it("keeps the default behaviour when no resolver is supplied (the transcript and artifacts)", () => {
+    const { container } = render(<AgentMarkdown text="See [the guide](docs/guide.md)." />);
+    expect(container.querySelector("a")!.getAttribute("href")).toBe("docs/guide.md");
+  });
+});
+
+describe("AgentMarkdown — the opt-in resolver covers images too (release notes)", () => {
+  const resolve = (dest: string): string | null =>
+    dest.startsWith("/") ? `https://github.com${dest}` : dest;
+
+  it("resolves a relative image source through the supplied resolver", () => {
+    const { container } = render(
+      <AgentMarkdown
+        text="![Screenshot](/acme/archimedes/raw/v1/shot.png)"
+        resolveLink={resolve}
+      />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(
+      "https://github.com/acme/archimedes/raw/v1/shot.png",
+    );
+  });
+
+  it("leaves an image inside a code span untouched", () => {
+    const { container } = render(
+      <AgentMarkdown text="Write `![Shot](/a/b.png)` here." resolveLink={resolve} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("code")!.textContent).toBe("![Shot](/a/b.png)");
+  });
+
+  it("keeps the image source as written when no resolver is supplied", () => {
+    const { container } = render(<AgentMarkdown text="![S](/a/b.png)" />);
+    expect(container.querySelector("img")!.getAttribute("src")).toBe("/a/b.png");
+  });
+});
+
+describe("AgentMarkdown — the img override keeps every attribute except src", () => {
+  // The override exists to resolve `src`. It must not drop anything else the
+  // markdown carried, or every caller — including the transcript, which passes no
+  // resolver — silently loses it.
+  it("keeps an image's title tooltip on the default path (no resolver)", () => {
+    const { container } = render(
+      <AgentMarkdown text={'![Chart](https://example.com/chart.png "Monthly totals")'} />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("title")).toBe("Monthly totals");
+    expect(img.getAttribute("alt")).toBe("Chart");
+  });
+
+  it("keeps the title tooltip while resolving the src through a resolver", () => {
+    const { container } = render(
+      <AgentMarkdown
+        text={'![Chart](/acme/archimedes/raw/v1/chart.png "Monthly totals")'}
+        resolveLink={(dest) => `https://github.com${dest}`}
+      />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("https://github.com/acme/archimedes/raw/v1/chart.png");
+    expect(img.getAttribute("title")).toBe("Monthly totals");
+  });
+});

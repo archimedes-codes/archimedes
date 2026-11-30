@@ -18,10 +18,6 @@ interface GeneralSectionProps {
   models: ModelDto[];
   /** The native harness's tool names (the enabled-tools checkbox list). */
   tools: string[];
-  /** The union of the `listModels` results' advertised thinking levels. */
-  thinkingLevelUnion: string[];
-  /** A stored default level the union no longer advertises (`null` = none). */
-  storedLevelOutsideUnion: string | null;
   /** The immediate-save pattern. */
   onSave: (patch: Partial<AppSettings>) => void;
   /** Toggle one tool in the enabled-tools list (immediate save). */
@@ -38,13 +34,11 @@ interface GeneralSectionProps {
  */
 const ATTENTION_DELAYS: number[] = [5, 15, 30, 60];
 
-/** The General section: default model / thinking level / session naming / tools. */
+/** The General section: the MCP mention toggle / session naming / attention alerts / tools. */
 export default function GeneralSection({
   settings,
   models,
   tools,
-  thinkingLevelUnion,
-  storedLevelOutsideUnion,
   onSave,
   onToggleTool,
 }: GeneralSectionProps): ReactElement | null {
@@ -67,68 +61,6 @@ export default function GeneralSection({
               onSave({ mcpMentionsEnabled: checked })
             }
           />
-        }
-      />
-      <SettingsRow
-        label="Default model"
-        description="The model new sessions start with (the system default when unset)"
-        control={
-          // The SHARED `ModelPicker` (the one component every model picker
-          // uses — a trigger opening the fuzzy-searched, alphabetical
-          // dialog; the catalog is too long for a Radix dropdown). The
-          // items are the SHARED derivation (the row name is the BARE
-          // model id — the provider prefix is dropped; the provider cue is
-          // the provider's display name — `tama` → `Tama` from the
-          // configured providers) + the "System default" row (value `""`
-          // → `defaultModel: null`).
-          <ModelPicker
-            label="Default model"
-            value={settings.defaultModel ?? ""}
-            placeholder="System default"
-            items={[
-              ...modelItemsFromCatalog(
-                models.map((model) => `${model.provider}/${model.id}`),
-                settings.providers,
-              ),
-              { value: "", name: "System default" },
-            ]}
-            onSelect={(value) =>
-              onSave({ defaultModel: value === "" ? null : value })
-            }
-          />
-        }
-      />
-      <SettingsRow
-        label="Default thinking level"
-        description="The thinking level new sessions start with (the model's own default when unset)"
-        control={
-          <Select
-            value={settings.defaultThinkingLevel ?? ""}
-            onValueChange={(value) =>
-              onSave({ defaultThinkingLevel: value === "" ? null : value })
-            }
-          >
-            <SelectTrigger aria-label="Default thinking level" className="w-48">
-              <SelectValue placeholder="Model default" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">Model default</SelectItem>
-              {thinkingLevelUnion.map((level) => (
-                <SelectItem key={level} value={level}>
-                  {level}
-                </SelectItem>
-              ))}
-              {storedLevelOutsideUnion !== null && (
-                // DISABLED, symmetric with the Agents modal's stale items: the
-                // control already holds this value, so clicking the item re-fires
-                // `onValueChange` with the same string and rewrites the same level —
-                // a control that looks like it does something and only costs a save.
-                <SelectItem value={storedLevelOutsideUnion} disabled>
-                  {storedLevelOutsideUnion}
-                </SelectItem>
-              )}
-            </SelectContent>
-          </Select>
         }
       />
       {/* Session naming (the port of pi's `/archimedes` naming controls):

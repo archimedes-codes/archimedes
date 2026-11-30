@@ -384,7 +384,20 @@ export function safeUrlTransform(url: string): string {
  * EXPORTED (it was module-private in `MessageBubble.tsx`) because the Task detail
  * dialog renders a Task artifact through it — the reason the extraction happened.
  */
-export function AgentMarkdown({ text }: { text: string }) {
+export function AgentMarkdown({
+  text,
+  resolveLink,
+}: {
+  text: string;
+  /**
+   * Optional. Maps a link's destination to the href to render, or to `null` to
+   * render no anchor (the words stay as text). Called for REAL links only: a code
+   * span or a code block parses to no link, so it is never passed here.
+   * Omitted by the transcript and the Task artifact, which keep the destination as
+   * written and resolve it against the Space at click time (`OpenAnchor`).
+   */
+  resolveLink?: (dest: string) => string | null;
+}) {
   const components = useMemo(
     () => ({
       h1: ({ children }: { children?: ReactNode }) => (
@@ -458,25 +471,48 @@ export function AgentMarkdown({ text }: { text: string }) {
           {children}
         </td>
       ),
+      img: ({
+        src,
+        alt,
+        title,
+      }: {
+        src?: string;
+        alt?: string;
+        title?: string;
+      }) => {
+        // The same per-node resolver as links: a relative image path in release
+        // notes resolves against the release's repository, and an unplaceable one
+        // renders nothing rather than a broken image from this app's own address.
+        // Only `src` is touched: `title` and `alt` pass through for every caller,
+        // including the transcript, which passes no resolver.
+        const resolved = resolveLink && src !== undefined ? resolveLink(src) : src;
+        if (resolved === null) return null;
+        return <img src={resolved} alt={alt ?? ""} title={title} />;
+      },
       a: ({
         children,
         href,
       }: {
         children?: ReactNode;
         href?: string;
-      }) => (
+      }) => {
+        // A caller that resolves links answers `null` for a destination it cannot
+        // place (a relative path with no repo): render the words, not an anchor.
+        const resolved = resolveLink && href !== undefined ? resolveLink(href) : href;
+        if (resolved === null) return <>{children}</>;
+        return (
         // An **External open**, not a navigation: a bare `<a href>` here handed
         // the click to the webview, which replaced the Client's own page (the
         // navigation guard refuses that, so the click used to do NOTHING).
-        // `OpenAnchor` reads the Space cwd from the context itself, which is why
-        // this `useMemo` may keep `[]` deps — see below.
+        // `OpenAnchor` reads the Space cwd from the context itself.
         <OpenAnchor
-          href={href ?? ""}
+          href={resolved ?? ""}
           className="text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
         >
           {children}
         </OpenAnchor>
-      ),
+        );
+      },
       code({ className, children }: { className?: string; children?: ReactNode }) {
         const codeText = String(children ?? "").replace(/\n$/, "");
         const lang = /language-(\w+)/.exec(className ?? "")?.[1];
@@ -494,8 +530,9 @@ export function AgentMarkdown({ text }: { text: string }) {
     // cwd is read by `OpenAnchor` from `SpaceCwdContext`, so the element created
     // here holds no cwd value and the map never goes stale. Adding `cwd` (or a
     // `useSpaceCwd()` call in this component) would rebuild the whole map — and
-    // re-parse the markdown — on every Space change for nothing.
-    [],
+    // re-parse the markdown — on every Space change for nothing. `resolveLink`
+    // IS a dependency: it is the one input that can change the rendered href.
+    [resolveLink],
   );
 
   return (

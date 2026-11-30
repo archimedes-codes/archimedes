@@ -1185,8 +1185,19 @@ describe("the scanner actually reads the tree", () => {
     // mocker — it keeps mocking, so no mocker is removed by this commit. The barrel's OWN
     // surface is UNCHANGED: no IPC wrapper and no wire type is added or removed, so both
     // pinned API lists below are untouched.
-    expect(mockers).toHaveLength(74);
-    // 73 of the 74 SPREAD `vi.importActual`, which is the shape that makes the
+    // 74 -> 78 for ProviderSection extraction (`components/settings/ProviderSection.test.tsx`)
+    // and the **automatic update check and the update dot** (ADR 0121), FOUR
+    // new mockers: `components/settings/ProviderSection.test.tsx`,
+    // `components/settings/SettingsPage.updateDot.test.tsx`,
+    // `components/SpacesList.updateDot.test.tsx` and `App.updateCheck.test.tsx`. Each one
+    // mocks `@/lib/tauri` the documented way and SPREADS `vi.importActual`, so the spread
+    // half moves 73 -> 77 and the one wholesale replacement is STILL
+    // `hooks/useWindowMaximized.test.ts`. The updater's own wrappers are a separate seam
+    // (`@/lib/update`, mocked wholesale, see `tauriBoundary.test.ts`'s `PARALLEL_IPC_MODULES`),
+    // so none of the four adds a barrel IPC wrapper or a wire type: the barrel's public
+    // surface is UNCHANGED and both pinned API lists below are untouched.
+    expect(mockers).toHaveLength(78);
+    // 77 of the 78 SPREAD `vi.importActual`, which is the shape that makes the
     // seam forgiving: an unlisted export still resolves. The new mockers spread
     // too (they list the arms their own tests drive and leave every other barrel
     // export — `invoke` included — to the real module), so the remaining one
@@ -1197,7 +1208,7 @@ describe("the scanner actually reads the tree", () => {
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-).toBe(73);
+    ).toBe(77);
   });
 });
 

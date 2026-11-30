@@ -15,6 +15,8 @@ pub mod skills;
 pub mod spaces;
 pub mod tasks;
 pub mod update;
+pub mod update_progress;
+pub mod update_release_notes;
 pub mod window_state;
 
 use serde::Serialize;

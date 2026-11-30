@@ -11,6 +11,8 @@ import type {
   WireApi,
 } from "@/lib/tauri";
 import { externalOpen } from "@/lib/tauri";
+import ModelPicker from "@/components/ModelPicker";
+import { modelItemsFromCatalog } from "@/components/ModelPickerDialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,22 +36,31 @@ import {
   SettingsBadge,
   SettingsDataRow,
   SettingsGroupCard,
+  SettingsRow,
   closedSelectValue,
 } from "./primitives";
 import { Field, TextField } from "./controls";
 import ProviderAuthSection from "./ProviderAuthSection";
+import { FEATURED_PROVIDER_IDS, ProviderLogo } from "./providerLogos";
 
-/** The Providers section's props (every piece of state stays in `SettingsPage`). */
+/** The props the Models section takes (every piece of state stays in `SettingsPage`). */
 interface ProviderSectionProps {
   settings: AppSettings | null;
   models: ModelDto[];
   /** The known-providers catalog (ADR 0024; `[]` = not loaded / failed). */
   knownProviders: KnownProvider[];
-  /** The picker's selected template id (`""` = nothing selected). */
-  selectedKnown: string;
-  onSelectKnown: (id: string) => void;
+  /** A preference write (immediate save) — the Model defaults card's controls. */
+  onSave: (patch: Partial<AppSettings>) => void;
+  /**
+   * The union of the `listModels` results' advertised thinking levels (the
+   * Default thinking level select's options, deduped in first-seen order).
+   */
+  thinkingLevelUnion: string[];
+  /** A stored default level the union no longer advertises (`null` = none). */
+  storedLevelOutsideUnion: string | null;
   /** A provider field commit (immediate save + re-run its discovery). */
   onCommitField: (index: number, patch: Partial<ProviderConfig>) => void;
+
   /**
    * The spend/budget rows by PROVIDER id (the LiteLLM suite, #132). The page
    * fetches the whole ledger in ONE bulk `getProviderBudget()` at mount and maps
@@ -105,7 +116,7 @@ const AUTH_MODE_VALUES: ProviderAuthMode[] = [
  * `api_key` reads "API key (default)" rather than the bare "API key" for a
  * reason that is load-bearing, not cosmetic: Radix renders the SELECTED item's
  * text inside the trigger, and the row already carries an "API key" field label
- * (the key `TextField`). A bare label would give the Providers section two
+ * (the key `TextField`). A bare label would give the Models section two
  * elements reading "API key" and break `getByText("API key")` — the pin in
  * `SettingsPage.test.tsx` that proves the key field is visible, not clipped. The
  * suffix also says something true: it is the mode a pre-feature file parses to.
@@ -148,6 +159,9 @@ function ProviderRow({
 }): ReactElement {
   const [showKey, setShowKey] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // Captured once so the narrowing from `if (keyUrl)` carries into the click
+  // handler, with no non-null assertion needed on `provider.keyUrl`.
+  const keyUrl = provider.keyUrl;
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
@@ -208,18 +222,18 @@ function ProviderRow({
                 {showKey ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
               </Button>
             </div>
-            {provider.keyUrl ? (
+            {keyUrl ? (
               // An External open (ADR 0051), NOT a `_blank` target: this app
               // installs no `on_new_window` handler, so wry denies the
               // new-window request and the link is a dead control. No cwd is
               // passed — a `keyUrl` is always absolute (the known-provider
               // catalog stores absolute base URLs).
               <a
-                href={provider.keyUrl}
+                href={keyUrl}
                 className="text-ui-base text-foreground-subtle hover:underline"
                 onClick={(e) => {
                   e.preventDefault();
-                  void externalOpen(provider.keyUrl!);
+                  void externalOpen(keyUrl);
                 }}
               >
                 Get key
@@ -332,13 +346,14 @@ function ProviderRow({
   );
 }
 
-/** The Providers section: the provider rows + the known-providers picker. */
+/** The Models section: the Model defaults card, the provider rows, and the quick-add block. */
 export default function ProviderSection({
   settings,
   models,
   knownProviders,
-  selectedKnown,
-  onSelectKnown,
+  onSave,
+  thinkingLevelUnion,
+  storedLevelOutsideUnion,
   onCommitField,
   budgets,
   onRefresh,
@@ -346,8 +361,91 @@ export default function ProviderSection({
   onAdd,
 }: ProviderSectionProps): ReactElement | null {
   if (settings === null) return null;
+  const addTemplate = (template: KnownProvider) =>
+    onAdd({
+      name: template.name,
+      baseUrl: template.baseUrl,
+      api: template.api,
+      keyUrl: template.keyUrl,
+    });
+  const featured = FEATURED_PROVIDER_IDS.map((id) =>
+    knownProviders.find((template) => template.id === id),
+  ).filter((template): template is KnownProvider => template !== undefined);
+  const others = knownProviders.filter(
+    (template) => !(FEATURED_PROVIDER_IDS as readonly string[]).includes(template.id),
+  );
   return (
     <div className="space-y-3">
+      {/* Model defaults: the two preferences that pick the model new sessions
+          start with. They were rows of General; they live here now because
+          they are about models, and the Models section is where a user goes
+          to choose one. */}
+      <div data-testid="model-defaults-card">
+        <SettingsGroupCard>
+          <SettingsRow
+            label="Default model"
+            description="The model new sessions start with (the system default when unset)"
+            control={
+              // The SHARED `ModelPicker` (the one component every model picker
+              // uses — a trigger opening the fuzzy-searched, alphabetical
+              // dialog; the catalog is too long for a Radix dropdown). The
+              // items are the SHARED derivation (the row name is the BARE
+              // model id — the provider prefix is dropped; the provider cue is
+              // the provider's display name — `tama` → `Tama` from the
+              // configured providers) + the "System default" row (value `""`
+              // → `defaultModel: null`).
+              <ModelPicker
+                label="Default model"
+                value={settings.defaultModel ?? ""}
+                placeholder="System default"
+                items={[
+                  ...modelItemsFromCatalog(
+                    models.map((model) => `${model.provider}/${model.id}`),
+                    settings.providers,
+                  ),
+                  { value: "", name: "System default" },
+                ]}
+                onSelect={(value) =>
+                  onSave({ defaultModel: value === "" ? null : value })
+                }
+              />
+            }
+          />
+          <SettingsRow
+            label="Default thinking level"
+            description="The thinking level new sessions start with (the model's own default when unset)"
+            control={
+              <Select
+                value={settings.defaultThinkingLevel ?? ""}
+                onValueChange={(value) =>
+                  onSave({ defaultThinkingLevel: value === "" ? null : value })
+                }
+              >
+                <SelectTrigger aria-label="Default thinking level" className="w-48">
+                  <SelectValue placeholder="Model default" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">Model default</SelectItem>
+                  {thinkingLevelUnion.map((level) => (
+                    <SelectItem key={level} value={level}>
+                      {level}
+                    </SelectItem>
+                  ))}
+                  {storedLevelOutsideUnion !== null && (
+                    // DISABLED, symmetric with the Agents modal's stale items: the
+                    // control already holds this value, so clicking the item re-fires
+                    // `onValueChange` with the same string and rewrites the same level —
+                    // a control that looks like it does something and only costs a save.
+                    <SelectItem value={storedLevelOutsideUnion} disabled>
+                      {storedLevelOutsideUnion}
+                    </SelectItem>
+                  )}
+                </SelectContent>
+              </Select>
+            }
+          />
+        </SettingsGroupCard>
+      </div>
       <SettingsGroupCard>
         {settings.providers.length === 0 ? (
           <div className="px-4 py-3 text-ui-base text-foreground-subtle">
@@ -367,47 +465,47 @@ export default function ProviderSection({
           ))
         )}
       </SettingsGroupCard>
-      <div className="flex items-center gap-2">
-        {/* (ADR 0024) The known-providers picker: a `Select` of the 20
-            catalog templates (the label is `name — apiLabel(api)`) + an
-            Add button that appends the template as a pre-filled row
-            (the user's list stays the sole model source). */}
-        <Select value={selectedKnown} onValueChange={onSelectKnown}>
-          <SelectTrigger aria-label="Known provider" className="w-64">
-            <SelectValue placeholder="Add a known provider…" />
+      {/* (ADR 0024) The quick-add block. Eight featured providers are one-click
+          logo buttons; the other twelve catalog templates sit behind a "More
+          providers…" select (value is always `""`, so it always shows its
+          placeholder — picking an item appends the row and the control resets);
+          and "Custom provider" appends a blank editable row. Clicking a button
+          appends the pre-filled row at once, so there is no separate Add step. */}
+      <div className="flex flex-wrap items-center gap-2">
+        {featured.map((template) => (
+          <Button
+            key={template.id}
+            variant="outline"
+            aria-label={`Add ${template.name}`}
+            onClick={() => addTemplate(template)}
+          >
+            <ProviderLogo id={template.id} />
+            {template.name}
+          </Button>
+        ))}
+        <Select
+          value=""
+          onValueChange={(id) => {
+            const template = others.find((t) => t.id === id);
+            if (template) addTemplate(template);
+          }}
+        >
+          <SelectTrigger aria-label="More providers" className="w-56">
+            <SelectValue placeholder="More providers…" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="" disabled>
-              Add a known provider…
-            </SelectItem>
-            {knownProviders.map((template) => (
+            {others.map((template) => (
               <SelectItem key={template.id} value={template.id}>
                 {`${template.name} — ${apiLabel(template.api)}`}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <Button
-          disabled={selectedKnown === ""}
-          onClick={() => {
-            const template = knownProviders.find(
-              (t) => t.id === selectedKnown,
-            );
-            if (template) {
-              onAdd({
-                name: template.name,
-                baseUrl: template.baseUrl,
-                api: template.api,
-                keyUrl: template.keyUrl,
-              });
-            }
-            onSelectKnown("");
-          }}
-        >
-          Add
+        <Button variant="outline" onClick={() => onAdd()}>
+          Custom provider
         </Button>
-        <Button onClick={() => onAdd()}>Add provider</Button>
       </div>
     </div>
   );
 }
+

@@ -49,15 +49,36 @@ describe("checkUpdate (the `check_update` seam, ADR 0053)", () => {
     expect(await checkUpdate()).toEqual({ state: "upToDate" });
   });
 
-  it("passes an available outcome through unchanged (version/notes/date)", async () => {
+  it("passes an available outcome through unchanged (version/notes/date/releaseUrl)", async () => {
+    // `releaseUrl` is the field this task adds. Pinned by its exact camelCase
+    // key: a snake_case `release_url` from Rust would pass a loose shape check
+    // and never reach the renderer's link, so the spelling is asserted here.
     const outcome = {
       state: "available",
       version: "0.2.0",
       notes: "release body",
       date: "2026-10-14T09:00:00Z",
+      releaseUrl: "https://github.com/o/r/releases/tag/v0.2.0",
     };
     mockedInvoke.mockResolvedValue(outcome);
-    expect(await checkUpdate()).toEqual(outcome);
+    const result = await checkUpdate();
+    expect(result).toEqual(outcome);
+    expect(result).toHaveProperty("releaseUrl", outcome.releaseUrl);
+    expect(result).not.toHaveProperty("release_url");
+  });
+
+  it("passes a null releaseUrl through as null, never dropped (non-GitHub endpoint)", async () => {
+    // `null` is the honest "no release page" answer. The key must survive the
+    // wrapper so the renderer can tell "no page" from "field missing".
+    mockedInvoke.mockResolvedValue({
+      state: "available",
+      version: "0.2.0",
+      notes: null,
+      date: null,
+      releaseUrl: null,
+    });
+    const result = await checkUpdate();
+    expect(result).toHaveProperty("releaseUrl", null);
   });
 
   it("rejects with the Rust typed refusal envelope (a failed check is NOT upToDate)", async () => {

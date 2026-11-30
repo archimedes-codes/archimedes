@@ -42,6 +42,29 @@ export function modeOf(theme: SettingsTheme): PaletteMode {
 }
 
 /**
+ * Subscribes to OS appearance changes — the React half of `modeOf`'s `system`
+ * branch. A component that paints its own reading from `modeOf(theme)` must
+ * re-read on this, or it keeps the previous mode until something else re-renders
+ * it (the Palette picker's previews did exactly that under Theme = System).
+ *
+ * Returns the unsubscribe. Like `usePrefersReducedMotion`, it guards `matchMedia`
+ * (jsdom has none) and falls back to `addListener` for WebKitGTK's older
+ * `MediaQueryList`, where the modern-only call would throw.
+ */
+export function subscribeOsAppearance(listener: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const query = window.matchMedia(DARK_QUERY);
+  if (typeof query.addEventListener === "function") {
+    query.addEventListener("change", listener);
+    return () => query.removeEventListener("change", listener);
+  }
+  query.addListener(listener);
+  return () => query.removeListener(listener);
+}
+
+/**
  * The reading that actually applies, given the settings mode AND the palette.
  *
  * A Palette that does not ship the requested mode answers with its own single

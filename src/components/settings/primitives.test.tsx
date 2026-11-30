@@ -9,7 +9,7 @@ const { readFileSync } = (await import(NODE_FS)) as {
 
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { SettingsIcon } from "lucide-react";
+import { DownloadIcon, SettingsIcon } from "lucide-react";
 import { cn } from "@/components/lib/utils";
 import { badgeVariants } from "@/components/ui/badge";
 import {
@@ -115,6 +115,53 @@ describe("settings primitives (the ZCode port)", () => {
     expect(button.className).not.toContain("hover:bg-surface-hover");
     fireEvent.click(button);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  describe("the update indicator dot (ADR 0121)", () => {
+    it("renders no dot by default: an unflagged nav entry is unchanged", () => {
+      const { container } = render(
+        <SettingsSidebarButton icon={DownloadIcon} label="Updates" />,
+      );
+      expect(container.querySelector('[data-slot="indicator"]')).toBeNull();
+    });
+
+    it("renders a decorative dot on the icon wrapper when `indicator` is set", () => {
+      const { container } = render(
+        <SettingsSidebarButton icon={DownloadIcon} label="Updates" indicator />,
+      );
+      const dot = container.querySelector('[data-slot="indicator"]') as HTMLElement;
+      expect(dot).toBeTruthy();
+      // Hidden from assistive tech: the label already names the entry, and the
+      // dot must not add an unnamed announcement to it.
+      expect(dot.getAttribute("aria-hidden")).toBe("true");
+      // It sits on the RELATIVE icon wrapper (the span that holds the icon), so
+      // the absolute offset is measured from the icon, not from the whole row.
+      const wrapper = dot.parentElement as HTMLElement;
+      expect(wrapper.querySelector("svg")).toBeTruthy();
+      expect(wrapper.className).toContain("relative");
+      expect(dot.className).toContain("absolute");
+      expect(dot.className).toContain("-right-0.5");
+      expect(dot.className).toContain("-top-0.5");
+      expect(dot.className).toContain("size-2");
+      expect(dot.className).toContain("rounded-full");
+      expect(dot.className).toContain("bg-destructive");
+    });
+
+    it("keeps the button's accessible name exactly the label (the dot adds no text)", () => {
+      render(<SettingsSidebarButton icon={DownloadIcon} label="Updates" indicator />);
+      expect(screen.getByRole("button", { name: "Updates" })).toBeTruthy();
+    });
+
+    it("is drawn the same whether the entry is active or not", () => {
+      const { container, rerender } = render(
+        <SettingsSidebarButton icon={DownloadIcon} label="Updates" indicator />,
+      );
+      expect(container.querySelectorAll('[data-slot="indicator"]')).toHaveLength(1);
+      rerender(
+        <SettingsSidebarButton icon={DownloadIcon} label="Updates" indicator active />,
+      );
+      expect(container.querySelectorAll('[data-slot="indicator"]')).toHaveLength(1);
+    });
   });
 
   it("SettingsGroupCard_renders_children_in_a_card", () => {    const { container } = render(

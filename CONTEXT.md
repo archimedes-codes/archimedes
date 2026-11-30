@@ -179,7 +179,7 @@ One entry of a LiteLLM-discovered model's `thinking_levels` (e.g. `none` / `low`
 _Avoid_: reasoning effort (the wire param name, not the UI term), thinking budget (the Anthropic mapping)
 
 **Known provider**:
-A built-in provider template in the desktop's known-providers catalog (a Rust constant seeded from the ZCode builtin provider catalog, ADR 0024) — `name` + `base URL` + `wire API` + `key-management URL`, offered in the Settings' Providers section as a picker. Picking a template adds a PRE-FILLED **Provider** row (empty API key — the user pastes the key); the template itself is not a provider (it stores no key and discovers nothing). The user's provider list remains the sole model source.
+A built-in provider template in the desktop's known-providers catalog (a Rust constant seeded from the ZCode builtin provider catalog, ADR 0024) — `name` + `base URL` + `wire API` + `key-management URL`, offered in the Settings' Models section as a picker. Picking a template adds a PRE-FILLED **Provider** row (empty API key — the user pastes the key); the template itself is not a provider (it stores no key and discovers nothing). The user's provider list remains the sole model source.
 _Avoid_: Built-in provider (that would read as a model source), provider preset, provider template (the user-facing term is "known provider")
 
 **Search provider**:

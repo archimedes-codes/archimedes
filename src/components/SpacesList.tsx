@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   BotIcon,
   ListTodoIcon,
@@ -24,6 +24,7 @@ import { useAgentCatalog } from "../hooks/useAgentCatalog";
 // saves, the publish epoch and the rollback-on-failure, with the settings
 // document the dialog's render gate reads.
 import { useAgentOverridesWrites } from "../hooks/useAgentOverridesWrites";
+import { getUpdatePending, subscribe as subscribeUpdateStore } from "../lib/updateStore";
 import SkillsDialog from "./SkillsDialog";
 import AgentsDialog from "./AgentsDialog";
 import DeleteSessionDialog from "./DeleteSessionDialog";
@@ -268,6 +269,10 @@ export default function SpacesList({
   // receives the rows as props — same hook key as the composer → one
   // shared fetch).
   const [skillsOpen, setSkillsOpen] = useState(false);
+  // The Settings door's update dot (ADR 0121): the SHARED store's pending-offer
+  // bit. The pane is unmounted while Settings is open, but the door it draws is
+  // not — it is the same truth whichever view is up, so it reads the store.
+  const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
   // The Agents modal (ADR 0066 / ADR 0068) — the ONE Agent surface, mounted
   // beside Skills with the SAME shape: the fetch lives in `useAgentCatalog`, the
   // dialog takes rows as props. The settings document and the `agentOverrides`
@@ -751,7 +756,16 @@ export default function SpacesList({
             currentView === "settings" && "bg-selected",
           )}
         >
-          <SettingsIcon className="size-4" />
+          <span className="relative flex size-4 shrink-0 items-center justify-center">
+            <SettingsIcon className="size-4" />
+            {updatePending ? (
+              <span
+                role="img"
+                aria-label="Update available"
+                className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-destructive"
+              />
+            ) : null}
+          </span>
           <span className="flex-1 text-left">Settings</span>
         </Button>
       </div>

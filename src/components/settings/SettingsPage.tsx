@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactElement } from "react";
 import {
+  CpuIcon,
   DownloadIcon,
   FolderXIcon,
   GlobeIcon,
-  PackageIcon,
   PaletteIcon,
   ServerIcon,
   Settings2Icon,
@@ -31,6 +31,7 @@ import {
 } from "@/lib/tauri";
 import { MenuPanel } from "@/components/MenuPanel";
 import { SettingsSidebarButton } from "./primitives";
+import { getUpdatePending, subscribe as subscribeUpdateStore } from "@/lib/updateStore";
 import { useSettingsDocument } from "@/hooks/useSettingsDocument";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
@@ -54,7 +55,7 @@ import SessionsSection from "./SessionsSection";
 type Section =
   | "general"
   | "appearance"
-  | "providers"
+  | "models"
   | "mcp"
   | "permissions"
   | "sessions"
@@ -143,13 +144,13 @@ export default function SettingsPage({
   // within this screen two things owned one document (finding 13a).
   const { settings, patch: update } = useSettingsDocument();
   const [section, setSection] = useState<Section>("general");
+  // The Updates entry's dot (ADR 0121): the SHARED store's pending-offer bit, so
+  // it reads the same truth the Settings door does, whichever view is mounted.
+  const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
   const [models, setModels] = useState<ModelDto[]>([]);
-  // The known-providers catalog (ADR 0024 — the Providers section's picker
+  // The known-providers catalog (ADR 0024 — the Models section's quick-add
   // data source; `[]` = not loaded / the load failed).
   const [knownProviders, setKnownProviders] = useState<KnownProvider[]>([]);
-  // The picker's selected template id ("" = nothing selected — the
-  // placeholder; the Add button is disabled until one is picked).
-  const [selectedKnown, setSelectedKnown] = useState("");
   /**
    * The spend/budget rows by PROVIDER id (issue #132). `get_provider_budget` is
    * a BULK read — it answers EVERY provider's rows in one call, so this map is
@@ -511,8 +512,6 @@ export default function SettingsPage({
       settings={settings}
       models={models}
       tools={tools}
-      thinkingLevelUnion={thinkingLevelUnion}
-      storedLevelOutsideUnion={storedLevelOutsideUnion}
       onSave={update}
       onToggleTool={toggleTool}
     />
@@ -522,13 +521,14 @@ export default function SettingsPage({
     <AppearanceSection settings={settings} onSave={update} />
   );
 
-  const providersSection = (
+  const modelsSection = (
     <ProviderSection
       settings={settings}
       models={models}
       knownProviders={knownProviders}
-      selectedKnown={selectedKnown}
-      onSelectKnown={setSelectedKnown}
+      onSave={update}
+      thinkingLevelUnion={thinkingLevelUnion}
+      storedLevelOutsideUnion={storedLevelOutsideUnion}
       onCommitField={commitProviderField}
       budgets={budgets}
       onRefresh={refreshProvider}
@@ -579,7 +579,7 @@ export default function SettingsPage({
   const updatesSection = <UpdateSection />;
 
   return (
-    <div className="flex h-full min-w-0">
+    <div className="flex h-full min-w-0 flex-1">
       <MenuPanel width={268}>
         <div className="flex h-full flex-col">
           {/* `pt-3` is the top padding the deleted Back wrapper carried, and it
@@ -605,10 +605,10 @@ export default function SettingsPage({
                 onClick={() => setSection("appearance")}
               />
               <SettingsSidebarButton
-                icon={PackageIcon}
-                label="Providers"
-                active={section === "providers"}
-                onClick={() => setSection("providers")}
+                icon={CpuIcon}
+                label="Models"
+                active={section === "models"}
+                onClick={() => setSection("models")}
               />
               <SettingsSidebarButton
                 icon={ServerIcon}
@@ -638,6 +638,7 @@ export default function SettingsPage({
                 icon={DownloadIcon}
                 label="Updates"
                 active={section === "updates"}
+                indicator={updatePending}
                 onClick={() => setSection("updates")}
               />
             </div>
@@ -659,13 +660,13 @@ export default function SettingsPage({
         data-testid="settings-content"
       >
         <div className="flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-4xl px-4 pb-8 pt-4">
+          <div className="w-full px-5 pb-8 pt-4">
             {section === "general"
               ? generalSection
               : section === "appearance"
                 ? appearanceSection
-                : section === "providers"
-                  ? providersSection
+                : section === "models"
+                  ? modelsSection
                   : section === "mcp"
                     ? mcpSection
                     : section === "permissions"

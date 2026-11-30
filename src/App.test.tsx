@@ -555,7 +555,7 @@ describe("App (the Settings door + the settings view swap)", () => {
     // cost of a permanent Session list (spec D3).
     expect(screen.getByText("General")).toBeTruthy();
     expect(screen.getByText("Appearance")).toBeTruthy();
-    expect(screen.getByText("Providers")).toBeTruthy();
+    expect(screen.getByText("Models")).toBeTruthy();
     // ...and the workspace is gone (it UNMOUNTS — the stores are the
     // source of truth and re-hydrate on remount, so the ZCode
     // `opacity-0` + `inert` pattern is not needed). What unmounts is now
