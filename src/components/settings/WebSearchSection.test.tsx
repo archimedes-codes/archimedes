@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, within, act } from "@testing-library/react";
 import WebSearchSection from "./WebSearchSection";
 import {
   externalOpen,
@@ -596,17 +596,145 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     expect(calls[calls.length - 1]).toHaveLength(1);
   });
 
-  it("degrades to `not configured` when the status read fails", async () => {
-    // A rejected read must not blank the section or strand the Save button: the row
-    // cannot tell "no key" from "cannot look", and the honest degrade is the same one
-    // every other Settings fetch in this page makes — render the empty state.
+  it("reads an unknown status as `…`, not as a claim about the key, when the read fails", async () => {
+    // This case used to pin `not configured` — i.e. it pinned the DEFECT. A
+    // rejected read cannot answer "there is no key", and the row must not say so:
+    // the badge is `…` and Save is disabled (see the case below for what the
+    // claim used to cost). The section still renders and the field still works —
+    // the degrade is a claim-free state, not a blank row.
     vi.mocked(getSearchProviderKeys).mockRejectedValueOnce(
       new Error("database is busy"),
     );
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
     const row = await rowFor("SpecStream");
-    expect(within(row).getByText("not configured")).toBeTruthy();
+
+    expect(within(row).getByText("…")).toBeTruthy();
+    expect(within(row).queryByText("not configured")).toBeNull();
+    expect(within(row).queryByText("configured")).toBeNull();
+    // And the read really did fail rather than answer "no row" — the two states
+    // are now distinguishable, which is the whole finding.
+    expect(getSearchProviderKeys).toHaveBeenCalledTimes(1);
   });
+
+  it("a REJECTED status read disables Save — it can no longer clear the stored key", async () => {
+    // THE DELIVERABLE. The bug this pins: `readStatus`'s `.catch` degraded to the
+    // same value a genuine "no row" answer produced, so `configured` was `false`,
+    // the badge said `not configured`, and Save stayed ENABLED with an empty
+    // `draft`. `save()` sends the draft verbatim and `""` IS the clear — storage
+    // trims and takes the DELETE branch — so one transient read failure made the
+    // UI claim there was no key and a click that reads to the user as "check, then
+    // save" DESTROYED the stored credential. A key is not re-creatable: it has to
+    // be minted at the vendor again.
+    //
+    // The scenario is the worst one on purpose: the read FAILS while a key IS
+    // stored, so the stored row is real and the failure is the only evidence.
+    vi.mocked(getSearchProviderKeys).mockRejectedValueOnce(
+      new Error("database is busy"),
+    );
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    const save = within(row).getByRole("button", { name: "Save SpecStream key" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+
+    // And the disabled button is not merely visually inert — clicking it must not
+    // reach the write. `""` is the clear on the Rust side, so a Save that fired
+    // here would delete the row the failed read simply could not see.
+    fireEvent.click(save);
+    fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
+    await Promise.resolve();
+    expect(setSearchProviderKey).not.toHaveBeenCalled();
+  });
+
+  it("a GENUINE no-row answer still says `not configured` and leaves Save enabled", async () => {
+    // The other half of the distinction, and the reason this is not just "disable
+    // Save on error": the database answered, and what it answered is that no row
+    // exists (a fresh install). That IS `not configured`, the badge may say so, and
+    // the clear path above stays available — a keyless user must still be able to
+    // save their first key.
+    seed([]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    expect(within(row).getByText("not configured")).toBeTruthy();
+    expect(within(row).queryByText("…")).toBeNull();
+    const save = within(row).getByRole("button", { name: "Save SpecStream key" });
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.change(within(row).getByLabelText("SpecStream API key"), {
+      target: { value: "ssk-first-key" },
+    });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", "ssk-first-key"),
+    );
+  });
+
+  it("a stale re-read cannot overwrite the newer one (the reads are sequenced)", async () => {
+    // The ordering half of the same row. Every `readStatus` is an un-sequenced
+    // promise, so a slow answer can land AFTER a fast one that came after it and
+    // repaint the badge with the state that was true before the write — the same
+    // class of wrong claim as the finding above, arriving from the other direction.
+    //
+    // The two racing reads are the two POST-SAVE re-reads, and that is forced by
+    // the fix itself: Save is disabled while the status is unknown, so the mount
+    // read must have landed before any click can happen, which means it can no
+    // longer be the late one. Two saves therefore, with the first save's re-read
+    // held back past the second save's. Deferreds give the test control over WHO
+    // RESOLVES LAST, independently of who was called first.
+    type Rows = {
+      providerId: string;
+      configured: boolean;
+      hasEnvOverride: boolean;
+    }[];
+    // The mount read answers normally (a keyless install → Save is enabled).
+    seed([{ providerId: "specstream", configured: false, hasEnvOverride: false }]);
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    const first = deferred<Rows>();
+    const second = deferred<Rows>();
+    vi.mocked(getSearchProviderKeys)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    // Save #1 → its re-read is `first` (still in flight).
+    const input = within(row).getByLabelText("SpecStream API key") as HTMLInputElement;
+    const save = within(row).getByRole("button", { name: "Save SpecStream key" });
+    fireEvent.change(input, { target: { value: "ssk-one" } });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", "ssk-one"),
+    );
+    await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(2));
+
+    // Save #2 → its re-read is `second`. `first` is now the older request.
+    fireEvent.change(input, { target: { value: "ssk-two" } });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(setSearchProviderKey).toHaveBeenCalledWith("specstream", "ssk-two"),
+    );
+    await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(3));
+
+    // The NEWER read answers first: the key is configured.
+    await act(async () => {
+      second.resolve([
+        { providerId: "specstream", configured: true, hasEnvOverride: false },
+      ]);
+    });
+    await waitFor(() => expect(within(row).getByText("configured")).toBeTruthy());
+
+    // The STALE read answers last, and its answer is the pre-write state.
+    await act(async () => {
+      first.resolve([
+        { providerId: "specstream", configured: false, hasEnvOverride: false },
+      ]);
+    });
+
+    expect(within(row).getByText("configured")).toBeTruthy();
+    expect(within(row).queryByText("not configured")).toBeNull();
+  });
+
 
   it("does not write the key into the settings document", async () => {
     // The key is NOT an `AppSettings` field (that is the whole ADR 0121 constraint), so
@@ -642,4 +770,22 @@ async function rowFor(label: string): Promise<HTMLElement> {
   const shell = labelled.closest(".border-t") as HTMLElement | null;
   if (shell === null) throw new Error(`no SettingsRow shell renders \`${label}\``);
   return shell;
+}
+
+/** A promise whose settlement the test controls, so two reads can be made to
+ *  resolve in an order OTHER than the order they were called — the only way to
+ *  exercise the out-of-order case the SpecStream row's request-sequence guard
+ *  exists for. The same helper shape `src/hooks/useAsyncAction.test.ts` uses. */
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }

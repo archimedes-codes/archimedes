@@ -72,6 +72,13 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return str("path") ?? ".";
     case "web_search":
       return str("query");
+    // The desktop-owned Search verb (ADR 0121) reads the SAME argument its crate
+    // sibling does, so it shares the arm's shape. It needs its own arm rather than
+    // the default one because it is the only host verb with a provider badge: the
+    // default arm's `JSON.stringify(rawInput)` put the raw argument blob in the
+    // summary slot next to a `specstream` badge, and the engine name appeared twice.
+    case "specstream_search":
+      return str("query");
     case "fetch_content":
       return str("url");
     case "get_search_content": {
@@ -522,6 +529,12 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   grep: { completed: "Searched", running: "Searching" },
   find: { completed: "Searched", running: "Searching" },
   web_search: { completed: "Searched", running: "Searching" },
+  // The desktop-owned Search verb (ADR 0121). The other eight host verbs are
+  // deliberately unhoused (the raw title is honest for a verb the transcript has
+  // never had to explain), but this one carries a provider badge, and an unhoused
+  // verb read `specstream_search · <JSON> · specstream` — the engine name twice
+  // with the verb slot empty. Same pair as `web_search`: same question, same path.
+  specstream_search: { completed: "Searched", running: "Searching" },
   ls: { completed: "Listed", running: "Listing" },
   fetch_content: { completed: "Fetched", running: "Fetching" },
   get_search_content: { completed: "Read", running: "Reading" },
@@ -561,6 +574,9 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   grep: SearchIcon,
   find: SearchIcon,
   web_search: GlobeIcon,
+  // The desktop-owned Search verb wears its crate sibling's glyph — see the `VERBS`
+  // entry above for why this verb (and only this one) is housed.
+  specstream_search: GlobeIcon,
   ls: ListIcon,
   fetch_content: DownloadIcon,
   get_search_content: ArchiveIcon,
@@ -657,9 +673,24 @@ export function readLineRange(rawInput: unknown): string | undefined {
  *    search whose engine is unknown never looks like a search whose engine is
  *    known.
  *
- * A FAILED result is read exactly like a successful one: a metered call that
- * failed is the case that most needs attributing, and the frame carries the
- * provider on both paths.
+ * A FAILED result is NOT badged, and that is by construction rather than by
+ * oversight: no producer emits a `provider` on the failure path today. The crate's
+ * `web/tools.rs` has exactly ONE `"provider":` emission and it sits inside the
+ * `is_error: false` arm — its error arm is `details: Some(json!({ "error": err }))`
+ * with no provider key — and the desktop host verb's failure crosses the
+ * `Result<ToolResult, String>` seam as prose, so `details` is `None` there. Hence
+ * `undefined` on both, which is what this reader's second rule already prescribes:
+ * it never invents a value, so an engine that is unknown renders as nothing.
+ *
+ * A failed search is nevertheless not unattributed to a human: `failureText` renders
+ * `details.error`, and every crate failure sentence is
+ * `"[brave] error: HTTP 429"` (`format_provider_error`, whose sibling
+ * `format_http_error` produces exactly that shape), so the engine name IS readable in
+ * the failure tooltip. Badging it as well is possible desktop-side with NO crate
+ * release — the verb can return
+ * `ToolResult::fail(sentence, Some(json!({"error": …, "provider": "specstream"})))`,
+ * and both keys are already in the details vocabulary — but that is a production
+ * decision this reader does not make: it reads what the wire carries.
  */
 export function searchProviderOf(rawOutput: unknown): string | undefined {
   if (typeof rawOutput !== "object" || rawOutput === null) return undefined;
