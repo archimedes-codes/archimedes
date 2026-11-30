@@ -95,8 +95,17 @@ const PROVIDER_KEY_URLS = {
 /** The ONE desktop-owned Search provider's storage key — the id
  *  `commands/search_providers.rs` writes and `agent/host_tools/exec/search.rs` reads.
  *  A hand-copy of a Rust `const` (the crate vocabulary is not nameable from TypeScript,
- *  the same reason `PROVIDER_KEY_URLS` above is a hand-copy), pinned on the Rust side by
- *  `the_provider_id_spells_what_the_verb_reads`. */
+ *  the same reason `PROVIDER_KEY_URLS` above is a hand-copy) — and, unlike those,
+ *  a hand-copy with NO PIN JOINING IT to the Rust side.
+ *  `the_provider_id_spells_what_the_verb_reads` pins the VALUE of the Rust const
+ *  (`crate::agent::host_tools::SPECSTREAM_PROVIDER_ID`, one const since 7f9ae5ac); it
+ *  never reads this file, so it cannot see this literal. Nor does
+ *  `src-tauri/tests/search_provider_vocabulary.rs`, which parses only the
+ *  `closedSelectValue(…)` array and the `<SelectItem>` menu — and `specstream` is
+ *  deliberately in neither, because it is not a crate `SEARCH_PROVIDERS` id.
+ *  Renaming this string is therefore SILENT: the row keeps working against the Rust
+ *  id it sends, and the two drift apart with nothing red. Keep it byte-identical to
+ *  the Rust const. */
 const SPECSTREAM_PROVIDER_ID = "specstream";
 
 function KeyedProviderRow({

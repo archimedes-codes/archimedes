@@ -53,6 +53,25 @@
 //! spelling, and the test that claimed to guard it only asserted the copy equalled a
 //! literal re-typed into the test — green through a rename of every verb literal,
 //! which is the drift it existed to refuse. One const, one spelling.
+//!
+//! WHAT THE SURVIVING PIN COVERS, stated exactly, because the paragraph above
+//! describes the pin that consolidation DELETED rather than the one left behind:
+//! `the_provider_id_spells_what_the_verb_reads` asserts the VALUE of the one
+//! remaining const. Rust-to-Rust drift is now unrepresentable — this layer and the
+//! verb cannot disagree, there being one spelling left to rename — and renaming its
+//! value reddens that test, the value being also the primary key of a persisted row.
+//!
+//! What is pinned by NOTHING is the TypeScript side. `SPECSTREAM_PROVIDER_ID` in
+//! `src/components/settings/WebSearchSection.tsx` is a hand-copy with no
+//! cross-language join to this const, and the file that DOES join Rust and frontend
+//! provider vocabulary — `src-tauri/tests/search_provider_vocabulary.rs` — parses
+//! exactly two things out of that `.tsx`: the `closedSelectValue(…)` option array and
+//! the `<SelectItem>` menu. `specstream` is deliberately in NEITHER (it is not a crate
+//! `SEARCH_PROVIDERS` id, so naming it in either would redden a Rust test for a
+//! correct choice), so that file cannot see the literal either. Renaming the TS copy
+//! is silent: no Rust test observes it. Recorded, not closed here — closing it means a
+//! third parse in that vocabulary test, which is a different change from the one that
+//! consolidated the const.
 
 use std::sync::Arc;
 

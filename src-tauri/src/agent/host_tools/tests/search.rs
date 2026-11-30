@@ -260,6 +260,13 @@ async fn specstream_search_refuses_a_missing_query_before_it_asks_for_a_key() {
 /// case that proves `run` reaches the verb at all and that production's endpoint is
 /// the constant. No mock, so no assertion about the response; the assertion is
 /// about which gate the call stopped at.
+///
+/// THIS CASE MAKES A LIVE PUBLIC EGRESS CALL: it is the ONE non-ignored test in the
+/// lib suite that opens a real TCP connection to port 443 (`api.specstream.ai`, the
+/// shipped `const`), and on a host that resolves DNS while blackholing TCP that
+/// connect costs `safe_fetch`'s 10 s `CONNECT_TIMEOUT` — so a slow suite with this
+/// name at the top of the timing list is the clock, not a flake. It cannot fail on
+/// the network, because it accepts `Ok` or `Err` and asserts only the gate.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn specstream_search_with_a_stored_key_gets_past_the_key_gate() {
@@ -388,6 +395,16 @@ async fn specstream_search_builds_the_header_from_the_stored_row_when_env_is_cle
 /// advertises 1 to 20, so anything outside that is the model reaching past its own
 /// documented interface. Both bounds are asserted on the request BODY, which is the
 /// only place the clamp exists.
+///
+/// WHY `21` IS IN THE TABLE: it is the SMALLEST input above the bound, and it is the
+/// only row that catches an off-by-one written as a COMPARISON. An implementation of
+/// the shape `if v > MAX_RESULTS + 1 { MAX_RESULTS } else { v }` answers `50` with `20`
+/// and `21` with `21` — the `50` row is green under it and says nothing, while the `21`
+/// row reddens. Measured, for the record: under the OTHER off-by-one shape, the `clamp`
+/// upper argument itself (`MAX_RESULTS = 21`), `50` also reddens, because `clamp` makes
+/// its output track the bound (`clamp(50, 1, 21) = 21`). `21` is kept as the boundary
+/// row either way — a bound that is only tested from far outside it is a bound nobody
+/// stood next to — and `50` is kept because it is the shape a model actually sends.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn specstream_search_clamps_num_results_to_the_advertised_range() {
@@ -397,7 +414,7 @@ async fn specstream_search_clamps_num_results_to_the_advertised_range() {
     db.set_search_provider_api_key("specstream", "ss_test")
         .expect("store a key");
 
-    for (sent, expected) in [(0u64, 1u64), (50, 20), (7, 7)] {
+    for (sent, expected) in [(0u64, 1u64), (21, 20), (50, 20), (7, 7)] {
         let server = mock_specstream(200, two_source_body()).await;
         // The mock answers 200 with two sources whatever it is sent, so the ONLY
         // way to see the clamp is to ask the mock what arrived.
@@ -434,8 +451,34 @@ async fn specstream_search_clamps_num_results_to_the_advertised_range() {
     }
 }
 
-/// `num_results` ABSENT sends the default, and a wrong-typed one is refused naming
-/// the key — the `opt_str` rule applied to a number.
+/// `num_results` ABSENT and `num_results: null` both send the default, and a
+/// wrong-typed one is REFUSED naming the key — the `opt_str` rule applied to a number.
+///
+/// THREE things this case owns, and each is the only place it is owned:
+///
+/// 1. **The default is `5`, exactly.** The assertion used to be
+///    `(1..=20).contains(&num)`, which a mutation of the default from `5` to `1` or
+///    to `20` walks straight through — a pin that cannot see the number it claims to
+///    pin. An exact `assert_eq!` is the smallest thing that makes the default a
+///    decision rather than an accident, and the default is a cost decision: this verb
+///    is metered per call and per source, so the number a model gets for free is the
+///    number a person pays for by default.
+/// 2. **`Value::Null` takes the same arm as an absent key.** The production match is
+///    `None | Some(Value::Null) => 5`, and only the `None` half was exercised; the
+///    `Null` half is what a model that sends `"num_results": null` (a very common
+///    shape from a serializer that emits every field it knows about) lands on. Delete
+///    that pattern and the `null` call answers the `missing_count` refusal instead of
+///    searching, which is a refusal the model was never given a way to fix.
+/// 3. **A value `serde_json` cannot read as a `u64` is REFUSED, not clamped.** `-5`
+///    and `1.5` are the two shapes that matter and they are pinned as what they
+///    actually are: `Value::as_u64()` is `None` for a negative and for any float, so
+///    they take the refusal arm, NOT the clamp. Pinning them as refusals is the point
+///    — a future "simplify" to `as_f64().unwrap_or(5.0) as u64` would silently accept
+///    both, inventing a count nobody sent on a metered API, and this is the case that
+///    reddens when that happens. The two rows catch DIFFERENT future regressions: a
+///    clamp re-written against `as_i64()` accepts `-5` (so the negative row reddens
+///    while the float row, still not an `i64`, stays green), and one re-written
+///    against `as_f64()` accepts `1.5` and rounds it.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn specstream_search_defaults_num_results_and_refuses_a_wrong_typed_one() {
@@ -445,23 +488,65 @@ async fn specstream_search_defaults_num_results_and_refuses_a_wrong_typed_one() 
     db.set_search_provider_api_key("specstream", "ss_test")
         .expect("store a key");
 
-    let server = mock_specstream(200, two_source_body()).await;
-    exec::specstream_search_at(
-        &db,
-        &json!({ "query": "rust lifetimes" }),
-        &mock_endpoint(&server),
-    )
-    .await
-    .expect("an absent num_results is legal — it is an optional parameter");
-    let body: serde_json::Value =
-        serde_json::from_slice(&server.received_requests().await.expect("recorded")[0].body)
-            .expect("a JSON request body");
-    let num = body["num"].as_u64().expect("`num` is an integer");
-    assert!(
-        (1..=20).contains(&num),
-        "an absent `num_results` sends an in-range default, never `0`; got {body}"
-    );
+    // (1) + (2) The DEFAULT, from both halves of the `None | Some(Value::Null)` arm.
+    // `json!({...})` cannot spell an explicit `Null` without `Value::Null` — a
+    // literal `null` in the macro DOES produce `Value::Null`, but spelling it as the
+    // variant keeps the intent visible next to the production pattern it exercises.
+    for (spelling, params) in [
+        ("absent", json!({ "query": "rust lifetimes" })),
+        (
+            "explicit `null`",
+            json!({ "query": "rust lifetimes", "num_results": serde_json::Value::Null }),
+        ),
+    ] {
+        let server = mock_specstream(200, two_source_body()).await;
+        exec::specstream_search_at(&db, &params, &mock_endpoint(&server))
+            .await
+            .unwrap_or_else(|e| panic!("a {spelling} `num_results` is legal: {e}"));
+        let body: serde_json::Value =
+            serde_json::from_slice(&server.received_requests().await.expect("recorded")[0].body)
+                .expect("a JSON request body");
+        assert_eq!(
+            body["num"],
+            json!(5),
+            "a {spelling} `num_results` sends the DEFAULT — exactly 5, not merely \
+             something inside the advertised range: the old range assertion stayed \
+             green with the default at 1 and with it at 20, and on a metered API the \
+             default is the count a person pays for without asking; got {body}"
+        );
+    }
 
+    // (3) REFUSED, not clamped: a negative and a float. `Value::as_u64()` is `None`
+    // for both, so neither reaches `clamp` — and both must refuse WITHOUT spending
+    // the metered call, which is what the empty-request assertion below is for.
+    for (spelling, sent) in [("a negative", json!(-5)), ("a float", json!(1.5))] {
+        let server = mock_specstream(200, two_source_body()).await;
+        let err = exec::specstream_search_at(
+            &db,
+            &json!({ "query": "rust lifetimes", "num_results": sent }),
+            &mock_endpoint(&server),
+        )
+        .await
+        .expect_err("`{spelling}` `num_results` is REFUSED, not clamped — see the case doc");
+
+        assert!(
+            err.to_string().contains("num_results"),
+            "and the refusal names the key (the shared helper's rule); got {err}"
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .expect("recorded")
+                .is_empty(),
+            "and a refused parameter sends NOTHING — a metered call must not happen \
+             on the way to saying the call was malformed; `{spelling}` reached the \
+             vendor"
+        );
+        assert_no_banned_substrings(&err.to_string(), "the wrong-typed-`num_results` refusal");
+    }
+
+    // The string, which is the shape the case started with: same arm, same refusal.
     let server = mock_specstream(200, two_source_body()).await;
     let err = exec::specstream_search_at(
         &db,
@@ -609,13 +694,27 @@ async fn specstream_search_answers_zero_results_rather_than_failing() {
         json!({ "data": { "request_id": "r", "query": "q", "took_ms": 9, "price_usd": 0.005, "sources": [] } }),
     )
     .await;
-    let result = exec::specstream_search_at(
-        &db,
-        &json!({ "query": "a query nothing matches" }),
-        &mock_endpoint(&server),
-    )
-    .await
-    .expect("an empty result set is an answer");
+    // THE FIXTURE QUERY IS INERT, and the `!text.contains("error")` assertion below
+    // only means anything while it stays that way. The zero-results sentence
+    // INTERPOLATES the caller's query into a backtick span
+    // ("no results from SpecStream for `{query}` — …"), so a query containing the word
+    // `error`, a backtick or a newline would make that assertion fail on the QUERY and
+    // not on the sentence — and, worse, a future edit that swapped this fixture for a
+    // livelier query would silently turn the assertion into one about a model's string.
+    // Pinned here so the dependency is stated where it can break, not discovered.
+    let query = "a query nothing matches";
+    for banned in ["error", "`", "\n"] {
+        assert!(
+            !query.contains(banned),
+            "this fixture query must stay INERT — the sentence wraps it in a backtick \
+             span, so `{banned}` in it would be what the assertion below is actually \
+             looking at; got {query:?}"
+        );
+    }
+    let result =
+        exec::specstream_search_at(&db, &json!({ "query": query }), &mock_endpoint(&server))
+            .await
+            .expect("an empty result set is an answer");
 
     assert!(!result.is_error, "zero results is NOT a failed tool result");
     assert_eq!(
@@ -674,6 +773,85 @@ async fn specstream_search_names_the_vendor_status_on_a_non_2xx() {
     assert_no_banned_substrings(&err.to_string(), "the vendor-status refusal");
 }
 
+/// A `NetError` becomes `Io`, never a mislabelled `Invalid` — the one `impl From`
+/// every transport failure funnels through, pinned from both directions of it.
+///
+/// WHY THIS CASE EXISTS. All ELEVEN `NetError` variants reach `HostToolError` through
+/// a single `impl From<NetError> for HostToolError` in `exec/search.rs`, and that impl
+/// is reachable ONLY by the `?` on `safe_fetch` — no test in the tree constructed one
+/// or observed one arriving. The module argues at length that `Io` is "its only honest
+/// arm" (`Invalid` would tell the model its own argument was wrong; `NotFound` would
+/// name a missing row), and until this case that argument was a docblock. Re-pointing
+/// the impl at `Invalid` — the plausible-looking "simplification", since a refused
+/// route does feel like a refusal — kept every existing case green, because the other
+/// cases assert the SENTENCE and every variant's sentence starts with the same
+/// provider prefix. Matching the VARIANT is the only thing that sees it.
+///
+/// WHY TWO VARIANTS AND NOT ELEVEN. The impl has ONE arm and does not match on the
+/// variant, so the mapping is a constant function: two inputs that both arrive as `Io`
+/// pin the whole thing, and the other nine (`Unresolved`, `BlockedAddress`,
+/// `TooManyRedirects`, `MissingRedirectLocation`, `TooLarge`, `Timeout`, `Cancelled`,
+/// `Http`, `Io`) would each need a live transport or a hostile network to reach — a
+/// DNS failure, a redirect chain, a 5 MB body — for no additional coverage of the
+/// mapping. The two chosen are the two reachable OFFLINE and deterministically through
+/// the test-only endpoint seam, and they are the two that fail BEFORE a socket opens,
+/// which is also the half a CI box can always reproduce.
+///
+/// WHY THE ENDPOINT ARGUMENT IS THE DOOR. `run` discards the type — `Inbound::
+/// HostToolResponse` carries a `String` — so the variant is unobservable through it.
+/// `specstream_search_at` returns the typed `HostToolError`, and the endpoint is its
+/// third parameter precisely so a case can point the fetch somewhere else; here
+/// somewhere else is somewhere un-parseable and somewhere refused.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn specstream_search_maps_a_net_error_to_io_and_not_to_a_refusal() {
+    let _lock = crate::test_support::env_lock();
+    let _env = clear_search_env();
+    let (_dir, db) = search_db("ht-verb-ss-neterr-").await;
+    // A well-formed key, so the call gets PAST the key gate and the header build, and
+    // the first thing that can fail is the fetch — the only producer of `NetError`.
+    db.set_search_provider_api_key("specstream", "ss_test")
+        .expect("store a key");
+
+    for (what, endpoint) in [
+        // `Url::parse` refuses it ⇒ `NetError::InvalidUrl`.
+        ("an un-parseable address", "not a url"),
+        // Parses, then the scheme guard refuses it ⇒ `NetError::DeniedScheme`.
+        ("a refused scheme", "ftp://x/"),
+    ] {
+        let err = exec::specstream_search_at(&db, &json!({ "query": "rust lifetimes" }), endpoint)
+            .await
+            .expect_err(&format!(
+                "`{what}` must fail the fetch, never answer with zero results"
+            ));
+
+        let message = match err {
+            crate::storage::HostToolError::Io { message } => message,
+            other => panic!(
+                "a `{what}` failed as {other:?}, and that is the WRONG arm: the \
+                 transport failed, the caller's argument did not. `Invalid` tells a \
+                 model to re-type a parameter it typed correctly; `NotFound` tells it \
+                 a row is missing. `exec/search.rs`'s `impl From<NetError>` argues \
+                 `Io` is the only honest arm — this is the case that holds it to that"
+            ),
+        };
+
+        assert!(
+            message.starts_with("[specstream] error: "),
+            "and the sentence keeps the crate's provider-error shape, so a Search \
+             transport failure sounds the same as any of the seven crate providers'; \
+             got {message}"
+        );
+        assert!(
+            !message.contains("no SpecStream API key"),
+            "and a transport failure is never mistaken for the CONFIG refusal — the \
+             two need opposite fixes (wait and retry, versus go configure something); \
+             got {message}"
+        );
+        assert_no_banned_substrings(&message, &format!("the {what} refusal"));
+    }
+}
+
 /// The metered cost rides the TEXT, because that is the half of the result that
 /// reaches a person through the model. It is deliberately NOT a `details` key —
 /// a fourth producer key is four coordinated edits in the frozen TS vocabulary, and
@@ -717,6 +895,118 @@ async fn specstream_search_reports_what_the_call_cost_in_the_text() {
     assert_no_banned_substrings(&text, "the cost sentence");
 }
 
+/// THE THIRD LEG OF THE PROXY LADDER, SEEN THROUGH THE VERB: `HTTPS_PROXY` reaches
+/// `FetchOpts.proxy`, and the request really does go out THROUGH the proxy.
+///
+/// WHY THIS CASE EXISTS AND THE `proxy_from_env` UNIT TESTS DO NOT COVER IT. That
+/// case (in `exec/search.rs`) proves the ladder RESOLVES; nothing proved the verb
+/// PASSED THE RESOLVED VALUE ON. Deleting `proxy: proxy_from_env()` and writing
+/// `proxy: None` kept every test in the tree green, and `None` is not a neutral
+/// value here: `safe_fetch`'s `else` arm is `builder.no_proxy()`, which ACTIVELY
+/// disables reqwest's own env/system proxy detection. So the missing line does not
+/// "fall back to the environment" — it sends a corporate-network user's search (and
+/// their bearer key) out DIRECTLY, on a network where direct egress is refused.
+/// Green on CI, wrong on the developer's machine: the class ADR 0121 names, in its
+/// worst shape, because the failure is invisible from the machine that has the bug.
+///
+/// THE SEAM, and why it works on loopback. Server A is the endpoint (passed through
+/// the test-only `specstream_search_at`); server B is what `HTTPS_PROXY` names. The
+/// assertion is that **B** is the server that saw a request, and A is the one that
+/// saw none. This is legal rather than an SSRF bypass for the reason the module
+/// header states: `safe_fetch` verifies a proxy address against the same blocklist
+/// (`resolve_and_verify_addrs` on the proxy host, before the client is even built)
+/// and loopback is DELIBERATELY admitted (ADR 0057), so `http://127.0.0.1:PORT`
+/// passes the guard exactly as the mock endpoint does. Nothing here weakens the
+/// guard; both addresses are ones it is designed to allow.
+///
+/// WHY THE MOCK ON B MATCHES ANYTHING AND ANSWERS 500. B is a proxy, not the vendor:
+/// reqwest sends an `http`-scheme proxy request whose URI is absolute
+/// (`POST http://127.0.0.1:PORT_A/v1/web-search`), so no `path` matcher is used —
+/// the mock accepts whatever arrives and answers 500. The 500 is deliberate and it
+/// is what makes the case robust: the verb's answer is then the vendor-status
+/// refusal, which is a SUCCESS PATH for this test (the request reached B, B answered,
+/// the verb formatted the answer). The assertion is about WHICH SERVER GOT THE
+/// BYTES, never about the verdict. Two counts are asserted — B exactly one, A zero —
+/// so neither a dropped proxy (B zero, A one) nor a mutation that breaks the fetch
+/// outright (both zero) can pass.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn specstream_search_routes_through_the_proxy_the_environment_names() {
+    let _lock = crate::test_support::env_lock();
+    let _env = clear_search_env();
+    let (_dir, db) = search_db("ht-verb-ss-proxy-").await;
+    db.set_search_provider_api_key("specstream", "ss_test")
+        .expect("store a key");
+
+    // A = the endpoint the verb is pointed at. Deliberately NO mounted mock: if the
+    // proxy leg is missing, the direct request arrives here with no mock to answer
+    // it, and A's recorded request count is still the evidence.
+    let endpoint_server = wiremock::MockServer::start().await;
+    // B = the proxy, from `HTTPS_PROXY`. Matches anything, answers 500.
+    let proxy_server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(500).set_body_string("not the vendor"))
+        .mount(&proxy_server)
+        .await;
+
+    let _proxy = set_search_env("HTTPS_PROXY", &proxy_server.uri());
+
+    let outcome = exec::specstream_search_at(
+        &db,
+        &json!({ "query": "rust lifetimes" }),
+        &mock_endpoint(&endpoint_server),
+    )
+    .await;
+    // Whatever the verb answers, the case is about the wire. A 500 from the mock is
+    // the expected answer; a transport error is also admissible if the proxy's
+    // answer is unusable. Neither is asserted — see the doc above.
+    let _ = outcome;
+
+    let via_proxy = proxy_server
+        .received_requests()
+        .await
+        .expect("the proxy records");
+    let direct = endpoint_server
+        .received_requests()
+        .await
+        .expect("the endpoint records");
+
+    assert_eq!(
+        via_proxy.len(),
+        1,
+        "the request went out THROUGH the proxy `HTTPS_PROXY` names — the proxy \
+         server saw {} request(s). A `proxy: None` in `FetchOpts` is not a fallback \
+         to the environment: `safe_fetch`'s `else` arm is `builder.no_proxy()`, which \
+         turns OFF reqwest's own env detection, so a dropped `proxy_from_env()` sends \
+         a corporate-network user's search and bearer key out directly",
+        via_proxy.len()
+    );
+    assert!(
+        direct.is_empty(),
+        "and the endpoint server saw NOTHING directly ({} request(s)) — the one \
+         request was the proxy hop, not a direct connect to the target; a direct \
+         connect is exactly what `no_proxy()` produces; got {direct:?}",
+        direct.len()
+    );
+
+    // And the bytes that reached the proxy are the verb's own body: the clamp, the
+    // `q` rename and the bearer header all survived the hop. This is what stops the
+    // case passing on some unrelated connection to B.
+    let body: serde_json::Value = serde_json::from_slice(&via_proxy[0].body)
+        .expect("the proxied request carries the verb's JSON body");
+    assert_eq!(
+        body["q"],
+        json!("rust lifetimes"),
+        "the proxied body is THIS verb's search body, not incidental traffic; got {body}"
+    );
+    assert_eq!(
+        body["num"],
+        json!(5),
+        "and it went out with the default count — the same request the direct case \
+         sends, one hop away; got {body}"
+    );
+}
+
 /// The Settings half, on the same door the user sees (the `mark_done` precedent):
 /// a verb the model is advertised that Settings cannot see cannot be disabled.
 #[tokio::test]
@@ -733,7 +1023,17 @@ async fn list_tools_advertises_specstream_search_to_settings() {
     // spelled `web_search` would leave `names.len()` at 19 + 9 and this list carrying
     // one name TWICE, so the checkbox list shows one row whose enabled-state is
     // ambiguous. Dedup length == length is the arm that catches it.
+    //
+    // THE SORT IS DONE HERE ON PURPOSE, and it is not redundant with the sort
+    // `list_tools` performs: `Vec::dedup` collapses ADJACENT equals only, so the
+    // length comparison above is a duplicate check solely while the input arrives
+    // sorted. Depending on the producer's sort is a pin with an undocumented expiry
+    // date — move or drop `names.sort()` in `commands/settings.rs` (a natural edit if
+    // the list ever stops being alphabetical, e.g. host tools first) and this assertion
+    // quietly becomes a no-op for a duplicate at non-adjacent positions. Sorting the
+    // copy first makes the check about DUPLICATES and not about somebody else's order.
     let mut deduped = names.clone();
+    deduped.sort();
     deduped.dedup();
     assert_eq!(
         deduped.len(),
