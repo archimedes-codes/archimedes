@@ -351,3 +351,48 @@ describe("safeUrlTransform", () => {
   });
 });
 
+
+describe("AgentMarkdown — the opt-in link resolver (release notes)", () => {
+  // The release-notes caller hands in a resolver that maps a relative path to its
+  // GitHub URL, or to `null` (render no anchor). These tests pin that the
+  // resolver sees REAL links only: a code span or a code block is never resolved.
+  const resolve = (dest: string): string | null =>
+    dest.startsWith("docs/") ? `https://github.com/acme/archimedes/blob/v1/${dest}` : dest;
+
+  it("resolves a real relative link through the supplied resolver", () => {
+    const { container } = render(
+      <AgentMarkdown text="See [the guide](docs/guide.md)." resolveLink={resolve} />,
+    );
+    const a = container.querySelector("a")!;
+    expect(a.getAttribute("href")).toBe("https://github.com/acme/archimedes/blob/v1/docs/guide.md");
+  });
+
+  it("leaves a link inside an inline code span exactly as written", () => {
+    const { container } = render(
+      <AgentMarkdown text="Write `[Guide](docs/guide.md)` here." resolveLink={resolve} />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("code")!.textContent).toBe("[Guide](docs/guide.md)");
+  });
+
+  it("leaves a link inside an indented code block exactly as written", () => {
+    const { container } = render(
+      <AgentMarkdown text={"Example:\n\n    [Guide](docs/guide.md)\n"} resolveLink={resolve} />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("[Guide](docs/guide.md)");
+  });
+
+  it("renders no anchor when the resolver answers null, keeping the words as text", () => {
+    const { container } = render(
+      <AgentMarkdown text="See [the guide](docs/guide.md)." resolveLink={() => null} />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("the guide");
+  });
+
+  it("keeps the default behaviour when no resolver is supplied (the transcript and artifacts)", () => {
+    const { container } = render(<AgentMarkdown text="See [the guide](docs/guide.md)." />);
+    expect(container.querySelector("a")!.getAttribute("href")).toBe("docs/guide.md");
+  });
+});

@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { IpcErrorLine } from "@/components/IpcErrorLine";
 import { relativeTimeFromInstant } from "@/lib/sessionTime";
-import { resolveReleaseNotesLinks } from "@/lib/releaseNotes";
+import { resolveReleaseNotesHref } from "@/lib/releaseNotes";
 import {
   SettingsBadge,
   SettingsDataRow,
@@ -138,11 +138,12 @@ function UpdateStatus({ phase }: { phase: Phase }): ReactElement | null {
             // SAME renderer the transcript and the Task artifact reader use — a
             // changelog's headings and lists read as a changelog. Capped and
             // scrolled, so a long body cannot push the install button off screen.
-            // Its relative links are resolved against the release's repository
-            // first: left alone they would open on this machine, not on GitHub.
+            // Its relative links resolve against the release's repository per link,
+            // so a code sample that merely LOOKS like a link is left as code.
             <div className="mt-2 max-h-64 overflow-y-auto">
               <AgentMarkdown
-                text={resolveReleaseNotesLinks(phase.notes, phase.releaseUrl)}
+                text={phase.notes}
+                resolveLink={(dest) => resolveReleaseNotesHref(dest, phase.releaseUrl)}
               />
             </div>
           ) : null}

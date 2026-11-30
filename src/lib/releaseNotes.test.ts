@@ -1,66 +1,65 @@
 import { describe, expect, it } from "vitest";
-import { resolveReleaseNotesLinks } from "./releaseNotes";
+import { resolveReleaseNotesHref } from "./releaseNotes";
 
 const RELEASE = "https://github.com/acme/archimedes/releases/tag/v0.2.0";
 
-describe("resolveReleaseNotesLinks", () => {
+/**
+ * The resolver answers ONE link destination at a time. It is called by the
+ * markdown renderer for real link nodes only, so a code span or a code block —
+ * which parses to no link at all — is never handed to it and cannot be rewritten.
+ * That boundary is the reason this is a per-href function and not a text pass.
+ */
+describe("resolveReleaseNotesHref", () => {
   it("resolves a relative file link against the release tag's tree on GitHub", () => {
-    expect(resolveReleaseNotesLinks("See [the guide](docs/guide.md).", RELEASE)).toBe(
-      "See [the guide](https://github.com/acme/archimedes/blob/v0.2.0/docs/guide.md).",
+    expect(resolveReleaseNotesHref("docs/guide.md", RELEASE)).toBe(
+      "https://github.com/acme/archimedes/blob/v0.2.0/docs/guide.md",
     );
   });
 
-  it("resolves a root-relative link against the repository's GitHub root", () => {
-    expect(resolveReleaseNotesLinks("[wiki](/acme/archimedes/wiki)", RELEASE)).toBe(
-      "[wiki](https://github.com/acme/archimedes/wiki)",
+  it("resolves a root-relative link against the GitHub host", () => {
+    expect(resolveReleaseNotesHref("/acme/archimedes/wiki", RELEASE)).toBe(
+      "https://github.com/acme/archimedes/wiki",
+    );
+  });
+
+  it("keeps a relative link's fragment when it resolves", () => {
+    expect(resolveReleaseNotesHref("docs/guide.md#setup", RELEASE)).toBe(
+      "https://github.com/acme/archimedes/blob/v0.2.0/docs/guide.md#setup",
     );
   });
 
   it("leaves an absolute http(s) link exactly as written", () => {
-    const text = "[changes](https://example.com/changelog)";
-    expect(resolveReleaseNotesLinks(text, RELEASE)).toBe(text);
+    expect(resolveReleaseNotesHref("https://example.com/changelog", RELEASE)).toBe(
+      "https://example.com/changelog",
+    );
   });
 
   it("leaves a mailto link exactly as written", () => {
-    const text = "[mail](mailto:dev@example.com)";
-    expect(resolveReleaseNotesLinks(text, RELEASE)).toBe(text);
+    expect(resolveReleaseNotesHref("mailto:dev@example.com", RELEASE)).toBe(
+      "mailto:dev@example.com",
+    );
   });
 
   it("leaves a fragment-only link alone, since it names no file to resolve", () => {
-    const text = "[up](#what-changed)";
-    expect(resolveReleaseNotesLinks(text, RELEASE)).toBe(text);
+    expect(resolveReleaseNotesHref("#what-changed", RELEASE)).toBe("#what-changed");
   });
 
-  it("keeps a relative link's fragment when it resolves", () => {
-    expect(resolveReleaseNotesLinks("[s](docs/guide.md#setup)", RELEASE)).toBe(
-      "[s](https://github.com/acme/archimedes/blob/v0.2.0/docs/guide.md#setup)",
-    );
+  it("leaves a protocol-relative link alone", () => {
+    expect(resolveReleaseNotesHref("//example.com/x", RELEASE)).toBe("//example.com/x");
   });
 
-  it("does not touch link-looking text inside a code fence", () => {
-    const text = "```md\n[guide](docs/guide.md)\n```";
-    expect(resolveReleaseNotesLinks(text, RELEASE)).toBe(text);
-  });
-
-  it("reduces a relative link to its label when there is no release URL to resolve against", () => {
-    // Nothing on this machine can answer a repo path, so a live anchor here would
-    // open a local file. The words survive; the link does not.
-    expect(resolveReleaseNotesLinks("See [the guide](docs/guide.md).", null)).toBe(
-      "See the guide.",
-    );
-  });
-
-  it("keeps absolute links when there is no release URL", () => {
-    const text = "[changes](https://example.com/changelog)";
-    expect(resolveReleaseNotesLinks(text, null)).toBe(text);
-  });
-
-  it("reduces a relative link to its label when the release is not a GitHub release page", () => {
+  it("returns null for a relative link when there is no GitHub release to resolve against", () => {
+    // Null means "render no anchor": nothing on this machine can answer a repo
+    // path, and a live link here would open a local file.
+    expect(resolveReleaseNotesHref("docs/guide.md", null)).toBeNull();
     expect(
-      resolveReleaseNotesLinks(
-        "[guide](docs/guide.md)",
-        "https://releases.example.com/v0.2.0",
-      ),
-    ).toBe("guide");
+      resolveReleaseNotesHref("docs/guide.md", "https://releases.example.com/v0.2.0"),
+    ).toBeNull();
+  });
+
+  it("still passes an absolute link through when there is no release to resolve against", () => {
+    expect(resolveReleaseNotesHref("https://example.com/changelog", null)).toBe(
+      "https://example.com/changelog",
+    );
   });
 });

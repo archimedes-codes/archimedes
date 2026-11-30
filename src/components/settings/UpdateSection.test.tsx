@@ -514,6 +514,23 @@ describe("UpdateSection — the automatic-check row, the last-checked line, and 
     ).toBe("https://example.com/changelog");
   });
 
+  it("leaves a link-shaped code sample in the release notes as code, not a rewritten link", async () => {
+    // The reviewer's case: a release that documents its own link syntax. The code
+    // sample must be shown exactly as written, with no GitHub URL substituted in.
+    mockedCheck.mockResolvedValue({
+      ...AVAILABLE,
+      notes: "Write `[Guide](docs/guide.md)` to link a file.",
+      releaseUrl: "https://github.com/acme/archimedes/releases/tag/v0.2.0",
+    });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+
+    expect(screen.queryByRole("link", { name: "Guide" })).toBeNull();
+    expect(screen.getByText("[Guide](docs/guide.md)").tagName).toBe("CODE");
+  });
+
   it("leaves a relative link inert when the release has no repository to resolve it against", async () => {
     mockedCheck.mockResolvedValue({
       ...AVAILABLE,
