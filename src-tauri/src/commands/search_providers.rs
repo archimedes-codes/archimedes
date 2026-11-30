@@ -40,16 +40,19 @@
 //! the precedence, and this layer only REPORTS the environment so the UI can tell
 //! the truth about it.
 //!
-//! # WHY THE PROVIDER ID LIVES HERE
+//! # WHY THE PROVIDER ID IS NOT OWNED HERE
 //!
 //! Storage is keyed by the CALLER's `provider_id` string and holds no enum of known
 //! providers — that is Task 1's design, so a second desktop-owned provider costs a
 //! row and not a table. But the Settings row needs to render `configured: false` for
 //! a provider with no row, which a pure read of the table cannot say (absence of a
-//! row is all it has). So the list of desktop-owned providers is this layer's, and
-//! it is one `const`. It is a hand-copy of the id `exec/search.rs` spells inline at
-//! its `Db::search_provider_api_key(&reader, "specstream")` call; `specstream` is
-//! pinned by name in the tests below so a rename on either side reddens something.
+//! row is all it has). So the LIST of desktop-owned providers is this layer's. The
+//! ID, however, is the verb's: [`SPECSTREAM_PROVIDER_ID`] is an alias for
+//! `crate::agent::host_tools::SPECSTREAM_PROVIDER_ID`, the const
+//! `exec/search.rs` looks the credential up under. It used to be a hand-copy of that
+//! spelling, and the test that claimed to guard it only asserted the copy equalled a
+//! literal re-typed into the test — green through a rename of every verb literal,
+//! which is the drift it existed to refuse. One const, one spelling.
 
 use std::sync::Arc;
 
@@ -59,16 +62,24 @@ use tauri::State;
 use crate::agent::SettingsError;
 use crate::storage::Db;
 
-/// The one desktop-owned Search provider whose key this surface reads and writes —
-/// the id `agent/host_tools/exec/search.rs` reads the credential under, spelled once
-/// here so the Settings row and the verb cannot drift (pinned by
-/// `the_provider_id_spells_what_the_verb_reads`).
+/// The one desktop-owned Search provider whose key this surface reads and writes.
 ///
-/// A `const` and not an enum: storage keys on the caller's string and holds no
-/// provider vocabulary, which is Task 1's design, and a second desktop-owned provider
-/// is one row plus one entry in [`DESKTOP_OWNED_SEARCH_PROVIDERS`] — no table, no
-/// migration, no crate release (ADR 0121).
-pub const SPECSTREAM_PROVIDER_ID: &str = "specstream";
+/// NOT declared here any more — it is `crate::agent::host_tools::SPECSTREAM_PROVIDER_ID`,
+/// the verb's own const, re-exported at [`host_tools`] and named here. This used to be a
+/// second owner of the spelling: a `pub const` beside five literals in the verb, joined
+/// only by a test asserting the const equalled a literal typed into the test — a pin that
+/// stayed green when all five verb literals were renamed, while the Settings row went on
+/// writing under `specstream` and the verb answered "no API key configured". One const,
+/// named at every site, makes that drift unrepresentable. `exec/search.rs`'s docblock on
+/// the const carries the layering argument for why it lives with the verb.
+///
+/// A `const` and not an enum either way: storage keys on the caller's string and holds no
+/// provider vocabulary, which is Task 1's design, and a second desktop-owned provider is
+/// one row plus one entry in [`DESKTOP_OWNED_SEARCH_PROVIDERS`] — no table, no migration,
+/// no crate release (ADR 0121).
+///
+/// [`host_tools`]: crate::agent::host_tools
+pub const SPECSTREAM_PROVIDER_ID: &str = crate::agent::host_tools::SPECSTREAM_PROVIDER_ID;
 
 /// Every provider whose key is desktop-owned, i.e. every provider this read must
 /// ANSWER FOR even when it has no row.
@@ -521,11 +532,13 @@ mod tests {
 
     #[test]
     fn the_provider_id_spells_what_the_verb_reads() {
-        // The two spellings of the id must agree: `exec/search.rs` reads
-        // `Db::search_provider_api_key(&reader, "specstream")` and this layer writes
-        // and reports under [`SPECSTREAM_PROVIDER_ID`]. A rename on one side would
-        // make the Settings row configure a key nothing reads — a green suite, a dead
-        // verb, and the sentence the user reads pointing at the wrong door.
+        // The id is ONE const now — `crate::agent::host_tools::SPECSTREAM_PROVIDER_ID`,
+        // which the verb looks the credential up under and this layer writes and reports
+        // under — so a rename on either side is unrepresentable rather than a drift to
+        // detect. What this test still earns is the VALUE: the string is the primary key
+        // of a persisted row AND the `providerId` on the IPC wire AND the `details.provider`
+        // badge a Session's transcript rows already carry, so changing it silently
+        // orphans every stored key. Renaming the const's value reddens HERE.
         assert_eq!(SPECSTREAM_PROVIDER_ID, "specstream");
     }
 }

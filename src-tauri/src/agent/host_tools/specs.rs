@@ -223,8 +223,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         // `query` is OUR public name for the argument and the vendor's field is `q`;
         // the mapping lives in `super::exec::search`, so the model never learns the
         // vendor's spelling and a future provider with a different one costs no prompt.
-        // `num_results` is advertised 1 to 20 and the executor CLAMPS to that range —
-        // the advertised bound and the sent bound are one decision in one file, because
+        // `num_results` is advertised 1 to 20 and the executor ENFORCES that pair: a
+        // `u64` outside it is CLAMPED, and a value `serde_json` cannot read as a `u64`
+        // (a negative, a float, a non-number) is REFUSED naming the key — the model-facing
+        // description stays "1 to 20" because both arms keep the advertised bound true.
+        // The advertised bound and the sent bound are one decision in one file, because
         // a vendor whose own bounds are 1..100 (GET) or unstated (POST body) is not a
         // bound this tool should forward a model's typo into.
         ToolSpec {

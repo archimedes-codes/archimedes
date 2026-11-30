@@ -1672,8 +1672,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
 -- registers, not a row in this database.
 CREATE TABLE IF NOT EXISTS search_provider_keys (
     provider_id TEXT PRIMARY KEY,
-    api_key     TEXT NOT NULL,
-    updated_at  INTEGER NOT NULL
+    api_key     TEXT NOT NULL
 );
 "#;
 

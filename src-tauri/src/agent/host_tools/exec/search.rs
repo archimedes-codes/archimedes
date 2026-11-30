@@ -65,6 +65,18 @@
 //! threading a token here means a new parameter on `exec::run`, and `router.rs` — the
 //! only caller — is size-ratcheted at its recorded figure with zero headroom.
 //!
+//! One verb test in the mirror child,
+//! `agent::host_tools::tests::search::specstream_search_with_a_stored_key_gets_past_the_key_gate`,
+//! spends this budget on PURPOSE and against the REAL endpoint: it points at
+//! `SPECSTREAM_SEARCH_URL` rather than a `wiremock` because its subject is which gate
+//! the call stopped at (the key gate, or the vendor's), and only the shipped constant
+//! can answer that. It accepts `Ok` or `Err` and requires only that the sentence is not
+//! the config refusal, so it cannot fail on the network — but on a host that resolves
+//! DNS while blackholing TCP it costs `safe_fetch`'s 10 s `CONNECT_TIMEOUT`, and it is
+//! the ONLY non-ignored test in the lib suite that makes a live public egress call. A
+//! slow suite with that one test at the top of the timing list is the clock, not a
+//! flake.
+//!
 //! # The proxy: two legs of the crate's ladder, and why the third is missing
 //!
 //! The crate resolves a web proxy as `HTTPS_PROXY` → `HTTP_PROXY` → `settings.proxy`
@@ -95,7 +107,9 @@ use tokio_util::sync::CancellationToken;
 use super::{missing, req_str, to_details, with_board_deadline};
 use crate::agent::tools::ToolResult;
 use crate::agent::web::net::{safe_fetch, FetchOpts, NetError};
-use crate::agent::web::providers::common::{format_http_error, format_provider_error};
+use crate::agent::web::providers::common::{
+    clean_snippet, format_http_error, format_provider_error, truncate_results,
+};
 use crate::agent::web::providers::types::SearchResultItem;
 use crate::storage::{Db, HostToolError};
 
@@ -103,9 +117,45 @@ use crate::storage::{Db, HostToolError};
 /// header's SSRF section. Verified against the vendor's own OpenAPI at plan time:
 /// `POST /v1/web-search` (`operationId: webSearchPost`) is preferred over the GET
 /// twin because the question then never appears in an address.
+///
+/// Pinned by a literal in the inline test below, because the SSRF stance argued above
+/// is otherwise a docblock and nothing else.
 const SPECSTREAM_SEARCH_URL: &str = "https://api.specstream.ai/v1/web-search";
 
-/// The advertised range, and the clamp, in one place.
+/// The provider id: the storage key this verb fetches its credential under, and the id
+/// the Settings row writes under. **The single owner of that spelling in Rust.**
+///
+/// WHY IT IS HERE. This string used to live twice — five literals in this file, plus
+/// `pub const SPECSTREAM_PROVIDER_ID` in `commands/search_providers.rs` — and the test
+/// joining them asserted the const equalled a literal re-typed into the test, which
+/// survives renaming all five literals here while the Settings row keeps writing under
+/// `specstream`: a configured provider that then refuses with "no API key configured".
+/// One `const`, named at every site, makes that drift unrepresentable instead of
+/// tested-for.
+///
+/// WHY THIS HOME IS LEGAL. Production `agent/` code names `crate::commands::` ZERO
+/// times (measured: the tree's only three hits are inside `#[cfg(test)]` regions), so
+/// the verb cannot name the IPC layer's const, and the reverse edge is the ordinary one
+/// — `commands/settings.rs` already names
+/// `crate::agent::host_tools::host_tool_specs()` to build the very tool list this verb
+/// appears in. `commands/search_providers.rs` reaching the same module is that edge.
+/// The path it spells is `crate::agent::host_tools::SPECSTREAM_PROVIDER_ID`, one
+/// `pub(crate) use` hop in `host_tools/mod.rs` — the hop that file ALREADY carries for
+/// `exec::run`, for the identical reason: `exec` is a private module and the crate's
+/// other half needs two of its names.
+///
+/// Two homes were rejected. `storage/db/search_providers.rs` is nameable by both layers
+/// but its own header states it holds NO provider vocabulary — "keyed by the CALLER's
+/// `provider_id` string and nothing else" — and a provider-name const there would make
+/// that false. `config.rs` is the leaf both depend on but owns the settings DOCUMENT,
+/// and this id is not a settings field.
+///
+/// The id is a `const` and not an enum for Task 1's reason: a second desktop-owned
+/// provider is one row plus one entry in the Settings layer's list, not a table, a
+/// migration or a crate release (ADR 0121).
+pub(crate) const SPECSTREAM_PROVIDER_ID: &str = "specstream";
+
+/// The advertised range, and the bound, in one place.
 ///
 /// The spec in `host_tools/specs.rs` tells the model "1 to 20" and nothing outside
 /// that range may leave this process. The vendor's GET documentation says 1..100
@@ -113,6 +163,17 @@ const SPECSTREAM_SEARCH_URL: &str = "https://api.specstream.ai/v1/web-search";
 /// narrower pair is OURS — an advertised bound the executor does not enforce is a
 /// prompt that lies, and `0` in particular is not "zero results" but an unspecified
 /// request on a metered API.
+///
+/// HOW the range is enforced, stated precisely because "clamped" alone is not what the
+/// code does: a value `serde_json` cannot read as a `u64` is REFUSED, and only a `u64`
+/// is CLAMPED. A negative, a float and a non-number all fail `Value::as_u64()` and take
+/// the refusal arm naming the key ([`missing_count`]); `0` and `50` are genuine `u64`s
+/// and take the clamp. That split is deliberate — `50` is a count the model did send and
+/// simply asked too many of, while `1.5` is a mis-typed count and rounding it would
+/// invent a number nobody sent — but either way the process sends nothing outside
+/// `MIN_RESULTS..=MAX_RESULTS`, which is the invariant the spec's sentence promises.
+/// The same bound then applies to the ANSWER (`SpecStreamPage::results`), so a vendor
+/// that ignores `num` cannot over-deliver into a transcript row either.
 const MIN_RESULTS: u64 = 1;
 const MAX_RESULTS: u64 = 20;
 
@@ -187,7 +248,7 @@ async fn specstream_search_inner(
             None => {
                 let reader = db.clone();
                 let stored = tokio::task::spawn_blocking(move || {
-                    Db::search_provider_api_key(&reader, "specstream")
+                    Db::search_provider_api_key(&reader, SPECSTREAM_PROVIDER_ID)
                 })
                 .await
                 .map_err(|e| HostToolError::Io {
@@ -208,12 +269,22 @@ async fn specstream_search_inner(
             });
         };
 
-        // ── 2. The count, clamped to what the spec advertises ───────────────
+        // ── 2. The count: `u64` values are CLAMPED, anything else is REFUSED ─────
+        //
+        // What the code actually does, stated because the advertised bound and the
+        // enforced one must be describable in one sentence: `Value::as_u64()` is `None`
+        // for a negative, for any float and for a non-number, so `-5` and `1.5` land in
+        // the REFUSAL arm, not the clamp. Only a genuine `u64` reaches `clamp`. That
+        // asymmetry is deliberate — a float is a model that mis-typed a count, and
+        // quietly rounding it invents a number nobody sent on a metered API, while `50`
+        // is a number the model did send and simply asked for too many of. The spec in
+        // `host_tools/specs.rs` advertises "1 to 20" and the sentence below states the
+        // same pair, so a refusal is never about a bound the model was not told.
         let num_results = match params.get("num_results") {
             None | Some(Value::Null) => 5,
             Some(v) => v
                 .as_u64()
-                .ok_or_else(|| missing("num_results"))?
+                .ok_or_else(|| missing_count("num_results"))?
                 .clamp(MIN_RESULTS, MAX_RESULTS),
         };
 
@@ -275,11 +346,16 @@ async fn specstream_search_inner(
         let body_str = String::from_utf8_lossy(&outcome.body);
         let page = parse_specstream(&body_str)?;
 
+        // THE RESPONSE IS BOUNDED TOO, and not only by the request above. `num_results`
+        // is the number the clamp sent and the number the vendor is asked to honour; if
+        // it sends more, `results()` has already cut them (see its docblock for the
+        // transcript-row argument and the six crate providers that do the same).
+        let results = page.results(num_results as usize);
+
         // ZERO RESULTS IS AN ANSWER. The repo's own rule (`board.rs`: an absent card is
         // `Ok`, because an `is_error` result invites the model to retry the same call),
         // and here the rule costs real money — a metered call that legitimately found
         // nothing must not be re-spent chasing a failure that never happened.
-        let results = page.results();
         let mut details = to_details("results", &results)?;
         let obj = details
             .as_object_mut()
@@ -287,7 +363,7 @@ async fn specstream_search_inner(
         // EXACTLY three keys. No `responseId` (this process cannot back one) and no
         // `priceUsd` (a fourth producer key is four edits plus a length pin, and a cost
         // a user is told about needs no renderer — it rides the text below).
-        obj.insert("provider".to_string(), json!("specstream"));
+        obj.insert("provider".to_string(), json!(SPECSTREAM_PROVIDER_ID));
         obj.insert("resultCount".to_string(), json!(results.len()));
 
         if results.is_empty() {
@@ -323,6 +399,28 @@ async fn specstream_search_inner(
         Ok(ToolResult::ok_text(text, Some(details)))
     })
     .await
+}
+
+/// The count parameter's refusal, and why it is not [`missing`].
+///
+/// `missing` says "missing or invalid `{key}` **string**" — true of every parameter the
+/// board verbs take, and WRONG of this one. A model that sent `num_results: 1.5` and
+/// got told its *string* was invalid will go and "fix" the type of a parameter that was
+/// already numeric, which is a refusal that sends the fix in the wrong direction. What
+/// the shared helper exists to guarantee is kept: the sentence NAMES THE KEY. What is
+/// dropped is the noun that mis-describes it, and the advertised range is restated so
+/// the model has something to aim at rather than a second guess.
+///
+/// Local to this verb because `missing` lives in `exec/mod.rs` above the split and its
+/// other six callers all genuinely take strings; a sibling that only this arm uses does
+/// not belong above them.
+fn missing_count(key: &str) -> HostToolError {
+    HostToolError::Invalid {
+        message: format!(
+            "missing or invalid `{key}` number — send a whole number from {MIN_RESULTS} to \
+             {MAX_RESULTS}"
+        ),
+    }
 }
 
 /// The two env legs of the crate's proxy ladder — `HTTPS_PROXY` then `HTTP_PROXY`,
@@ -374,25 +472,54 @@ struct SpecStreamSource {
 }
 
 impl SpecStreamPage {
-    /// Map to the CRATE's `SearchResultItem` rather than a local twin.
+    /// Map to the CRATE's `SearchResultItem`, BOUNDED to `limit`, rather than to a
+    /// local twin.
     ///
     /// That type owns the `publishedDate` rename and its `skip_serializing_if`, so
     /// `details.results` is the SAME shape the engine's own `web_search` puts there —
     /// one owner, one frontend reader, and a whitespace-only `published` is omitted
     /// rather than shipped as `"   "` (the `.filter` guard `tavily.rs` / `keenable.rs`
     /// both carry, for the same reason: an empty date renders an empty chip).
-    fn results(&self) -> Vec<SearchResultItem> {
-        self.sources
+    ///
+    /// THE BOUND IS PART OF THE MAPPING, which is why it is a parameter and not a line
+    /// at the call site: `num` and `compact` are what we ASKED for, and a vendor that
+    /// ignores them answers with what it likes — `safe_fetch`'s only ceiling is a 5 MB
+    /// body, and without a bound that body becomes the tool result, `details.results`,
+    /// and a persisted transcript row verbatim. `vendor_error_sentence`'s own docblock
+    /// refuses that on the ERROR path ("a 5 KB body must not become a 5 KB transcript
+    /// row"); the success path, far likelier, had no equivalent until this line. Every
+    /// crate provider bounds its own answer after parsing — `truncate_results` at
+    /// `brave.rs:143`, `tavily.rs`, `duckduckgo.rs:149`, `searxng.rs`, `perplexity.rs:153`,
+    /// `keenable.rs:180` — so the helper is the crate's, the limit is the same number the
+    /// request asked for, and nothing about the frozen `details` shape changes (a bounded
+    /// array is still the `results` key; no fifth key, no `responseId`).
+    ///
+    /// THE SNIPPET GOES THROUGH THE CRATE'S `clean_snippet`, and that is the choice
+    /// this verb had to make rather than inherit. Four of the seven providers do
+    /// (`brave.rs:70`, `tavily.rs:64`, `duckduckgo.rs`, `searxng.rs:66`); `keenable.rs`
+    /// skips it and SAYS WHY — its snippets are Markdown and the helper's whitespace
+    /// collapse destroys a Markdown table. This vendor's documented `compact` payload is
+    /// "one best-matching snippet per source", a SERP-shaped string, and nothing in the
+    /// OpenAPI or the integration research claims Markdown in it, so the SERP majority
+    /// is the right precedent: a snippet carrying `<b>` tags or `&amp;` arrives CLEAN at
+    /// a ReactMarkdown renderer instead of arriving as markup, which is the whole reason
+    /// the helper exists. If a future probe shows Markdown here, this is the sentence to
+    /// overturn and the `keenable.rs:6` deviation guard is the pattern to copy.
+    fn results(&self, limit: usize) -> Vec<SearchResultItem> {
+        let mut results: Vec<SearchResultItem> = self
+            .sources
             .as_deref()
             .unwrap_or_default()
             .iter()
             .map(|s| SearchResultItem {
                 title: s.title.clone(),
                 url: s.url.clone(),
-                snippet: s.snippet.clone(),
+                snippet: clean_snippet(&s.snippet),
                 published_date: s.published.clone().filter(|v| !v.trim().is_empty()),
             })
-            .collect()
+            .collect();
+        truncate_results(&mut results, limit);
+        results
     }
 
     /// The cost sentence, or `None` when the vendor sent no figure or sent `0`.
@@ -410,14 +537,35 @@ impl SpecStreamPage {
 }
 
 /// Parse the envelope, with the crate's provider-error sentence on a failure.
+///
+/// A `data` object that is MISSING or `null` is an ERROR and not an empty page. The
+/// two are not the same fact and only one of them is about the web: `sources: []` is
+/// what a search that ran and found nothing looks like, while an envelope with no
+/// `data` at all is the vendor (or a proxy answering for it) speaking a shape this
+/// struct has never seen. Folding the second into the first was the original defect —
+/// `{}`, `{"data":null}` and a `{"error":{…}}` body on a `200` all answered
+/// `results = 0`, and because a zero-result answer is `Ok` by the rule below the verb
+/// told the model "the search ran and found nothing" about a response it had not
+/// parsed. A model relays that as a fact about the web, and it is a fact this process
+/// has no evidence for — on a metered call, moreover, one the person paid for.
+///
+/// `sources` itself stays OPTIONAL: an omitted `sources` on a present `data` is a
+/// legitimate empty page, and an empty page is an answer (`board.rs`'s rule, restated
+/// at the call site — an `is_error` there invites a retry that re-spends the money).
 fn parse_specstream(body: &str) -> Result<SpecStreamPage, HostToolError> {
     let parsed: SpecStreamResponse = serde_json::from_str(body).map_err(|e| HostToolError::Io {
-        message: format_provider_error("specstream", e.to_string()),
+        message: format_provider_error(SPECSTREAM_PROVIDER_ID, e.to_string()),
     })?;
-    Ok(parsed.data.unwrap_or(SpecStreamPage {
-        sources: None,
-        price_usd: None,
-    }))
+    let Some(data) = parsed.data else {
+        return Err(HostToolError::Io {
+            message: format_provider_error(
+                SPECSTREAM_PROVIDER_ID,
+                "the response carried no `data` object — the envelope did not match the \
+                 vendor's documented shape",
+            ),
+        });
+    };
+    Ok(data)
 }
 
 /// The non-2xx sentence: the crate's `[specstream] error: HTTP {status}` shape, with
@@ -433,7 +581,7 @@ fn parse_specstream(body: &str) -> Result<SpecStreamPage, HostToolError> {
 /// so an error path that pasted a whole large body into a tool result would be a
 /// second defect wearing the first one's clothes.
 fn vendor_error_sentence(status: u16, body: &[u8]) -> String {
-    let head = format_http_error("specstream", status);
+    let head = format_http_error(SPECSTREAM_PROVIDER_ID, status);
     let text = String::from_utf8_lossy(body).trim().to_string();
     if text.is_empty() {
         return head;
@@ -463,7 +611,7 @@ fn vendor_error_sentence(status: u16, body: &[u8]) -> String {
 impl From<NetError> for HostToolError {
     fn from(e: NetError) -> Self {
         HostToolError::Io {
-            message: format_provider_error("specstream", e),
+            message: format_provider_error(SPECSTREAM_PROVIDER_ID, e),
         }
     }
 }
@@ -559,6 +707,198 @@ mod tests {
             None,
             "a whitespace-only value is ABSENT — forwarding it would make `safe_fetch` \
              fail on an unparseable proxy URL instead of going without one"
+        );
+    }
+
+    /// A `200` whose envelope carries NO `data` object is an ERROR, and a `data`
+    /// object with no `sources` is still the zero-results ANSWER.
+    ///
+    /// THE MUTATION THIS EXISTS FOR: `data.unwrap_or_default()`, which makes all four
+    /// unreadable envelopes below answer `results = 0` — indistinguishable from a
+    /// search that ran and found nothing. On a metered, paid-for call that is the
+    /// worst possible answer to be wrong about, because `is_error: false` is what tells
+    /// the model to relay it as a FACT ABOUT THE WEB ("I searched, there is nothing")
+    /// instead of a failure it must not repeat. The four bodies here are the shapes
+    /// measured to produce that false answer: `{}`, `{"data":null}`, a vendor error
+    /// envelope, and a `data` whose fields are simply absent.
+    ///
+    /// The other half of the assertion is the boundary that must NOT move: an omitted
+    /// or empty `sources` is a legitimate empty page, and the repo's rule (`board.rs`,
+    /// restated at the call site) is that a metered call that genuinely found nothing
+    /// answers `Ok` — an `is_error` there invites a retry that spends the money twice.
+    #[test]
+    fn an_envelope_with_no_data_object_is_an_error_and_an_empty_page_is_not() {
+        // (a) NO `data` ⇒ Err, naming the provider and the missing object.
+        for envelope in [
+            "{}",
+            r#"{"data":null}"#,
+            r#"{"error":{"code":"payment_required","message":"no payment method"}}"#,
+            r#"{"request_id":"req_1","query":"q","took_ms":412}"#,
+        ] {
+            let err = match parse_specstream(envelope) {
+                Ok(page) => panic!(
+                    "`{envelope}` answered with {} result(s) instead of failing — that \
+                     is the false \"the search found nothing\" on a paid-for call; the \
+                     envelope never matched the vendor's shape",
+                    page.results(20).len()
+                ),
+                Err(e) => e,
+            };
+            let sentence = err.to_string();
+            assert!(
+                sentence.contains("[specstream] error:"),
+                "the failure keeps the crate's provider-error shape so a Search failure \
+                 sounds the same whichever provider produced it; got {sentence}"
+            );
+            assert!(
+                sentence.contains("no `data` object"),
+                "and it NAMES the missing object — `malformed response` alone sends a \
+                 model to the vendor's status page instead of to the shape mismatch; \
+                 got {sentence}"
+            );
+            // The model-facing-sentence ban (`read` / `subagent`), checked HERE because
+            // the mirror child's helper is private to its own file and this sentence
+            // escapes this module the same way any other tool result does.
+            for banned in ["read", "subagent"] {
+                assert!(
+                    !sentence.contains(banned),
+                    "the refusal contains `{banned}`; got {sentence}"
+                );
+            }
+        }
+
+        // (b) A page WITH `data` and no sources is an ANSWER, not a failure.
+        for envelope in [
+            r#"{"data":{"sources":[]}}"#,
+            r#"{"data":{}}"#,
+            r#"{"data":{"price_usd":0.005,"request_id":"req_1"}}"#,
+        ] {
+            let page = parse_specstream(envelope)
+                .unwrap_or_else(|e| panic!("`{envelope}` is an empty page: {e}"));
+            assert!(
+                page.results(20).is_empty(),
+                "`{envelope}` maps to zero results — an omitted `sources` is NOT an \
+                 error, so a metered zero-hit search stays the answer the repo's rule \
+                 says it is"
+            );
+        }
+        // And the cost figure survives the empty page, because the sentence that says
+        // "nothing was found" is exactly where "and it still cost you" belongs.
+        assert!(
+            parse_specstream(r#"{"data":{"sources":[],"price_usd":0.005}}"#)
+                .expect("an empty page parses")
+                .price_line()
+                .is_some(),
+            "a zero-result page that reports a price still says so"
+        );
+    }
+
+    /// The refusal's own wording, checked against the ban at the top of this file.
+    ///
+    /// A tool result reaches the model exactly as a spec does, and the mirror child's
+    /// `assert_no_banned_substrings` is private to its own file, so a sentence that
+    /// leaves this module gets measured HERE.
+    #[test]
+    fn the_count_refusal_names_the_key_and_never_calls_it_a_string() {
+        let sentence = missing_count("num_results").to_string();
+        assert!(
+            sentence.contains("num_results"),
+            "the shared helper's whole purpose is that the refusal NAMES the key; got \
+             {sentence}"
+        );
+        assert!(
+            !sentence.contains("string"),
+            "and it does NOT call a NUMBER a string — `missing`'s wording is right for \
+             the six board verbs, whose parameters all genuinely are strings, and wrong \
+             here: a model told its `num_results` string is invalid goes and re-types a \
+             parameter that was already numeric; got {sentence}"
+        );
+        for banned in ["read", "subagent"] {
+            assert!(
+                !sentence.contains(banned),
+                "the refusal contains `{banned}`; got {sentence}"
+            );
+        }
+    }
+
+    /// A vendor that over-delivers is TRUNCATED, and a snippet that arrives as markup
+    /// arrives CLEAN.
+    ///
+    /// The two halves of the response-side bound, both unreachable through `run`
+    /// because no mock need over-deliver for the verb to answer correctly — so this
+    /// asserts the mapping itself. The truncation is the crate's `truncate_results`,
+    /// the same call every crate provider makes after parsing; the cleaning is the
+    /// crate's `clean_snippet`, which four of the seven run their snippets through and
+    /// which `keenable.rs` alone skips (Markdown) after saying so.
+    #[test]
+    fn an_over_delivering_page_is_cut_to_the_limit_and_its_snippets_are_cleaned() {
+        let sources: Vec<serde_json::Value> = (0..30)
+            .map(|i| {
+                json!({
+                    "url": format!("https://example.dev/{i}"),
+                    "title": format!("Title {i}"),
+                    "snippet": format!("  a <b>bold</b> &amp; entity'd snippet {i}  ")
+                })
+            })
+            .collect();
+        let page = parse_specstream(&json!({ "data": { "sources": sources } }).to_string())
+            .expect("a page with 30 sources parses");
+
+        // (a) The COUNT is bounded by what the request asked for, not by what arrived.
+        assert_eq!(
+            page.results(20).len(),
+            20,
+            "the advertised maximum leaves the process"
+        );
+        assert_eq!(
+            page.results(3).len(),
+            3,
+            "and so is the model's own smaller ask"
+        );
+        // `truncate_results`' own guard is `limit > 0`, so a limit of 0 cuts NOTHING —
+        // which is precisely why `MIN_RESULTS = 1` is load-bearing rather than tidy:
+        // without the clamp, a `num_results: 0` would send `num: 0` AND answer with the
+        // vendor's whole page. Asserted here so the two bounds are pinned together.
+        assert_eq!(
+            page.results(0).len(),
+            30,
+            "a limit of 0 is a NO-CUT in the crate's helper, so the clamp's floor of 1 \
+             is what stops a `num_results: 0` from answering with the entire page"
+        );
+        assert_eq!(
+            page.results(50).len(),
+            30,
+            "a limit above what arrived cuts nothing — the bound refuses to ADD sources"
+        );
+
+        // (b) The SNIPPET is cleaned: tags stripped, entities decoded, whitespace
+        // collapsed. Uncleaned, this string is markup arriving at a ReactMarkdown
+        // renderer, and it is the half of the response a person actually looks at.
+        let snippet = &page.results(1)[0].snippet;
+        assert_eq!(
+            snippet, "a bold & entity'd snippet 0",
+            "HTML tags stripped, `&amp;` decoded, whitespace collapsed — the crate's \
+             `clean_snippet`, the same one `brave.rs` / `tavily.rs` / `searxng.rs` run \
+             their snippets through; got {snippet:?}"
+        );
+    }
+
+    /// The endpoint is a `const`, and this pins WHICH address that `const` holds.
+    ///
+    /// The module header's SSRF section argues the base URL must stay a constant
+    /// because `safe_fetch` deliberately admits loopback (ADR 0057) and therefore will
+    /// NOT refuse a private host for you; nothing but this line makes that argument
+    /// checked rather than merely asserted. A future "make the endpoint configurable"
+    /// change that points it at `127.0.0.1` or a link-local metadata address passes
+    /// every other test in this file — the mock cases take the endpoint as an argument
+    /// precisely so they can leave the constant alone — and reddens HERE.
+    #[test]
+    fn the_shipped_endpoint_is_the_vendor_host_and_nothing_else() {
+        assert_eq!(
+            SPECSTREAM_SEARCH_URL, "https://api.specstream.ai/v1/web-search",
+            "the ONE endpoint a real Session can reach, pinned as a literal — see the \
+             module header's SSRF section for why a configurable base URL would need a \
+             client-side private/loopback refusal FIRST"
         );
     }
 

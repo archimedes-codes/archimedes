@@ -97,3 +97,10 @@ pub fn host_tool_specs() -> Vec<crate::agent::harness::ToolSpec> {
 /// doc gives: a host verb whose subject is the caller takes it from the frame, never
 /// from `params`.
 pub(crate) use exec::run;
+
+/// The desktop-owned Search provider's id — the storage key `specstream_search` reads
+/// its credential under, and the one the Settings row writes under. Two hops because
+/// `exec` is private to this module and `exec::search` private to `exec`; the same pair
+/// of hops `run` above already needs. `exec/search.rs`'s docblock on the const carries
+/// why the const lives with the verb and not in `commands/` or in `storage/`.
+pub(crate) use exec::SPECSTREAM_PROVIDER_ID;

@@ -35,6 +35,17 @@
 //! transaction factory for adding a COLUMN to a table an older database already
 //! holds; a new TABLE needs no gate. That is the same reasoning the five Task-board
 //! tables state beside the batch.
+//!
+//! WHY THERE IS NO TIMESTAMP COLUMN. This table shipped with an `updated_at`, written
+//! on every upsert and selected by nothing — not by the read, not by the projection,
+//! not by the DTO. The repo's rule is that a column nothing reads is a column nothing
+//! keeps honest, so it is gone, and with it went the private `now_secs` it existed to
+//! feed: that helper hand-rolled `SystemTime::now().duration_since(UNIX_EPOCH)` in a
+//! unit whose `mod.rs` imports `fulcrum_harness::clock::now_ms` precisely so there is
+//! NO second clock body to drift. Dropping the column removes the drift by removing the
+//! body, which is the better of the two fixes the finding offered. A future "set three
+//! days ago" caption in Settings re-adds it deliberately — column, projection and DTO
+//! field together, in the one change that gives it a reader.
 
 // WHY THIS FILE PANICS ON A POISONED MUTEX (AGENTS.md's poisoned-mutex rule):
 // every `.expect("db mutex poisoned")` below guards `Db`'s ONE shared
@@ -108,9 +119,8 @@ impl Db {
     ///
     /// An upsert on the `PRIMARY KEY`, so setting twice replaces rather than
     /// duplicates — two rows for one provider would leave the read above choosing one
-    /// arbitrarily while the Settings row showed the other. `updated_at` moves on a
-    /// replace and the row is not re-created, i.e. the two statements below are the
-    /// whole write; a `DELETE`-then-`INSERT` would work identically against this
+    /// arbitrarily while the Settings row showed the other. The two statements below are
+    /// the whole write; a `DELETE`-then-`INSERT` would work identically against this
     /// single-column payload and was passed over for the one statement.
     ///
     /// Clearing a provider that has no row is a silent `Ok(())`: `DELETE` matching
@@ -133,11 +143,9 @@ impl Db {
             return Ok(());
         }
         guard.execute(
-            "INSERT INTO search_provider_keys (provider_id, api_key, updated_at) \
-             VALUES (?1, ?2, ?3) \
-             ON CONFLICT(provider_id) DO UPDATE SET api_key = excluded.api_key, \
-             updated_at = excluded.updated_at",
-            params![provider_id, key, now_secs()],
+            "INSERT INTO search_provider_keys (provider_id, api_key) VALUES (?1, ?2) \
+             ON CONFLICT(provider_id) DO UPDATE SET api_key = excluded.api_key",
+            params![provider_id, key],
         )?;
         Ok(())
     }
@@ -167,21 +175,4 @@ impl Db {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(ids)
     }
-}
-
-/// Wall-clock seconds since the Unix epoch, as the `i64` the column holds.
-///
-/// SECONDS and not the milliseconds the transcript columns carry, because this
-/// timestamp answers "when was this credential last set" for a Settings row and
-/// nothing sorts sub-second against it; it is `i64` rather than `u64` to match the
-/// column's `INTEGER`-as-`i64` read everywhere else in this unit. `as_secs()` cannot
-/// go negative on any real clock, and the `SystemTime::now()`-before-epoch case
-/// returns `Duration::ZERO`, so this is `0` rather than a panic on a machine with a
-/// broken clock — a timestamp is metadata on a write that already succeeded, and it
-/// is not worth failing a key store over.
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
 }

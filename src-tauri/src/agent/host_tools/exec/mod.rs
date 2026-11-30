@@ -68,6 +68,12 @@ mod board;
 mod search;
 mod session;
 
+// The provider id, one hop up. `exec` is a private module and `commands/search_providers.rs`
+// — the Settings layer that WRITES the key this verb READS — must name the same spelling,
+// so the const has exactly one owner and one exit. `search.rs`'s own docblock carries why
+// the const lives with the verb and not in the IPC layer or in storage.
+pub(crate) use search::SPECSTREAM_PROVIDER_ID;
+
 // The test-only door into the Search verb's body, so the cases whose subject is the
 // REQUEST BYTES (the clamp, the bearer header, which credential won) can point the
 // fetch at a mock. Production reaches the verb through the dispatch arm below and the
