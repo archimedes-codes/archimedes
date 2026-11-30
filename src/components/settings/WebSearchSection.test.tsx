@@ -628,14 +628,28 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     //
     // The scenario is the worst one on purpose: the read FAILS while a key IS
     // stored, so the stored row is real and the failure is the only evidence.
+    //
+    // The assertions are anchored to the SETTLED failure and not to the initial
+    // render. `status` starts at `undefined`, so the badge is `…` and Save is
+    // disabled BEFORE any promise settles, and `rowFor` resolves as soon as the
+    // label renders — so a row that NEVER CALLED `getSearchProviderKeys` would
+    // pass every assertion below as written (and the click would be a no-op for
+    // the separate reason that a disabled button fires no handler in jsdom). The
+    // `toHaveBeenCalledTimes(1)` proves the read ran and `waitFor` proves the
+    // disabled state is the ANSWER to its rejection rather than the mount default.
     vi.mocked(getSearchProviderKeys).mockRejectedValueOnce(
       new Error("database is busy"),
     );
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
     const row = await rowFor("SpecStream");
 
-    const save = within(row).getByRole("button", { name: "Save SpecStream key" });
-    expect((save as HTMLButtonElement).disabled).toBe(true);
+    const save = within(row).getByRole("button", {
+      name: "Save SpecStream key",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(true));
+    // The read ran and FAILED — the disabled Save is the settled consequence of
+    // that rejection, not the pre-settle default.
+    expect(getSearchProviderKeys).toHaveBeenCalledTimes(1);
 
     // And the disabled button is not merely visually inert — clicking it must not
     // reach the write. `""` is the clear on the Rust side, so a Save that fired
@@ -644,6 +658,56 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     fireEvent.click(within(row).getByRole("button", { name: "Save SpecStream key" }));
     await Promise.resolve();
     expect(setSearchProviderKey).not.toHaveBeenCalled();
+  });
+
+  it("a failed status read RECOVERS through Retry — the row is not stranded until remount", async () => {
+    // THE DELIVERABLE of the round-2 review. Disabling Save while the status is
+    // unknown was the right round-1 fix, but `readStatus` had exactly TWO callers
+    // — the mount effect and `save()`'s `finally` — and Save is the control that
+    // fires the second. So the state that disabled Save also disabled the only
+    // route out of itself: one transient `get_search_provider_keys` rejection (a
+    // "database is busy", the very fixture below) left the row reading `…` with a
+    // dead Save until the person LEFT Settings and came back. What that costs is
+    // not a lost keystroke, it is the row's recoverability.
+    //
+    // So `unknown` has exactly one way out, and this test is its pin: Retry re-runs
+    // the read, and when the read now answers the badge settles and Save comes back.
+    // Retry is deliberately NOT disabled by `unknown` — a control gated on the
+    // state it exists to escape is the defect again, wearing a different label.
+    vi.mocked(getSearchProviderKeys).mockRejectedValueOnce(
+      new Error("database is busy"),
+    );
+    render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
+    const row = await rowFor("SpecStream");
+
+    // Stranded first, exactly as the finding describes it: the read failed, the
+    // badge claims nothing, Save is dead.
+    const save = within(row).getByRole("button", {
+      name: "Save SpecStream key",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(true));
+    expect(within(row).getByText("…")).toBeTruthy();
+    expect(getSearchProviderKeys).toHaveBeenCalledTimes(1);
+
+    // The transient failure passes: the SAME verb now answers a configured row.
+    seed([{ providerId: "specstream", configured: true, hasEnvOverride: false }]);
+    fireEvent.click(within(row).getByRole("button", { name: /Retry/ }));
+
+    await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(row).getByText("configured")).toBeTruthy());
+    expect(within(row).queryByText("…")).toBeNull();
+    // Save is clickable again — the row recovered WITHOUT a remount, which is the
+    // whole point. Asserted on the live node re-queried through the row, so a
+    // React re-render that replaced the element cannot hide a still-disabled one.
+    await waitFor(() =>
+      expect(
+        (
+          within(row).getByRole("button", {
+            name: "Save SpecStream key",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
   });
 
   it("a GENUINE no-row answer still says `not configured` and leaves Save enabled", async () => {

@@ -675,9 +675,11 @@ export function readLineRange(rawInput: unknown): string | undefined {
  *
  * A FAILED result is NOT badged, and that is by construction rather than by
  * oversight: no producer emits a `provider` on the failure path today. The crate's
- * `web/tools.rs` has exactly ONE `"provider":` emission and it sits inside the
- * `is_error: false` arm — its error arm is `details: Some(json!({ "error": err }))`
- * with no provider key — and the desktop host verb's failure crosses the
+ * `web/tools.rs` emits `"provider":` TWICE and both emissions sit inside the
+ * `is_error: false` arm — once into the `global_cache().store_with_id(…)` payload
+ * and once into `details` — and its error arm is `details: Some(json!({ "error": err }))`
+ * with no provider key, so the count by arm is: the success arm emits it twice, the
+ * error arm never. The desktop host verb's failure crosses the
  * `Result<ToolResult, String>` seam as prose, so `details` is `None` there. Hence
  * `undefined` on both, which is what this reader's second rule already prescribes:
  * it never invents a value, so an engine that is unknown renders as nothing.

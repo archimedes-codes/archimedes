@@ -236,9 +236,10 @@ describe("searchProviderOf (which Search engine answered)", () => {
     ).toBe("brave");
   });
   it("answers undefined for the TWO REAL failure envelopes (no producer badges a failed search)", () => {
-    // Measured, not assumed, at the pinned crate: `web/tools.rs` has exactly ONE
-    // `"provider":` emission and it sits in the `is_error: false` arm; the error
-    // arm is `details: Some(json!({ "error": err }))` — no provider key. And the
+    // Measured, not assumed, at the pinned crate: `web/tools.rs` emits
+    // `"provider":` TWICE and both emissions sit in the `is_error: false` arm (the
+    // cache payload and `details`); the error arm is
+    // `details: Some(json!({ "error": err }))` — no provider key. And the
     // desktop host verb's failure crosses `Result<ToolResult, String>` as prose,
     // so `details` is `None`. A test feeding `details: { error, provider }` here
     // would pin a frame NO producer writes and pass against a broken
