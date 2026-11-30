@@ -4,6 +4,7 @@ import {
   BOOT_DELAY_MS,
   CHECK_INTERVAL_MS,
   LAST_CHECK_KEY,
+  OFFER_PENDING_KEY,
   getAutoCheck,
   getLastCheckedAt,
   getPhase,
@@ -18,6 +19,16 @@ import {
   subscribe,
 } from "./updateStore";
 import { checkUpdate, installUpdate, listenUpdateProgress, relaunchApp, type CheckOutcome } from "./update";
+
+/** An answer that finds a newer version (the offer the boot check must restore). */
+const AVAILABLE_OUTCOME: CheckOutcome = {
+  state: "available",
+  version: "0.2.0",
+  notes: "Fixed a thing.",
+  date: null,
+  releaseUrl: null,
+};
+
 
 // The Rust seam is mocked WHOLESALE (the `UpdateSection.test.tsx` pattern): what
 // these cases pin is the store's state machine, not the wire names — those are
@@ -227,7 +238,21 @@ describe("runCheck — manual (the button)", () => {
     await runCheck({ silent: false });
     expect(getPhase()).toEqual({ kind: "upToDate" });
   });
+
+  it("remembers that an offer is pending, so the next launch can restore it", async () => {
+    mockedCheck.mockResolvedValueOnce(AVAILABLE_OUTCOME);
+    await runCheck({ silent: false });
+    expect(localStorage.getItem(OFFER_PENDING_KEY)).toBe("true");
+  });
+
+  it("forgets the pending offer once a check answers up to date", async () => {
+    localStorage.setItem(OFFER_PENDING_KEY, "true");
+    mockedCheck.mockResolvedValueOnce({ state: "upToDate" });
+    await runCheck({ silent: false });
+    expect(localStorage.getItem(OFFER_PENDING_KEY)).toBeNull();
+  });
 });
+
 
 describe("runCheck — silent (the 12-hour timer)", () => {
   it("never shows checking, not even while the request is in flight", async () => {
@@ -507,6 +532,21 @@ describe("startAutoUpdateCheck — the boot check and the timer", () => {
     expect(mockedCheck).not.toHaveBeenCalled();
     stop();
   });
+
+  it("re-checks at boot inside the 12-hour window when the last answer carried an offer", async () => {
+    // The offer lives only in memory. A relaunch inside the cadence would otherwise
+    // start at `idle` and hide the update the last run had found.
+    localStorage.setItem(LAST_CHECK_KEY, String(NOW - HOUR));
+    localStorage.setItem(OFFER_PENDING_KEY, "true");
+    mockedCheck.mockResolvedValue(AVAILABLE_OUTCOME);
+    const stop = startAutoUpdateCheck();
+    vi.advanceTimersByTime(BOOT_DELAY_MS);
+    await flushPromises();
+    expect(mockedCheck).toHaveBeenCalledTimes(1);
+    expect(getUpdatePending()).toBe(true);
+    stop();
+  });
+
 
   it("re-checks silently every 12 hours while running", async () => {
     localStorage.setItem(LAST_CHECK_KEY, String(NOW - HOUR));

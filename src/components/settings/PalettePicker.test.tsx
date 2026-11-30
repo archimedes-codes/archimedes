@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AppSettings } from "@/lib/tauri";
-import { PALETTES } from "@/lib/palettes";
+import { PALETTES, type PaletteId } from "@/lib/palettes";
 import PalettePicker, { previewClassNames } from "./PalettePicker";
 
 afterEach(() => {
@@ -247,5 +247,131 @@ describe("PalettePicker", () => {
     const everforest = card("Everforest");
     expect(within(everforest).queryByText("Dark only")).toBeNull();
     expect(everforest.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  describe("keyboard (WAI-ARIA radio group)", () => {
+    it("puts only the selected card in the tab order", () => {
+      render(<PalettePicker theme="dark" palette="everforest" onChange={noop} />);
+      for (const palette of PALETTES) {
+        const expected = palette.id === "everforest" ? "0" : "-1";
+        expect(card(palette.label).getAttribute("tabindex"), palette.label).toBe(
+          expected,
+        );
+      }
+    });
+
+    it("moves focus and selects the next card on ArrowRight", () => {
+      const onChange = vi.fn();
+      render(<PalettePicker theme="dark" palette="everforest" onChange={onChange} />);
+      const everforest = card("Everforest");
+      everforest.focus();
+      fireEvent.keyDown(everforest, { key: "ArrowRight" });
+      const next = PALETTES[PALETTES.findIndex((p) => p.id === "everforest") + 1];
+      expect(document.activeElement).toBe(card(next.label));
+      expect(onChange).toHaveBeenCalledWith(next.id);
+    });
+
+    it("moves to the previous card on ArrowLeft, and ArrowDown/ArrowUp mirror the horizontal keys", () => {
+      const onChange = vi.fn();
+      render(<PalettePicker theme="dark" palette="everforest" onChange={onChange} />);
+      const idx = PALETTES.findIndex((p) => p.id === "everforest");
+      const prev = PALETTES[idx - 1];
+      const next = PALETTES[idx + 1];
+
+      fireEvent.keyDown(card("Everforest"), { key: "ArrowLeft" });
+      expect(onChange).toHaveBeenLastCalledWith(prev.id === "default" ? null : prev.id);
+
+      fireEvent.keyDown(card("Everforest"), { key: "ArrowDown" });
+      expect(onChange).toHaveBeenLastCalledWith(next.id);
+
+      fireEvent.keyDown(card("Everforest"), { key: "ArrowUp" });
+      expect(onChange).toHaveBeenLastCalledWith(prev.id === "default" ? null : prev.id);
+    });
+
+    it("wraps from the last card to the first, and from the first back to the last", () => {
+      const onChange = vi.fn();
+      const last = PALETTES[PALETTES.length - 1];
+      const { unmount } = render(
+        <PalettePicker theme="dark" palette={last.id as PaletteId} onChange={onChange} />,
+      );
+      fireEvent.keyDown(card(last.label), { key: "ArrowRight" });
+      expect(onChange).toHaveBeenLastCalledWith(null); // the first card is Default
+      unmount();
+
+      render(<PalettePicker theme="dark" palette={null} onChange={onChange} />);
+      fireEvent.keyDown(card("Default"), { key: "ArrowLeft" });
+      expect(onChange).toHaveBeenLastCalledWith(last.id);
+    });
+
+    it("ignores keys that are not arrows", () => {
+      const onChange = vi.fn();
+      render(<PalettePicker theme="dark" palette="everforest" onChange={onChange} />);
+      fireEvent.keyDown(card("Everforest"), { key: "Enter" });
+      fireEvent.keyDown(card("Everforest"), { key: "a" });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("when the Theme follows the OS (system)", () => {
+    // A capturing `matchMedia` stub: the test can flip the OS appearance and fire
+    // the `change` listener the picker subscribed, exactly as the browser would.
+
+    let osDark = true;
+    let fireChange: (() => void) | null = null;
+    const removeEventListener = vi.fn();
+
+    beforeEach(() => {
+      osDark = true;
+      fireChange = null;
+      removeEventListener.mockClear();
+      vi.stubGlobal("matchMedia", (q: string) => ({
+        get matches() {
+          return osDark;
+        },
+        media: q,
+        addEventListener: (_event: string, cb: () => void) => {
+          fireChange = cb;
+        },
+        removeEventListener,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("repaints every preview when the OS appearance changes while the picker is open", () => {
+      render(<PalettePicker theme="system" palette={null} onChange={noop} />);
+      const frame = () =>
+        group().querySelector('[data-palette-preview="everforest"]');
+      expect(frame()!.getAttribute("data-preview-mode")).toBe("dark");
+
+      // The OS switches to light; the picker must follow without a re-render
+      // from its parent.
+      osDark = false;
+      act(() => {
+        fireChange?.();
+      });
+
+      expect(frame()!.getAttribute("data-preview-mode")).toBe("light");
+      expect(frame()!.className).not.toMatch(/(^|\s)dark(\s|$)/);
+    });
+
+    it("unsubscribes from the OS query on unmount", () => {
+      const { unmount } = render(
+        <PalettePicker theme="system" palette={null} onChange={noop} />,
+      );
+      unmount();
+      expect(removeEventListener).toHaveBeenCalledWith("change", expect.any(Function));
+    });
+
+    it("ignores the OS appearance when the Theme is pinned to a concrete mode", () => {
+      render(<PalettePicker theme="light" palette={null} onChange={noop} />);
+      // No subscription is needed for a pinned mode, so no listener is wired.
+      expect(fireChange).toBeNull();
+    });
   });
 });

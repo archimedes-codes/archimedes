@@ -76,6 +76,16 @@ export const LAST_CHECK_KEY = "archimedes:lastUpdateCheckAt";
 /** The `localStorage` key for the opt-out. Absent means ON. */
 export const AUTO_CHECK_KEY = "archimedes:autoCheckUpdates";
 
+/**
+ * The `localStorage` key that remembers an offer was on the table when the last
+ * run closed. The offer itself lives only in memory, so a relaunch inside the
+ * 12-hour window would otherwise start at `idle` and hide the update. Present
+ * means "re-check at boot even inside the cadence"; the endpoint then answers
+ * with the truth, so a stale flag costs one request, never a wrong answer.
+ */
+export const OFFER_PENDING_KEY = "archimedes:updateOfferPending";
+
+
 const IDLE: Phase = { kind: "idle" };
 
 /**
@@ -104,6 +114,16 @@ let installInFlight = false;
  */
 let lastChecked: number | null = null;
 const listeners = new Set<() => void>();
+
+/** Records whether an offer is on the table, for the next launch's boot check. */
+function recordOfferPending(pending: boolean): void {
+  try {
+    if (pending) localStorage.setItem(OFFER_PENDING_KEY, "true");
+    else localStorage.removeItem(OFFER_PENDING_KEY);
+  } catch {
+    // Storage unavailable: the boot check falls back to the 12-hour cadence alone.
+  }
+}
 
 /** Reads the persisted last-check instant. A malformed or absent value is "never". */
 function readLastChecked(): number | null {
@@ -188,6 +208,15 @@ export function setAutoCheck(enabled: boolean): void {
   notify();
 }
 
+/** Whether the last run closed with an offer on the table (see `OFFER_PENDING_KEY`). */
+function offerPendingAtBoot(): boolean {
+  try {
+    return localStorage.getItem(OFFER_PENDING_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether a silent check is due at `now`.
  *
@@ -259,12 +288,15 @@ async function performCheck(): Promise<void> {
     recordChecked(Date.now());
     if (installIsUnderway()) return;
     if (outcome.state === "upToDate") {
+      // The endpoint says nothing is newer, so no offer is pending for the next launch.
+      recordOfferPending(false);
       // A silent "nothing new" must not hide an update the user has already been
       // shown (a stale answer from a later check must not erase an earlier offer).
       if (checkReportsToUser || phase.kind === "idle" || phase.kind === "checkFailed") {
         setPhase({ kind: "upToDate" });
       }
     } else {
+      recordOfferPending(true);
       setPhase((current) => ({
         kind: "available",
         version: outcome.version,
@@ -351,7 +383,9 @@ export function restartApp(): void {
  */
 export function startAutoUpdateCheck(): () => void {
   const boot = window.setTimeout(() => {
-    if (isCheckDue()) void runCheck({ silent: true });
+    // An offer the last run left pending is checked at boot even inside the
+    // cadence, so the Install affordance returns without waiting out the window.
+    if (isCheckDue() || offerPendingAtBoot()) void runCheck({ silent: true });
   }, BOOT_DELAY_MS);
   const every = window.setInterval(() => {
     void runCheck({ silent: true });

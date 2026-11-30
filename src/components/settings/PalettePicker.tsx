@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { useRef, useSyncExternalStore, type KeyboardEvent, type ReactElement } from "react";
 import { CheckIcon } from "lucide-react";
 
 import { cn } from "@/components/lib/utils";
@@ -12,7 +12,12 @@ import {
   type PaletteId,
   type PaletteMode,
 } from "@/lib/palettes";
-import { modeOf, type SettingsTheme } from "@/lib/theme";
+import { modeOf, subscribeOsAppearance, type SettingsTheme } from "@/lib/theme";
+
+/** A stable no-op subscription, so a pinned Theme subscribes to nothing. */
+function noSubscription(): () => void {
+  return () => {};
+}
 
 /**
  * The class list a Palette's preview frame carries, so the frame paints the
@@ -75,15 +80,41 @@ export default function PalettePicker({
   onChange,
   ariaLabel,
 }: PalettePickerProps): ReactElement {
-  const mode = modeOf(theme);
+  // Under Theme = System the OS appearance can change while the picker is open,
+  // so the previews re-read it on that change. A pinned Theme needs no listener.
+  const mode = useSyncExternalStore(
+    theme === "system" ? subscribeOsAppearance : noSubscription,
+    () => modeOf(theme),
+  );
   const selectedId = paletteFor(palette).id;
+  const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  /** WAI-ARIA radio group: arrows move focus AND select (the radio-group rule),
+   *  wrapping at the ends. Only the selected card is in the tab order, so Tab
+   *  enters and leaves the group once instead of stopping on every card. */
+  function onArrow(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
+    const step =
+      event.key === "ArrowRight" || event.key === "ArrowDown"
+        ? 1
+        : event.key === "ArrowLeft" || event.key === "ArrowUp"
+          ? -1
+          : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const next = (index + step + PALETTES.length) % PALETTES.length;
+    cardRefs.current[next]?.focus();
+    const def = PALETTES[next];
+    if (def.id === selectedId) return;
+    onChange(def.id === DEFAULT_PALETTE_ID ? null : (def.id as PaletteId));
+  }
+
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel ?? "Palette"}
       className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
     >
-      {PALETTES.map((def) => {
+      {PALETTES.map((def, index) => {
         const previewMode = paletteModeFor(def, mode);
         const selected = def.id === selectedId;
         const darkOnly = def.modes.length === 1;
@@ -91,12 +122,17 @@ export default function PalettePicker({
         return (
           <button
             key={def.id}
+            ref={(el) => {
+              cardRefs.current[index] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={selected}
+            tabIndex={selected ? 0 : -1}
             aria-label={def.label}
             aria-describedby={darkOnly ? noteId : undefined}
             data-palette={def.id}
+            onKeyDown={(event) => onArrow(event, index)}
             onClick={() => {
               if (selected) return;
               onChange(

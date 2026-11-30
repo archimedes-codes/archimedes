@@ -474,6 +474,63 @@ describe("UpdateSection — the automatic-check row, the last-checked line, and 
     expect(openAnchorSpy).toHaveBeenCalledWith(url);
   });
 
+  it("resolves a relative link in the release notes against the release's repository, not the local disk", async () => {
+    // Release bodies are GitHub markdown, so `[Guide](docs/guide.md)` means the
+    // file in the repo. Sent verbatim it would reach `external_open` as a local
+    // path; resolved, it opens the guide on GitHub.
+    const url = "https://github.com/acme/archimedes/releases/tag/v0.2.0";
+    mockedCheck.mockResolvedValue({
+      ...AVAILABLE,
+      notes: "See [the guide](docs/guide.md) and [the page](/acme/archimedes/wiki).",
+      releaseUrl: url,
+    });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+
+    const guide = screen.getByRole("link", { name: "the guide" });
+    expect(guide.getAttribute("href")).toBe(
+      "https://github.com/acme/archimedes/blob/v0.2.0/docs/guide.md",
+    );
+    const page = screen.getByRole("link", { name: "the page" });
+    expect(page.getAttribute("href")).toBe("https://github.com/acme/archimedes/wiki");
+  });
+
+  it("keeps absolute links in the release notes exactly as written", async () => {
+    const url = "https://github.com/acme/archimedes/releases/tag/v0.2.0";
+    mockedCheck.mockResolvedValue({
+      ...AVAILABLE,
+      notes: "Read [the changelog](https://example.com/changelog).",
+      releaseUrl: url,
+    });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+
+    expect(
+      screen.getByRole("link", { name: "the changelog" }).getAttribute("href"),
+    ).toBe("https://example.com/changelog");
+  });
+
+  it("leaves a relative link inert when the release has no repository to resolve it against", async () => {
+    mockedCheck.mockResolvedValue({
+      ...AVAILABLE,
+      notes: "See [the guide](docs/guide.md).",
+      releaseUrl: null,
+    });
+    render(<UpdateSection />);
+    await screen.findByText("0.1.0");
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByText(/0\.2\.0 is available/i);
+
+    // The words survive as text; no anchor is manufactured that would open a local path.
+    expect(screen.getByText(/See the guide\./)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "the guide" })).toBeNull();
+    expect(openAnchorSpy).not.toHaveBeenCalledWith("docs/guide.md");
+  });
+
   it("shows no GitHub link when there is no release URL to point at", async () => {
     mockedCheck.mockResolvedValue({ ...AVAILABLE, releaseUrl: null });
     render(<UpdateSection />);
