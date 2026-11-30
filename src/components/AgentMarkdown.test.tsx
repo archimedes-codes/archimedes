@@ -396,3 +396,34 @@ describe("AgentMarkdown — the opt-in link resolver (release notes)", () => {
     expect(container.querySelector("a")!.getAttribute("href")).toBe("docs/guide.md");
   });
 });
+
+describe("AgentMarkdown — the opt-in resolver covers images too (release notes)", () => {
+  const resolve = (dest: string): string | null =>
+    dest.startsWith("/") ? `https://github.com${dest}` : dest;
+
+  it("resolves a relative image source through the supplied resolver", () => {
+    const { container } = render(
+      <AgentMarkdown
+        text="![Screenshot](/acme/archimedes/raw/v1/shot.png)"
+        resolveLink={resolve}
+      />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(
+      "https://github.com/acme/archimedes/raw/v1/shot.png",
+    );
+  });
+
+  it("leaves an image inside a code span untouched", () => {
+    const { container } = render(
+      <AgentMarkdown text="Write `![Shot](/a/b.png)` here." resolveLink={resolve} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("code")!.textContent).toBe("![Shot](/a/b.png)");
+  });
+
+  it("keeps the image source as written when no resolver is supplied", () => {
+    const { container } = render(<AgentMarkdown text="![S](/a/b.png)" />);
+    expect(container.querySelector("img")!.getAttribute("src")).toBe("/a/b.png");
+  });
+});

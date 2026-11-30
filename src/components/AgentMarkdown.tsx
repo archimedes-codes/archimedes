@@ -471,6 +471,14 @@ export function AgentMarkdown({
           {children}
         </td>
       ),
+      img: ({ src, alt }: { src?: string; alt?: string }) => {
+        // The same per-node resolver as links: a relative image path in release
+        // notes resolves against the release's repository, and an unplaceable one
+        // renders nothing rather than a broken image from this app's own address.
+        const resolved = resolveLink && src !== undefined ? resolveLink(src) : src;
+        if (resolved === null) return null;
+        return <img src={resolved} alt={alt ?? ""} />;
+      },
       a: ({
         children,
         href,
