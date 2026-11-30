@@ -2236,13 +2236,6 @@ describe("a stored value the option list does not offer", () => {
   // to an option. These cases pin the legible rendering; they deliberately
   // assert that merely OPENING the page saves nothing (viewing the page must
   // not rewrite the user's file).
-  /** The text the trigger's value slot renders (the picker's "what is
-   * active" readout — the same probe the other trigger tests use). */
-  function triggerText(name: string): string | undefined {
-    return screen
-      .getByRole("combobox", { name })
-      .querySelector("[data-slot=select-value]")?.textContent;
-  }
 
   it("renders the Default palette for a palette value outside the vocabulary, not a blank trigger", async () => {
     // `"solarized"` is the reported defect. The app applies the Default palette
