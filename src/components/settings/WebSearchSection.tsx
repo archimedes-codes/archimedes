@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import { EyeIcon, EyeOffIcon, PlayIcon } from "lucide-react";
 import {
+  externalOpen,
   testSearchProvider,
   type AppSettings,
   type WebSettings,
@@ -33,10 +34,34 @@ interface TestResultState {
   result: { hits: number } | { error: string } | null;
 }
 
+interface ProviderLink {
+  href: string;
+  label: string;
+}
+
+/** An outbound provider link, opened through **External open** (the OS's
+ * default handler) rather than navigating the Client's webview. */
+function ExternalLink({ href, label }: ProviderLink): ReactElement {
+  return (
+    <a
+      href={href}
+      className="text-foreground-subtle underline underline-offset-2 hover:text-foreground"
+      onClick={(e) => {
+        e.preventDefault();
+        void externalOpen(href);
+      }}
+    >
+      {label}
+      <span aria-hidden="true"> ↗</span>
+    </a>
+  );
+}
+
 function KeyedProviderRow({
   provider,
   label,
   description,
+  link,
   apiKey,
   inputLabel,
   placeholder,
@@ -46,6 +71,7 @@ function KeyedProviderRow({
   provider: string;
   label: string;
   description: string;
+  link?: ProviderLink;
   apiKey: string;
   inputLabel: string;
   placeholder: string;
@@ -73,7 +99,15 @@ function KeyedProviderRow({
   return (
     <SettingsRow
       label={label}
-      description={description}
+      description={
+        link ? (
+          <>
+            {description} · <ExternalLink href={link.href} label={link.label} />
+          </>
+        ) : (
+          description
+        )
+      }
       controlLayout="wide"
       control={
         <div className="flex w-full items-center justify-end gap-2">
@@ -153,7 +187,12 @@ function SearxngRow({
   return (
     <SettingsRow
       label="SearXNG"
-      description="Self-hosted SearXNG instance URL"
+      description={
+        <>
+          Self-hosted SearXNG instance URL ·{" "}
+          <ExternalLink href="https://docs.searxng.org/" label="Docs" />
+        </>
+      }
       controlLayout="wide"
       control={
         <div className="flex w-full items-center justify-end gap-2">
@@ -269,6 +308,7 @@ export default function WebSearchSection({
         provider="brave"
         label="Brave Search"
         description="API key for Brave Search API"
+        link={{ href: "https://api-dashboard.search.brave.com/app/keys", label: "Get key" }}
         apiKey={settings.web.braveApiKey}
         inputLabel="Brave API key"
         placeholder="Brave API key"
@@ -280,6 +320,7 @@ export default function WebSearchSection({
         provider="tavily"
         label="Tavily"
         description="API key for Tavily Search API"
+        link={{ href: "https://app.tavily.com/home", label: "Get key" }}
         apiKey={settings.web.tavilyApiKey}
         inputLabel="Tavily API key"
         placeholder="Tavily API key"
@@ -291,6 +332,7 @@ export default function WebSearchSection({
         provider="perplexity"
         label="Perplexity"
         description="API key for Perplexity Sonar API"
+        link={{ href: "https://www.perplexity.ai/settings/api", label: "Get key" }}
         apiKey={settings.web.perplexityApiKey}
         inputLabel="Perplexity API key"
         placeholder="Perplexity API key"
@@ -307,6 +349,7 @@ export default function WebSearchSection({
         provider="keenable"
         label="Keenable"
         description="API key for Keenable Search API — Keenable logs queries with no fixed retention and may use them to train models."
+        link={{ href: "https://app.keenable.ai/console", label: "Get key" }}
         apiKey={settings.web.keenableApiKey}
         inputLabel="Keenable API key"
         placeholder="Keenable API key"
