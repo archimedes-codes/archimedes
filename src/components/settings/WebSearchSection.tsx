@@ -106,8 +106,22 @@ const PROVIDER_KEY_URLS = {
  *  `src-tauri/tests/search_provider_vocabulary.rs`, which parses only the
  *  `closedSelectValue(…)` array and the `<SelectItem>` menu — and `specstream` is
  *  deliberately in neither, because it is not a crate `SEARCH_PROVIDERS` id.
- *  Renaming this string is therefore SILENT: the row keeps working against the Rust
- *  id it sends, and the two drift apart with nothing red. Keep it byte-identical to
+ *  What a rename costs is therefore narrower than it looks, and the distinction IS
+ *  the finding. The literal is NOT unobserved — `grep -c '"specstream"'` counts 18
+ *  occurrences in `WebSearchSection.test.tsx` (the `providerId` of every `seed(…)`
+ *  and the first argument of every `toHaveBeenCalledWith("specstream", …)`), 1 each
+ *  in `SettingsPage.test.tsx` and `App.test.tsx`, and 5 in `tauri.test.ts`; re-run
+ *  that grep rather than carrying these figures, which move with the tests. So
+ *  renaming the literal reddens the TypeScript suite — the `rows.find(row =>
+ *  row.providerId === …)` misses, the badge flips to `not configured` over a
+ *  seeded-configured row, and the save assertions fail. What stays UNJOINABLE is the
+ *  DRIFT those assertions cannot see: every one of them reads ONLY the TypeScript
+ *  side, so no single test reads both this literal and the Rust const, and a rename
+ *  on ONE side that the other does not follow is a mismatch nothing in the tree can
+ *  observe. `commands/search_providers.rs`'s module header makes the same claim from
+ *  the other end and scopes it exactly — "Renaming the TS copy is silent: no **Rust**
+ *  test observes it" — and that narrow form is the true one; keep the two documents
+ *  in step. Keep it byte-identical to
  *  the Rust const. */
 const SPECSTREAM_PROVIDER_ID = "specstream";
 
@@ -237,7 +251,7 @@ function SearxngRow({
   onCommit,
 }: {
   settings: AppSettings;
-  keyUrl?: string;
+  keyUrl: string;
   onCommit: (val: string) => void;
 }): ReactElement {
   const [testing, setTesting] = useState(false);
@@ -301,19 +315,25 @@ function SearxngRow({
               anyway, on the deliberate judgement that one uniform action label
               across six rows beats one row's link reading differently for a
               person scanning the column, and the row's own description ("Self-
-              hosted SearXNG instance URL") states what the field really takes. */}
-          {keyUrl ? (
-            <a
-              href={keyUrl}
-              className="text-ui-base text-foreground-subtle hover:underline"
-              onClick={(e) => {
-                e.preventDefault();
-                void externalOpen(keyUrl);
-              }}
-            >
-              Get key
-            </a>
-          ) : null}
+              hosted SearXNG instance URL") states what the field really takes.
+
+              `keyUrl` is REQUIRED here for the same reason it is required on
+              `KeyedProviderRow`, and this row used to be the exception that
+              contradicted the comment next door: it declared `keyUrl?: string`
+              and rendered `{keyUrl ? … : null}` while its SINGLE call site
+              passes `PROVIDER_KEY_URLS.searxng`, a string. That `: null` branch
+              was dead code with no test, one function below the comment
+              declaring such a branch dead. */}
+          <a
+            href={keyUrl}
+            className="text-ui-base text-foreground-subtle hover:underline"
+            onClick={(e) => {
+              e.preventDefault();
+              void externalOpen(keyUrl);
+            }}
+          >
+            Get key
+          </a>
         </div>
       }
     />
@@ -354,8 +374,14 @@ function SearxngRow({
  * The third exists because Save's empty draft is not a no-op — `""` IS the clear — so a
  * row that mistook "cannot look" for "no key" would offer a control that deletes a
  * stored credential under a label that reads as "check, then save". Save is disabled
- * while the status is unknown; the field stays editable, so nothing is lost but the
- * destructive click.
+ * while the status is unknown; the field stays editable, and what the guard refuses
+ * is the destructive click — nothing else. It does NOT cost the row its
+ * recoverability: `unknown` has exactly ONE way out, a `Retry` control that re-runs
+ * the read and is deliberately NOT gated on `unknown`. That gate is the point. Save
+ * is the only other control that re-reads (its `finally` calls `readStatus`) and
+ * Save IS gated on `unknown`, so before Retry existed the failed read disabled both
+ * the claim and the only route back, and a transient `get_search_provider_keys`
+ * rejection stranded the row on `…` until the person left Settings and came back.
  */
 function SpecStreamRow(): ReactElement {
   // `undefined` and `null` are DIFFERENT answers and the row must not merge them.
@@ -475,6 +501,34 @@ function SpecStreamRow(): ReactElement {
           <SettingsBadge>
             {unknown ? "…" : configured ? "configured" : "not configured"}
           </SettingsBadge>
+          {/* The ONE way out of `unknown`, and it exists because Save cannot be it.
+              `readStatus` has two callers — the mount effect and `save()`'s
+              `finally` — and the control that fires the second is disabled by the
+              very state the failure produced, so a transient read failure used to
+              strand the row on `…` until the person left Settings and came back.
+              Retry re-runs the read, and it is deliberately NOT gated on
+              `unknown`: a control disabled by the state it exists to escape is the
+              defect wearing a different label. `saving` needs no term here — Save
+              is disabled while `unknown`, so no write can be in flight in the only
+              branch that renders this.
+
+              `variant="ghost"` + `size="xs"` is the repo's small-text-button idiom
+              (`TaskDescription.tsx`'s `Edit`, `NodeSettingsBody.tsx`'s `Cancel`) —
+              no new style, and NOT `SettingsBadge`, which is a `<span>` and cannot
+              be clicked. The visible text is the accessible name, and the
+              `aria-label` keeps the row's naming family (`Save SpecStream key`)
+              while still containing that visible text. */}
+          {unknown ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label="Retry SpecStream key status read"
+              onClick={() => readStatus()}
+            >
+              Retry
+            </Button>
+          ) : null}
           {/* A live `Input`, NOT a `TextField`: the Save button's click is what commits
               the draft, and a blur-only draft would still hold the empty string when the
               click lands (jsdom fires no blur on a click) — the
