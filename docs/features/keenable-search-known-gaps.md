@@ -1,6 +1,6 @@
 ---
 status: live
-last-verified: 2026-11-24
+last-verified: 2026-11-30
 verified-by: >-
   Written in one sitting at this branch's HEAD on 2026-11-24 (pre-squash, so no hash is quoted: a
   branch-only hash resolves nowhere after the squash-merge). Read in
@@ -56,6 +56,38 @@ verified-by: >-
   `:82`/`:158-160`/`:169`, `web/providers/keenable.rs:37-47`/`:93-99`/`:115`/`:140-149`/`:159-163`,
   `web/net.rs:119-124`, `web/tools.rs:171-179`/`:183-188`, `web/providers/types.rs:41` and
   `mcp/callback.rs:23`. The `keenable.rs` test count of **nine** also re-measures correct.
+  **§2 CORRECTED 2026-11-29, in this branch's own run** — the paragraph that asserted *"nothing in
+  `src/` reads that field (measured: no `details.provider` reader; `toolOutput.ts`'s `web_search`
+  arm reads `query` only), so no surface renders it"* is false at this HEAD and is replaced with
+  what is true: `src/lib/toolOutput.ts`'s `searchProviderOf` reads `details.provider` and
+  `ToolCallCardHeader.tsx` renders it as the tool row's trailing badge. §2 STAYS OPEN — the gap was
+  always the `was_auto_resolved` flag and not the field, and that half is unchanged.
+  **RE-READ 2026-11-30, at the PINNED crate** (`src-tauri/Cargo.toml` declares `fulcrum-harness =
+  "0.10.0"` and `Cargo.lock` pins it, while every citation above was read at 0.7.0 — the pin moved
+  twice since this file was written). Only the figures §2 and §7 rest on were re-checked, and all of
+  them hold: `AVAILABILITY_ORDER` is still the same six with `keenable` at index 4 and
+  `SEARCH_PROVIDERS` is still `[&str; 6]`, so `specstream_search` is neither in the ladder nor a
+  legal `defaultProvider`; `details.provider` is still emitted by `exec_web_search` — on the SUCCESS
+  arm only, since the `Err` arm's `details` is `{ error }` and names no provider, unchanged from
+  0.7.0, so a search that failed outright still does not say which engine it tried; `ResolvedProvider` still
+  carries `was_auto_resolved` while the outcome that
+  reaches `details` carries only `provider` and `results`, so the failover flag is still consumed
+  inside the crate; and `KeenableResponse` still carries `results` and nothing else, which is §7's
+  discarded-`usage` claim. Rust read at the registry extract, not executed. This bump exists because
+  the sibling `docs/features/mcp-known-gaps.md` got a dated re-run stamp in the same branch and this
+  file did not, and because a `last-verified` older than the correction it carries is a date that
+  argues against its own file. **Why this stamp reads 2026-11-30 and not the `2026-12-02` that
+  sibling carries:** the tree holds two date conventions and they disagree. Most stamps, including
+  this file's own `2026-11-24` and the `2026-11-29` on the new `specstream-search-known-gaps.md`,
+  are the date of the sitting that wrote them, and every commit in this branch is dated 2026-11-29
+  or 2026-11-30 — that is the convention this bump follows, so the field now equals the newest
+  sitting. The other convention stamps AHEAD of the tree: `2026-12-02` appears in
+  `docs/features/mcp-known-gaps.md`'s re-run clause and in `docs/decisions/0123-…`'s amendment, both
+  written by commits dated 2026-11-29, and `main` carries `2026-12-01` stamps (re-run `git grep -c
+  2026-12-01 main -- docs` rather than trusting any total) from a commit dated
+  2026-11-29. Those are not derivable from any commit date, so this file declines them rather than
+  copying one; a date a reader cannot check against `git log` is a date that argues with the tree.
+  What IS carried from the sibling is its SHAPE — a dated clause naming what moved and what did not.
 ---
 
 # Keenable Search provider — known gaps
