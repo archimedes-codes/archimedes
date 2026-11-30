@@ -1924,11 +1924,10 @@ describe("Appearance: palette", () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
-    const trigger = await screen.findByRole("combobox", { name: "Palette" });
-    fireEvent.click(trigger);
-    const offered = screen
-      .getAllByRole("option")
-      .map((option) => option.textContent);
+    const group = await screen.findByRole("radiogroup", { name: "Palette" });
+    const offered = within(group)
+      .getAllByRole("radio")
+      .map((option) => option.getAttribute("aria-label"));
     expect(offered).toEqual([
       "Default",
       "Dracula",
@@ -1977,8 +1976,8 @@ describe("Appearance: palette", () => {
       const { unmount } = render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
       await loaded();
       await go("Appearance");
-      fireEvent.click(await screen.findByRole("combobox", { name: "Palette" }));
-      fireEvent.click(await screen.findByRole("option", { name: label }));
+      const group = await screen.findByRole("radiogroup", { name: "Palette" });
+      fireEvent.click(within(group).getByRole("radio", { name: label }));
       await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
       const saved = vi.mocked(saveSettings).mock.calls[0][0] as AppSettings;
       expect(saved.palette, `picking ${label}`).toBe(expected);
@@ -1992,12 +1991,6 @@ describe("Appearance: palette", () => {
   });
 
   it("shows every stored palette in the trigger", async () => {
-    // The trigger is what the user reads as "which palette am I on", and it is
-    // driven by `settings.palette ?? "default"` — so the `null` default has to render
-    // a LABEL, not nothing (the failure mode the font pickers document for an
-    // empty-string Radix value: `SelectValue` renders nothing and the control
-    // goes blank). All seven now, because a palette that renders a blank trigger
-    // is indistinguishable from one that was never wired.
     for (const [palette, expected] of [
       [null, "Default"],
       ["default", "Default"],
@@ -2020,11 +2013,12 @@ describe("Appearance: palette", () => {
       const { unmount } = render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
       await loaded();
       await go("Appearance");
-      const trigger = await screen.findByRole("combobox", { name: "Palette" });
+      const group = await screen.findByRole("radiogroup", { name: "Palette" });
+      const checked = within(group).getByRole("radio", { name: expected });
       expect(
-        trigger.querySelector("[data-slot=select-value]")?.textContent,
+        checked.getAttribute("aria-checked"),
         `palette: ${JSON.stringify(palette)}`,
-      ).toBe(expected);
+      ).toBe("true");
       unmount();
       cleanup();
     }
@@ -2034,8 +2028,8 @@ describe("Appearance: palette", () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
-    fireEvent.click(await screen.findByRole("combobox", { name: "Palette" }));
-    fireEvent.click(screen.getByRole("option", { name: "Dracula" }));
+    const group = await screen.findByRole("radiogroup", { name: "Palette" });
+    fireEvent.click(within(group).getByRole("radio", { name: "Dracula" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
     const saved = vi.mocked(saveSettings).mock.calls[0][0] as AppSettings;
     expect(saved.palette).toBe("dracula");
@@ -2045,18 +2039,6 @@ describe("Appearance: palette", () => {
   });
 
   it("saves the Default option as the null sentinel, not as the string \"default\"", async () => {
-    // The OTHER direction, which was asserted nowhere: the select's option value
-    // is the `"default"` SENTINEL, and `onValueChange` must translate it to `null`
-    // on the way out (the same pattern as `spinnerStyle` and the font families)
-    // so a default palette leaves `settings.json` minimal and a pre-feature file
-    // (no `palette` key at all) and an explicit Default choice stay the SAME
-    // document. Save `"default"` instead of `null` and the two documents fork — the
-    // file grows a key that means nothing, and any other reader of `palette`
-    // that only knows `null` as "default" now disagrees with the UI.
-    //
-    // Reached from a document that is ALREADY Dracula: starting from `null` the
-    // select is already on Default, Radix fires no change, and the test would assert
-    // nothing.
     vi.mocked(getSettings).mockResolvedValueOnce({
       ...baseSettings,
       palette: "dracula",
@@ -2064,9 +2046,9 @@ describe("Appearance: palette", () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
-    fireEvent.click(await screen.findByRole("combobox", { name: "Palette" }));
+    const group = await screen.findByRole("radiogroup", { name: "Palette" });
     fireEvent.click(
-      await screen.findByRole("option", { name: "Default" }),
+      within(group).getByRole("radio", { name: "Default" }),
     );
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
     const saved = vi.mocked(saveSettings).mock.calls[0][0] as AppSettings;
@@ -2275,15 +2257,9 @@ describe("a stored value the option list does not offer", () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
-    const trigger = await screen.findByRole("combobox", { name: "Palette" });
-    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
-      "Default",
-    );
-    // And the default is the SELECTED option — the way back is visible.
-    fireEvent.click(trigger);
-    const defaultOption = await screen.findByRole("option", { name: "Default" });
-    expect(defaultOption.getAttribute("data-state")).toBe("checked");
-    fireEvent.keyDown(trigger, { key: "Escape" });
+    const group = await screen.findByRole("radiogroup", { name: "Palette" });
+    const defaultRadio = within(group).getByRole("radio", { name: "Default" });
+    expect(defaultRadio.getAttribute("aria-checked")).toBe("true");
     // Viewing the page rewrote nothing.
     expect(saveSettings).not.toHaveBeenCalled();
   });
@@ -2299,8 +2275,9 @@ describe("a stored value the option list does not offer", () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
-    await screen.findByRole("combobox", { name: "Palette" });
-    expect(triggerText("Palette")).toBe("Default");
+    const group = await screen.findByRole("radiogroup", { name: "Palette" });
+    const defaultRadio = within(group).getByRole("radio", { name: "Default" });
+    expect(defaultRadio.getAttribute("aria-checked")).toBe("true");
   });
 
   it("renders the mode an out-of-vocabulary theme actually applies, not a blank trigger", async () => {
