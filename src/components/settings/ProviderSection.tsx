@@ -116,7 +116,7 @@ const AUTH_MODE_VALUES: ProviderAuthMode[] = [
  * `api_key` reads "API key (default)" rather than the bare "API key" for a
  * reason that is load-bearing, not cosmetic: Radix renders the SELECTED item's
  * text inside the trigger, and the row already carries an "API key" field label
- * (the key `TextField`). A bare label would give the Providers section two
+ * (the key `TextField`). A bare label would give the Models section two
  * elements reading "API key" and break `getByText("API key")` — the pin in
  * `SettingsPage.test.tsx` that proves the key field is visible, not clipped. The
  * suffix also says something true: it is the mode a pre-feature file parses to.
@@ -159,6 +159,9 @@ function ProviderRow({
 }): ReactElement {
   const [showKey, setShowKey] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // Captured once so the narrowing from `if (keyUrl)` carries into the click
+  // handler, with no non-null assertion needed on `provider.keyUrl`.
+  const keyUrl = provider.keyUrl;
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
@@ -219,18 +222,18 @@ function ProviderRow({
                 {showKey ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
               </Button>
             </div>
-            {provider.keyUrl ? (
+            {keyUrl ? (
               // An External open (ADR 0051), NOT a `_blank` target: this app
               // installs no `on_new_window` handler, so wry denies the
               // new-window request and the link is a dead control. No cwd is
               // passed — a `keyUrl` is always absolute (the known-provider
               // catalog stores absolute base URLs).
               <a
-                href={provider.keyUrl}
+                href={keyUrl}
                 className="text-ui-base text-foreground-subtle hover:underline"
                 onClick={(e) => {
                   e.preventDefault();
-                  void externalOpen(provider.keyUrl!);
+                  void externalOpen(keyUrl);
                 }}
               >
                 Get key

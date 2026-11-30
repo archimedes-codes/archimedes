@@ -10,10 +10,11 @@
  *
  * The shape is deliberately the bare React external-store triad: a mutable
  * `phase`, a `Set` of listeners, and `subscribe`/`get` for
- * `useSyncExternalStore` (the idiom `lib/newSpaceDialogState.ts` shares). The two
- * `…InFlight` booleans are the guards that protect the state they sit beside; a
- * guard that dies with a component guards nothing, and these are the front door
- * to the Rust `InstallClaim`, which refuses a second install regardless.
+ * `useSyncExternalStore` (the idiom `lib/newSpaceDialogState.ts` shares). The
+ * in-flight guards (`checkRun` for a check, `installInFlight` for an install)
+ * protect the state they sit beside; a guard that dies with a component guards
+ * nothing, and the install guard is the front door to the Rust `InstallClaim`,
+ * which refuses a second install regardless.
  *
  * Writes are safe while no component is mounted: the install closure keeps
  * calling `setPhase` after its section is gone, and notifying an empty listener
@@ -85,7 +86,16 @@ const IDLE: Phase = { kind: "idle" };
 const SILENT_OK: ReadonlySet<Phase["kind"]> = new Set(["idle", "upToDate", "available", "checkFailed"]);
 
 let phase: Phase = IDLE;
-let checkInFlight = false;
+/**
+ * The check in flight, if any. A manual click that arrives mid-flight joins this
+ * promise rather than being dropped, so it can wait for and report the result.
+ */
+let checkRun: Promise<void> | null = null;
+/**
+ * Whether the in-flight check reports its failure to the user. True for a manual
+ * click, and flipped on when a manual click joins a silent check.
+ */
+let checkReportsToUser = false;
 let installInFlight = false;
 /**
  * The last answered check, as recorded THIS run. `null` means "not recorded this
@@ -200,13 +210,37 @@ export function isCheckDue(now: number = Date.now()): boolean {
  * or a download that is already underway.
  *
  * A manual check (the button) always reports what it found, including a failure.
+ * If a silent check is already in flight, a manual check JOINS it: it paints
+ * `checking`, awaits the same request, and reports the result — so the click is
+ * never silently dropped. Joining a silent check flips it to report to the user.
  */
-export async function runCheck(opts: { silent: boolean }): Promise<void> {
-  if (checkInFlight || installInFlight) return;
-  if (opts.silent && !SILENT_OK.has(phase.kind)) return;
+export function runCheck(opts: { silent: boolean }): Promise<void> {
+  if (installInFlight) return Promise.resolve();
+  if (checkRun) {
+    if (!opts.silent) {
+      checkReportsToUser = true;
+      setPhase({ kind: "checking" });
+    }
+    return checkRun;
+  }
+  if (opts.silent && !SILENT_OK.has(phase.kind)) return Promise.resolve();
 
-  checkInFlight = true;
+  checkReportsToUser = !opts.silent;
   if (!opts.silent) setPhase({ kind: "checking" });
+  const run: Promise<void> = performCheck().finally(() => {
+    // Identity-checked: a run that outlives `resetUpdateStore` must not clear
+    // a newer run's guard.
+    if (checkRun === run) checkRun = null;
+  });
+  checkRun = run;
+  return run;
+}
+
+/**
+ * The request and its outcome. Reads `checkReportsToUser` when the answer lands,
+ * so a manual click that joins mid-flight is honoured.
+ */
+async function performCheck(): Promise<void> {
   try {
     const outcome = await checkUpdate();
     // The endpoint answered, so the check counts for the cadence whatever the answer.
@@ -214,25 +248,29 @@ export async function runCheck(opts: { silent: boolean }): Promise<void> {
     if (outcome.state === "upToDate") {
       // A silent "nothing new" must not hide an update the user has already been
       // shown (a stale answer from a later check must not erase an earlier offer).
-      if (!opts.silent || phase.kind === "idle" || phase.kind === "checkFailed") {
+      if (checkReportsToUser || phase.kind === "idle" || phase.kind === "checkFailed") {
         setPhase({ kind: "upToDate" });
       }
     } else {
-      setPhase({
+      setPhase((current) => ({
         kind: "available",
         version: outcome.version,
         notes: outcome.notes,
         releaseUrl: outcome.releaseUrl ?? null,
-        error: null,
-      });
+        // A silent re-check of the offer the user is already looking at must not
+        // erase that offer's install failure. A new version, or a check the user
+        // is waiting on, starts clean.
+        error:
+          !checkReportsToUser && current.kind === "available" && current.version === outcome.version
+            ? current.error
+            : null,
+      }));
     }
   } catch (error) {
-    if (opts.silent) return;
+    if (!checkReportsToUser) return;
     // The typed code (`release-not-found`, `network:…`) is the diagnostic; the
     // sentence is the human half. Not a "you are current".
     setPhase({ kind: "checkFailed", error: describeIpcError(error) });
-  } finally {
-    checkInFlight = false;
   }
 }
 
@@ -318,7 +356,8 @@ export function startAutoUpdateCheck(): () => void {
  */
 export function resetUpdateStore(): void {
   phase = IDLE;
-  checkInFlight = false;
+  checkRun = null;
+  checkReportsToUser = false;
   installInFlight = false;
   lastChecked = null;
   // Notify, but do NOT clear the listener set: a subscriber that is still mounted

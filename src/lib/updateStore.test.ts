@@ -266,6 +266,37 @@ describe("runCheck — silent (the 12-hour timer)", () => {
     expect(getPhase()).toMatchObject({ kind: "available", version: "0.2.0" });
   });
 
+  it("a silent check that finds the same version preserves an install failure already on screen", async () => {
+    // The background timer must not erase the install-failure alert the user is
+    // looking at: it re-confirms the same offer, so the failure still applies.
+    mockedCheck.mockResolvedValueOnce({ state: "available", version: "0.2.0", notes: "Notes.", date: null });
+    await runCheck({ silent: false });
+    mockedInstall.mockRejectedValueOnce("install-failed");
+    await runInstall("0.2.0", "Notes.", null);
+    expect(getPhase()).toMatchObject({ kind: "available", error: expect.stringContaining("install-failed") });
+
+    mockedCheck.mockResolvedValueOnce({ state: "available", version: "0.2.0", notes: "Notes.", date: null });
+    await runCheck({ silent: true });
+    expect(getPhase()).toMatchObject({
+      kind: "available",
+      version: "0.2.0",
+      error: expect.stringContaining("install-failed"),
+    });
+  });
+
+  it("a silent check that finds a different version does not carry the old install failure over", async () => {
+    // The preserved error belongs to THIS version's failed install. A newer
+    // offer is a new situation, so the old failure must not follow it.
+    mockedCheck.mockResolvedValueOnce({ state: "available", version: "0.2.0", notes: "Notes.", date: null });
+    await runCheck({ silent: false });
+    mockedInstall.mockRejectedValueOnce("install-failed");
+    await runInstall("0.2.0", "Notes.", null);
+
+    mockedCheck.mockResolvedValueOnce({ state: "available", version: "0.3.0", notes: null, date: null });
+    await runCheck({ silent: true });
+    expect(getPhase()).toMatchObject({ kind: "available", version: "0.3.0", error: null });
+  });
+
   it("a silent check that finds an update offers it, even after an earlier failure", async () => {
     mockedCheck.mockRejectedValueOnce("release-not-found");
     await runCheck({ silent: false });
@@ -293,6 +324,37 @@ describe("runCheck — silent (the 12-hour timer)", () => {
 });
 
 describe("the in-flight guards", () => {
+  it("a manual click while a silent check is in flight joins it: shows checking, and starts no second request", async () => {
+    // The background check can be mid-flight when the user clicks. Dropping the
+    // click would show nothing; joining it shows progress and reports the result.
+    const pending = deferred<{ state: "upToDate" }>();
+    mockedCheck.mockReturnValue(pending.promise);
+    void runCheck({ silent: true });
+
+    const manual = runCheck({ silent: false });
+    expect(getPhase()).toEqual({ kind: "checking" });
+    expect(mockedCheck).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ state: "upToDate" });
+    await manual;
+    expect(getPhase()).toEqual({ kind: "upToDate" });
+    expect(getLastCheckedAt()).toBe(NOW);
+  });
+
+  it("a silent check that fails is reported to the manual click that joined it", async () => {
+    // The silent path swallows its own errors. A click that joined it must not
+    // be left with a blank result, so the failure is reported to THAT click.
+    const pending = deferred<{ state: "upToDate" }>();
+    mockedCheck.mockReturnValue(pending.promise);
+    void runCheck({ silent: true });
+
+    const manual = runCheck({ silent: false });
+    pending.reject("network:timeout");
+    await manual;
+    expect(getPhase()).toMatchObject({ kind: "checkFailed" });
+    expect(getLastCheckedAt()).toBeNull();
+  });
+
   it("a second check while one is in flight starts no second request", async () => {
     mockedCheck.mockReturnValue(new Promise(() => {}));
     void runCheck({ silent: false });
@@ -432,6 +494,29 @@ describe("startAutoUpdateCheck — the boot check and the timer", () => {
 });
 
 describe("resetUpdateStore", () => {
+  it("a check that outlives a reset does not clear the guard of a newer check", async () => {
+    // The stale run finishes AFTER a reset and a fresh run has started. Its
+    // `finally` must not release the newer run's guard, or a third check could
+    // start while the second is still in flight.
+    const stale = deferred<{ state: "upToDate" }>();
+    mockedCheck.mockReturnValueOnce(stale.promise);
+    void runCheck({ silent: false });
+
+    resetUpdateStore();
+    const fresh = deferred<{ state: "upToDate" }>();
+    mockedCheck.mockReturnValueOnce(fresh.promise);
+    void runCheck({ silent: false });
+    expect(mockedCheck).toHaveBeenCalledTimes(2);
+
+    stale.resolve({ state: "upToDate" });
+    await flushPromises();
+    // The fresh check is still in flight, so a third must NOT start.
+    void runCheck({ silent: true });
+    expect(mockedCheck).toHaveBeenCalledTimes(2);
+
+    fresh.resolve({ state: "upToDate" });
+  });
+
   it("returns to idle, releases an in-flight guard, and tells subscribers", async () => {
     mockedCheck.mockReturnValue(new Promise(() => {}));
     void runCheck({ silent: false });

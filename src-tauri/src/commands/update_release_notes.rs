@@ -131,24 +131,18 @@ pub(crate) fn first_github_endpoint(updater_cfg: &serde_json::Value) -> Option<S
         .map(str::to_owned)
 }
 
-/// A GitHub token from the environment, if one is set and non-empty.
-///
-/// `GITHUB_TOKEN` then `GH_TOKEN`, the two names every GitHub tool reads. The
-/// unauthenticated API allows 60 requests an hour per IP, so an unset token is
-/// the normal case and not an error — it just means the request is anonymous.
-fn github_token() -> Option<String> {
-    ["GITHUB_TOKEN", "GH_TOKEN"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|value| !value.trim().is_empty())
-}
-
 /// The notes and release link for an available update. Never fails.
 ///
 /// The manifest body is the fallback and the GitHub release body the preferred
 /// copy (see [`merge`]). The release link is derived from the endpoint, so it is
 /// present whenever the endpoint is a GitHub release URL, even when the API call
 /// fails.
+///
+/// The request is always anonymous (`token` is `None`): the ambient
+/// `GITHUB_TOKEN` / `GH_TOKEN` environment is deliberately NOT read, so a
+/// developer's shell credential never leaks into a shipped client's requests.
+/// The bearer seam stays on [`fetch_release_body`] for a future
+/// **Connections → GitHub** integration (ADR 0121).
 pub async fn resolve(app: &AppHandle, update: &Update) -> ReleaseNotes {
     let updater_cfg = app
         .config()
@@ -167,7 +161,7 @@ pub async fn resolve(app: &AppHandle, update: &Update) -> ReleaseNotes {
                 owner,
                 repo,
                 &update.version,
-                github_token().as_deref(),
+                None,
                 &update.current_version,
             )
             .await;
