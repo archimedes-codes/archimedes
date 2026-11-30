@@ -147,6 +147,23 @@ vi.mock("./lib/tauri", async () => {
       attentionAlertDelaySecs: 15,
     }),
     saveSettings: vi.fn().mockResolvedValue(undefined),
+    // The desktop-owned Search-provider key read (ADR 0121, Task 5). MOCKED UNDER THE
+    // WRAPPER NAME, and added in the SAME commit that introduces the wrapper — AGENTS.md's
+    // rule for this file: the factory spreads `importActual`, so an un-mocked export
+    // resolves to the REAL wrapper, which calls `invoke` and rejects in jsdom.
+    //
+    // It is NOT a boot fetch and NOT part of the boot `Promise.all`: the read lives in
+    // `WebSearchSection`, which mounts only when the Settings page's `Web search` section
+    // is selected — the page-level shape `SettingsPage.tsx`'s `getProviderBudget` comment
+    // prescribes for exactly this reason. A BOOT fetch of a name this file does not mock is
+    // the trap that file records (3 tests red, 1 naming the cause), so the mock here is
+    // the safety net for the seam, not a dependency of the boot.
+    //
+    // `setSearchProviderKey` is deliberately NOT mocked: nothing in this file reaches a
+    // Save click on that row, and an un-mocked wrapper that is never called is inert.
+    getSearchProviderKeys: vi.fn().mockResolvedValue([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]),
     listModels: vi.fn().mockResolvedValue([]),
     listTools: vi.fn().mockResolvedValue([]),
     // Every `listen*` registration resolves a no-op unlisten.

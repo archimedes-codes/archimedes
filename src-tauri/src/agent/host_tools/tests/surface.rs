@@ -1,4 +1,4 @@
-//! The advertised-surface half: the eight specs' NAMES, their parameter blocks, and
+//! The advertised-surface half: the nine specs' NAMES, their parameter blocks, and
 //! the two invariants that make the composed advertised set provable from this side.
 //!
 //! The crate owns the census that spans both halves
@@ -10,14 +10,15 @@ use std::collections::HashSet;
 use crate::agent::harness::tool_specs;
 use crate::agent::host_tools::host_tool_specs;
 
-/// The eight host verbs: the seven that sat in 0.7.0's `tool_specs()`, then
-/// `mark_done` — the one this repo wrote and the one no 0.7.0 Session ever saw.
+/// The nine host verbs: the seven that sat in 0.7.0's `tool_specs()`, then the two
+/// this repo wrote — `mark_done` and `specstream_search` — neither of which any
+/// 0.7.0 Session ever saw.
 ///
 /// Spelled as a literal ON PURPOSE. Deriving the expected set from
 /// `host_tool_specs()` would make the assertion tautological — it could only fail by
 /// the two sides agreeing on the same wrong thing. A drop here is what ADR 0102's
 /// 26-name census catches crate-side, and this is the desktop-side half of that.
-const HOST_TOOL_NAMES: [&str; 8] = [
+const HOST_TOOL_NAMES: [&str; 9] = [
     "list_board",
     "get_task",
     "create_task",
@@ -26,10 +27,11 @@ const HOST_TOOL_NAMES: [&str; 8] = [
     "get_artifact",
     "write_artifact",
     "mark_done",
+    "specstream_search",
 ];
 
 #[test]
-fn host_tool_specs_are_exactly_the_eight_host_verbs_in_order() {
+fn host_tool_specs_are_exactly_the_nine_host_verbs_in_order() {
     let names: Vec<String> = host_tool_specs().into_iter().map(|s| s.name).collect();
     assert_eq!(
         names,
@@ -37,16 +39,17 @@ fn host_tool_specs_are_exactly_the_eight_host_verbs_in_order() {
             .iter()
             .map(|s| s.to_string())
             .collect::<Vec<_>>(),
-        "the desktop contributes EXACTLY these eight specs — the seven of ADR 0102 \
-         in 0.7.0's order and `mark_done` appended — because a drop here is a tool \
-         advertised to no one, an addition is a second host tool beyond the eight this \
-         repo has grounds for, and a REORDER of the first seven moves the `<tools>` \
-         section a 0.7.0 Session was advertised"
+        "the desktop contributes EXACTLY these nine specs — the seven of ADR 0102 in \
+         0.7.0's order, then the two this repo wrote (`mark_done`, then \
+         `specstream_search`) — because a drop here is a tool advertised to no one, an \
+         addition is a host tool beyond the nine this repo has grounds for, and a \
+         REORDER of the first seven moves the `<tools>` section a 0.7.0 Session was \
+         advertised. The two new ones APPEND: neither moves a 0.7.0 name."
     );
 }
 
 #[test]
-fn the_eight_host_specs_are_disjoint_from_the_engine_advertised_set() {
+fn the_nine_host_specs_are_disjoint_from_the_engine_advertised_set() {
     // The disjointness half of ADR 0102 §2.2's census, from this side: if the crate
     // ever re-adds one of these to `tool_specs()`, the composed set advertises it
     // TWICE and the model sees one tool with two descriptions.
@@ -56,7 +59,10 @@ fn the_eight_host_specs_are_disjoint_from_the_engine_advertised_set() {
             !engine.contains(name),
             "`{name}` is in the engine's `tool_specs()` AND in the desktop's host \
              specs — the composed advertised set would carry it twice. F3 moved the \
-             seven here and `mark_done` was never the crate's; neither may be in both.",
+             seven here, `mark_done` was never the crate's, and `specstream_search` is \
+             NEW precisely because the crate already advertises `web_search` — \
+             `host_entries` DROPS a host spec on a colliding name, so a host provider \
+             spelled `web_search` would be advertised to no one. Neither may be in both.",
         );
     }
     assert_eq!(
@@ -70,14 +76,21 @@ fn the_eight_host_specs_are_disjoint_from_the_engine_advertised_set() {
 }
 
 #[test]
-fn the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done() {
+fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wrote() {
     // The invariant ADR 0102 makes the whole refactor safe: SAME NAMES TO THE MODEL,
     // different owners underneath — COMPOSED the way the engine composes it,
-    // `builtins() ++ host_entries(env.host_tools)`. `mark_done` is then the single
-    // DELIBERATE addition to that set, which is why it sits at the end of this list
-    // rather than being folded into the 26: a list that quietly grew by one would
-    // make this assertion unable to tell "the seven owners moved" from "the surface
-    // changed", and that distinction is the whole claim ADR 0102 is making.
+    // `builtins() ++ host_entries(env.host_tools)`. The two verbs this repo wrote are
+    // then the DELIBERATE additions to that set, which is why they sit at the END of
+    // this list rather than being folded into the 26. That placement is the mechanism
+    // of the assertion, and it is what survives the tail growing from one addition to
+    // two: a name the CRATE added would land inside the 26-name block and break the
+    // equality there, while a desktop verb shows up only at the tail, where the length
+    // pin below counts it. So the test still tells apart the two things it was written
+    // to tell apart — "the seven owners moved and the 0.7.0 surface is intact" from
+    // "the surface changed" — and it still does it with ONE list, because the tail is
+    // exactly as long as the number of additions this repo has argued for. A verb that
+    // quietly appeared in the MIDDLE reddens the sorted list, and a third tail name
+    // nobody argued for reddens the length; neither half can satisfy the other.
     let mut names: Vec<String> = tool_specs().into_iter().map(|s| s.name).collect();
     names.extend(host_tool_specs().into_iter().map(|s| s.name));
     let mut sorted = names.clone();
@@ -108,6 +121,7 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done() {
             "move_task",
             "read",
             "read_skill",
+            "specstream_search",
             "subagent",
             "sudo_exec",
             "web_search",
@@ -118,18 +132,21 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done() {
         .map(|s| s.to_string())
         .collect::<Vec<_>>(),
         "the composed set must be EXACTLY the 26 names a Session was advertised at \
-         0.7.0 PLUS `mark_done`. Those 26 were MEASURED off `fulcrum-harness` 0.7.0's \
-         `tool_specs()` (26 names), not copied from the parent doc — which enumerates \
-         a `dispatch_subagent` that is not a production spec there and omits `ls`, \
-         which is. `sorted` is deduped, so a name in BOTH halves collapses and shows \
-         up as a MISSING name rather than a duplicate — the count and the contents \
-         together pin both."
+         0.7.0 PLUS the two verbs this repo wrote (`mark_done`, `specstream_search`). \
+         Those 26 were MEASURED off `fulcrum-harness` 0.7.0's `tool_specs()` (26 \
+         names), not copied from the parent doc — which enumerates a \
+         `dispatch_subagent` that is not a production spec there and omits `ls`, which \
+         is. `sorted` is deduped, so a name in BOTH halves collapses and shows up as a \
+         MISSING name rather than a duplicate — the count and the contents together pin \
+         both. `web_search` is one of the 26 and stays the CRATE's: the desktop's Search \
+         verb is named `specstream_search` BECAUSE `host_entries` drops a host spec \
+         whose name `tool_specs()` already carries."
     );
     assert_eq!(
         names.len(),
-        27,
-        "and 27 WITHOUT dedup — 26 unchanged names plus `mark_done`, and no name in \
-         both halves"
+        28,
+        "and 28 WITHOUT dedup — the 26 unchanged names plus the two this repo wrote \
+         (`mark_done`, `specstream_search`), and no name in both halves"
     );
 }
 
@@ -164,8 +181,9 @@ fn no_host_tool_spec_names_read_or_subagent() {
 fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
     // A spec that advertises a key the executor never reads (or omits one it
     // requires) is a tool whose documented interface and behaviour disagree. The key
-    // sets below are the ones `exec/board.rs` actually calls `req_str`/`opt_str` on,
-    // and the `required` arrays are what the model is told it must send.
+    // sets below are the ones `exec/board.rs` and `exec/session.rs` actually call
+    // `req_str`/`opt_str` on, plus the two `exec/search.rs` reaches its own readers
+    // for; the `required` arrays are what the model is told it must send.
     let cases: &[(&str, &[&str], &[&str])] = &[
         ("list_board", &["space_path"], &["space_path"]),
         ("get_task", &["task_id"], &["task_id"]),
@@ -199,6 +217,13 @@ fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
         // exists to catch both. `required` stays empty because the parameter is optional
         // by design — omitting it takes the head edge, which is every seeded board.
         ("mark_done", &["outcome"], &[] as &[&str]),
+        // The Search verb, and the only host verb whose parameter is not a board id.
+        // `exec/search.rs` calls `req_str` on `query` and NOTHING else, and reaches
+        // `num_results` through its own clamped integer reader — a number is not a
+        // string, so `opt_str` is the wrong helper and the clamp is the reason `0` can
+        // never leave this process. `query` is OUR public name; the vendor's field is
+        // `q`, and the mapping lives in the executor, not on the wire the model sees.
+        ("specstream_search", &["query", "num_results"], &["query"]),
     ];
     let specs = host_tool_specs();
     for (name, advertised, required) in cases {

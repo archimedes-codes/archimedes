@@ -368,6 +368,15 @@ const TAURI_PUBLIC_API = [
   // the flag `move_task` enforces. Returns a primitive `boolean`, so no type name.
   "getBoardStrict",
   "getProviderBudget",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE read — a RUNTIME
+  // wrapper, so it is here AND in `TAURI_RUNTIME_API`. The one TYPE name it answers
+  // with, `SearchProviderKeyDto`, is declared below and stays out of the runtime list
+  // (the `getAutoGuards`/`AutoGuards` precedent). It is registered in
+  // `src-tauri/src/lib.rs` in THIS commit, and `scripts/check-commands.sh` counts the
+  // wrapper's literal `invoke("get_search_provider_keys")` as that command's consumer
+  // — a registration without an entry here reddens the gate and an entry without a
+  // registration reddens this file.
+  "getSearchProviderKeys",
   "getSettings",
   "getTask",
   "getWindowState",
@@ -459,6 +468,16 @@ const TAURI_PUBLIC_API = [
   "resumeSession",
   "saveSettings",
   "sendPrompt",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
+  // `getSearchProviderKeys` answers and the reason that row is write-only: NO key
+  // field, so a stored secret cannot cross IPC. TYPE-ONLY — it vanishes at runtime, so
+  // `TAURI_RUNTIME_API` does NOT gain it (the `AccessRule`/`AccessDirection`
+  // precedent, and `AutoGuards`/`Artifact` earlier in this list) while its TWO wrappers
+  // enter BOTH lists. Named for the Rust `Serialize` DTO it mirrors rather than as
+  // `SearchProviderKeyRow`, on the `SpaceRow` rule the board block below states. It is
+  // NOT an `AppSettings` field — the value is queried from SQLite rather than carried in
+  // the settings document — so no settings fixture gains a copy of it.
+  "SearchProviderKeyDto",
   "SessionClosedPayload",
   "SessionConfigOption",
   "SessionConfigSelectGroup",
@@ -468,6 +487,12 @@ const TAURI_PUBLIC_API = [
   "SessionTitledPayload",
   "SessionUpdatePayload",
   "sessionRecency",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key WRITE — a RUNTIME value,
+  // so it is here AND in `TAURI_RUNTIME_API` (the `getSearchProviderKeys` entry above
+  // gives the reason the pair enters together, in one commit with the `generate_handler!`
+  // registration). An empty `apiKey` CLEARS the stored key, and the wrapper answers
+  // `void`, so no TYPE name enters with it beyond `SearchProviderKeyDto` on the read.
+  "setSearchProviderKey",
   // (issue #179) The Strict-workflow WRITE (ADR 0099's per-Space opt-in).
   "setBoardStrict",
   "setSessionArchived",
@@ -603,6 +628,12 @@ const TAURI_RUNTIME_API = [
   "getAutoGuards",
   "getBoard",
   "getBoardStrict",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key STATE read — a RUNTIME
+  // value, so it enters BOTH lists in the same commit as its `generate_handler!` entry
+  // and its `src/lib/tauri.ts` re-export line. The one TYPE name it answers with,
+  // `SearchProviderKeyDto`, is TYPE-ONLY and lives in `TAURI_PUBLIC_API` alone (the
+  // `getAutoGuards`/`AutoGuards` precedent immediately above).
+  "getSearchProviderKeys",
   "getSettings",
   "getTask",
   "getWindowState",
@@ -669,6 +700,12 @@ const TAURI_RUNTIME_API = [
   "saveSettings",
   "sendPrompt",
   "sessionRecency",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key WRITE — the second of the
+  // pair whose read entered above (`getSearchProviderKeys`). Both are RUNTIME values and
+  // both land in this list in the same commit as their `src/lib/tauri.ts` re-export line
+  // and their `generate_handler!` entry — this file's own rule: the three are one change
+  // and not three.
+  "setSearchProviderKey",
   "setBoardStrict",
   // (the workflow graph) The FOUR workflow wrappers — the two per-Column writes
   // (`setStageAuto`, `setStagePromptPrefix`, both answering the already-pinned

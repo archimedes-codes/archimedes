@@ -143,6 +143,14 @@ export type {
   TeamDto,
   ProviderBudgetRowDto,
   ProviderBudgetDto,
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
+  // `getSearchProviderKeys` answers. TYPE-ONLY — it vanishes at runtime, so
+  // `TAURI_RUNTIME_API` does NOT gain it (the `AccessRule`/`AccessDirection`
+  // precedent) while its two wrappers enter BOTH lists. Named for the Rust
+  // `Serialize` DTO it mirrors, on the `SpaceRow` rule the board block below states.
+  // It is NOT an `AppSettings` field: the value is queried from SQLite, not carried in
+  // the settings document, so no settings fixture gains a copy of it.
+  SearchProviderKeyDto,
   // The Task board wire shapes (spec §2, ADR 0090). TYPE-ONLY — they vanish at
   // runtime, so `TAURI_RUNTIME_API` does NOT gain them (the
   // `AccessRule`/`AccessDirection` precedent); the board's command wrappers do
@@ -250,6 +258,21 @@ export {
   providerLoginPasteToken,
   getProviderBudget,
 } from "./tauri/commands/settings";
+
+export {
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key — the read that answers
+  // its STATE and the write that stores or clears it. BOTH enter `TAURI_RUNTIME_API`
+  // and `TAURI_PUBLIC_API` in this commit, and exactly ONE TYPE name enters with them
+  // (`SearchProviderKeyDto`, `TAURI_PUBLIC_API` only — the `AutoGuards`/`Artifact`
+  // precedent). They land in the same commit that registers the two commands in
+  // `src-tauri/src/lib.rs`, because `scripts/check-commands.sh` reddens a registration
+  // with no consumer and a consumer with no registration. The consumer evidence it counts
+  // is the two literal `invoke("…")` calls in `./tauri/commands/searchProviders.ts` —
+  // never anything here, since this barrel holds no `invoke` at all (the pure-surface
+  // assertion in `tauriBarrel.test.ts` is what keeps that true).
+  getSearchProviderKeys,
+  setSearchProviderKey,
+} from "./tauri/commands/searchProviders";
 
 export {
   listSpaces,

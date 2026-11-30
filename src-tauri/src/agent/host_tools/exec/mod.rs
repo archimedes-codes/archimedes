@@ -15,7 +15,12 @@
 //!     why they sit above the split rather than inside one half of it;
 //!   * [`board`] — the seven board / artifact verb bodies;
 //!   * [`session`] — the one verb whose subject is the calling Session rather than a
-//!     card, and therefore the one verb that reads [`run`]'s origin identity.
+//!     card, and therefore the one verb that reads [`run`]'s origin identity;
+//!   * [`search`] — the one verb whose subject is neither: ADR 0121's desktop-owned
+//!     Search provider, and the ONLY arm that awaits the network. That is why it
+//!     enters [`with_board_deadline`] directly instead of through [`spawn_host_call`],
+//!     whose `FnOnce` is `sync` on purpose (`rusqlite` is a blocking driver) and would
+//!     park a blocking-pool thread on a socket.
 //!
 //! # What the move REMOVES, and why that is not a loss
 //!
@@ -60,7 +65,21 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
+mod search;
 mod session;
+
+// The provider id, one hop up. `exec` is a private module and `commands/search_providers.rs`
+// — the Settings layer that WRITES the key this verb READS — must name the same spelling,
+// so the const has exactly one owner and one exit. `search.rs`'s own docblock carries why
+// the const lives with the verb and not in the IPC layer or in storage.
+pub(crate) use search::SPECSTREAM_PROVIDER_ID;
+
+// The test-only door into the Search verb's body, so the cases whose subject is the
+// REQUEST BYTES (the clamp, the bearer header, which credential won) can point the
+// fetch at a mock. Production reaches the verb through the dispatch arm below and the
+// shipped `const` endpoint and nothing else — see `search`'s own header.
+#[cfg(test)]
+pub(crate) use search::specstream_search_at;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -132,6 +151,12 @@ async fn exec(
         // frame and reads exactly one non-subject thing out of `params` — the optional
         // `outcome` that names which edge to follow. Identity never comes from `params`.
         "mark_done" => session::mark_done(db, origin, is_subagent, params).await,
+        // The second tenant, and the one that takes NEITHER of the frame arguments:
+        // its subject is the live web, so there is no caller-identity question to
+        // answer and no id for `params` to spoof. It is also the only arm that awaits
+        // the network, which is why it does not go through `spawn_host_call` — see
+        // `search`'s header for the blocking-pool argument and the timeout budget.
+        "specstream_search" => search::specstream_search(db, params).await,
         other => Err(HostToolError::Invalid {
             message: format!("`{other}` is not a host tool this Supervisor implements"),
         }),

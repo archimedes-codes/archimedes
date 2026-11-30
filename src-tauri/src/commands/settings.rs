@@ -140,7 +140,7 @@ impl From<&Model> for ModelDto {
 /// composed set or the ownership claim is a slogan. The other is the engine's
 /// `advertised_tool_specs`. Composition is `tool_specs()` (the crate's 19
 /// **Engine tool**s) ++ [`crate::agent::host_tools::host_tool_specs`] (this repo's
-/// 8 **Host tool**s) — the same two halves the engine composes onto a Session's
+/// 9 **Host tool**s) — the same two halves the engine composes onto a Session's
 /// advertised set from `StartEnv.host_tools`. Reading only the crate's list here
 /// silently omitted every host tool: the "advertised to the model, invisible to
 /// Settings" split, and board verbs a user could not disable through
@@ -930,7 +930,7 @@ mod tests {
                 "missing engine tool {name} in {names:?}"
             );
         }
-        // The HOST tools — the desktop's 8, and the half this assertion exists
+        // The HOST tools — the desktop's 9, and the half this assertion exists
         // for. ADR 0102 §2.3: read the crate's `tool_specs()` alone and Settings
         // silently omits every host tool, which splits the surface into "advertised
         // to the model, invisible to Settings" and makes the board verbs
@@ -943,6 +943,14 @@ mod tests {
         // `host_tool_specs().len()`, so a verb added to the specs passes both without
         // this list being touched — which is exactly how `mark_done` would have slipped
         // in un-noticed. Every new host verb goes here.
+        //
+        // `specstream_search` is the ninth, and it is the one a person most needs this
+        // loop for: it is the only verb in the list that SPENDS MONEY per call ($5 per
+        // 1,000 searches at the vendor's metered rate), so a verb the model is
+        // advertised that Settings cannot see is a metered door no one can shut. ADR
+        // 0121's own Consequences name `enabled_tools` as the working control for a
+        // Host verb, because `narrow` cannot filter one and a `permission:` block
+        // naming one is parsed and never enforced.
         for name in [
             "list_board",
             "get_task",
@@ -952,6 +960,7 @@ mod tests {
             "get_artifact",
             "write_artifact",
             "mark_done",
+            "specstream_search",
         ] {
             assert!(
                 names.iter().any(|n| n == name),

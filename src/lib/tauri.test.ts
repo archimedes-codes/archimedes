@@ -24,6 +24,7 @@ import {
   compactSession,
   editTask,
   externalOpen,
+  getSearchProviderKeys,
   getWindowState,
   listenAttentionAlertClicked,
   listenWindowState,
@@ -36,6 +37,7 @@ import {
   reorderSpaces,
   reorderTasks,
   sessionRecency,
+  setSearchProviderKey,
   taskNumbers,
   workflowRunClose,
   workflowRunStep,
@@ -1061,5 +1063,60 @@ describe("editTask (the per-field patch IPC boundary)", () => {
     };
     mockedInvoke.mockResolvedValue(row);
     await expect(editTask("tsk_1", null, null, null)).resolves.toBe(row);
+  });
+});
+
+describe("the desktop-owned Search-provider key IPC boundary (ADR 0121, Task 5)", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes `get_search_provider_keys` with NO payload", async () => {
+    mockedInvoke.mockResolvedValue([]);
+    await getSearchProviderKeys();
+    // Pinned to the ZERO-arg form like `raise_attention_window` above: the Rust
+    // command takes only its managed `Arc<Db>`, so `{}` would be a DIFFERENT call
+    // on the wire — and this is the only place that drift can be caught, because no
+    // Rust test registers this command over IPC.
+    expect(mockedInvoke).toHaveBeenCalledWith("get_search_provider_keys");
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("invokes `set_search_provider_key` with the `providerId`/`apiKey` argument keys", async () => {
+    mockedInvoke.mockResolvedValue(undefined);
+    await setSearchProviderKey("specstream", "ssk_typed");
+    // The command NAME and BOTH arg KEYS: Tauri maps the camelCase keys to the
+    // snake_case Rust parameters (`provider_id`, `api_key`) and a typo in the name or
+    // either key fails only at runtime, in the desktop app, with every suite green.
+    expect(mockedInvoke).toHaveBeenCalledWith("set_search_provider_key", {
+      providerId: "specstream",
+      apiKey: "ssk_typed",
+    });
+  });
+
+  it("sends the EMPTY string for a clear — no separate verb, no absent key", async () => {
+    // `""` IS the clear (the backend trims and an empty result deletes the row), so
+    // the wrapper must send it rather than dropping the key or short-circuiting
+    // client-side: an absent `apiKey` would fail to deserialize on the Rust side
+    // (the parameter is a `String`, not an `Option<String>`) and a wrapper-level
+    // early return would leave the stored key in place while the UI showed it gone.
+    mockedInvoke.mockResolvedValue(undefined);
+    await setSearchProviderKey("specstream", "");
+    expect(mockedInvoke).toHaveBeenCalledWith("set_search_provider_key", {
+      providerId: "specstream",
+      apiKey: "",
+    });
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the DTO array UNCHANGED (no reshaping, no key field invented)", async () => {
+    // The row renders `configured` and `hasEnvOverride` off these objects, and the
+    // wire carries NO secret — a wrapper that reshaped, defaulted, or invented a
+    // `apiKey: ""` field would be a lie about a value the backend refuses to send.
+    const rows = [
+      { providerId: "specstream", configured: true, hasEnvOverride: false },
+    ];
+    mockedInvoke.mockResolvedValue(rows);
+    await expect(getSearchProviderKeys()).resolves.toEqual(rows);
   });
 });

@@ -175,6 +175,17 @@ registration card.
   hits are three comments in test and source files, zero production reads — so the person who registered the
   tool would see a tool that simply vanished. Adopt the **agents** honesty standard (announce, per row, with
   a reason) if that day comes, not the skills standard (skip silently).
+  **Amended by `specstream_search`, 2026-12-02: the count above is now NINE and the test was renamed.**
+  The ninth Client spec is ADR 0121's Search provider, so the sentence above reads
+  `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` in the same file. Two things a re-reader
+  should not have to rediscover. (1) **The falsifier is UNMOVED**, for the reason this ADR itself gives —
+  "the count is not the argument, the invariant is": a ninth DISJOINT name makes a collision no more
+  constructible than an eighth did, and the drop stays unreachable while no list can arrive from a **Space**
+  or a hand-authored file. (2) **The ninth name is the first one chosen BY this invariant rather than by
+  its verb.** `web_search` was the obvious name for a Search provider and is unusable, because the engine
+  already carries it and `host_entries` would drop the spec in silence — the exact invisible-drop shape this
+  bullet is about, arriving one step earlier than the falsifier. That is why the disjointness test's failure
+  message now names `web_search` explicitly: the next desktop provider will be tempted by the same name.
 - **Nothing here forecloses Tier 2.** A declarative spec whose executor is a name the Client already
   implements remains buildable desktop-only, one repo, no publish, no protocol change — it is gated on the
   visibility prerequisite above and on a dispatch discriminator `ToolSpec` cannot carry, not on this

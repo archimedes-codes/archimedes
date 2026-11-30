@@ -1,7 +1,7 @@
 ---
 status: live
-last-verified: 2026-11-26
-verified-by: read against this tree at `feature/mark-done-host-verb` (HEAD `ace2ffbb`) — `src-tauri/src/agent/host_tools/specs.rs` (**EIGHT** specs, `mark_done` the eighth, with `{"properties":{},"required":[]}`), `src-tauri/src/agent/host_tools/exec/session.rs` (`mark_done` — the frame's origin id as its subject, the Subagent refusal), `src-tauri/src/agent/host_tools/tests/surface.rs` (`no_host_tool_spec_names_read_or_subagent`, `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`), `src-tauri/src/agent/host_tools/tests/verbs.rs` (the five `mark_done_*` pins), `src-tauri/src/storage/db/mod.rs` (the **20th** `gate` — `sessions` / `ready`, no `DEFAULT`, `backfill_session_ready` on the SAME transaction as the `ALTER`), `src-tauri/src/storage/db/migrations.rs::backfill_session_ready`, `src-tauri/src/storage/db/sessions.rs::set_session_ready`, `src-tauri/src/storage/db/board.rs` + `storage/db/rows.rs` (`TaskCardView.ready` — the per-card `OR`, DERIVED as `!ready_sessions.is_empty()` — and `TaskCardView.readySessions`, the claimants), `src-tauri/src/storage/db/tests/rows.rs` (`the_task_card_view_wire_keys_are_frozen`, SIX card keys, MOVED here from `tests/board.rs`), `src-tauri/src/agent/session/mod.rs` (`send_prompt_with_images` → `set_session_ready(…, Some(false))`), `src/store/interactive.ts` (`ReadyCardEntry`, `readyCardKey`, `readyFence` + `readyTicket` + `raiseReadyFence`, `applyReadyMarks`, `clearReady`), `src/store/sessions.ts` (`beginTurn`), `src/store/tasks.ts` (`refresh` — the board feed), `src/lib/sessionStatusRollup.ts` (`cardMarkOf`), `components/TaskCard.tsx` (the one mark), `hooks/useTaskBoardAutoRefresh.ts` (the falling-edge trigger). DELETED and confirmed gone — `lib/readyMarker.ts`, `READY_MARKER_TEXT`, `isReadyMarker`, `boardAssertsReady`; `grep -rn` over `src/` gives **0** hits for all four, and this stamp names the shipped mechanism in their place because the previous one named only the deleted ones. Rust and TypeScript read, not executed — no test in this repo reads `docs/`, so the greps above ARE the instrument.
+last-verified: 2026-11-30
+verified-by: read against this tree at `feature/mark-done-host-verb` (HEAD `ace2ffbb`) — `src-tauri/src/agent/host_tools/specs.rs` (**EIGHT** specs, `mark_done` the eighth, with `{"properties":{},"required":[]}`), `src-tauri/src/agent/host_tools/exec/session.rs` (`mark_done` — the frame's origin id as its subject, the Subagent refusal), `src-tauri/src/agent/host_tools/tests/surface.rs` (`no_host_tool_spec_names_read_or_subagent`, `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`), `src-tauri/src/agent/host_tools/tests/verbs.rs` (the five `mark_done_*` pins), `src-tauri/src/storage/db/mod.rs` (the **20th** `gate` — `sessions` / `ready`, no `DEFAULT`, `backfill_session_ready` on the SAME transaction as the `ALTER`), `src-tauri/src/storage/db/migrations.rs::backfill_session_ready`, `src-tauri/src/storage/db/sessions.rs::set_session_ready`, `src-tauri/src/storage/db/board.rs` + `storage/db/rows.rs` (`TaskCardView.ready` — the per-card `OR`, DERIVED as `!ready_sessions.is_empty()` — and `TaskCardView.readySessions`, the claimants), `src-tauri/src/storage/db/tests/rows.rs` (`the_task_card_view_wire_keys_are_frozen`, SIX card keys, MOVED here from `tests/board.rs`), `src-tauri/src/agent/session/mod.rs` (`send_prompt_with_images` → `set_session_ready(…, Some(false))`), `src/store/interactive.ts` (`ReadyCardEntry`, `readyCardKey`, `readyFence` + `readyTicket` + `raiseReadyFence`, `applyReadyMarks`, `clearReady`), `src/store/sessions.ts` (`beginTurn`), `src/store/tasks.ts` (`refresh` — the board feed), `src/lib/sessionStatusRollup.ts` (`cardMarkOf`), `components/TaskCard.tsx` (the one mark), `hooks/useTaskBoardAutoRefresh.ts` (the falling-edge trigger). DELETED and confirmed gone — `lib/readyMarker.ts`, `READY_MARKER_TEXT`, `isReadyMarker`, `boardAssertsReady`; `grep -rn` over `src/` gives **0** hits for all four, and this stamp names the shipped mechanism in their place because the previous one named only the deleted ones. Rust and TypeScript read, not executed — no test in this repo reads `docs/`, so the greps above ARE the instrument. RE-STAMPED 2026-11-30. Read this clause as an EXPLANATION of the two readings in the line above, not as an edit to them — it moved NEITHER. `specs.rs` now carries NINE specs and the composed census now asserts **28** and is renamed, and the line above still reads **EIGHT** specs and still names `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`. That is deliberate. That line is a dated reading of the tree it names, both of its figures were true there, and rewriting them would destroy a true record to make a stamp read tidily; the stamp's job is to say what moved and where, so here it says so instead. What this branch moved is in the BODY and only there — the `host_tool_specs()` figure (**eight** → nine) and the composed census (**27** → **28**), at each of the two places those counts stand (§ "Why it was a convention for so long, and why it is a tool now" and the closing counts paragraph of the 2026-11-26 Amendment). The figures behind that move, re-read at this tree — `specs.rs` carries NINE `ToolSpec` literals (`mark_done` the eighth in order, `specstream_search` the ninth, `specstream_search` being ADR 0121's desktop-owned **Search provider**), `host_tool_specs()` in `host_tools/mod.rs` returns `specs::specs()` unchanged so it returns nine, `const HOST_TOOL_NAMES` in `agent/host_tools/tests/surface.rs` is spelled `[&str; 9]`, and the composed census there asserts **28** (the engine's **19**, unchanged, plus the nine). The composed-census test the line above names **no longer exists in the tree** — `specstream_search` landed after it and it is now `the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wrote`, and this doc records that current name HERE and nowhere else in itself; its sibling disjointness pin is `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` over that same `HOST_TOOL_NAMES`, with `host_tool_specs_are_exactly_the_nine_host_verbs_in_order` pinning the order (the two new verbs APPEND, so no 0.7.0 name moved). NOTHING above is wrong at the tree it names — `ace2ffbb` really did hold eight specs, a `{"properties":{},"required":[]}` on `mark_done` and five `mark_done_*` pins in `tests/verbs.rs` — and the two READINGS above that decayed BEFORE this branch are recorded here rather than swept, because `mark_done` gained its one optional `outcome` key in `ec5f4f37`, an ancestor of `main`, which makes the empty-`properties` literal and the "five pins" reading stale at `main` (ten `mark_done_*` pins now) as well as here. Re-read, not executed — the greps and the symbol names ARE the instrument.
 ---
 
 # The session `ready` marker
@@ -68,9 +68,13 @@ publish, and a pin bump here.
 run itself shipped **seven** — the board and artifact verbs, carried over verbatim from
 the crate's `tool_specs()` entries 20–26. `mark_done` is the **eighth**, added after
 that run, and it is the first spec text this repo has ever *written* rather than
-inherited. `host_tool_specs()` returns eight; `agent/host_tools/tests/surface.rs` pins
-the count, the disjoint-and-composed census (**27** names, the 26 the model saw at
-0.7.0 plus `mark_done`), and the `read`/`subagent` substring ban.
+inherited. `host_tool_specs()` now returns **nine** — `specstream_search` (ADR 0121's
+desktop-owned **Search provider**) is the ninth and APPENDS after `mark_done`, so no 0.7.0
+name moved — and `agent/host_tools/tests/surface.rs` pins
+the count, the disjoint-and-composed census (**28** names, the 26 the model saw at
+0.7.0 plus the two verbs this repo wrote), and the `read`/`subagent` substring ban.
+`mark_done` remains the first spec text this repo has ever *written*; `specstream_search`
+is the second, and the first whose subject is neither a card nor the calling Session.
 
 **Why the verb is called `mark_done` and not `mark_ready`.** The obvious name is
 banned by a live test. `no_host_tool_spec_names_read_or_subagent`
@@ -459,9 +463,17 @@ resolve (each was checked against this tree, not against the prose that carried 
   the 20th gate is `sessions` / `ready`, and the restart boundary that figure was the price of
   is closed.
 
-And the counts the sibling docs and comments carry: `host_tool_specs()` is **8** (seven
-inherited board/artifact verbs + `mark_done`), and the composed advertised set is **27**
-names (the 26 of 0.7.0, unchanged, plus `mark_done`). Where a comment still says "seven",
-read it as the board/artifact SUBSET — that is what `host_tools/mod.rs` and `specs.rs` mean
-by it, and there the word is right.
+And the counts the sibling docs and comments carry: `host_tool_specs()` is **9** (seven
+inherited board/artifact verbs + `mark_done` + `specstream_search`), and the composed
+advertised set is **28** names (the 26 of 0.7.0, unchanged, plus the two verbs this repo
+wrote). Where a comment still says "seven", read it as the board/artifact SUBSET — that is
+what `host_tools/mod.rs` and `specs.rs` mean by it, and there the word is right. Where one
+still says **eight**, or **27**, or names the composed census
+`the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`, read it as the
+`mark_done` reading of the same census — TRUE at `ace2ffbb` and superseded by
+`specstream_search`, which is the ninth verb and makes the composed set 28. That figure
+moved on this branch and the test name moved with it; the two figures a reader will meet
+next to it are the **seven** subset above and the engine's **19**, and neither of those
+moved. `docs/features/specstream-search-known-gaps.md` is the durable record of the ninth
+verb and its accepted defects, and ADR 0121 is the decision that created it.
 

@@ -1,7 +1,7 @@
-//! The desktop's HOST TOOLS — the eight board / artifact / Session verbs (ADR 0102 /
-//! issue #183 D1, plus `mark_done`).
+//! The desktop's HOST TOOLS — the nine board / artifact / Session / Search verbs
+//! (ADR 0102 / issue #183 D1's seven, plus `mark_done`, plus `specstream_search`).
 //!
-//! # What a host tool is, and why these eight are the ones
+//! # What a host tool is, and why these nine are the ones
 //!
 //! ADR 0102's rule: a tool whose substance acts on HOST state is a host tool; a tool
 //! whose substance the engine already confines (`bash` on the Space's files under the
@@ -10,7 +10,11 @@
 //! tools by that rule — they are the first tenants because their substance was
 //! already here. `mark_done` is the eighth and the first whose SUBJECT IS THE CALLING
 //! SESSION rather than a card, which is why [`run`] carries the frame's origin
-//! identity and the seven board verbs ignore it.
+//! identity and the seven board verbs ignore it. `specstream_search` is the ninth and
+//! the first whose subject is NEITHER a card nor the caller — ADR 0121's desktop-owned
+//! Search provider — and it is the second tenant that makes "the board verb is the
+//! only tenant" false, which is exactly what ADR 0121 predicted and what `CONTEXT.md`
+//! says to amend when it happens.
 //!
 //! # The ownership move this module is
 //!
@@ -33,18 +37,21 @@
 //! process of the SAME binary — so no desktop type crosses the boundary and ADR
 //! 0091's "the desktop drives; the crate never pulls" holds verbatim.
 //!
-//! # The model's surface: the same 26 names, plus one
+//! # The model's surface: the same 26 names, plus two
 //!
 //! The 26 names a Session was advertised at 0.7.0 are the SAME 26 and their owners
 //! moved underneath; that invariance is what makes "the crate forgets Tasks exist" a
 //! safe claim, and `tests/worker_e2e.rs` re-verifies it against the real rendered
-//! `<tools>` section. `mark_done` is the one ADDITION — a name no 0.7.0 Session ever
-//! saw, appended after the seven, so the composed set is 27.
+//! `<tools>` section. `mark_done` and `specstream_search` are the two ADDITIONS — names
+//! no 0.7.0 Session ever saw, appended after the seven, so the composed set is 28.
+//! Neither one can be spelled like an engine verb: `host_entries` DROPS a host spec
+//! whose name `tool_specs()` already carries, and `web_search` in particular is one of
+//! the crate's 19, which is why the desktop's Search verb is `specstream_search`.
 //!
 //! # Two things this module does NOT do
 //!
 //!   * **It does not decide a host tool's ENABLED-ness.**
-//!     `commands/settings.rs::list_tools` composes this module's eight specs onto the
+//!     `commands/settings.rs::list_tools` composes this module's nine specs onto the
 //!     crate's 19, so a host tool appears in the Settings checkbox list and can be
 //!     disabled through `enabled_tools` — ADR 0102 §2.3's second read site, closed by
 //!     D2. What is still NOT this module's business is the FILTER itself: `narrow`
@@ -66,7 +73,7 @@ mod specs;
 #[cfg(test)]
 mod tests;
 
-/// The eight host `ToolSpec`s — the desktop's half of the advertised tool surface.
+/// The nine host `ToolSpec`s — the desktop's half of the advertised tool surface.
 ///
 /// This is what rides `StartEnv::host_tools` on every Session's envelope, and the
 /// engine composes it onto its own 19 built-ins.
@@ -90,3 +97,13 @@ pub fn host_tool_specs() -> Vec<crate::agent::harness::ToolSpec> {
 /// doc gives: a host verb whose subject is the caller takes it from the frame, never
 /// from `params`.
 pub(crate) use exec::run;
+
+/// The desktop-owned Search provider's id — the storage key `specstream_search` reads
+/// its credential under, and the one the Settings row writes under. Two hops because
+/// `exec` is private to this module and `exec::search` private to `exec`: the const is
+/// declared in `exec/search.rs`, re-exported by `exec/mod.rs`, and re-exported again
+/// here. `run` above needs ONE hop, not this pair — it is declared in `exec/mod.rs`
+/// itself, so it has no inner module to leave; the const is one level deeper and
+/// therefore one hop more. `exec/search.rs`'s docblock on the const carries why the
+/// const lives with the verb and not in `commands/` or in `storage/`.
+pub(crate) use exec::SPECSTREAM_PROVIDER_ID;
