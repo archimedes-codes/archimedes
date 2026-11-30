@@ -1249,7 +1249,7 @@ describe("the row token family (--color-row-icon / --color-row-verb, ADR 0062)",
     // pending chip, the hover chevron) + 9 (`Reasoning`: the separators, the
     // two duration spans, the summary separator, the streaming summary, the
     // chevron, the two body-copy spans). The 6th `ToolCallCardHeader` consumer
-    // is the Search-engine attribution badge that `4610bd86` added — a
+    // is the Search-engine attribution badge this branch's `specstream_search` work added — a
     // de-emphasis TEXT span in the trailing-metadata slot, the same shape as
     // the `range` span beside it, so it belongs to this total rather than to
     // the row-token family. Re-measured from the reader on 2026-11-29.
