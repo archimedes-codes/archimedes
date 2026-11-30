@@ -260,7 +260,7 @@ fn reorder_tasks_refusals_reach_the_wire_naming_what_was_refused() {
     let db = Db::open(&dir.join("t.db")).expect("db should open");
     let space = "/cmd-task-reorder/space";
     let other_space = "/cmd-task-reorder/elsewhere";
-    db.get_board(space).expect("seed the five stages");
+    db.get_board(space).expect("seed the six stages");
     let mine = db.create_task(space, "mine", None, None).expect("create");
     let in_done = db
         .create_task(space, "in-done", None, Some("done"))
@@ -616,7 +616,7 @@ fn edit_task_still_reports_a_missing_card_as_not_found_after_the_wire_call_swap(
     let dir = crate::test_support::ScratchDir::in_env_temp("cmd-task-edit-", "scratch");
     let db = Db::open(&dir.join("t.db")).expect("db should open");
     let space = "/cmd-task-edit/space";
-    db.get_board(space).expect("seed the five stages");
+    db.get_board(space).expect("seed the six stages");
     let live = db
         .create_task(space, "live", Some("body"), None)
         .expect("create");
@@ -688,8 +688,10 @@ fn edit_task_still_reports_a_missing_card_as_not_found_after_the_wire_call_swap(
 /// THE ROUTES ACTUALLY DRIVEN are the two real doors. The command's is
 /// [`require_title`], the pre-flight the `create_task` command runs before it hops; the
 /// storage door is `Db::create_task` / `Db::edit_task` called directly, which is the
-/// shape `impl TaskStore for Db` delegates to and therefore the shape the model's
-/// `create_task` / `edit_task` TOOL takes. Comparing the built `InvokeError` payloads
+/// shape the model's `create_task` / `edit_task` HOST TOOLS run (since ADR 0102 /
+/// issue #183 D1 they are `agent/host_tools/exec/board.rs`, and they call these two verbs
+/// and nothing else — the crate's `impl TaskStore for Db`, which used to sit between
+/// the tool and storage, is deleted). Comparing the built `InvokeError` payloads
 /// with `==` rather than merely the `kind` covers `kind` AND the full `message`
 /// sentence in one assertion.
 ///
@@ -780,6 +782,59 @@ fn the_storage_title_refusal_keeps_the_command_envelope_exactly() {
     );
 }
 
+/// (the sentence has ONE owner, and the map re-spells it) the
+/// `BoardError → TasksError` arm for D7's forward refusal must carry `BoardError`'s
+/// `Display` BYTE FOR BYTE.
+///
+/// WHY THIS PIN EXISTS WHEN THE REFUSAL CANNOT REACH THIS WIRE TODAY.
+/// `MoveAuthor::Person` is the only author `commands/tasks.rs`'s `move_task` passes,
+/// so a person's drag can never raise `ForwardMoveRefused` — the arm in
+/// `agent/board_error_map.rs` exists because that `match` is exhaustive over an enum
+/// storage grows. And that arm RE-SPELLS the sentence, the way every `NotFound` arm
+/// in that table does (the `StrictMoveRefused` arm beside it is the precedent), so
+/// the tree holds TWO copies of the string and one of them sits on a path no test
+/// exercises.
+///
+/// An untested duplicate rots silently, so this compares the two renderings of the
+/// SAME variant instead of quoting the sentence: it survives a rewording and reddens
+/// the moment the copies disagree. `BoardError`'s `Display` is the copy a MODEL reads
+/// (through `HostToolError`, pinned in `agent/host_tools/tests/verbs.rs`); this is
+/// the copy a future command door would send. `the_storage_title_refusal_keeps_the_command_envelope_exactly`
+/// above is the model — same technique, the variant whose door IS reachable today.
+#[test]
+fn the_forward_move_refusal_maps_to_the_wire_with_the_storage_sentence_untouched() {
+    use crate::storage::BoardError;
+
+    let refused = BoardError::ForwardMoveRefused {
+        task_id: "tsk_example".to_string(),
+        from: "backlog".to_string(),
+        to: "done".to_string(),
+    };
+    // The model's sentence, rendered ONCE from the variant (`From<BoardError> for
+    // HostToolError` does exactly this and `verbs.rs` pins what the model reads).
+    let storage_sentence = refused.to_string();
+    let wire = TasksError::from(refused);
+
+    assert_eq!(
+        wire.to_string(),
+        storage_sentence,
+        "the `TasksError` arm re-spells the sentence, so rewording \
+         `BoardError::ForwardMoveRefused`'s `#[error(...)]` without updating \
+         `agent/board_error_map.rs` ships two different sentences from two doors"
+    );
+    assert!(
+        wire.to_string().contains("mark_done"),
+        "and the copy that reaches the wire still names the replacement verb — a \
+         refusal that only says 'no' is the failure D9 exists to prevent"
+    );
+    assert_eq!(
+        wire.kind(),
+        "not_found",
+        "the kind the board reverts an optimistic paint on, the same one every other \
+         board policy refusal rides — nothing branches on a sixth kind"
+    );
+}
+
 /// (the badge's wire shape) The WIRE KEYS of `TaskNumberRow` are pinned as
 /// literals: `serde_json::to_value` on a row yields exactly `sessionId`,
 /// `stageSlug` and `taskNumber` — the three the frontend's mirror declares.
@@ -852,5 +907,75 @@ fn task_number_rows_serializes_to_the_pinned_camel_case_keys() {
         object["stageSlug"],
         serde_json::Value::Null,
         "and its value is JSON `null`, the one spelling that reaches TS as `null`"
+    );
+}
+
+/// (the two Archive refusals have ONE owner each, and the map re-spells both) the
+/// `BoardError → TasksError` arms for the Archive must carry `BoardError`'s `Display`
+/// BYTE FOR BYTE — both the model's door into the Archive and the person's delete.
+///
+/// WHY THIS EXISTS RATHER THAN A QUOTED SENTENCE. `agent/board_error_map.rs`'s header
+/// states the file's design: every `NotFound` arm RE-SPELLS its sentence instead of
+/// calling `e.to_string()`, so the tree holds two copies of each and nothing else in
+/// the build compares them. `db/tests/archive.rs` pins the storage copy of
+/// `ArchiveUndeletable` and its own new test pins the storage copy of
+/// `ArchiveMoveRefused`; NEITHER reads the map. So an edit to one copy today drifts
+/// green and a person reads a stale sentence. Comparing the two renderings of the SAME
+/// variant is the cheapest reachable form of "they agree" for this file's design, and
+/// it survives a rewording — the shape
+/// [`the_forward_move_refusal_maps_to_the_wire_with_the_storage_sentence_untouched`]
+/// above uses for the forward gate, extended to the two arms that name the Archive.
+///
+/// Each variant is built TWICE rather than cloned: `BoardError` carries
+/// `rusqlite::Error`, so it is not `Clone`, and widening a crate-boundary derive to
+/// satisfy a test is the larger change.
+///
+/// THIS IS A DRIFT GUARD, NOT END-TO-END COVERAGE, and the distinction matters to
+/// anyone reading a green run as evidence. No production path raises `ArchiveMoveRefused`
+/// through the door this test asserts on: `TasksError::from` is reached from
+/// `commands/tasks.rs`, whose `move_task` passes `MoveAuthor::Person` (the person's drag
+/// and the auto-chain), and this refusal fires ONLY under `MoveAuthor::Model`. The model's
+/// door — `agent/host_tools/exec/board.rs` — maps the same variant through
+/// `From<BoardError> for HostToolError` instead, and that mapping renders `Display` ONCE
+/// and dispatches on the result rather than re-spelling per arm (`storage/db/mod.rs`), so
+/// it cannot drift and needs no pin of this shape. The net effect: nothing a person or a
+/// model does end-to-end sends the left-hand string here, and this test would stay green
+/// even if the IPC door never carried this sentence. That is the intended scope. The
+/// failure it prevents is the one this file's own design makes possible — two copies of
+/// one sentence, one edited, both compiling — and it is NOT proof that any caller can
+/// receive the string.
+#[test]
+fn both_archive_refusals_map_to_the_wire_with_the_storage_sentence_untouched() {
+    use crate::storage::BoardError;
+
+    let refused = || BoardError::ArchiveMoveRefused {
+        task_id: "tsk_example".to_string(),
+        to: "archive".to_string(),
+    };
+    assert_eq!(
+        TasksError::from(refused()).to_string(),
+        refused().to_string(),
+        "the `TasksError` arm re-spells the sentence, so rewording \
+         `BoardError::ArchiveMoveRefused`'s `#[error(...)]` without updating \
+         `agent/board_error_map.rs` ships two different sentences from two doors"
+    );
+    assert_eq!(
+        TasksError::from(refused()).kind(),
+        "not_found",
+        "the kind every other board policy refusal rides — nothing branches on a new kind"
+    );
+
+    let undeletable = || BoardError::ArchiveUndeletable {
+        slug: "archive".to_string(),
+    };
+    assert_eq!(
+        TasksError::from(undeletable()).to_string(),
+        undeletable().to_string(),
+        "the same drift, one arm over: the delete refusal has a copy in the map too"
+    );
+    assert_eq!(
+        TasksError::from(undeletable()).kind(),
+        "not_found",
+        "and it rides `NotFound` with the Stage refusals it sits beside"
     );
 }

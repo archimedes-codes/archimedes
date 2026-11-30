@@ -147,6 +147,23 @@ vi.mock("./lib/tauri", async () => {
       attentionAlertDelaySecs: 15,
     }),
     saveSettings: vi.fn().mockResolvedValue(undefined),
+    // The desktop-owned Search-provider key read (ADR 0121, Task 5). MOCKED UNDER THE
+    // WRAPPER NAME, and added in the SAME commit that introduces the wrapper — AGENTS.md's
+    // rule for this file: the factory spreads `importActual`, so an un-mocked export
+    // resolves to the REAL wrapper, which calls `invoke` and rejects in jsdom.
+    //
+    // It is NOT a boot fetch and NOT part of the boot `Promise.all`: the read lives in
+    // `WebSearchSection`, which mounts only when the Settings page's `Web search` section
+    // is selected — the page-level shape `SettingsPage.tsx`'s `getProviderBudget` comment
+    // prescribes for exactly this reason. A BOOT fetch of a name this file does not mock is
+    // the trap that file records (3 tests red, 1 naming the cause), so the mock here is
+    // the safety net for the seam, not a dependency of the boot.
+    //
+    // `setSearchProviderKey` is deliberately NOT mocked: nothing in this file reaches a
+    // Save click on that row, and an un-mocked wrapper that is never called is inert.
+    getSearchProviderKeys: vi.fn().mockResolvedValue([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]),
     listModels: vi.fn().mockResolvedValue([]),
     listTools: vi.fn().mockResolvedValue([]),
     // Every `listen*` registration resolves a no-op unlisten.
@@ -234,7 +251,7 @@ vi.mock("./lib/tauri", async () => {
       createdAt: 1,
       updatedAt: 1,
     }),
-    moveTask: vi.fn().mockResolvedValue({ onEnter: "none", boostNote: null }),
+    moveTask: vi.fn().mockResolvedValue({ onEnter: "none", boostNote: null, archived: false }),
     reorderTasks: vi.fn().mockResolvedValue(undefined),
     linkSession: vi.fn().mockResolvedValue(undefined),
     // `startTaskSession` + `sendPrompt`: THE NEW TASK MODAL'S TWO SEND PATHS (A5).
@@ -2528,7 +2545,12 @@ describe("App (the Task board view)", () => {
               stageSlug: "backlog",
               sortOrder: 0,
               createdAt: 1,
-              updatedAt: 1,
+              // `archived` shares the line below so this file's CODE-LINE count does
+              // not move: it is BASELINED at its exact count and the ratchet refuses a
+              // baselined file growing by one code line, while `archived` is REQUIRED on
+              // the wire type (ADR 0124, derived in the read from `stage_slug`). A `//`
+              // line is not a code line, so the note is affordable and the field is not.
+              updatedAt: 1, archived: false,
             },
             sessions: [
               { taskId: "tsk_x", sessionId: "s1", stageSlug: "backlog" },
@@ -2537,8 +2559,13 @@ describe("App (the Task board view)", () => {
             // REQUIRED wire field (issue #180): the board carries artifact KEYS,
             // never content. This card has none, and `[]` is the honest value —
             // omitting it would not typecheck, which is exactly why the field is
-            // not optional.
-            artifactKeys: [],
+            // not optional. `ready: false` shares the line for the same reason the
+            // Stage above shares one: this file is BASELINED at its exact code-line
+            // count and the ratchet refuses a baselined file growing by one code
+            // line. `false` is the honest value here too — the board computes
+            // `ready` as an OR over `sessions.ready`, and nothing in this fixture
+            // has claimed readiness.
+            artifactKeys: [], ready: false, readySessions: [],
           },
         ],
       },

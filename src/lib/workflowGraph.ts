@@ -1,4 +1,5 @@
 import type { StageDto, StageWithTasks } from "./tauri";
+import { ARCHIVE_STAGE_SLUG } from "./archiveStage";
 import type { TaskLaunchDestination } from "./taskPrompt";
 
 /**
@@ -93,6 +94,22 @@ export function nextStepSlugs(
   );
 }
 
+/** Does arriving in this column start nothing? `true` for exactly one slug.
+ *
+ *  The ONE predicate behind the `launches: false` both hand-clicked doors carry —
+ *  [`nextStepOf`]'s pill and `TaskDetailDialog`'s step buttons (which build their
+ *  destinations from [`nextStepSlugs`] and so cannot reach `nextStepOf`'s answer). Two
+ *  call sites spelling `slug === ARCHIVE_STAGE_SLUG` themselves is two chances to
+ *  disagree about the same column, which is the shape this repo documents; one owner
+ *  means the pill and the modal always agree.
+ *
+ *  Slug-keyed on purpose, and on the ONE slug ADR 0124 sanctions — see
+ *  `src/lib/archiveStage.ts`. Labels are never consulted: `rename_stage` writes `label`
+ *  alone, so a column a person calls "Archive" is user data like any other. */
+export function destinationStartsNothing(slug: string): boolean {
+  return slug === ARCHIVE_STAGE_SLUG;
+}
+
 /** The column at the head of [`nextStepSlugs`], as the destination a launch takes.
  *
  *  `undefined` is "no next step": no edge, an edge configured away by `[]`, or an
@@ -101,9 +118,36 @@ export function nextStepSlugs(
  *  the label the instruction sentence names, and the column's extra prompt cannot
  *  disagree about which column was meant.
  *
- *  `launches` is deliberately absent: it is `SAVE_ONLY`'s field (the New Task modal's
- *  save-only button) and no column the graph points at is ever that, so a destination
- *  resolved from a row has nothing to say about it. */
+ *  `launches` is absent for every column the graph points at **except one**. It used
+ *  to be absent outright, on the argument that it is `SAVE_ONLY`'s field and no column
+ *  a board can lead you to is that button. That sentence is now false for exactly one
+ *  destination, and the reason is arithmetic rather than intent: the Archive is seeded
+ *  at `MAX(sort_order) + 1` (`storage/db/archive.rs`), which on the five-default board
+ *  is `done`'s `sort_order + 1` — i.e. the Archive IS the `sortOrder + 1` fallback
+ *  neighbour of the last seeded column, on every board whose `next_slugs` is NULL
+ *  (which is every board the app itself writes: neither seed inserts that column and
+ *  the `gate()` does no backfill). So the hand-clicked pill and the detail modal's step
+ *  button both point at the Archive on an untouched board, and neither door has a Rust
+ *  advice call in its path, so the Auto-chain's `startsNothing` never reaches them.
+ *
+ *  THE FIX IS ON THE LAUNCH, NOT ON THE GRAPH, and that choice is load-bearing. The
+ *  fallback is not a bug: `NULL` means UNCONFIGURED, adjacency is what that means, and
+ *  Rust's `edges.rs::forward_reachable` implements the same rule — both files say so
+ *  and both warn that a divergent rule diverges "silently". Suppressing the Archive
+ *  from the fallback in TypeScript would create exactly that divergence, and would show
+ *  a control whose move Rust then refuses under `board_strict`. The hazard also
+ *  predates the Archive: any column a person adds lands at `MAX + 1` and becomes
+ *  `done`'s fallback neighbour by design. So the slug list stands and this one
+ *  destination says what arriving there means: `launches: false`, the SAME field
+ *  `SAVE_ONLY` carries and the Auto-chain's advice already sets — one mechanism, three
+ *  users, all obeyed by the one arm in `store/taskLaunch`. A click then moves the card
+ *  (which is what the Rust `move_task` Archive cascade hangs off: flag and close its
+ *  linked Sessions) and starts nothing.
+ *
+ *  Keyed on the SLUG through `ARCHIVE_STAGE_SLUG`, never on the label — `rename_stage`
+ *  writes `label` alone, so a column a person calls "Archive" is user data and still
+ *  launches. ADR 0124 sanctions exactly one slug-keyed fixture on this side, and this
+ *  is it. */
 export function nextStepOf(
   columns: readonly StageWithTasks[] | undefined,
   from: StageDto,
@@ -118,5 +162,9 @@ export function nextStepOf(
         label: stage.label,
         onEnterSkill: stage.onEnterSkill,
         promptPrefix: stage.promptPrefix,
+        // Spread rather than a plain `launches: false`, so the key stays ABSENT for
+        // every other destination — the shape every existing caller has always had, and
+        // what `workflowGraph.test.ts` pins with `"launches" in destination`.
+        ...(destinationStartsNothing(stage.slug) ? { launches: false } : {}),
       };
 }

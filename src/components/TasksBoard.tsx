@@ -11,7 +11,7 @@ import { Spinner } from "./ui/spinner";
 import { useDragCard } from "../hooks/useDragCard";
 import { useTasks } from "../store/tasks";
 import { useSessions } from "../store/sessions";
-import { useInteractive } from "../store/interactive";
+import { readyCardKey, useInteractive } from "../store/interactive";
 import { launchTaskSession } from "../store/taskLaunch";
 import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
 import { describeIpcError } from "../lib/ipcError";
@@ -211,19 +211,31 @@ export default function TasksBoard({
    *
    *  The DROP never reaches this function, and that is deliberate (spec §6.4): a drop
    *  that started a Session would render the board over the transcript its own `ask`
-   *  gate needs, and `ask_flow` blocks with no timeout. */
+   *  gate needs, and `ask_flow` blocks with no timeout.
+   *
+   *  THE WHOLE DESTINATION IS PASSED, not `destination.slug`, and that is what makes
+   *  the Archive door honest. `store/taskLaunch` reads `launches: false` off the
+   *  destination the CALLER supplied — deliberately not off the row it rebuilds from
+   *  the board slice, because `launches` is not a column field a person edits — so a
+   *  bare slug here would drop the flag and the pill would start a Session inside the
+   *  Archive. The trust claim that shape carries ("I hold the row") is true at this
+   *  call site by construction: the pill is painted from this board's own slice, so the
+   *  slice-free move arm it unlocks is unreachable from here, and the STALE case (a
+   *  loaded slice that lacks the column) is still refused and still noted.
+   *
+   *  A `{ sessionId: null, startedNothing: true }` answer needs no handling here, and
+   *  that is checked rather than assumed: this route never navigated (the launch's own
+   *  `addSession` selects the row, and the board has no view of its own to leave), it
+   *  writes no error because the outcome is not a throw, and the visible answer is on
+   *  the board itself — the card leaves `done` and the Archive's count goes up. Pinned
+   *  in `TasksBoard.test.tsx`, and in `taskLaunch.test.ts` at the verb. */
   const launchFromCard = async (
     task: TaskRow,
     destination: TaskLaunchDestination,
   ): Promise<void> => {
     if (activeSpacePath === null) return;
     try {
-      await launchTaskSession(
-        activeSpacePath,
-        task,
-        destination.slug,
-        catalogs,
-      );
+      await launchTaskSession(activeSpacePath, task, destination, catalogs);
     } catch (err) {
       useTasks.setState({ error: describeIpcError(err) });
     }
@@ -398,28 +410,34 @@ export default function TasksBoard({
     );
 
   // THE `ready` MARK, read ONCE for the whole board — one subscription, the same
-  // shape `statusById` above takes.
+  // shape `statusById` above uses.
   //
   // A SELECTOR returning a PRIMITIVE (`boolean`), not an object or an array: a
   // selector whose result is a fresh reference every call makes zustand re-render
   // forever (the rule `useActiveSpaceCwd.ts` and `lib/sessionLookup.ts` record).
   // The map itself is what is subscribed, because the per-card answer needs every
-  // card's links, which the selector does not have at selector time.
+  // card's id, which the selector does not have at selector time.
   //
   // The interactive store is one this board ALREADY subscribes to — through
   // `useSessionStatuses`, which reads `requests` out of it — so this is not a new
   // store on the board, it is a second map out of a store the board is already
   // bound to.
-  const readyBySession = useInteractive((s) => s.ready);
+  const readyMarks = useInteractive((s) => s.ready);
 
-  /** The `ready` prop for one card: does ANY linked Session's board carry the
-   *  marker?
+  /** The `ready` prop for one card: did the board read that put this card on screen
+   *  report it ready?
    *
-   *  ANY, and the reason is the same one the sessions chip and the money give: a
-   *  card is a Task and it can own several Sessions, and "one of my Sessions is
-   *  finished and waiting for a look" is the fact a person acts on. Two Sessions
-   *  marked ready is one mark, not two — the card is a two-line summary by
-   *  construction and `TaskDetailDialog` is the surface that lists the Sessions
+   *  ONE key lookup, and the key is (Space, card) — see the `ready` slot's doc in
+   *  `store/interactive.ts` for why the CARD owns the claim rather than any one of
+   *  its Sessions. The signature is unchanged from the per-Session read this
+   *  replaced, and deliberately so: `TaskColumn`, `TaskDetailDialog` and
+   *  `TaskDetailProperties` take the resolved boolean and stay untouched by the swap
+   *  of where it comes from.
+   *
+   *  ANY linked Session being ready is still the fact, and Rust resolves it —
+   *  `TaskCardView.ready` is the OR over the card's links, so a card with two
+   *  Sessions and one claim wears ONE mark, not two. The card is a two-line summary
+   *  by construction and `TaskDetailDialog` is the surface that lists the Sessions
    *  individually.
    *
    *  A FUNCTION and not a pre-built map, for the identical reason `sessionStatusFor`
@@ -434,7 +452,8 @@ export default function TasksBoard({
    *  whenever both are true. That pairing is what the owner rejected on a real
    *  board; see `TaskCardProps.ready`.) */
   const readyFor = (card: TaskCardView): boolean =>
-    card.sessions.some((link) => readyBySession[link.sessionId] === true);
+    activeSpacePath !== null &&
+    readyCardKey(activeSpacePath, card.task.id) in readyMarks;
 
   /** The cross-column gesture, ONE instance for the whole board: it has to see every
    *  column to answer "is the pointer over a different one", so one instance per
@@ -617,8 +636,24 @@ export default function TasksBoard({
             <EmptyListLine>This Space has no stages yet.</EmptyListLine>
           ) : (
             stages.map((column) => (
+              // The condensed Archive lives INSIDE `TaskColumn` (ADR 0124): the board
+              // passes no `collapsed` prop and owns no collapse flag, because the arm
+              // is a property of ONE column and the reorder hook's `ids` slice must
+              // stay the full slice whatever the arm renders. Threading a flag from
+              // here would put a second owner on a fact the column already decides
+              // from its own slug — and the hook is a per-column instance, so the
+              // state has to be per-column too.
+              //
+              // `spacePath` is NOT such a flag and it has to be here: the `key` below
+              // is the column's SLUG, `archive` is the same slug in every Space, and
+              // `App` mounts this board with no key and no Space prop — so a Space
+              // switch re-renders the same `TaskColumn` instance rather than mounting
+              // a new one. The column therefore needs to be TOLD which Space it is
+              // rendering, or the Archive's expand choice carries from one Space to
+              // every other. `tasks/TaskColumn.test.tsx` pins it.
               <TaskColumn
                 key={column.stage.slug}
+                spacePath={activeSpacePath}
                 column={column}
                 over={overStageSlug === column.stage.slug}
                 draggingTaskId={draggingTaskId}
@@ -651,6 +686,7 @@ export default function TasksBoard({
           costUsd={detailCard.costUsd}
           artifactKeys={detailCard.artifactKeys}
           spacePath={activeSpacePath}
+          ready={readyFor(detailCard)}
           onClose={() => setDetailTaskId(null)}
           onOpenSession={openSessionAndLeave}
           onLaunched={() => onReturnToWorkspace?.()}

@@ -7,6 +7,7 @@ import { useSessions } from "../store/sessions";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
 import { resetStores } from "../test/resetStores";
+import { ARCHIVE_STAGE_SLUG } from "../lib/archiveStage";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import {
   createStage,
@@ -138,6 +139,9 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   sortOrder: number - 1,
   createdAt: 1,
   updatedAt: 1,
+  // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
+  // and `false` is every card outside the Archive.
+  archived: false,
 });
 
 /** A board CARD as the wire shape carries it (issue #174): the row under `task`
@@ -149,8 +153,13 @@ const card = (id: string, number: number, stageSlug: string): TaskCardView => ({
   costUsd: null,
   // REQUIRED on the wire type (issue #180): the board carries artifact KEYS only,
   // never the markdown. `[]` means "this card has no artifacts" — an optional field
-  // would compile here and render nothing when real data arrives.
+  // would compile here and render nothing when real data arrives. `ready` is
+  // REQUIRED for the same reason and `false` is the honest value: the board derives
+  // it as an OR over the linked Sessions' `sessions.ready` column, and this card has
+  // no links at all.
   artifactKeys: [],
+  ready: false,
+  readySessions: [],
 });
 
 /** The NESTED wire shape. A board built flat (`{ slug, label, tasks }`) is the
@@ -182,8 +191,14 @@ const layOut = (el: HTMLElement, left: number, top: number, width = 200, height 
     }) as DOMRect;
 };
 
-const layOutColumns = () => {
-  for (const [index, slug] of ["backlog", "doing", "done"].entries()) {
+/** Give the columns real boxes, left to right IN THE ORDER NAMED — the board's own
+ *  order matters, because `useDragCard`'s hit test resolves overlapping rects
+ *  LAST-match-wins. The default is `SEED`'s three so every existing drag case reads
+ *  exactly as it did; the Archive cases name their own two columns. */
+const layOutColumns = (
+  slugs: readonly string[] = ["backlog", "doing", "done"],
+) => {
+  for (const [index, slug] of slugs.entries()) {
     layOut(screen.getByTestId(`task-column-${slug}`), index * 200, 0);
   }
 };
@@ -257,7 +272,7 @@ beforeEach(() => {
   vi.mocked(moveTask).mockReset();
   vi.mocked(reorderTasks).mockReset();
   vi.mocked(getBoard).mockResolvedValue(SEED);
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
   vi.mocked(reorderTasks).mockResolvedValue(undefined);
   // `createTask` is the modal's write path (A5). It gets a default here because
   // the factory declares a bare `vi.fn()`, which resolves `undefined` — and a
@@ -543,6 +558,7 @@ describe("TasksBoard — the boostNote warning (spec §5's caveat 2)", () => {
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
       boostNote: "no live session to compact",
+      archived: false,
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     render(<TasksBoard />);
@@ -584,6 +600,7 @@ describe("TasksBoard — the boostNote warning (spec §5's caveat 2)", () => {
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
       boostNote: "no live session to compact",
+      archived: false,
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     render(<TasksBoard />);
@@ -706,6 +723,9 @@ describe("TasksBoard — the New Task modal's render site (A5)", () => {
       sortOrder: 8,
       createdAt: 1,
       updatedAt: 1,
+      // REQUIRED on the wire type since ADR 0124: derived in the read from
+      // `stage_slug`, and `false` is every card outside the Archive.
+      archived: false,
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     render(<TasksBoard onReturnToWorkspace={vi.fn()} />);
@@ -961,6 +981,8 @@ describe("TasksBoard — the sessions chip's wiring (issue #174)", () => {
             ],
             costUsd: 1.25,
             artifactKeys: [],
+            ready: false,
+            readySessions: [],
           },
         ],
       },
@@ -1003,6 +1025,8 @@ describe("TasksBoard — opening a card (PR #178)", () => {
             sessions: [{ taskId: "t1", sessionId: "sess_1", stageSlug: "backlog" }],
             costUsd: 0.5,
             artifactKeys: [],
+            ready: false,
+            readySessions: [],
           },
         ],
       },
@@ -1042,8 +1066,22 @@ describe("TasksBoard — opening a card (PR #178)", () => {
       {
         stage: stage("backlog"),
         tasks: [
-          { task: task("t1", 1, "backlog"), sessions: [], costUsd: null, artifactKeys: [] },
-          { task: task("t2", 2, "backlog"), sessions: [], costUsd: null, artifactKeys: [] },
+          {
+            task: task("t1", 1, "backlog"),
+            sessions: [],
+            costUsd: null,
+            artifactKeys: [],
+            ready: false,
+            readySessions: [],
+          },
+          {
+            task: task("t2", 2, "backlog"),
+            sessions: [],
+            costUsd: null,
+            artifactKeys: [],
+            ready: false,
+            readySessions: [],
+          },
         ],
       },
     ];
@@ -1273,6 +1311,10 @@ describe("TasksBoard — the live session-status mark on a card", () => {
     })),
     costUsd: null,
     artifactKeys: [],
+    // The board computes `ready`; these fixtures are about WHICH link a mark came
+    // from on the frontend side, so the storage-side claim stays `false` here.
+    ready: false,
+    readySessions: [],
   });
 
   /** The board seeded with one card in `doing` that owns `sessionIds`. */
@@ -1475,5 +1517,100 @@ describe("TasksBoard — the live session-status mark on a card", () => {
       screen.getByTestId("task-card"),
     );
     expect(cardMark()!.tagName).not.toBe("BUTTON");
+  });
+});
+
+describe("TasksBoard — the Archive column reaches the board condensed (ADR 0124)", () => {
+  // The BOARD-level half of the condensed Archive. What only this file can see is
+  // `useDragCard`: the arm replaces a `w-72` column with a `w-14` strip, and if the
+  // strip lost the `data-stage-slug` attribute the hook's hit test would stop finding
+  // the Archive and a drop would silently fall through to the window backstop — with
+  // every existing drag case green, because none of them has an Archive. The arm's own
+  // shape (the strip's classes, the control, the reorder slice) is pinned where it
+  // lives, in `tasks/TaskColumn.test.tsx`.
+  const boardWithArchive = (): StageWithTasks[] => [
+    { stage: stage("backlog"), tasks: [card("t1", 1, "backlog")] },
+    { stage: stage(ARCHIVE_STAGE_SLUG, { sortOrder: 5 }), tasks: [card("a1", 7, ARCHIVE_STAGE_SLUG)] },
+  ];
+  const strip = () => screen.getByTestId(`task-column-${ARCHIVE_STAGE_SLUG}`);
+
+  it("renders the Archive condensed, through the store and the real column map", async () => {
+    // The board's OWN read (`getBoard` → the slice → `stages.map`) is what has to
+    // reach the arm — a column set that arrives after mount renders the strip on the
+    // re-render, not only on a fresh mount.
+    vi.mocked(getBoard).mockResolvedValue(boardWithArchive());
+    useTasks.setState({ boardsBySpace: { [SPACE]: [boardWithArchive()[0]!] } });
+    render(<TasksBoard />);
+    await waitFor(() => expect(strip()).toBeTruthy());
+    expect(within(strip()).queryAllByTestId("task-card")).toHaveLength(0);
+    expect(strip().textContent).toContain("Archive");
+    expect(within(strip()).getByText("1")).toBeTruthy();
+    // The non-Archive column beside it is untouched by the branch.
+    expect(within(screen.getByTestId("task-column-backlog")).getAllByTestId("task-card"))
+      .toHaveLength(1);
+  });
+
+  it("a card dropped on the condensed strip moves it into the Archive", async () => {
+    // THE HIT TEST SURVIVING THE COLLAPSE, end to end: the strip is laid out narrow,
+    // the pointer is inside its rect, and the one write a cross-column drop owns
+    // happens. No Session starts either — the drop route never launches, Archive or
+    // not (pinned for `done` above; the Archive is `auto: false`, so it could not
+    // chain anyway).
+    useTasks.setState({ boardsBySpace: { [SPACE]: boardWithArchive() } });
+    // The board LOADS on mount, so the slice above is replaced by whatever `getBoard`
+    // answers — the mock has to carry the Archive too, or this case would drag a card
+    // over a board that has no Archive at all.
+    vi.mocked(getBoard).mockResolvedValue(boardWithArchive());
+    render(<TasksBoard />);
+    await waitFor(() => expect(strip()).toBeTruthy());
+    layOut(screen.getByTestId("task-column-backlog"), 0, 0);
+    layOut(strip(), 200, 0);
+    fireEvent.dragStart(
+      within(screen.getByTestId("task-column-backlog")).getByTestId("task-card"),
+      { dataTransfer: { setData: vi.fn() } },
+    );
+    dragOverAt(strip(), 250);
+    fireEvent(strip(), dropAt(250));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(moveTask).toHaveBeenCalledTimes(1);
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "t1", ARCHIVE_STAGE_SLUG);
+    expect(reorderTasks).not.toHaveBeenCalled();
+    // And it stays condensed after landing — the choice pinned in
+    // `tasks/TaskColumn.test.tsx` and stated beside the branch.
+    expect(within(strip()).queryAllByTestId("task-card")).toHaveLength(0);
+  });
+
+  it("a done card's Archive pill moves the card and starts NO Session (ADR 0124)", async () => {
+    // THE HAND-CLICKED DOOR. The Auto-chain is safe because Rust's `startsNothing`
+    // rides its advice; this door has NO advice call in its path, so the only thing
+    // that can stop it is the destination `lib/workflowGraph::nextStepOf` builds —
+    // which on the SEED is exactly this one: `next_slugs` NULL on every column
+    // (`seed_default_stages` and `seed_archive_stage` both omit the column, and its
+    // `gate()` does no backfill), the Archive at `sort_order` 5, `done` at 4, so the
+    // documented `sortOrder + 1` fallback answers `archive` for `done`. The graph
+    // answer STANDS (Rust's `forward_reachable` reads it the same way); the launch
+    // answer is what changes.
+    //
+    // NOT VACUOUS for the reason the drop case above spells: the Archive's
+    // `onEnterSkill` is `null`, and a destination with no Skill is `launchReady: true`
+    // outright, so a pill that reached the start would call `startTaskSession`. Its
+    // silence is evidence about the route, not about the catalog.
+    const six: StageWithTasks[] = [
+      { stage: stage("done", { sortOrder: 4 }), tasks: [card("t1", 1, "done")] },
+      { stage: stage(ARCHIVE_STAGE_SLUG, { sortOrder: 5 }), tasks: [] },
+    ];
+    vi.mocked(getBoard).mockResolvedValue(six);
+    useTasks.setState({ boardsBySpace: { [SPACE]: six } });
+    vi.mocked(startTaskSession).mockClear();
+    render(<TasksBoard />);
+    fireEvent.click(
+      within(screen.getByTestId("task-column-done")).getByRole("button", { name: "Archive →" }),
+    );
+    // A macrotask, not one tick: a launch is a chained sequence (move → start → send).
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "t1", ARCHIVE_STAGE_SLUG);
+    expect(startTaskSession).not.toHaveBeenCalled();
   });
 });

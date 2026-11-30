@@ -82,7 +82,7 @@ pub struct AutoGuards {
 ///
 /// Why 20 and not more: a chain is one LLM Session per step, so the bound is a
 /// wall-clock and spend bound at once, and 20 is well past any workflow a person
-/// would design deliberately (the shipped board has five columns) while staying
+/// would design deliberately (the shipped board has six columns) while staying
 /// small enough that a runaway loop stops inside one sitting rather than one
 /// overnight. Why not less: a real multi-column workflow with a compaction per hop
 /// reaches single digits quickly, and a bound that trips on legitimate work trains

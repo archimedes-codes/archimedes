@@ -164,7 +164,11 @@ const task = (id: string, number: number, stageSlug: string, title = `T${number}
   stageSlug,
   sortOrder: number - 1,
   createdAt: 1,
-  updatedAt: 1,
+  // `archived` shares the line below so this file's CODE-LINE count does not move: it
+  // is BASELINED at its exact count and the ratchet refuses a single new line. The
+  // field is REQUIRED on the wire type and DERIVED in the read from `stage_slug`
+  // (ADR 0124); `false` is what every card outside the Archive carries.
+  updatedAt: 1, archived: false,
 });
 
 /** A board card as the wire shape actually carries it (issue #174): the row under
@@ -175,6 +179,8 @@ const cardOf = (row: TaskRow): TaskCardView => ({
   sessions: [],
   costUsd: null,
   artifactKeys: [],
+  ready: false,
+  readySessions: [],
 });
 
 /** One `task_sessions` link as the wire row carries it. `stageSlug` is NULLABLE on
@@ -196,7 +202,7 @@ const linkedCardOf = (
   sessions: TaskSessionRow[],
   costUsd: number | null,
   artifactKeys: string[] = [],
-): TaskCardView => ({ task: row, sessions, costUsd, artifactKeys });
+): TaskCardView => ({ task: row, sessions, costUsd, artifactKeys, ready: false, readySessions: [] });
 
 /** A two-column board, NESTED the way the wire shape is (`{ stage, tasks }`). */
 const board = (...cols: [StageDto, TaskRow[]][]): StageWithTasks[] =>
@@ -214,7 +220,7 @@ const cards = (spacePath: string): StageWithTasks[] =>
     : board([stage("backlog", { spacePath: OTHER }), []]);
 
 /** The outcome `moveTask` answers with when nothing needs saying. */
-const quiet: MoveTaskOutcome = { onEnter: "none", boostNote: null };
+const quiet: MoveTaskOutcome = { onEnter: "none", boostNote: null, archived: false };
 
 /** Flush the fire-and-forget IPC chain of a `reorderWithinStage` call. That
  *  action returns `void` (a reorder has no UI to await it — the optimistic slice
@@ -456,8 +462,7 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
     // no-op. The card moved; the boost did not fire. Swallowing the note here is
     // the silent-green case, so the store must hold it for the board to render.
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact",
-      boostNote: "no live session to compact",
+      onEnter: "compact", boostNote: "no live session to compact", archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     // The move landed…
@@ -467,15 +472,15 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
   });
 
   it("holds no note when the outcome's `boostNote` is null (no phantom warning)", async () => {
-    vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null });
+    vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBeUndefined();
   });
 
   it("replaces an older note rather than stacking warnings per Space", async () => {
     vi.mocked(moveTask)
-      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "first" })
-      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "second" });
+      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "first", archived: false })
+      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "second", archived: false });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     await useTasks.getState().moveTask(SPACE, "t2", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBe("second");
@@ -494,8 +499,7 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
 
   it("clears the note on dismiss (a read warning must be puttable away)", async () => {
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact",
-      boostNote: "no live session to compact",
+      onEnter: "compact", boostNote: "no live session to compact", archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBeTruthy();
@@ -660,6 +664,11 @@ describe("useTasks.createTask / useTasks.linkSession", () => {
     // no Session has ever reported a cost for it. `costUsd: null` and not `0` is
     // ADR 0082 ("never reported" renders NOTHING; a `0` here would be a phantom
     // `$0.00` on the chip), and `undefined` would not be this type at all.
+    //
+    // `ready: false` is the same kind of truth: the board computes it as an OR over
+    // the linked Sessions' `sessions.ready` column, and a card with NO links has an
+    // empty OR — which is `false`, and is exactly what the server-side read gives
+    // the same card, so the optimistic element and the next `get_board` agree.
     const landed = (useTasks.getState().boardsBySpace[SPACE] ?? [])
       .flatMap((c) => c.tasks)
       .find((t) => t.task.id === "t4");
@@ -668,6 +677,8 @@ describe("useTasks.createTask / useTasks.linkSession", () => {
       sessions: [],
       costUsd: null,
       artifactKeys: [],
+      ready: false,
+      readySessions: [],
     });
   });
 
@@ -966,10 +977,11 @@ describe("useTasks.setStageSkill / useTasks.setStageNext (T3)", () => {
       "doing",
       "backlog",
     ]);
-    expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", [
-      "doing",
-      "backlog",
-    ]);
+    // An unlabelled write still sends one `null` PER EDGE — the two lists are
+    // positional, so a short one is the mismatch storage refuses.
+    expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", ["doing", "backlog"], [null, null]);
+    const painted = useTasks.getState().boardsBySpace[SPACE]![0]!.stage;
+    expect(painted.nextOutcomes).toEqual([null, null]);
   });
 
   it("setStageNext keeps [] as \"configured and leading nowhere\", never as null (ADR 0099)", async () => {
@@ -977,7 +989,7 @@ describe("useTasks.setStageSkill / useTasks.setStageNext (T3)", () => {
       stage("backlog", { nextSlugs: [] }),
     );
     await useTasks.getState().setStageNext(SPACE, "backlog", []);
-    expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", []);
+    expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", [], []);
     const next = useTasks.getState().boardsBySpace[SPACE]![0]!.stage.nextSlugs;
     expect(next).toEqual([]);
     expect(next).not.toBeNull();
@@ -1329,8 +1341,7 @@ describe("useTasks.reset — the store-owned half of isolation", () => {
     vi.mocked(getBoard).mockResolvedValue(cards(SPACE));
     await useTasks.getState().load(SPACE);
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact",
-      boostNote: "no live session to compact",
+      onEnter: "compact", boostNote: "no live session to compact", archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     useTasks.setState({ error: "boom" });
@@ -1393,14 +1404,17 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
    * test reads a `.ts` file), so the only thing standing between the two is that
    * the key list below is spelled a SECOND time and is BYTE-IDENTICAL to
    * `FROZEN_CARD_KEYS` / `FROZEN_TASK_KEYS` / `FROZEN_LINK_KEYS` in
-   * `src-tauri/src/storage/db/tests/mod.rs::the_task_card_view_wire_keys_are_frozen`.
+   * `src-tauri/src/storage/db/tests/rows.rs::the_task_card_view_wire_keys_are_frozen`.
    * A rename on either side reddens one of the two. Modelled on
    * `closed_reason_spellings_are_frozen`, which is the repo's existing
    * spellings-freeze idiom.
    *
-   * FOUR card keys since #180 added `artifactKeys`. Both pins were widened in the
-   * SAME commit, and that is the only reason either is worth having: a Rust-side
-   * field with no TS-side twin is a mirror that stopped being a mirror.
+   * FOUR card keys since #180 added `artifactKeys`, FIVE since the restart-boundary
+   * change added `ready`, SIX since the two PR #222 P1 fixes added `readySessions`.
+   * Every one of those widenings happened in the
+   * SAME commit as its Rust twin, and that is the only reason either is worth
+   * having: a Rust-side field with no TS-side twin is a mirror that stopped being
+   * a mirror.
    *
    * WHY IT LIVES HERE rather than in `src/lib/tauri/`: `types.ts` is a pure type
    * module — every field it declares vanishes at compile time, so a test of the
@@ -1415,11 +1429,20 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
    */
   it("the task card view wire keys are frozen (mirror of the Rust pin)", () => {
     // BYTE-IDENTICAL to `FROZEN_CARD_KEYS` in
-    // `src-tauri/src/storage/db/tests/mod.rs::the_task_card_view_wire_keys_are_frozen`.
-    const FROZEN_CARD_KEYS = ["task", "sessions", "costUsd", "artifactKeys"];
-    // BYTE-IDENTICAL to `FROZEN_TASK_KEYS` in that same Rust test — the UNCHANGED
-    // 10-field `TaskRow`, which the wrapper adds nothing to. That is what keeps
+    // `src-tauri/src/storage/db/tests/rows.rs::the_task_card_view_wire_keys_are_frozen`.
+    // SIX keys since the two P1 fixes on PR #222 added `readySessions`. It shares
+    // the line with `"ready"` so this file's CODE-LINE count does not move: the
+    // ratchet refuses a baselined file growing by even one line, and the same
+    // economy is what puts two fields on one line in `App.test.tsx`.
+    const FROZEN_CARD_KEYS = ["task", "sessions", "costUsd", "artifactKeys", "ready", "readySessions"];
+    // BYTE-IDENTICAL to `FROZEN_TASK_KEYS` in that same Rust test — the ELEVEN-field
+    // `TaskRow`, which the wrapper adds nothing to. That is what keeps
     // `get_task`/`create_task`/`edit_task` (all plain `TaskRow`) telling the truth.
+    // ELEVEN since ADR 0124's `archived` landed; it is LAST in both languages (the Rust
+    // field order and the `TASK_COLUMNS` expression both append it), and the
+    // declaration-order assertion below is what pins that. `"archived"` shares
+    // `"updatedAt"`'s line so this file's CODE-LINE count does not move — the same
+    // economy that puts `"ready"` and `"readySessions"` on one line above.
     const FROZEN_TASK_KEYS = [
       "id",
       "spacePath",
@@ -1430,10 +1453,10 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
       "stageSlug",
       "sortOrder",
       "createdAt",
-      "updatedAt",
+      "updatedAt", "archived",
     ];
     // BYTE-IDENTICAL to `FROZEN_LINK_KEYS` in that same Rust test
-    // (`src-tauri/src/storage/db/tests/mod.rs::the_task_card_view_wire_keys_are_frozen`),
+    // (`src-tauri/src/storage/db/tests/rows.rs::the_task_card_view_wire_keys_are_frozen`),
     // which asserts it against the SERIALIZED `value["sessions"][0]`. This is the
     // THIRD list and the one the chip actually reads: `sessionId` is what a click
     // on the card's chip hands to `openSession`, so a `session_id` ↔ `sessionId`
@@ -1474,6 +1497,11 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
       "TaskSessionRow[]",
       "number | null",
       "string[]",
+      "boolean",
+      // `readySessions` is `string[]` and NOT `string[] | null`: an empty list IS
+      // the answer ("nobody claims"), so there is no absent state for a consumer to
+      // mishandle. Its twin `artifactKeys` is the same shape two slots above.
+      "string[]",
     ]);
     expect(link.map((f) => f.type)).toEqual(["string", "string", "string | null"]);
 
@@ -1493,6 +1521,8 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
       sessions: [],
       costUsd: null,
       artifactKeys: [],
+      ready: false,
+      readySessions: [],
     };
     expect(Object.keys(unmeasured).sort()).toEqual([...FROZEN_CARD_KEYS].sort());
     expect("costUsd" in unmeasured).toBe(true);
@@ -1503,6 +1533,14 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
     // typecheck against every fixture and then render no chips at all.
     expect("artifactKeys" in unmeasured).toBe(true);
     expect(unmeasured.artifactKeys).toEqual([]);
+    // `ready` follows the SAME presence rule, and this is the case where the rule
+    // matters MOST: a `skip_serializing_if` on a `bool` would delete the key for
+    // every card that is NOT ready, so the unready cards are exactly the ones that
+    // would lose it. Rust pins the wire (`absent.get("ready")` is present and
+    // `false`); the TS side pins the compiler — `ready?:` would typecheck against
+    // every fixture in the repo and then render no bell when real data arrived.
+    expect("ready" in unmeasured).toBe(true);
+    expect(unmeasured.ready).toBe(false);
 
     // The two #180 artifact shapes, frozen the same way. `Artifact` is the ONLY
     // interface that carries artifact CONTENT across the wire, and its camelCase

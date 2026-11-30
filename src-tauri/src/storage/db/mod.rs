@@ -14,9 +14,10 @@
 //!
 //! This parent holds what every subject shares and what the pins read: the three
 //! error types and their `From` maps, the `Db` struct, [`Db::open`] **whole**
-//! (its nineteen `gate` calls ARE the migration surface, and
-//! `the_three_task_tables_are_in_schema_and_have_no_gate_entry` counts them from
-//! this file's text), `gate`, `set_journal_pragmas`, `LAST_ACTIVITY` and `SCHEMA`.
+//! (its `gate` calls ARE the migration surface, and the gate-count pin
+//! `each_cluster_schema_omits_exactly_one_gated_column`, counting through
+//! `gated_columns_in_open_source`, reads them from this file's text), `gate`,
+//! `set_journal_pragmas`, `LAST_ACTIVITY` and `SCHEMA`.
 //! Every subject lives in the sibling that names it — [`sessions`], [`messages`],
 //! [`spaces`], [`board`], [`tasks`], [`stages`], [`artifacts`], [`seams`],
 //! [`rows`], [`migrations`], [`auto_guards`], [`workflow_runs`] — and `tests/`
@@ -45,7 +46,7 @@ use rusqlite::{params, Connection, Transaction};
 // resolves unchanged.
 pub use fulcrum_harness::store_rows::{MessageRow, SessionRow};
 
-use fulcrum_harness::seams::{StoreError, TaskStoreError};
+use fulcrum_harness::seams::StoreError;
 // (T5/S4, Step B-bis) The clock moved to `fulcrum_harness::clock` — this file's
 // private copy and `agent/normalize.rs`'s `pub(crate)` copy were byte-identical
 // duplicates, and the trait's `now_ms` would have been a third. Importing the
@@ -107,34 +108,72 @@ impl From<DbError> for StoreError {
     }
 }
 
-/// The `DbError → TaskStoreError` map the D2 TaskStore seam runs through
-/// (issue #180; the crate trait is `fulcrum_harness::seams::TaskStore`).
+/// The error a board/artifact HOST TOOL answers with (ADR 0102 / issue #183 D1).
 ///
-/// Lossy like the `StoreError` map beside it, and licensed by the same
-/// measurement: `DbError` stays three-variant and DESKTOP-only (`Sqlite` is never
-/// constructible crate-side), so the crate seam only ever sees the three arms its
-/// own error type can express. `TaskStoreError` has no `Sqlite` arm for the same
-/// reason `StoreError` has none — no `rusqlite` crosses into the crate — and it
-/// must be serde-serializable because its value rides the wire inside
-/// `Inbound::TaskResponse`, which is why it is a separate type and not `StoreError`
-/// reused.
+/// This type is what `fulcrum_harness::seams::TaskStoreError` used to be for. F3
+/// deleted the crate's knowledge of Tasks — that error family included — and the
+/// frame carrying an answer now holds a bare `Result<ToolResult, String>`, because a
+/// crate with no idea what a host tool is has no business naming a host tool's
+/// failure kind. So the KINDS move here with the mapping, and the wire carries the
+/// sentence: the crate turns this type's `Display` into the failed tool result the
+/// model reads verbatim.
+///
+/// The three kinds are kept rather than collapsed into one `String`, for two
+/// reasons. First, `agent/host_tools/exec/mod.rs::spawn_host_call` is generic over the error
+/// its closure returns and needs ONE type to fold both `BoardError` (the six inherent
+/// verbs) and `DbError` (the board read's artifact-key enrichment) into. Second, the
+/// distinction is what the tests assert on and what a reader needs: "the card is not
+/// there", "the argument is not admissible" and "the database failed" are three
+/// different facts, and a model reacts to the first two differently.
+///
+/// `Sqlite` gets no variant of its own for the same reason `StoreError` has none — no
+/// `rusqlite` crosses into the crate — and none is needed: the `Sqlite → Io` map
+/// below preserves the `sqlite error: ` prefix through `Display`, so WHICH layer
+/// failed survives inside the sentence.
+///
+/// Lives in `storage` and NOT in `agent`, because it is built at the storage boundary,
+/// beside the two `From` impls that are its whole substance — and `storage` never
+/// names `crate::agent` (measured: zero occurrences), so a type the storage error
+/// family owns cannot move up without inverting that edge.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum HostToolError {
+    /// The call named a card (or a Space, or a Stage) that is not there.
+    #[error("{message}")]
+    NotFound { message: String },
+    /// The call was well-formed and still not admissible: a key outside the artifact
+    /// grammar, a markdown over the size cap, a title that cleans to nothing, a slug
+    /// no column answers to.
+    #[error("{message}")]
+    Invalid { message: String },
+    /// The storage layer itself failed — including a board call still running at the
+    /// deadline, and a blocking task that died mid-call.
+    #[error("{message}")]
+    Io { message: String },
+}
+
+/// The `DbError → HostToolError` map the host-tool executors run through.
+///
+/// Lossy like the `StoreError` map beside it, and licensed by the same measurement:
+/// `DbError` stays three-variant and DESKTOP-only (`Sqlite` is never constructible
+/// crate-side), so this path only ever sees the three arms its own error type can
+/// express.
 ///
 /// `Sqlite → Io` with the sentence preserved through `Display` (the
 /// `io error: sqlite error: …` degradation the map above documents — the model
 /// reads this `message` as its tool result, so WHICH layer failed has to survive);
-/// `Io → Io`; `Json → Invalid`, because a JSON failure is a malformed row rather
-/// than an I/O failure, and folding it into `Io` would tell a model to retry a
+/// `Io → Io`; `Json → Invalid`, because a JSON failure is a malformed row
+/// rather than an I/O failure, and folding it into `Io` would tell a model to retry a
 /// write that will fail identically every time.
-impl From<DbError> for TaskStoreError {
+impl From<DbError> for HostToolError {
     fn from(e: DbError) -> Self {
         match e {
-            DbError::Sqlite(inner) => TaskStoreError::Io {
+            DbError::Sqlite(inner) => HostToolError::Io {
                 message: format!("sqlite error: {inner}"),
             },
-            DbError::Io(e) => TaskStoreError::Io {
+            DbError::Io(e) => HostToolError::Io {
                 message: e.to_string(),
             },
-            DbError::Json(e) => TaskStoreError::Invalid {
+            DbError::Json(e) => HostToolError::Invalid {
                 message: e.to_string(),
             },
         }
@@ -197,8 +236,9 @@ impl<'a> FieldPatch<'a> {
 ///
 /// Stays a plain enum with no serde derive: the wire route is
 /// `TasksError` in `agent/errors.rs` (ADR 0063 — the WIRE owns the envelope, and
-/// `agent/errors.rs` is where every IPC family lives). This type is the
-/// storage→command boundary, one step below the wire.
+/// `agent/errors.rs` is where every IPC family lives), reached through the
+/// `From<BoardError> for TasksError` table in `agent/board_error_map.rs`. This type
+/// is the storage→command boundary, one step below the wire.
 #[derive(Debug, thiserror::Error)]
 pub enum BoardError {
     #[error("sqlite error: {0}")]
@@ -257,6 +297,23 @@ pub enum BoardError {
     #[error("stage {slug} is this space's last column and cannot be deleted")]
     LastStage { slug: String },
 
+    /// `delete_stage` refuses the Archive slug, and the reason it is FORCED rather than tidy is the
+    /// seed: `archive::seed_archive_stage` re-inserts the row on every board read and every
+    /// card-creating write, so a delete that succeeded would revive the column silently on the next
+    /// read — the board would show a column the person had just deleted, with nothing in the log to
+    /// explain it. A column that cannot be deleted is honest; one that returns after you delete it is
+    /// a bug report (ADR 0124's Consequence, which names this refusal as bought by the no-migration
+    /// choice rather than chosen for symmetry with `LastStage` beside it).
+    ///
+    /// Refused FIRST among the write's preconditions — before the destination check and before the
+    /// card count — so a refused Archive delete neither relocates a card nor removes a row, which is
+    /// the same refuse-before-write rule the three #179 refusals beside it follow. The sentence below
+    /// is what the person reads verbatim, and it says WHY rather than just refusing.
+    #[error(
+        "stage {slug} is the Archive and cannot be deleted — it is a fixture column (ADR 0124)"
+    )]
+    ArchiveUndeletable { slug: String },
+
     /// `create_stage` refuses a slug collision rather than suffixing it. A silent
     /// `spike-2` is a slug nobody typed, and a slug is the thing a card's
     /// `<task stage="…">` block and `move_task`'s error both report (spec §5), so
@@ -283,11 +340,149 @@ pub enum BoardError {
         allowed: String,
     },
 
+    /// D7's forward gate: a MODEL asked `move_task` to take a card to a column the
+    /// graph says is REACHABLE from the one it is in, and forward moves are
+    /// `mark_done`'s alone. Only reachable for the `MoveAuthor::Model` door
+    /// (`storage/db/tasks.rs`) — a person's drag is unrestricted (D11) and this
+    /// variant is not constructible from that door.
+    ///
+    /// THE SENTENCE IS THE DELIVERABLE, not a diagnostic, and it is written to the
+    /// same rule [`BoardError::StrictMoveRefused`]'s doc states — naming what is
+    /// legal "is the whole UI this needs". A model that gets a bare "not allowed"
+    /// retries with a different column; one that is told which verb does the move
+    /// stops calling this one. So it names the origin and the destination (the two
+    /// things it just asked about), names `mark_done` TWICE (once as the door, once
+    /// as the call to make), states the condition for making it ("when the work is
+    /// finished and a person should look at it"), and closes with what THIS verb is
+    /// still for — backward and sideways moves — so the refusal does not read as
+    /// "the board is locked".
+    ///
+    /// TWO WORDS ARE BANNED from it, and the ban is not stylistic:
+    /// `agent/host_tools/tests/surface.rs`'s `no_host_tool_spec_names_read_or_subagent`
+    /// scans whole spec text for `read` and `subagent` because a spec containing
+    /// either makes `worker_e2e`'s `!tools_section.contains("read")` assertion pass
+    /// while proving nothing. `ready` contains `read`, and so do `thread`, `already`,
+    /// `spread` and `reads` — the obvious word for the destination column of a board
+    /// is therefore unusable here, as is any sentence about what the Session has
+    /// "already" done. `agent/host_tools/tests/verbs.rs` pins the two substrings on
+    /// THIS sentence, because the refusal text travels as a tool RESULT and a future
+    /// rewording that reaches for "ready" would otherwise redden only the Windows
+    /// leg's grep, far from the edit.
+    #[error(
+        "cannot move {task_id} forward from {from} to {to}: forward moves go through `mark_done`, \
+         which flags the Session and advances the card. Call `mark_done` when the work is finished \
+         and a person should look at it; move backward or sideways with this verb."
+    )]
+    ForwardMoveRefused {
+        task_id: String,
+        from: String,
+        to: String,
+    },
+
+    /// `move_task` refuses an ARCHIVE destination under `MoveAuthor::Model`, whatever
+    /// the graph says, and the reason it is FORCED rather than tidy is the cascade:
+    /// arriving in the Archive flags every Session linked to the card and closes the
+    /// live ones, and running that needs the `SessionManager` — which `storage` cannot
+    /// name (`db/advise.rs`'s header records that edge as measured). The cascade lives
+    /// in `commands/tasks/archive_cascade.rs`, reached from `move_task_inner` and
+    /// `delete_stage_inner`. The model's door (`agent/host_tools/exec/board.rs`) holds
+    /// an `Arc<Db>` and NO `SessionManager`, so a card it filed would read
+    /// `archived: true` off the derived column with every linked Session still live —
+    /// the invariant ADR 0124 valued above the delete-relocation symmetry.
+    ///
+    /// WHY THE FORWARD GATE ABOVE IS NOT ENOUGH, which is what this variant exists to
+    /// answer. `ForwardMoveRefused` refuses a destination the graph says is REACHABLE,
+    /// and on the DEFAULT board the Archive is reachable because the seed inserts it at
+    /// `MAX(sort_order) + 1` and the `sort_order + 1` fallback walks into it. That is a
+    /// refusal that belongs to the board's SHAPE and not to the door. The fallback
+    /// applies per row and never over a configured `Some(vec)`
+    /// (`storage/db/edges.rs`), and `reorder_stages` writes any `sort_order` it is
+    /// handed with no Archive check (`storage/db/stages.rs`), so a Space whose owner
+    /// drew its own edges, a `sort_order` hole left by a deleted column, or a board
+    /// dragged with the Archive first all leave `archive` UNreachable — and a model's
+    /// move then lands. This arm is checked BEFORE the walk, so the plan's "no tool
+    /// verb can move a card into or launch a Session in the Archive" holds on every
+    /// board shape rather than on the one a fresh install has. SECOND IN THE CHAIN and
+    /// not first, though: the `board_strict` gate above the `match` on the author reads
+    /// the card's row and may answer `StrictMoveRefused` on a strict Space before this
+    /// arm is consulted — it refuses too, so nothing lands either way.
+    ///
+    /// THE SENTENCE IS THE DELIVERABLE, as [`BoardError::ForwardMoveRefused`]'s doc
+    /// argues for the gate beside it, and it carries the same two banned substrings'
+    /// ban for the same reason (`agent/host_tools/tests/verbs.rs`). It names WHO can do
+    /// the move — a person, by dragging the card — so a model told this does not retry
+    /// with a different column or conclude the board is locked. `(ADR 0124)` stays OUT
+    /// of it on purpose: this sentence reaches a model, and no model-facing arm in this
+    /// enum cites an ADR; `ArchiveUndeletable` beside it does, because that one is what
+    /// a PERSON reads when their delete is refused.
+    ///
+    /// WHAT THE SENTENCE IS ABOUT, and the one thing it deliberately does NOT cover —
+    /// read this before "fixing" the wording back into a claim about the Archive in
+    /// general. This refusal is about a MOVE: an existing card, filed elsewhere, that
+    /// something is trying to bring into the Archive. A card BORN in the Archive is
+    /// legal, and by decision rather than by oversight. `Db::create_task`'s
+    /// explicit-slug arm validates `stage_slug_exists` and nothing more
+    /// (`db/tasks.rs`), so `create_task(space, title, None, Some("archive"))` is
+    /// admitted, and `agent/host_tools/exec/board.rs` passes `stage_slug` straight
+    /// through, so a model can reach it. Two reasons that stays open:
+    ///
+    ///   * it is INERT. A card created there has never stood in a column a Session
+    ///     could have been launched from, so `task_sessions` holds no row for it and
+    ///     the cascade this variant exists to protect has nothing to flag and nothing
+    ///     to close — the invariant ADR 0124 cares about holds trivially. That is not
+    ///     an argument, it is pinned: `db/tests/archive.rs`'s
+    ///     `a_card_born_in_the_archive_has_no_linked_sessions_to_cascade` reads the
+    ///     table and asserts the zero, with a linked-card control beside it so the
+    ///     assertion cannot pass on a broken read;
+    ///   * refusing it would be a NEW WIRE REFUSAL — a fresh sentence on a verb that
+    ///     today answers `Ok` — bought to close a case that harms nothing, which is
+    ///     exactly the trade ADR 0124 declined.
+    ///
+    /// So the sentence says MOVE and not FILE. An earlier wording said "only a person
+    /// files a card in the Archive", and that is FALSE as written: filing by creation is
+    /// open to a model. A refusal whose sentence overstates its own reach is worse than
+    /// a narrow one, because the model reading it learns the wrong rule and then cannot
+    /// predict its own tools.
+    #[error("cannot move {task_id} to {to}: only a person may move a card into the Archive")]
+    ArchiveMoveRefused { task_id: String, to: String },
+
     /// `set_stage_next` refuses a slug equal to its own origin. A self-loop is a
     /// button that moves a card to the column it is already in — a control that
     /// appears to do something and does nothing.
     #[error("stage {slug} cannot lead to itself")]
     SelfLoop { slug: String },
+
+    /// `set_stage_next` refuses an outcome list whose LENGTH differs from the slug
+    /// list it is meant to label. The two columns are POSITIONAL — index `i` of
+    /// `next_outcomes` names the edge at index `i` of `next_slugs` — so a
+    /// length mismatch is not a cosmetic off-by-one, it is a graph whose labels
+    /// point at the wrong edges, and the shift is invisible from the board: the
+    /// card still moves, it just moves on the wrong claim.
+    ///
+    /// Refused rather than truncated or padded, and that is the standing rule for a
+    /// half-set, not a preference. Padding with `null` would accept "3 edges, 2
+    /// labels" and silently unlabel the last one — a workflow that shrank, which is
+    /// the failure ADR 0099 refuses twice over. Truncating would DROP a destination
+    /// nobody asked to drop. Both are the invented-state move
+    /// `require_position_pair`'s half-coordinate and `stages.prompt_prefix`'s
+    /// invented empty string each refuse, and the refusal is total: nothing is
+    /// written, so a rejected call cannot leave the two columns disagreeing.
+    ///
+    /// Both counts ride the variant because the caller's question is "which of my
+    /// two lists did I get wrong", and a sentence naming one number cannot answer
+    /// that. `available`-style slug lists are deliberately NOT carried: the slugs
+    /// are already valid here (each was checked above), so echoing them would add
+    /// noise to the one number that is the actual answer.
+    #[error(
+        "stage {slug} got {outcomes} edge label(s) for {slugs} edge(s) — \
+         next_outcomes must have EXACTLY one entry per next_slugs entry, \
+         using null for an edge that carries no label"
+    )]
+    EdgeOutcomeCount {
+        slug: String,
+        slugs: usize,
+        outcomes: usize,
+    },
 
     /// `write_artifact` refuses a key outside `[a-z0-9][a-z0-9-]{0,39}`.
     ///
@@ -331,16 +526,20 @@ pub enum BoardError {
     EmptyTitle,
 }
 
-/// The `BoardError → TaskStoreError` map the D2 TaskStore seam runs through
-/// (issue #180).
+/// The `BoardError → HostToolError` map the host-tool executors run through
+/// (issue #180, re-pointed at the desktop's own error type by ADR 0102 / #183 D1).
 ///
-/// Four arms carry the refusals a board VERB can reach through the crate trait,
-/// and the fifth is the honest catch-all for the variants the seam cannot produce
-/// — see below.
+/// THIS IS THE MODEL-FACING SENTENCE FACTORY. Every board refusal a model can reach
+/// through a host tool passes through here exactly once, and `BoardError`'s `Display`
+/// is the sentence it reads — so a `#[error(...)]` edit and this table cannot drift,
+/// and `docs/features/task-board-known-gaps.md` §2 cites the wording this produces.
+///
+/// Four arms carry the refusals a board VERB can reach through a host tool, and the
+/// rest is the honest catch-all for the variants no verb can produce — see below.
 ///
 /// - `MissingTask` → `NotFound`: a WRITE against a card that is not there. This is
-///   the variant `write_artifact`'s dangling-id gate raises, and the crate's
-///   `TaskStoreError::NotFound` exists for exactly that question.
+///   the variant `write_artifact`'s dangling-id gate raises, and `NotFound` exists
+///   for exactly that question.
 /// - `MissingStage` → `Invalid`: a bad slug is a malformed ARGUMENT, not an
 ///   absence — the destination column may well exist in another Space. The
 ///   sentence keeps `available`, because ADR 0090's first Consequence is that a bad
@@ -348,33 +547,41 @@ pub enum BoardError {
 ///   discovery round trip, and that sentence is what the model reads.
 /// - `StrictMoveRefused` → `Invalid`, likewise: the call was well-formed and the
 ///   Space's own workflow gate refused it. `allowed` rides for the same reason.
+/// - `ForwardMoveRefused` → `Invalid` for the SAME reason and not a new one: the
+///   arguments parsed, the card and both columns exist, and the Space's graph plus
+///   D7 make the move inadmissible for THIS door. It is emphatically not `NotFound`
+///   — nothing is missing — and not `Io`, which would tell the model to retry a
+///   write that refuses identically forever. `Invalid`'s own definition
+///   ("well-formed and still not admissible") is exactly a policy refusal, and the
+///   sentence that arrives is `BoardError`'s `Display`, which is the deliverable:
+///   it teaches the model to call `mark_done` instead.
 /// - `Sqlite` → `Io`, with the same sentence preservation as the `DbError` map
 ///   above.
 ///
 /// The catch-all exists because `move_task` is not the only verb-shaped method on
 /// this type and the match has to be exhaustive over an enum the command layer
-/// grows. `StageNotEmpty`, `StageReferenced`, `LastStage`, `StageSlugTaken`,
-/// `EmptyStageSlug` and `SelfLoop` are all STAGE-management refusals, and the crate
-/// trait has no stage verb at all — no path through `TaskStore` reaches them.
-/// Folding them into `Invalid` rather than panicking is deliberate: a future verb
-/// that starts raising one gets a correct-if-generic sentence, where a `unreachable!`
-/// would panic inside a `spawn_blocking` and turn a storage refusal into the
-/// `JoinError` the router reports as `Io`.
+/// grows. `StageNotEmpty`, `StageReferenced`, `LastStage`, `ArchiveUndeletable`,
+/// `StageSlugTaken`, `EmptyStageSlug`, `SelfLoop` and `EdgeOutcomeCount` are all
+/// STAGE-management refusals, and there is no stage HOST tool at all — the seven
+/// verbs are board and artifact, never stage. Folding them into `Invalid` rather
+/// than panicking is
+/// deliberate: a future verb that starts raising one gets a correct-if-generic
+/// sentence, where a `unreachable!` would panic inside a `spawn_blocking` and turn a
+/// storage refusal into the `JoinError` the router reports as `Io`.
 ///
 /// `BadArtifactKey` and `ArtifactTooLarge` sit in the SAME arm but for the opposite
-/// reason: they ARE reachable, because `write_artifact` is a `TaskStore` verb and
-/// storage now enforces both rules for every door to `task_artifacts`. The crate's
-/// `Invalid` doc names exactly those two failures, so the mapping is the one F1
-/// anticipated rather than a coincidence.
+/// reason: they ARE reachable, because `write_artifact` is a host tool and storage
+/// enforces both rules for every door to `task_artifacts`. `Invalid`'s own doc names
+/// exactly those two failures, so the mapping is the one the variant was written for.
 ///
 /// `EmptyTitle` belongs with THAT paragraph, not with the stage refusals above it.
-/// It is REACHABLE through the seam — `create_task` and `edit_task` are both
-/// `TaskStore` verbs, and both now refuse a title that cleans to nothing before they
-/// touch a connection. `Invalid`'s own crate doc is "the call was well-formed JSON
-/// and still not admissible", and a title is exactly that: the arguments parsed, the
-/// card id is fine, and the label is not a label. Documenting this arm under the
-/// stage paragraph would leave a docblock arguing against the code beside it.
-impl From<BoardError> for TaskStoreError {
+/// It is REACHABLE — `create_task` and `edit_task` are both host tools, and both
+/// refuse a title that cleans to nothing before they touch a connection. `Invalid`'s
+/// definition is "the call was well-formed and still not admissible", and a title is
+/// exactly that: the arguments parsed, the card id is fine, and the label is not a
+/// label. Documenting this arm under the stage paragraph would leave a docblock
+/// arguing against the code beside it.
+impl From<BoardError> for HostToolError {
     fn from(e: BoardError) -> Self {
         // `Display` IS the sentence the model reads, so it is rendered ONCE from
         // the variant that arrived and then dispatched on — never re-spelled per
@@ -383,29 +590,47 @@ impl From<BoardError> for TaskStoreError {
         // `Display` already carries the `sqlite error: ` prefix.)
         let sentence = e.to_string();
         match e {
-            BoardError::MissingTask(_) => TaskStoreError::NotFound { message: sentence },
-            BoardError::Sqlite(_) => TaskStoreError::Io { message: sentence },
+            BoardError::MissingTask(_) => HostToolError::NotFound { message: sentence },
+            BoardError::Sqlite(_) => HostToolError::Io { message: sentence },
             // The two artifact refusals are MALFORMED ARGUMENTS, not absences, and
-            // the crate's own `TaskStoreError::Invalid` doc names them ("a key
-            // outside the artifact grammar, a markdown over the size cap") — this
-            // arm is why that sentence is now true on the desktop side too. The
-            // grammar and the numbers ride in `Display`, which is what the model
-            // reads as the tool result. `EmptyTitle` rides here too, and NOT for the
-            // reason the stage refusals below do: it is REACHABLE, because
-            // `create_task` and `edit_task` are `TaskStore` verbs. A title that
-            // cleans to nothing is a well-formed call whose argument is not
-            // admissible, which is `Invalid`'s own definition.
+            // `Invalid`'s own doc names them (a key outside the artifact grammar, a
+            // markdown over the size cap) — this arm is what makes that sentence
+            // true. The grammar and the numbers ride in `Display`, which is what the
+            // model reads as the tool result. `EmptyTitle` rides here too, and NOT
+            // for the reason the stage refusals below do: it is REACHABLE, because
+            // `create_task` and `edit_task` are host tools. A title that cleans to
+            // nothing is a well-formed call whose argument is not admissible, which
+            // is `Invalid`'s own definition.
             BoardError::BadArtifactKey { .. }
             | BoardError::ArtifactTooLarge { .. }
             | BoardError::EmptyTitle
             | BoardError::MissingStage { .. }
             | BoardError::StrictMoveRefused { .. }
+            // D7's forward gate, and it is REACHABLE — `move_task` is a host tool
+            // and this is the refusal that model's door gets. See the doc bullet
+            // above: a well-formed call the Space's graph refuses is `Invalid`'s
+            // own definition, and the sentence is the teaching text.
+            | BoardError::ForwardMoveRefused { .. }
             | BoardError::StageNotEmpty { .. }
             | BoardError::StageReferenced { .. }
             | BoardError::LastStage { .. }
+            // ADR 0124's fixture refusal, and it rides the SAME arm for the SAME reason: there is
+            // no stage HOST tool at all, so this refusal is unreachable through a model's door
+            // today. It is here because the match is exhaustive over an enum the storage layer
+            // grows, and a `unreachable!` would panic inside a `spawn_blocking` and turn a storage
+            // refusal into the `JoinError` the router reports as `Io`.
+            | BoardError::ArchiveUndeletable { .. }
+            // ADR 0124's Archive door for a MODEL, and unlike the two refusals above it
+            // this one IS REACHABLE — `move_task` is a host tool and this is the refusal
+            // its Archive destination gets on a board the forward gate cannot see
+            // (see the variant's doc). `Invalid` for the same reason as
+            // `ForwardMoveRefused` beside it: the arguments parsed, the card and the
+            // column exist, and the door is what makes the move inadmissible.
+            | BoardError::ArchiveMoveRefused { .. }
             | BoardError::StageSlugTaken { .. }
             | BoardError::EmptyStageSlug
-            | BoardError::SelfLoop { .. } => TaskStoreError::Invalid { message: sentence },
+            | BoardError::SelfLoop { .. }
+            | BoardError::EdgeOutcomeCount { .. } => HostToolError::Invalid { message: sentence },
         }
     }
 }
@@ -935,6 +1160,37 @@ impl Db {
             tx.execute("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT", [])?;
             Ok(())
         })?;
+        // One-time migration for pre-existing databases: add `ready` to `sessions`
+        // (fresh databases already have it from `SCHEMA`) and convert the rows that
+        // ALREADY carry the readiness claim. The ALTER and the backfill run in ONE
+        // transaction, so a crash rolls both back and retries on the next open — the
+        // `todos_json` gate's shape, and for the same reason: this column's data step
+        // writes a column this ALTER creates, so the two cannot be separated.
+        //
+        // NO `DEFAULT`, and that is the load-bearing part of this gate. It is the
+        // `cost_usd` argument (issue #105, D5 / ADR 0082) one column over: `NULL`
+        // means "this Session never claimed to be done" and renders NOTHING, while
+        // `0` means "it was re-checked and it is not ready" and renders an answer.
+        // A `DEFAULT 0` would migrate a person's whole history into the second
+        // meaning — a verdict about work nobody re-checked — and the readiness column
+        // would stop being a fact the moment it arrived. That no-default rule is
+        // asserted by `the_ready_gate_arrives_null_for_every_pre_existing_session`,
+        // which reads `pragma_table_info('sessions').dflt_value` and requires NULL, so
+        // a `DEFAULT` added here fails a pin rather than passing the `NULL` asserts.
+        //
+        // The backfill is the ONLY data step, and it is narrow on purpose: it marks
+        // `1` exactly the rows whose stored checklist holds a COMPLETED item whose
+        // content is the word `ready` — the claim the frontend used to scrape out of
+        // `todos_json` — and writes NOTHING to any other row, because absent is
+        // already `NULL` and `NULL` is the honest answer for them.
+        gate(&mut conn, "sessions", "ready", |tx| {
+            tx.execute("ALTER TABLE sessions ADD COLUMN ready INTEGER", [])?;
+            // The backfill helper takes `&Connection`; deref coercion reaches it
+            // from the `&mut Transaction`, so the data step runs on the SAME
+            // transaction as the ALTER above.
+            backfill_session_ready(tx)?;
+            Ok(())
+        })?;
         // The two per-Space auto-chain GUARDS (the workflow-graph work). Rides the
         // `spaces` row exactly as `board_strict` two gates up does — a new COLUMN on
         // a table an existing user database already holds, which is gate territory
@@ -973,9 +1229,11 @@ impl Db {
         // The two hand-arranged canvas coordinates (the Workflows canvas's
         // n8n-style "drag it where you want it and it stays"). TWO gates because
         // `gate` probes ONE column, and one gate naming two columns cannot answer
-        // "is this one absent". They are the LAST two probes, which is the order
-        // `each_cluster_schema_omits_exactly_one_gated_column`'s `GATED` list
-        // spells — that pin walks the list in probe order against the fixtures.
+        // "is this one absent". They were the LAST two probes until
+        // `stages.next_outcomes` arrived; `GATED` in
+        // `each_cluster_schema_omits_exactly_one_gated_column` spells probe order
+        // as DOCUMENTATION ONLY — that pin sorts both sides, so a gate added here
+        // needs its `GATED` entry and its fixture but not a matching position.
         //
         // NO `DEFAULT` and NO backfill on either, and that is the whole upgrade
         // story: `NULL` means "this column was NEVER hand-arranged, so the canvas
@@ -1012,6 +1270,140 @@ impl Db {
             tx.execute("ALTER TABLE stages ADD COLUMN position_y REAL", [])?;
             Ok(())
         })?;
+        // The edge LABEL positional to `next_slugs` (D6/D13 of the
+        // `mark_done`-as-the-node-completion-signal work). A new COLUMN on the
+        // pre-existing `stages` table, so gate territory (AGENTS.md).
+        //
+        // NO `DEFAULT` and NO backfill, and the argument is `next_slugs`'s own two
+        // rows up, worn as a label instead of as an edge list: `NULL` means "no
+        // edge out of this column carries an outcome", so selection falls back to
+        // the HEAD of `next_slugs` and every existing board routes the card it
+        // routes today. Backfilling a label would be worse than backfilling an edge
+        // list — a label is the thing `mark_done` selects a branch ON, so a value
+        // invented here would make the first claim after an upgrade take a branch
+        // its owner never named. That is the same fail-open-by-invention
+        // `stages.auto`'s `DEFAULT 0` and `position_x`'s missing `DEFAULT` each
+        // refuse, from their own direction.
+        //
+        // The column is deliberately SEPARATE from `next_slugs` rather than a
+        // widening of it. `lenient_next_slugs`'s documented failure mode is `None`,
+        // and ADR 0099 defines that `None` as "unconfigured, unconstrained" — so an
+        // object array parked inside `next_slugs` would parse as NO GRAPH AT ALL and
+        // the Strict move gate would skip entirely on every existing board. Two
+        // columns, two decoders, two meanings of `None` that cannot merge.
+        //
+        // `dflt_value` is pinned to NULL by
+        // `the_next_outcomes_gate_arrives_null_for_every_pre_existing_stage`, so a
+        // `DEFAULT` added here fails a pin rather than passing quietly.
+        gate(&mut conn, "stages", "next_outcomes", |tx| {
+            tx.execute("ALTER TABLE stages ADD COLUMN next_outcomes TEXT", [])?;
+            Ok(())
+        })?;
+        // The edge NAME a `mark_done` chose (the `mark_done`-as-the-node-completion-
+        // signal work). A new COLUMN on the pre-existing `sessions` table, so gate
+        // territory (AGENTS.md), and `SessionRow` gains NO field: `SESSION_COLUMNS` is
+        // a 10-column projection whose drift-guard arity tie this column must not
+        // touch, and `ready` is not in it either — the same reason the readiness flag
+        // itself crosses no wire type. The value is read and written by SQL alone.
+        //
+        // WHY A COLUMN ON `sessions` AND NOT ON `workflow_runs`, which is the
+        // alternative this considered and rejected. The run looks like the natural
+        // home — it IS the chain record, it is created at claim time, and the advice
+        // already reads it for cost. But it is NOT always there: `workflow_run_step_on`
+        // is reached at arm 6, so a claim in a non-auto column, or one whose column
+        // leads nowhere, never opens a run at all — and the door that writes this value
+        // runs BEFORE the advice decides anything, so it could not know whether the row
+        // it is writing to exists. It also gets CLOSED and re-opened mid-card: a chain
+        // that stops and restarts is a new run, and a name the previous chain wrote
+        // would then govern the next one. And a card can carry several Sessions while it
+        // carries one open run, so a run-scoped name could not say WHICH Session chose
+        // it — which is the whole question, because the settle asks it about one
+        // Session id. The claim is a fact about the Session that made it, exactly as
+        // `ready` is, so it lives beside `ready` and is written by the same statement.
+        //
+        // NO `DEFAULT` and NO backfill, and the argument is `ready`'s own one column
+        // up, worn as a name instead of a flag: NULL means "this Session never named an
+        // edge", which is the ordinary case and resolves to the HEAD edge — so an
+        // upgrade routes exactly the cards it routes today. A `DEFAULT` or a backfill
+        // would name an edge for a claim nobody named and move a card down a transition
+        // its owner never chose, the fail-open-by-invention `stages.next_outcomes` and
+        // `stages.auto` each refuse from their own direction.
+        //
+        // `dflt_value` is pinned to NULL by
+        // `the_advance_outcome_gate_arrives_null_for_every_pre_existing_session`, so a
+        // `DEFAULT` added here fails a pin rather than passing quietly.
+        gate(&mut conn, "sessions", "advance_outcome", |tx| {
+            tx.execute("ALTER TABLE sessions ADD COLUMN advance_outcome TEXT", [])?;
+            Ok(())
+        })?;
+        // One-WAY migration for a database this BRANCH left behind: drop
+        // `search_provider_keys.updated_at`. That column shipped with the table and
+        // was then dropped from `SCHEMA` because nothing selected it — and
+        // `CREATE TABLE IF NOT EXISTS` does not touch a table that already exists,
+        // so every developer and tester who ran the EARLIER commit of this branch
+        // holds a database whose table still carries `updated_at INTEGER NOT NULL`.
+        // The two-column upsert in `db/search_providers.rs` then fails that
+        // constraint at the moment a person presses Save in Settings
+        // (`NOT NULL constraint failed: search_provider_keys.updated_at`) with zero
+        // compile-time signal and zero CI signal — this repo's own "green on CI,
+        // wrong on a developer's machine" class, the one ADR 0121 names in as many
+        // words. "The table is unreleased, so no migration is needed" reasons about
+        // RELEASE; the population that holds the old shape is THIS branch.
+        //
+        // THE PROBE, and why it is needed: an `ALTER TABLE … DROP COLUMN` naming a
+        // column that is not there is an error, and an error here is `Db::open`
+        // failing — a bricked app, which is the failure this file has been burned
+        // by twice (`a_crashed_fk_migration_recovers_on_the_next_open`).
+        // `pragma_table_info` answers whether the column exists, so a fresh or
+        // already-migrated database skips the ALTER: the common path costs one
+        // `COUNT` and changes NOTHING. The probe's POLARITY (drop when PRESENT) is
+        // also what makes a database with no `search_provider_keys` table at all —
+        // anyone who never ran this branch — safe: the probe reads zero columns for
+        // a table that does not exist, so the drop is skipped, never attempted.
+        //
+        // ONE transaction, the `sessions.agent_id` drop's shape at the top of this
+        // function for the identical reason: the gate commits its DDL and its data
+        // step together, so a crash cannot leave a half-migrated schema. This drop
+        // has NO data step — the rows stay, only the column goes — so it inherits
+        // the weaker half of that argument, which `gate`'s own doc states for the
+        // single-statement case: a lone DDL is atomic in SQLite anyway. The
+        // transaction is spelled because every other migration here spells it, and
+        // an autocommitting migration is exactly the shape that used to brick
+        // startup on a re-run.
+        //
+        // It sits AFTER `execute_batch(SCHEMA)` for the reason the `workflow_runs`
+        // sweep above gives: that batch is what creates this table, and the ALTER
+        // must never be the first statement to meet a database. Idempotent by
+        // construction — the probe IS the guard — so a second open is a no-op.
+        // Pinned by `a_database_carrying_the_dropped_updated_at_column_migrates`,
+        // which builds the old three-column table by hand and asserts the write
+        // that used to fail now succeeds.
+        //
+        // WHY IT IS THE `agent_id` SHAPE AND NOT A `gate` CALL, since `gate` is this
+        // file's migration factory and skipping it needs saying. `gate` probes for
+        // ABSENCE and runs its closure when the column is MISSING; a drop needs the
+        // opposite polarity, and forcing it through would mean widening the factory
+        // for one call site. The harder reason is the pin: every `gate` call is
+        // parsed out of this file's text by `gated_columns_in_open_source` and
+        // asserted SET-EQUAL to the `GATED` list in `tests/open.rs`, whose fixtures
+        // must each omit EXACTLY ONE gated column. `search_provider_keys` is a table
+        // none of those nineteen fixtures carries at all, so a `GATED` entry for it
+        // would make every fixture omit TWO and redden the isolation invariant the
+        // derivation exists to hold. A one-way drop therefore joins the `agent_id`
+        // drop — the same probe, the same `unchecked_transaction`, the same
+        // commit-or-rollback — outside the `gate` surface, exactly as that migration
+        // does.
+        let has_updated_at: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('search_provider_keys') \
+             WHERE name = 'updated_at'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_updated_at > 0 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch("ALTER TABLE search_provider_keys DROP COLUMN updated_at;")?;
+            tx.commit()?;
+        }
         // One-time migration for pre-existing databases: give
         // `native_messages` its `ON DELETE CASCADE` foreign key (a
         // pre-existing table cannot GAIN an FK in place — recreate it,
@@ -1133,7 +1525,29 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- parent was never known", which is honest for the children whose parent row
     -- is already gone. See the `parent_session_id` gate in `Db::open` and
     -- `parent_session_id_column_migration_on_a_preexisting_db`.
-    parent_session_id TEXT
+    parent_session_id TEXT,
+    -- THREE meanings live in this one nullable column and the absence of a
+    -- `DEFAULT` is what keeps them three: NULL = "this Session NEVER CLAIMED to be
+    -- done" (never marked, or the claim was cleared at the start of a new turn),
+    -- 0 = "it was checked and it is NOT ready" (an explicit answer), 1 = "it claimed
+    -- readiness; come look". A `DEFAULT 0` would migrate every pre-existing row into
+    -- the second meaning — an answer about work nobody re-checked — which is exactly
+    -- the phantom-`$0.00` collapse `cost_usd`'s gate documents and pins, so this
+    -- column arrives DEFAULT-less and the gate below backfills only the rows that
+    -- genuinely carry the old stored marker.
+    ready INTEGER,
+    -- The edge NAME this Session's `mark_done` chose, and NOTHING else. Written in the
+    -- SAME statement as `ready` by `set_session_ready`, because the two are one fact —
+    -- "this Session claims it is done, and this is the transition it claims" — and two
+    -- statements would leave a claim naming an edge it did not name. NULL means "it
+    -- claimed and named nothing", which is the ordinary case (every seeded board is
+    -- unlabelled) and resolves to the HEAD edge; the absence of a `DEFAULT` is what
+    -- keeps "never claimed" and "claimed, unnamed" from collapsing into one another,
+    -- the same discipline `ready`'s three states above and `next_outcomes`' NULL each
+    -- hold. NO backfill: a pre-existing row never named an edge, and inventing a name
+    -- for a claim nobody made would route a card down an edge its owner never chose.
+    -- See the `advance_outcome` gate in `Db::open`.
+    advance_outcome TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -1181,6 +1595,14 @@ CREATE TABLE IF NOT EXISTS stages (
     prompt_prefix TEXT,
     position_x REAL,
     position_y REAL,
+    -- The edge LABEL positional to `next_slugs` (index-for-index, not a map).
+    -- Appended LAST for the same reason `rows.rs` appends to `STAGE_COLUMNS`: no
+    -- existing positional index moves. NO `DEFAULT` and NO backfill — NULL means
+    -- "no edge is labelled", so selection falls back to the head of `next_slugs`
+    -- and an upgrade changes nothing. See the `gate` call in `open` for the full
+    -- argument and for why this is a SECOND column rather than a wider
+    -- `next_slugs`.
+    next_outcomes TEXT,
     PRIMARY KEY (space_path, slug)
 );
 CREATE TABLE IF NOT EXISTS tasks (
@@ -1293,6 +1715,33 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
 -- a re-open.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
     ON workflow_runs(task_id) WHERE finished_at IS NULL;
+-- The API key of a Search provider that lives on THIS side of the boundary
+-- (ADR 0121: a Search provider is Host-tool territory, so the next one ships in
+-- `agent/host_tools/` and not in the crate). Its credential cannot ride
+-- `WebSettings`, because that type is still `fulcrum_harness::web::config::WebSettings`
+-- and a new field on it is the breaking crate release this route exists to avoid —
+-- so the row below IS the carrier, and the verb that needs the key already holds
+-- `db: &Arc<Db>` through `exec::run`, which is why this costs no signature change.
+--
+-- `api_key` is `NOT NULL` with NO `DEFAULT`, and both are decisions. An empty key is
+-- represented by the row's ABSENCE and never by `""`, so "not configured" has exactly
+-- ONE spelling and no empty-string second state for a consumer to special-case — the
+-- same rule `spaces.auto_max_steps` states for its `NULL` (ADR 0082: a stored value
+-- and an unset one are different answers, and a `DEFAULT` collapses them). A `DEFAULT
+-- ''` here would let a Settings save store a blank credential that reads back as a
+-- CONFIGURED provider.
+--
+-- KEYED BY `provider_id` AND NOTHING ELSE — no enum of known providers, no
+-- per-provider column. The storage layer is provider-agnostic on purpose, so a second
+-- desktop-owned provider costs one more row and zero new schema, and this file's
+-- production code names no provider at all.
+--
+-- NO foreign key: nothing owns a `provider_id`. It names a provider the desktop
+-- registers, not a row in this database.
+CREATE TABLE IF NOT EXISTS search_provider_keys (
+    provider_id TEXT PRIMARY KEY,
+    api_key     TEXT NOT NULL
+);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1317,8 +1766,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
 // in the older shape, and a missing column is a `no such column` at the first
 // `SELECT` rather than a table the batch can create. The counts in those two
 // sentences are history, not
-// the current surface — `the_three_task_tables_are_in_schema_and_have_no_gate_entry`
-// pins what the tree measures today. That is the distinction the pin draws: a new
+// the current surface — the surface is DERIVED from this file's `gate` calls by
+// `each_cluster_schema_omits_exactly_one_gated_column` (through
+// `gated_columns_in_open_source`, `tests/open.rs`), so nothing here has to be
+// kept in step with it. `the_three_task_tables_are_in_schema_and_have_no_gate_entry`
+// pins the QUALITATIVE half. That is the distinction the pin draws: a new
 // column on an existing table is gate territory, a new table never is — which is
 // why `workflow_runs`, the FIFTH table in this batch, rides `SCHEMA` with no gate
 // and no entry in that pin's forbidden list by the same rule the four that joined
@@ -1354,44 +1806,82 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
 // `LAST_ACTIVITY`, `SCHEMA`) and nothing else. A sibling may read those by full
 // path WITHOUT widening, because Rust privacy is "the defining module and its
 // descendants" and every sibling is a descendant of this one. What a sibling
-// declares `pub` is ONLY what a re-export below names, and every one of those
-// re-exports is the retention/`rows` precedent doing its job: a `pub` item in a
+// declares `pub` is normally only what a re-export below names, and every one of
+// those re-exports is the retention/`rows` precedent doing its job: a `pub` item in a
 // private module is unreachable outside `storage/` without the line, and each
-// entry states who needs it. Nothing is declared `pub(crate)` at all. The 28
-// `pub(super)` items the children do carry fall into THREE
-// categories, and naming all three is the point — the sentence this block replaced
-// claimed the first category was the only one:
+// entry states who needs it. TWO sentences here were true until ADR 0124 and are now
+// qualified, and both qualify in the SAME direction — a `pub`/`pub(crate)` item with
+// NO re-export line, because a re-export nothing in the non-test build reads is an
+// `unused_imports` error under CI's `-D warnings` (the `REASON_ADVANCED` rule below):
+// `advise` declares nine `pub(crate)` consts and `archive` declares one
+// `pub(crate)` fn and one `pub` const, none of them re-exported, all of them read
+// through the sibling path by their consumer (`db/tests/archive.rs` reads
+// `ARCHIVE_SLUG`; `stages.rs` reads `is_archive_slug`). A test child is a descendant
+// of this module, so it needs no widening. The `pub(super)` items the children carry
+// fall into THREE categories, and naming all three is the point — the sentence this
+// block replaced claimed the first category was the only one. NO TOTAL IS ASSERTED
+// HERE, deliberately: an item count in prose rots the moment a child declares one, and
+// AGENTS.md's rule is that a count a compiler cannot derive is either measured in a
+// test or not written. `grep -cE 'pub\(super\) (fn|const|static|struct|enum|use|mod|type|trait) '`
+// over this module's non-test siblings is the instrument that answers the question, and
+// it is not worth a line of a docblock:
 //
-//   * SIBLING→SIBLING, the majority (20): `rows`' column consts and row mappers,
+//   * SIBLING→SIBLING, the majority: `rows`' column consts and row mappers,
 //     read by every subject that runs a `SELECT`, plus `stages`' five helpers,
-//     `seams`' `space_key`, and `auto_guards`' guard projection — which
+//     `archive`'s `seed_archive_stage` (called by `stages`' seed), `seams`'
+//     `space_key`, and `auto_guards`' guard projection — which
 //     `workflow_runs` reads while it holds the one lock that read has to ride.
-//   * PARENT→CHILD (3): the three `migrations` data steps, imported by `mod.rs` just
+//   * PARENT→CHILD: the `migrations` data steps, imported by `mod.rs` just
 //     below and called from inside `open`'s `gate` closures. `pub(super)` is what the
 //     PARENT needs here, not a sibling reaching sideways — so none of them can be a
 //     plain `fn`, and `pub(super)` is the honest spelling of a child's API its parent
 //     uses.
-//   * TEST-ONLY (5): `SESSION_` / `MESSAGE_` / `SPACE_` / `STAGE_` / `TASK_ROW_FIELDS`
+//   * TEST-ONLY: `SESSION_` / `MESSAGE_` / `SPACE_` / `STAGE_` / `TASK_ROW_FIELDS`
 //     in `rows`, imported by nothing in `src/` except `db/tests/rows.rs`. They are the
 //     arity side of the drift guards, so their only consumer is the test tree.
 
+// THE SINGLE DECIDER. One function, one lock, and the only verb in this unit whose
+// input is a Session id: it resolves the card, the Space, the frozen launching
+// column, the edge, the dedupe and both budgets, then answers with an INSTRUCTION
+// rather than a launch — because `storage` never names `crate::agent` (measured: zero
+// occurrences outside a comment) and a launch needs a `SessionManager` this layer
+// cannot name. `MoveOutcome::on_enter` and `MoveToolOutcome::note` are the in-repo
+// template for returning a fact as data for exactly that reason.
+mod advise;
+mod archive;
 mod artifacts;
 mod auto_guards;
 mod board;
+// The edge GRAPH question (forward reachability) is its own subject: it reads the
+// `stages` rows the `stages` sibling writes but answers a traversal question none
+// of those verbs ask, and its only caller is `tasks.rs`'s `move_task`.
+mod edges;
 mod messages;
 mod migrations;
 mod parent_link;
 mod retention;
 mod rows;
 mod seams;
+// The API key of a desktop-owned Search provider (ADR 0121) is its own subject: it
+// is the only table in this unit that stores a credential, its read is deliberately
+// blind to the environment the eventual consumer resolves first, and its projection
+// cannot carry the secret it backs.
+mod search_providers;
+// The session→card read (D16) is its own subject: it answers a question no other
+// sibling asks (which card does THIS Session own, and what does that card sit on),
+// and its only caller is the decider above — which is why its read lives on
+// `&Connection` and not `&self`.
+mod session_card;
 mod sessions;
 mod spaces;
 mod stages;
 mod tasks;
 mod workflow_runs;
 
-// `Db::open`'s gates run these three data steps inside their own transactions.
-use migrations::{backfill_session_todos, seed_session_sort_order, seed_space_sort_order};
+// `Db::open`'s gates run these four data steps inside their own transactions.
+use migrations::{
+    backfill_session_ready, backfill_session_todos, seed_session_sort_order, seed_space_sort_order,
+};
 
 // The 11 row/view types the split moved to [`rows`]. `storage/mod.rs`'s
 // `pub use db::{…}` list names them, so this re-export is the whole integration
@@ -1401,9 +1891,27 @@ use migrations::{backfill_session_todos, seed_session_sort_order, seed_space_sor
 // `MessageRow` / `SessionRow` are NOT here — they stay behind the
 // `pub use fulcrum_harness::store_rows::{…}` above, which is where they live.
 pub use rows::{
-    Artifact, ArtifactMeta, MoveOutcome, SessionRecency, SpaceRow, StageRow, StageWithTasks,
-    TaskCardView, TaskNumberRow, TaskRow, TaskSessionRow,
+    AdvanceAdvice, Artifact, ArtifactMeta, BoardRow, MoveOutcome, MoveToolOutcome, SessionRecency,
+    SpaceRow, StageRow, StageWithTasks, TaskCardView, TaskDetail, TaskNumberRow, TaskRow,
+    TaskSessionRow,
 };
+
+// The two types the decider's read layer answers with. `CardOfSession` is the row
+// [`Db::card_of_session`] returns and `AdvanceAdvice` is what
+// [`Db::workflow_advance_advice`] returns, so both have to be spellable outside
+// `storage/db/` for the same mechanical reason every line above exists: `mod db;` is
+// private in `storage/mod.rs`, so a `pub` item in a private sibling is not nameable
+// past `storage/` without this widening — and a public method whose return type is
+// not nameable is a private-interface leak the compiler rejects outright.
+pub use session_card::CardOfSession;
+
+// `MoveAuthor` is the forward gate's discriminator and it is part of `Db::move_task`'s
+// signature, so both of the verb's doors have to be able to NAME it: `commands/tasks.rs`
+// (Person) and `agent/host_tools/exec/board.rs` (Model). It lives in the `tasks` sibling
+// beside `MoveOutcome` because that is the verb it gates, and `mod tasks;` is private in
+// `storage/mod.rs`, so without this line the two callers cannot spell the type at all —
+// the same widening the `rows` re-export above performs for a private sibling's items.
+pub use tasks::MoveAuthor;
 
 // The workflow subject's PUBLIC surface: the run record and the VERDICT a step
 // answers with (`AdvanceVerdict` + the `ChainStop` vocabulary it carries), from
@@ -1418,6 +1926,17 @@ pub use rows::{
 // runtime obeys is inside it.
 pub use auto_guards::AutoGuards;
 pub use workflow_runs::{AdvanceVerdict, ChainStop, WorkflowRunRow};
+
+// `archive`'s THREE items get NO re-export line, and the reason is the `REASON_ADVANCED` rule two
+// blocks below applied to an eighth const: `mod archive;` is private here, so a `pub use` of its
+// items is a shim nothing in the NON-TEST build reads — `is_archive_slug` is called by siblings
+// through `super::archive::…` and `ARCHIVE_SLUG` is named by nobody outside `storage/db/` at all —
+// and an unused shim is an `unused_imports` error under CI's `-D warnings`. The consumers that DO
+// exist are the test tree, and it reads a private sibling's items by path exactly as
+// `db/tests/board.rs` reads `rows::TASK_SESSION_COLUMNS` and `db/tests/stage_lifecycle.rs` reads
+// `stages::stage_slug_exists`: `db::tests` is a descendant of `db`, so `archive` is nameable from
+// there and no widening is needed to make it so. This is the same reason `seed_archive_stage` is
+// `pub(super)` and not `pub` — the parent-and-sibling API is the whole API this child has.
 
 // `PrunedCounts` and the two bounds are the retention subject's PUBLIC surface, and
 // they need this line to be nameable at all: `mod db;` is private in
@@ -1446,6 +1965,30 @@ pub use retention::{
 // The earlier sentence here claimed the runtime "must name them by path"; it does
 // not, and it must not.
 pub use auto_guards::{DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS};
+
+// The `reason` spellings the sentence table in `agent/host_tools/exec/session.rs`
+// matches on, widened to `pub(crate)` for that ONE consumer. The table used to key on
+// literals COPIED from `advise.rs`, so the two tables could drift in total silence —
+// re-spelling a reason in one file and not the other leaves every such Session handed
+// whatever the catch-all rendered. Naming the consts makes the spelling one source of
+// truth instead of two. What it does NOT do is turn an eighth refusal into a compile
+// error — a `_` arm cannot, by definition — so the catch-all was made NEUTRAL in the
+// same change, and a reason nobody has written yet renders a sentence that names itself
+// rather than asserting `unlinked`.
+//
+// EIGHT of the nine ride this line. `REASON_ADVANCED` stays private to `advise.rs`:
+// both `advance: true` arms say the same true thing about a card that moved, so the
+// sentence table has no production arm that needs to name it, and a re-export nothing
+// in the non-test build reads is an `unused_imports` error under CI's `-D warnings`.
+//
+// `pub(crate)` and not `pub`: an internal wire vocabulary, not crate API. The two-hop
+// re-export is the same widening every line above performs — `mod advise;` is private
+// here and `mod db;` is private in `storage/mod.rs`, so `pub(crate)` on the const alone
+// is not a nameable path outside `storage/`.
+pub(crate) use advise::{
+    REASON_ADVANCED_UNNAMED_EDGE, REASON_ALREADY_ADVANCED, REASON_COST_CEILING, REASON_MAX_STEPS,
+    REASON_NOT_AUTOMATIC, REASON_NO_NEXT_STAGE, REASON_UNCLAIMED, REASON_UNLINKED,
+};
 
 #[cfg(test)]
 mod tests;

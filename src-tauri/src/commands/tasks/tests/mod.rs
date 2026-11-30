@@ -17,8 +17,13 @@
 //!   * [`workflows`] — the two per-Space auto-guard commands and the three
 //!     `workflow_runs` commands (the three states the guard editor has to tell
 //!     apart, the `lib.rs` registration of all five, the run verbs' signatures and
-//!     their open → step → close wire behaviour, and the row's camelCase shape).
+//!     their open → step → close wire behaviour, and the row's camelCase shape);
+//!   * [`archive`] — ADR 0124's Archive CASCADE (the flag-every-link core and the id list
+//!     it answers with, the never-unarchives and dangling-link cases, the close that
+//!     really happens, and the two doors: `move_task`'s `archived` arm and
+//!     `delete_stage`'s relocated-cards cascade).
 
+mod archive;
 mod artifacts;
 mod board;
 mod seed;

@@ -229,6 +229,38 @@ export interface StageDto {
   /** This column's node Y on the Workflows canvas — see `positionX` for the pair's
    *  semantics, which are identical, and for why both are optional. */
   positionY?: number | null;
+  /**
+   * The **label of each edge** out of this column, **POSITIONAL to `nextSlugs`**:
+   * index `i` of this array names the edge at index `i` of `nextSlugs`, so
+   * `nextSlugs: ["research","approved"]` with `nextOutcomes: ["ok","fail"]` means
+   * "goes to research on `ok`, to approved on `fail`". A `null` ELEMENT means that
+   * one edge carries no label — the position is the meaning, which is why the
+   * element type is `(string | null)` and not `string`: a partially-labelled graph
+   * is a real configuration and `[null,"ok"]` must not degrade to "unlabelled".
+   *
+   * A SECOND column beside `nextSlugs` and not a wider `nextSlugs`, and that is the
+   * safety argument rather than a style choice. `nextSlugs`'s decoder is lenient and
+   * its documented failure mode is `null`, which ADR 0099 defines as
+   * **unconfigured, unconstrained** — so an object array parked inside `nextSlugs`
+   * would parse as NO GRAPH AT ALL and the Strict move gate would skip on every
+   * existing board. Two columns, two decoders, and the two `null`s ("unconstrained"
+   * versus "unlabelled") can never merge into one.
+   *
+   * `null` means no edge out of here carries a label, so selection falls back to the
+   * HEAD of `nextSlugs` — exactly the behaviour before this field existed. The column
+   * has no SQL `DEFAULT` and is never backfilled, so an upgrade adds the capability
+   * and does not use it.
+   *
+   * **OPTIONAL, on `positionX`'s precedent two fields up and for the same measured
+   * reason.** Absence and `null` mean the SAME thing to the only reader — "no edge is
+   * labelled, take the head" — so a fixture that omits the field degrades to the
+   * correct behaviour instead of a confident wrong one, which is the test `positionX`
+   * passes and `auto` fails. And the cost of required-ness here is LARGER than the
+   * eighteen files `positionX` measured: **31 files** in `src/` hold a `nextSlugs:`
+   * literal that constructs a stage row, so a required `nextOutcomes` is a 31-file
+   * `tsc` failure buying nothing this change can use. Tightening it is a follow-up's,
+   * in one commit that can update all thirty-one. */
+  nextOutcomes?: (string | null)[] | null;
 }
 
 
@@ -435,6 +467,115 @@ export interface AdvanceVerdict {
 
 
 /**
+ * What one Session's `markDone` claim ANSWERS with: whether its card advances, where
+ * to, and the numbers the decision was measured against. The mirror of the Rust
+ * `AdvanceAdvice` (`src-tauri/src/storage/db/advise.rs`), which serialises EXACTLY
+ * these ten keys — pinned by
+ * `agent::host_tools::tests::shape::every_details_payload_key_set_matches_the_frozen_frontend_fixtures`.
+ *
+ * TWO DOORS, ONE ANSWER. The same Rust function answers the model's `mark_done` tool
+ * call (where the payload rides `rawOutput.details.advanceAdvice`) and the settle
+ * fallback's `workflowAdvanceAdvice` call. That is the point: a claim and a fallback
+ * that derived the answer separately would eventually disagree about the same card.
+ *
+ * WHY THE DECISION IS IN RATHER THAN DERIVED HERE, stated once because the whole
+ * architecture follows from it: at settle time the renderer CANNOT answer "did this
+ * Session claim?". `beginTurn` withdraws the claimant, the ready-mark feed drops
+ * anything older than the last clear (so a `markDone` that lands MID-turn is not
+ * painted until the turn settles), there is no board slice at all in the chain's
+ * primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
+ * crates.io-pinned. Rust answers it because `sessions.ready` is its own column — and it
+ * answers it from the DATABASE rather than the slice, which is the defect that left
+ * `workflow_runs` holding zero rows against 456 Sessions in a week.
+ *
+ * `advance` is the only field a caller must obey. `reason` is what it writes its
+ * sentence from. `alreadyLaunched` is the discriminator for the close/no-close rule —
+ * "close the run only when the chain ends here" — and it CANNOT be folded into
+ * `reason`, because `cost_ceiling` and `already_advanced` are mutually exclusive
+ * answers from one call and a ceiling stop on a link that already launched must NOT
+ * close the run (closing resets `costUsd` to `null` on the next run, and a null cost
+ * can never trip a ceiling, so the close would hand the chain a fresh allowance).
+ *
+ * `maxSteps` and `ceilingUsd` are the EFFECTIVE values, for the same reason
+ * {@link AdvanceVerdict} carries them: the fallback bounds are Rust-only on purpose and
+ * must not be copied here. They are `null` on exactly ONE arm — `"unlinked"`, where the
+ * Session owns no card, so no Space was resolved and there is no bound to quote. A
+ * `null` there is NOT a zero and NOT "unlimited": it is "no figure exists to say".
+ */
+export interface AdvanceAdvice {
+  /** May the card advance to {@link AdvanceAdvice.destination}? `false` is not a
+   *  failure — it says nothing moved, and `reason` says why. */
+  advance: boolean;
+  /** The bound that stopped the chain, when one did. Shares {@link ChainStop}'s
+   *  vocabulary with `workflowRunClose`'s `stopReason`.
+   *
+   *  PRESENT and `null` on every other arm — and unlike `AdvanceVerdict`, a `null`
+   *  HERE does NOT mean `advance: true`: the Session-shaped refusals (`unlinked`,
+   *  `unclaimed`, `not_automatic`, `already_advanced`) have no spelling in the chain-stop
+   *  vocabulary and are told by `reason` alone. Branch on `reason`, not on this. */
+  stop: ChainStop | null;
+  /** The destination column, WHOLE — `slug`, `label`, `onEnterSkill` and
+   *  `promptPrefix` all from this ONE row, which is ADR 0098's rule that the Skill a
+   *  Session loads, the label a sentence names and the prompt it prepends cannot
+   *  disagree about which column was meant. `null` exactly when `advance` is `false`.
+   *
+   *  This is what lets the launch work with NO board mounted: the row carries everything
+   *  `launchTaskSession` needs, so the advice-driven arm never has to resolve a slug
+   *  against `boardsBySpace`. */
+  destination: StageDto | null;
+  /** What happened. One of: `"advanced"`, `"advanced_unnamed_edge"` (the caller named
+   *  an edge this board does not have, so the head fired instead), `"not_automatic"`,
+   *  `"already_advanced"`, `"unclaimed"`, `"unlinked"`, `"no_next_stage"`,
+   *  `"max_steps"`, `"cost_ceiling"`.
+   *
+   *  FROZEN, and Task 4 branches on it: `"already_advanced"` is a SILENT no-op (no
+   *  `stopChain`, no close, no transcript line) while every other refusal closes and
+   *  speaks. A spelling that drifts is a spend bound failing open. */
+  reason: string;
+  /** The EFFECTIVE step bound. `null` ONLY on `"unlinked"` — see the header. */
+  maxSteps: number | null;
+  /** The EFFECTIVE ceiling in USD. `null` means "no ceiling figure exists to quote":
+   *  either none is configured, or `"unlinked"` resolved no Space. Do NOT render it as
+   *  `$0.00` and do NOT treat it as unlimited. */
+  ceilingUsd: number | null;
+  /** The card this Session owns — an input to the launch, which the claim path cannot
+   *  derive because it holds only a `sessionId`. `null` on `"unlinked"`. */
+  taskId: string | null;
+  /** The Space that card lives in, for the same reason. `null` on `"unlinked"`. */
+  spacePath: string | null;
+  /** Has a link row already been written for this card at the destination this claim
+   *  resolves to? Read-only, and computed BEFORE the ceiling comparison, so a
+   *  ceiling-tripped answer still carries it.
+   *
+   *  The mechanical test for "close the run only when the chain ends here": a `true`
+   *  here means the link is owned by someone else's launch and the run must stay OPEN. */
+  alreadyLaunched: boolean;
+  /** Does arriving at {@link AdvanceAdvice.destination} start a Session? `false` for
+   *  exactly ONE destination — the **Archive stage** (`ARCHIVE_STAGE_SLUG`,
+   *  `src/lib/archiveStage.ts`, ADR 0124): a card can land there through the Auto-chain,
+   *  but a column whose whole meaning is "this is finished" must not answer by starting
+   *  work on it. `true` for every other column, so this changes nothing for a board with
+   *  no Archive edge.
+   *
+   *  DERIVED IN RUST from the destination row (`is_archive_slug(&dest.slug)`, arm 7 — the
+   *  only arm that HAS a destination) and NOT re-derived here by comparing slugs:
+   *  `advise.rs`'s header records what a second decider costs — `workflow_runs` held 0
+   *  rows against 456 Sessions created in a week.
+   *
+   *  READ IT ALONGSIDE `advance`, NEVER AS A CHAIN-STOP SIGNAL. It is `false` on every
+   *  refusal, because a refusal has no destination to arrive at, and it stays `false`
+   *  even when the column the Session was LAUNCHED in is the Archive — the field answers
+   *  only about the destination. `advance` remains the only field a caller obeys.
+   *
+   *  REQUIRED, never optional, for the reason every sibling here carries it: an optional
+   *  field compiles against every fixture in the repo and then does the wrong thing when
+   *  real data arrives — and here the wrong thing is launching a Session inside the
+   *  Archive. Rust twin: `pub starts_nothing: bool` in the `AdvanceAdvice` of
+   *  `src-tauri/src/storage/db/rows.rs`. */
+  startsNothing: boolean;
+}
+
+/**
  * One board card (camelCase over IPC).
  *
  * `id` (`tsk_<uuid>`) is the KEY and resolves globally; `number` is the label a
@@ -455,6 +596,28 @@ export interface TaskRow {
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
+  /** Is this card in the **Archive stage** (ADR 0124)?
+   *
+   *  DERIVED IN THE READ, never stored and never written: it is the SQL expression
+   *  `(stage_slug = 'archive') AS archived` — the eleventh entry of `TASK_COLUMNS` in
+   *  `src-tauri/src/storage/db/rows.rs`, whose own twin test
+   *  (`the_derived_archived_expression_and_the_slug_const_agree`) compares it against
+   *  `ARCHIVE_SLUG` by VALUE. That is why it needs no column, no migration and no
+   *  `include_archived` argument: the answer is already in the row, so EVERY card
+   *  answer carries it and a model reading the board tells an archived card from a live
+   *  one without asking for the card.
+   *
+   *  REQUIRED, never optional, and this is the field where the rule bites hardest: an
+   *  absent `archived` on a card sitting in the Archive renders a LIVE card — the
+   *  silent-green shape `types.ts` documents at its `positionX`/`nextOutcomes`
+   *  precedent, where optionality was chosen only because absence and `null` mean the
+   *  same thing to the only reader. Here they do not.
+   *
+   *  LAST, in both languages: it matches the Rust field order and the SQL expression
+   *  appended last, and `the task card view wire keys are frozen (mirror of the Rust
+   *  pin)` in `src/store/tasks.test.ts` pins DECLARATION order, so a name added anywhere
+   *  but the end reddens that file. Rust twin: `pub archived: bool`. */
+  archived: boolean;
 }
 
 
@@ -543,14 +706,20 @@ export interface ArtifactMeta {
 
 /** One board card plus what the board read knows about its Sessions (issue #174).
  *
- * The TS mirror of Rust's `TaskCardView` (`src-tauri/src/storage/db.rs`), which is
- * what `get_board` puts in `StageWithTasks.tasks`. The four keys
- * (`task`/`sessions`/`costUsd`/`artifactKeys`) and the ten inside `task` are frozen
- * TWICE: by `the_task_card_view_wire_keys_are_frozen` in
- * `src-tauri/src/storage/db/tests/mod.rs`, and by its mirror
+ * The TS mirror of Rust's `TaskCardView` (`src-tauri/src/storage/db/rows.rs`), which
+ * is what `get_board` puts in `StageWithTasks.tasks`. The SIX keys
+ * (`task`/`sessions`/`costUsd`/`artifactKeys`/`ready`/`readySessions`) and the eleven
+ * inside `task` are frozen TWICE: by `the_task_card_view_wire_keys_are_frozen` in
+ * `src-tauri/src/storage/db/tests/rows.rs`, and by its mirror
  * `the task card view wire keys are frozen (mirror of the Rust pin)` in
  * `src/store/tasks.test.ts`. Both spell the same list, so a rename in either
  * language reddens one of them — this repo holds no automated Rust↔TS shape check.
+ *
+ * (This paragraph used to say FIVE keys and cite `storage/db.rs` and
+ * `db/tests/mod.rs`; both paths moved in the `db` split and nobody re-read the
+ * prose. The key COUNT is the one that was load-bearing and it was stale by
+ * `readySessions`, which is precisely how a drift pin stops being a drift pin. The
+ * eleven inside `task` is that same count, and `archived` is what aged it from ten.)
  *
  * A WRAPPER, deliberately NOT a field on [`TaskRow`]: `get_task`, `create_task`
  * and `edit_task` all answer a plain `TaskRow`, and had `TaskRow` grown a
@@ -564,7 +733,7 @@ export interface ArtifactMeta {
  * every fixture in the repo and then renders nothing when real data arrives.
  */
 export interface TaskCardView {
-  /** The card — the UNCHANGED 10-field [`TaskRow`]. */
+  /** The card — the ELEVEN-field [`TaskRow`], `archived` included. */
   task: TaskRow;
   /** Linked Sessions, OLDEST FIRST (what `Db::task_sessions` publishes), so the
    *  card's "newest" is `sessions[sessions.length - 1]`. */
@@ -591,6 +760,49 @@ export interface TaskCardView {
    *  never absent (`Vec<String>` has no `None`, and no `skip_serializing_if` runs,
    *  which `the_task_card_view_wire_keys_are_frozen` pins). */
   artifactKeys: string[];
+  /** Whether ANY linked Session claims readiness — the board's bell, and the ONLY
+   *  way a mark reaches a card whose Session has never been opened.
+   *
+   *  Computed in RUST as an `OR` over the card's linked Sessions, so a card with
+   *  NO links is `false` (an empty OR), never `null` and never absent.
+   *
+   *  A `boolean` and NOT `boolean | null`, so its null rule DIFFERS from the
+   *  `costUsd` field above — and that is deliberate, not an inconsistency.
+   *  `costUsd` renders a FIGURE, so ADR 0082's "never reported" (`null`, renders
+   *  nothing) must stay distinguishable from "a real zero" (`0`, renders
+   *  `$0.00`). A bell renders NOTHING when the answer is no, so the column's
+   *  `NULL` ("never claimed") and `0` ("explicitly not ready") are the SAME answer
+   *  to the question this field answers. The tri-state is a storage fact; the
+   *  card's question is binary.
+   *
+   *  REQUIRED, never optional, for the same reason every sibling is: an optional
+   *  field compiles against every fixture in the repo and then renders nothing
+   *  when real data arrives. It is present-and-`false` for a card that is not
+   *  ready (`the_task_card_view_wire_keys_are_frozen` pins that against
+   *  `serde_json`), so a consumer may test `card.ready === false` honestly. */
+  ready: boolean;
+  /** WHICH of the card's linked Sessions claim readiness — the ids whose
+   *  `sessions.ready` column is `1`, in `sessions`' own oldest-link-first order.
+   *
+   *  THE INVARIANT IS TOTAL: `ready === readySessions.length > 0` on every card.
+   *  Rust derives the `boolean` FROM this list (`!ready_sessions.is_empty()`), so
+   *  the two cannot disagree by construction rather than by discipline, and a
+   *  consumer may rely on the empty list being the ONLY spelling of "not ready".
+   *
+   *  WHY A LIST WHEN `ready` ALREADY SAYS YES: `ready` answers "does ANY link
+   *  claim", which is the right answer for a BELL and the wrong one for a CLEAR.
+   *  The optimistic clears (`beginTurn`, `dismissSession`) are handed a SESSION id
+   *  and must withdraw a card's mark only when that Session is what carried it.
+   *  With a `bool` the only question the frontend can ask is "does this card link
+   *  B", and clearing on that unlights a card whose claim (A's) is still set in
+   *  the column — Greptile's first P1 on PR #222, which this field closes.
+   *
+   *  `string[]` and NOT `string[] | null`: "nobody claims" is an ANSWER, and `[]`
+   *  says it without handing the caller a second state. Required and present even
+   *  when empty, pinned by `the_task_card_view_wire_keys_are_frozen` — a
+   *  `skip_serializing_if = "Vec::is_empty"` would make this `undefined` on
+   *  exactly the empty cards and `undefined.length` throws. */
+  readySessions: string[];
 }
 
 
@@ -613,6 +825,37 @@ export interface StageWithTasks {
 export interface MoveTaskOutcome {
   onEnter: "none" | "compact" | "fresh";
   boostNote: string | null;
+  /** Did this move ARRIVE in the **Archive stage** (ADR 0124)?
+   *
+   *  THE ARRIVAL FACT, and nothing else. It records that the card landed on the
+   *  Archive's slug, so the cascade ran: it archived every Session linked to the card
+   *  and closed the live ones **when there were any**. A card that arrives with no
+   *  linked Session answers `true` and closed nothing — the ordinary case for a column
+   *  nobody has run a Session from.
+   *
+   *  A RECORD of an act Rust already performed, never an offer: the cascade is not the
+   *  caller's to opt out of. `false` on a move that merely LEFT the Archive is the arm
+   *  that touches no Session at all.
+   *
+   *  Deliberately NOT read off the cascade's count: that is `0` for a card that did
+   *  arrive with nothing linked (`task_sessions` has no FK on `task_id`), which would
+   *  make this field deny a card sitting in the Archive against its own name. The count
+   *  is a diagnostic and reaches the Rust debug log.
+   *
+   *  The one TS reader sees the consequence: `taskMove.ts`'s
+   *  `if (outcome.archived) refreshArchivedRows()` fires on a zero-link arrival too —
+   *  one extra history read of rows that are already correct, which is cheaper than a
+   *  flag that means something other than its name.
+   *
+   *  INDEPENDENT of `onEnter`, exactly as Rust's `MoveOutcome::archives` is independent
+   *  of `MoveOutcome::on_enter`: a column can be `auto` AND named `archive` by a person
+   *  who drew the edge, and then both effects fire.
+   *
+   *  REQUIRED like every sibling here, and it costs no fixture at all: every
+   *  construction site of this DTO is in Rust, so the TypeScript side never builds one
+   *  (measured — `npx tsc --noEmit` reports zero errors for this field). Rust twin:
+   *  `pub archived: bool` in `MoveTaskOutcome`, `src-tauri/src/commands/tasks.rs`. */
+  archived: boolean;
 }
 
 
@@ -1849,4 +2092,40 @@ export interface ProviderBudgetRowDto {
 export interface ProviderBudgetDto {
   providerId: string;
   rows: ProviderBudgetRowDto[];
+}
+
+// ---------------------------------------------------------------------------
+// The desktop-owned Search provider (ADR 0121, Task 5)
+// ---------------------------------------------------------------------------
+
+/**
+ * The STATE of one desktop-owned Search provider's API key (the landed
+ * `SearchProviderKeyDto`, `commands/search_providers.rs` — `rename_all =
+ * "camelCase"`, `Serialize`-only).
+ *
+ * NO KEY FIELD, and that is the shape rather than an omission: the read is a
+ * projection of whether a row EXISTS, so a stored secret cannot cross IPC to be
+ * rendered in a text field. The Settings row this feeds is therefore WRITE-ONLY — an
+ * empty field, a "Not configured" placeholder, and a badge for the state. The
+ * model-provider rows echo their stored key; this one cannot.
+ *
+ * `hasEnvOverride` is why the DTO is not just a boolean: credential resolution is
+ * env-first, then the stored row (`agent/host_tools/exec/search.rs`, matching the
+ * crate's `web/config.rs` layering), so with `SPECSTREAM_API_KEY` exported the stored
+ * value is IGNORED. Precedence a person cannot see reads as a broken app — editing the
+ * field changes nothing — so the row states it.
+ *
+ * The value is QUERIED, not carried in the settings document, which is why there is no
+ * `AppSettings` field for it and no copy of it in the settings fixtures (the 13-file
+ * cascade a real settings field costs does not fire here; `subagent_dead_bound_secs` is
+ * the precedent for a setting with no TS mirror at all — this has a mirror, just not a
+ * settings-document field).
+ */
+export interface SearchProviderKeyDto {
+  /** The storage key this row describes (`"specstream"` today). */
+  providerId: string;
+  /** A key IS stored for this provider. `false` is an answer, not a failure. */
+  configured: boolean;
+  /** `SPECSTREAM_API_KEY` is set and non-blank, so the stored value is not in force. */
+  hasEnvOverride: boolean;
 }

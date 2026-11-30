@@ -133,12 +133,31 @@ impl From<&Model> for ModelDto {
     }
 }
 
-/// The native harness's tool names, sorted (the Settings page's
-/// enabled-tools checkbox list). STATELESS (no `tauri::State` param — the
-/// command needs no state: `tool_specs()` is a free function).
+/// The tool names a Session can be advertised, sorted (the Settings page's
+/// enabled-tools checkbox list) — the COMPOSED set, both owners.
+///
+/// ADR 0102 §2.3 names this as one of the two read sites that must switch to the
+/// composed set or the ownership claim is a slogan. The other is the engine's
+/// `advertised_tool_specs`. Composition is `tool_specs()` (the crate's 19
+/// **Engine tool**s) ++ [`crate::agent::host_tools::host_tool_specs`] (this repo's
+/// 9 **Host tool**s) — the same two halves the engine composes onto a Session's
+/// advertised set from `StartEnv.host_tools`. Reading only the crate's list here
+/// silently omitted every host tool: the "advertised to the model, invisible to
+/// Settings" split, and board verbs a user could not disable through
+/// `enabled_tools`.
+///
+/// STATELESS (no `tauri::State` param — the command needs no state: BOTH halves are
+/// free functions, and a host spec is a static description, not a handle on the
+/// `Db`; the host tool's SUBSTANCE reaches the `Db` at call time, over the
+/// `HostToolCall` frame). That is also why the frontend's `listTools()` wrapper and
+/// `App.tsx`'s boot `Promise.all` do not move with this change.
 #[tauri::command]
 pub async fn list_tools() -> Result<Vec<String>, SettingsError> {
-    let mut names: Vec<String> = tool_specs().iter().map(|t| t.name.clone()).collect();
+    let mut names: Vec<String> = tool_specs()
+        .into_iter()
+        .chain(crate::agent::host_tools::host_tool_specs())
+        .map(|t| t.name)
+        .collect();
     names.sort(); // deterministic UI order
     Ok(names)
 }
@@ -176,6 +195,41 @@ pub async fn list_known_providers() -> Result<Vec<KnownProviderDto>, SettingsErr
     Ok(KNOWN_PROVIDERS.iter().map(KnownProviderDto::from).collect())
 }
 
+/// The OFF check, run BEFORE `classify_server`.
+///
+/// `classify_server` returns `None` for three different reasons — `disabled:
+/// true`, a legacy `type: "sse"`, and an entry with neither a `url` nor a
+/// `command` — and both MCP commands below collapsed all three into "need a
+/// `url` or a `command`". That sentence is FALSE about a deliberately
+/// switched-off entry: it reports the user's own choice as a broken config.
+/// `SettingsError::Other` renders `{0}` bare, so the sentence stands alone —
+/// `InvalidMcpServer` would wrap it in "invalid MCP server entry (…)", which
+/// is the very claim this check exists to stop making. The predicate mirrors
+/// `classify_server`'s `as_bool() == Some(true)`, so a non-bool
+/// `"disabled": "yes"` is NOT off — and the Settings row agrees.
+///
+/// `auth_mcp_server` shares this check, and its copy is REACHABLE without the
+/// OAuth stack: the pre-check returns BEFORE `classify_server`, so a
+/// `disabled: true` entry never reaches `authenticate_server`, never opens a
+/// browser and never touches a socket. `auth_mcp_server` is a plain `async fn`
+/// (the `test_mcp_server` precedent — `#[tauri::command]` does not prevent
+/// direct invocation), so the second call site is pinned too, by
+/// `the_off_precheck_runs_in_auth_mcp_server_too_before_any_oauth_call`. That
+/// test matters because a shared helper invites exactly the copy-paste
+/// regression it now catches: a pre-check pushed below `classify_server` here,
+/// or dropped from this call site alone, leaves every `test_mcp_server` test
+/// green.
+fn disabled_mcp_server_error(entry: &Value) -> Option<SettingsError> {
+    let off = entry
+        .as_object()
+        .and_then(|m| m.get("disabled"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    off.then(|| {
+        SettingsError::Other("this server is switched off — turn it on to test it".to_string())
+    })
+}
+
 /// Test ONE MCP server definition (the Settings page's Test action, ADR
 /// 0019): a one-shot bounded connect + `tools/list`. `Ok` = the tool
 /// count; `Err` = the error text (surfaced verbatim in the row — a
@@ -183,6 +237,9 @@ pub async fn list_known_providers() -> Result<Vec<KnownProviderDto>, SettingsErr
 /// `mcpServers` entry VERBATIM (pi's shape — classified, not re-shaped).
 #[tauri::command]
 pub async fn test_mcp_server(name: Option<String>, entry: Value) -> Result<u32, SettingsError> {
+    if let Some(err) = disabled_mcp_server_error(&entry) {
+        return Err(err);
+    }
     let def = crate::agent::mcp::types::classify_server(&entry).ok_or_else(|| {
         SettingsError::InvalidMcpServer("need a `url` or a `command`".to_string())
     })?;
@@ -196,6 +253,9 @@ pub async fn test_mcp_server(name: Option<String>, entry: Value) -> Result<u32, 
 /// Run interactive OAuth authentication for an MCP server (Settings UI).
 #[tauri::command]
 pub async fn auth_mcp_server(name: String, entry: Value) -> Result<String, SettingsError> {
+    if let Some(err) = disabled_mcp_server_error(&entry) {
+        return Err(err);
+    }
     let def = crate::agent::mcp::types::classify_server(&entry).ok_or_else(|| {
         SettingsError::InvalidMcpServer("need a `url` or a `command`".to_string())
     })?;
@@ -854,22 +914,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_returns_a_sorted_list_of_the_native_harness_tools() {
+    async fn list_tools_lists_the_engine_tools_and_the_host_tools_together() {
         // The command is stateless (no `tauri::State` param — it cannot be
-        // constructed in a unit test, and it needs no state: `tool_specs()`
-        // is a free function), so it is called directly.
-        let names = list_tools().await.expect("the tool specs build");
+        // constructed in a unit test, and it needs no state: BOTH halves of the
+        // composed list are free functions), so it is called directly.
+        let names = list_tools().await.expect("the composed tool list builds");
         // Sorted (deterministic UI order).
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
-        // The built-in harness tools.
+        // The ENGINE tools — the crate's 19.
         for name in ["bash", "read", "edit", "write", "subagent"] {
             assert!(
                 names.iter().any(|n| n == name),
-                "missing {name} in {names:?}"
+                "missing engine tool {name} in {names:?}"
             );
         }
+        // The HOST tools — the desktop's 9, and the half this assertion exists
+        // for. ADR 0102 §2.3: read the crate's `tool_specs()` alone and Settings
+        // silently omits every host tool, which splits the surface into "advertised
+        // to the model, invisible to Settings" and makes the board verbs
+        // un-disableable through `enabled_tools`. A SUBSET-shaped assertion here is
+        // the whole point — the pre-ADR-0102 version of this test passed with all
+        // seven missing, because it named no host verb.
+        //
+        // THIS LOOP IS THE ONLY THING THAT NOTICES A NEW HOST VERB REACHING SETTINGS.
+        // The loop above is a subset check and the length check below is COMPUTED from
+        // `host_tool_specs().len()`, so a verb added to the specs passes both without
+        // this list being touched — which is exactly how `mark_done` would have slipped
+        // in un-noticed. Every new host verb goes here.
+        //
+        // `specstream_search` is the ninth, and it is the one a person most needs this
+        // loop for: it is the only verb in the list that SPENDS MONEY per call ($5 per
+        // 1,000 searches at the vendor's metered rate), so a verb the model is
+        // advertised that Settings cannot see is a metered door no one can shut. ADR
+        // 0121's own Consequences name `enabled_tools` as the working control for a
+        // Host verb, because `narrow` cannot filter one and a `permission:` block
+        // naming one is parsed and never enforced.
+        for name in [
+            "list_board",
+            "get_task",
+            "create_task",
+            "edit_task",
+            "move_task",
+            "get_artifact",
+            "write_artifact",
+            "mark_done",
+            "specstream_search",
+        ] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "missing HOST tool {name} in {names:?} — a tool the model is \
+                 advertised that Settings cannot see cannot be disabled"
+            );
+        }
+        // The two halves are DISJOINT and BOTH are counted: the length is the sum,
+        // so a host spec that shadowed an engine name (which the engine refuses at
+        // compose time) shows up here as a doubled name, and a dropped half as a
+        // short list. Neither is visible to the two loops above.
+        assert_eq!(
+            names.len(),
+            tool_specs().len() + crate::agent::host_tools::host_tool_specs().len(),
+            "the Settings list is the engine's specs ++ the desktop's host specs, \
+             each name once"
+        );
     }
 
     #[tokio::test]
@@ -1569,5 +1677,112 @@ mod tests {
         .expect_err("a store that cannot be written is an error");
         browser.settle().await;
         assert_eq!(err.kind(), "oidc_store_failed", "{err}");
+    }
+
+    // ── a switched-off MCP server says so (the `classify_server` `None` fan-in) ──
+
+    #[tokio::test]
+    async fn a_disabled_server_is_reported_as_off_not_as_a_malformed_entry() {
+        // `classify_server` returns `None` for THREE causes, and the command said
+        // "need a `url` or a `command`" for all three — a sentence that is FALSE
+        // about this entry, which has a `url` and was switched off on purpose.
+        // `test_mcp_server` is stateless (the `list_tools` precedent), so it is
+        // called directly; the pre-check returns before the connect, so no socket.
+        let err = test_mcp_server(
+            None,
+            serde_json::json!({"url": "https://x/mcp", "disabled": true}),
+        )
+        .await
+        .expect_err("a switched-off server is not a successful test");
+        let message = err.to_string();
+        assert!(
+            message.contains("switched off"),
+            "the row must name the real cause: {message}"
+        );
+        // THE HALF THAT MAKES THIS A REAL PIN: without it, the old sentence
+        // ("need a `url` or a `command`") satisfies a bare `is_err()`.
+        assert!(
+            !message.contains("url"),
+            "the user's own choice must not be reported as a broken config: {message}"
+        );
+        assert!(
+            !message.starts_with("invalid MCP server entry"),
+            "`Other` renders bare; wrapping it re-asserts the defect: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_entry_still_names_the_two_keys_it_wants() {
+        // The contrast pair: the OFF pre-check must not swallow the GENUINE
+        // malformed case, which is the only thing the `classify_server` sentence
+        // is actually true about.
+        let err = test_mcp_server(None, serde_json::json!({}))
+            .await
+            .expect_err("an entry with neither key is malformed");
+        let message = err.to_string();
+        assert!(message.contains("url"), "{message}");
+        assert!(message.contains("command"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_non_bool_disabled_is_not_off() {
+        // The predicate mirrors `classify_server`'s `as_bool() == Some(true)`, so
+        // a non-bool `"disabled": "yes"` is NOT off — and the Settings row agrees.
+        // NO `url` and NO `command` here on purpose: a valid `url` would classify
+        // successfully and the command would attempt a REAL 10-second connect, so
+        // the fixture stays malformed to keep this test off the network and reach
+        // the `url`/`command` sentence.
+        let err = test_mcp_server(None, serde_json::json!({"disabled": "yes"}))
+            .await
+            .expect_err("a malformed entry is malformed whatever `disabled` says");
+        let message = err.to_string();
+        assert!(message.contains("url"), "{message}");
+        assert!(
+            !message.contains("switched off"),
+            "a non-bool `disabled` is ON, not off: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_off_precheck_runs_in_auth_mcp_server_too_before_any_oauth_call() {
+        // THE SECOND CALL SITE, PINNED. `disabled_mcp_server_error` is called by
+        // BOTH MCP commands, and a shared helper invites exactly this regression:
+        // pushing the pre-check BELOW `classify_server` in `auth_mcp_server` (or
+        // dropping it there) leaves every `test_mcp_server` test green. The valid
+        // `url` is here for PLAUSIBILITY, not classification: a well-formed entry
+        // cannot be waved off as a pass earned by a broken fixture. The pin bites
+        // on ORDER — `disabled` short-circuits `classify_server` at mcp/types.rs:280
+        // BEFORE the `url` arm at :286 — so only the off-check can answer it; without
+        // it a `disabled` entry with a good `url` gets the `url`/`command` sentence.
+        // The pre-check returns BEFORE `authenticate_server`, so no OAuth stack,
+        // no browser and no socket is involved — the timing assertion below is
+        // the proof of that, and `kind()` is `other`, never `mcp_auth_failed`.
+        let started = std::time::Instant::now();
+        let err = auth_mcp_server(
+            "off-server".to_string(),
+            serde_json::json!({"url": "https://x/mcp", "disabled": true}),
+        )
+        .await
+        .expect_err("a switched-off server is not an authenticated server");
+        let elapsed = started.elapsed();
+        let message = err.to_string();
+        assert!(
+            message.contains("switched off"),
+            "the auth row must name the real cause: {message}"
+        );
+        assert!(
+            !message.contains("url"),
+            "the user's own choice must not be reported as a broken config: {message}"
+        );
+        assert!(
+            !message.starts_with("invalid MCP server entry"),
+            "`Other` renders bare; wrapping it re-asserts the defect: {message}"
+        );
+        assert_eq!(err.kind(), "other", "{message}");
+        // A connect would cost the 10 s timeout; the pre-check costs microseconds.
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "the pre-check must answer before any network work: {elapsed:?}"
+        );
     }
 }

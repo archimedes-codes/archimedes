@@ -13,8 +13,9 @@
 //! [`super`] so every existing spelling resolves unchanged.
 //!
 //! ONE upward edge, so "everything is built on this" is not the whole picture:
-//! `task_row_from` below calls [`super::stages::lenient_next_slugs`] to decode a Stage's
-//! `next_slugs` JSON, and `stages.rs` imports this module for its row types — a
+//! `stage_row_from` below calls [`super::stages::lenient_next_slugs`] and
+//! [`super::stages::lenient_next_outcomes`] to decode a Stage's two JSON columns,
+//! and `stages.rs` imports this module for its row types — a
 //! two-way edge. It is PRE-EXISTING (both calls lived in the single `db.rs` and were
 //! merely made cross-file by the split), so it is named here rather than restructured
 //! away: moving the decoder would put a row mapper's dependency in front of the row
@@ -25,7 +26,14 @@ use serde::{Deserialize, Serialize};
 
 use fulcrum_harness::store_rows::{MessageRow, SessionRow};
 
-use super::stages::lenient_next_slugs;
+use super::stages::{lenient_next_outcomes, lenient_next_slugs};
+// [`AdvanceAdvice`] below carries the SHARED chain-stop vocabulary rather than a
+// string of its own, so this module names `ChainStop` — the same widening
+// `storage/mod.rs` performs when it re-exports the type beside it. The one upward
+// edge this module already declares (the two lenient stage decoders) is documented in
+// the header; this is a second, and it is for a view type that answers in the
+// workflow subject's vocabulary.
+use super::workflow_runs::ChainStop;
 
 /// The ONE `sessions` SELECT list every `SessionRow` read uses, as a const
 /// array of column names.
@@ -255,6 +263,34 @@ pub struct StageRow {
     /// The Y of this column's node on the Workflows canvas — see
     /// [`Self::position_x`] for the pair's semantics, which are identical.
     pub position_y: Option<f64>,
+    /// The LABEL of each edge out of this column, **positional to
+    /// [`Self::next_slugs`]** — index `i` of this list names the edge at index `i`
+    /// of `next_slugs`, so `["research","approved"]` + `["ok","fail"]` means
+    /// "goes to research on `ok`, to approved on `fail`".
+    ///
+    /// A SECOND column and not a widening of `next_slugs`, and that is the whole
+    /// safety argument. `lenient_next_slugs`'s documented failure mode is `None`,
+    /// and ADR 0099 defines that `None` as "unconfigured, unconstrained" — so an
+    /// object array stored inside `next_slugs` would parse as NO GRAPH AT ALL and
+    /// the Strict move gate would skip entirely on every existing board. Widening
+    /// the writer without widening the reader is a fail-open; a parallel column with
+    /// its OWN decoder means the two `None`s ("unconstrained" vs "unlabelled") can
+    /// never merge into one.
+    ///
+    /// `None` means NO edge out of here carries a label, so selection falls back to
+    /// the head of `next_slugs` — exactly today's behaviour. The inner `Option` is
+    /// the positional half of the same honesty: `[null,"ok"]` labels the SECOND
+    /// edge only, and a `Vec<String>` could not spell that (the `null` would either
+    /// fail the parse and lose `"ok"` too, or force a sentinel string nobody
+    /// typed). So a `None` ELEMENT is "this edge is unlabelled" and a `None` FIELD
+    /// is "no edge is labelled" — the same `null` ≠ absence discipline
+    /// [`Self::position_x`] and `sessions.cost_usd` each stand on.
+    ///
+    /// Length is validated against `next_slugs` at the write
+    /// ([`Db::set_stage_next`](super::Db::set_stage_next)); a cell a foreign writer
+    /// left mismatched is the reader's problem to survive, not to repair, and
+    /// selection treats a short list as "the edges past its end are unlabelled".
+    pub next_outcomes: Option<Vec<Option<String>>>,
 }
 
 /// The ONE `stages` SELECT list every read uses, as a const array of column
@@ -269,8 +305,11 @@ pub struct StageRow {
 /// The two #179 columns and the two workflow columns go at the END, not in the
 /// middle: [`stage_row_from`] reads by POSITION, so appending keeps every
 /// existing index stable and a reorder cannot silently swap two fields' meanings.
-/// The two canvas coordinates append the same way, for the same reason.
-pub(super) const STAGE_COLUMNS: [&str; 11] = [
+/// The two canvas coordinates append the same way, for the same reason, and
+/// `next_outcomes` appends LAST for exactly the same reason again — a column added
+/// in the middle would move every index after it and read the wrong value into the
+/// wrong field, silently.
+pub(super) const STAGE_COLUMNS: [&str; 12] = [
     "space_path",
     "slug",
     "label",
@@ -282,9 +321,10 @@ pub(super) const STAGE_COLUMNS: [&str; 11] = [
     "prompt_prefix",
     "position_x",
     "position_y",
+    "next_outcomes",
 ];
 
-pub(super) const STAGE_ROW_FIELDS: usize = 11;
+pub(super) const STAGE_ROW_FIELDS: usize = 12;
 // Compile-time arity tie ONLY — see SESSION_ROW_FIELDS for the honest scope;
 // the drift-guard TEST is the guard.
 const _: [(); STAGE_COLUMNS.len()] = [(); STAGE_ROW_FIELDS];
@@ -312,6 +352,12 @@ pub(super) fn stage_row_from(row: &Row<'_>) -> rusqlite::Result<StageRow> {
         // `InvalidColumnType` here, exactly as every other rung of this ladder is.
         position_x: row.get::<_, Option<f64>>(9)?,
         position_y: row.get::<_, Option<f64>>(10)?,
+        // The edge labels, positional to `next_slugs` at index 6. Its OWN lenient
+        // decoder, deliberately NOT `lenient_next_slugs`: a `None` there means
+        // "unconstrained" (ADR 0099) and a `None` here means "unlabelled", and one
+        // function answering both is how those two meanings merge into a
+        // fail-open. See [`lenient_next_outcomes`].
+        next_outcomes: lenient_next_outcomes(row.get::<_, Option<String>>(11)?),
     })
 }
 
@@ -337,10 +383,42 @@ pub struct TaskRow {
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Is this card in the Archive? DERIVED in the read —
+    /// `(stage_slug = 'archive') AS archived` is the eleventh entry of
+    /// [`TASK_COLUMNS`] — and deliberately NOT a stored column (ADR 0124). Both
+    /// spellings that would store it were measured and refused: a `STORED`
+    /// generated column cannot be added to an existing table at all (`cannot add a
+    /// STORED column`), and an `AFTER UPDATE OF stage_slug` trigger would be this
+    /// repo's first `TRIGGER` among 22 column-add `gate()`s, plus a backfill, plus
+    /// schema-pin tests meeting a row type they have never read — all bought for a
+    /// fact the read can compute. The consequence that matters: there is no FOURTH
+    /// writer to forget, and `tasks.stage_slug` already has three
+    /// (`create_task`'s `INSERT`, `move_task`'s `UPDATE`, `delete_stage`'s bulk
+    /// relocation).
+    ///
+    /// NOT INDEXABLE, and that is accepted at board scale: a Space's cards arrive
+    /// through one `get_board`, so there is no `WHERE archived` this could make
+    /// cheap. If a Space ever holds enough archived cards for the scan to matter,
+    /// the answer is the table rebuild this ADR declined to pre-pay for, and it
+    /// will be a measured decision rather than a pre-emptive one.
+    ///
+    /// A `bool` and NOT an `Option<bool>`: the SQL expression is a comparison
+    /// against a `NOT NULL` column, so it cannot be NULL — there is no absent
+    /// state to represent, and an `Option` here would invent one (the same
+    /// argument `set_stage_auto`'s parameter makes for the `auto` flag).
+    pub archived: bool,
 }
 
 /// The ONE `tasks` SELECT list every read uses — see [`SESSION_COLUMNS`].
-pub(super) const TASK_COLUMNS: [&str; 10] = [
+///
+/// The eleventh entry is an EXPRESSION and not a column name, and it is LAST on
+/// purpose: `TASK_COLUMNS.join(", ")` is interpolated into three reads
+/// (`get_board`, `list_tasks`, `get_task`) and `task_row_from` reads positions
+/// `0..=10`, so appending is the only edit that moves no existing index — the same
+/// convention `STAGE_COLUMNS` followed for `next_outcomes` and the board's link
+/// statement followed for `ready`. See [`TaskRow::archived`] for why the value is
+/// derived here rather than stored on the row (ADR 0124).
+pub(super) const TASK_COLUMNS: [&str; 11] = [
     "id",
     "space_path",
     "number",
@@ -351,9 +429,15 @@ pub(super) const TASK_COLUMNS: [&str; 10] = [
     "sort_order",
     "created_at",
     "updated_at",
+    // The slug string appears here AND in `ARCHIVE_SLUG`, and that duplication is
+    // real — SQLite cannot interpolate a Rust `const` into a `CREATE TABLE`. What
+    // keeps the two honest is a VALUE comparison,
+    // `the_derived_archived_expression_and_the_slug_const_agree`, not a source-text
+    // grep (AGENTS.md: a pin that passes on the broken thing is worse than no pin).
+    "(stage_slug = 'archive') AS archived",
 ];
 
-pub(super) const TASK_ROW_FIELDS: usize = 10;
+pub(super) const TASK_ROW_FIELDS: usize = 11;
 // Compile-time arity tie ONLY — see SESSION_ROW_FIELDS for the honest scope.
 const _: [(); TASK_COLUMNS.len()] = [(); TASK_ROW_FIELDS];
 
@@ -374,6 +458,13 @@ pub(super) fn task_row_from(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         sort_order: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        // The DERIVED Archive flag — the only entry in this ladder that is not a
+        // column of the table. `get::<_, i64>` rather than `get::<_, bool>`: SQLite
+        // answers a comparison with an INTEGER, and this is the same runtime
+        // conversion `session_row_from` applies to `archived`/`is_subagent`. A DDL
+        // change that made the expression non-numeric is a loud
+        // `InvalidColumnType`, not a silent mis-map.
+        archived: row.get::<_, i64>(10)? != 0,
     })
 }
 
@@ -508,9 +599,9 @@ pub struct StageWithTasks {
 ///
 /// `#[serde(flatten)]` is deliberately NOT used on `task`: keeping the nested
 /// `task` key makes the two shapes distinguishable in the JSON, and the repo has
-/// no `serde(flatten)` precedent to follow. The four wire keys
-/// (`task`/`sessions`/`costUsd`/`artifactKeys`) are frozen by
-/// `the_task_card_view_wire_keys_are_frozen`, whose TS mirror lives in
+/// no `serde(flatten)` precedent to follow. The SIX wire keys
+/// (`task`/`sessions`/`costUsd`/`artifactKeys`/`ready`/`readySessions`) are frozen
+/// by `the_task_card_view_wire_keys_are_frozen`, whose TS mirror lives in
 /// `src/lib/tauri/types.ts`.
 ///
 /// ADR 0082's two meanings for `sessions.cost_usd` survive the trip in
@@ -533,6 +624,164 @@ pub struct TaskCardView {
     /// every fixture in the repo and then renders nothing when real data arrives.
     /// A card with no artifacts has `artifact_keys: []`.
     pub artifact_keys: Vec<String>,
+    /// Whether ANY linked Session claims readiness — the board's bell, and the
+    /// ONLY way a mark reaches a card whose Session has never been opened.
+    ///
+    /// WHY IT RIDES THIS READ AND NOT A SESSION READ: the board learns a
+    /// per-session SQLite fact for a Session it has never opened through exactly
+    /// ONE channel, the link statement's JOIN on `sessions` (the same one
+    /// `cost_usd` uses). `docs/features/session-ready-marker.md` says a host verb
+    /// "swaps the *writer* only", and that holds for the WRITE path — but the
+    /// frontend's other source for the mark is the transcript of an OPENED
+    /// Session, and after a restart no Session is open. Without this field the
+    /// mark is invisible on boot. `list_sessions` is not an alternative:
+    /// `SessionRow`/`SessionInfo` are crates.io-pinned types.
+    ///
+    /// A `bool` and NOT an `Option<bool>`, and its null rule therefore DIFFERS
+    /// from ADR 0082's on `cost_usd` one field above. That is not an oversight:
+    /// `cost_usd` renders a FIGURE, so "never reported" (renders nothing) and "a
+    /// real zero" (renders `$0.00`) must stay distinguishable all the way to the
+    /// renderer. A bell renders NOTHING when the answer is no, so `NULL` ("never
+    /// claimed") and `0` ("explicitly not ready") are the same answer to the
+    /// question this field answers — collapsing them is honest, and the tri-state
+    /// is a STORAGE fact that the card has no use for. The card's question is
+    /// binary; the column's is not.
+    ///
+    /// `OR` over the card's links, `Some(1)` being the only truthy value, so a
+    /// card with NO links is `false` (an empty OR). Per-CARD, which is why it sits
+    /// here and not on [`TaskSessionRow`] — `FROZEN_LINK_KEYS` stays THREE.
+    /// REQUIRED, never `Option`, never `skip_serializing_if`, for the documented
+    /// reason every sibling field gives: an optional field compiles against every
+    /// fixture in the repo and then renders nothing when real data arrives.
+    pub ready: bool,
+    /// WHICH of this card's linked Sessions claim readiness — the ids whose
+    /// `sessions.ready` column is `1`, oldest-link-first.
+    ///
+    /// ## Why a `bool` is not enough
+    ///
+    /// `ready` answers "does ANY link claim", and for a BELL that is the right
+    /// answer. It is the WRONG answer for a CLEAR. The optimistic clears
+    /// (`beginTurn`, `dismissSession`) are handed a SESSION id and must withdraw
+    /// the card's mark only when that Session is what was carrying it; with a
+    /// `bool` the only question the frontend can ask is "does this card link B",
+    /// and deleting on that unlights a card whose claim (A's) is still set in the
+    /// column. A card linking a claiming and a non-claiming Session is therefore
+    /// the case this field exists for — pinned by
+    /// `the_board_attributes_the_ready_claim_to_the_session_that_made_it`.
+    ///
+    /// ## The invariant
+    ///
+    /// **`ready == !ready_sessions.is_empty()`**, on every card, always. Both are
+    /// folded from the same `mine` over the same links in the same pass, so they
+    /// cannot disagree by construction — and a consumer may rely on the empty list
+    /// being the ONLY spelling of "not ready". That is why this is `Vec<String>`
+    /// and not `Option`: "nobody claims" is an ANSWER, and `[]` says it without
+    /// handing a caller a second state to handle.
+    ///
+    /// Carries ids and not links: the frontend already holds `sessions` for the
+    /// chip row, and the only hop it is missing is the claim's OWNER.
+    pub ready_sessions: Vec<String>,
+}
+
+/// What one Session's `mark_done` claim ANSWERS with: whether its card advances,
+/// where to, and the numbers the decision was measured against.
+///
+/// MODELLED FIELD-FOR-FIELD ON [`crate::storage::AdvanceVerdict`], including that
+/// type's central rule — **the answer carries the effective numbers it was computed
+/// from**, because TypeScript holds no copy of [`crate::storage::DEFAULT_AUTO_MAX_STEPS`]
+/// or [`crate::storage::DEFAULT_AUTO_CEILING_USD`] and must not invent them. A policy
+/// number duplicated across the wire is a policy number that drifts, so the caller is
+/// handed the bound AND the verdict, and can write "this chain hit its 20-step bound"
+/// instead of "this chain hit its bound".
+///
+/// # Why this is a different type from `AdvanceVerdict` and not a widening of it
+///
+/// `AdvanceVerdict` answers "may the chain take another step?" — a bookkeeping
+/// question about a run row. This answers "what should happen to this card right
+/// now?" — a decision with a destination attached, made for a Session that holds
+/// nothing but its own id. The two differ in shape as well as in subject: this one
+/// carries a `StageRow` (so the frontend needs no board slice, ADR 0098), the card
+/// identity (so the claim path, which holds only a `sessionId`, has inputs for a
+/// launch), and `already_launched` (the dedupe's read, which `reason` cannot carry
+/// because `already_advanced` and `cost_ceiling` are mutually exclusive answers from
+/// one call and Task 4's close/no-close rule needs both facts at once).
+///
+/// # `reason` is the narrative and `stop` is the bound
+///
+/// `stop` is the SHARED [`crate::storage::ChainStop`] vocabulary — the same one
+/// `workflow_run_close`'s `stop_reason` column holds — and it is `Some` only for the
+/// three answers that ARE that vocabulary: `cost_ceiling`, `max_steps`,
+/// `no_next_stage`. The other refusals (`unlinked`, `unclaimed`, `not_automatic`,
+/// `already_advanced`) are facts about a Session and a column, not chain stops, and
+/// inventing a `ChainStop` variant for each would be an enum change plus a migration
+/// to spell what a string already says. So `advance: false` with `stop: None` is a
+/// real and reachable combination HERE, where it is not in `AdvanceVerdict` — read
+/// `reason` for the story and `stop` for the bound.
+///
+/// # Why three fields are `Option` when `AdvanceVerdict`'s are not
+///
+/// `task_id`, `space_path`, `max_steps` and `ceiling_usd` are all `None` on exactly
+/// ONE arm: `unlinked`, where the Session owns no card, so there is no Space, so
+/// there is nothing to measure a bound against. `AdvanceVerdict` can promise
+/// `max_steps` is never `None` because it cannot be called without a card; this can
+/// be, and the alternative — reporting the shipped fallback for a Space that was
+/// never resolved — is the exact move `Db::workflow_run_step` refuses when its
+/// `task_id` names no card ("report a verdict as though the Space had chosen them").
+/// Absent beats invented. Every arm that CAN carry a bound stop DOES carry the
+/// number, so no sentence a caller writes from this payload can quote a bound it did
+/// not receive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvanceAdvice {
+    /// May the card advance to [`Self::destination`]? `false` is not a failure — it
+    /// says nothing moved and the reason is in [`Self::reason`].
+    pub advance: bool,
+    /// The bound that stopped the chain, when one did. `None` does NOT mean
+    /// `advance` — see the header: the Session-shaped refusals have no spelling in
+    /// this vocabulary and are told by `reason` instead.
+    pub stop: Option<ChainStop>,
+    /// The destination column, whole — `slug`, `label`, `onEnterSkill` and
+    /// `promptPrefix` all from this ONE row, which is ADR 0098's rule that the Skill
+    /// a Session loads, the label a sentence names and the prompt it prepends cannot
+    /// disagree about which column was meant. `Some` exactly when `advance` is `true`.
+    pub destination: Option<StageRow>,
+    /// What happened, as one of the frozen spellings the header names. This is the
+    /// field a caller writes its sentence from, and the one Task 4 branches its
+    /// close/no-close rule against alongside [`Self::already_launched`].
+    pub reason: String,
+    /// The EFFECTIVE step bound this advice was measured against. `None` only on the
+    /// `unlinked` arm — see the header.
+    pub max_steps: Option<i64>,
+    /// The EFFECTIVE ceiling this advice was measured against. `None` means "no
+    /// ceiling figure exists to quote" — either no ceiling is configured, or the
+    /// `unlinked` arm's missing Space. Both spell the same instruction to a caller:
+    /// do not quote a dollar figure, and do NOT read it as zero
+    /// ([`crate::storage::AdvanceVerdict`]'s `ceiling_usd` says why a `null` cost can
+    /// never trip a ceiling, and that limitation is inherited whole).
+    pub ceiling_usd: Option<f64>,
+    /// The card this Session owns — an input to the launch, which the claim path
+    /// cannot derive because it holds only a `sessionId`. `None` on `unlinked`.
+    pub task_id: Option<String>,
+    /// The Space that card lives in, for the same reason. `None` on `unlinked`.
+    pub space_path: Option<String>,
+    /// Arm 3's dedupe READ: has a link row already been written for this card at the
+    /// destination this claim resolves to?
+    ///
+    /// Read-only, and computed BEFORE the ceiling comparison, so a ceiling-tripped
+    /// answer still carries it. Task 4's rule is "close the run only when the chain
+    /// ends here", and this is the mechanical test for that — `reason` alone cannot
+    /// express it, because a ceiling stop on a link that already launched must NOT
+    /// close the run (closing resets `cost_usd` to NULL on the next run, and a NULL
+    /// cost can never trip a ceiling, so the close would hand the chain a fresh
+    /// ceiling allowance).
+    pub already_launched: bool,
+    /// Does arriving at [`Self::destination`] start a Session? `false` for exactly one destination,
+    /// the **Archive stage**: a card can land there through the Auto-chain, but a column whose whole
+    /// meaning is "this is finished" must not answer by starting work on it. Derived HERE, from the
+    /// destination row, and not in TypeScript — `advise.rs`'s header records what a second decider
+    /// costs. `true` for every other column, so this changes nothing for every board that has no
+    /// Archive edge.
+    pub starts_nothing: bool,
 }
 
 /// One named **Task artifact** (issue #180, spec §1, ADR 0100): a markdown
@@ -587,7 +836,8 @@ pub struct ArtifactMeta {
     pub bytes: usize,
 }
 
-/// What a `move_task` reports: the destination stage's `on_enter`.
+/// What a `move_task` reports: the destination stage's `on_enter`, and whether the
+/// destination is the Archive.
 ///
 /// Lives HERE rather than in `commands/tasks.rs` (which the plan sketched it in)
 /// because `Db::move_task` is what reads `on_enter` inside its own lock — and
@@ -600,6 +850,152 @@ pub struct MoveOutcome {
     /// write. The storage layer never acts on it: running a compaction needs
     /// the `SessionManager`, which lives in the command layer.
     pub on_enter: String,
+    /// Does this destination ARCHIVE the card — and with it every Session linked to it? A FACT,
+    /// never an act: running the cascade needs the `SessionManager`, which `storage` cannot name
+    /// (`storage` never names `crate::agent` — `db/advise.rs`'s header records it as measured).
+    ///
+    /// The two facts are INDEPENDENT, and the code must not read one from the other: a column can
+    /// be `auto` and named `archive` by a person who drew the edge, and both effects should then
+    /// fire. `on_enter` stays the boost's discriminator and this stays the archive's, because
+    /// `on_enter` means "what boost runs on entry" and ADR 0124 refused to widen it into a
+    /// lifecycle act (that was the rejected fourth-value option, whose reasoning names `fresh`
+    /// already sitting in the column inert).
+    pub archives: bool,
+}
+
+// ── The board DTOs the HOST TOOLS answer with (ADR 0102 / issue #183 D1) ──────
+//
+// These three types WERE `fulcrum_harness::seams::{BoardRow, TaskDetail,
+// MoveOutcome}`. F3 deleted the crate's knowledge of Tasks, and the parent doc is
+// explicit that the five DTOs are not deleted but MOVE — "they are not deleted,
+// because the answer payload the frontend pins still has to have a name". So they
+// are the desktop's own wire vocabulary now, and this file is where a wire shape
+// lives.
+//
+// THREE facts about the family, each of which is a place a careless reader
+// re-derives the wrong thing:
+//
+//   * `BoardRow` / `TaskDetail` are the storage [`TaskRow`] PLUS
+//     `artifact_keys`, and `artifact_keys` is REQUIRED — never `Option`, `[]` when
+//     nobody has written one. Fetching the CONTENT is a separate verb
+//     ([`Db::get_artifact`](super::Db::get_artifact)), and that split is the whole
+//     reason `board` never carries markdown.
+//   * `number` is `u32` HERE and `i64` on [`TaskRow`]. `number` is
+//     `MAX(number) + 1` per Space (ADR 0090), so it is positive and small by
+//     construction and the narrowing at the mapping site is widening-free. A Space
+//     with four billion cards would wrap and no board renders that; the cast is
+//     named at the mapping site rather than left for a reader to invent a
+//     justification for.
+//   * The two WRITE verbs (`create_task` / `edit_task`) answer with the storage
+//     [`TaskRow`] itself, not with a DTO of their own: a write touched no
+//     artifact, so its answer says nothing about them, and the storage row is
+//     already exactly that shape field-for-field. This is why the family is three
+//     new types and not five — the crate's `TaskRow`/`Artifact`/`ArtifactMeta`
+//     were field-for-field the desktop's, so re-declaring them here would be a
+//     second owner of a shape this file already owns.
+//
+// THE SHAPE IS A CONTRACT, NOT AN IMPLEMENTATION DETAIL. `src/lib/
+// toolDetailsRegistry.test.ts` pins `details.board`, `details.task`,
+// `details.moveOutcome` and `details.artifactMeta` in a 40-key frozen tuple, and
+// `pnpm build` fails on a drop, an add, a reorder or a widening. Renaming a field
+// here reddens that file (run it EXPLICITLY — `vitest run src/components` does not
+// reach it) and the shape assertion in `agent/host_tools/tests/shape.rs`.
+
+/// One board card AS THE `list_board` HOST TOOL ANSWERS IT: the storage
+/// [`TaskRow`] plus the artifact KEY names, never their content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardRow {
+    pub id: String,
+    pub space_path: String,
+    pub number: u32,
+    pub title: String,
+    pub body: Option<String>,
+    pub spec_path: Option<String>,
+    pub stage_slug: String,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// REQUIRED, never `Option` — `[]` when nobody has written an artifact. The
+    /// board UI and the model both read the NAMES off this field, and the promise
+    /// that the content costs a second call is what keeps one board read from
+    /// putting the whole corpus in one tool result.
+    pub artifact_keys: Vec<String>,
+    /// Is this card in the Archive? The storage row's DERIVED value
+    /// (`TaskRow::archived`, the eleventh entry of [`TASK_COLUMNS`]) carried across
+    /// the lossy-twin rule — the storage [`TaskRow`] is NOT passed through this arm
+    /// (`exec/mod.rs` and `exec/board.rs` state that rule in full), so a new field on
+    /// the storage row has to be RE-STATED at both mapping literals or it silently
+    /// never crosses the wire.
+    ///
+    /// This is what makes the owner's "always included, no `include_archived`
+    /// argument" honest: a model reading the board can tell an archived card from a
+    /// live one without asking, and nothing has to be told to look.
+    pub archived: bool,
+}
+
+/// One card AS THE `get_task` HOST TOOL ANSWERS IT: [`TaskRow`] plus the artifact
+/// key names (the detail dialog shows the chips, so the fetch has to answer them).
+///
+/// Deliberately a SECOND type rather than `BoardRow` with a `body` already on it:
+/// the two verbs are allowed to diverge (a board row could one day carry fewer
+/// fields), and a shared struct would make that a rename instead of an edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDetail {
+    pub id: String,
+    pub space_path: String,
+    pub number: u32,
+    pub title: String,
+    pub body: Option<String>,
+    pub spec_path: Option<String>,
+    pub stage_slug: String,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// As on [`BoardRow`]: required, and never the document.
+    pub artifact_keys: Vec<String>,
+    /// As on [`BoardRow`]: the storage row's derived value, re-stated at this
+    /// mapping literal because the lossy-twin rule means the storage [`TaskRow`]
+    /// never crosses this boundary whole.
+    pub archived: bool,
+}
+
+/// One card's move AS THE `move_task` HOST TOOL ANSWERS IT — the WIDER answer
+/// than the storage [`MoveOutcome`] beside it, and the widening is the point.
+///
+/// Storage's [`MoveOutcome`] carries `on_enter` ALONE. This carries the
+/// destination, the opaque `on_enter`, and a note. The three-way naming is
+/// confusing ON PURPOSE at the call sites and precise everywhere else, because
+/// there are genuinely three move answers in this repo and conflating two of them
+/// is the recorded lossy-twin trap (ADR 0102 §"The lossy inherent twins"):
+///
+/// | type | fields | who answers with it |
+/// |---|---|---|
+/// | [`MoveOutcome`] (here) | `on_enter` | `Db::move_task` — storage |
+/// | [`crate::commands::tasks::MoveTaskOutcome`] | `on_enter`, `boost_note` | the `moveTask` Tauri command |
+/// | **this** | `to_stage`, `on_enter`, `note` | the `move_task` host tool's answer |
+///
+/// `to_stage` is the CALLER's own argument echoed back: the desktop's `move_task`
+/// refuses before it writes, so a successful move always lands where it was told.
+/// `note` is `None` today and the reason is a dependency, not an oversight — the
+/// boost warning a note would describe needs the `SessionManager`, which the
+/// storage layer cannot name, so it is computed one layer UP in
+/// `commands/tasks.rs`'s `boost_note` and is invisible to this path. Reporting one
+/// here would mean reaching past storage for a fact storage does not hold.
+///
+/// `on_enter` stays OPAQUE string data: this type passes it through and never
+/// interprets it, and it must not grow a field that implies the answerer
+/// understands compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveToolOutcome {
+    /// The Stage the card landed on.
+    pub to_stage: String,
+    /// Opaque destination metadata for the CALLER's layer to act on.
+    pub on_enter: Option<String>,
+    /// A human-readable note about the move, when there is one worth making.
+    pub note: Option<String>,
 }
 
 /// One session's recency, as a FIELD rather than a position (ADR 0075).

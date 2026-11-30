@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import {
   createTask as createTaskCommand,
+  editTask as editTaskCommand,
   getBoard as getBoardCommand,
   linkSession as linkSessionCommand,
-  moveTask as moveTaskCommand,
   reorderTasks as reorderTasksCommand,
   // T3's ten (issue #179 §8.1 + issue #180 D1) plus the FIVE the workflow graph and
   // the canvas add (`setStageAuto`, `setStagePromptPrefix`, `setStagePosition`,
@@ -36,6 +36,18 @@ import {
   type TaskRow,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+// THE READY FEED. A store→store edge, and the direction this repo already walks:
+// `sessions.ts` has called into `useInteractive`'s actions (`applyTodoUpdate`,
+// `applyTodoClear`, `seedCostFromRow`, `clearReady`) for the whole life of the ready
+// mark. `layerBoundary.test.ts` governs `lib/` importing `store/`, which this is
+// not. The call goes through the ACTION — `tasks.ts` never writes the other store's
+// map — which is what `boardReadyMarks.test.ts` pins against this file's source.
+import { readyTicket, useInteractive } from "./interactive";
+// THE MOVE VERB, extracted because this file is ratcheted at 710 code lines and the
+// verb's SECOND arm (the slice-free one an advice-driven chain needs, D19) would not
+// fit beside it. One-WAY edge: `taskMove.ts` imports the barrel and `ipcError` only,
+// never this file, so there is no cycle and no initialisation order to get wrong.
+import { moveTaskVerb, type BoardSlice, type MoveTaskMode } from "./taskMove";
 
 /**
  * The per-Space **Task board** store (spec §2/§3, ADR 0090).
@@ -50,16 +62,20 @@ import { describeIpcError } from "../lib/ipcError";
  * key IS the identity.
  *
  * THE `as …Command` ALIASES ARE LOAD-BEARING, not decoration. This store's own
- * actions are named `moveTask`, `createTask` and `linkSession` — the same names
- * the IPC wrappers carry. Importing them bare would collide with the key being
- * defined, and worse, calling the bare name inside `moveTask:` would be INFINITE
- * RECURSION rather than a command call. Every call site below therefore names the
- * alias. (`sessions.ts` follows the identical convention for the same reason.)
+ * actions are named `moveTask`, `createTask`, `linkSession` and `editTask` — the
+ * same names the IPC wrappers carry. Importing them bare would collide with the
+ * key being defined, and worse, calling the bare name inside `moveTask:` would be
+ * INFINITE RECURSION rather than a command call. Every call site below therefore
+ * names the alias. (`sessions.ts` follows the identical convention for the same
+ * reason.)
  *
- * `editTask` / `getTask` are deliberately ABSENT: no board action rewrites a
- * card's text. That is the New Task modal / a later edit surface (task A5), and a
- * store that owned a second write path the UI never drives is a second owner of
- * one fact.
+ * `getTask` is deliberately ABSENT: the board never reads one card on its own
+ * (`get_board` carries every card the columns draw). `editTask` is NOT absent any
+ * more — it is the ONE action that rewrites a card's text (title / body / spec
+ * path), driven by the inline editors in `TaskDetailDialog`. It forwards its three
+ * fields to the wrapper UNTOUCHED (`undefined` keeps, `null` clears, a string
+ * writes) and paints only the four fields the row's text owns (`title`, `body`,
+ * `specPath`, `updatedAt`); see the action.
  *
  * THE STAGE WRITES AND THE ARTIFACT PAIR (issue #179 §8.1 + issue #180 D1) joined
  * the same file on the same rules, and one rule needed a decision: spec §8.1 asks
@@ -74,14 +90,15 @@ import { describeIpcError } from "../lib/ipcError";
  * has not fetched, which is a fetch problem wearing a permission mask. The
  * `void`-returning writes (`reorderStages`, `deleteStage`, `setBoardStrict`,
  * `setAutoGuards`) capture
- * their failure into `error` exactly as `moveTask` does; the TEN that ANSWER
+ * their failure into `error` exactly as `moveTask` does; the ELEVEN that ANSWER
  * something (`createStage`, `renameStage`, `setStageSkill`, `setStageNext`,
- * `setStageAuto`, `setStagePromptPrefix`, `setStagePosition`, `getAutoGuards`, and
- * both artifact actions) rethrow as well, because on a refusal there is no value to
- * hand back and the caller is holding text this store will never display. (The
- * figure this sentence carried was stale by one: it read "eight" beside a list of
- * nine. Re-count it from the list if you touch this paragraph — a count of a list
- * two lines long is the least excusable rot in the file.)
+ * `setStageAuto`, `setStagePromptPrefix`, `setStagePosition`, `getAutoGuards`,
+ * both artifact actions, and `editTask`) rethrow as well, because on a refusal
+ * there is no value to hand back and the caller is holding text this store will
+ * never display. (The figure this sentence carried was stale by one: it read
+ * "eight" beside a list of nine. Re-count it from the list if you touch this
+ * paragraph — a count of a list two lines long is the least excusable rot in the
+ * file.)
  *
  * ONE module `let` still lives here (`loadEpoch`), and no Stage write added a
  * second: the Stage actions do not race each other the way a Space-tab switch
@@ -104,23 +121,15 @@ import { describeIpcError } from "../lib/ipcError";
  * round trips for a surface most launches never visit.
  */
 
-/** The board plus the two things a board render needs that are NOT board rows. */
-interface BoardState {
-  /** Space path → that Space's columns, each carrying its own cards (NESTED:
-   *  `{ stage, tasks }` — the wire shape `get_board` returns). Absent = never
-   *  loaded, which is NOT the same answer as "loaded and empty". */
-  boardsBySpace: Record<string, StageWithTasks[]>;
-  /** Space path → the last `moveTask` warning that has not been dismissed.
-   *
-   *  KEYED BY SPACE and stored SEPARATELY from the board because it is not a row
-   *  and not a failure: `MoveTaskOutcome.boostNote` says the card moved into a
-   *  `compact` column whose boost did not fire (spec §5's caveat 2 — a stored
-   *  Session makes the compaction a silent no-op). Holding it here is what lets
-   *  the board say so instead of rendering a successful-looking drag that quietly
-   *  did half its job. */
-  boostNotes: Record<string, string>;
+/** The board plus the two things a board render needs that are NOT board rows.
+ *
+ *  EXTENDS [`BoardSlice`] — the slice the move verb in `taskMove.ts` is allowed to
+ *  write — rather than re-declaring those three fields. The type relationship is what
+ *  keeps the extracted verb honest: it can paint `boardsBySpace`, clear a `boostNotes`
+ *  entry and set `error`, and it cannot reach anything else on the store, because the
+ *  `set`/`get` it is handed are typed to the slice and not to this interface. */
+interface BoardState extends BoardSlice {
   loading: boolean;
-  error: string | null;
 
   /** Read one Space's board. Resolves either way — a rejection lands in `error`. */
   load: (spacePath: string) => Promise<void>;
@@ -158,29 +167,21 @@ interface BoardState {
    * never-rejects contract. One body, two volumes — see `readBoard`.
    */
   refresh: (spacePath: string) => Promise<void>;
-  /** The cross-column drop: writes `stage_slug` and runs the destination's
-   *  `onEnter`. Optimistic, reverted on rejection.
+  /** The cross-column drop, forwarded to the ONE owner of the move verb
+   *  (`taskMove.moveTaskVerb` — the write lives there because this file is ratcheted
+   *  at 710 code lines and the verb's SECOND arm, the slice-free one an advice-driven
+   *  chain needs, would not fit beside it).
    *
-   *  Resolves with **the column the card is in when it settles** — the stage slug, or
-   *  `null` for "there is no board here, so this action cannot say where anything is".
-   *  It NEVER rejects (a drop handler must not throw out of a drop), and the
-   *  swallow-and-revert is exactly what a drag handler needs, so the paint a person sees
-   *  is unchanged either way.
-   *
-   *  THE RETURN IS THE FACT THE SWALLOW USED TO LOSE, and a second surface now depends
-   *  on it: `store/taskLaunch.launchTaskSession` compares this against the column it
-   *  meant to move into, because a backend refusal (`StrictMoveRefused` under
-   *  `board_strict`, or a card that is not in this Space) reverts the paint and lands in
-   *  `error` — which renders only if a board or a canvas happens to be mounted, and an
-   *  unattended auto-advance chain has neither. Without the return value a refused move
-   *  read as a successful launch, and the Session that started carried a `<task stage>`
-   *  naming a column the card is not in. THE REPO LESSON: a swallow that a second surface
-   *  depends on must RETURN the fact it swallowed; an `error` field is not a channel when
-   *  the surface that reads it may not exist. */
+   *  `mode` selects the contract on a MISSING board slice and nothing else: the
+   *  default refuses (a drag whose endpoints cannot be seen is a stale gesture), and
+   *  `NO_BOARD` writes anyway with no paint and no revert, which is the arm a chain
+   *  that has no board mounted has to use. See that file's header for the whole
+   *  argument, and for why the return value is the fact a swallow must not lose. */
   moveTask: (
     spacePath: string,
     taskId: string,
     toStageSlug: string,
+    mode?: MoveTaskMode,
   ) => Promise<string | null>;
   /** A new card. `stageSlug` omitted lands it in the Space's FIRST stage. */
   createTask: (
@@ -188,6 +189,25 @@ interface BoardState {
     title: string,
     body?: string | null,
     stageSlug?: string | null,
+  ) => Promise<TaskRow>;
+  /** Rewrite a card's TEXT (title / body / spec path) — the ONE action that does.
+   *  Each `patch` key has THREE states, forwarded UNTOUCHED to the wrapper: key
+   *  absent / `undefined` = KEEP the stored value, `null` = CLEAR it (`body` and
+   *  `specPath` only — `title` is NOT NULL, hence `title?: string`), a string =
+   *  WRITE it (`""` is a write, not a clear). Never coerce `undefined` to `null`:
+   *  that turns every keep into a clear.
+   *
+   *  `spacePath` only locates the board slice; it is not sent to the command.
+   *  Resolves the STORED `TaskRow` (trimmed title, fresh `updatedAt`) and, when the
+   *  card is on the loaded board, paints `title`/`body`/`specPath`/`updatedAt` onto
+   *  it in place — `sessions`, `costUsd`, `artifactKeys`, `stageSlug` and
+   *  `sortOrder` are not touched. On a refusal (`empty_title`, unknown id…) it
+   *  writes `error` AND REJECTS with the original error, so the editor can keep its
+   *  draft and show the sentence locally (the `writeArtifact` pattern). */
+  editTask: (
+    spacePath: string,
+    taskId: string,
+    patch: { title?: string; body?: string | null; specPath?: string | null },
   ) => Promise<TaskRow>;
   /** Record that a Session belongs to a card. Writes no board state. */
   linkSession: (
@@ -252,11 +272,23 @@ interface BoardState {
   ) => Promise<StageDto>;
   /** Set one column's outgoing transitions (ADR 0099) in button-render order.
    *  `[]` means "configured, and nothing may follow this column" and is NOT the
-   *  same answer as the `null` that means "unconfigured, therefore unconstrained". */
+   *  same answer as the `null` that means "unconfigured, therefore unconstrained".
+   *
+   *  `outcomes` labels those edges POSITIONALLY — `outcomes[i]` is the name of the
+   *  edge `slugs[i]`, and a `null` element means that one edge carries no label —
+   *  and it must be the SAME LENGTH as `slugs` or the write refuses naming both
+   *  counts, because a shifted label is a card that advances on the wrong claim.
+   *
+   *  OPTIONAL, and its absence is NOT "leave the labels alone": it paints and writes
+   *  one `null` per edge, i.e. "this write labels nothing". That is the only default
+   *  that is both arity-legal and honest — `[]` beside a non-empty `slugs` is the
+   *  mismatch the storage layer refuses, and "unchanged" is a half-set the caller
+   *  never asked for. A caller that means to label an edge says so. */
   setStageNext: (
     spacePath: string,
     slug: string,
     slugs: string[],
+    outcomes?: (string | null)[],
   ) => Promise<StageDto>;
   /** Turn one column's **auto-advance** flag on or off (the workflow graph): a card
    *  launched here advances itself when its Session settles.
@@ -520,6 +552,47 @@ const paint = (
     boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
   }));
 
+/** Feed the **ready** slot from a board read — the ONE place a mark is ever set.
+ *
+ * `TaskCardView.ready` is `sessions.ready` OR'd over the card's links, computed in
+ * Rust: the `mark_done` host verb sets the column, `send_prompt_with_images` clears
+ * it at turn start, and this read is what carries it to the bell. That is why a
+ * card whose Session was never opened can wear one — the todo-word design could
+ * only mark a Session whose history something had already read.
+ *
+ * THE CALL IS AN ACTION ON THE OTHER STORE, not a write into its map — the same
+ * discipline `sessions.ts` keeps with `applyTodoUpdate` / `clearReady` — and it is
+ * scoped to `spacePath` so the replace cannot touch another Space's marks.
+ *
+ * IT RIDES `readBoard` AND NOT `paint`, and that is a scheduling fact: `paint` is
+ * what the OPTIMISTIC writes call (a move, a rename, a stage edit), and none of
+ * those changes a Session's readiness. A mark therefore moves only with a READ —
+ * `load` or `refresh` — which is exactly the set of moments the column can have
+ * changed since the last one.
+ *
+ * `ticket` is the caller's, sampled BEFORE the `await` — see `readyTicket`. It cannot
+ * be sampled here: by the time this runs the read has already landed, so a ticket
+ * taken in this function would always be current and the guard would be vacuous.
+ *
+ * The slot takes `readySessions` and NOT `sessions.map(…)`: the read's claimants are
+ * what let an optimistic clear withdraw ONE claim instead of the card's whole mark. */
+const feedReadyMarks = (
+  spacePath: string,
+  ticket: number,
+  columns: StageWithTasks[],
+): void =>
+  useInteractive.getState().applyReadyMarks(
+    spacePath,
+    ticket,
+    columns.flatMap((column) =>
+      column.tasks.map((card) => ({
+        taskId: card.task.id,
+        ready: card.ready,
+        readySessions: card.readySessions,
+      })),
+    ),
+  );
+
 /** Replace ONE column's `stage` fields, leaving the cards and every other column
  *  alone. A column the slug does not name is returned UNCHANGED (same object), so
  *  a test can tell a patched slice from a rebuilt one, and a slug that no longer
@@ -543,6 +616,46 @@ const withStage = (
       ? { ...c, stage: { ...c.stage, ...patch, slug: c.stage.slug } }
       : c,
   );
+
+/** Merge a stored row's TEXT fields onto the ONE card it names, leaving the
+ *  wrapper's other fields (`sessions`, `costUsd`, `artifactKeys`), the row's
+ *  `stageSlug`/`sortOrder`, every other card and every other column alone. Only
+ *  `title`, `body`, `specPath` and `updatedAt` are taken from `row` — stage and
+ *  order belong to `moveTask`/`reorderWithinStage`, and a wholesale `task: row`
+ *  could revert an in-flight optimistic move. A slice that does not hold the card
+ *  (a board reloaded mid-edit) is returned UNCHANGED (same array), so the caller
+ *  can tell "nothing to paint" by identity. */
+const withCardText = (
+  columns: StageWithTasks[],
+  taskId: string,
+  row: TaskRow,
+): StageWithTasks[] => {
+  const at = columns.findIndex((c) =>
+    c.tasks.some((t) => t.task.id === taskId),
+  );
+  if (at === -1) return columns;
+  return columns.map((c, i) =>
+    i === at
+      ? {
+          ...c,
+          tasks: c.tasks.map((t) =>
+            t.task.id === taskId
+              ? {
+                  ...t,
+                  task: {
+                    ...t.task,
+                    title: row.title,
+                    body: row.body,
+                    specPath: row.specPath,
+                    updatedAt: row.updatedAt,
+                  },
+                }
+              : t,
+          ),
+        }
+      : c,
+  );
+};
 
 /** Rebuild the slice in the caller's slug order — the optimistic half of
  *  `reorderStages`. Two deliberate leniencies, both inherited from
@@ -614,10 +727,23 @@ const readBoard = async (
   // arrived at, and is dropped.
   loadEpoch += 1;
   const epoch = loadEpoch;
+  // The READY FENCE ticket, sampled here and not inside `feedReadyMarks`: it has to
+  // record when the read STARTED, and after the `await` below it always records
+  // "now". A read dispatched before a `beginTurn` must not relight a bell that
+  // `beginTurn` withdrew — `loadEpoch` above cannot see that, because it rejects a
+  // read superseded by ANOTHER read and a turn is not a read. `readyFence` in
+  // `interactive.ts` owns the argument.
+  const ticket = readyTicket();
   if (volume === "load") set({ loading: true, error: null });
   try {
     const columns = await getBoardCommand(spacePath);
     if (epoch !== loadEpoch) return; // a newer read owns the store
+    // The columns this read PUBLISHES, captured out of the `set` below so the ready
+    // feed can read the same value the board painted. A `let` and not a re-derivation
+    // after the `set`: re-deriving would mean a second read of
+    // `state.boardsBySpace[spacePath]` at a later moment, and the position merge is
+    // exactly the kind of thing that would then disagree with what is on screen.
+    let published: StageWithTasks[] = columns;
     set((state) => {
       // F3: a position write for THIS Space that is still in flight owns its column's two
       // coordinates, and this read must not paint over them. See `positionWritesInFlight`
@@ -632,6 +758,7 @@ const readBoard = async (
         inFlight === null || held === undefined
           ? columns
           : keepInFlightPositions(held, columns, inFlight);
+      published = next;
       return {
         boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
         // The quiet volume writes NOTHING else, so `loading` is absent from the
@@ -640,6 +767,12 @@ const readBoard = async (
         ...(volume === "load" ? { loading: false } : {}),
       };
     });
+    // THE READY FEED, after the paint and OUTSIDE the `set`: the marks belong to a
+    // different store, so they cannot ride this one's patch, and the value it reads
+    // is the columns this read actually published, position merge included. A read
+    // whose epoch was lost returned above, so a superseded read never feeds the slot
+    // with a board that is no longer on screen.
+    feedReadyMarks(spacePath, ticket, published);
   } catch (err) {
     if (volume === "refresh") {
       // Logged, and NOTHING else. See the header: the rows on screen are still the
@@ -686,102 +819,8 @@ export const useTasks = create<BoardState>((set, get) => ({
     await readBoard(set, spacePath, "refresh");
   },
 
-  moveTask: async (spacePath, taskId, toStageSlug) => {
-    const columns = get().boardsBySpace[spacePath];
-    if (!columns) {
-      // `null` is "this action cannot say where the card is", and it is the only answer
-      // that is true here — there is no slice to read the position out of.
-      set({ error: "No board loaded for this Space." });
-      return null;
-    }
-    // A board element is a `TaskCardView` (issue #174): the card's own fields live
-    // under `.task`, so every read of a card here reaches through it. The WRAPPER is
-    // carried along untouched by the spread below, which is what keeps the optimistic
-    // slice's `sessions`/`costUsd` standing instead of quietly dropping them — and
-    // that sentence is now PINNED, not prose: `carries the card's sessions and cost
-    // across the drop (the chip survives a drag)` in this file's test moves a card
-    // with TWO links and a non-null cost. Every other `moveTask` case moves a card
-    // built with `sessions: []`/`costUsd: null`, which a mutation dropping both would
-    // have satisfied.
-    const from = columns.find((c) => c.tasks.some((t) => t.task.id === taskId));
-    const to = columns.find((c) => c.stage.slug === toStageSlug);
-    // A drag whose endpoints are not both in the loaded board is a STALE gesture
-    // (the board reloaded mid-drag). Refusing beats inventing a column.
-    //
-    // The refused arms still ANSWER, and with the card's real column rather than the one
-    // that was asked for: a caller that meant to move it must be able to see that it did
-    // not. `null` only when the source column cannot be found at all — no slice position
-    // is knowable then, and an invented one is worse.
-    if (!from || !to || from.stage.slug === toStageSlug) {
-      return from ? from.stage.slug : null;
-    }
-
-    // THE OPTIMISTIC SLICE, and the value the revert restores. The card moves to
-    // the END of the destination column: within-column position is the OTHER verb
-    // (`reorderTasks`), so a cross-column drop appends and leaves ordering alone.
-    const moved = from.tasks.find((t) => t.task.id === taskId)!;
-    const previous = columns;
-    const next: StageWithTasks[] = columns.map((c) => {
-      if (c.stage.slug === from.stage.slug) {
-        return { ...c, tasks: c.tasks.filter((t) => t.task.id !== taskId) };
-      }
-      if (c.stage.slug === toStageSlug) {
-        // `stageSlug` travels with the card. Leaving it pointing at the column it
-        // left would make the NEXT drag read a stage the card is no longer in.
-        return {
-          ...c,
-          tasks: [
-            ...c.tasks,
-            { ...moved, task: { ...moved.task, stageSlug: toStageSlug } },
-          ],
-        };
-      }
-      return c;
-    });
-    set((state) => ({
-      boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
-      // A fresh move clears the previous warning: it described a DIFFERENT drop,
-      // and leaving it up would attribute an old note to a new drag.
-      boostNotes: (() => {
-        if (!(spacePath in state.boostNotes)) return state.boostNotes;
-        const rest = { ...state.boostNotes };
-        delete rest[spacePath];
-        return rest;
-      })(),
-    }));
-
-    try {
-      const outcome = await moveTaskCommand(spacePath, taskId, toStageSlug);
-      // `boostNote` is a WARNING, not a failure — the card moved. Rendering it is
-      // spec §5's caveat 2 made visible: a `compact` column with no live Session
-      // compacts NOTHING, and a drag that looked perfect while quietly skipping
-      // its side effect is this repo's documented silent-green shape.
-      if (outcome.boostNote) {
-        set((state) => ({
-          boostNotes: { ...state.boostNotes, [spacePath]: outcome.boostNote! },
-        }));
-      }
-      return toStageSlug;
-    } catch (err) {
-      // Restore the slice this action replaced — do NOT refetch. `get_board` seeds
-      // stage rows on read, so a refetch is a WIDER mutation than the one being
-      // undone, and the rejected command wrote nothing (one transaction).
-      set((state) => ({
-        boardsBySpace: { ...state.boardsBySpace, [spacePath]: previous },
-        error: describeIpcError(err),
-      }));
-      console.error(`Failed to move task ${taskId} to ${toStageSlug}:`, err);
-      // THE SWALLOWED REFUSAL, RETURNED. The paint is back to `previous`, so the honest
-      // answer is the column the card is in AFTER the revert — read from the restored
-      // slice rather than asserted from `from.stage.slug`, so the answer and the state a
-      // caller can observe cannot diverge.
-      const reverted = get().boardsBySpace[spacePath];
-      const landedIn = reverted?.find((c) =>
-        c.tasks.some((t) => t.task.id === taskId),
-      );
-      return landedIn?.stage.slug ?? null;
-    }
-  },
+  moveTask: (spacePath, taskId, toStageSlug, mode) =>
+    moveTaskVerb(set, get, spacePath, taskId, toStageSlug, mode),
 
   createTask: async (spacePath, title, body, stageSlug) => {
     const row = await createTaskCommand(spacePath, title, body, stageSlug);
@@ -803,11 +842,22 @@ export const useTasks = create<BoardState>((set, get) => ({
       // came into the world has no artifacts. It is a REQUIRED field, so this
       // literal must carry it — and an empty list is the honest value, not a
       // placeholder: nothing has been written against a card that is one tick old.
+      //
+      // `ready: false` is that same honesty one level down: `ready` is a fact the
+      // BOARD computes (an OR over the linked Sessions' `sessions.ready` column),
+      // and this card has no links at all — an empty OR is `false`. It is also the
+      // value the board itself gives a link-free card, so the optimistic element
+      // and the next server read agree. `readySessions: []` is the SAME fact stated
+      // as a list, and it is required to keep the invariant
+      // `ready === readySessions.length > 0` true of an optimistic card too — a `[]`
+      // here is also what stops a `beginTurn` from finding a claim to withdraw.
       const card: TaskCardView = {
         task: row,
         sessions: [],
         costUsd: null,
         artifactKeys: [],
+        ready: false,
+        readySessions: [],
       };
       const next =
         at === -1
@@ -818,6 +868,37 @@ export const useTasks = create<BoardState>((set, get) => ({
       set((state) => ({
         boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
       }));
+    }
+    return row;
+  },
+
+  editTask: async (spacePath, taskId, patch) => {
+    // The three fields go to the wrapper EXACTLY as the caller wrote them: a key
+    // the patch does not carry reads as `undefined` (= KEEP), `null` stays `null`
+    // (= CLEAR). No `??`, no default, no spread of defaults — any of those turns a
+    // title rename into a blanked body and spec path. `spacePath` stays off the wire.
+    let row: TaskRow;
+    try {
+      row = await editTaskCommand(
+        taskId,
+        patch.title,
+        patch.body,
+        patch.specPath,
+      );
+    } catch (err) {
+      set({ error: describeIpcError(err) });
+      console.error(`Failed to edit task ${taskId}:`, err);
+      throw err;
+    }
+    // Read the slice NOW, after the await: a load / refresh / moveTask may have
+    // replaced it while the command was in flight, and a copy captured before the
+    // call would write that older board back. An unloaded Space or a card that is
+    // no longer on the board is left alone (the `createTask` precedent) — the write
+    // already happened, only the paint is skipped.
+    const columns = get().boardsBySpace[spacePath];
+    if (columns) {
+      const next = withCardText(columns, taskId, row);
+      if (next !== columns) paint(set, spacePath, next);
     }
     return row;
   },
@@ -986,22 +1067,24 @@ export const useTasks = create<BoardState>((set, get) => ({
     }
   },
 
-  setStageNext: async (spacePath, slug, slugs) => {
+  setStageNext: async (spacePath, slug, slugs, outcomes = slugs.map(() => null)) => {
     const previous = get().boardsBySpace[spacePath];
     // The list goes in verbatim — order is the render order AND the card's primary
     // next step (spec §7.1), so sorting or deduplicating it here is a different
     // workflow painted as the one the user asked for. `[]` stays `[]`: configured,
     // leading nowhere, which is NOT the `null` that means unconstrained.
-    if (previous)
-      paint(set, spacePath, withStage(previous, slug, { nextSlugs: slugs }));
+    //
+    // BOTH columns paint together and BOTH go to the command, from ONE object. They
+    // are positional, so a paint that moved `nextSlugs` while leaving the stored
+    // `nextOutcomes` on screen would show a graph whose labels point at edges that
+    // are no longer there — the exact wrong-claim advance the length check at storage
+    // refuses, reproduced client-side for the length of a round trip.
+    const patch = { nextSlugs: slugs, nextOutcomes: outcomes };
+    if (previous) paint(set, spacePath, withStage(previous, slug, patch));
     try {
-      const row = await setStageNextCommand(spacePath, slug, slugs);
-      if (previous)
-        paint(
-          set,
-          spacePath,
-          withStage(get().boardsBySpace[spacePath]!, slug, row),
-        );
+      const row = await setStageNextCommand(spacePath, slug, slugs, outcomes);
+      const painted = withStage(get().boardsBySpace[spacePath]!, slug, row);
+      if (previous) paint(set, spacePath, painted);
       return row;
     } catch (err) {
       // An unknown slug or a self-loop REFUSES rather than dropping the entry

@@ -21,7 +21,7 @@
 //! same-named production sibling.
 //!
 //! THE TWO TESTS THAT STRADDLE, and where they went.
-//! [`fresh_database_gets_every_gated_column_from_schema_and_seeds_five`] asserts
+//! [`fresh_database_gets_every_gated_column_from_schema_and_seeds_six`] asserts
 //! the whole gated surface at once (`stages` AND `spaces`), so it belongs to no
 //! single verb; it is here because its other half is the FIVE-ROW SEED, which is
 //! this child's floor — `delete_stage_refuses_the_last_stage` and
@@ -52,6 +52,13 @@
 use crate::storage::db::*;
 
 use crate::storage::db::stages::stage_slug_exists;
+
+// The Archive slug, read through its own sibling the way this file already reads
+// `stages::stage_slug_exists` — a test child is a descendant of `db`, so a private sibling is
+// nameable from here without a re-export. ADR 0124 makes the slug load-bearing for three of this
+// file's pins: which column survives a delete-all, what a new column's `sort_order` lands on, and
+// how many rows a seeded board has.
+use crate::storage::db::archive::ARCHIVE_SLUG;
 
 use super::support::*;
 
@@ -85,9 +92,10 @@ fn seeding_one_space_leaves_another_space_unseeded() {
 
 /// (spec §3 + §3.1, the fresh path) a brand-new database gets EVERY gated column
 /// from `SCHEMA` — no `ADD COLUMN` runs, because no gate's probe finds a missing
-/// column — and seeds FIVE stages (ADR 0107 retired the seeded `discuss`).
+/// column — and seeds FIVE stages plus the Archive fixture (ADR 0107 retired the
+/// seeded `discuss`; ADR 0124 added the seeded `archive`).
 #[test]
-fn fresh_database_gets_every_gated_column_from_schema_and_seeds_five() {
+fn fresh_database_gets_every_gated_column_from_schema_and_seeds_six() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-stage-fresh-", "scratch");
     let db = Db::open(&dir.join("t.db")).expect("db should open");
 
@@ -98,6 +106,7 @@ fn fresh_database_gets_every_gated_column_from_schema_and_seeds_five() {
         ("stages", "prompt_prefix"),
         ("stages", "position_x"),
         ("stages", "position_y"),
+        ("stages", "next_outcomes"),
         ("spaces", "board_strict"),
     ] {
         assert!(
@@ -107,7 +116,7 @@ fn fresh_database_gets_every_gated_column_from_schema_and_seeds_five() {
     }
 
     let space = board_space("fresh-columns");
-    let board = db.get_board(&space).expect("get_board seeds five");
+    let board = db.get_board(&space).expect("get_board seeds six");
     let shaped: Vec<(&str, i64, Option<&str>)> = board
         .iter()
         .map(|c| {
@@ -126,14 +135,23 @@ fn fresh_database_gets_every_gated_column_from_schema_and_seeds_five() {
             ("approved", 2, None),
             ("doing", 3, None),
             ("done", 4, None),
+            ("archive", 5, None),
         ],
-        "five defaults in order, and only the one surviving launch column \
-         carries a Skill (ADR 0098, as amended by ADR 0107)"
+        "five defaults plus ADR 0124's fixture column in order, and only the one surviving \
+         launch column carries a Skill (ADR 0098, as amended by ADR 0107); the Archive's \
+         `on_enter_skill` is NULL because the seed's INSERT leaves that column to the DDL"
     );
     assert!(
         board.iter().all(|c| c.stage.next_slugs.is_none()),
         "`next_slugs` is NOT backfilled and the seed leaves it NULL — NULL means \
          unconfigured, not \"no edges\" (ADR 0099)"
+    );
+    assert!(
+        board.iter().all(|c| c.stage.next_outcomes.is_none()),
+        "`next_outcomes` is NOT backfilled either and the seed leaves it NULL — the \
+         seed does not name it in its column list at all, exactly as it omits \
+         `next_slugs`. NULL means no edge out of here carries a label, so a fresh \
+         install routes by the head of `next_slugs` like every board always did"
     );
     assert!(
         board.iter().all(|c| !c.stage.auto),
@@ -232,13 +250,21 @@ fn the_on_enter_skill_gate_backfills_research_and_inserts_no_discuss_row() {
             Some(&0),
             "`next_slugs` is still NOT backfilled (spec §3.1 step 4, ADR 0099)"
         );
-        // The upgraded board is the five-column board the user sees.
+        // The upgraded board is the five-column board the user arranged, PLUS the fixture column
+        // the next board read heals in (ADR 0124) — the five keep their own `sort_order` below.
         let board = db.get_board(&space).expect("get_board after the gate");
-        assert_eq!(board.len(), 5, "five columns after one open");
+        assert_eq!(
+            board.len(),
+            6,
+            "five columns plus the Archive after one open"
+        );
     }
 
     // (c) Re-open the SAME file: the gate's probe now finds the column, so
-    // nothing re-runs — no second row, no second shift, no re-backfill.
+    // nothing re-runs — no second row, no second shift, no re-backfill. The Archive
+    // row below is the one (b)'s `get_board` healed in (ADR 0124), at the
+    // `sort_order` the bottom join gave it; `Db::open` adds nothing, because the
+    // Archive is a SEED and not a gate — there is no migration for a re-open to skip.
     let db = Db::open(&path).expect("a second open is a no-op");
     assert_eq!(
         stage_order(&db, &space),
@@ -248,8 +274,10 @@ fn the_on_enter_skill_gate_backfills_research_and_inserts_no_discuss_row() {
             ("approved".to_string(), 2),
             ("doing".to_string(), 3),
             ("done".to_string(), 4),
+            ("archive".to_string(), 5),
         ],
-        "idempotent on re-open: neither a second `discuss` row nor a second shift"
+        "idempotent on re-open: neither a second `discuss` row nor a second shift, and no \
+         second Archive row either"
     );
     assert_eq!(
         db.list_stages(&space)
@@ -407,7 +435,11 @@ fn create_stage_inserts_at_the_end_and_refuses_a_taken_slug_naming_the_valid_one
         made.label, "Spike!",
         "the LABEL is stored as the user typed it"
     );
-    assert_eq!(made.sort_order, 5, "a new column joins at the END");
+    assert_eq!(
+        made.sort_order, 6,
+        "a new column joins at the END — SIX, not five, because ADR 0124's Archive holds \
+         `sort_order` 5 and the bottom join lands a new column one past the bottom of the board"
+    );
     assert_eq!(
         made.on_enter, "none",
         "the DDL default, not a second copy here"
@@ -434,8 +466,8 @@ fn create_stage_inserts_at_the_end_and_refuses_a_taken_slug_naming_the_valid_one
     }
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        6,
-        "the refusal wrote nothing"
+        7,
+        "the refusal wrote nothing (six seeded rows plus the `spike` this test made)"
     );
 }
 
@@ -459,7 +491,7 @@ fn create_stage_refuses_an_empty_slug() {
     }
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        5,
+        6,
         "neither refusal wrote a row"
     );
 }
@@ -506,6 +538,11 @@ fn rename_stage_writes_only_the_label_and_keeps_the_slug() {
 
 /// (spec §4 — the `reorder_spaces` contract, not `reorder_tasks`'s) the whole
 /// slice renumbers, index becomes `sort_order`, dense from 0, in one call.
+///
+/// SIX slugs and not five: the contract's own premise is that "the board's editor
+/// passes every Stage it shows", and since ADR 0124 the board shows the Archive too,
+/// so the slice this test hands over has to include it or the test is describing an
+/// editor that no longer exists.
 #[test]
 fn reorder_stages_persists_the_new_column_order_in_one_pass() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-stage-order-", "scratch");
@@ -513,9 +550,11 @@ fn reorder_stages_persists_the_new_column_order_in_one_pass() {
     let space = board_space("order");
     db.get_board(&space).expect("seed");
 
-    let slugs = ["done", "doing", "approved", "research", "backlog"]
-        .map(str::to_string)
-        .to_vec();
+    let slugs = [
+        "done", "doing", "approved", "research", "backlog", "archive",
+    ]
+    .map(str::to_string)
+    .to_vec();
     db.reorder_stages(&space, &slugs).expect("reorder_stages");
 
     assert_eq!(
@@ -533,7 +572,7 @@ fn reorder_stages_persists_the_new_column_order_in_one_pass() {
             .iter()
             .map(|c| c.stage.slug.as_str())
             .collect::<Vec<_>>(),
-        vec!["done", "doing", "approved", "research", "backlog"],
+        vec!["done", "doing", "approved", "research", "backlog", "archive"],
         "and the board renders that order"
     );
 }
@@ -606,7 +645,7 @@ fn delete_stage_refuses_a_stage_that_holds_cards_and_names_the_count_and_the_slu
     }
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        5,
+        6,
         "the refusal deleted nothing"
     );
 }
@@ -620,7 +659,7 @@ fn delete_stage_refuses_a_stage_another_stage_s_next_slugs_names_it() {
     let db = Db::open(&dir.join("t.db")).expect("db should open");
     let space = board_space("del-referenced");
     db.get_board(&space).expect("seed");
-    db.set_stage_next(&space, "backlog", &["doing".to_string()])
+    db.set_stage_next(&space, "backlog", &["doing".to_string()], &[None])
         .expect("backlog → doing");
 
     let err = db
@@ -640,34 +679,40 @@ fn delete_stage_refuses_a_stage_another_stage_s_next_slugs_names_it() {
 
     // A Stage whose graph merely does not mention the target is not a referrer,
     // and a NULL graph never is (unconfigured must not block a delete).
-    db.set_stage_next(&space, "backlog", &["done".to_string()])
+    db.set_stage_next(&space, "backlog", &["done".to_string()], &[None])
         .expect("re-point the edge away");
     db.delete_stage(&space, "doing", None)
         .expect("with the edge gone, the delete goes through");
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        4,
-        "one row deleted"
+        5,
+        "one row deleted (six seeded minus the one that went)"
     );
 }
 
 /// (spec §4.1, refusal three) `create_task`'s first-column fallback and
 /// `get_board`'s shape both assume at least one row.
+///
+/// THE ONE-COLUMN BOARD IS NOW REACHABLE ONLY WITHOUT A BOARD READ, and that is a consequence of
+/// ADR 0124 worth naming: the Archive is seeded on every `get_board`/`create_task` and refuses to be
+/// deleted, so a board that has ever been opened can never be reduced below TWO columns. The row
+/// this refusal exists to protect is therefore reached the way `create_stage` allows — it does NOT
+/// seed (its own doc says a Stage verb never writes columns for a Space nobody has opened), so a
+/// hand-made column really can be a Space's only row. Emptying a SEEDED board is no longer a route
+/// to this arm, and the previous version of this test took it.
 #[test]
 fn delete_stage_refuses_the_last_stage() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-stage-del-last-", "scratch");
     let db = Db::open(&dir.join("t.db")).expect("db should open");
     let space = board_space("del-last");
-    db.get_board(&space).expect("seed");
     let only = db
         .create_stage(&space, "solo", "Solo", None)
         .expect("create_stage");
-    // Empty the seeded five, leaving exactly one row.
-    for slug in ["backlog", "research", "approved", "doing", "done"] {
-        db.delete_stage(&space, slug, Some("solo"))
-            .expect("clear the seeded columns into solo");
-    }
-    assert_eq!(db.list_stages(&space).expect("list_stages").len(), 1);
+    assert_eq!(
+        db.list_stages(&space).expect("list_stages").len(),
+        1,
+        "the fixture needs exactly one row, and `create_stage` supplies it without seeding"
+    );
 
     let err = db
         .delete_stage(&space, "solo", None)
@@ -683,6 +728,22 @@ fn delete_stage_refuses_the_last_stage() {
          card-creating fallback still has somewhere to land"
     );
     assert_eq!(only.slug, "solo");
+
+    // …and the SEEDED board cannot be driven to that arm at all: the Archive survives every
+    // delete, so the last-column guard never gets to be the one that stops you.
+    let seeded_space = board_space("del-last-seeded");
+    db.get_board(&seeded_space).expect("seed the six");
+    for slug in ["backlog", "research", "approved", "doing", "done"] {
+        db.delete_stage(&seeded_space, slug, Some(ARCHIVE_SLUG))
+            .expect("clear the seeded columns into the Archive");
+    }
+    let err = db
+        .delete_stage(&seeded_space, ARCHIVE_SLUG, None)
+        .expect_err("the Archive is the row that survives");
+    assert!(
+        matches!(&err, BoardError::ArchiveUndeletable { .. }),
+        "on a board that has been opened, the Archive outlives the last-column guard; got {err:?}"
+    );
 }
 
 /// (spec §4.1's asymmetry, the five-compactions bug guard) the relocation is ONE
@@ -756,8 +817,8 @@ fn delete_stage_relocates_cards_with_one_update_without_touching_updated_at_or_o
     );
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        4,
-        "and the emptied column is gone"
+        5,
+        "and the emptied column is gone (six seeded minus the one that went)"
     );
 }
 
@@ -781,7 +842,7 @@ fn delete_stage_refuses_a_relocate_destination_that_is_not_a_stage_of_this_space
     );
     assert_eq!(
         db.list_stages(&space).expect("list_stages").len(),
-        5,
+        6,
         "a refused delete deleted the column AND stranded the card in no way at all"
     );
     assert_eq!(

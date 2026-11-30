@@ -499,6 +499,20 @@ pub fn run() {
             // The direct OIDC PKCE login (issue #127) — the command T8's "log in
             // with OIDC" button calls. Platform-neutral Rust, one entry.
             commands::settings::provider_login_oidc,
+            // The desktop-owned Search-provider key (ADR 0121, Task 5): the read that
+            // answers its STATE and the write that stores or clears it. Both take
+            // `Arc<Db>` alone — one SELECT of the ids that have a row, one upsert — no
+            // SessionManager, no sink. They are NOT settings-document commands: the key
+            // lives in `search_provider_keys` because `WebSettings` is the crate's type
+            // and a new field on it is the crate release this whole route exists to
+            // avoid, so the value is QUERIED by the Settings row rather than carried in
+            // `get_settings`. The read answers `configured` / `hasEnvOverride` and never
+            // the secret, which is why the row is write-only. Consumed by
+            // `src/lib/tauri/commands/searchProviders.ts` in this same commit —
+            // `scripts/check-commands.sh` refuses either half alone, and `make check`
+            // runs neither it nor any other `scripts/*.test.sh`.
+            commands::search_providers::get_search_provider_keys,
+            commands::search_providers::set_search_provider_key,
             commands::mcp::list_mcp_servers_effective,
             commands::agents::list_agent_definitions_for_space,
             commands::agents::list_agent_definition_reports,
@@ -602,6 +616,17 @@ pub fn run() {
             // verb went with it.
             commands::tasks::workflow_run_step,
             commands::tasks::workflow_run_close,
+            // The settle fallback's question: "this Session settled — does its card
+            // advance, and where to?" The SAME decider the model's `mark_done` runs
+            // inside `agent/host_tools/exec/session.rs`, exposed because the
+            // instruction that rides a tool result is consumed once by the turn that
+            // made it and a model that ignores it leaves nobody to act. Unregistered,
+            // the TypeScript fallback throws at runtime while every mocked test stays
+            // green — the "looks configured, does nothing" failure this whole feature
+            // exists to remove, and the reason `scripts/check-commands.sh` is run by
+            // hand on a commit that adds a command (`make check` runs neither it nor
+            // any other `scripts/*.test.sh`).
+            commands::tasks::workflow_advance_advice,
             // issue #180 D1 (spec §1/§2, ADR 0100): a Task's named markdown
             // artifacts. Both take `Arc<Db>` alone — pure database writes, no
             // Session, no sink. D1 ships these as the HUMAN surface only; the

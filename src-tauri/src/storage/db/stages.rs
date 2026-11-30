@@ -14,6 +14,7 @@
 
 use rusqlite::{params, Connection};
 
+use super::archive::{is_archive_slug, seed_archive_stage};
 use super::rows::{stage_row_from, StageRow, STAGE_COLUMNS};
 use super::{BoardError, Db};
 
@@ -120,8 +121,8 @@ impl Db {
         stage_row_by_slug(&guard, space_path, slug)
     }
 
-    /// Set one column's outgoing transitions (ADR 0099), JSON-at-rest after the
-    /// `sessions.todos_json` precedent.
+    /// Set one column's outgoing transitions (ADR 0099) AND their edge labels
+    /// (D6/D13), JSON-at-rest after the `sessions.todos_json` precedent.
     ///
     /// Every element is validated against THIS Space's own stages and an unknown
     /// one is a REJECTION naming the valid slugs — a silently dropped destination
@@ -133,15 +134,43 @@ impl Db {
     /// `Some(vec![])`, NOT as NULL, because NULL means "unconfigured,
     /// unconstrained" and an explicit empty graph means "nothing may follow this
     /// column". Collapsing the two is the silent-green shape ADR 0099 rejects.
+    ///
+    /// `outcomes` is POSITIONAL to `slugs`: `outcomes[i]` labels the edge
+    /// `slugs[i]`, and `None` at index `i` means that edge carries no label. It
+    /// MUST be the same length — including both being empty — and a mismatch is
+    /// [`BoardError::EdgeOutcomeCount`], refused before any write: a shifted label
+    /// is a card that moves on the wrong claim, invisibly. Padding or truncating
+    /// would invent a graph, which is the standing refusal for a half-set
+    /// ([`require_position_pair`](crate::commands::tasks::require_position_pair)'s
+    /// argument, one layer down).
+    ///
+    /// BOTH columns are written in ONE `UPDATE`, and that is what makes the
+    /// positional invariant hold at rest: two statements would leave a window (and,
+    /// after a crash between them, a permanent state) where the label list describes
+    /// the graph that USED to be there. A caller with no labels to write passes
+    /// `&[]` alongside an empty `slugs`, or all-`None` alongside a real one — there
+    /// is no "leave the labels alone" spelling here on purpose, because a verb that
+    /// sets the edges and not their labels is exactly the half-set this refuses.
     pub fn set_stage_next(
         &self,
         space_path: &str,
         slug: &str,
         slugs: &[String],
+        outcomes: &[Option<String>],
     ) -> Result<StageRow, BoardError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         if !stage_slug_exists(&guard, space_path, slug)? {
             return Err(missing_stage(&guard, space_path, slug));
+        }
+        // The arity check runs BEFORE the slug checks and long before the write, so
+        // a call that gets both wrong reports the arity — the one number the caller
+        // cannot see from its own argument list — and neither column moves.
+        if outcomes.len() != slugs.len() {
+            return Err(BoardError::EdgeOutcomeCount {
+                slug: slug.to_string(),
+                slugs: slugs.len(),
+                outcomes: outcomes.len(),
+            });
         }
         for wanted in slugs {
             if wanted == slug {
@@ -158,12 +187,19 @@ impl Db {
         // that errors, and none of the three is reachable from a list of `String`s.
         // `expect` states that rather than inventing an error arm `BoardError` has no
         // business carrying — and the worst case is a panic inside `spawn_blocking`,
-        // which the command layer already flattens to `TasksError::Other`.
+        // which the command layer already flattens to `TasksError::Other`. The SAME
+        // argument covers `&[Option<String>]`: `Option<&str>`/`Option<String>` adds
+        // only `null`, which is a value JSON exists to spell.
         let encoded = serde_json::to_string(slugs)
             .expect("a list of strings always serialises to a JSON array");
+        let encoded_outcomes = serde_json::to_string(outcomes)
+            .expect("a list of optional strings always serialises to a JSON array");
+        // ONE statement for the PAIR — see the doc above. Positional data written in
+        // two statements is positional data that can disagree.
         guard.execute(
-            "UPDATE stages SET next_slugs = ?3 WHERE space_path = ?1 AND slug = ?2",
-            params![space_path, slug, encoded],
+            "UPDATE stages SET next_slugs = ?3, next_outcomes = ?4 \
+             WHERE space_path = ?1 AND slug = ?2",
+            params![space_path, slug, encoded, encoded_outcomes],
         )?;
         stage_row_by_slug(&guard, space_path, slug)
     }
@@ -331,8 +367,14 @@ impl Db {
         Ok(())
     }
 
-    /// Delete a column: THREE refusals, then one relocation and one `DELETE`.
+    /// Delete a column: FOUR refusals, then one relocation and one `DELETE`.
     ///
+    /// 0. **It is the Archive.** `seed_default_stages` re-inserts that row on every board read, so a
+    ///    delete that succeeded would revive the column silently on the next read — the person sees a
+    ///    column they just deleted, and nothing explains it. A column that cannot be deleted is
+    ///    honest; one that returns after you delete it is a bug report (ADR 0124). This is the FIRST
+    ///    check after the slug exists, before the destination and before the card count, so a refused
+    ///    Archive delete neither relocates a card nor removes a row.
     /// 1. **It holds cards and the caller named nowhere to put them.** A Task whose
     ///    `stage_slug` names no row is invisible to `get_board` (which groups by
     ///    Stage) yet keeps costing money through its Sessions — so the cards would
@@ -349,15 +391,33 @@ impl Db {
     ///
     /// The relocation, when a destination is supplied, is ONE bulk `UPDATE` and
     /// never a `move_task` call — see the comment at the statement.
+    ///
+    /// THE RETURN VALUE IS THE RELOCATED CARD IDS, and the reason it is a `Vec` and not `()` is the
+    /// sentence above it: the command layer cannot know which cards moved, because the verb that
+    /// moved them is deliberately a bulk `UPDATE` rather than N per-card calls (the five-compactions
+    /// bug), and only the statement's own `WHERE` knows the set. The caller needs that list to act on
+    /// the cards that moved — ADR 0124's cascade flags each moved card's linked Sessions — and cannot
+    /// derive it after the fact, because by then the rows no longer name the column they came from.
+    /// Read BEFORE the `UPDATE` for exactly that reason. Empty on every other success arm: a delete
+    /// that relocated nothing has nothing to hand back, and an empty `Vec` is the honest answer rather
+    /// than a `None` that would make "nothing moved" and "I did not look" the same value.
     pub fn delete_stage(
         &self,
         space_path: &str,
         slug: &str,
         relocate_to: Option<&str>,
-    ) -> Result<(), BoardError> {
+    ) -> Result<Vec<String>, BoardError> {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         if !stage_slug_exists(&guard, space_path, slug)? {
             return Err(missing_stage(&guard, space_path, slug));
+        }
+        // Refusal 0, ahead of every other check: the Archive is a fixture the seed puts back, so
+        // deleting it is not a thing this verb can honestly do. It runs BEFORE the destination check
+        // so a call that supplied a destination relocates nothing on its way to being refused.
+        if is_archive_slug(slug) {
+            return Err(BoardError::ArchiveUndeletable {
+                slug: slug.to_string(),
+            });
         }
         // A destination must be a column of THIS Space — checked FIRST among the
         // writes' preconditions, so a refused delete neither deletes nor
@@ -428,7 +488,22 @@ impl Db {
         }
 
         let tx = guard.transaction()?;
+        // The ids the caller needs, read BEFORE the write that erases the evidence. Read inside the
+        // transaction, so the list and the `UPDATE` cannot be separated by a concurrent write: the
+        // same one-lock discipline every other verb in this file keeps. Only a relocation INTO the
+        // Archive has a consumer today (ADR 0124's cascade), so only that arm pays for the read —
+        // every other relocation hands back an empty list rather than a set nobody asked for.
+        let mut relocated: Vec<String> = Vec::new();
         if let Some(destination) = relocate_to {
+            if is_archive_slug(destination) {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM tasks WHERE space_path = ?1 AND stage_slug = ?2 \
+                     ORDER BY rowid ASC",
+                )?;
+                relocated = stmt
+                    .query_map(params![space_path, slug], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
             // MUST NOT become a `move_task` call per card. `move_task` reads the
             // destination's `on_enter` and the COMMAND layer fires its boost, so
             // "empty this column first" would attempt one compaction per card as a
@@ -448,7 +523,7 @@ impl Db {
             params![space_path, slug],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(relocated)
     }
 }
 
@@ -464,6 +539,31 @@ impl Db {
 /// reading: a corrupt cell loosens nothing the user configured correctly.
 pub(super) fn lenient_next_slugs(raw: Option<String>) -> Option<Vec<String>> {
     raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+}
+
+/// Parse a `next_outcomes` cell, never failing: a value that is NULL, malformed, or
+/// simply not a JSON array reads as "no edge is labelled" (`None`).
+///
+/// A SIBLING of [`lenient_next_slugs`] and NOT a generalisation of it, which is the
+/// point rather than a duplication. The two functions answer two different
+/// questions, and their `None`s mean different things: `None` from
+/// [`lenient_next_slugs`] is "unconfigured, unconstrained" (ADR 0099 — the Strict
+/// move gate reads it and steps aside), while `None` here is "unlabelled" (edge
+/// selection reads it and takes the head). One function returning one `None` for
+/// both is precisely how those two meanings merge, and the merged meaning is a
+/// fail-open on every board.
+///
+/// The element type is `Option<String>` and that is load-bearing: the list is
+/// POSITIONAL to `next_slugs`, so `[null, "ok"]` is a real configuration — "the
+/// first edge carries no name, the second is `ok`". Decoding into `Vec<String>`
+/// would fail the whole cell on that `null` and lose `"ok"` with it, turning a
+/// partially-labelled graph into an unlabelled one — a silently-shrunk workflow,
+/// which is the failure this repo keeps documenting. Same reason as above: the
+/// strictness lives in the WRITER (`set_stage_next` validates the length against
+/// `slugs` and serialises with `serde_json`), so the reader only has to survive
+/// data older or foreigner than itself.
+pub(super) fn lenient_next_outcomes(raw: Option<String>) -> Option<Vec<Option<String>>> {
+    raw.and_then(|s| serde_json::from_str::<Vec<Option<String>>>(&s).ok())
 }
 
 /// The ONE place a single `stages` row is read back after a write, through the
@@ -490,20 +590,34 @@ fn stage_row_by_slug(
     }
 }
 
-/// Insert the five default stages when this Space has none.
+/// Insert the five default stages when this Space has none, and the Archive column ALWAYS if that
+/// Space does not already have a row for its slug.
 ///
-/// Idempotence is NOT the property being claimed here — being called under the
-/// CALLER's lock is. Every caller already holds `self.conn.lock()` and passes
-/// the guard down, because a seed that took a lock of its own would put a second
-/// lock between `create_task`'s `MAX(number)` read and its `INSERT`, which is
-/// precisely the interleave ADR 0090 forbids.
+/// Idempotence is NOT the property being claimed here — being called under the CALLER's lock is.
+/// Every caller already holds `self.conn.lock()` and passes the guard down, because a seed that took
+/// a lock of its own would put a second lock between `create_task`'s `MAX(number)` read and its
+/// `INSERT`, which is precisely the interleave ADR 0090 forbids.
 ///
-/// Called from `get_board` (spec §2's lazy seed) AND from `create_task`: a card
-/// cannot live in a Space with no columns, and `create_task` is reachable
-/// without the board ever having been opened (a Task-creating command makes the
-/// card and its Session together). The laziness the spec asks for is laziness
-/// per SPACE — a Space nobody touches still gets no rows — and
+/// Called from `get_board` (spec §2's lazy seed) AND from `create_task`: a card cannot live in a
+/// Space with no columns, and `create_task` is reachable without the board ever having been opened
+/// (a Task-creating command makes the card and its Session together). The laziness the spec asks for
+/// is laziness per SPACE — a Space nobody touches still gets no rows — and
 /// `seeding_one_space_leaves_another_space_unseeded` pins that.
+///
+/// ADR 0124 CHANGES WHAT THE EARLY RETURN SKIPS, and that is the half a reader must not smooth over:
+/// the `count > 0` guard used to `return`, so the seed had never healed a Space that already had
+/// rows — which is exactly why ADR 0107's retired `discuss` column and every other roster change
+/// since have only ever reached FRESH Spaces (known-gaps §5). It now skips only the five-row loop,
+/// and [`seed_archive_stage`] runs on BOTH paths. That is the first time the lazy seed heals an
+/// existing Space, and it is bounded deliberately: ONE insert-if-missing row, the one this ADR makes
+/// a fixture, against a `PRIMARY KEY (space_path, slug)` that makes the insert a no-op after the
+/// first read. Anything wider (a roster that grew, a column that reappeared) would be the same
+/// early return's bug wearing this change's clothes, and it is [`delete_stage`]'s refusal of the
+/// Archive slug that keeps the bounded version bounded — a seed that re-inserts and a delete that
+/// permits is a column that comes back after you delete it.
+///
+/// [`seed_archive_stage`]: archive::seed_archive_stage
+/// [`delete_stage`]: Db::delete_stage
 pub(super) fn seed_default_stages(
     conn: &mut Connection,
     space_path: &str,
@@ -513,25 +627,32 @@ pub(super) fn seed_default_stages(
         params![space_path],
         |row| row.get(0),
     )?;
-    if count > 0 {
-        return Ok(());
+    // The guard skips the FIVE-ROW LOOP and not the function. A Space with rows is a Space whose
+    // owner may have arranged them, so re-inserting the five would collide with what they deleted
+    // and rename nothing about it; the Archive is the one row whose absence is a bug rather than a
+    // choice, so it is the one row that gets healed.
+    if count == 0 {
+        // The five defaults, spec §2 + §3.1. `label` is the slug capitalised and
+        // `sort_order` is the index; `on_enter` is left OUT of the column list so
+        // the DDL's `DEFAULT 'none'` stays the single source of that value instead
+        // of a second copy of it spelled here. `on_enter_skill` IS spelled here,
+        // because a fresh Space must launch the same button an upgraded one
+        // gets from the migration (ADR 0098, as amended by ADR 0107 — one launch
+        // Skill survives, not two) — and `next_slugs` is deliberately
+        // absent, so a seeded graph stays NULL = unconfigured (ADR 0099).
+        for (index, (slug, label, skill)) in DEFAULT_STAGES.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO stages (space_path, slug, label, sort_order, on_enter_skill) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![space_path, slug, label, index as i64, skill],
+            )?;
+        }
     }
-    // The five defaults, spec §2 + §3.1. `label` is the slug capitalised and
-    // `sort_order` is the index; `on_enter` is left OUT of the column list so
-    // the DDL's `DEFAULT 'none'` stays the single source of that value instead
-    // of a second copy of it spelled here. `on_enter_skill` IS spelled here,
-    // because a fresh Space must launch the same button an upgraded one
-    // gets from the migration (ADR 0098, as amended by ADR 0107 — one launch
-    // Skill survives, not two) — and `next_slugs` is deliberately
-    // absent, so a seeded graph stays NULL = unconfigured (ADR 0099).
-    for (index, (slug, label, skill)) in DEFAULT_STAGES.iter().enumerate() {
-        conn.execute(
-            "INSERT INTO stages (space_path, slug, label, sort_order, on_enter_skill) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![space_path, slug, label, index as i64, skill],
-        )?;
-    }
-    Ok(())
+    // AFTER the loop and AFTER the guard, on every path: the Archive is a fixture column and not a
+    // sixth default, because a sixth entry would only ever reach a FRESH Space (see this function's
+    // doc). It reads `MAX(sort_order)` itself, so it lands last whether the five above were inserted
+    // by this call or have been in the Space for a year.
+    seed_archive_stage(conn, space_path)
 }
 
 /// The five default stages, in order: `(slug, label, on_enter_skill)`.
@@ -539,6 +660,14 @@ pub(super) fn seed_default_stages(
 /// `approved` stays in the seed — deleting a column is the editor's job, not the
 /// seed's (spec §3.1). `on_enter` stays out of the tuple so the DDL's
 /// `DEFAULT 'none'` remains the single source of that value.
+///
+/// FIVE and not six, and that is the design rather than an oversight: the Archive is not a default,
+/// it is a FIXTURE — a row the seed guarantees on every read (ADR 0124) rather than one a Space gets
+/// once on first sight. A sixth entry here would be inserted only when `count == 0`, so every
+/// existing Space would keep living without the column, which is the failure ADR 0124 was written to
+/// prevent. See [`seed_default_stages`]'s doc for the pair.
+///
+/// [`seed_default_stages`]: seed_default_stages()
 const DEFAULT_STAGES: [(&str, &str, Option<&str>); 5] = [
     ("backlog", "Backlog", None),
     ("research", "Research", Some("research")),

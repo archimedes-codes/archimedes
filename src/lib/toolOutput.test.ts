@@ -7,6 +7,7 @@ import {
   failureText,
   readLineRange,
   normalizeToolOutput,
+  searchProviderOf,
   summarizeSubagentFor,
   summarizeToolCall,
   cleanModelName,
@@ -63,6 +64,17 @@ describe("toolVerb", () => {
     expect(toolVerb("compaction", "completed")).toBe("Compacted");
     expect(toolVerb("compaction", "failed")).toBe("Compacted");
   });
+  // `specstream_search` is the one DESKTOP host verb that carries a provider badge
+  // (the `specstream` id rides `details.provider`). Un-housed, its row read
+  // `WrenchIcon · specstream_search · {"query":"…","num_results":3} · specstream` —
+  // raw JSON in the summary slot and the engine name twice. The other eight host
+  // verbs have no badge, so nothing about them looked wrong; this one did.
+  it("verbs the desktop-owned search verb like its sibling web_search", () => {
+    expect(toolVerb("specstream_search", "completed")).toBe("Searched");
+    expect(toolVerb("specstream_search", "pending")).toBe("Searching");
+    // A failed call takes the past tense too (the `Failed` word is the signal).
+    expect(toolVerb("specstream_search", "failed")).toBe("Searched");
+  });
 });
 
 describe("toolIcon", () => {
@@ -80,6 +92,13 @@ describe("toolIcon", () => {
   });
   it("gives the compaction card an icon (not the unknown-tool wrench)", () => {
     expect(toolIcon("compaction")).not.toBe(WrenchIcon);
+  });
+  it("gives the desktop-owned search verb web_search's icon", () => {
+    // The same Globe the crate's `web_search` wears: this verb answers the same
+    // question through the same hardened fetch path, and the row now reads
+    // `GlobeIcon · Searched · <query> · specstream`.
+    expect(toolIcon("specstream_search")).toBe(toolIcon("web_search"));
+    expect(toolIcon("specstream_search")).not.toBe(WrenchIcon);
   });
 });
 
@@ -192,6 +211,76 @@ describe("failureText", () => {
   });
   it("returns undefined for undefined", () => {
     expect(failureText(undefined)).toBeUndefined();
+  });
+});
+
+describe("searchProviderOf (which Search engine answered)", () => {
+  it("returns the provider id off the tool-result frame's details", () => {
+    // The six shipped ids plus the id a later task adds — the reader is a
+    // reader, it does not know or care which ids exist (a display-name map
+    // here would be a second provider list to drift).
+    for (const id of ["brave", "duckduckgo", "keenable", "specstream"]) {
+      expect(searchProviderOf({ details: { provider: id } })).toBe(id);
+    }
+    // The real web_search envelope: the reader ignores the sibling keys.
+    expect(
+      searchProviderOf({
+        content: [{ type: "text", text: "1. [Title](https://x.test/a)" }],
+        details: {
+          responseId: "resp_1",
+          provider: "brave",
+          resultCount: 1,
+          results: [{ title: "Title", url: "https://x.test/a" }],
+        },
+      }),
+    ).toBe("brave");
+  });
+  it("answers undefined for the TWO REAL failure envelopes (no producer badges a failed search)", () => {
+    // Measured, not assumed, at the pinned crate: `web/tools.rs` emits
+    // `"provider":` TWICE and both emissions sit in the `is_error: false` arm (the
+    // cache payload and `details`); the error arm is
+    // `details: Some(json!({ "error": err }))` — no provider key. And the
+    // desktop host verb's failure crosses `Result<ToolResult, String>` as prose,
+    // so `details` is `None`. A test feeding `details: { error, provider }` here
+    // would pin a frame NO producer writes and pass against a broken
+    // implementation — precisely what `toolDetailsRegistry.test.ts` exists to
+    // catch — so the pins below are the two envelopes that actually arrive.
+    //  1. The crate's `web_search` failure arm.
+    expect(
+      searchProviderOf({ details: { error: "[brave] error: HTTP 429" } }),
+    ).toBeUndefined();
+    //  2. The host verb's failure, prose-only with `details: null`.
+    expect(
+      searchProviderOf({
+        content: [{ type: "text", text: "no SpecStream API key configured" }],
+        details: null,
+      }),
+    ).toBeUndefined();
+  });
+  it("returns undefined when details carries no provider", () => {
+    expect(searchProviderOf({ details: {} })).toBeUndefined();
+    expect(searchProviderOf({ details: { resultCount: 5 } })).toBeUndefined();
+  });
+  it("returns undefined for a non-object or absent details (never throws)", () => {
+    expect(searchProviderOf({ details: null })).toBeUndefined();
+    expect(searchProviderOf({ details: "brave" })).toBeUndefined();
+    expect(searchProviderOf({ details: 7 })).toBeUndefined();
+    expect(searchProviderOf({})).toBeUndefined();
+    expect(searchProviderOf(null)).toBeUndefined();
+    expect(searchProviderOf(undefined)).toBeUndefined();
+    expect(searchProviderOf("a string")).toBeUndefined();
+    expect(searchProviderOf(7)).toBeUndefined();
+    expect(searchProviderOf([])).toBeUndefined();
+  });
+  it("returns undefined for an empty provider and never coerces a non-string", () => {
+    expect(searchProviderOf({ details: { provider: "" } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: 1 } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: true } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: null } })).toBeUndefined();
+    expect(searchProviderOf({ details: { provider: ["brave"] } })).toBeUndefined();
+    expect(
+      searchProviderOf({ details: { provider: { id: "brave" } } }),
+    ).toBeUndefined();
   });
 });
 
@@ -391,6 +480,24 @@ describe("summarizeToolCall", () => {
   it("shows the web_search query and fetch_content url", () => {
     expect(summarizeToolCall("web_search", { query: "archimedes" })).toBe("archimedes");
     expect(summarizeToolCall("fetch_content", { url: "https://example.com" })).toBe("https://example.com");
+  });
+  // The desktop-owned search verb. Without this arm the summary slot held the
+  // default arm's `JSON.stringify(rawInput)` — the row read
+  // `specstream_search · {"query":"best rag reranker","num_results":3} · specstream`,
+  // raw JSON next to a provider badge that repeats the engine name. The `query`
+  // argument is the same argument `web_search`'s arm reads, so both search rows now
+  // read `Searched · <query> · <engine>`.
+  it("shows the specstream_search query, not the JSON blob", () => {
+    expect(
+      summarizeToolCall("specstream_search", {
+        query: "best rag reranker",
+        num_results: 3,
+      }),
+    ).toBe("best rag reranker");
+    // The `undefined` arm matters as much as the happy path: a missing `query`
+    // shows NOTHING rather than the JSON dump the default arm would print.
+    expect(summarizeToolCall("specstream_search", { num_results: 3 })).toBeUndefined();
+    expect(summarizeToolCall("specstream_search", { query: "" })).toBe("");
   });
   it("shows get_search_content with bare response_id, find_text, or offset/limit", () => {
     expect(summarizeToolCall("get_search_content", { response_id: "resp-123" })).toBe("resp-123");

@@ -6,6 +6,9 @@ pub mod history;
 pub mod key_focus;
 pub mod mcp;
 pub mod open;
+// The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings
+// row uses. Alphabetical, between `open` and `sessions`.
+pub mod search_providers;
 pub mod sessions;
 pub mod settings;
 pub mod skills;

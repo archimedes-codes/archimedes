@@ -41,7 +41,7 @@ import { normalizeToolOutput } from "./toolOutput";
  * THE ONE AGREED PRODUCER LIST — FROZEN, NOT RE-DERIVED
  * ---------------------------------------------------------------------------
  *
- * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 39-key producer union that
+ * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 40-key producer union that
  * the plan re-derived from the tree ONCE
  * (`docs/roadmap/improvement-correctness-seams-task07b-details-registry.md`,
  * §"The frozen producer list", re-derived at HEAD `29b16df` by enumerating every
@@ -70,15 +70,70 @@ import { normalizeToolOutput } from "./toolOutput";
  *
  * FOUR MORE have entered since, and they are the same kind of event — recorded,
  * never silently edited in: the issue #180 D2 task seam's four `details` keys
- * (`board`, `task`, `moveOutcome`, `artifactMeta`), read off the MERGED crate's
- * `tools/exec/task_tools.rs` rather than from a plan. The list is therefore the
+ * (`board`, `task`, `moveOutcome`, `artifactMeta`), read off their producer rather
+ * than from a plan. AS OF ADR 0102 / issue #183 D1 THE PRODUCER MOVED: those four
+ * payloads are emitted by the DESKTOP's host-tool executors
+ * (`src-tauri/src/agent/host_tools/exec.rs`), not by the crate — F3 deleted the
+ * crate's seven task arms, and the specs and executors came here. The four KEYS and
+ * their PAYLOAD SHAPES are unchanged by that move, and that is the contract: the
+ * citations below name the producing function by CONTENT and never by line number,
+ * because the line numbers move with the file. The Rust-side half of the byte-identity
+ * claim is pinned in `src-tauri/src/agent/host_tools/tests/shape.rs`, which asserts
+ * each payload's EXACT key set against the Part-3 fixtures below. The list is the
  * frozen 34 PLUS `calls` PLUS the four D2 task keys = 39. Unlike `calls` these are
  * producer keys NO TS reader names, so all four went to Part 2c's exception table
- * with a reason and to Part 3 with a fixture group, and the Part-2b reader union is
- * UNCHANGED at 25. `task` needed a decision worth stating: the reader union already
+ * with a reason and to Part 3 with a fixture group, and the Part-2b reader union was
+ * UNCHANGED at 25 AT THAT TIME (it stands at 26 now — `provider` joined it later, on
+ * the `provider` entry below; this sentence is the historical record of the D2 wave,
+ * not the current count). `task` needed a decision worth stating: the reader union already
  * carries that spelling, but as a subagent ENTRY field (`results[i].task`), a
  * different frame — so it is unread-by-name on the envelope and NOT spanning. See
  * `ENVELOPE_READER_FIELDS`.
+ *
+ * AND ONE MORE, on the same recorded-not-silently-edited terms: `advanceAdvice`, the
+ * launch instruction the mark-done node signal adds to `mark_done`'s answer
+ * (`agent/host_tools/exec/session.rs`, the `to_details("advanceAdvice", …)` arm). The
+ * tuple is therefore the frozen 34 PLUS `calls` PLUS the four D2 task keys PLUS
+ * `advanceAdvice` = **40**. It follows the D2 four in every respect: a producer key
+ * NO TS reader names by name (the settle-handler that will consume it reads it off a
+ * tool result's `rawOutput`, not through a `READERS`-walk function, so a
+ * `LIVE_READER_READS` entry would be a lie the reader walk could not corroborate), so
+ * it went to Part 2c with a reason and to Part 3 with a fixture group of its TEN
+ * keys, and the Part-2b reader union was UNCHANGED at 25 AT THAT TIME (the same
+ * later move — `provider` joining it — took it to the 26 it is now; see the entry
+ * directly below, which is the sentence that carries the current count).
+ *
+ * NO KEY HAS ENTERED SINCE — the tuple stands at 40 — but ONE KEY MOVED, and the
+ * split rule says a move is exactly what these lists are for: `provider` (web_search,
+ * `web/tools.rs:183`) was filed here as "provenance, dumped" and it is now READ.
+ * `src/lib/toolOutput.ts`'s `searchProviderOf` names `details.provider` and the
+ * `ToolCallCard` header renders the id as the row's trailing-metadata badge, so the
+ * user can tell `brave` from `keenable` — the distinction `keenable-search-known-gaps`
+ * §2 turns on, where a free brave `429` fails over into a metered per-credit API and
+ * nothing used to say so. `provider` therefore left Part 2c's exception table,
+ * joined `LIVE_READER_READS` and `READER_UNION_FIELDS`, and became the SIXTH spanning
+ * key: the producer tuple is UNCHANGED at 40 (`expect(PRODUCER_KEYS.length).toBe(40)`
+ * still holds — no producer key was added, one was MOVED) and the Part-2b reader union
+ * is now 26. Its evidence region is `TOOL_CALL_CARD_EVIDENCE`.
+ *
+ * THE HOLE THIS ENTRY EXPOSES, recorded because it is the more important finding.
+ * Nothing in this file reddened when the producer started emitting `advanceAdvice`.
+ * That is not a defect in the four guards as written — each does what it claims — it
+ * is that NONE of them reads a producer. Both cross-pins run between two HAND-MADE
+ * TS lists (`PRODUCER_KEYS` ↔ the Part-3 fixtures) and the third cross-pin runs
+ * between `PRODUCER_KEYS` and the reader walk over `src/lib/*.ts`; no assertion
+ * anywhere enumerates what the Rust emitters actually emit. A key that appears on the
+ * WIRE and not in `PRODUCER_KEYS` is therefore invisible to every one of them, and
+ * the four guards stay green — as they did, measured, for the whole of this feature's
+ * first wave. See the follow-ups record: a wire-contract guard that silently ignores a
+ * new key is the "looks configured, does nothing" shape, and the reverse direction
+ * (every key a producer emits must appear in the list) has no owner here. What DOES
+ * catch the omission today is one hop away and belongs to a different file:
+ * `shape.rs`'s `every_details_payload_key_set_matches_the_frozen_frontend_fixtures`
+ * asserts each payload's EXACT key set against literals copied from the fixtures
+ * below, so a RENAME or an ADDITION inside `advanceAdvice` reddens Rust-side — but
+ * only because a person wrote those literals by hand at the same time, and a key
+ * nobody copies into that file has no such pin.
  *
  * ONE number in the plan's census TEXT has since drifted, and it is a SITE count,
  * not a key: the plan counts 39 emission sites (28 `details: Some` + 11
@@ -116,7 +171,7 @@ import { normalizeToolOutput } from "./toolOutput";
  *     silently contributing zero keys;
  *  2. the collected key sets must be NON-EMPTY: the envelope-frame reader set, and
  *     `PRODUCER_KEYS`;
- *  3. `PRODUCER_KEYS`' `as const` TYPE must stay exactly the frozen 39-name tuple
+ *  3. `PRODUCER_KEYS`' `as const` TYPE must stay exactly the frozen 40-name tuple
  *     (`FROZEN_TUPLE_PIN`) — a dropped, added or reordered key, or a collapse to
  *     `string[]`, fails `pnpm build` (tsc typechecks test files) rather than
  *     shrinking the contract silently;
@@ -154,46 +209,69 @@ const stripJsComments = (source: string): string =>
 // no producer emits (it must appear in Part 2b's legacy envelope, likewise with a
 // reason). Copy byte-for-byte.
 
-// THE details wire vocabulary — producer side. 39 keys (the frozen 34 below,
+// THE details wire vocabulary — producer side. 40 keys (the frozen 34 below,
 // plus `calls`, the codemode nested-call list, plus the FOUR keys issue #180's D2
-// task seam adds: `board`, `task`, `moveOutcome`, `artifactMeta`). Re-derived from
+// task seam adds — `board`, `task`, `moveOutcome`, `artifactMeta` — plus
+// `advanceAdvice`, the launch instruction the mark-done node signal adds to
+// `mark_done`'s answer). Re-derived from
 // the tree ONCE at plan time (vet round 2, HEAD 29b16df) by enumerating
 // EVERY production `details: Some(json!({...}))` / `ok_text(.., Some(json!))`
 // site (39 sites, 7 files — see the grep in §The frozen producer list);
 // FROZEN here. task08 (Wave 3, Rust) owns the Rust-side enumeration and
 // copies THIS literal verbatim. Any edit must move a key between Live and
 // legacy-envelope, never silently add it.
+//
+// READ THAT LAST SENTENCE WITH THE GUARD'S REAL SCOPE IN MIND. "Never silently add
+// it" is a rule about THIS list, and nothing in this file can enforce it against the
+// producers: no assertion here reads a Rust emitter, so a key that appears on the
+// WIRE first and in this list never is invisible to all four guards. That is exactly
+// how `advanceAdvice` arrived — emitted by `exec/session.rs`, absent from here, and
+// green — and it is why its entry records the hole in prose above rather than only
+// the key. The reverse direction (enumerate what the producers emit, demand this list
+// cover it) has no owner in this file; the follow-ups record carries it.
 const PRODUCER_KEYS = [
-  "artifactMeta", "board", "bytes", "calls", "cancelled", "command", "customInput",
-  "description", "diff", "dir", "entries", "error", "exitCode", "extractor", "lines",
-  "matches", "moveOutcome", "occurrences", "operation", "path", "provider", "reason",
-  "renderer", "rendererNote", "responseId", "resultCount", "results", "scope",
-  "skill", "skills", "status", "stderr", "stdout", "task", "title", "todos",
-  "truncated", "url", "wordCount",
+  "advanceAdvice", "artifactMeta", "board", "bytes", "calls", "cancelled", "command",
+  "customInput", "description", "diff", "dir", "entries", "error", "exitCode",
+  "extractor", "lines", "matches", "moveOutcome", "occurrences", "operation", "path",
+  "provider", "reason", "renderer", "rendererNote", "responseId", "resultCount",
+  "results", "scope", "skill", "skills", "status", "stderr", "stdout", "task",
+  "title", "todos", "truncated", "url", "wordCount",
 ] as const;
 
 type ProducerKey = (typeof PRODUCER_KEYS)[number];
 
-/** The compile-time half of vacuity guard 3. `PRODUCER_KEYS` is a 39-element
- *  `as const` tuple and must STAY one: this alias spells the frozen 39 names in
+/** The compile-time half of vacuity guard 3. `PRODUCER_KEYS` is a 40-element
+ *  `as const` tuple and must STAY one: this alias spells the frozen 40 names in
  *  the frozen order, and `FROZEN_TUPLE_PIN` is only assignable to `true` while the
  *  two types are mutually assignable. Drop a key, add a key, reorder, or widen the
  *  const to `string[]` and `pnpm build` fails HERE — the contract cannot shrink
- *  silently. (The 39 names are spelled a second time on purpose: this is the
+ *  silently. (The 40 names are spelled a second time on purpose: this is the
  *  tamper seal on the copy above, not a second consumer of it.)
  *
  *  Issue #180 D2 grew this tuple from 35 to 39 — `artifactMeta`, `board`,
- *  `moveOutcome` and `task`, the four keys the merged crate's seven task arms
- *  emit (`task_tools.rs:164,168,213,229,370,460`). That is a live wire change
+ *  `moveOutcome` and `task`, the four keys the seven board/artifact verbs emit.
+ *  Those arms live in the DESKTOP's `agent/host_tools/exec.rs` since ADR 0102 /
+ *  issue #183 D1 (the crate's copy was deleted in F3); cited by function below,
+ *  never by line. That is a live wire change
  *  RECORDED here, not a silent edit: each key also gained a Part-2c reason and a
- *  Part-3 fixture group, which is the sanctioned shape (the `calls` precedent). */
+ *  Part-3 fixture group, which is the sanctioned shape (the `calls` precedent).
+ *
+ *  The mark-done node signal grew it from 39 to 40 — `advanceAdvice`, the launch
+ *  instruction `mark_done` answers with, emitted by the DESKTOP's
+ *  `agent/host_tools/exec/session.rs` (`to_details("advanceAdvice", &advice)`). Same
+ *  sanctioned shape as the D2 four and as `calls`: a Part-2c reason AND a Part-3
+ *  fixture group spelling all TEN wire keys, landed in the same commit as the
+ *  producer. What is NOT the same, and is recorded rather than smoothed over: the
+ *  D2 four entered this list because a person was enumerating producers; this one
+ *  entered because a reviewer noticed the producer had already shipped without it.
+ *  No guard in this file would have noticed. See §THE HOLE THIS ENTRY EXPOSES. */
 type FrozenProducerTuple = readonly [
-  "artifactMeta", "board", "bytes", "calls", "cancelled", "command", "customInput",
-  "description", "diff", "dir", "entries", "error", "exitCode", "extractor", "lines",
-  "matches", "moveOutcome", "occurrences", "operation", "path", "provider", "reason",
-  "renderer", "rendererNote", "responseId", "resultCount", "results", "scope",
-  "skill", "skills", "status", "stderr", "stdout", "task", "title", "todos",
-  "truncated", "url", "wordCount",
+  "advanceAdvice", "artifactMeta", "board", "bytes", "calls", "cancelled", "command",
+  "customInput", "description", "diff", "dir", "entries", "error", "exitCode",
+  "extractor", "lines", "matches", "moveOutcome", "occurrences", "operation", "path",
+  "provider", "reason", "renderer", "rendererNote", "responseId", "resultCount",
+  "results", "scope", "skill", "skills", "status", "stderr", "stdout", "task",
+  "title", "todos", "truncated", "url", "wordCount",
 ];
 
 type AssertEqual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -212,10 +290,10 @@ const FROZEN_TUPLE_PIN: AssertEqual<typeof PRODUCER_KEYS, FrozenProducerTuple> =
 //
 //   • the TOOL-RESULT frame — `{content, details}` (`result.content`,
 //     `result.details`). Not part of the `details` vocabulary; it is the frame
-//     AROUND it. Kept in its own column so the 25-field union stays clean.
+//     AROUND it. Kept in its own column so the 26-field union stays clean.
 //   • the DETAILS frame — the envelope the producers emit, and one of its
 //     per-subagent ENTRIES (`details.progress[i]`, `details.results[i]`). Reads
-//     here are what the 25-field reader union enumerates.
+//     here are what the 26-field reader union enumerates.
 //   • the RAW-INPUT frame — the tool call's own `rawInput` (`summarizeToolCall`).
 //     Its field names (`command`, `path`, `url`, `operation`, …) collide with
 //     producer keys while being a DIFFERENT frame, so they are never counted as
@@ -235,7 +313,7 @@ const CARD = "src/components/SubagentDelegatingCard.tsx";
 
 /** One named reader: the file that owns it, and the accessor idioms to collect.
  *  `envelope` collects reads of the DETAILS frame / its entries — the columns the
- *  25-field union enumerates. `resultFrame` and `inputFrame` are the other two
+ *  26-field union enumerates. `resultFrame` and `inputFrame` are the other two
  *  frames, collected so the "did this reader contribute anything at all" guard can
  *  be answered honestly for a reader that legitimately reads no `details` field. */
 type ReaderSpec = {
@@ -345,6 +423,29 @@ const CODEMODE_CARD_EVIDENCE = {
   prefixes: ["(?<![\\w$.])details"],
 };
 
+/** The `ToolCallCard` header's `details` read — the Search engine that answered
+ *  a `web_search`, rendered as the row's trailing-metadata badge.
+ *
+ *  Its own evidence region for the reason `CODEMODE_CARD_EVIDENCE` states: the
+ *  `READERS` walk matches `function <name>(` and the badge is rendered by a
+ *  COMPONENT (`ToolCallCardHeader`), which cannot join `READERS`. The read
+ *  itself sits one level down, in `searchProviderOf` — the exported reader the
+ *  header calls — so the region is that function's declaration region in
+ *  `toolOutput.ts` and the pair below is labelled with the function's name,
+ *  which is the thing the region actually corroborates.
+ *
+ *  The prefix collects `details`-accessed keys ONLY, and the lookbehind keeps
+ *  `result.details` (the TOOL-RESULT frame, not the details frame) out of the
+ *  collection, exactly as `failureText`'s does. Over this region that captures
+ *  the ONE frame key `provider` — nothing else in the function touches
+ *  `details.`. */
+const TOOL_CALL_CARD_EVIDENCE = {
+  file: TOOL_OUTPUT,
+  from: "export function searchProviderOf(",
+  to: "export function failureText(",
+  prefixes: ["(?<![\\w$.])details"],
+};
+
 /** One declaration region: from the named declaration to the NEXT top-level one.
  *  Cheaper and steadier than brace-matching, and it cannot bleed into a sibling
  *  function — which matters, because a bleed would credit a reader with keys it
@@ -438,13 +539,28 @@ const CODEMODE_CARD_READS = new Set(
   [...collect(codemodeCardSource.slice(codemodeCardFrom, codemodeCardTo), CODEMODE_CARD_EVIDENCE.prefixes)].sort(),
 );
 
+const toolCallCardSource = stripJsComments(readFileSync(TOOL_CALL_CARD_EVIDENCE.file, "utf8"));
+const toolCallCardFrom = toolCallCardSource.indexOf(TOOL_CALL_CARD_EVIDENCE.from);
+const toolCallCardTo = toolCallCardSource.indexOf(TOOL_CALL_CARD_EVIDENCE.to, toolCallCardFrom);
+if (toolCallCardFrom < 0 || toolCallCardTo < 0) {
+  throw new Error(
+    `the tool-call-card evidence region is BLIND: could not locate "${TOOL_CALL_CARD_EVIDENCE.from}" .. ` +
+      `"${TOOL_CALL_CARD_EVIDENCE.to}" in ${TOOL_CALL_CARD_EVIDENCE.file} — the search-provider reader was renamed, ` +
+      `so the \`details.provider\` read the registry credits the ToolCallCard header with is unverified`,
+  );
+}
+const TOOL_CALL_CARD_READS = new Set(
+  [...collect(toolCallCardSource.slice(toolCallCardFrom, toolCallCardTo), TOOL_CALL_CARD_EVIDENCE.prefixes)].sort(),
+);
+
 /** Everything the readers read off the DETAILS frame or its entries — the set the
- *  25-field union must account for. Both cards' reads are included: they are live
+ *  26-field union must account for. Both cards' reads are included: they are live
  *  production code, and excluding them would understate the reader side. */
 const READER_ENVELOPE_KEYS = new Set<string>([
   ...walk.flatMap((row) => row.envelope),
   ...CARD_READS,
   ...CODEMODE_CARD_READS,
+  ...TOOL_CALL_CARD_READS,
 ]);
 
 /** Part 2a — the LIVE reader reads, as `reader → key` pairs the walk must find.
@@ -474,6 +590,12 @@ const LIVE_READER_READS: readonly string[] = [
   // name on the TS side: the `CodemodeCard`'s row derivation reads
   // `details.calls` and nothing else off the details frame.
   "CodemodeCard → calls",
+  // `provider` — emitted by web_search (web/tools.rs:183) and read by name on
+  // the TS side: `searchProviderOf` reads `details.provider` and nothing else
+  // off the details frame, and its only consumer is the `ToolCallCard` header's
+  // trailing-metadata badge (which is why the read is credited to the reader
+  // the region brackets, not to the component).
+  "searchProviderOf → provider",
 ];
 
 /** Part 2b — the LEGACY ENVELOPE. Exactly the fields the TS reader reads that NO
@@ -519,7 +641,7 @@ const LEGACY_ENVELOPE_FIELDS: readonly { key: string; why: string }[] = [
  *  WHOLE, never as new keys"), so they are NOT members of
  *  `LEGACY_ENVELOPE_FIELDS` — that list stays the 5 container-level keys. They
  *  still need a column of their own, because the third column is what makes the
- *  25-field union partition cleanly: without it, 15 real reads sit in neither
+ *  26-field union partition cleanly: without it, 15 real reads sit in neither
  *  annotated list and the "no unattached field" guard would have nothing to check
  *  them against.
  *
@@ -544,21 +666,24 @@ const ENVELOPE_ENTRY_FIELDS: readonly { key: string; container: string; why: str
   { key: "toolCount", container: "progress", why: "the tool-count fallback when the transcript carries no tool-call rows (:349)" },
 ];
 
-/** Part 2b — the 25-field reader union (the grounding report's §3c list, plus
- *  `calls` — the codemode nested-call list the `CodemodeCard` reads). Every
+/** Part 2b — the 26-field reader union (the grounding report's §3c list, plus
+ *  `calls` — the codemode nested-call list the `CodemodeCard` reads — plus
+ *  `provider`, the Search engine a `web_search` answered with, which the
+ *  `ToolCallCard` header now names through `searchProviderOf`). Every
  *  member is read by a named reader or by the card's live chain — the assertion
  *  below proves it mechanically instead of trusting the transcription.
  *
- *  NOT one flat "legacy" bucket: `error`, `status`, `exitCode`, `results` and
- *  `calls` are LIVE producer keys the reader ALSO reads (the spanning keys), and
- *  the remaining 20 are envelope-only (25 − 5). The dual annotation lives in
- *  Part 2c's set difference; nothing here carries a naive "TS-only" flag. */
+ *  NOT one flat "legacy" bucket: `error`, `status`, `exitCode`, `results`,
+ *  `calls` and `provider` are LIVE producer keys the reader ALSO reads (the
+ *  spanning keys), and the remaining 20 are envelope-only (26 − 6). The dual
+ *  annotation lives in Part 2c's set difference; nothing here carries a naive
+ *  "TS-only" flag. */
 const READER_UNION_FIELDS = [
   "error", "agent", "task", "status", "model", "currentTool", "currentToolArgs",
   "currentToolStartedAt", "toolCalls", "recentOutput", "output", "progress",
   "results", "childSessionId", "exitCode", "finalOutput", "usage",
   "progressSummary", "tokens", "percent", "contextPercent", "cost", "calls",
-  "durationMs", "toolCount",
+  "durationMs", "toolCount", "provider",
 ] as const;
 
 /** The entry-field spellings, as a literal tuple.
@@ -587,8 +712,9 @@ const ENVELOPE_ENTRY_KEYS = [
  *
  *  `task` (issue #180 D2) is exactly that case, and the reason this is derived
  *  rather than hand-partitioned. The task tools emit `details.task` — a Task-board
- *  ROW (`task_tools.rs`'s `json!({ "task": t })` in `exec_get_task` and in
- *  `row_result`) — while the subagent card reads `task` off a `results[i]` /
+ *  ROW (`agent/host_tools/exec.rs`'s `to_details("task", …)`, reached from
+ *  `get_task`'s `TaskDetail` arm and from the shared `row_result` helper) — while
+ *  the subagent card reads `task` off a `results[i]` /
  *  `progress[i]` ENTRY as that subagent's task description. Same spelling, two
  *  frames, two meanings: the collision `title`, `reason` and `path` already
  *  document for the RAW-INPUT frame, one level deeper. Counting it as spanning
@@ -614,11 +740,20 @@ const ENVELOPE_READER_FIELDS: readonly EnvelopeReaderField[] =
  *  per key — and the reason is part of the assertion: an anonymous allowance is not
  *  enough to let a key through.
  *
- *  Every reason shares one true mechanism (and says which emitter owns the key):
- *  a non-`subagent` tool's `details` reaches the screen through
+ *  Almost every reason shares one true mechanism (and says which emitter owns the
+ *  key): a non-`subagent` tool's `details` reaches the screen through
  *  `normalizeToolOutput`'s JSON dump, so the key is DISPLAYED as opaque text while
  *  no TS code ever names it. That is a real consumer — it is why "unread" is not
- *  "deletable" — and it is exactly the distinction the registry has to keep. */
+ *  "deletable" — and it is exactly the distinction the registry has to keep.
+ *
+ *  ONE row does not share it, and says so: `advanceAdvice` is consumed, from a tool
+ *  result's `rawOutput`, by a caller outside the two files this walk opens. "The walk
+ *  cannot see it" and "nothing reads it" are different claims and the table must not
+ *  collapse them — a reason that borrowed the dump sentence to satisfy the length
+ *  check would be the looks-configured-does-nothing shape written into the very
+ *  column that is supposed to catch it. So the rule the row above states is "no
+ *  accessor in `READERS` names it", not "nothing reads it", and where the two differ
+ *  the reason says which. */
 /** The producer keys that are NOT spanning, computed by the TYPE system as the
  *  same set difference the runtime assertion computes: `Extract` is the type-level
  *  intersection of the two literal unions (the spanning keys) and `Exclude` removes
@@ -631,9 +766,10 @@ const ENVELOPE_READER_FIELDS: readonly EnvelopeReaderField[] =
 type UnreadProducerKey = Exclude<ProducerKey, Extract<ProducerKey, (typeof ENVELOPE_READER_FIELDS)[number]>>;
 
 const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
+  advanceAdvice: "mark_done (agent/host_tools/exec/session.rs, the `to_details(\"advanceAdvice\", …)` arm) — the launch instruction {advance,stop,destination,reason,maxSteps,ceilingUsd,taskId,spacePath,alreadyLaunched}. UNREAD BY THIS WALK, WHICH IS NOT THE SAME AS UNREAD: the value IS consumed, but from a tool result's `rawOutput` (the transcript frame), and no function in `READERS` — `toolOutput.ts` / `subagentActivity.ts`, the two files this walk opens — names the key, so there is no accessor for the census to find and no envelope-frame field to add to the 26-field union. Entering it as `LIVE_READER_READS` would assert a reader the walk cannot corroborate, which is the lie this table exists to prevent, so it is annotated here on the `moveOutcome`/`task`/`board` precedent instead",
   bytes: "write (fs_tools.rs:121) — shown only inside normalizeToolOutput's JSON dump; the header reads rawInput.path, not details.bytes",
-  artifactMeta: "write_artifact (task_tools.rs:460) — the D2 task seam's write answer {key,updatedAt,bytes}; no TS card names it, so it rides normalizeToolOutput's JSON dump. D2 deliberately ships NO reader: the artifact chip list comes from the board's `artifactKeys`, not from a tool result",
-  board: "list_board (task_tools.rs:164,168) — the D2 task seam's row payload `[{spacePath,number,title,stageSlug,artifactKeys,…}]`; the board UI renders `get_board`, never a tool result, so the rows are dumped as opaque text",
+  artifactMeta: "write_artifact (agent/host_tools/exec.rs, the `artifactMeta` envelope) — the host tool's write answer {key,updatedAt,bytes}; no TS card names it, so it rides normalizeToolOutput's JSON dump. D2 deliberately ships NO reader: the artifact chip list comes from the board's `artifactKeys`, not from a tool result",
+  board: "list_board (agent/host_tools/exec.rs — both the empty-board and the populated arm) — the host tool's row payload `[{spacePath,number,title,stageSlug,artifactKeys,…}]`; the board UI renders `get_board`, never a tool result, so the rows are dumped as opaque text",
   cancelled: "bash (bash.rs:427) — the cancelled fact is carried to the UI by the tool-call status, not by a details read",
   command: "bash/sudo (bash.rs, interactive/mod.rs sudo arms) — the header's `command` comes from RAW INPUT (summarizeToolCall), a different frame; details.command is dumped, never named",
   customInput: "ask (harness/ask.rs:336-340) — always serialised null; the answer card reads the ask REQUEST payload, not the result details",
@@ -644,11 +780,10 @@ const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
   extractor: "fetch_content (web/tools.rs:304-311) — provenance, dumped with the rest of the envelope",
   lines: "read (fs_tools.rs:49,67) — the line range the header shows comes from RAW INPUT offset/limit (readLineRange), not from details.lines",
   matches: "find/grep (search.rs:130,182,403) and get_search_content (web/tools.rs:408,421) — the matches are the content text; the count is dumped",
-  moveOutcome: "move_task (task_tools.rs:370) — the D2 task seam's move answer {toStage,onEnter,note}; `onEnter` is opaque to the crate and the desktop's boost note rides the separate `moveTask` COMMAND return (store/tasks.ts's boostNotes), never a tool result, so this copy is dumped",
+  moveOutcome: "move_task (agent/host_tools/exec.rs, the `moveOutcome` envelope) — the host tool's move answer {toStage,onEnter,note}; `onEnter` is opaque to its producer and the desktop's boost note rides the separate `moveTask` COMMAND return (store/tasks.ts's boostNotes), never a tool result, so this copy is dumped",
   occurrences: "edit (fs_tools.rs:183) — dumped; the editChangeStat chip is computed from RAW INPUT edits",
   operation: "manage_todo_list (interactive/mod.rs:227,243,310,349) — the header's `operation` comes from RAW INPUT; the Checklist reads the separate todos_update push",
   path: "read/write/edit/ls/read_skill (fs_tools.rs, skills.rs:196) — the header's `path` comes from RAW INPUT (summarizeToolCall/fileSummaries); details.path is dumped",
-  provider: "web_search (web/tools.rs:183) — provenance, dumped",
   reason: "sudo_exec (interactive/mod.rs sudo arms) — the modal already showed the reason at prompt time; the result's copy is dumped. NOTE the name collision: summarizeToolCall's `reason` reads the COMPACTION card's rawInput, a different frame",
   renderer: "fetch_content (web/tools.rs:315, optional) — dumped",
   rendererNote: "fetch_content (web/tools.rs:318, optional) — dumped",
@@ -657,7 +792,7 @@ const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
   scope: "read_skill (skills.rs:162) — provenance, dumped",
   skill: "read_skill (skills.rs:162,196) — the header's skill name comes from RAW INPUT `name`",
   skills: "list_skills (skills.rs:54,65) — a count; the catalog is the content text",
-  task: "get_task / create_task / edit_task (task_tools.rs:213,229) — the D2 task seam's ROW payload on the details ENVELOPE, dumped. NOTE the frame collision this row exists to name: the reader union's `task` is read off a subagent `results[i]` / `progress[i]` ENTRY (the subagent's task description) — a nested frame, which the file's nesting rule charges to its CONTAINER, not to a key. Same spelling, different frame, different meaning, so this producer key is unread and NOT spanning; see `ENVELOPE_READER_FIELDS`",
+  task: "get_task / create_task / edit_task (agent/host_tools/exec.rs — `get_task`'s `TaskDetail` arm and the `row_result` helper the two write verbs share) — the host tool's ROW payload on the details ENVELOPE, dumped. NOTE the frame collision this row exists to name: the reader union's `task` is read off a subagent `results[i]` / `progress[i]` ENTRY (the subagent's task description) — a nested frame, which the file's nesting rule charges to its CONTAINER, not to a key. Same spelling, different frame, different meaning, so this producer key is unread and NOT spanning; see `ENVELOPE_READER_FIELDS`",
   stderr: "sudo_exec (interactive/mod.rs sudo arms) — the failure text comes from details.error (failureText) or the content text, never from details.stderr",
   stdout: "sudo_exec (interactive/mod.rs sudo arms) — success puts the scrubbed stdout in content[0].text; the details copy is dumped",
   title: "fetch_content (web/tools.rs:304-311) — dumped (and NOT the tool-call `title`, which is the tool name: a different frame and a different meaning)",
@@ -694,14 +829,14 @@ describe("Part 1 — the frozen producer list (the contract task08 copies)", () 
     expect(new Set(PRODUCER_KEYS).size).toBe(PRODUCER_KEYS.length);
   });
 
-  it("PRODUCER_KEYS' as-const TYPE is exactly the frozen 39-name tuple (vacuity guard 3)", () => {
+  it("PRODUCER_KEYS' as-const TYPE is exactly the frozen 40-name tuple (vacuity guard 3)", () => {
     // `FROZEN_TUPLE_PIN` is typed `true` only while the const's type matches the
     // frozen tuple — a deleted/added/reordered key or a collapse to `string[]`
     // fails `pnpm build` before this line ever runs. The runtime reads below pin the
     // LENGTH, so a list that shrank to something the tuple alias does not describe
     // cannot pass by being merely non-empty.
     expect(FROZEN_TUPLE_PIN).toBe(true);
-    expect(PRODUCER_KEYS.length).toBe(39);
+    expect(PRODUCER_KEYS.length).toBe(40);
     expect([...PRODUCER_KEYS].sort()).toEqual([...PRODUCER_KEYS]);
   });
 });
@@ -744,13 +879,13 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     expect(undeclared).toEqual([]);
   });
 
-  it("every field of the 25-field union is actually read (the union has no invented member)", () => {
+  it("every field of the 26-field union is actually read (the union has no invented member)", () => {
     const unread = READER_UNION_FIELDS.filter(
       (k) => !READER_ENVELOPE_KEYS.has(k) && !CARD_READS.has(k),
     );
     expect(unread).toEqual([]);
-    expect(READER_UNION_FIELDS.length).toBe(25);
-    expect(new Set(READER_UNION_FIELDS).size).toBe(25);
+    expect(READER_UNION_FIELDS.length).toBe(26);
+    expect(new Set(READER_UNION_FIELDS).size).toBe(26);
   });
 
   it("Part 2a: every enumerated LIVE reader read is still a real read", () => {
@@ -766,6 +901,7 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
       ...walk.flatMap((row) => row.envelope.map((k) => `${row.reader} → ${k}`)),
       ...cardPairs("SubagentDelegatingCard", CARD_READS),
       ...cardPairs("CodemodeCard", CODEMODE_CARD_READS),
+      ...cardPairs("searchProviderOf", TOOL_CALL_CARD_READS),
     ]);
     const missing = LIVE_READER_READS.filter((pair) => !found.has(pair));
     expect(missing).toEqual([]);
@@ -808,11 +944,11 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     expect(entryReasonless).toEqual([]);
   });
 
-  it("the three reader columns partition the 25-field union EXACTLY (no key in two columns, none in none)", () => {
+  it("the three reader columns partition the 26-field union EXACTLY (no key in two columns, none in none)", () => {
     // The registry's shape, stated as a fact: a reader field is either a LIVE
     // producer key the reader also reads (spanning), a container-level legacy
     // envelope field, or a field nested inside one of those containers. Three
-    // columns, disjoint, and their union is the whole 25 — which is what makes the
+    // columns, disjoint, and their union is the whole 26 — which is what makes the
     // lists auditable instead of three overlapping prose lists.
     const legacyKeys = LEGACY_ENVELOPE_FIELDS.map((f) => f.key);
     const entryKeys = ENVELOPE_ENTRY_FIELDS.map((f) => f.key);
@@ -868,12 +1004,19 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     const annotated = Object.keys(UNREAD_BY_NAME_REASONS).sort();
     expect(exceptions).toEqual(annotated);
 
-    // The five spanning keys (`calls`, `error`, `exitCode`, `results`, `status`)
-    // are live producer keys the reader ALSO reads, so they must NOT be in the
-    // exception list — that is the whole difference between this table and a
+    // The six spanning keys (`calls`, `error`, `exitCode`, `provider`, `results`,
+    // `status`) are live producer keys the reader ALSO reads, so they must NOT be
+    // in the exception list — that is the whole difference between this table and a
     // naive "TS-only-by-name" bucket. The literal is in the derive's SORTED order
     // (`SPANNING_KEYS` ends in `.sort()`), not append-last.
-    expect(SPANNING_KEYS).toEqual(["calls", "error", "exitCode", "results", "status"]);
+    expect(SPANNING_KEYS).toEqual([
+      "calls",
+      "error",
+      "exitCode",
+      "provider",
+      "results",
+      "status",
+    ]);
     for (const key of SPANNING_KEYS) expect(annotated).not.toContain(key);
 
     const reasonless = annotated.filter((k) => (reasonFor(k) ?? "").trim().length < 20);
@@ -901,6 +1044,7 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     console.info("[toolDetailsRegistry] details-frame reads:\n  " + report.join("\n  "));
     console.info("[toolDetailsRegistry] card envelope reads: [" + [...CARD_READS].sort().join(", ") + "]");
     console.info("[toolDetailsRegistry] codemode card reads: [" + [...CODEMODE_CARD_READS].sort().join(", ") + "]");
+    console.info("[toolDetailsRegistry] search-provider reader reads: [" + [...TOOL_CALL_CARD_READS].sort().join(", ") + "]");
     expect(report.length).toBe(READERS.length);
   });
 });
@@ -1066,8 +1210,25 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     payload: { skill: "test-driven-development", path: "references/red-green.md" },
   },
   {
+    // TWO producers now stand behind this shape, and the provenance register says so.
+    // `specstream_search_inner` (`agent/host_tools/exec/search.rs`, the arm that
+    // inserts `provider` and `resultCount` into `to_details("results", …)`) emits the
+    // SAME frame with ONE key missing — EXACTLY `provider`, `resultCount`, `results`,
+    // and NO `responseId`, because this process cannot back a cache handle a later
+    // `get_search_content` could resolve. It is deliberately FOLDED INTO this group
+    // rather than given its own: its keys are a subset of a group already pinned here,
+    // so a second group adds no fixture-side coverage (the guards below compare a
+    // fixture's key set to its own `registerKeys` and require every `PRODUCER_KEYS`
+    // key to appear in ≥1 group — both are already satisfied), while a near-identical
+    // twin would double the drift surface for a frame no reader treats differently.
+    // The new producer's exact key set is pinned Rust-side by the
+    // `vec!["provider", "resultCount", "results"]` assertion in
+    // `agent/host_tools/tests/search.rs`.
     group: "{responseId, provider, resultCount, results} — web_search",
-    emittedBy: ["web/tools.rs:183"],
+    emittedBy: [
+      "web/tools.rs — `exec_web_search` (the `Ok(outcome)` arm's `details`)",
+      "agent/host_tools/exec/search.rs — `specstream_search_inner` (the three-key subset: `provider`, `resultCount`, `results`)",
+    ],
     registerKeys: ["responseId", "provider", "resultCount", "results"],
     payload: {
       responseId: "resp_01",
@@ -1171,14 +1332,14 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
   // Four keys the seven task tools add, shaped off the MERGED crate's DTOs (each
   // `#[serde(rename_all = "camelCase")]`), not off the plan's prose. `get_artifact`
   // is deliberately absent: it emits NO `details` on either arm, because the
-  // markdown would then exist twice in one result (`task_tools.rs`'s own comment
+  // markdown would then exist twice in one result (`exec.rs`'s own comment
   // at :407) — so there is no group to register for it, and inventing one would be
   // the ghost key the vacuity guards exist to catch.
   {
     group: "{board} — list_board (the row payload, keys-only artifacts)",
     emittedBy: [
-      "task_tools.rs:164 (the empty-board arm — `details` still rides)",
-      "task_tools.rs:168 (the populated arm)",
+      "agent/host_tools/exec.rs — `list_board`'s empty-board arm (`details` still rides)",
+      "agent/host_tools/exec.rs — `list_board`'s populated arm",
     ],
     registerKeys: ["board"],
     payload: {
@@ -1195,6 +1356,11 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
           createdAt: 1,
           updatedAt: 2,
           artifactKeys: ["research", "spec"],
+          // ADR 0124: `archived` is DERIVED in the Rust read (`stage_slug = 'archive'`),
+          // so it is a real column-backed key on every row and serde always emits it.
+          // `false` is the honest value for a `doing` card. The key order matches
+          // `shape.rs`'s `expected(&[…])` list, which is the wire's serialisation order.
+          archived: false,
         },
       ],
     },
@@ -1202,8 +1368,8 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
   {
     group: "{task} — get_task / create_task / edit_task (the row payload)",
     emittedBy: [
-      "task_tools.rs:213 (get_task's Some arm — the TaskDetail shape, with artifactKeys)",
-      "task_tools.rs:229 (row_result, shared by create_task and edit_task — the TaskRow shape, WITHOUT artifactKeys)",
+      "agent/host_tools/exec.rs — `get_task`'s Some arm (the TaskDetail shape, with artifactKeys)",
+      "agent/host_tools/exec.rs — `row_result`, shared by `create_task` and `edit_task` (the TaskRow shape, WITHOUT artifactKeys)",
     ],
     registerKeys: ["task"],
     payload: {
@@ -1223,12 +1389,18 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
         createdAt: 1,
         updatedAt: 2,
         artifactKeys: [],
+        // The twelfth key, same as the `board` row above and for the same reason
+        // (ADR 0124: derived from `stage_slug`, always emitted). The narrower arm the
+        // comment above names — the write verbs' `TaskRow` — is this SAME list MINUS
+        // `artifactKeys`, so `archived` rides in BOTH arms; `shape.rs` pins the
+        // narrower set at eleven keys including it.
+        archived: false,
       },
     },
   },
   {
     group: "{moveOutcome} — move_task (the opaque onEnter, all three arms present)",
-    emittedBy: ["task_tools.rs:370"],
+    emittedBy: ["agent/host_tools/exec.rs — `move_task` (the `MoveToolOutcome` mapping, where the lossy-twin rule is enforced)"],
     registerKeys: ["moveOutcome"],
     payload: {
       // `onEnter` is OPAQUE to the crate (the boost it names needs the desktop's
@@ -1239,13 +1411,76 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
   },
   {
     group: "{artifactMeta} — write_artifact (meta only, never the markdown back)",
-    emittedBy: ["task_tools.rs:460"],
+    emittedBy: ["agent/host_tools/exec.rs — `write_artifact` (meta only, never the markdown back)"],
     registerKeys: ["artifactMeta"],
     payload: {
       // `bytes` here is NESTED inside `artifactMeta` and counts against that whole
       // key, never as the top-level `bytes` the fs `write` arm emits — the same
       // nesting rule that charges `usage.input` to `usage`.
       artifactMeta: { key: "spec", updatedAt: 1700000000000, bytes: 2048 },
+    },
+  },
+  {
+    group: "{advanceAdvice} — mark_done (the launch instruction, the advancing arm)",
+    emittedBy: [
+      "agent/host_tools/exec/session.rs — `mark_done` (the `to_details(\"advanceAdvice\", &advice)` arm; the payload is `storage::AdvanceAdvice` serialised verbatim by `src-tauri/src/storage/db/advise.rs`'s single decider)",
+    ],
+    registerKeys: ["advanceAdvice"],
+    payload: {
+      // THE ADVANCING ARM, because it is the WIDER of the two: `advance: true`
+      // carries a whole destination row, and every other arm is this same TEN keys
+      // with `destination: null` — serde emits the key either way, so the key SET is
+      // arm-invariant and one fixture pins it. `stop` is likewise PRESENT and `null`
+      // here; unlike `AdvanceVerdict`, a `null` stop does NOT mean `advance` (the
+      // Session-shaped refusals have no `ChainStop` spelling), which is exactly why
+      // this payload carries a `reason` the caller branches on instead.
+      //
+      // The nested `destination` is a whole `StageRow` — all TWELVE keys the
+      // `StageDto` mirror declares — and that is load-bearing, not decoration: ADR
+      // 0098's rule is that the Skill a launch loads, the label a sentence names and
+      // the prompt it prepends all come from the ONE row, so a launch works with no
+      // board slice mounted. `nextOutcomes` is `null` (no edge carries a label, so
+      // selection takes the head of `nextSlugs`), and `promptPrefix` is `null` (the
+      // ONLY spelling of "no extra prompt" — `Some("")` is a value a person typed).
+      //
+      // The Rust half of this agreement is pinned by
+      // `agent::host_tools::tests::shape::every_details_payload_key_set_matches_the_frozen_frontend_fixtures`,
+      // which asserts the live payload's EXACT key set against these ten names.
+      //
+      // `startsNothing` is the tenth and it is the key the frontend's own guard is
+      // written against: `advanceAdvice.ts`'s `isAdvanceAdvice` refuses a payload that
+      // lacks it, precisely because `destinationOf` computes `launches:
+      // !advice.startsNothing` and `!undefined` is `true` — a payload that lost the
+      // field would launch a Session inside the Archive. `false` is the ordinary value
+      // and the honest one here: `doing` is an ordinary column and an ordinary column
+      // starts work when a card lands in it. `shape.rs` asserts the same `false`
+      // against the live payload. The `true` arm is a destination in the Archive, which
+      // is `mapping.rs`'s pin.
+      advanceAdvice: {
+        advance: true,
+        stop: null,
+        destination: {
+          spacePath: "/w/alpha",
+          slug: "doing",
+          label: "Doing",
+          sortOrder: 1,
+          onEnter: "fresh",
+          onEnterSkill: "research",
+          nextSlugs: ["review", "done"],
+          auto: true,
+          promptPrefix: null,
+          positionX: null,
+          positionY: null,
+          nextOutcomes: null,
+        },
+        reason: "advanced",
+        maxSteps: 20,
+        ceilingUsd: 10,
+        taskId: "tsk_1a2b",
+        spacePath: "/w/alpha",
+        alreadyLaunched: false,
+        startsNothing: false,
+      },
     },
   },
 ];

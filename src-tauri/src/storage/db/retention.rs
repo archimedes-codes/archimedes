@@ -84,8 +84,18 @@ pub struct PrunedCounts {
 /// closed child from a long-running one by `created_at` alone, which is the only
 /// liveness proxy the `sessions` table offers. Why not larger: the measured
 /// database this design answers holds 2,042 MB of unreachable transcript, and a
-/// longer bound defers all of it. Not a settings key — see the module header's
-/// note on `Settings` being crate-owned behind a version pin.
+/// longer bound defers all of it. Still not a settings key, and no longer for a
+/// cost reason: `Settings` lives in this repo now (`config::settings_types`), so a
+/// new key is one desktop commit and the "crate-owned behind a version pin" argument
+/// a previous version of this sentence gave is FALSE. It stays a `const` because both
+/// bounds above are correctness bounds, not preferences — the in-memory batch
+/// buffer's flush window and the `created_at` liveness proxy each break at an age a
+/// person chose. (RECORDING A FIX, not a change: the sentence this replaces pointed at
+/// "the module header's note on `Settings` being crate-owned behind a version pin".
+/// No such note exists in this file's header or in `storage/db/mod.rs` — the only
+/// `Settings` mention in either file was the dangling sentence itself. **The pointer
+/// was already dangling before this edit.**) Converting the `const` into a key is out
+/// of scope; this task changes no code in this file.
 pub const MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// How much free space a database must be sitting on before

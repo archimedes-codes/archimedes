@@ -14,6 +14,16 @@
 //! (`stages`) and two unmatched test names — plus `open`, which mirrors the
 //! `mod.rs` parent and is the documented shape above, not a deviation.
 //!
+//! A SECOND PRODUCTION SIBLING IS NOW MIRRORED BY A TRIO, on the same subject-split
+//! rule and for the same reason `stages` was: `db/advise.rs` is ONE file, its test child
+//! passed ADR 0112's 1,000-code-line gate at 1,042, and the sanctioned answer to that red
+//! is a subject split. [`advise`] keeps the arms and their order, [`advise_cost`] the
+//! settled-cost bank, [`advise_outcome`] the edge the model chose. So the name-set diff
+//! unmatched production name, and now shows FOUR unmatched test names beyond `open`
+//! (`stage_lifecycle`, `stage_setters`, `advise_cost`, `advise_outcome`) against the one
+//! unmatched production name, and the nine fixtures the advise trio shares live in
+//! [`support`] because more than one child reads them.
+//!
 //! `db/stages.rs` is ONE production file, and ADR 0113 governs exactly that case —
 //! "Where production is **one** file, the test children are named by subject and
 //! there is nothing to mirror file-for-file", with `commands/tasks/tests/` (one
@@ -26,6 +36,14 @@
 //! straddle it and where they landed, and carry the poisoned-mutex rationale for
 //! the sites they hold or do not hold.
 
+// ONE TEST CHILD CARRIES A TEST NAMED FOR ANOTHER SUBJECT'S PAYLOAD, and it is a
+// placement correction rather than a new exception to the mirror rule:
+// `the_task_card_view_wire_keys_are_frozen` used to live in [`board`]. It never read
+// a board — it hand-builds a `TaskCardView` and asks `serde_json` what keys come out,
+// which is a shape question about three types declared in `db/rows.rs`, the exact
+// subject of [`rows`]. It moved when `board.rs` passed its size ratchet, because the
+// sanctioned answer to that red is a subject split and not a threshold bump.
+//
 // `support` is declared FIRST, and the `#[macro_use]` attribute is what makes the
 // order matter. It is NOT needed by anything inside `support.rs`: the
 // `SCHEMA_WITHOUT_*` / `SCHEMA_PRE_TASK_BOARD_CONFIG` fixtures are built by
@@ -45,8 +63,26 @@
 mod support;
 
 mod artifacts;
+// The single decider's arm order is this file's central subject, so it mirrors its
+// own production sibling. TWO siblings join it by SUBJECT, not by file: ADR 0112's
+// 1,000-code-line test gate reddened `advise.rs` at 1,042, and `advise.rs` split the
+// way `stages.rs` once did into `stage_lifecycle` + `stage_setters` — `advise_cost`
+// owns the settled-cost bank and the ceiling's accumulation, `advise_outcome` owns the
+// edge the model chose and the two doors' agreement on it. Each header states its own
+// boundary and which tests straddle it.
+mod advise;
+mod advise_cost;
+mod advise_outcome;
+// The Archive is its own production sibling (`db/archive.rs`), so it gets its own same-named
+// child — the mirror rule names the file, not the verb. Its subject is the ONE slug a slug may
+// name (ADR 0124): the fixture column the seed inserts on every board read, the derived `archived`
+// read, and the two storage-side refusals that keep the fixture standing.
+mod archive;
 mod auto_guards;
 mod board;
+// The forward-reachability BFS (D8/D15) has its own child because its production
+// sibling is its own file — the mirror rule names the file, not the verb.
+mod edges;
 mod messages;
 mod migrations;
 mod open;
@@ -54,6 +90,13 @@ mod parent_link;
 mod retention;
 mod rows;
 mod seams;
+// The desktop-owned Search-provider key store is its own production sibling
+// (`db/search_providers.rs`), so it gets its own same-named child (ADR 0113's
+// mirror rule names the file, not the verb).
+mod search_providers;
+// The session→card read (D16) is its own child because its production sibling is
+// its own file — the mirror rule names the file, not the verb.
+mod session_card;
 mod sessions;
 mod spaces;
 // The two SUBJECT children that replaced `stages.rs` — see the header above for

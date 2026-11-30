@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { nextStepOf, nextStepSlugs } from "./workflowGraph";
+import { ARCHIVE_STAGE_SLUG } from "./archiveStage";
 import type { StageDto, StageWithTasks } from "./tauri";
 
 /**
@@ -181,5 +182,113 @@ describe("nextStepOf — the primary next step as a launch destination", () => {
 
   it("yields NOTHING for a board that was never loaded", () => {
     expect(nextStepOf(undefined, stage())).toBeUndefined();
+  });
+});
+
+describe("nextStepOf — the Archive is never a launch destination", () => {
+  // ADR 0124's headline is "the Archive starts nothing", and the hand-clicked door
+  // (the card's pill, the detail modal's step buttons) has NO Rust advice call in its
+  // path — so `startsNothing` never reaches it the way it reaches the Auto-chain.
+  // The one mechanism that does reach it is the destination's own `launches` field,
+  // already obeyed by `store/taskLaunch` for `SAVE_ONLY` and for the advice.
+  //
+  // WHAT THIS DOES NOT DO is suppress the Archive from the graph. `nextSlugs: null`
+  // means UNCONFIGURED, adjacency is what that means (`sortOrder + 1`), and Rust's
+  // `edges.rs::forward_reachable` implements the same rule — a TS-only exception would
+  // be the exact Rust/TS divergence both headers forbid, and it would show a control
+  // whose move Rust then refuses under `board_strict`. The hazard also predates the
+  // Archive: any column a person adds lands at `MAX + 1` and becomes `done`'s fallback
+  // neighbour by design. So the graph answer stands and the LAUNCH answer changes.
+  //
+  // The fixture is the SEED, spelled the way the database spells it: five defaults at
+  // `sort_order` 0..4 plus the Archive at `MAX + 1` = 5, and `next_slugs` NULL on every
+  // one of them — `seed_default_stages` and `seed_archive_stage` both insert a column
+  // list that omits `next_slugs`, and its `gate()` does no backfill, so a seeded column
+  // holds NULL. That is why the pill resolves `done → archive` on a board nobody ever
+  // drew an edge on.
+  const seed = (over: Record<string, Partial<StageDto>> = {}): StageWithTasks[] => [
+    column({ slug: "backlog", label: "Backlog", sortOrder: 0, ...over.backlog }),
+    column({ slug: "research", label: "Research", sortOrder: 1, ...over.research }),
+    column({ slug: "approved", label: "Approved", sortOrder: 2, ...over.approved }),
+    column({ slug: "doing", label: "Doing", sortOrder: 3, ...over.doing }),
+    column({ slug: "done", label: "Done", sortOrder: 4, ...over.done }),
+    column({
+      slug: ARCHIVE_STAGE_SLUG,
+      label: "Archive",
+      sortOrder: 5,
+      ...over[ARCHIVE_STAGE_SLUG],
+    }),
+  ];
+  const done = (columns: StageWithTasks[]): StageDto => columns[4]!.stage;
+
+  it("the seeded `done` pill lands on the Archive, and says it starts nothing", () => {
+    const columns = seed();
+    // The graph answer is UNCHANGED — the Archive really is `done`'s neighbour, and
+    // pretending otherwise is the divergence this file's header refuses.
+    expect(nextStepSlugs(columns, done(columns))).toEqual([ARCHIVE_STAGE_SLUG]);
+    // The launch answer is the one that changes.
+    expect(nextStepOf(columns, done(columns))).toEqual({
+      slug: ARCHIVE_STAGE_SLUG,
+      label: "Archive",
+      onEnterSkill: null,
+      promptPrefix: null,
+      launches: false,
+    });
+  });
+
+  it("a DRAWN `done → archive` edge says the same thing — configured and fallback agree", () => {
+    // The two routes to the same column must not disagree about whether arriving
+    // there starts a Session. One is the fallback this file refuses to special-case,
+    // the other is a person's own edge; both land in the Archive.
+    const columns = seed({ done: { nextSlugs: [ARCHIVE_STAGE_SLUG] } });
+    expect(nextStepOf(columns, done(columns))).toEqual({
+      slug: ARCHIVE_STAGE_SLUG,
+      label: "Archive",
+      onEnterSkill: null,
+      promptPrefix: null,
+      launches: false,
+    });
+  });
+
+  it("the flag rides the Archive edge even when the Archive is not the head", () => {
+    // `done` points at `archive` and somewhere else: the pill takes the HEAD, so the
+    // pill starts nothing. The modal's second button is a different destination and
+    // is unaffected — the rule is about the destination resolved, not the row.
+    const columns = seed({
+      done: { nextSlugs: [ARCHIVE_STAGE_SLUG, "research"] },
+      research: { sortOrder: 1 },
+    });
+    expect(nextStepOf(columns, done(columns))?.slug).toBe(ARCHIVE_STAGE_SLUG);
+    expect(nextStepOf(columns, done(columns))?.launches).toBe(false);
+  });
+
+  it("a NON-Archive destination keeps `launches` absent — it still launches", () => {
+    // The other half of the claim, and the one that keeps the change surgical: the
+    // key stays exactly as absent as it was for every column the graph points at.
+    // Asserted with `in` and not `toBeUndefined`, because `toEqual` cannot tell a
+    // missing key from one set to `undefined` — a pin that cannot fail is the shape
+    // this repo refuses.
+    const columns = seed();
+    const destination = nextStepOf(columns, columns[3]!.stage)!;
+    expect(destination).toEqual({
+      slug: "done",
+      label: "Done",
+      onEnterSkill: null,
+      promptPrefix: null,
+    });
+    expect("launches" in destination).toBe(false);
+  });
+
+  it("keys off the SLUG and not the label — a column labelled Archive is user data", () => {
+    // The same discriminator `TaskColumn.tsx`'s condensed arm uses, and for the same
+    // reason: `rename_stage` writes `label` alone, so a person's column called
+    // "Archive" is a column like any other and still launches.
+    const columns = [
+      column({ slug: "done", label: "Done", sortOrder: 0 }),
+      column({ slug: "graveyard", label: "Archive", sortOrder: 1 }),
+    ];
+    const destination = nextStepOf(columns, columns[0]!.stage)!;
+    expect(destination.slug).toBe("graveyard");
+    expect("launches" in destination).toBe(false);
   });
 });

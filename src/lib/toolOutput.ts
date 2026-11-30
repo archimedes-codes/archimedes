@@ -72,6 +72,13 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return str("path") ?? ".";
     case "web_search":
       return str("query");
+    // The desktop-owned Search verb (ADR 0121) reads the SAME argument its crate
+    // sibling does, so it shares the arm's shape. It needs its own arm rather than
+    // the default one because it is the only host verb with a provider badge: the
+    // default arm's `JSON.stringify(rawInput)` put the raw argument blob in the
+    // summary slot next to a `specstream` badge, and the engine name appeared twice.
+    case "specstream_search":
+      return str("query");
     case "fetch_content":
       return str("url");
     case "get_search_content": {
@@ -522,6 +529,12 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   grep: { completed: "Searched", running: "Searching" },
   find: { completed: "Searched", running: "Searching" },
   web_search: { completed: "Searched", running: "Searching" },
+  // The desktop-owned Search verb (ADR 0121). The other eight host verbs are
+  // deliberately unhoused (the raw title is honest for a verb the transcript has
+  // never had to explain), but this one carries a provider badge, and an unhoused
+  // verb read `specstream_search · <JSON> · specstream` — the engine name twice
+  // with the verb slot empty. Same pair as `web_search`: same question, same path.
+  specstream_search: { completed: "Searched", running: "Searching" },
   ls: { completed: "Listed", running: "Listing" },
   fetch_content: { completed: "Fetched", running: "Fetching" },
   get_search_content: { completed: "Read", running: "Reading" },
@@ -561,6 +574,9 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   grep: SearchIcon,
   find: SearchIcon,
   web_search: GlobeIcon,
+  // The desktop-owned Search verb wears its crate sibling's glyph — see the `VERBS`
+  // entry above for why this verb (and only this one) is housed.
+  specstream_search: GlobeIcon,
   ls: ListIcon,
   fetch_content: DownloadIcon,
   get_search_content: ArchiveIcon,
@@ -636,6 +652,59 @@ export function readLineRange(rawInput: unknown): string | undefined {
   const limit = typeof input.limit === "number" ? input.limit : undefined;
   if (offset === undefined || limit === undefined) return undefined;
   return `L${offset}–${offset + limit - 1}`;
+}
+
+/**
+ * The Search engine that answered a `web_search`, or `undefined` for any other
+ * tool or a result with no provider. Reads the tool-result frame's
+ * `details.provider`.
+ *
+ * This is provenance the user cannot otherwise recover: the six shipped
+ * providers are free and metered MIXED together, so on `brave` + `keenable` at
+ * `auto` a brave `429` failing over into a per-credit API is invisible in the
+ * transcript. Hence the two rules of this reader:
+ *
+ *  • it renders the provider id VERBATIM (`brave`, `duckduckgo`, `keenable`,
+ *    `specstream`, …). A display-name map here would be a SECOND provider list
+ *    next to the Rust registry and Settings' select, and hand-maintained
+ *    provider lists drifting is this repo's recurring defect class;
+ *  • it never invents a value. No `details`, no `provider`, an empty string or
+ *    a non-string all give `undefined` — the caller renders NOTHING, so a
+ *    search whose engine is unknown never looks like a search whose engine is
+ *    known.
+ *
+ * A FAILED result is NOT badged, and that is by construction rather than by
+ * oversight: no producer emits a `provider` on the failure path today. The crate's
+ * `web/tools.rs` emits `"provider":` TWICE and both emissions sit inside the
+ * `is_error: false` arm — once into the `global_cache().store_with_id(…)` payload
+ * and once into `details` — and its error arm is `details: Some(json!({ "error": err }))`
+ * with no provider key, so the count by arm is: the success arm emits it twice, the
+ * error arm never. The desktop host verb's failure crosses the
+ * `Result<ToolResult, String>` seam as prose, so `details` is `None` there. Hence
+ * `undefined` on both, which is what this reader's second rule already prescribes:
+ * it never invents a value, so an engine that is unknown renders as nothing.
+ *
+ * A failed search is nevertheless not unattributed to a human: `failureText` renders
+ * `details.error`, and every crate failure sentence is
+ * `"[brave] error: HTTP 429"` (`format_provider_error`, whose sibling
+ * `format_http_error` produces exactly that shape), so the engine name IS readable in
+ * the failure tooltip. Badging it as well is possible desktop-side with NO crate
+ * release — the verb can return
+ * `ToolResult::fail(sentence, Some(json!({"error": …, "provider": "specstream"})))`,
+ * and both keys are already in the details vocabulary — but that is a production
+ * decision this reader does not make: it reads what the wire carries.
+ */
+export function searchProviderOf(rawOutput: unknown): string | undefined {
+  if (typeof rawOutput !== "object" || rawOutput === null) return undefined;
+  const result = rawOutput as Record<string, unknown>;
+  // The narrow is applied to `details` (not read through a parenthesised cast
+  // at the use site) so the key below is spelled `details.provider`: that is
+  // the idiom `toolDetailsRegistry.test.ts`'s details-frame walk collects, and
+  // a read it cannot see is a read it would file as unread.
+  const details = result.details as Record<string, unknown> | undefined;
+  if (typeof details !== "object" || details === null) return undefined;
+  const provider = details.provider;
+  return typeof provider === "string" && provider !== "" ? provider : undefined;
 }
 
 /**

@@ -350,6 +350,15 @@ vi.mock("../../lib/tauri", async () => {
     // `clearAllMocks`, which clears CALLS but keeps this implementation, so the
     // default holds for every case in this file.
     getProviderBudget: vi.fn().mockResolvedValue([]),
+    // The desktop-owned Search-provider key read (ADR 0121, Task 5) — the
+    // `Web search` section's OWN page-level fetch, mocked for the same reason as the
+    // catalog reads above (this factory spreads `importActual`, so an un-mocked export
+    // reaches the real `invoke` and rejects in jsdom). The default answer is a fresh
+    // install: nothing stored, no env override.
+    getSearchProviderKeys: vi.fn().mockResolvedValue([
+      { providerId: "specstream", configured: false, hasEnvOverride: false },
+    ]),
+    setSearchProviderKey: vi.fn().mockResolvedValue(undefined),
   };
 });
 

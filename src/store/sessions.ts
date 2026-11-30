@@ -33,6 +33,10 @@ import {
   type RecencyEvidence,
 } from "../lib/sessionRecency";
 import { describeIpcError } from "../lib/ipcError";
+import {
+  mergeArchivedRowLists,
+  splitStoredRows,
+} from "../lib/storedSessionRows";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import type { SessionUpdateBatchItem } from "../lib/batchSessionUpdates";
 import type { Message } from "../lib/sessionTypes";
@@ -1032,6 +1036,16 @@ export interface SessionsState {
   reorderSpaces: (paths: string[]) => Promise<void>;
   /** Populate the history list from `list_sessions` (boot). */
   setHistorySessions: (rows: SessionInfo[]) => void;
+  /** Merge a mid-run `list_sessions` snapshot into the two stored lists, APPEND-ONLY
+   *  on `archivedSessions` (ADR 0124's sidebar refresh).
+   *
+   *  The mid-run twin of {@link setHistorySessions}, and the only one a running app
+   *  may call: that one REPLACES both lists by re-splitting, which drops a sticky
+   *  live+archived entry and silently un-archives it on the next close. This one adds
+   *  the rows the snapshot flags and removes nothing from `archivedSessions`, so the
+   *  store's membership is a floor: `handleSessionClosed`'s sticky guard,
+   *  `unarchiveSession` and `archivedInSpace` all keep reading the truth. */
+  mergeArchivedRows: (rows: SessionInfo[]) => void;
   /**
    * Merge refreshed stored-session rows into the per-id maps (#85) — the
    * post-refresh path, so a corrected context window reaches a STORED session
@@ -1913,21 +1927,14 @@ export const useSessions = create<SessionsState>((set, get) => ({
       };
     }),
 
-  setHistorySessions: (rows) =>
-    set((state) => {
-      // Split by the archived flag; live ids go in NEITHER list (they are
-      // already in `sessions`). Boot-only: do NOT re-run this mid-run
-      // (re-splitting would drop sticky live+archived entries and silently
-      // un-archive on the next close).
-      const liveIds = new Set(state.sessions.map((s) => s.sessionId));
-      const archived = rows.filter(
-        (r) => r.archived && !liveIds.has(r.sessionId),
-      );
-      const history = rows.filter(
-        (r) => !r.archived && !liveIds.has(r.sessionId),
-      );
-      return { historySessions: history, archivedSessions: archived };
-    }),
+  setHistorySessions: (rows) => set((state) => splitStoredRows(state.sessions, rows)),
+
+  mergeArchivedRows: (rows) =>
+    // The MID-RUN sibling of the setter above, and the ONLY one a running app may
+    // call: the same snapshot, APPEND-ONLY on `archivedSessions`, so a sticky
+    // live+archived entry survives. See `mergeArchivedRowLists` for why replacing the
+    // list here silently un-archives on the next close.
+    set((state) => mergeArchivedRowLists(state, state.sessions, rows)),
 
   setSessionRecency: (rows) => {
     // ONE payload, TWO readings: the recency a decision needs and the position
@@ -2647,24 +2654,32 @@ export const useSessions = create<SessionsState>((set, get) => ({
 
   beginTurn: (sessionId) => {
     set((state) => ({ inTurn: { ...state.inTurn, [sessionId]: true } }));
-    // THE `ready` MARK'S CLEAR RULE: "the next turn on that Session clears it".
+    // THE `ready` MARK'S OPTIMISTIC CLEAR: "the next turn on that Session clears it".
     //
-    // Why the clear lives HERE and not as a derivation: the mark cannot be read
-    // off `ready && !inTurn`, because that makes it vanish for the duration of a
-    // turn and REAPPEAR when the turn settles — the opposite of the rule, and
-    // pinned against by `the mark does NOT come back when the turn settles` in
-    // `sessionReadyMark.test.ts`. A turn that never calls `manage_todo_list` also
-    // leaves the board untouched, so nothing on the board could ever expire the
-    // mark. It has to be an explicit slot, and a turn start is the one event the
-    // rule names.
+    // The DURABLE clear is not here — it is Rust's. `send_prompt_with_images` zeroes
+    // `sessions.ready` at turn start (Task 4), so by the time this line runs the
+    // column that carries the claim is already `0` and the next board read will say
+    // so. What is here is the RENDER half, and it exists because of one scheduling
+    // fact: `useTaskBoardAutoRefresh` re-reads the board only on `inTurn`'s FALLING
+    // edge. Nothing repaints during a turn, so a bell left in the slot would be worn
+    // for the whole of the turn that disproves it — and `cardMarkOf` ranks `ready`
+    // ABOVE `running`, which is exactly the "running but ready" card the owner
+    // rejected on a real board. This call bridges the gap between the column being
+    // cleared and the board being read again.
     //
-    // Why a call into `useInteractive` from `sessions.ts` is not a new kind of
-    // edge: this file already writes across it twice, at `applyTodoUpdate` in
-    // `openSession` (~line 2223) and again in `resumeSession` (~line 2504), to
-    // seed a reopened Session's board, plus `applyTodoClear` in `deleteSession`.
-    // All of them go through the OTHER store's ACTION rather than poking its map,
-    // and this does the same — which is why `clearReady` exists as an action on
-    // `useInteractive` instead of a `setState` from here.
+    // Why the mark is an explicit slot and not a derivation: `ready && !inTurn` makes
+    // it vanish for the duration of a turn and REAPPEAR when the turn settles, which
+    // is the opposite of the rule. Both directions are pinned — `the mark does NOT
+    // come back when the turn settles` here and its board twin in
+    // `TasksBoardReady.test.tsx`.
+    //
+    // Why a call into `useInteractive` from `sessions.ts` is not a new kind of edge:
+    // this file already writes across it three times — `applyTodoUpdate` in
+    // `openSession` and again in `resumeSession` to seed a reopened Session's board,
+    // and `applyTodoClear` in `deleteSession` — and `tasks.ts` now makes a fourth
+    // (`applyReadyMarks`, the board feed). All of them go through the OTHER store's
+    // ACTION rather than poking its map, which is why `clearReady` exists as an
+    // action on `useInteractive` instead of a `setState` from here.
     useInteractive.getState().clearReady(sessionId);
   },
 

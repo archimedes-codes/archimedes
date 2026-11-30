@@ -213,9 +213,10 @@ const domainModules = (): string[] =>
  * expectation from the file under test makes the guard green on any change. A
  * name may only enter or leave this list on purpose, in a commit that says so.
  *
- * It measures 176 names, re-measured at T6a (the auto-advance guard verdict:
- * `AdvanceVerdict` + `ChainStop`, both TYPE-ONLY, so `TAURI_RUNTIME_API` — which
- * measures 86 on the same tree — gains neither). An earlier version of this
+ * It measures 178 names, re-measured at the mark-done node signal (the advance
+ * advice: `AdvanceAdvice`, TYPE-ONLY, plus its `workflowAdvanceAdvice` wrapper, so
+ * `TAURI_RUNTIME_API` — which measures 87 on the same tree — gains the wrapper and
+ * not the type). An earlier version of this
  * sentence said "133 names as of issue #126/#127/#132" and an earlier one before
  * that said "107 names: 58 types + 49 functions"; both were prose no assertion
  * reads and both went stale. THE ARRAY IS THE EXPECTATION. The two figures above
@@ -299,6 +300,16 @@ const TAURI_PUBLIC_API = [
   // barrel is a type the runtime will re-declare by hand — and a hand-copied
   // `maxSteps`/`ceilingUsd` pair is the duplicated guard policy the verdict exists
   // to remove.
+  //
+  // (mark-done node signal) `AdvanceAdvice` enters on the SAME precedent and for the
+  // SAME reason: it is what `workflowAdvanceAdvice` answers with (whether the
+  // Session's card advances, WHERE, and the EFFECTIVE bounds the decision was
+  // measured against), and it is TYPE-ONLY — it vanishes at runtime, so
+  // `TAURI_RUNTIME_API` does NOT gain it, while the wrapper that returns it enters
+  // BOTH lists below. Named for the Rust `Serialize` type it mirrors
+  // (`src-tauri/src/storage/db/advise.rs`) rather than as `AdvanceAdviceDto`, on the
+  // `SpaceRow` / `AutoGuards` rule.
+  "AdvanceAdvice",
   "AdvanceVerdict",
   "ChainStop",
   "attentionArm",
@@ -357,6 +368,15 @@ const TAURI_PUBLIC_API = [
   // the flag `move_task` enforces. Returns a primitive `boolean`, so no type name.
   "getBoardStrict",
   "getProviderBudget",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE read — a RUNTIME
+  // wrapper, so it is here AND in `TAURI_RUNTIME_API`. The one TYPE name it answers
+  // with, `SearchProviderKeyDto`, is declared below and stays out of the runtime list
+  // (the `getAutoGuards`/`AutoGuards` precedent). It is registered in
+  // `src-tauri/src/lib.rs` in THIS commit, and `scripts/check-commands.sh` counts the
+  // wrapper's literal `invoke("get_search_provider_keys")` as that command's consumer
+  // — a registration without an entry here reddens the gate and an entry without a
+  // registration reddens this file.
+  "getSearchProviderKeys",
   "getSettings",
   "getTask",
   "getWindowState",
@@ -448,6 +468,16 @@ const TAURI_PUBLIC_API = [
   "resumeSession",
   "saveSettings",
   "sendPrompt",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
+  // `getSearchProviderKeys` answers and the reason that row is write-only: NO key
+  // field, so a stored secret cannot cross IPC. TYPE-ONLY — it vanishes at runtime, so
+  // `TAURI_RUNTIME_API` does NOT gain it (the `AccessRule`/`AccessDirection`
+  // precedent, and `AutoGuards`/`Artifact` earlier in this list) while its TWO wrappers
+  // enter BOTH lists. Named for the Rust `Serialize` DTO it mirrors rather than as
+  // `SearchProviderKeyRow`, on the `SpaceRow` rule the board block below states. It is
+  // NOT an `AppSettings` field — the value is queried from SQLite rather than carried in
+  // the settings document — so no settings fixture gains a copy of it.
+  "SearchProviderKeyDto",
   "SessionClosedPayload",
   "SessionConfigOption",
   "SessionConfigSelectGroup",
@@ -457,6 +487,12 @@ const TAURI_PUBLIC_API = [
   "SessionTitledPayload",
   "SessionUpdatePayload",
   "sessionRecency",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key WRITE — a RUNTIME value,
+  // so it is here AND in `TAURI_RUNTIME_API` (the `getSearchProviderKeys` entry above
+  // gives the reason the pair enters together, in one commit with the `generate_handler!`
+  // registration). An empty `apiKey` CLEARS the stored key, and the wrapper answers
+  // `void`, so no TYPE name enters with it beyond `SearchProviderKeyDto` on the read.
+  "setSearchProviderKey",
   // (issue #179) The Strict-workflow WRITE (ADR 0099's per-Space opt-in).
   "setBoardStrict",
   "setSessionArchived",
@@ -530,6 +566,16 @@ const TAURI_PUBLIC_API = [
   // wrapper, its command and its `Db` verb: nothing called it, and the consumer
   // gate could not see that because the wrapper's own `invoke("workflow_run_open")`
   // literal counted as its consumer.
+  //
+  // (mark-done node signal) `workflowAdvanceAdvice` is the THIRD name in this family
+  // and it enters for the reason the paragraph above states: it is a RUNTIME wrapper,
+  // registered in `src-tauri/src/lib.rs` in the same commit that adds its re-export
+  // line here, and `check-commands.sh` counts its literal `invoke("…")` call site as
+  // that command's consumer — so a registration without an entry here reddens the
+  // gate, and an entry without a registration reddens this file. The one TYPE name it
+  // trades in, `AdvanceAdvice`, is declared above and stays out of the runtime list
+  // (the `workflowRunStep`/`WorkflowRunRow` precedent).
+  "workflowAdvanceAdvice",
   "workflowRunClose",
   "workflowRunStep",
   "ToolCallContent",
@@ -582,6 +628,12 @@ const TAURI_RUNTIME_API = [
   "getAutoGuards",
   "getBoard",
   "getBoardStrict",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key STATE read — a RUNTIME
+  // value, so it enters BOTH lists in the same commit as its `generate_handler!` entry
+  // and its `src/lib/tauri.ts` re-export line. The one TYPE name it answers with,
+  // `SearchProviderKeyDto`, is TYPE-ONLY and lives in `TAURI_PUBLIC_API` alone (the
+  // `getAutoGuards`/`AutoGuards` precedent immediately above).
+  "getSearchProviderKeys",
   "getSettings",
   "getTask",
   "getWindowState",
@@ -648,6 +700,12 @@ const TAURI_RUNTIME_API = [
   "saveSettings",
   "sendPrompt",
   "sessionRecency",
+  // (ADR 0121, Task 5) The desktop-owned Search-provider key WRITE — the second of the
+  // pair whose read entered above (`getSearchProviderKeys`). Both are RUNTIME values and
+  // both land in this list in the same commit as their `src/lib/tauri.ts` re-export line
+  // and their `generate_handler!` entry — this file's own rule: the three are one change
+  // and not three.
+  "setSearchProviderKey",
   "setBoardStrict",
   // (the workflow graph) The FOUR workflow wrappers — the two per-Column writes
   // (`setStageAuto`, `setStagePromptPrefix`, both answering the already-pinned
@@ -694,6 +752,15 @@ const TAURI_RUNTIME_API = [
   // and its `Db` verb — all dead IPC, and the consumer gate could not see that
   // because the wrapper's own `invoke("workflow_run_open")` literal counted as the
   // command's only consumer.
+  //
+  // (mark-done node signal) `workflowAdvanceAdvice` enters HERE TOO — it is a RUNTIME
+  // value (a command wrapper), registered in `src-tauri/src/lib.rs` in this same
+  // commit, and `check-commands.sh` counts its literal
+  // `invoke("workflow_advance_advice")` call site as that command's consumer, which
+  // is why a registration and an entry here are one change and not two. The one TYPE
+  // name it trades in, `AdvanceAdvice`, is in `TAURI_PUBLIC_API` ONLY — it vanishes
+  // at runtime (the `workflowRunStep`/`WorkflowRunRow` precedent one line above).
+  "workflowAdvanceAdvice",
   "workflowRunClose",
   "workflowRunStep",
   // (spec D3/D9/D12) The app-wide **Task badge** read — a RUNTIME wrapper. It is
@@ -1067,17 +1134,70 @@ describe("the scanner actually reads the tree", () => {
     // `src-tauri/` change: a model-facing verb would need one, which is exactly why the
     // mark is a convention (ADR 0102 / #183 is the real fix). See
     // `docs/features/session-ready-marker.md`.
-    // 70 -> 73 for the **automatic update check and the update dot** (ADR 0121), THREE
-    // new mockers: `components/settings/SettingsPage.updateDot.test.tsx`,
+    // 69 -> 70 for `src/store/tasks.edit.test.ts`, the store suite for the card-text
+    // write `useTasks.editTask`: ONE new mocker, mocking the barrel the documented way
+    // because the action it pins IS a barrel call and its whole subject is WHICH
+    // positional arguments reach the wire (`undefined` keep / `null` clear / string
+    // write). It spreads `vi.importActual`, so the spread half moves 68 -> 69 and the
+    // one wholesale replacement is STILL `hooks/useWindowMaximized.test.ts`. The
+    // barrel's OWN surface is UNCHANGED: `editTask` was already exported and is
+    // already in both pinned API lists below.
+    // 70 -> 71 for the Task detail modal redesign: `components/TaskDetailDialog.edit.test.tsx`, which mocks the barrel the documented way and spreads `vi.importActual` (the spread half moves 69 -> 70); the four `components/tasks/*` child tests are presentational and NOT mockers.
+    // 71 -> 72 for the ready mark moving onto the board read: ONE new mocker,
+    // `src/store/boardReadyMarks.test.ts`, the store suite for the board feed that
+    // writes the `ready` slot from `TaskCardView.ready`. It needs the seam for the
+    // same reason `tasksRefresh.test.ts` does — its subject IS the `get_board` call,
+    // and a case that says "a `refresh` feeds the marks too, not only a `load`" or "a
+    // failed read leaves the marks as they were" is unobservable without a spy on the
+    // wrapper (a real `invoke` rejects in jsdom and lands its sentence in `error`).
+    // It spreads `vi.importActual`, so the spread half moves 70 -> 71 and the one
+    // wholesale replacement is STILL `hooks/useWindowMaximized.test.ts`.
+    // NO mocker is REMOVED by this commit: `sessionReadyMark.test.ts`,
+    // `TasksBoardReady.test.tsx` and `taskPrompt.test.ts` are all edited in place and
+    // the first two keep mocking. The two `src/lib` files this commit DELETES (the
+    // retired marker's vocabulary module and its test) are neither a mocker — the
+    // module owned two STRINGS and read no store — so removing them cannot move this
+    // count. The barrel's OWN surface is UNCHANGED: no
+    // IPC wrapper and no wire type is added or removed (`TaskCardView.ready` landed in
+    // an earlier commit of this line of work), so both pinned API lists below are
+    // untouched.
+    // 72 -> 73 for the move verb's own test sibling: `src/store/taskMove.test.ts`, the
+    // mirror file ADR 0113 requires and `taskMove.ts`'s header already cited. It needs
+    // the seam for the same reason every other store mocker does — its subject IS the
+    // `move_task` wrapper, and the arm under test is the one that ANSWERS `null` when that
+    // wrapper rejects, which is unobservable without a spy (a real `invoke` rejects in
+    // jsdom for the wrong reason). It spreads `vi.importActual`, so the spread half moves
+    // 71 -> 72 and the one wholesale replacement is STILL
+    // `hooks/useWindowMaximized.test.ts`. The barrel's OWN surface is UNCHANGED: no IPC
+    // wrapper and no wire type is added or removed by this commit, so both pinned API
+    // lists below are untouched.
+    // 73 -> 74 for the claim path's own test sibling: `src/store/taskLaunch.claim.test.ts`,
+    // the ADR 0113 mirror file `taskLaunch.test.ts` needed once the parent reached 998
+    // code lines against ADR 0112's 1,000-line test gate. It is a SPLIT, not an addition of
+    // coverage: `consumeAdvanceAdvice — the claim path` moved out of the parent verbatim
+    // (6 tests out, 6 tests in, leaf-name diff reports loss = 0), so the tree gained a FILE
+    // and no test. It needs the seam for the same reason every other store mocker does — its
+    // subject IS the `get_task` / `list_skills` / `move_task` / `start_task_session` wrappers,
+    // and the arms under test are the ones that REJECT, which is unobservable without a spy
+    // (a real `invoke` rejects in jsdom for the wrong reason). It spreads
+    // `vi.importActual`, so the spread half moves 72 -> 73 and the one wholesale replacement
+    // is STILL `hooks/useWindowMaximized.test.ts`. The parent `taskLaunch.test.ts` REMAINS a
+    // mocker — it keeps mocking, so no mocker is removed by this commit. The barrel's OWN
+    // surface is UNCHANGED: no IPC wrapper and no wire type is added or removed, so both
+    // pinned API lists below are untouched.
+    // 74 -> 78 for ProviderSection extraction (`components/settings/ProviderSection.test.tsx`)
+    // and the **automatic update check and the update dot** (ADR 0121), FOUR
+    // new mockers: `components/settings/ProviderSection.test.tsx`,
+    // `components/settings/SettingsPage.updateDot.test.tsx`,
     // `components/SpacesList.updateDot.test.tsx` and `App.updateCheck.test.tsx`. Each one
     // mocks `@/lib/tauri` the documented way and SPREADS `vi.importActual`, so the spread
-    // half moves 69 -> 72 and the one wholesale replacement is STILL
+    // half moves 73 -> 77 and the one wholesale replacement is STILL
     // `hooks/useWindowMaximized.test.ts`. The updater's own wrappers are a separate seam
     // (`@/lib/update`, mocked wholesale, see `tauriBoundary.test.ts`'s `PARALLEL_IPC_MODULES`),
-    // so none of the three adds a barrel IPC wrapper or a wire type: the barrel's public
+    // so none of the four adds a barrel IPC wrapper or a wire type: the barrel's public
     // surface is UNCHANGED and both pinned API lists below are untouched.
-    expect(mockers).toHaveLength(73);
-    // 72 of the 73 SPREAD `vi.importActual`, which is the shape that makes the
+    expect(mockers).toHaveLength(78);
+    // 77 of the 78 SPREAD `vi.importActual`, which is the shape that makes the
     // seam forgiving: an unlisted export still resolves. The new mockers spread
     // too (they list the arms their own tests drive and leave every other barrel
     // export — `invoke` included — to the real module), so the remaining one
@@ -1088,7 +1208,7 @@ describe("the scanner actually reads the tree", () => {
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-).toBe(72);
+    ).toBe(77);
   });
 });
 

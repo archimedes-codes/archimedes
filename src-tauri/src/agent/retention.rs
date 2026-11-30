@@ -73,9 +73,15 @@ impl Liveness {
 /// a file a few hundred MB larger than it needs to be — moves at the speed of a person archiving
 /// Sessions. Why not bigger: past an hour or two the reclaim effectively never happens on a desktop
 /// that is opened, used and closed within a working day. 15 minutes is the budget poller's 15 s
-/// cadence scaled to an operation a thousand times heavier. Deliberately NOT a `settings.json` key:
-/// `Settings` is crate-owned behind a `fulcrum-harness` version pin, so a new key costs a fulcrum
-/// release, not a desktop commit.
+/// cadence scaled to an operation a thousand times heavier. Still not a
+/// `settings.json` key — but NOT for the reason this sentence used to give.
+/// `Settings` is declared in THIS repo now (`config::settings_types`), so a new key
+/// costs a desktop commit and the version-pin cost argument this comment rested on is
+/// simply FALSE; it was deleted rather than reworded around. What is left is the
+/// design argument in the sentences above: the wake holds `Db`'s one connection mutex
+/// for the whole multi-second `VACUUM`, and the file growth it reclaims moves at the
+/// speed of a person archiving Sessions. Turning it into a real settings key is a
+/// separate change with no failing test asking for it — this task changes no `const`.
 pub const RETENTION_TICK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// The `PRAGMA user_version` value that means "the age-bound sweep has run on this file" (1).

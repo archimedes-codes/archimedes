@@ -35,7 +35,11 @@ import { useSessions } from "../store/sessions";
  *   tab.
  * - Re-run `setHistorySessions`. That action re-SPLITS the lists by the archived
  *   flag and its own comment forbids running it mid-run (it would drop the
- *   sticky live+archived pair). Hence the MERGE, not the boot setter.
+ *   sticky live+archived pair). Hence the MERGE, not the boot setter. The ban is
+ *   on this setter and not on refreshing mid-run at all: `useSessions.mergeArchivedRows`
+ *   (`store/sessions.ts`) is the sanctioned mid-run route, the same snapshot applied
+ *   APPEND-ONLY to `archivedSessions` so a sticky pair survives — it is what the
+ *   archive cascade's repaint calls (`store/taskMove.ts`).
  * - Throttle, poll, or debounce. Focus-driven is the requirement; a timer would
  *   be IPC the user never asked for.
  *

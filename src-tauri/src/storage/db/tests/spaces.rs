@@ -405,7 +405,7 @@ fn delete_space_leaves_the_board_rows_in_place() {
     let board = db
         .get_board(&space)
         .expect("the board survives the tab close");
-    assert_eq!(board.len(), 5, "the five stage rows are still there");
+    assert_eq!(board.len(), 6, "the six stage rows are still there");
     assert_eq!(
         board
             .iter()

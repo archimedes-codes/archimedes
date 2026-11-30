@@ -18,12 +18,47 @@ use rusqlite::params;
 
 use fulcrum_harness::clock::now_ms;
 
+use super::archive::is_archive_slug;
 use super::rows::{task_row_from, TaskRow, TASK_COLUMNS};
 use super::seams::space_key;
 use super::stages::{
     available_slugs, lenient_next_slugs, missing_stage, seed_default_stages, stage_slug_exists,
 };
 use super::{BoardError, Db, FieldPatch, MoveOutcome};
+
+/// WHO is asking for a move, named for the **door** and not for a trust level.
+///
+/// D12's argument in one sentence: `Db::move_task` is where both doors converge
+/// (`commands/tasks.rs` for a person's drag, `agent/host_tools/exec/board.rs` for a
+/// model's call), and the file's own doc argues a gate belongs there for a
+/// structural reason — *"the bypass is only free when the gate sits where the write
+/// is."* An unconditional forward gate there refuses human drags too, which D11
+/// forbids; a gate in `exec/board.rs` keeps humans free but reads the graph on a
+/// SECOND lock, breaking the refuse-before-write atomicity every other check in this
+/// method follows. The caller-kind argument is what keeps both, and it is the reason
+/// this parameter exists rather than a boolean: a name that says which door rang is
+/// not re-derivable from anything else the method is given.
+///
+/// WHY "door" AND NOT "trust". `Person` is not more trusted than `Model` in any
+/// sense this gate reasons about — the model is the intended author of most moves
+/// and its `mark_done` is the door this design WANTS it to use. The distinction is
+/// which verb a caller reached, because the two verbs have different affordances: a
+/// person drags a card with their own hand and is not the party a teaching sentence
+/// is written for, while a model's `move_task` is the bypass D7 closes. Naming the
+/// variants `Trusted`/`Untrusted` would invite a reader to widen the gate to
+/// whichever one looks suspicious, and the answer for a human drag is not "more
+/// checks later", it is "not this check, ever".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveAuthor {
+    /// A person's drag, through the `move_task` IPC command. Unrestricted by the
+    /// forward gate (D11) — a human may move a card anywhere the columns allow, and
+    /// the Strict gate keeps refusing undeclared drags exactly as it does today.
+    Person,
+    /// A model's `move_task` Host tool. Refused before the write when the
+    /// destination is forward-reachable ([`super::edges::forward_reachable`]), with
+    /// the sentence that teaches it to call `mark_done` instead (D7/D9).
+    Model,
+}
 
 impl Db {
     /// One card by its GLOBAL key (`tsk_<uuid>`); `Ok(None)` when absent — the
@@ -142,7 +177,9 @@ impl Db {
                 )
                 .ok()
                 // UNREACHABLE in practice — `seed_default_stages` just ensured
-                // five rows exist. Surfaced as an error rather than unwrapped so
+                // at least five rows exist (the five defaults, or the Archive
+                // fixture, or whatever the Space's owner arranged). Surfaced as
+                // an error rather than unwrapped so
                 // the "no card without a column" invariant stays total, without
                 // widening `DbError` (which the crate seam forbids) to carry a
                 // kanban-shaped case. `available_slugs` cannot realistically fail
@@ -304,11 +341,21 @@ impl Db {
     /// reason: `delete_stage`'s bulk relocation must bypass it, `delete_stage` is a
     /// storage method, and a gate in the command layer would be out of its reach —
     /// the bypass is only free when the gate sits where the write is.
+    ///
+    /// `author` is the second gate's discriminator and the reason this verb's
+    /// signature is not what it was: a MODEL's forward move (one the graph says is
+    /// REACHABLE, not merely one it declares) is refused with the sentence that
+    /// sends it to `mark_done` ([`BoardError::ForwardMoveRefused`], D7/D9), while a
+    /// PERSON's drag is unrestricted by it (D11). Both gates run before the `UPDATE`
+    /// and under the one guard, so a refusal writes nothing from either door. See
+    /// [`MoveAuthor`] for why the discriminator is the door and not a trust level,
+    /// and [`super::edges`] for the walk and its `NULL` fallback.
     pub fn move_task(
         &self,
         space_path: &str,
         task_id: &str,
         to_stage: &str,
+        author: MoveAuthor,
     ) -> Result<MoveOutcome, BoardError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let exists: i64 = guard.query_row(
@@ -385,6 +432,92 @@ impl Db {
                 }
             }
         }
+        // D7: the forward gate, checked AFTER the Strict gate and BEFORE the write
+        // — the same refuse-before-write rule every other check in this method
+        // follows, under the SAME guard, which is the whole reason it lives here and
+        // not in `exec/board.rs` (see [`MoveAuthor`]'s doc for the two-door
+        // argument, and `agent/host_tools/exec/board.rs` for the door that passes
+        // `Model`).
+        //
+        // `MoveAuthor::Person` skips it entirely (D11): the sentence this refusal
+        // carries is a teaching text for a model, and a person who drags a card to
+        // the next column is not the party it is written for. Nothing about a
+        // person's drag becomes stricter on any path here — `board_strict` above is
+        // untouched and still the only gate that binds a human.
+        //
+        // TWO GATES, TWO ANSWERS, and the order is not arbitrary. Strict asks "is
+        // this a DECLARED edge" and a `NULL` origin is unconstrained, so it steps
+        // aside; this asks "is the destination REACHABLE" and a `NULL` origin still
+        // has the shape the column order implies (D15's fallback), so it fires on a
+        // default board. Strict therefore passes and this refuses on exactly the
+        // board a fresh install has, and `db/tests/tasks.rs` pins the two side by
+        // side rather than leaving the reader to infer it from two doc comments.
+        //
+        // The FROM stage is read here rather than hoisted out of the Strict block
+        // above, and that duplication of one `query_row` is deliberate: sharing it
+        // would put this gate's read inside a `strict == 1` condition it does not
+        // depend on, and the two gates' independence is the property the tests name.
+        // A `query_row` on a primary key is not the cost worth bending that for.
+        // An exhaustive `match` and NOT `matches!(author, Model)`, so a THIRD door
+        // added later has to be classified here rather than defaulting silently into
+        // whichever arm a wildcard would drop it in. Which door is gated is the
+        // policy; a policy that a new variant bypasses by omission is the silent-green
+        // shape this repo keeps documenting.
+        match author {
+            MoveAuthor::Person => {}
+            MoveAuthor::Model => {
+                // THE ARCHIVE IS REFUSED BEFORE THE WALK — and it is SECOND IN THE
+                // CHAIN, not first: the `board_strict` gate above `match author` reads
+                // the card's own row and may answer `StrictMoveRefused` first, and it
+                // refuses too, so nothing lands either way.
+                //
+                // WHY IT IS NOT ENOUGH TO LET THE FORWARD GATE DO THIS. On the DEFAULT
+                // board it does — the seed inserts the Archive at `MAX(sort_order) + 1`
+                // and the `sort_order + 1` fallback walks into it, which is why every
+                // archive test written against a seeded board was green. But the
+                // fallback is per-row and never applies over a configured `Some(vec)`
+                // (`db/edges.rs`), and `reorder_stages` writes any `sort_order` with no
+                // Archive check (`db/stages.rs`), so a configured graph that does not
+                // name the Archive, a `sort_order` hole left by a deleted column, or a
+                // board dragged with the Archive first each leave it UNreachable — and
+                // the walk says `false` and the write lands. The plan's claim is about
+                // the DOOR, so it is enforced on the door and not on one board shape.
+                //
+                // THE FORCED REASON IS THE CASCADE, and it is why this cannot be fixed
+                // one layer up. A card arriving here flags every Session linked to it
+                // and closes the live ones, and that needs the `SessionManager` — which
+                // `storage` cannot name — so the act lives in
+                // `commands/tasks/archive_cascade.rs`, which this door does not reach:
+                // `agent/host_tools/exec/board.rs` holds an `Arc<Db>` and nothing else.
+                // A model-authored arrival would read `archived: true` off the derived
+                // column with every linked Session still live.
+                //
+                // `is_archive_slug` and not a literal, so the Archive keeps its one
+                // owner (`db/archive.rs`) — the same rule `advise.rs`'s `starts_nothing`
+                // arm follows for the destination row it holds.
+                if is_archive_slug(to_stage) {
+                    return Err(BoardError::ArchiveMoveRefused {
+                        task_id: task_id.to_string(),
+                        to: to_stage.to_string(),
+                    });
+                }
+                let from_stage: String = guard.query_row(
+                    "SELECT stage_slug FROM tasks WHERE id = ?1",
+                    params![task_id],
+                    |row| row.get(0),
+                )?;
+                // Borrows the guard it is handed — the connection mutex is NOT
+                // reentrant (ADR 0119 §2), so a `Db::list_stages` call from in here
+                // would hang rather than answer. See `db/edges.rs`.
+                if super::edges::forward_reachable(&guard, space_path, &from_stage, to_stage)? {
+                    return Err(BoardError::ForwardMoveRefused {
+                        task_id: task_id.to_string(),
+                        from: from_stage,
+                        to: to_stage.to_string(),
+                    });
+                }
+            }
+        }
         let touched = guard.execute(
             "UPDATE tasks SET stage_slug = ?3, updated_at = ?4 WHERE id = ?1 AND space_path = ?2",
             params![task_id, space_path, to_stage, now_ms()],
@@ -403,6 +536,17 @@ impl Db {
             params![space_path, to_stage],
             |row| row.get(0),
         )?;
-        Ok(MoveOutcome { on_enter })
+        // `archives` is the SECOND fact and it is a READ of the slug the write just
+        // landed on, not a second query: `to_stage` was validated against this
+        // Space's `stages` rows above (both the early `stage_slug_exists` guard and
+        // the `touched == 0` arm below it), so naming the slug is naming a row that
+        // exists. Storage reports and does not act — the cascade needs the
+        // `SessionManager`, which `storage` cannot name — and `on_enter` beside it
+        // stays the boost's discriminator. See [`MoveOutcome::archives`] for why the
+        // two are independent facts rather than one.
+        Ok(MoveOutcome {
+            on_enter,
+            archives: is_archive_slug(to_stage),
+        })
     }
 }

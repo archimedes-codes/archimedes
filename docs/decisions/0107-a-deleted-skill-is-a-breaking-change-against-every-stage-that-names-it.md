@@ -39,13 +39,17 @@ too.
 `discuss/SKILL.md` and merged its content into `research` as Path A / Path B. The catalog shrank.
 Every seeded Space held a `discuss` column whose `on_enter_skill` named a Skill nothing could
 resolve. The fix is the one 0098's own mechanism points at: `DEFAULT_STAGES` goes back to FIVE
-(`backlog / research / approved / doing / done`), the `on_enter_skill` gate stops inserting a
-`discuss` column on a pre-#179 upgrade and backfills `research` alone, and `NewTaskDialog` loses its
+(`backlog / research / approved / doing / done` — true of this change, NOT the current roster, which
+seeds SIX slugs; see the dated amendment in Consequences), the `on_enter_skill` gate stops inserting
+a `discuss` column on a pre-#179 upgrade and backfills `research` alone, and `NewTaskDialog` loses its
 second launch button. A side effect is the repair of the live defect this deletion actually caused:
 with the six-stage seed and `next_slugs` NULL by design (ADR 0099), `nextStepOf` fell back to the
 Stage at `sort_order + 1`, so a fresh Space's `backlog` card pointed at `discuss` — a column whose
 pill could not render — and **the Backlog column showed no launch affordance at all, silently**.
 Five stages makes `backlog → research` again, and the pill comes back. No smaller change fixes it.
+(That count is this change's own state, not today's roster: the board seeds SIX slugs now — see the
+dated amendment in Consequences. The reasoning here is about `discuss` sitting at `sort_order + 1`,
+and it survives the Archive arriving at the BOTTOM of the order.)
 
 **0098's justification for the hardcoded names is falsified, and it is worth saying plainly.**
 0098 accepted two Skill names hardcoded in Rust as *"a one-time migration that ages out, not a live
@@ -120,6 +124,48 @@ someone relocates them deliberately.
   `a_space_that_already_has_a_discuss_row_is_left_alone_by_the_backfill`,
   `a_space_with_a_hand_renamed_research_slug_gains_no_discuss_row`) existed to pin the insert, so
   they go with it.
+
+  **Amended (ADR 0124), 2026-12-01 — the roster is SIX, and this bullet's is the prose that aged.**
+  **0107's DECISION IS UNTOUCHED.** A shrinking **Skill** catalog is still a breaking change against
+  every **Stage** that names it, and the fix is still a board change rather than a migration; nothing
+  below qualifies that, and the `discuss` deletion this ADR made is still why the seed holds five
+  *defaults*. What ages is the roster and the pin names, and it ages in a way worth stating precisely:
+
+  - **Six seeded slugs, FIVE `DEFAULT_STAGES` entries.** `DEFAULT_STAGES` is still
+    `[(&str, &str, Option<&str>); 5]` — `backlog / research / approved / doing / done` — and the
+    sixth slug, `archive`, arrives through a separate `seed_archive_stage` call that runs
+    **OUTSIDE** `seed_default_stages`'s `count == 0` early return. The Archive is therefore a seeded
+    **FIXTURE** the seed guarantees on EVERY board read, not a fifth working column appended to the
+    defaults tuple — and that distinction is load-bearing, not tidiness: a sixth tuple entry would be
+    inserted only at ZERO rows, so every existing Space would keep living without the column, which
+    is the exact failure ADR 0124 exists to prevent. A reader who "corrects" the tuple to six
+    re-breaks it.
+  - **The two live pin names, read from the tree.**
+    `get_board_seeds_the_five_default_stages_plus_the_archive` (the storage board-seed test — its
+    name now states the five-plus-fixture shape above rather than a flat count) and
+    `fresh_database_gets_every_gated_column_from_schema_and_seeds_six` (the fresh-DB shape pin). Both
+    were RENAMED by this change, so the two names this bullet carries are dead — and the second one
+    was accurate the day it was written, which is worth stating because ADR 0124 says otherwise.
+    `fresh_database_gets_the_three_new_columns_from_schema_and_seeds_five` **did exist**: commit
+    `c55f68cf` (2026-11-14) — the commit that wrote this ADR — created that test, and it held that
+    name until `12854f94` (2026-11-24) renamed it to
+    `fresh_database_gets_every_gated_column_from_schema_and_seeds_five`, which this change renamed
+    again to the `_seeds_six` form above. So this prose went stale by RENAME, twice, and not by
+    invention. (What never existed is ADR 0124's spelling of it,
+    `…_from_a_schema_and_seeds_five` — "from **a** schema" — which appears nowhere in `src-tauri/`;
+    0124 quotes this ADR slightly wrong and then correctly observes that the name it quoted is not in
+    the tree. The lesson is the same either way and it is why the durable form here is a NAME TO GREP
+    FOR and not a remembered string: `grep -rn "fn fresh_database" src-tauri/src`.)
+  - **What SURVIVES this bullet unchanged:** `the_on_enter_skill_gate_backfills_research_and_inserts_no_discuss_row`
+    is still in the tree and still pins what this bullet says it pins, and all three `discuss`-insert
+    gate pins it names as deleted are still absent (`grep` over `src-tauri/src src-tauri/tests`
+    prints **0** lines for the three names together).
+  - **And the seed now heals one thing, which the next bullet says it never will.** That bullet's
+    mechanism (`seed_default_stages` fires only at ZERO rows) is exactly what the fixture insert steps
+    outside, so "the seed never heals a board" is no longer true unqualified. It stays true for
+    `discuss`, though, and the bullet's conclusion stands: the one row the seed guarantees is the
+    Archive fixture and nothing else, so a leftover `discuss` column is still a person's deletion in
+    the **workflow settings panel**, not a migration's.
 - **Existing Spaces keep their `discuss` columns indefinitely, by design.** `seed_default_stages`
   fires only at ZERO rows, so the seed never heals a board — the gap `docs/features/task-board-known-gaps.md`
   §5 already records — and this change makes that gap the mechanism by which stale columns persist.
