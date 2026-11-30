@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { EyeIcon, EyeOffIcon, PlayIcon } from "lucide-react";
 import {
@@ -61,8 +61,17 @@ interface TestResultState {
  *  200 — NOT 404 — when this was written. A vendor console host was avoided where
  *  a documentation host covers the same destination: those consoles sit behind
  *  Cloudflare and answer 403 to a non-browser client, which a human following the
- *  link in a real browser would never see, but which cannot be verified from here. */
-const PROVIDER_KEY_URLS: Record<string, string> = {
+ *  link in a real browser would never see, but which cannot be verified from here.
+ *
+ *  `as const satisfies Record<string, string>` rather than a `Record<string, string>`
+ *  ANNOTATION, and the difference is the point: an annotation gives every lookup an
+ *  index signature, so a deleted entry stays type-checked at the use site
+ *  (`PROVIDER_KEY_URLS.tavily` on a table with no `tavily` key compiles) and the row
+ *  silently loses its link. `as const` makes the keys exact, so removing an entry is
+ *  a `tsc` error at the row that reads it — the only gate this table can have, since
+ *  `src-tauri/tests/search_provider_vocabulary.rs` parses the two provider LISTS and
+ *  not this object. */
+const PROVIDER_KEY_URLS = {
   brave: "https://api-dashboard.search.brave.com/app/keys",
   tavily: "https://app.tavily.com/home",
   perplexity: "https://docs.perplexity.ai/docs/getting-started/quickstart",
@@ -81,7 +90,7 @@ const PROVIDER_KEY_URLS: Record<string, string> = {
   // answers 404 (measured) — a link that 404s strands the person further from the key
   // than the page they can navigate from. `https://specstream.ai/` answers 200.
   specstream: "https://specstream.ai/",
-};
+} as const satisfies Record<string, string>;
 
 /** The ONE desktop-owned Search provider's storage key — the id
  *  `commands/search_providers.rs` writes and `agent/host_tools/exec/search.rs` reads.
@@ -107,7 +116,7 @@ function KeyedProviderRow({
   apiKey: string;
   inputLabel: string;
   placeholder: string;
-  keyUrl?: string;
+  keyUrl: string;
   settings: AppSettings;
   onCommit: (val: string) => void;
 }): ReactElement {
@@ -179,26 +188,31 @@ function KeyedProviderRow({
               )}
             </Button>
           </div>
-          {keyUrl ? (
-            // An External open (ADR 0051), NOT a `_blank` target: this app
-            // installs no `on_new_window` handler, so wry denies the new-window
-            // request and the link is a dead control. Same mechanism and same
-            // appearance as the model-provider row in `ProviderSection.tsx` —
-            // including passing no `cwd`, because these URLs are absolute. It is
-            // not `OpenAnchor`, which threads a `cwd` from `useSpaceCwd()` and
-            // would call `externalOpen(href, cwd)`; `SettingsPage.test.tsx` pins
-            // the one-argument form.
-            <a
-              href={keyUrl}
-              className="text-ui-base text-foreground-subtle hover:underline"
-              onClick={(e) => {
-                e.preventDefault();
-                void externalOpen(keyUrl);
-              }}
-            >
-              Get key
-            </a>
-          ) : null}
+          {/* An External open (ADR 0051), NOT a `_blank` target: this app
+              installs no `on_new_window` handler, so wry denies the new-window
+              request and the link is a dead control. Same mechanism and same
+              appearance as the model-provider row in `ProviderSection.tsx` —
+              including passing no `cwd`, because these URLs are absolute. It is
+              not `OpenAnchor`, which threads a `cwd` from `useSpaceCwd()` and
+              would call `externalOpen(href, cwd)`; `SettingsPage.test.tsx` pins
+              the one-argument form.
+
+              Rendered UNCONDITIONALLY, and `keyUrl` is therefore required rather
+              than optional: every call site passes a string out of
+              `PROVIDER_KEY_URLS`, so the `: null` branch was dead code with no
+              test — a row that could not render its link is not a state this
+              section supports (the keyless provider, DuckDuckGo, is a different
+              row that renders no link and no field at all). */}
+          <a
+            href={keyUrl}
+            className="text-ui-base text-foreground-subtle hover:underline"
+            onClick={(e) => {
+              e.preventDefault();
+              void externalOpen(keyUrl);
+            }}
+          >
+            Get key
+          </a>
         </div>
       }
     />
@@ -267,9 +281,15 @@ function SearxngRow({
           />
           {/* Same link, same mechanism as `KeyedProviderRow` above (see the
               comment there for why this is an External open and not `_blank`).
-              The row asks for a self-hosted instance rather than a key, so the
-              destination is the SearXNG docs; the label stays "Get key" so the
-              control reads the same in all five rows. */}
+              The label is "Get key" in all SIX rows that carry a link — the five
+              crate rows and the SpecStream row below — and this row is the one
+              place that label is strictly inaccurate: SearXNG asks for a
+              SELF-HOSTED INSTANCE URL, not a key, so there is no key to get and
+              the destination is the SearXNG documentation home. It is kept
+              anyway, on the deliberate judgement that one uniform action label
+              across six rows beats one row's link reading differently for a
+              person scanning the column, and the row's own description ("Self-
+              hosted SearXNG instance URL") states what the field really takes. */}
           {keyUrl ? (
             <a
               href={keyUrl}
@@ -290,7 +310,7 @@ function SearxngRow({
 
 /**
  * The desktop-owned Search provider's key row (ADR 0121) — deliberately unlike the six
- * rows above it, in the two ways that are load-bearing.
+ * rows above it, in the three ways that are load-bearing.
  *
  * **Its state is QUERIED, not passed down.** The six crate rows read
  * `settings.web.<provider>ApiKey` out of the settings document the page owns. This key
@@ -316,23 +336,64 @@ function SearxngRow({
  * whose comment names the trap: `src/App.test.tsx` mocks the barrel by spreading
  * `vi.importActual`, so a boot fetch it does not mock reaches the real wrapper, rejects
  * outside a webview, and reddens tests that never mention it.
+ *
+ * **A read it cannot get is not an answer.** The badge has THREE states, not two:
+ * `configured`, `not configured`, and `…` for "the read is in flight, or it failed".
+ * The third exists because Save's empty draft is not a no-op — `""` IS the clear — so a
+ * row that mistook "cannot look" for "no key" would offer a control that deletes a
+ * stored credential under a label that reads as "check, then save". Save is disabled
+ * while the status is unknown; the field stays editable, so nothing is lost but the
+ * destructive click.
  */
 function SpecStreamRow(): ReactElement {
-  const [status, setStatus] = useState<SearchProviderKeyDto | null>(null);
+  // `undefined` and `null` are DIFFERENT answers and the row must not merge them.
+  //  • `undefined` — no answer yet: the mount read is in flight, or it FAILED. The
+  //    row knows nothing and must claim nothing: badge `…`, Save disabled.
+  //  • `null` — the database answered, and what it answered is that no row exists.
+  //    That genuinely IS `not configured`, and Save stays available.
+  // Merging the two (the shape this row shipped with: `setStatus(null)` in the
+  // `.catch`) is not a cosmetic conflation. `save()` sends the draft verbatim and
+  // `""` IS the clear — storage trims and takes the DELETE branch — so a transient
+  // read failure used to render "not configured" over a key that WAS stored, leave
+  // Save enabled with an empty draft, and destroy a credential the person cannot
+  // re-create without minting a new one at the vendor.
+  const [status, setStatus] = useState<SearchProviderKeyDto | null | undefined>(
+    undefined,
+  );
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  // The request sequence. `readStatus` is called on mount AND after every save, and
+  // its answers are separate promises with NO ordering between them: without a
+  // guard, a request issued earlier can settle AFTER one issued later and repaint
+  // the badge with the state that was true before the write. Each call stamps its
+  // own number and its settlement is applied only while it is still the newest
+  // stamp. The racing pair in practice is two post-save re-reads — a second save
+  // can land while the first save's read is still in flight, because `save()`'s
+  // `finally` fires the re-read without awaiting it (the row must not hold the
+  // `saving` badge open for a second round trip). The mount read is the third
+  // caller, and it is now structurally unable to be the late one over a SAVE: Save
+  // is disabled while the status is unknown, so no click can happen before it.
+  const requestId = useRef(0);
+
   const readStatus = () => {
+    const id = ++requestId.current;
+    const apply = (next: SearchProviderKeyDto | null | undefined) => {
+      // A superseded answer is DROPPED, never applied — including its rejection,
+      // which would otherwise stamp `undefined` over a newer real answer.
+      if (id === requestId.current) setStatus(next);
+    };
     getSearchProviderKeys()
       .then((rows) =>
-        setStatus(rows.find((row) => row.providerId === SPECSTREAM_PROVIDER_ID) ?? null),
+        apply(rows.find((row) => row.providerId === SPECSTREAM_PROVIDER_ID) ?? null),
       )
-      // A failed read degrades to the unconfigured rendering rather than blanking the
-      // row: the row cannot tell "no key" from "cannot look", and the sentence the
-      // alternative gives the person is worse than the one that may be wrong.
-      .catch(() => setStatus(null));
+      // A failed read is NOT a "no key" answer, so it degrades to `undefined` (the
+      // claim-free state) and not to `null` (the real empty answer). The row shows
+      // `…` and refuses to write, because the only thing it could write from here
+      // is a clear it has no evidence for.
+      .catch(() => apply(undefined));
   };
 
   useEffect(() => {
@@ -367,6 +428,10 @@ function SpecStreamRow(): ReactElement {
     }
   };
 
+  // `status === undefined` is the unknown state (in flight or failed) — see the
+  // state declaration. Both derived values read it explicitly rather than leaning
+  // on `??`, because the whole point is that unknown is not false.
+  const unknown = status === undefined;
   const configured = status?.configured ?? false;
   const hasEnvOverride = status?.hasEnvOverride ?? false;
 
@@ -392,7 +457,12 @@ function SpecStreamRow(): ReactElement {
           ) : saved ? (
             <SettingsBadge>saved</SettingsBadge>
           ) : null}
-          <SettingsBadge>{configured ? "configured" : "not configured"}</SettingsBadge>
+          {/* THREE states, and the third is the one that prevents the data loss:
+              `…` while the status is unknown (in flight or the read failed) rather
+              than a claim about a key the row has not been able to look up. */}
+          <SettingsBadge>
+            {unknown ? "…" : configured ? "configured" : "not configured"}
+          </SettingsBadge>
           {/* A live `Input`, NOT a `TextField`: the Save button's click is what commits
               the draft, and a blur-only draft would still hold the empty string when the
               click lands (jsdom fires no blur on a click) — the
@@ -410,7 +480,11 @@ function SpecStreamRow(): ReactElement {
           <Button
             type="button"
             size="sm"
-            disabled={saving}
+            // `unknown` is in the guard, and it is the load-bearing term: an empty
+            // draft is not a no-op, it is the CLEAR (storage trims and deletes), so
+            // Save must not be clickable while the row does not know whether a key
+            // is stored. `saving` alone was the bug.
+            disabled={saving || unknown}
             aria-label="Save SpecStream key"
             onClick={() => void save()}
           >

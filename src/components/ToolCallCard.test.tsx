@@ -935,16 +935,37 @@ describe("the transcript names the Search engine that answered", () => {
     expect(header.textContent).toBe("Searchedbest rag reranker");
   });
 
-  it("still attributes a FAILED search — a metered call that failed is the case that matters", () => {
-    const { header } = renderSearch({
+  it("badges NOTHING for a failed search — no producer badges a failed search", () => {
+    // The two REAL failure envelopes, not a synthetic frame nothing writes.
+    // Measured at the pinned crate: `web/tools.rs` emits `"provider"` in exactly
+    // ONE place, inside the `is_error: false` arm, and its error arm is
+    // `details: Some(json!({ "error": err }))`; the desktop host verb's failure
+    // crosses `Result<ToolResult, String>` as prose, so `details` is `null`. So
+    // nothing badges a failed search and the row falls back to the failure
+    // tooltip, where `failureText` renders `details.error` — the sentence
+    // `"[brave] error: HTTP 429"`, which names the engine anyway.
+    const { header: crateHeader } = renderSearch({
       status: "failed",
       rawOutput: {
-        content: [{ type: "text", text: "" }],
-        details: { error: "web_search: 429 from keenable", provider: "keenable" },
+        content: [{ type: "text", text: "[brave] error: HTTP 429" }],
+        details: { error: "[brave] error: HTTP 429" },
       },
     });
-    expect(within(header).getByText("keenable")).toBeTruthy();
-    expect(within(header).getByText("Failed")).toBeTruthy();
+    // Row order is verb · summary · the `Failed` word — NO badge between them.
+    expect(crateHeader.textContent).toBe("Searchedbest rag rerankerFailed");
+    expect(within(crateHeader).queryByText("brave")).toBeNull();
+    expect(within(crateHeader).queryByText("keenable")).toBeNull();
+    expect(within(crateHeader).queryByText("specstream")).toBeNull();
+
+    // The host verb's failure frame: prose in `content`, `details: null`.
+    const { header: hostHeader } = renderSearch({
+      status: "failed",
+      rawOutput: {
+        content: [{ type: "text", text: "no SpecStream API key configured" }],
+        details: null,
+      },
+    });
+    expect(hostHeader.textContent).toBe("Searchedbest rag rerankerFailed");
   });
 
   it("attributes every shipped provider id without knowing any of them", () => {
@@ -961,6 +982,40 @@ describe("the transcript names the Search engine that answered", () => {
       expect(screen.getByText(provider)).toBeTruthy();
       unmount();
     }
+  });
+
+  it("renders a specstream_search row as a search row: verb, query, engine — no JSON", () => {
+    // The whole point of housing the verb (`VERBS` / `TOOL_ICONS` /
+    // `summarizeToolCall`): the row the user actually sees. Before it, the verb
+    // slot held the raw title and the summary slot held the argument blob, so the
+    // row read `specstream_search · {"query":"…","num_results":3} · specstream` —
+    // a JSON dump plus the engine name twice.
+    const { container } = render(
+      <ToolCallCard
+        title="specstream_search"
+        status="completed"
+        rawInput={{ query: "best rag reranker", num_results: 3 }}
+        rawOutput={{
+          content: [{ type: "text", text: "[Rerankers](https://x.test/a)" }],
+          details: {
+            results: [{ title: "Rerankers", url: "https://x.test/a" }],
+            provider: "specstream",
+            resultCount: 1,
+          },
+        }}
+      />,
+    );
+    const row = container.querySelector("button") as HTMLButtonElement;
+    expect(row.textContent).toBe("Searchedbest rag rerankerspecstream");
+    // No argument blob anywhere in the row, and the engine name appears ONCE.
+    expect(row.textContent).not.toContain("num_results");
+    expect(row.textContent?.split("specstream").length - 1).toBe(1);
+    // The glyph is the Globe `web_search` wears, not the unknown-tool wrench.
+    // (Two `<svg>`s render in the row — the glyph and the chevron — so the check
+    // is on the FIRST one's `lucide-*` class rather than on a count.)
+    const icon = row.querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(icon!.getAttribute("class")).toContain("lucide-globe");
   });
 
   it("leaves the badge inert — nothing interactive ends up inside the toggle button", () => {

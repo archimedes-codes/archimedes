@@ -82,8 +82,10 @@ import { normalizeToolOutput } from "./toolOutput";
  * each payload's EXACT key set against the Part-3 fixtures below. The list is the
  * frozen 34 PLUS `calls` PLUS the four D2 task keys = 39. Unlike `calls` these are
  * producer keys NO TS reader names, so all four went to Part 2c's exception table
- * with a reason and to Part 3 with a fixture group, and the Part-2b reader union is
- * UNCHANGED at 25. `task` needed a decision worth stating: the reader union already
+ * with a reason and to Part 3 with a fixture group, and the Part-2b reader union was
+ * UNCHANGED at 25 AT THAT TIME (it stands at 26 now — `provider` joined it later, on
+ * the `provider` entry below; this sentence is the historical record of the D2 wave,
+ * not the current count). `task` needed a decision worth stating: the reader union already
  * carries that spelling, but as a subagent ENTRY field (`results[i].task`), a
  * different frame — so it is unread-by-name on the envelope and NOT spanning. See
  * `ENVELOPE_READER_FIELDS`.
@@ -97,7 +99,9 @@ import { normalizeToolOutput } from "./toolOutput";
  * tool result's `rawOutput`, not through a `READERS`-walk function, so a
  * `LIVE_READER_READS` entry would be a lie the reader walk could not corroborate), so
  * it went to Part 2c with a reason and to Part 3 with a fixture group of its TEN
- * keys, and the Part-2b reader union is UNCHANGED at 25.
+ * keys, and the Part-2b reader union was UNCHANGED at 25 AT THAT TIME (the same
+ * later move — `provider` joining it — took it to the 26 it is now; see the entry
+ * directly below, which is the sentence that carries the current count).
  *
  * NO KEY HAS ENTERED SINCE — the tuple stands at 40 — but ONE KEY MOVED, and the
  * split rule says a move is exactly what these lists are for: `provider` (web_search,
@@ -1206,8 +1210,25 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     payload: { skill: "test-driven-development", path: "references/red-green.md" },
   },
   {
+    // TWO producers now stand behind this shape, and the provenance register says so.
+    // `specstream_search_inner` (`agent/host_tools/exec/search.rs`, the arm that
+    // inserts `provider` and `resultCount` into `to_details("results", …)`) emits the
+    // SAME frame with ONE key missing — EXACTLY `provider`, `resultCount`, `results`,
+    // and NO `responseId`, because this process cannot back a cache handle a later
+    // `get_search_content` could resolve. It is deliberately FOLDED INTO this group
+    // rather than given its own: its keys are a subset of a group already pinned here,
+    // so a second group adds no fixture-side coverage (the guards below compare a
+    // fixture's key set to its own `registerKeys` and require every `PRODUCER_KEYS`
+    // key to appear in ≥1 group — both are already satisfied), while a near-identical
+    // twin would double the drift surface for a frame no reader treats differently.
+    // The new producer's exact key set is pinned Rust-side by the
+    // `vec!["provider", "resultCount", "results"]` assertion in
+    // `agent/host_tools/tests/search.rs`.
     group: "{responseId, provider, resultCount, results} — web_search",
-    emittedBy: ["web/tools.rs:183"],
+    emittedBy: [
+      "web/tools.rs — `exec_web_search` (the `Ok(outcome)` arm's `details`)",
+      "agent/host_tools/exec/search.rs — `specstream_search_inner` (the three-key subset: `provider`, `resultCount`, `results`)",
+    ],
     registerKeys: ["responseId", "provider", "resultCount", "results"],
     payload: {
       responseId: "resp_01",
