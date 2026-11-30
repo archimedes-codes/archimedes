@@ -63,7 +63,7 @@ desktop-owned Search provider, the second tenant of `agent/host_tools/` after `m
 Search provider this repo ships without a crate release. They live here because the plan family that
 recorded them is deleted on ship and, per `AGENTS.md`, a durable fact or accepted defect goes to
 `docs/features/` while the branch is still open — not to a comment in the plan, and not to a code
-docblock, which is where all five of these currently sit.
+docblock, which is where all five of these sat when this file was written.
 
 **Search provider, not provider.** As in `keenable-search-known-gaps.md`: the bare word **provider** in
 this repo means the model endpoint. Everything here is about a `web_search`-shaped backend.
