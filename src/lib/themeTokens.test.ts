@@ -1249,10 +1249,13 @@ describe("the row token family (--color-row-icon / --color-row-verb, ADR 0062)",
     // pending chip, the hover chevron) + 9 (`Reasoning`: the separators, the
     // two duration spans, the summary separator, the streaming summary, the
     // chevron, the two body-copy spans). The 6th `ToolCallCardHeader` consumer
-    // is the Search-engine attribution badge this branch's `specstream_search` work added — a
-    // de-emphasis TEXT span in the trailing-metadata slot, the same shape as
-    // the `range` span beside it, so it belongs to this total rather than to
-    // the row-token family. Re-measured from the reader on 2026-11-29.
+    // is the Search-engine attribution badge this branch's Search-provider work added
+    // — the provider-generic `searchProviderOf` text span in the trailing-metadata
+    // slot, the same shape as the `range` span beside it, so it belongs to this
+    // total rather than to the row-token family. It renders for EVERY engine that
+    // reports a provider (brave, tavily, keenable, specstream), not only SpecStream,
+    // so it is credited to the Search-provider work rather than to one verb.
+    // Re-measured from the reader on 2026-11-29.
     expect(
       total,
       `the three row files should still carry 19 de-emphasis text utilities between them (found ${total}) — a row repaint takes the glyph and the verb only`,
