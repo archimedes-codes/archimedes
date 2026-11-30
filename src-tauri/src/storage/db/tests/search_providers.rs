@@ -510,6 +510,26 @@ fn a_database_carrying_the_dropped_updated_at_column_migrates() {
         "exactly the two columns `SCHEMA` declares survive the drop"
     );
 
+    // (a2) THE PRE-EXISTING ROW SURVIVES, read BEFORE anything overwrites it.
+    // This arm is the one the two above cannot carry: a migration that `DROP
+    // TABLE`s and re-`CREATE`s the two-column table satisfies the column probe
+    // (the column is gone), satisfies the surviving-pair probe (both columns are
+    // there), satisfies the write, and satisfies the read-back — and loses every
+    // stored credential on the way. Measured, not assumed: replaying that
+    // recreate against a hand-built three-column table passes all four of the
+    // other assertions here. Only reading the seeded value BEFORE the upsert
+    // below can tell a DROP COLUMN from a recreate, because after the upsert the
+    // row holds the test's own write and no longer witnesses anything. This is
+    // the `agent_id` migration's "the pre-existing row survives" arm applied to a
+    // credential, which is the one thing this table holds.
+    assert_eq!(
+        db.search_provider_api_key("specstream")
+            .expect("the read is Ok"),
+        Some("ss_the_pre_existing_key".to_string()),
+        "the pre-existing credential survives the drop — a recreate-and-reseed \
+         would pass every other assertion in this test"
+    );
+
     // (b) THE WRITE THAT USED TO FAIL. This is the defect: the two-column upsert
     // against the three-column table.
     db.set_search_provider_api_key("specstream", "ss_the_new_key")
