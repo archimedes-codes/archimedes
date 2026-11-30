@@ -134,9 +134,9 @@ const SPECSTREAM_SEARCH_URL: &str = "https://api.specstream.ai/v1/web-search";
 /// tested-for.
 ///
 /// WHY THIS HOME IS LEGAL. Production `agent/` code names `crate::commands::` ZERO
-/// times (three in code, all three inside `#[cfg(test)]` regions — this very docblock
-/// spells the path a fourth time, in prose), so the verb cannot name the IPC layer's
-/// const, and the reverse edge is the ordinary one
+/// times (three occurrences in code, all three inside `#[cfg(test)]` regions, and this
+/// very docblock spells the path twice more in prose — three in code, five in text), so
+/// the verb cannot name the IPC layer's const, and the reverse edge is the ordinary one
 /// — `commands/settings.rs` already names
 /// `crate::agent::host_tools::host_tool_specs()` to build the very tool list this verb
 /// appears in. `commands/search_providers.rs` reaching the same module is that edge.
