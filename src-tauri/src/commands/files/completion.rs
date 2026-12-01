@@ -433,7 +433,7 @@ pub fn completion_dir(
         //     dev box measured ~110 ms with the break against ~228 ms full at
         //     55,000, and ~200 ms against ~420 ms at 100,000 — the direction is not.
         //
-        // NAME THE USER-VISIBLE HALF: since `560f610` the composer HOLDS `Enter`
+        // NAME THE USER-VISIBLE HALF: since the Enter-hold (ADR 0033) the composer HOLDS `Enter`
         // while a completion fetch is in flight, and this loop is inside that
         // fetch, so a huge directory is now also a longer held-keystroke window.
         // The `break` was still the wrong trade — it bought that time by deciding

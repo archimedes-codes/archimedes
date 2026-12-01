@@ -1034,7 +1034,7 @@ describe("dirPartOfOutsideQuery — the directory a ? token names (ADR 0035)", (
     // `/home/u/Library/Application Support/` — and its directory IS that path.
     // Cut at the first space instead and this returns `/home/u/Library/`, the
     // rows come from the wrong directory, and a spaced directory is
-    // UNDESCENDABLE by clicking: the defect that made `2562452` get reverted.
+    // UNDESCENDABLE by clicking: the defect that made that rule get reverted (ADR 0035).
     expect(
       dirPartOfOutsideQuery("/home/u/Library/Application Support/"),
     ).toBe("/home/u/Library/Application Support/");
