@@ -149,6 +149,11 @@ fn resolve_launch_ignores_a_settings_file_holding_a_different_override() {
         &catalog,
         Some(&packaged),
         &space,
+        // (ADR 0126) `&[]` is the honest "no host tools here" value, and this
+        // test is about the OVERRIDE layer, not the tool surface — the fixture's
+        // frontmatter names `bash`, which `tool_specs()` carries, so the host
+        // half of `narrow`'s membership set is irrelevant to what is asserted.
+        &[],
     );
     assert_eq!(
         resolution,

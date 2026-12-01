@@ -3214,9 +3214,12 @@ async fn the_first_prompt_titles_the_session_before_the_turn_finishes() {
 ///
 /// - The definition's `tools:` list names a REAL tool. `agents.rs::parse_tools`
 ///   comma-splits with no known-tool check, but `resolve_agent_launch`'s `narrow()`
-///   then drops every name that is not in `tool_specs()` — a typo'd name would
-///   silently leave the child with NO tools and the canned call would never reach
-///   the task seam.
+///   then drops every name that is in NEITHER half of its membership set —
+///   `tool_specs()` ⊎ the caller's `host_tool_names` (ADR 0126) — so a typo'd name
+///   would silently leave the child with NO tools and the canned call would never
+///   reach the task seam. `write_artifact` is a HOST spec, so it survives only
+///   because the parent loop threads its host names into the resolver; that
+///   threading is what this fixture's frontmatter leg now pins end to end.
 /// - `sessionNamingEnabled: false` is written into `settings.json` BEFORE the first
 ///   read: `mount_request_script` is `up_to_n_times(1)`, so a naming request would
 ///   STEAL a mounted body and starve the turn that needs it.
@@ -3246,22 +3249,20 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     // The frontmatter's `model` resolves against the PARENT's catalog (the shared
     // one below) and its body is the child's system message.
     //
-    // NO `tools:` line here, and that is a crate-side decision this fixture has to
-    // obey — see the doc comment above the test. ADR 0102 / issue #183 F3 asks
-    // `fulcrum-harness` whether a frontmatter `tools: [write_artifact]` reaches the
-    // child's enabled set, and 0.8.0's answer is NO, stated as accepted in
-    // `harness/launch.rs`: `narrow()` filters against `tool_specs()`, which no longer
-    // carries the seven host verbs, so a host-only list narrows to nothing and ADR
-    // 0067's emptied-means-ABSENT rule hands the child the PARENT's set instead. The
-    // crate's three reasons (it cannot cheaply thread a parent registry into the
-    // resolver; emptied-means-ABSENT is doing its documented job; nothing becomes
-    // advertised-and-dead) are the shipped behaviour, and fulcrum is frozen for this
-    // run — so the narrowing this case used to pin is not available to it. The child
-    // still gets exactly the one verb below, by the INHERITED-parent leg instead of
-    // the frontmatter leg, and the addressing this test exists to pin is unchanged.
+    // `tools: [write_artifact]` IS here, and that is a crate-side change this
+    // fixture gets to make: ADR 0102 / issue #183 F3 asked `fulcrum-harness`
+    // whether a frontmatter `tools:` naming a host verb reaches the child's
+    // enabled set, and through 0.10.0 the answer was NO — `narrow()` filtered
+    // against `tool_specs()`, which does not carry the host verbs, so a host-only
+    // list narrowed to nothing and ADR 0067's emptied-means-ABSENT rule handed the
+    // child the PARENT's set instead. `fulcrum-harness` 0.11.0 (ADR 0126) closes
+    // it: `narrow`'s membership set is now `tool_specs()` ⊎ the caller's
+    // `host_tool_names`, threaded from the parent loop's live registry, so the
+    // frontmatter leg below is the leg that gives the child its verb — and the
+    // parent's own list no longer has to carry `write_artifact` for the child's sake.
     std::fs::write(
         home.join(".pi/agent/agents/scout.md"),
-        "---\nname: scout\nmodel: fake/sub-model\n---\nYou are a scout. Write the spec.\n",
+        "---\nname: scout\nmodel: fake/sub-model\ntools: [write_artifact]\n---\nYou are a scout. Write the spec.\n",
     )
     .expect("the agent definition is written");
     // SAFETY: the `ENV_LOCK` is held for the whole set→assert→restore span.
@@ -3354,11 +3355,14 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
         // Trusted, so the child (which inherits the posture) needs no gate for its
         // board call — this test is about the ADDRESSING, not the permission gate.
         true,
-        // The parent needs the `subagent` tool to make the dispatch at all, PLUS the
-        // one board verb the CHILD is meant to use: with no frontmatter `tools:` leg
-        // speaking (see above), `subagent_flow`'s inherited-parent leg gives the child
-        // this list minus the recursion guard, i.e. exactly `["write_artifact"]`.
-        Some(vec!["subagent".to_string(), "write_artifact".to_string()]),
+        // The parent needs the `subagent` tool to make the dispatch at all — and
+        // NOTHING else for the child's sake: the frontmatter's own
+        // `tools: [write_artifact]` (ADR 0126) is the leg that gives the child its
+        // verb, so the inherited-parent leg no longer has to hand-carry it. The
+        // verb still passes `narrow`'s membership test because that test reads the
+        // parent loop's live host registry (`AgentLoop::host_tool_names()`), which
+        // carries all nine host specs regardless of what `enabled_tools` narrows.
+        Some(vec!["subagent".to_string()]),
         true, // `subagent_enabled: true` (the recursion guard is OFF for the parent)
     );
     persister.set_cwd(&env.session_id, &env.cwd);
@@ -3416,14 +3420,14 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     assert_eq!(
         enabled,
         vec!["write_artifact".to_string()],
-        "the CHILD's enabled set is exactly the one board verb, reached by the \
-         INHERITED-parent leg (the parent's list minus the `subagent`/`list_agents` \
-         recursion guard). This is the assertion that makes the rest of this case mean \
-         anything: a child with NO tools could not make the `write_artifact` call whose \
-         answer the addressing pin below waits for, so a drop here would turn that \
-         pin green by never running the call at all. It also proves `host_tools` \
-         INHERITANCE works across the wire — the child's advertised set is composed \
-         from the parent's envelope, which is the `subagent_flow` hop D1's single \
+        "the CHILD's enabled set is exactly the one board verb BECAUSE THE DEFINITION \
+         SAID SO — the FRONTMATTER leg (`tools: [write_artifact]`, kept by `narrow` over \
+         `tool_specs()` ⊎ the parent's `host_tool_names()`, ADR 0126), NOT the \
+         inherited-parent leg: the parent's `enabled_tools` is `[\"subagent\"]` and names \
+         no board verb, so an inherited child would come out `[]`. A child with NO tools \
+         could not make the `write_artifact` call the addressing pin below waits for, so \
+         a drop here would turn that pin green by never running it — and this still proves \
+         `host_tools` INHERITANCE across the wire, the `subagent_flow` hop D1's single \
          `with_host_tools` line feeds."
     );
 

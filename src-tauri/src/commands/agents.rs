@@ -245,17 +245,26 @@ fn stored_fields(layer: &crate::agent::harness::launch::OverrideLayer<'_>) -> Ov
 /// The override comes from Task 1's shared `override_layer` selector — there is
 /// deliberately NO second selector here, because two selectors is how the
 /// command and the dispatch drift.
+///
+/// `host_tool_names` (ADR 0126) is the HOST half of `narrow`'s membership set —
+/// the verbs `tool_specs()` does not carry. The command below passes the SAME
+/// list the Settings checkboxes already show (`host_tool_specs()`), so a
+/// definition whose `tools:` names a board verb reports the narrowing the next
+/// dispatch will actually run instead of reporting the parent's whole set.
 pub(crate) fn agent_definition_reports(
     settings: &Settings,
     defs: &[AgentDefinition],
     catalog: &ModelCatalog,
+    host_tool_names: &[String],
 ) -> Vec<AgentDefinitionReportDto> {
     defs.iter()
         .map(|def| {
             // The `Some(..)` is not optional — `override_layer` takes
             // `Option<&HashMap<..>>` and the command always HAS the map.
             let layer = override_layer(Some(&settings.agent_overrides), &def.name);
-            let resolved = resolve_agent_launch(&LaunchConfig::default(), def, &layer, catalog);
+            // The EMPTY `LaunchConfig` the doc comment above the `fn` names.
+            let explicit = LaunchConfig::default();
+            let resolved = resolve_agent_launch(&explicit, def, &layer, catalog, host_tool_names);
             AgentDefinitionReportDto {
                 name: def.name.clone(),
                 description: def.description.clone(),
@@ -334,6 +343,10 @@ pub async fn list_agent_definition_reports(
         &settings,
         &crate::agents::discover_agents(cwd.as_deref().map(Path::new)),
         &catalog,
+        &crate::agent::host_tools::host_tool_specs()
+            .into_iter()
+            .map(|t| t.name)
+            .collect::<Vec<_>>(),
     ))
 }
 
@@ -753,6 +766,20 @@ mod tests {
         &rows[0]
     }
 
+    /// (ADR 0126) The HOST half of `narrow`'s membership set — the very list
+    /// [`list_agent_definition_reports`] hands the resolver in production, built
+    /// from the same `host_tool_specs()` the Settings checkboxes read. Every test
+    /// in this module passes it, so a row here is resolved over the membership
+    /// set a real dispatch sees, and the parity test's two legs are handed the
+    /// SAME list — a different list on each side would compare a modal with host
+    /// verbs against a dispatch without them and prove nothing.
+    fn host_names() -> Vec<String> {
+        crate::agent::host_tools::host_tool_specs()
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
+    }
+
     /// The rows carry the DEFINITION's identity: `scope` (the `"space" |
     /// "user"` Display form), the definition FILE's `path` (the field
     /// `AgentDefinitionDto` deliberately omits), and the description — in
@@ -765,7 +792,7 @@ mod tests {
             definition("alpha", AgentScope::Space),
             definition("zeta", AgentScope::User),
         ];
-        let rows = agent_definition_reports(&Settings::default(), &defs, &catalog());
+        let rows = agent_definition_reports(&Settings::default(), &defs, &catalog(), &host_names());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "alpha");
         assert_eq!(rows[0].scope, "space");
@@ -786,6 +813,23 @@ mod tests {
     /// modal side is fed the very definition the dispatch's own discovery
     /// found — the two sides can never be handed different inputs, and the
     /// `path` assertion below is what proves it.
+    ///
+    /// (ADR 0126) Both legs are handed the SAME `host_names()` list, and that is
+    /// load-bearing rather than boilerplate: `narrow`'s membership set is
+    /// `tool_specs()` ⊎ `host_tool_names`, so a host list on one leg and `&[]` on
+    /// the other would compare a modal that CAN narrow to a board verb against a
+    /// dispatch that cannot, and the `tools` assertion below would fail for a
+    /// reason that has nothing to do with either production caller.
+    ///
+    /// WHAT THIS CASE SET DOES NOT PROVE, stated plainly: neither leg runs
+    /// through a real `AgentLoop` — both call a resolver directly — so this pins
+    /// RESOLVER AGREEMENT GIVEN EQUAL INPUTS and nothing more. The production
+    /// equivalence it stands in for (that the modal's `host_tool_specs()` names
+    /// and the dispatch's `AgentLoop::host_tool_names()` names are the SAME SET)
+    /// is pinned crate-side by Task 2's
+    /// `host_tool_names_names_exactly_the_registry_entries_the_table_does_not_carry`,
+    /// which rests on the two `registry.rs` facts (`builtins()` reads the table;
+    /// `host_entries` drops engine names).
     #[test]
     fn agent_definition_reports_and_the_dispatch_resolve_the_same_row() {
         let _lock = crate::test_support::env_lock();
@@ -883,6 +927,32 @@ mod tests {
                     permission: OverrideSource::Parent,
                 },
             ),
+            // (ADR 0126) A frontmatter `tools:` list that names ONLY a HOST verb
+            // narrows to that verb — the verb SURVIVES on both legs. Before
+            // 0.11.0 `narrow` matched against `tool_specs()` alone, so
+            // `get_artifact` was dropped, the list emptied, ADR 0067's
+            // emptied-means-ABSENT rule handed the child the PARENT's set, and
+            // this row would have read `effective.tools: None` / `source: parent`.
+            // `get_artifact` is a host spec (`host_tools/specs.rs`), so a drop of
+            // `host_tool_names` from EITHER leg reddens the `tools` comparison
+            // below — that is what makes this row the ADR 0126 pin rather than a
+            // fifth layer case.
+            (
+                r#"{ "agentOverrides": {} }"#,
+                "---\nname: scout\ndescription: Fast recon.\ntools: [get_artifact]\n---\nBody.\n",
+                OverrideFields {
+                    model: None,
+                    thinking: None,
+                    tools: Some(vec!["get_artifact".into()]),
+                    permission: None,
+                },
+                SourceFields {
+                    model: OverrideSource::Parent,
+                    thinking: OverrideSource::Parent,
+                    tools: OverrideSource::File,
+                    permission: OverrideSource::Parent,
+                },
+            ),
         ];
 
         for (settings_body, definition_body, want_effective, want_source) in cases {
@@ -902,12 +972,18 @@ mod tests {
             // keeps the post-fold shape (ADR 0066) honest on this side of the
             // parity compare rather than hand-synthesising it.
             let packaged = crate::config::load_settings(&config_dir).agent_overrides;
+            // (ADR 0126) ONE host list for BOTH legs — see the doc comment. In
+            // production the dispatch's copy comes from the parent loop's live
+            // registry and the modal's from `host_tool_specs()`; the equality of
+            // those two is the crate-side pin, not this one.
+            let hosts = host_names();
             let (dispatch, name_resolution) = crate::agent::harness::launch::resolve_launch(
                 &LaunchConfig::default(),
                 "scout",
                 &cat,
                 Some(&packaged),
                 &space,
+                &hosts,
             );
             // (issue #47) The parity cases are all MATCHED cases — the fixture
             // writes `scout.md` into the scratch Space for every one of them,
@@ -923,8 +999,12 @@ mod tests {
             // SIDE 2 — the modal's command, fed the definitions the DISPATCH's
             // own discovery just found, over the same settings file.
             let defs = crate::agents::discover_agents(Some(&space));
-            let rows =
-                agent_definition_reports(&crate::config::load_settings(&config_dir), &defs, &cat);
+            let rows = agent_definition_reports(
+                &crate::config::load_settings(&config_dir),
+                &defs,
+                &cat,
+                &hosts,
+            );
             let discovered = defs
                 .iter()
                 .find(|d| d.name == "scout")
@@ -972,8 +1052,12 @@ mod tests {
             !crate::skills::is_mentionable_name(&def.name),
             "the fixture must be a name the `@`-mention picker filters out"
         );
-        let rows =
-            agent_definition_reports(&Settings::default(), std::slice::from_ref(&def), &catalog());
+        let rows = agent_definition_reports(
+            &Settings::default(),
+            std::slice::from_ref(&def),
+            &catalog(),
+            &host_names(),
+        );
         let row = one_row(&rows);
         assert_eq!(row.name, "has space");
     }
@@ -1013,6 +1097,7 @@ mod tests {
             &Settings::default(),
             &crate::agents::discover_agents(Some(&space)),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         assert_eq!(row.name, "scout");
@@ -1055,8 +1140,12 @@ mod tests {
     #[test]
     fn a_definition_with_no_collision_serializes_shadowed_as_an_empty_array() {
         let def = definition("scout", AgentScope::User);
-        let rows =
-            agent_definition_reports(&Settings::default(), std::slice::from_ref(&def), &catalog());
+        let rows = agent_definition_reports(
+            &Settings::default(),
+            std::slice::from_ref(&def),
+            &catalog(),
+            &host_names(),
+        );
         let json = serde_json::to_string(&rows[0]).unwrap();
         assert!(
             json.contains("\"shadowed\":[]"),
@@ -1105,6 +1194,7 @@ mod tests {
             &Settings::default(),
             &crate::agents::discover_agents(None),
             &catalog(),
+            &host_names(),
         );
         assert_eq!(rows.len(), 1, "user-level only: {rows:?}");
         assert_eq!(rows[0].name, "user-agent");
@@ -1147,6 +1237,7 @@ mod tests {
             &settings_with(&[("scout", model_override("fake/gone"))]),
             std::slice::from_ref(&def),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         assert_eq!(
@@ -1173,6 +1264,7 @@ mod tests {
             &settings_with(&[("scout", model_override("fake/m1"))]),
             std::slice::from_ref(&def),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         assert_eq!(row.file.model.as_deref(), Some("fake/gone"));
@@ -1199,6 +1291,7 @@ mod tests {
             )]),
             std::slice::from_ref(&definition("scout", AgentScope::User)),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         assert_eq!(
@@ -1236,6 +1329,7 @@ mod tests {
             )]),
             std::slice::from_ref(&definition("scout", AgentScope::User)),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         assert_eq!(row.effective.thinking.as_deref(), Some("high"));
@@ -1255,8 +1349,12 @@ mod tests {
             "list_agents".to_string(),
             "no_such_tool".to_string(),
         ]);
-        let rows =
-            agent_definition_reports(&Settings::default(), std::slice::from_ref(&def), &catalog());
+        let rows = agent_definition_reports(
+            &Settings::default(),
+            std::slice::from_ref(&def),
+            &catalog(),
+            &host_names(),
+        );
         let row = one_row(&rows);
         assert_eq!(
             row.file.tools,
@@ -1291,6 +1389,7 @@ mod tests {
             )]),
             std::slice::from_ref(&def),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         assert_eq!(
@@ -1344,6 +1443,7 @@ mod tests {
             &settings_with(&[("scout", model_override("fake/m1"))]),
             std::slice::from_ref(&definition("scout", AgentScope::Space)),
             &catalog(),
+            &host_names(),
         );
         let json = serde_json::to_string(&rows[0].source).unwrap();
         assert!(
@@ -1365,6 +1465,7 @@ mod tests {
             &Settings::default(),
             std::slice::from_ref(&definition("scout", AgentScope::User)),
             &catalog(),
+            &host_names(),
         );
         let json: serde_json::Value = serde_json::to_value(&rows[0]).unwrap();
         let row = json.as_object().unwrap();
@@ -1446,8 +1547,12 @@ mod tests {
         let mut def = definition("scout", AgentScope::User);
         def.permission = Some(block.clone());
         def.frontmatter_notes = notes.clone();
-        let rows =
-            agent_definition_reports(&Settings::default(), std::slice::from_ref(&def), &catalog());
+        let rows = agent_definition_reports(
+            &Settings::default(),
+            std::slice::from_ref(&def),
+            &catalog(),
+            &host_names(),
+        );
         let row = one_row(&rows);
 
         // The declared block is carried VERBATIM (a REPORT — not a verdict).
@@ -1519,6 +1624,7 @@ mod tests {
             &settings_with(&[("Scout", capital.clone()), ("scout", scout.clone())]),
             std::slice::from_ref(&definition("scout", AgentScope::User)),
             &catalog(),
+            &host_names(),
         );
         let row = one_row(&rows);
         // Compare in the DTO's own column type (`OverrideFields`, not the

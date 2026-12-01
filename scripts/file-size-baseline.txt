@@ -8,12 +8,10 @@
 1586	src-tauri/src/agent/session/mod.rs
 1369	src/store/sessions.ts
 1309	src-tauri/src/agent/session/router.rs
-1293	src-tauri/src/config.rs
+1283	src-tauri/src/config.rs
 1206	src-tauri/src/commands/settings.rs
-1135	src-tauri/src/agent/errors.rs
-1055	src-tauri/src/commands/agents.rs
+1115	src-tauri/src/commands/agents.rs
+1086	src-tauri/src/agent/errors.rs
 866	src-tauri/src/agent/provider_auth/refresh.rs
 740	src-tauri/src/storage/db/mod.rs
-734	src-tauri/src/commands/update.rs
 721	src-tauri/src/commands/tasks.rs
-710	src/store/tasks.ts

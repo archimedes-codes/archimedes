@@ -7,7 +7,7 @@
 5543	src/store/sessions.test.ts
 3326	src-tauri/src/agent/session/tests/mod.rs
 2322	src-tauri/tests/worker_e2e.rs
-2134	src/components/settings/SettingsPage.test.tsx
+2070	src/components/settings/SettingsPage.test.tsx
 1852	src/App.test.tsx
 1760	src/components/ChatStream.test.tsx
 1559	src/lib/paletteCompleteness.test.ts
@@ -20,5 +20,5 @@
 1152	src-tauri/src/storage/db/tests/sessions.rs
 1109	src-tauri/tests/provider_oauth_flow.rs
 1079	src-tauri/src/storage/batching/tests/mod.rs
-1076	src/store/tasks.test.ts
+1072	src/store/tasks.test.ts
 1051	src/components/SidePane.test.tsx
