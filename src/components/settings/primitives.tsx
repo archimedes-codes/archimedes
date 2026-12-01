@@ -254,10 +254,33 @@ export function SettingsSidebarButton({
             <span className="relative flex size-4 shrink-0 items-center justify-center text-current">
               <Icon className="size-4 text-foreground" />
               {indicator ? (
+                // THE DOT IS AN OFFER, NOT A FAULT. `getUpdatePending`
+                // (`src/lib/updateStore.ts`) is the install OFFER; `bg-destructive`
+                // claims a failure that does not exist, and a red mark on the
+                // `Updates` entry says "Settings is in a bad state" — suppressing the
+                // one surface that holds the Install button, so the mark fought its
+                // own purpose. Rule: docs/css-theme-tokens.md § "A mark's ink is a
+                // claim". Wording matches the pane dot in `SpacesList.tsx`: one idiom,
+                // two sites. MEASURED BY HAND, both arms (no gate grades a component
+                // fill against its surface): PLAIN, on `MenuPanel`'s `bg-chat`,
+                // `caution` holds >=3:1 in all six light readings, worst 3.47 (ayu)
+                // against `destructive`'s 2.86 (everforest). HOVERED/PRESSED — the arm
+                // that matters, because this row takes `bg-surface-hover` when `active`
+                // and `hover:bg-surface-hover` otherwise: `caution` still holds >=3:1
+                // in all six light rows, floor 3.12 (ayu-light), against
+                // `destructive`'s 2.58 (everforest-light) — but `caution` is the WORSE
+                // ink in two readings (ayu-light 3.12 v 3.39, catppuccin-light 3.91 v
+                // 4.31). Exact only for default-light, the sole LIGHT reading that
+                // DECLARES a `--color-surface-hover` of its own
+                // (`src/styles/theme.css:459`); the other five inherit
+                // `var(--color-neutral-950)`, which has no literal in `src/styles/`
+                // and throws in `resolveToHex`, so their rows are ESTIMATES against a
+                // documented ~`#0a0a0a`. Semantics carry this change; the numbers are
+                // here so the arms are known, not discovered.
                 <span
                   data-slot="indicator"
                   aria-hidden="true"
-                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-destructive"
+                  className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-caution"
                 />
               ) : null}
             </span>

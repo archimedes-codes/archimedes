@@ -92,7 +92,7 @@ describe("SpacesList — the Settings door carries the update dot (ADR 0121)", (
     expect(wrapper.className).toContain("relative");
     expect(wrapper.querySelector("svg")).toBeTruthy();
     expect(dot.className).toContain("absolute");
-    expect(dot.className).toContain("bg-destructive");
+    expect(dot.className).toContain("bg-caution");
     expect(dot.className).toContain("rounded-full");
   });
 
