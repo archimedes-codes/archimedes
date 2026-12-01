@@ -348,11 +348,15 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
 - **Plans carry stale baselines within hours** on a busy branch: re-measure test
   counts at your own HEAD rather than trusting the plan's.
 - **The squash-merge convention silently orphans the commit hashes the docs
-  cite** — in durable prose, cite the **squash commit** or the **PR number**, and
-  when a hash is the *evidence* for a claim, quote the text verbatim so the claim
-  survives the object. The counts, the two instruments (and the reason `{7}` is
-  blind to the 8-hex form `git rev-parse --short` emits) are in
-  `docs/agents/repo-gotchas.md`.
+  cite — and source comments are durable prose too.** Anchor content-first, in
+  order: **file + symbol + test name**, then **ADR / issue number**, then **PR
+  number**, then the **`main`-reachable squash commit** — a **branch-local hash is
+  never the citation**. When a hash is the *evidence* for a claim, quote the text
+  verbatim *before* the hash goes, so the claim survives the object. Counts,
+  instruments (including why `{7}` is blind to the 8-hex form
+  `git rev-parse --short` emits, and why `git fetch origin <sha>` proves nothing)
+  are in `docs/agents/repo-gotchas.md`; the decision and its rejected
+  alternatives: ADR 0125.
 - **`gh api` writes its error body to STDOUT, not stderr** — so `2>/dev/null`
   does not suppress a 404/422, and a `-n "$(...)"` truthiness test is **true for
   every failure**. Branch on exit status
