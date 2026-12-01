@@ -11,7 +11,7 @@
 //!
 //! THE GATE STORY, recorded here so the next reader finds it at the gate
 //! itself instead of re-litigating it: a `#![cfg(target_os = "linux")]`
-//! sits below (added in `5d87ecf` as an interim) because the first CI runs
+//! sits below (added as an interim in PR #15) because the first CI runs
 //! that ever reached this binary on the other platforms crashed BEFORE any
 //! assertion of ours ran — Windows at LOAD time with `0xc0000139
 //! STATUS_ENTRYPOINT_NOT_FOUND`, macOS `SIGSEGV` after two tests passed.

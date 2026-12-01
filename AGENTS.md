@@ -164,9 +164,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   failure this rule exists to prevent. **The default move is to extract, not to
   add:** put the seam in a small file (a trait / interface / types module that
   reads in one screen) and push the per-subject bodies into siblings named after
-  their subject — `storage/db/` is the in-repo worked example (`seams.rs` 221
+  their subject — `storage/db/` is the in-repo worked example (`seams.rs` 92
   holds the trait wiring, `board.rs` / `tasks.rs` / `stages.rs` / `messages.rs`
-  hold the SQL, all 155–254), shipped as PR #215. In TypeScript the twin is
+  hold the SQL, all 155–336), shipped as PR #215. In TypeScript the twin is
   `types.ts` plus one module per subject. **Split on a subject boundary** — that
   is still what makes a split *correct*, and size alone with no subject to
   separate is the one case not to split (`errors.rs` was deliberately left alone
@@ -349,11 +349,15 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
 - **Plans carry stale baselines within hours** on a busy branch: re-measure test
   counts at your own HEAD rather than trusting the plan's.
 - **The squash-merge convention silently orphans the commit hashes the docs
-  cite** — in durable prose, cite the **squash commit** or the **PR number**, and
-  when a hash is the *evidence* for a claim, quote the text verbatim so the claim
-  survives the object. The counts, the two instruments (and the reason `{7}` is
-  blind to the 8-hex form `git rev-parse --short` emits) are in
-  `docs/agents/repo-gotchas.md`.
+  cite — and source comments are durable prose too.** Anchor content-first, in
+  order: **file + symbol + test name**, then **ADR / issue number**, then **PR
+  number**, then the **`main`-reachable squash commit** — a **branch-local hash is
+  never the citation**. When a hash is the *evidence* for a claim, quote the text
+  verbatim *before* the hash goes, so the claim survives the object. Counts,
+  instruments (including why `{7}` is blind to the 8-hex form
+  `git rev-parse --short` emits, and why `git fetch origin <sha>` proves nothing)
+  are in `docs/agents/repo-gotchas.md`; the decision and its rejected
+  alternatives: ADR 0125.
 - **`gh api` writes its error body to STDOUT, not stderr** — so `2>/dev/null`
   does not suppress a 404/422, and a `-n "$(...)"` truthiness test is **true for
   every failure**. Branch on exit status

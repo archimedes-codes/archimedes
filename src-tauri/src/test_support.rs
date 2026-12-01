@@ -210,7 +210,7 @@ impl ScratchDir {
 /// The tmpfs candidates, best first:
 /// - `/dev/shm` when `Path::new("/dev/shm").is_dir()` — tmpfs on Linux, and it
 ///   satisfies the readdir premise for BOTH cap-fixture layouts (measured on
-///   the prior art, `5e3cfc6`). Linux-only, so macOS and Windows get a
+///   the prior art, issue #96 via PR #99). Linux-only, so macOS and Windows get a
 ///   one-element list.
 /// - `std::env::temp_dir()` — always last, always present.
 ///

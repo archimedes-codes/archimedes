@@ -981,7 +981,7 @@ describe("attentionStep — REGRESSION: one alert per pause, for EVERY pause", (
   /**
    * ADR 0038's promise is one alert per pause AND no alert for a pause already
    * announced. That held while there was one candidate and one `spent` slot, and
-   * broke the moment `attentionCandidates` returned a LIST (4a6dd8d) while
+   * broke the moment `attentionCandidates` returned a LIST (ADR 0038's one-alert-per-pause rule) while
    * `spent` stayed a SINGLE trigger: R2 wrote `spent = armed`, so retiring the
    * second announced pause ERASED the first, and the pause underneath it — still
    * open, already announced — armed again. These tests are that trace.
@@ -1017,7 +1017,7 @@ describe("attentionStep — REGRESSION: one alert per pause, for EVERY pause", (
     expect(two.effect).toEqual({ type: "none" });
 
     // 3. B's turn falls: a NEW pause, so it arms. The announced gate must not
-    //    veto it (4a6dd8d's fix, which this change must not undo).
+    //    veto it (the fix this group exists for, which this change must not undo).
     const three = attentionStep(
       two.memory,
       gateAOpen(true),

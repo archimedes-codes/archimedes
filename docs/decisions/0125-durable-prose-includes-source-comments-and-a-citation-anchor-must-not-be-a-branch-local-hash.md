@@ -1,0 +1,350 @@
+---
+status: accepted
+date: 2026-12-01
+superseded-by:
+---
+
+# **Durable prose includes source comments**, a citation anchor must not be a **branch-local hash**, and the citation rule stays **unguarded**
+
+The squash-merge convention at `AGENTS.md`'s `## Conventions` bullet *"Squash-merge feature branches
+into `main`"* makes every per-issue commit on a branch unreachable the moment the branch is deleted. The
+rule that follows from it has been **recited by name in seven files, reproduced in full in four ADRs,
+and enforced by nothing** — and until this file there was **no ADR for it**. It lived in the *gotchas*
+corpus (`docs/agents/repo-gotchas.md`), not the *decisions* corpus, despite `AGENTS.md`'s own
+**Docs** bullet prescribing an ADR for a durable decision with rejected alternatives. That absence is
+why ADR 0119 and ADR 0120 each had to restate the reasoning inline rather than point at it, and it is
+why the rule's scope sentence — *"in durable prose"* — was **never tested against code comments**. It
+was never tested, and the tree answers the question anyway: `src/` holds **0 reachable hash citations
+out of 23**, while `docs/decisions` + `docs/features` sit at **48% reachable**. That is exactly the
+distribution a rule that never applied to code would produce.
+
+This file states the four decisions, in the durable corpus, so the next branch does not re-create the
+bug.
+
+**Nothing here cites a commit hash as its evidence.** `docs/agents/repo-gotchas.md` records why: the
+squash-merge convention makes every per-issue commit on a branch unreachable the moment the branch is
+deleted, so in durable prose the citation is the **file, the symbol and the test name** — which cannot
+be orphaned at all — or the **ADR / issue number**, or the **PR number**. An ADR about orphaned hashes
+that cites an orphaned hash is the bug reproducing itself, and this branch's own PR number was not
+known when this file was written. The only short hashes that appear below are in **§6's table of the
+things being removed**, in a column whose heading says they are unreachable, plus the **false-positive
+table in §5**, whose every token is an example of a string that is *not* a commit. Nothing else.
+
+## 1. **"Durable prose" includes `.ts`/`.tsx`/`.rs` comments and doc-comments**
+
+This was the blocking question, and it was a **human decision, not a measurement** — `docs/research/orphan-commit-hash-citations-in-src.md`
+named it as the one gap that had to close before any sweep, because it decides whether the sweep is a
+*fix* or a *scope expansion*. Both normative statements of the rule (`AGENTS.md`'s squash-merge bullet
+and `docs/agents/repo-gotchas.md`'s first bullet) said *"in durable prose"* and then immediately scoped
+their own measurement to `docs/decisions` + `docs/features`. Nothing extended or narrowed it for code.
+
+**Decision: it includes them.** A comment in a shipped `.ts`, `.tsx` or `.rs` file is prose that outlives
+its branch exactly as an ADR does — it is read on the same path, cited by the same readers, and it dies
+to the same squash. The distinction that was never available is the useful one: a comment is *more*
+fragile than an ADR, not less, because the file it lives in is refactored and moved while the ADR is
+append-only.
+
+The evidence that the ambiguity was load-bearing rather than academic is the reachability asymmetry,
+re-measured at this branch's HEAD with the `{7,8}` instrument (§7):
+
+| Tree | Hash citations that resolve to commits | Reachable from `main` |
+|---|---|---|
+| `docs/decisions` + `docs/features` | 463 | **224 (48%)** |
+| `src/` (TypeScript) | 23 | **0** |
+| `src-tauri/` (Rust) | 7 | **2** |
+
+The `src-tauri/` pair matters more than it looks. Both of those two sit on `main`'s **first-parent**
+line — the durable, survive-the-squash line, which is what the rule asks for — and one of them is a
+`parents=2` squash commit, the canonical compliant shape. (The other is a single-parent commit that was
+merged rather than squashed; what makes it compliant is that `main` reaches it, not its parent count.)
+So the compliant behaviour already
+exists in first-party code, twice, and the other five do not — this is not a rule code cannot follow, it
+is a rule code was never told it had to follow.
+
+**The scope sentence is amended in place** in `docs/agents/repo-gotchas.md`, and the `AGENTS.md` bullet
+now says *"source comments are durable prose too"*. Both point here.
+
+## 2. The anchor is **content-first**: a four-step ranking, and a branch-local hash is never the citation
+
+Ranked, in order. Take the first anchor that exists and is reachable from `main`:
+
+1. **The file + symbol + test name.** `lib/workflowEdgeWrite.ts`'s `nextSlugsAfterConnect`;
+   `the_three_task_tables_are_in_schema_and_have_no_gate_entry`. This cannot be orphaned, because it is
+   not a pointer into the object store — it is a pointer into the tree the reader already has. ADR 0119
+   and ADR 0120 both promoted it above `AGENTS.md`'s two original options and both cite this way; that
+   promotion is adopted here as the *first* rank rather than a third option.
+2. **The ADR / issue number.** `ADR 0035`, `issue #179`. Structurally orphan-proof, and by measured
+   prevalence already the dominant citation shape in this repo by nearly two orders of magnitude: **2,544
+   `ADR NNNN` references in `src/` + `src-tauri/` alone** (1,431 more in `docs/`), against **30 hash
+   citations that resolve to commits** in those same two directories. That margin is why this rank sits
+   second and not third — the shape is already what a reader of this codebase expects to find.
+3. **The PR number.** `(#151)`. The rule's own historical first choice, and well used in `docs/`. It is
+   rank 3 rather than rank 1 for a reason the corpus already wrote down twice: **at authoring time the
+   branch is unmerged and `gh` may be unauthenticated, so the number cannot be read.** A rule whose
+   first choice is unknowable at the moment of writing is a rule that gets skipped.
+4. **The `main`-reachable squash hash.** The last resort, and the only hash form this rule permits.
+   Measured: in first-party code it is all but absent — **2** reachable hash citations in `src/` +
+   `src-tauri/` combined, against **28** unreachable ones. It is permitted and it is rare; the ranking
+   keeps it last so it stays that way.
+
+**A branch-local hash is never the citation.** Not as a dating anchor, not as credit for a landing, not
+as "the tree I measured this at". If none of ranks 1–4 exists, the sentence must be rewritten so it does
+not need one — which is possible in every case examined here, because in every case the prose already
+contained the claim it was pointing at.
+
+Two blockers to rank 3 that are already recorded and are not solved here: the number is unreadable at
+authoring time, and `AGENTS.md` warns that a plan carries stale baselines within hours. Both are reasons
+the ranking starts with content, not reasons to skip the ranking.
+
+## 3. When a hash was the **evidence**, quote the evidence into the prose **before** the hash goes
+
+The existing clause — *"when a hash is the evidence for a claim, quote the text verbatim so the claim
+survives the object"* — is kept, and this ADR adds the ordering the sweep needs: **quote first, then
+delete the hash.** Deleting first and remembering to quote later is how a claim gets silently downgraded
+to an unverifiable assertion, which is the failure the sweep exists to remove.
+
+The ordering is not stylistic. Four of the sites in §6 nominate the object as the version of record in
+so many words — one says the commit *"and its message are the record of the attempt"* — and one records
+a re-derivation of a **frozen wire contract** whose tree has left this repository entirely. For those,
+removing the hash without first transcribing what it held destroys the claim while leaving a sentence
+that reads as though it still supports one. A citation that reads as supported and is not is worse than
+an honest gap.
+
+Corollary, and it is the test to apply at each site: **if you cannot quote the evidence, the sentence
+must lose the claim too.** Several of the objects in §6 have empty bodies, so there is nothing to quote;
+the prose that pointed at them must therefore be rewritten to assert only what the tree still shows.
+
+## 4. **No CI guard**, and the reason
+
+The card this ADR closes assumed a guard was impossible because the regex was noisy (dozens of raw hits
+against a handful of real citations). **That premise is obsolete** — see §5's discriminator. The guard is
+therefore *feasible*, and it is still declined, for two reasons.
+
+**Its verdict is clone-dependent, so it can report violations a contributor cannot reproduce.** Eight of
+the thirteen `src/` hashes resolve in a clone that has fetched the pull refs and resolve in no fresh
+clone, because `refs/pull/*/head` is not in `.git/config`'s fetch refspec. CI would have to run the
+incantation `docs/agents/repo-gotchas.md` documents —
+`git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'` — deliberately, just to agree with a
+developer's machine. A green/red that depends on which refs you happen to hold is not a measurement.
+
+**`AGENTS.md` already refuses this class of gate, in the corpus's own words.** Its ADR-number bullet,
+after explaining that an "expect nothing" collision gate can never be satisfied, says:
+
+> a gate that always fails is worse than no gate, because it trains the next agent to wave the check off
+> as broken noise and skip it.
+
+That sentence was written about a different gate and it transfers exactly. A guard that reddens on
+citations nobody can fix from a fresh clone does not fix citations; it teaches the next agent that the
+citation check is broken noise. The rule is culturally binding and the corpus treats it as such — seven
+files recite it and four ADRs reproduce it in full. That is the enforcement mechanism, and it is the one
+this repo has chosen for prose rules generally: **zero** of the existing `scripts/*.test.sh` guards reads
+`docs/` for content.
+
+### The revisit condition, and the discriminator that will make it cheap
+
+**Build a guard only if a second sweep finds new orphan-hash citations *after* this rule is
+unambiguous.** §1 and §2 are the disambiguation; until they have been in the tree long enough to be the
+rule a writer actually reads, every new orphan is evidence about the ambiguity, not about enforcement,
+and a guard would be built to fix a problem the ADR was the fix for.
+
+When it is built, the false-positive problem that killed the idea is **already solved and costs one
+line**: the discriminator is not a regex, it is
+
+```sh
+git cat-file -e "$h^{commit}"
+```
+
+and it kills every known false-positive class for free, because none of these strings resolves to a
+commit object (each verified at this HEAD):
+
+| Token | What it actually is | `git cat-file -e "$h^{commit}"` |
+|---|---|---|
+| `6e6a861a` | a palette alpha hex | fails — skipped |
+| `00001243` | a decimal cost fixture | fails — skipped |
+| `1664525` | the LCG multiplier constant | fails — skipped |
+| `a3f9c10` | the deliberate `"a3f9c10", // seven chars` counter-example | fails — skipped |
+
+That last row is the reason the discriminator is the right shape rather than a merely convenient one:
+the tree contains a token that exists *specifically* to defeat a length-and-charset regex, in a file
+whose author put it there on purpose. Any guard built on pattern matching has to special-case it; a
+guard built on object resolution never sees it.
+
+## 5. The instrument: `gh api` is sound, and **`git fetch origin <sha>` is vacuous**
+
+The one place the corpus says a claim is re-runnable currently offers a broken instrument, so this
+section exists to be quoted into `docs/agents/repo-gotchas.md`:
+
+```sh
+# SOUND — asks the server, and answers even for an object your clone holds
+gh api "repos/archimedes-codes/archimedes/commits/<full-sha>" --jq '.commit.message'
+
+# VACUOUS as a server test — do not use it to claim "this hash is reachable"
+git fetch origin <sha>
+```
+
+`git fetch origin <sha>` is vacuous **for any object the clone already holds**: git never contacts the
+server. Measured under `GIT_TRACE=1`, a fetch-by-sha of a held object emits no ssh and no upload-pack —
+only a local `rev-list` and a `FETCH_HEAD` write. So every fetch-by-sha "success" proves **locality**,
+not server availability, and a loop written this way reports the unreachable as reachable with complete
+confidence. This is the same class of error `docs/agents/repo-gotchas.md` already records for `gh api`
+(a loop that printed "all 11 commits present on GitHub" for 11 that were all absent): a wrong answer that
+is well-formed and fast.
+
+Two further cautions, both already paid for:
+
+- **`gh api` writes its error body to STDOUT, not stderr**, so `2>/dev/null` does not suppress a 404/422
+  and a `-n "$(...)"` truthiness test is *true for every failure*. Branch on exit status.
+- **Prefer the full sha** (`git rev-parse <h>`, which is itself a locality test and not a reachability
+  one). A 7- or 8-hex prefix *is* accepted by the endpoint — measured — but it is an abbreviation, so it
+  can be ambiguous and it makes the recorded claim less reproducible than the object it names.
+
+The containment question is a third, separate instrument — `git for-each-ref --contains <h>` answers
+"does any ref here hold it", which is neither of the two questions above — and it **over-counts dead**,
+because GitHub can serve commits reachable from nothing it advertises.
+
+## 6. The 28 citations being removed, and their strata
+
+Every token in the **Hash** column below is **unreachable from `main`** — that is the column's meaning,
+and it is the only reason any short hash appears in this file. Counts re-measured at this branch's HEAD
+with the `{7,8}` instrument (§7): **28 citations, 17 distinct hashes, 0 reachable from `main`** — 23
+citations on 21 lines across 12 files in `src/`, plus 5 in `src-tauri/`. (`src/` shows 21 lines for 23
+citations because two lines each carry two hashes; one of those lines carries the worst site and a
+decorative one in the same sentence, which is why the fix's unit is per-hash, not per-file.)
+
+The **Server** column is `gh api`, the only sound instrument: `422` means the object is gone from GitHub
+and unrecoverable anywhere; `pull-ref` means a local ref that came from a pull-ref fetch holds it, so a
+plain clone does not have it but the fetch in §4 recovers it. The five `422` rows were re-tested at this
+HEAD; the `pull-ref` rows are the local-ref measurement and were not re-sent to the server here.
+
+| Site | Hash — **unreachable from `main`** | Server |
+|---|---|---|
+| `src/components/ChatStreamDirectoryCompletion.test.tsx:1154` | `2562452` | `422` |
+| `src/components/ChatStreamDirectoryCompletion.test.tsx:1308` | `560f610` | `422` |
+| `src/components/ChatStreamDirectoryCompletion.test.tsx:1343` | `560f610` | `422` |
+| `src/components/ChatStreamDirectoryCompletion.test.tsx:1369` | `560f610` | `422` |
+| `src/components/ChatStream.tsx:459` | `560f610` | `422` |
+| `src/components/CodemodeCard.test.tsx:40` | `0966c4c0` | `pull-ref` |
+| `src/hooks/useMentionPicker.ts:275` | `86afd0d` | `422` |
+| `src/lib/attention.test.ts:984` | `4a6dd8d` | `422` |
+| `src/lib/attention.test.ts:1020` | `4a6dd8d` | `422` |
+| `src/lib/paletteCompleteness.test.ts:1712` | `73d667fd` | `422` |
+| `src/lib/skills.test.ts:1037` | `2562452` | `422` |
+| `src/lib/skills.ts:482` | `2562452` | `422` |
+| `src/lib/skills.ts:490` | `560f610` | `422` |
+| `src/lib/taskPrompt.test.ts:237` | `3ebab9e2` | `pull-ref` |
+| `src/lib/taskPrompt.ts:55` | `3ebab9e2` | `pull-ref` |
+| `src/lib/tauriBoundary.test.ts:35` | `9fa594e` | `pull-ref` |
+| `src/lib/tauriBoundary.test.ts:35` | `c4c10a0` | `pull-ref` |
+| `src/lib/tauriBoundary.test.ts:36` | `bc77cb8` | `pull-ref` |
+| `src/lib/toolDetailsRegistry.test.ts:47` | `29b16df` | `pull-ref` |
+| `src/lib/toolDetailsRegistry.test.ts:60` | `1483d94` | `pull-ref` |
+| `src/lib/toolDetailsRegistry.test.ts:60` | `db4f4ca` | `pull-ref` |
+| `src/lib/toolDetailsRegistry.test.ts:141` | `db4f4ca` | `pull-ref` |
+| `src/lib/toolDetailsRegistry.test.ts:217` | `29b16df` | `pull-ref` |
+| `src-tauri/src/commands/files/completion.rs:436` | `560f610` | `422` |
+| `src-tauri/src/storage/db/tests/advise_outcome.rs:16` | `f5de1834` | `pull-ref` |
+| `src-tauri/src/test_support.rs:213` | `5e3cfc6` | `pull-ref` |
+| `src-tauri/tests/ipc.rs:14` | `5d87ecf` | `pull-ref` |
+| `src-tauri/tests/permission_gate_db.rs:8` | `27e367cd` | `pull-ref` |
+
+`src-tauri/` holds two further hash citations that **are** reachable and are **not** part of this sweep —
+the two first-parent commits of §1. They are the compliant shape, they stay, and a reader who greps
+`src-tauri/` and finds seven rather than five should read them as the target, not as a missed site.
+
+## 7. Re-measuring any number in this file
+
+Every count above is a claim about a moment. `AGENTS.md` warns that plans carry stale baselines within
+hours, and the research report this file supersedes in part was measured at a different HEAD, so
+re-measure before quoting:
+
+```sh
+# first-party code: the off-main citations (this branch's HEAD: 28 lines)
+grep -rEno '\b[0-9a-f]{7,8}\b' src/ src-tauri/ | while IFS=: read -r f l h; do
+  git rev-parse --verify -q "${h}^{commit}" >/dev/null 2>&1 || continue
+  git merge-base --is-ancestor "$h" main 2>/dev/null || echo "$f:$l $h"
+done
+
+# docs: the reachable share, SCOPED TO THE TWO DIRECTORIES THE RULE'S OWN MEASUREMENT USED
+for d in docs/decisions docs/features; do
+  grep -rEno '\b[0-9a-f]{7,8}\b' "$d" | while IFS=: read -r f l h; do
+    git rev-parse --verify -q "${h}^{commit}" >/dev/null 2>&1 || continue
+    git merge-base --is-ancestor "$h" main 2>/dev/null && echo R || echo O
+  done
+done | sort | uniq -c
+```
+
+**Do not fold `docs/research` into that second one and keep the percentage.** The 48% figure is
+`docs/decisions` + `docs/features` only; with `docs/research` folded in the site count changes and the
+share moves with it. A percentage quoted outside the directory pair that produced it is a number whose
+scope has been silently widened, which is the failure mode this whole card is an instance of.
+
+## Considered options
+
+**Quote-then-strip as the *general* policy (rejected).** `AGENTS.md`'s recipe — transcribe the message
+verbatim, then drop the hash — is correct in principle and has been executed once in this repo. It cannot
+be the *general* rule for three measured reasons:
+
+- **Impossible for three of the thirteen hashes.** One has an empty body (a 63-byte message, subject
+  only) and two are **merge commits** (`parents=2`, empty body) — there is no text to quote. A policy
+  that cannot be executed on 23% of the population is not a policy, it is an exception list.
+- **Unnecessary where the message is already durable.** For five of the thirteen, the full body already
+  appears verbatim inside a `main`-reachable squash commit. Quoting it again duplicates text that is
+  already safe, in the file least able to hold it.
+- The remaining five are the real case: reasoning already tracked, **only quantitative tails**
+  object-only. §3 is the rule for those, and it is a narrow rule, not a policy.
+
+**Re-point to the squash hash as the *default* (rejected).** This was the research report's adopted
+policy and it is declined here as the *default*, though it survives as rank 4. Two reasons, both
+measured:
+
+- **It is unavailable exactly where it is needed.** Five of the thirteen have no citable PR number *and*
+  no server object at all — their squash targets are the ones that landed without a PR, so a reader
+  cannot reach GitHub from them either. And three of the seven squash targets carry **no PR number in
+  their subject** at all, so for those, the squash hash is the *only* thing a re-point could produce.
+- **It ships new bare hashes into the tree — the exact class being swept.** A sweep that replaces 28
+  unreachable hashes with 28 reachable ones has not reduced the population of hash citations; it has
+  renewed it, in the one hash form that first-party code has almost never used (2 reachable sites against
+  28 unreachable, §2 rank 4). §2's ranking
+  puts the squash hash last for this reason: it is the only permitted hash form *and* the one most likely
+  to be cited lazily.
+
+**A CI guard (rejected).** §4. Clone-dependent verdict, and the corpus's own standing refusal that a gate
+which always fails trains the next agent to skip the check. The discriminator (`git cat-file -e
+"$h^{commit}"`) removes the false-positive objection entirely, so this rejection rests on the verdict's
+reproducibility and on the corpus's stance on prose gates — **not** on the regex being hard to write. The
+revisit condition in §4 is what has to change.
+
+## Consequences
+
+- **The sweep's unit is per-hash, not per-file.** Two of the hashes in §6 each span three files, two span
+  two, one pair shares a single line, and one line carries a load-bearing citation and a decorative one
+  in the same sentence. A per-file plan splits those and produces a half-fixed sentence.
+- **`src-tauri/` is inside the rule.** Its five off-`main` citations are swept with `src/`'s 23. The card
+  that started this measured `src/` only, and stopping at that boundary would re-create the scope
+  ambiguity §1 exists to close, one directory over.
+- **`docs/` is out of scope, and that is a decision, not an oversight.** `docs/` holds **318** off-`main`
+  hash citations under the same instrument, **counted with this card's own research report excluded** —
+  include it and the figure is 433, because the report that found the bug is itself a large holder of the
+  thing it describes (see below). One file alone holds 120 of the 318
+  (`docs/features/improvement-correctness-seams-closeout.md`). The truly-gone subset is counted at **35
+  citations** in the upstream report, a figure **not reproduced here** — this branch re-measured the
+  first-party-code counts and the `docs/` reachable share, and did **not** re-run the server-side `gh api`
+  sweep over the whole `docs/` population, so 35 is carried as the report's claim and not as this branch's
+  measurement. **None of the `docs/` sites has had a load-bearingness read.** Sweeping 318 sites without
+  knowing which handful strand a reader is a mechanical diff that destroys claims to hit a number, so it is
+  its own card. Note the recursion the docs card inherits: the research report which *discovered* this bug
+  is, at this HEAD, the second-largest holder of off-`main` hash citations in `docs/` — **115** of them —
+  every one named as an object being removed rather than cited as evidence, which is the same distinction
+  §6's column heading draws. That is the correct shape for a report, and it is still 115 tokens; the docs
+  card starts by deciding whether that shape is exempt or simply next.
+- **`AGENTS.md:130` is untouched on purpose.** *"Squash-merge feature branches into `main`"* is the cause
+  of this entire class of defect and it stays exactly as written. The convention is right; the citations
+  were wrong. Anyone tempted to soften that bullet has misread this file.
+- **ADR 0119 and ADR 0120 are not amended.** Their inline restatements are history and are correct as
+  far as they go; new prose points here. ADR numbers are append-only and immutable in this repo.
+- **The ADR-number collision set is stale in the corpus and this file does not fix it.** `AGENTS.md`'s
+  ADR-number bullet asserts `0086` is the only duplicate; the directory now holds a second pair. That is
+  the same rot class as this card — a durable doc carrying a count that rotted — and it is its own card,
+  not this one's business. What this file *does* owe that bullet is the discipline it prescribes: the
+  collision check was run for this file, the gate is **"no NEW duplicate"** and not "no duplicates", and
+  the number was verified against the directory rather than derived from `max+1`.

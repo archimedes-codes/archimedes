@@ -32,8 +32,8 @@ import { createSourceSweep } from "./sourceSweep";
  * THE 1,259-LINE SPLIT IS DONE. THIS IS THE HALF OF FINDING 12 IT LEFT BEHIND.
  * ---------------------------------------------------------------------------
  *
- * Finding 12 has three clauses: split the file (D1, shipped `9fa594e`→`c4c10a0`),
- * own the event names (B2, shipped `bc77cb8`), and — the clause nobody took —
+ * Finding 12 has three clauses: split the file (D1, shipped in PR #80),
+ * own the event names (B2, shipped in PR #80), and — the clause nobody took —
  * "`lib/update.ts:77` and `lib/version.ts:1` are **undocumented parallel IPC
  * modules**". B2 explicitly handed that clause on: "organising those is D1's job".
  * D1's plan section does not mention either file, so the hand-off landed nowhere.

@@ -8,7 +8,8 @@ or a `docs/roadmap/` deletion.
 file carries the evidence, the wrong answer each instrument gives, and the
 re-runnable check.
 
-- **The squash-merge convention silently orphans the commit hashes the docs cite.**
+- **The squash-merge convention silently orphans the commit hashes the docs cite — and "the docs"
+  includes `.ts`/`.tsx`/`.rs` comments and doc-comments, which are durable prose too** (ADR 0125 §1).
   `docs/decisions/` + `docs/features/` cite **52** distinct 7-hex tokens that resolve to
   commits; **17** are unreachable from `main`, and **10** of those resolve nowhere at all —
   not locally, not on GitHub. Measured at `6f501ab`, re-runnable as:
@@ -21,11 +22,27 @@ re-runnable check.
   fetched those refs** (`git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'`), so
   they are unresolvable in a normal clone, which is what a reader has. Worse case seen live: a
   **dangling stash-commit** cited as forensic evidence is local to one machine and dies to
-  `git gc`'s default two-week prune. So: in durable prose, cite the **squash commit** (or the PR
-  number) rather than the per-issue hash, and when a hash is the *evidence* for a claim — "this
-  shape existed and was wrong" — **quote the text verbatim** so the claim survives the object.
+  `git gc`'s default two-week prune. So: in durable prose — **including a comment in a shipped `.ts`,
+  `.tsx` or `.rs` file** — anchor **content-first**, in this order: **file + symbol + test name** (it
+  cannot be orphaned at all), then **ADR / issue number**, then **PR number**, then the
+  **`main`-reachable squash commit**; **a branch-local hash is never the citation**. And when a hash is
+  the *evidence* for a claim — "this shape existed and was wrong" — **quote the text verbatim *before*
+  the hash goes** so the claim survives the object. The ranking, the three rejected alternatives
+  (quote-then-strip as a general policy, re-point-to-squash as the default, a CI guard) and the guard's
+  revisit condition are **ADR 0125**.
   `AGENTS.md` itself was the source of this trap: it told the run to squash, and the docs it
   inherits already cite pre-squash hashes.
+  **The scope sentence was the bug, and the reachability asymmetry is the proof it was never applied to
+  code.** Re-measured with `{7,8}` on 2026-12-01, on the branch that amended this bullet — dated rather
+  than anchored to a hash, because a hash written here would be the very trap this bullet describes and a
+  branch name does not survive the squash either. Scope the measurement to `docs/decisions` +
+  `docs/features` **only** — the figure does not survive folding `docs/research` in, which changes the
+  site count and moves the share, so never write "of 830 sites" without re-measuring:
+  `docs/decisions` + `docs/features` → **463** citations resolving to commits, **224 reachable (~48%)**;
+  `src/` → **0 of 23**; `src-tauri/` → **2 of 7**, both on `main`'s first-parent line (one a `parents=2`
+  squash commit, the compliant shape). `src-tauri/`'s **5** off-`main` citations are exactly what the
+  `src-tauri/` sweep removes. Code comments show precisely the distribution a rule that never applied to
+  them would produce, which is why ADR 0125 §1 closes the wording instead of leaving it to be inferred.
   **And the instrument above is under-counting, by construction: `[0-9a-f]{7}` with `\b` on both ends
   matches EXACTLY seven hex characters, so it is blind to every 8-hex citation — and 8 is what `git
   rev-parse --short` emits in this repo (`git rev-parse --short HEAD` → 8 chars), so 8-hex is the form
@@ -40,6 +57,28 @@ re-runnable check.
   **148** to **144**, while the kept-orphan count stays **91** — correct, since those four are still
   ancestors of `HEAD` and only become orphans at the squash. Use `{7,8}` when you re-measure; the numbers in
   the paragraph above are the `{7}` figures at their stated commit and are left as recorded.
+  **The `{7,8}` figures for first-party code, re-measured on 2026-12-01 on the branch that wrote ADR 0125:**
+  `src/` + `src-tauri/` hold **28** orphan hash citations — tokens that resolve to a commit and are not an
+  ancestor of `main` — and **0 of the 28 are reachable from `main`**. That is **23 citations on 21 lines
+  across 12 files in `src/`** (21 lines for 23 citations: two lines each carry two hashes) **plus the 5
+  off-`main` citations in `src-tauri/`**; 17 distinct hashes between them. `src-tauri/` holds **2 further
+  hash citations that ARE reachable** and are not part of that sweep — a grep finds 7 there, not 5, and the
+  extra 2 are the compliant shape rather than missed sites. Re-run it as:
+  `grep -rEno '\b[0-9a-f]{7,8}\b' src/ src-tauri/ | while IFS=: read -r f l h; do git rev-parse --verify -q
+  "${h}^{commit}" >/dev/null 2>&1 || continue; git merge-base --is-ancestor "$h" main 2>/dev/null || echo
+  "$f:$l $h"; done` — 28 lines as measured on 2026-12-01, and re-count before you quote the number, because
+  a working-tree
+  count written into a durable document is a claim about a moment.
+  **And the server-side instrument has a trap that makes a confident wrong answer: `git fetch origin <sha>`
+  is VACUOUS as a reachability test.** For an object the clone already holds, git never contacts the server
+  — `GIT_TRACE=1` shows only a local `rev-list` and a `FETCH_HEAD` write, **no ssh and no upload-pack** — so
+  every fetch-by-sha "success" proves *locality*, not server availability, and a loop written that way
+  reports the unreachable as reachable. The sound instrument is
+  `gh api repos/archimedes-codes/archimedes/commits/<full-sha>` (expand the prefix with `git rev-parse`
+  first — the endpoint wants the full sha), **branched on exit status** per the next bullet, because a 422
+  there means the object is gone from GitHub and unrecoverable anywhere. `git for-each-ref --contains <h>`
+  is a third and different question — "does any ref *here* hold it" — and it **over-counts dead**, because
+  GitHub can serve commits reachable from nothing it advertises. ADR 0125 §5 carries all three.
 - **`gh api` writes its error body to STDOUT, not stderr.** So `2>/dev/null` does not suppress a
   404/422, and a `-n "$(...)"` truthiness test is **true for every failure** — a loop built that
   way reported "all 11 commits present on GitHub" for 11 commits that were all absent. Branch on

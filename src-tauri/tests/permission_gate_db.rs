@@ -4,8 +4,8 @@
 //! # Why this file exists
 //!
 //! `agent/permission.rs` moved into `crates/fulcrum-core` in S5a (it was in
-//! S2's scope and S2's commit did not move it — `git show --name-status
-//! 27e367cd` shows one rename, not two — and it cannot stay desktop because
+//! S2's scope and S2's commit did not move it — the landing (`PR #158`) shows
+//! **one** rename, not two — and it cannot stay desktop because
 //! `harness/loop.rs` and `harness/loop/gate.rs` name it and they move in
 //! S5b). Four of its unit tests could not travel with it:
 //!

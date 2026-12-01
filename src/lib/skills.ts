@@ -479,15 +479,15 @@ export function isOutsideSpaceQuery(remainder: string): boolean {
  * the user is looking at, and the spaced directory CANNOT BE DESCENDED INTO BY
  * CLICKING AT ALL. That kills the one example ADR 0035 admits spaces in order to
  * support (`~/Library/Application Support`), so it is not a trade worth making.
- * (Reverted here; commit `2562452` and its message are the record of the
- * attempt.)
+ * (Reverted here; ADR 0035 records the reversal, and the mutation check was:
+ * restoring the whole-remainder derivation reddens 4 tests and nothing else.)
  *
  * THE COST, CHOSEN AND NOT HARMLESS: prose typed after an absolute token is
  * absorbed into the remainder, so when that prose carries a `/` the key extends
  * into it — `?~/notes/ see src/x` issues ONE REAL READ for `~/notes/ see src/`,
  * a directory that exists only because the sentence did. It cannot exist, so it
  * returns empty and renders nothing; and because a fetch is a fetch, since
- * `560f610` it also briefly marks the listing `pending`, which HOLDS ENTER for
+ * the Enter-hold (ADR 0033) also briefly marks the listing `pending`, HOLDS ENTER for
  * that one round trip before sending as before. So the loss is one wasted
  * directory read and one swallowed keystroke, which is strictly cheaper than
  * undescentable spaced directories — but it is a loss, and it is here on
