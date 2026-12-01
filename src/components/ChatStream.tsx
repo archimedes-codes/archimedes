@@ -456,7 +456,7 @@ export default function ChatStream() {
   // states the trade in full, including the cost accepted here: a draft whose
   // trailing PROSE contains a `/` (`?~/notes/ see src/x`) issues one real read
   // for a directory that cannot exist. It returns empty, renders nothing, and —
-  // since `560f610` — briefly marks the listing pending, which holds Enter for
+  // since the Enter-hold landed (ADR 0033's amendment) — it marks the listing pending, holding Enter for
   // that one round trip and then sends as before. That is the cheaper loss; it
   // is still a loss, and no frontend rule can tell the two apart (they are the
   // same string shape — a space, then text containing a `/`), so only a

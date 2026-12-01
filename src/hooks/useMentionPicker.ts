@@ -272,10 +272,12 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
       // through `new Function`. A swap broke that pin with `ReferenceError: segment
       // is not defined` while `ChatStream.test.tsx` reported the BEHAVIOUR as fine,
       // which was the misleading part — it made a real behavioural constraint look
-      // like a test artifact. `86afd0d` deleted that pin outright (a rename of an
-      // unrelated local made the whole file fail to LOAD, and every mutation it
-      // caught was also caught by a component test) and replaced it with a test that
-      // drives the real picker. So the order here now rests on the behaviour alone.
+      // like a test artifact. The group
+      // `describe("the picker's two filters (substring for Mentions, subsequence for both ? arms)")`
+      // in `ChatStreamDirectoryCompletion.test.tsx` deleted that pin outright (a
+      // rename of an unrelated local made the whole file fail to LOAD, and every
+      // mutation it caught was also caught by a component test) and replaced it with a
+      // test that drives the real picker. So the order here now rests on the behaviour alone.
       //
       // IN the Space: the cached Listing, unchanged (ADR 0033). `name` is the
       // Space-RELATIVE path — what a Space file is addressed as — and

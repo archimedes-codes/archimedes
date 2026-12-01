@@ -1151,7 +1151,7 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
   // because a DIRECTORY row inserts its absolute path VERBATIM, so clicking the
   // row for a directory named `Application Support` leaves a token naming
   // `/home/u/Library/Application Support/`. Cut that token at its first space
-  // instead — the rule this branch tried (`2562452`, reverted here) because a
+  // instead — the rule an earlier branch tried and reverted (ADR 0035) because a
   // `/` in trailing prose would then extend the read — and that token's
   // `dirPrefix` becomes `/home/u/Library/`: the rows come from the directory
   // BEFORE the spaced name, match nothing the user is typing towards, and the
@@ -1305,7 +1305,7 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
   // case ADR 0035 admits spaces FOR. Both readings are the same string shape, so
   // no frontend rule separates them. What the prose case costs is exactly one
   // wasted directory read, an empty picker, and one Enter held for that round
-  // trip (`560f610`) — pinned below, in those terms, so nobody has to rediscover
+  // trip (ADR 0033's amendment) — pinned below, in those terms, so nobody has to rediscover
   // it from a profile trace.
   it("THE COST WE ACCEPT: a `/` in trailing PROSE reads a directory that cannot exist",
     async () => {
@@ -1340,7 +1340,7 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
 
   it("…and that impossible read holds Enter for ONE round trip, then sends", async () => {
     // The other half of the cost, which is the part a reader is most likely to
-    // call harmless: an empty result is still a FETCH, and `560f610` made Enter
+    // call harmless: an empty result is still a FETCH, and the Enter-hold (ADR 0033's amendment) makes Enter
     // wait for an in-flight directory read. So the prose draft does not send
     // instantly — Enter is swallowed once, exactly as it is for a real descent
     // that has not landed yet. Cheap, but not free; that is the honest shape of
@@ -1366,7 +1366,7 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
     // The read resolves EMPTY — it cannot exist — and the next Enter sends the
-    // draft verbatim, which is the pre-`560f610` behaviour restored.
+    // draft verbatim, which is the behaviour from before the Enter-hold, restored.
     await act(async () => {
       proseDir.resolve({ entries: [], truncated: false });
     });
