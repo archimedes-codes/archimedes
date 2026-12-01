@@ -54,7 +54,11 @@ rather than a timestamp, and the slot changes hands only for a higher-ranked pau
   that set, one already-announced question — which is a steady state, since
   `ask`/`confirm`/`password` gates have no timeout — vetoed every later pause in every
   other Session *permanently*, because a `settled` pulse exists on exactly one
-  snapshot and is never re-delivered (`4a6dd8d`).
+  snapshot and is never re-delivered. Both shapes are pinned in `src/lib/attention.ts` —
+  `attentionCandidates` returns a LIST and `AttentionMemory.spent` is an array, each
+  defect stated in the comment above it — by `attentionStep — R5: an announced pause
+  must not mute the pause underneath it` and `attentionStep — REGRESSION: one alert per
+  pause, for EVERY pause` in `src/lib/attention.test.ts`.
 
 ## Considered Options
 

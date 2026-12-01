@@ -1,0 +1,357 @@
+---
+status: current
+last-verified: 2026-12-01
+verified-by: local git + local files at ac48f121, `gh api` for server reachability — 4 research angles
+  (docs/features re-anchorability; docs/{decisions,agents,reviews,research} classification evidence; the
+  two named ADR fix proposals; docs/roadmap removal safety) plus first-hand re-measurement of every
+  headline figure in this file by the synthesising session. No web research.
+task: tsk_5b255e4d-aef7-461b-a1e5-25f785054381
+---
+
+# The `docs/` hash-citation sweep, classified: 324 sites, not 444 — and 84 of them cannot take a PR number
+
+**The settled question.** PR #231 swept `src/` and shipped ADR 0125 while explicitly leaving `docs/`
+alone; this card is that deferred half. The question was not "how do we sweep 444 citations" but **what
+the unit of work is**, since the predecessor refused to sweep unclassified sites. This file supplies the
+per-directory and per-stratum classification, fixes the two load-bearing ADR sites, and names where the
+policy lands. It decides nothing that belongs to a human and left this session undecided.
+
+**Authority read before writing:** `docs/decisions/0125-…` in full — §2 (the content-first anchor
+ranking), §3 (quote the evidence before the hash goes, and its corollary *"if you cannot quote the
+evidence, the sentence must lose the claim too"*), §5 (`git fetch origin <sha>` is vacuous), §6, §7 (the
+instrument), and its `## Consequences` bullet that put `docs/` out of scope *"a decision, not an
+oversight"* with **"None of the `docs/` sites has had a load-bearingness read."** That sentence is what
+this file exists to retire.
+
+---
+
+## Executive summary
+
+1. **The card's 444 measures a corpus no implementer can see.** 120 sites sit in 22 gitignored
+   `docs/roadmap/` files that **do not exist in a fresh worktree** — verified: `git worktree add` produced
+   a tree holding 2 of the directory's 24 files. Any session started from this card sees
+   **324 sites / 142 distinct hashes**. The card's concentration claim ("two files hold it") is, in a clean
+   checkout, **one** file.
+2. **"Re-anchor to a PR number" is mechanically possible for 108 of `docs/features/`'s 192 sites and
+   impossible for 84.** 17 hashes (42 sites) resolve to a `main` squash carrying **two** `(#NNN)` tags —
+   stacked squash-merges — and all 42 sites collapse to **4 collision pairs**. 7 hashes (42 sites) have no
+   subject on `main` at all; **2 of those are branch-side merge commits**, which squash-merge erases by
+   construction, and those two alone are 35 of the 42 sites.
+3. **The largest single holder is a measurement coordinate, not a citation.** In
+   `docs/features/improvement-correctness-seams-closeout.md`, `29d9563` appears **33 times** as
+   `re-run at \`29d9563\`, same` / `measured at \`29d9563\`, not at \`HEAD\``. The file states why at line
+   107: *"that is why the commands above name `29d9563` rather than `HEAD`."* Substituting a PR number
+   deletes the address a claim can be re-run against — and the squash that would mint that PR number is
+   the very operation that erases the tree the rev denotes.
+4. **`docs/agents/` contains broken commands, not stale breadcrumbs.** 2 of its 15 sites are operands
+   inside `git diff` invocations the reader is instructed to run; they now fail with `fatal: bad revision`.
+   Its fix is *record the output, drop the rev* — a different verb from re-anchoring.
+5. **The two named ADR sites are fixed by this session.** For both, **rank 3 (PR number) is dead**:
+   neither `main` squash target carries a `(#NNN)` and `gh api …/pulls` returns `[]` for both. So the fix
+   is rank-1 (file + symbol + **test name**) plus rank-2, and the test names are verified present at HEAD.
+6. **Removing the two tracked `docs/roadmap/` files is the wrong lever for this card** — they contain
+   **zero** hash tokens — and it would break 18 tracked prose references, three of them forward
+   designations. Decided against; see *`docs/roadmap/`*.
+
+---
+
+## Classification — the artifact the Done-when asks for
+
+Every `docs/` citation now has a declared treatment. A survivor not named here is an oversight.
+
+| Corpus | Sites | Treatment | Rationale |
+|---|---:|---|---|
+| `docs/roadmap/` (22 gitignored files) | **120** | **out-of-scope-by-disposability** | Absent from a clean checkout; `finish` deletes on ship. Sweeping them is unmeasurable waste. |
+| `docs/features/` — commit-inventory tables | 44 | **re-anchor** | The file *pre-authorises* it: `improvement-correctness-seams-closeout.md:124` — *"After merge, the durable record is this doc + the PR diff, so cite the PR number, not these hashes."* Scoped by "The SHAs **below**" to this table only. |
+| `docs/features/` — prose citing a change | 42 | **re-anchor** | Unique PR number recoverable. |
+| `docs/features/` — measurement coordinates | **34** | **explicitly-marked-historical** | One merge commit (`29d9563` ×33, `93b6901` ×1) used as a tree-state address with no PR identity. Re-anchoring destroys the claim. |
+| `docs/features/` — ambiguous PR (17 hashes) | 42 | **re-anchor to rank 1, never to the PR number** | The commit is found uniquely; its PR *number* is not. A wrong PR is worse than an orphan hash. |
+| `docs/decisions/` | 48 | **re-anchor** (2 sites fixed here; 46 to plan) | An ADR is cited by number forever; a dead rev inside one is the worst case in the repo. |
+| `docs/agents/` — 13 provenance sites | 13 | **re-anchor** | All 15 are real revs; **zero** are example tokens. |
+| `docs/agents/` — 2 command operands | 2 | **quote-then-strip** (record the output, drop the rev) | A command a reader runs that fails is a broken instrument. Re-anchoring it to a symbol does not make it runnable. |
+| `docs/research/` | 60 | **explicitly-marked-historical**, front-matter route | 19/19 citing files already carry `status:`/`last-verified:`. |
+| `docs/reviews/` | 9 | **explicitly-marked-historical**, prose route | 0/2 have front-matter; dating is filename + H1. Real precedent exists in prose (below). |
+| `docs/decisions/0125-…` §5, §6 tables | exempt | **exempt** | 0125's own sanctioned shape: tables whose column headings state the tokens are unreachable or not-commits. |
+| `docs/research/orphan-commit-hash-citations-in-src.md` | exempt | **exempt** | It is the salvage record. Stripping it destroys the only durable copy of 5 messages. |
+
+### Two things the classification table had to invent, and one it could not
+
+- **`docs/research/` has a real mechanism.** `status:` is live vocabulary; `status: retired` occurs in 2
+  of 35 files (`pi-rpc-replaces-acp.md`, `keenable-as-a-search-provider.md`). **No `status: historical` or
+  `status: superseded` value occurs anywhere in `docs/research/`** — so a "marked-historical" value would
+  be a **new** enum member, and the cheaper route is the existing one: restate in prose that the file's
+  revs are point-in-time, as `last-verified:` already implies.
+- **`docs/reviews/` has only prose precedent**, and it is good — `docs/reviews/2026-11-07-codebase-improvement.md:59`:
+  > "**Read this before re-running anything below.** This is a dated point-in-time record, deliberately
+  > **not** rewritten — the measurements are what was observed. But `feature/codebase-improvement-1107`
+  > landed the fixes, so these are **false at HEAD**"
+- **`docs/agents/` cannot be marked historical.** AGENTS.md routes to it as *always-loaded current
+  context*; a reader is told to run its commands. That is why its 2 command operands are the highest-value
+  fix per-site in the whole corpus.
+
+---
+
+## Findings
+
+### F1 — Population, re-measured at `ac48f121`
+
+| Corpus | Sites | Distinct hashes |
+|---|---:|---:|
+| Tracked `docs/` + `AGENTS.md` + `CONTEXT.md`, excluding the 2 exempt files | **324** | **142** |
+| `docs/roadmap/` gitignored files (primary checkout only) | 120 | — |
+| Card's figure | 444 | — |
+
+Per directory (tracked): `docs/features/` **192** · `docs/research/` **60** · `docs/decisions/` **48** ·
+`docs/agents/` **15** · `docs/reviews/` **9**.
+
+The card predicted `fulcrum-harness-status.md` would hold 101 of the gap. It does (101), and it is
+gitignored — which is precisely why the gap is invisible from a worktree.
+
+### F2 — `docs/features/` re-anchorability (86 distinct hashes / 192 sites)
+
+| Class | Hashes | Sites | Meaning |
+|---|---:|---:|---|
+| UNIQUE-PR | 62 | 108 | one `(#NNN)` on the matched `main` squash — safe to automate |
+| AMBIGUOUS | 17 | 42 | matched squash carries **two** `(#NNN)`; 4 collision pairs only: `#133/#144`, `#225/#47`, `#91/#98`, `#148/#150` |
+| NO-PR | 0 | 0 | no case where a subject landed without a PR tag |
+| ABSENT | 7 | 42 | subject never appears on `main`; `29d9563` (33 sites) + `93b6901` (2) are **merge commits** |
+
+The AMBIGUOUS set is **not** target ambiguity — the subject-grep finds exactly one `main` commit. It is
+*number* ambiguity, from stacked squash-merges. Every one of the 17 sits in one of two files
+(`litellm-provider-connections.md`, `mcp-known-gaps.md`), so resolving 4 collision pairs by hand clears
+42 sites.
+
+### F3 — The big closeout's internal split (120 sites), cross-tabulated by class × shape
+
+| | Inventory table (lines 126–141) | Prose |
+|---|---:|---:|
+| UNIQUE-PR | **43** ✅ re-anchor | 42 ✅ re-anchor |
+| NO-PR / ABSENT | 1 (`93b6901`, merge) | **34** ❌ of which 33 are `29d9563` |
+
+Verbatim, the two shapes:
+
+- **inventory** (`:128`) — `| **F1-F5, F8-F11, …** (tasks 01–07b + 09) | \`b7c71cf\` \`3e4f288\` \`fe2111d\` … + task09's merge \`93b6901\` (its 9 commits \`4040e30\`…\`ee9eaad\`) | provider in-stream error arm, … |`
+- **coordinate** (`:429`) — `| parked skip intact | orchestrator | \`grep -n 'it.skip.*needs-auth' …\` → line 153 — re-run at \`29d9563\`, same |`
+
+**Decision recorded:** re-anchor the 86, exempt the 34 with a one-line note naming them branch-side
+merge coordinates. This is a **narrowing of the human's "re-anchor every site" answer**, made explicit at
+the Phase 4 gate rather than silently obeyed or silently deviated from.
+
+### F4 — `docs/agents/`, all 15 sites, and why 2 are a different failure
+
+Zero sites are example tokens: these files use explicit `<sha>` / `<base>` placeholders when they mean a
+runnable pattern, and no site sits inside a fenced block. **There is nothing in `docs/agents/` a sweep
+must dodge** — which removes a whole category of false-positive worry.
+
+Two sites are operands inside commands the reader is told to execute:
+
+- `flake-registry.md:356` — *"the union of `61c2e19d`'s two parent diffs is seven"* … `git diff --name-only main...61c2e19d | grep -ciE 'palette|src/styles'` → `0`
+- `flake-registry.md:357` — `git diff main...61c2e19d | grep -icE …`
+
+Both now **fail** (`fatal: bad revision`). A third site is a rev-expression operand, `test-counts-and-splits.md:299`
+— *"Reproduces only against `6690966d^`"* — same class. And `flake-registry.md:360` predicted this:
+*"prefer the run's own output over this SHA once the branch squash-merges: `61c2e19d` is an ancestor of
+`feature/tool-registration`'s HEAD today, but it will not survive the merge."*
+
+Also self-referentially unresolvable: `census.md:40` asserts *"`f1d9501f` is not an ancestor of `main`"* —
+a claim about a rev that only this clone can name.
+
+### F5 — Cross-file leverage (9 of 62 non-`features` hashes)
+
+`4c06b1de` **5 files / 14 sites** · `936dcafe` 4 files across 4 directories · `2e63869` 2 files / 6 sites
+· `f1102039` 6 sites · `2ae39645`, `a958b8d1` 4 each · `6690966d`, `650bfe55`, `a540e23` 2 each.
+High-site-count single-file hashes (`61c2e19d` ×6, `f1d9501f` ×3) have **no** cross-file leverage — fixing
+one file clears them entirely.
+
+---
+
+## The two named ADR sites: fixed by this session
+
+Both objects **422 on the server** (`gh api …/commits/<full-sha>` — *"No commit found"*), readable only in
+this clone, and **held only by the primary checkout's `.git/logs/HEAD`**. Both are packed, so `git prune`
+alone spares them and a `gc`/repack takes them.
+
+**Rank 3 is dead for both.** `git log main --fixed-strings --grep="<subject>"` returns 0 hits for each;
+the squash targets `c02ae689` and `c9f91f2d` carry no `(#NNN)`, and `gh api …/commits/<squash>/pulls`
+returns `[]` for both. **No PR number may be cited for either.** Rank 4 is declined by 0125 §2's own text.
+
+### Site 1 — `docs/decisions/0033-file-completion-inserts-a-path-not-content.md:29` → `560f610`
+
+The hash is the **grammatical subject** of the clause granting a bounded exception to this ADR's own
+safety property. Deleting it leaves a normative sentence with no subject — so the anchor must be
+**replaced, not removed**. §3's ordering obligation is already satisfied: every claim in the sentence
+(one round trip / REJECTED-or-EMPTY settles / relative query unaffected) is restated in its own prose and
+pinned by named tests.
+
+The replacement uses rank-1 anchors verified at HEAD — `useCompletionDir`
+(`src/hooks/useMentionCatalogs.ts:164`, `pending: dirPrefix !== null && rawPending` at `:181`), the
+`Enter` gate's `completionPending` prop (`src/components/chat/ComposerRow.tsx:44`, `:99`, branch at
+`:237`–`248`) — plus **rank 2 = ADR 0035**, which states the shipped rule on `main`, hash-free, quoting
+the same test titles.
+
+**Why ADR 0035 and not "ADR 0033's amendment / the Enter-hold":** the nickname `the Enter-hold` appears
+**0 times in `docs/`** (5 times in `src/` + `src-tauri/` only — it is a code-comment coinage), and
+pointing ADR 0033 at ADR 0033 is a self-reference. Consistency with the code comments was traded away on
+purpose; the trade is recorded here because a reviewer will otherwise "fix" it back.
+
+**Correction to the card:** it says PR #231 *"pointed eleven `src/` comments at this ADR by number"*.
+Measured: **5 added lines** name `ADR 0033` in #231 (67 → 72 total occurrences across 25 files). The
+direction of the claim holds exactly — #231 re-anchored this rule at ADR 0033 by number to escape the
+hash — the count does not.
+
+### Site 2 — `docs/decisions/0040-…:57` → `4a6dd8d`
+
+**Empty body confirmed**: `%B` = 63 bytes, `%b` = 1 byte (a newline), single parent. Nothing to quote.
+The salvage file records the absence at `docs/research/orphan-commit-hash-citations-in-src.md:598` —
+*"note: this object has an EMPTY body, subject only, which is why no quote is possible for it"*.
+
+§3's **corollary** applies and costs nothing here, because the tree still shows everything the sentence
+asserts: `attentionCandidates` returns a LIST (`src/lib/attention.ts:164`, its doc comment from `:146`
+states the mute defect), `AttentionMemory.spent` is an array (`:123`, doc comment from `:117` states the
+single-slot defect), and both regressions exist as describe titles on `main` via `c9f91f2d` —
+`attentionStep — R5: an announced pause must not mute the pause underneath it`
+(`src/lib/attention.test.ts:921`) and `attentionStep — REGRESSION: one alert per pause, for EVERY pause`
+(`:980`). **No claim needs to be lost**; the sentence needed an anchor that resolves.
+
+### Deliberate survivors in these two files (recorded so they are not read as oversights)
+
+The card named 2 sites; these two files hold **5**. The other 3 are **out of this session's approved
+scope** ("fix only the 2 named ADR sites") and are left in place, classified for the next session:
+
+| Site | Object | State | Treatment |
+|---|---|---|---|
+| `0040:53` | `6b8b613` | empty body, **never salvaged**, **0 other citations in the repo** | re-anchor to the same rank-1 anchors as `:57`. **Highest-priority residue**: it sits in the *same sentence* as the site fixed here, so that sentence is now half-anchored. |
+| `0033:26` | `2e63869` | 422-gone; 5 further sites in `ADR 0034` | re-anchor to `PRUNED_VCS_DIRS` / `is_skipped_dir` + ADR 0034 |
+| `0033:29` | `a540e23` | 422-gone; 1 further site in `ADR 0034:58` | re-anchor to `name_is_completable` — **the symbol is already named in the prose**, only the parenthetical dies |
+
+**The half-fixed sentence at `0040:53`/`:57` is the single most urgent item this file hands forward.**
+ADR 0125's own consequence is that a per-site plan *"splits those and produces a half-fixed sentence"* —
+this session hit that limit while respecting an explicit scope decision, and says so rather than hiding it.
+
+---
+
+## `docs/roadmap/`: out of scope, and the two tracked files stay
+
+**Out of scope by disposability**, per the table above. Verified: the directory holds 24 files in the
+primary checkout and **2** in a fresh worktree; `.gitignore:36` is the rule; the 120 sites cannot be
+touched by a session started from this card.
+
+**Removing the two tracked files: decided against.** Three findings, each independently sufficient:
+
+1. **They hold zero hash tokens** (`grep -Eco '\b[0-9a-f]{7,8}\b'` → `0` and `0`; both files state
+   *"Citations … name symbols, not line numbers"*). They are not this card's subject at all.
+2. **18 tracked references point at them**, three of which are *forward* designations an ADR makes to a
+   future reader: `ADR 0074:71` *"**survives the plan's deletion**"*, `ADR 0086:43` *"**it stays the
+   authority record**"*, `ADR 0093:57`. Also `CONTEXT.md:40`, `ADR 0049:13`, `ADR 0050:14`,
+   `docs/research/silent-turn-settle-…:452` (*"cite it, do not re-file it"*),
+   `docs/features/transcript-diff-channel.md:39`, and **a source comment** —
+   `src/lib/tauriBoundary.test.ts:47` — which is durable prose under ADR 0125 §1.
+3. **They are PARTLY-DURABLE.** Facts with no second home include compaction §4's erase-on-Resume vs
+   keep-and-mark fork, and the corpus's **only** citation-rot measurement: *"Of the 159 `file:line`
+   citations … 4 (2%) are provably dead … the honest figure is somewhere between 2% and ~40%, not the
+   '~45%' an earlier review round asserted."* That measurement is part of the empirical basis ADR 0125's
+   rule rests on.
+
+Nothing would have **broken**: `grep -rn 'docs/roadmap' scripts/ .github/ Makefile` → the only hit is a
+*comment* in `check-temp-dir-census.sh:14`; no test reads the directory (the one doc-scanning test,
+`src/lib/subagentSheetLayout.test.ts:75-77`, reads `docs/features/`). So the cost was purely prose
+resolution — which is why "nothing breaks" is not a licence here.
+
+### Two stale claims found while proving that (separate card)
+
+`AGENTS.md:402` and `docs/agents/repo-gotchas.md:217` both assert *"Two files in `docs/roadmap/` have no
+durable copy in git"* and name `permissions-section.md` and `issue-91-fetch-hidden-window-follow-ups.md`.
+**Neither file exists** — not in the working tree, not in the index (`git ls-files` → 0 hits). The actual
+two tracked files are precisely the ones that **do** have a durable copy, on `main`
+(`git cat-file -e main:docs/roadmap/<file>` succeeds for both). The warning is inverted: the files it
+warns about are gone, and the two it does not name are the recoverable ones. `AGENTS.md:399-404` carries
+the same claim. **This is a real defect in always-loaded context** and belongs on its own card, not in
+this sweep.
+
+---
+
+## Where the policy lands
+
+ADR 0125's `## Consequences` **line 325** is the only place in the tree stating `docs/` scope, and its
+`## Considered options` holds **no** `docs/` option (only quote-then-strip-as-general-policy,
+re-point-to-squash, and a CI guard — all rejected). 0125 §1 already demonstrates the in-place amendment
+pattern (*"The scope sentence is amended in place in `docs/agents/repo-gotchas.md` … Both point here."*).
+
+**Recommendation: amend 0125's `## Consequences` bullet in place**, in the shape of
+`docs/decisions/0121-….md:85` (`**Amended by \`specstream_search\`, 2026-11-30 — …**`), because the
+disposability argument is the *reason* that bullet exists and a second ADR would duplicate a scope claim
+that already has a home. **A new ADR 0126 is warranted only if** the per-directory classification above
+wants its own `## Considered options` record — which is defensible, since 0125 declined the
+load-bearingness read and this file is that read.
+
+**Numbering, measured:** `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` → **`0086` and
+`0121`**. AGENTS.md's ADR bullet asserts `0086` is the only duplicate — **stale**. Max is `0125`, so
+**`0126` is free** and creates no new duplicate. Gate is *"no NEW duplicate"*, never *"empty output"*.
+
+**Mechanics** (which files are tracked, the `check-ignore` traps, fold-out-first) stay in
+`docs/agents/repo-gotchas.md`, which AGENTS.md designates for *"a `docs/roadmap/` deletion"* — and its
+bullet at `:217` must be corrected either way (above).
+
+---
+
+## Evidence
+
+| Claim | Source | Credibility |
+|---|---|---|
+| 324 tracked / 120 gitignored / 444 total | ADR 0125 §7 instrument run in both the primary checkout and a fresh worktree at `ac48f121` | direct measurement, this session |
+| Re-anchorability 62/17/0/7 | subject-grep → `main` squash → `(#NNN)`, all 86 distinct `docs/features/` hashes | direct measurement; method validated on a sample before the full run |
+| Closeout cross-tab 43/42/1/34 | class × line-range cross-tabulation, own script | direct measurement |
+| `560f610`, `4a6dd8d`, `2e63869`, `a540e23`, `6b8b613` server-gone | `gh api repos/…/commits/<full-sha>` → 422, run authenticated at this HEAD | official source |
+| Rank 3 dead for both ADR sites | `git log main --grep` 0 hits; squash targets `c02ae689`/`c9f91f2d` lack `(#NNN)`; `gh api …/pulls` → `[]` | direct measurement |
+| `4a6dd8d` empty body | `%B` 63 B, `%b` 1 B, single parent | direct measurement |
+| Rank-1 anchors resolve at HEAD | every symbol and test title grepped present (`attention.test.ts:921`/`:980`, `useAttentionAlert.test.ts:768`, `useMentionCatalogs.ts:164`, `ComposerRow.tsx:44/:99`) | direct measurement |
+| Roadmap files hold 0 tokens | `grep -Eco` → 0, 0 | direct measurement |
+| 18 inbound references | `grep -rn` over `git ls-files` | direct measurement |
+| Nothing reads `docs/roadmap/` | greps over `scripts/`, `.github/`, `Makefile`, `src/`, `src-tauri/`, test configs | direct measurement, negative result |
+| Front-matter conventions | 19/19 `docs/research/` citing files; `status: retired` in 2 of 35; 0/2 in `docs/reviews/` | direct measurement |
+
+**Method note.** `gh api` was used for server reachability only. `git fetch origin <sha>` was **not** used
+anywhere — ADR 0125 §5 proves it vacuous for an object this clone already holds.
+
+## Unresolved Contradictions
+
+- **The card's own figures do not reproduce.** 444 → 324 tracked + 120 gitignored; "eleven `src/`
+  comments" → 5; `docs/decisions`+`docs/features` reachable share is **46%** at this HEAD against 0125's
+  48%. All are consistent with 0125 §7's own warning that these numbers rot; none changes a decision.
+- **`0040:53` vs `:57` scope.** The scope decision was "fix only the 2 named sites"; the evidence says
+  they are one sentence. Scope was respected, the residue is recorded above rather than fixed quietly.
+- **Whether `29d9563` is exempt or should be translated.** "Translate the coordinate to a durable
+  description of the tree state" was offered and not chosen; the exemption is what is decided. If a future
+  reader finds an exempt coordinate unreadable, translation is the fallback, not re-anchoring.
+
+## Gaps
+
+- **A card's `spec_path` may name one of the two tracked roadmap files.** Neither carries `task:`
+  front-matter, so no card id is discoverable from the tree; `src-tauri/src/storage/db/rows.rs:378`
+  documents `spec_path` as *"A Task is NOT a `docs/roadmap/*.md`"*, so the schema tolerates it but the
+  board is the only place that knows.
+- **The salvage deadline is not reproducible from a linked worktree.** `git reflog expire --dry-run
+  --expire-unreachable=30.days.ago --all` here prints thousands of `keep` lines and **0** `prune` lines,
+  against the upstream report's figure at a different HEAD. Do not quote the deadline from a worktree.
+- **Author intent at `0040:53`/`:57`** (credit-for-a-landing vs evidence-of-a-defect) is a prose
+  judgement. This session read both as credit, which is why rank-1 replaced them without a quote.
+- **Doc→src line references have already drifted** (e.g.
+  `docs/reviews/2026-10-10-composer-caret-and-the-stale-picker.md:22` names `ChatStream.tsx:451, 498`;
+  the comment is at `:459`). Pre-existing, caused by #231's own edits; 0125 already records that no guard
+  covers doc→src line refs. Out of scope here, adjacent to it.
+- **Three counts inside the roadmap files were not re-derived** (9 `.closest()` reads, 35 barrel mockers),
+  and both files contain claims now **false at HEAD** (`Badge` "ZERO importers" — `PalettePicker.tsx:5`
+  imports it, production via `AppearanceSection.tsx:24`; and follow-ups §8's duplicate is fixed by #155
+  via a different route than §8 sketches). If the roadmap files are ever declared durable, these need
+  fixing first.
+
+## Next step
+
+**A fresh Session starts from this card and plans the sweep from the classification table above.** In
+order: (1) fix `docs/decisions/0040:53` — the half sentence this session created by respecting scope;
+(2) the remaining 46 `docs/decisions/` sites, `2e63869`/`a540e23` first for their ADR-0034 leverage;
+(3) `docs/features/` — 86 re-anchors, resolving the **4 collision pairs by hand**, exempting the 34
+coordinates; (4) the 2 broken `docs/agents/` commands as quote-then-strip; (5) mark `docs/research/` +
+`docs/reviews/` historical in prose; (6) amend 0125's `## Consequences` with this policy. **Separate
+cards, not this one:** the inverted `docs/roadmap/` durability claim in `AGENTS.md:399-404` and
+`repo-gotchas.md:217`, and the `0121` duplicate AGENTS.md does not mention.
