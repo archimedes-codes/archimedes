@@ -136,9 +136,10 @@ this class is a person looking at the running app.
 justifies the bell's amber with "Since only one mark ever renders, sharing the hue
 across the family is coherent rather than ambiguous". That argument is sound ON THE
 CARD, because `cardMarkOf` guarantees exactly one glyph. It is NOT a global licence:
-app-wide, amber also sits on the todo board's `in_progress` `◉` and on
-`SubagentStatusIcon`'s running spinner, neither of which needs a person. Read the
-card's sentence as scoped to the card.
+app-wide, amber also sits on `ChecklistPanel`'s `in_progress` `◉` (that component's
+line 139 — the SidePane TODOS list, not `TasksBoard`, which carries no amber
+`in_progress` glyph) and on `SubagentStatusIcon`'s running spinner, neither of which needs a
+person. Read the card's sentence as scoped to the card.
 
 **Decided, not yet built** (both decisions are the owner's; the edits are the named
 cards' work, and DELETE this bullet when both close). This bullet is a dated

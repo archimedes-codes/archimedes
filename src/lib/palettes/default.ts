@@ -47,13 +47,33 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  * not booked as a use of the token; tests excluded; and `src/lib/palettes/`
  * excluded so this record cannot count the sentences in which it is written (an
  * earlier draft of the record did, which is why the old figures could never be
- * reproduced). A bare `grep -oh` over the same scope, no boundary and no
- * exclusion, reads 45 / 31 / 20 / 2 today. The 82 / 25 / 19 / 4 these lines used
- * to state was that looser instrument's reading when it was taken, so BOTH halves
- * of the gap are real and neither is a typo: 82 → 45 is code change since the
- * record was written, 45 → 28 is the instrument. `text-destructive` is still the
- * most-used status text on either instrument, which is the only claim the
- * argument below actually rests on — the argument stands, the number was wrong.
+ * reproduced). The same scope with its boundary and its exclusion dropped — a
+ * bare `grep -oh`, tests still excluded — read 47 / 31 / 20 / 3 at `25eeaa12`,
+ * and 95 / 51 / 34 / 6 with the test files left in. Both are stamped to that
+ * tree and neither is offered as a "today" figure, because a self-inclusive count
+ * sums the sentences of this record and so moves whenever this file's prose is
+ * edited; it is not a hypothetical, the commit before this one changed nothing
+ * but this comment and the loose figure moved from 45 / 31 / 20 / 2 to
+ * 47 / 31 / 20 / 3 with no code change at all. That is exactly why the primary
+ * instrument excludes `src/lib/palettes/`: a record that counts its own
+ * sentences cannot be reproduced by the reader it is quoting to. This edit is
+ * itself another instance: it adds no code and no token use, yet it moves the
+ * same two loose readings to 47 / 32 / 20 / 4 and 95 / 52 / 34 / 7, because the
+ * sentences it rewrote contained token names the loose instrument books. Only
+ * the primary figure above is stable against an edit like this one, and it is
+ * the one every `reason` in this file cites. The
+ * 82 / 25 / 19 / 4 these lines used to state was that looser instrument's
+ * reading when it was taken, and BOTH causes behind the gap to 28 are real: code
+ * has changed since 82 was recorded, and the instrument itself accounts for the
+ * rest (the boundary stops a use of the separate `-foreground` variant from being
+ * booked as a use of the token, and dropping the exclusion books this file's own
+ * prose). Neither cause is offered here as a stable subtraction — the first is
+ * measured against a tree that no longer exists and the second is a figure that
+ * shifts with every edit to this comment — but the claim the argument below
+ * actually rests on survives every one of them: `text-destructive` is the
+ * most-used status text on each variant at either stamp (28 / 22 / 14 / 1
+ * primary, then the four-loose quartets above, where it leads in each), so the
+ * argument stands and the number was the thing that was wrong.
  * All four are recorded as walls with the number each reaches, NOT fixed here:
  * changing a default surface or hue is a palette decision the plan assigns to Task 7's
  * closeout with user input, and inventing values inside a gate refactor is exactly the
