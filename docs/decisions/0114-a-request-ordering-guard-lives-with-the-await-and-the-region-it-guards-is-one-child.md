@@ -204,3 +204,126 @@ the guard. The new hook must document what it refuses to improve (no abort, no u
 
 Evidence: `docs/research/taskdetaildialog-artifact-guard-ownership.md` (card artifact key `research`,
 task `tsk_043da34a-1255-495e-9ee1-217448c864f6`).
+
+## Amendment (2026-12-01) — the `commands/tasks.rs` blocker this ADR named is a dead `.or_else` arm, and the decline stands anyway
+
+**AMENDED 2026-12-01 — the Consequences bullet above that rests the `commands/tasks.rs` decline on an
+`include_str!("../../tasks.rs")` region delimited by a banner is false in its load-bearing clause, and this
+amendment strikes that clause: “and that is the blocker the decline actually
+rests on” is withdrawn.** What stands unchanged: all three rulings at the head of this ADR (the guard lives in
+a hook, the artifact region is ONE child, the read and the launch are not unified); the `requestIdRef`
+refutation and the lesson it generalizes — **a decline reason must be measured in the unit it claims**; and, on
+different evidence, **the decision that `commands/tasks.rs` stays one file**. This ADR is NOT superseded and its
+`status` is unchanged. **That bullet is deliberately left standing exactly as written**, including the sentence
+this section contradicts, because it is a true record of what was knowable on 2026-11-20 and correcting it *in
+place* would erase the reasoning that made the re-check worth doing. The correction is here, below.
+
+**The measurement, re-run at this HEAD (2026-12-01) — the banner is the arm that never runs.** The pin the
+blocker was citing is `the_relocation_does_not_call_move_task` in
+`src-tauri/src/commands/tasks/tests/stages.rs`, and its delimiter is a two-arm `or_else`:
+
+```rust
+// src-tauri/src/commands/tasks/tests/stages.rs:337-349 — the_relocation_does_not_call_move_task
+let source = include_str!("../../tasks.rs");
+let body = {
+    let start = source
+        .find("pub async fn delete_stage(")
+        .expect("delete_stage is defined in this file");
+    let rest = &source[start..];
+    // The body ends at the next top-level `#[tauri::command]` (or the A4
+    // banner that closes the Stage block).
+    let end = rest
+        .find("#[tauri::command]")
+        .or_else(|| rest.find("// ── A4"))
+        .expect("the command block is delimited");
+    &rest[..end]
+};
+```
+
+Three numbers decide it, measured from `src-tauri/src/commands/tasks.rs` at this HEAD:
+`pub async fn delete_stage(` is at **`:1206`**, the **next** `#[tauri::command]` is at **`:1284`**, and the
+`// ── A4` banner is at **`:1844`**. The primary arm therefore wins by **560 lines** (`1844 − 1284`) — the
+`.or_else` fallback is **unreachable**, at this HEAD and at the census's own base — so the split “would move”
+a banner **no assertion ever reads**. The `// ── A4` banner is not the object of any pin, and the decline does
+not rest on it.
+
+**All three `include_str!("../../tasks.rs")` sites fail loudly, which is the cost class this repo has already
+paid and priced.** They are `tests/stages.rs:337`, `tests/stages.rs:658` and `tests/workflows.rs:115`, and every
+one anchors on a `pub async fn <name>(` string and panics on absence — the two in `stages.rs` via
+`.expect("delete_stage is defined in this file")` and
+`.expect("\`set_stage_position\` is defined in commands/tasks.rs")`, and `workflows.rs` via
+`.unwrap_or_else(|| panic!("\`{name}\` is defined in commands/tasks.rs"))`. **None can go vacuously green on
+absence**: moving a command out is a compile-time or panic-time red, never a silent pass. That is exactly the
+cost class **ADR 0113** priced and shipped for `storage/db/` — “Six tests read a source file's text by path and
+all six fail **loudly**” — a cost it accepted, paid in one-line edits, and shipped. A loud cost is a **task**,
+not a blocker; it is what a split is made of, and this repo has already done it.
+
+**The other number in that bullet does not survive either, in the same direction.** The “14 `pub(crate)`
+widenings” estimate is **0** under the shape this repo actually ships: `storage/db/` keeps the shared machinery
+in the parent, and **a child module may read its parent's private `fn` with no widening** — compile-probed, and
+stated in that module's own header. Re-derived item by item at
+`docs/research/commands-tasks-rs-the-split-declined-on-a-dead-banner-arm-and-zero-headroom.md` §3, which also
+records that the withdrawn “6” counts the wrong population (it is **8** `pub(crate)` declarations today, not 6,
+and the private top-level `fn` count its parenthetical leans on is **15**, not 14 — so *both* recorded figures
+are stale and neither is the cost of anything).
+
+**The decision stands: `commands/tasks.rs` stays one file, and it now stands on the benefit side.** The decline
+was never short of reasons; it was short of a *checked* one. What actually supports it is
+`docs/research/commands-tasks-rs-the-split-declined-on-a-dead-banner-arm-and-zero-headroom.md` **§2**: every
+benefit axis is at or below baseline — **0** defects attributing to length repo-wide, **1** strict `fix:` commit
+in 13 (1.39/kLOC, against a repo median of 0.00 and 57 of 93 comparable files with none), largest single
+top-level item **48** code lines so every item is short and named and `grep`-to-read works, and **13/13 = 100 %**
+co-change with its own mirror test tree, which is the cheap direction to split in, not the expensive one. **A
+file whose split costs 0 and returns 0 is not a file with a blocker; it is a file with no reason.** Strike the
+blocker, keep the decision, and note that the decision is now stated on the axis it should have been stated on
+from the start.
+
+**One consequence of the dead arm is a live defect and it is not about any split.** Because the delimiter is
+*the next* `#[tauri::command]`, the window that pin scans is `:1206 → :1284`, which includes
+`delete_stage_inner` (`:1236`) whole — and that inclusion is the **only** reason its two `!body.contains(…)`
+arms (`:352` `db.move_task(`, `:358` `compact_linked_session`) have anything to bite on. **Corrected
+2026-12-01 on review, in this amendment's own words: the trigger is not the helper moving.**
+`compact_linked_session` (`:806`) is never mentioned inside `:1206`–`:1283` at all (`grep -c` over that range →
+**0**), so moving *it* changes nothing; the guard dies when **the scanned implementation moves out of the
+file**. Measured by replaying the test's own `find`/`or_else` over mutated copies: relocate
+`delete_stage_inner` to a `tasks/board.rs` sibling — the shape this ADR's companion (ADR 0113) mandates — and
+write the forbidden `db.move_task(` call there, and the pin reports a clean 32-newline window (down from 78)
+with every assertion still passing, because `include_str!("../../tasks.rs")` cannot see a sibling. The window's
+extent is likewise not owned by the thing under test: moving the Strict pair takes it to 104 or 123 newlines
+depending on where a doc comment lands, with no assertion's verdict changed. That is PR #215's shipped failure
+mode, in this file's own test tree, today. See §4 and §5 of the research note; it is a separate card, and
+nothing in this amendment fixes it.
+
+**“Correct when the split lands, not before” — read accurately, this correction is not a deviation from it.**
+The instruction above (`:123`) sits in the bullet whose subject is **`TaskDetailDialog`** — its sentence before
+it names “PR #206's Out-of-scope entry and the census's ‘partial only’ grade”, and its `docs/features/…`
+reference is the *`TaskDetailDialog.tsx` declined-set entry*, the entry this ADR's own split was landing. It is
+a sequencing rule **about that file**, and it says nothing about `commands/tasks.rs`; the 2026-12 correction of
+the `commands/tasks.rs` record is therefore **not a deviation from it**. It is worth naming what the practice's
+real precedent is, because the precedent is older than the instruction: squash **`e808dbe0`** (PR #212,
+2026-11-21 **07:12:48 +0100**, “test(errors): gate the IPC error wire vocabulary; ADR 0063 amended; `errors.rs`
+stays one file”) rewrote the closeout's `agent/errors.rs` bullet **while `errors.rs` stayed one file** — the
+exact shape of correction being questioned here. And it landed **~11 hours before** the instruction that appears
+to forbid it: this instruction's own lines were written by **`d4f61198`** (PR #213, 2026-11-21 **18:46:52
++0100**), which `grep` confirms is the commit that added them
+(`git show d4f61198 -- 'docs/decisions/0114-*.md' | grep 'should be corrected when the split lands'`) — i.e. by
+**the very split this ADR authorises**, in the same commit that landed it. So the correction-without-the-split
+**predates** the instruction, and the instruction is an instruction about one file's entry, written by the commit
+that satisfied it for that file. Both readings point the same way.
+
+**The lesson this ADR states about `requestIdRef` is applied to itself here, in its own idiom: cite the symbol,
+not the line number.** This amendment names `the_relocation_does_not_call_move_task`, not `stages.rs:294` — and
+the reason is that `:294` is **already stale**: that test is at `stages.rs:336` today, and the cited line is a
+comment line inside a *different* test. That is the same hazard this ADR's scope note already rules on (“a bare
+line number into a file the same branch edits is the fragile form of the same hazard `AGENTS.md` warns about”;
+“match on the test NAME, never the line number”), and this ADR committed the violation against its own rule. The
+binding form is the test's name; the line is an accident of the file's current length.
+
+**What this strikes, and what it does not touch.** Struck: “that is the blocker the decline actually
+rests on”, and with it the file:line citation `commands/tasks/tests/stages.rs:294`. Untouched: every ruling in this ADR's
+head, its `status:`, its date, and its numbering; the `requestIdRef` refutation and its generalization; the
+“no-wrapper rule is a design constraint, not a test-enforced one” finding; and the sibling correction that the
+14-widening estimate is **UNVERIFIED, not refuted** — this amendment agrees the number was never measured
+item-by-item and reports what the item-by-item derivation came to. **No new decision is made here.** The
+census's and the closeout's `commands/tasks.rs` entries are corrected **there**, in those records and not in
+this one; the `stages.rs` silent-green arm is a separate card.
