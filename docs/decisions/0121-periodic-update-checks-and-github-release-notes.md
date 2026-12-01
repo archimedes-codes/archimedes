@@ -29,7 +29,7 @@ In practice, a manual-only check buried inside Settings → Updates meant users 
    - If the GitHub API returns a non-empty markdown `body`, it becomes `CheckOutcome::Available.notes` (rendered in the UI through the shared `AgentMarkdown` renderer per ADR 0101) alongside `releaseUrl`. On any error, timeout, or rate-limit (60 unauthenticated requests/hour per IP — well above a 12h cadence), `check_update` **silently falls back** to `latest.json`'s `notes` field and derived release URL. A release-notes fetch failure can never fail an update check.
 
 3. **Unobtrusive availability indicator.**
-   - When the shared updater store holds `available` or `downloaded`, a small red indicator dot renders on the **Settings door** icon in the **Session list** command band and on the **Updates** entry in Settings' **Menu panel**.
+   - When the shared updater store holds `available` or `downloaded`, a small red indicator dot (ink amended 2026-12-01 — now `caution`, see the amendment below) renders on the **Settings door** icon in the **Session list** command band and on the **Updates** entry in Settings' **Menu panel**.
 
 ## Considered Options
 

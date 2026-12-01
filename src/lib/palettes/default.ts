@@ -31,12 +31,13 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  *
  * All four are consumed as TEXT. Census, re-measured: `text-destructive` 28,
  * `text-warning` 22, `text-success` 14, `text-caution` 1 — over `src/components` +
- * `src/lib`, which is THIS FILE'S scope and deliberately NOT the scope of the
- * census `docs/features/palettes.md` publishes over `src/components/` + `App.tsx`
- * (same corrected instrument, same day: `text-destructive` scores 28 under this
- * file's scope against 21 under that doc's — the two records are not comparable
- * and are not meant to be reconciled; that doc's own figure is a dated reading
- * taken with a looser instrument and correcting it is a separate card).
+ * `src/lib`, which is THIS FILE'S scope and deliberately NOT the scope the census
+ * `docs/features/palettes.md` publishes over `src/components/` + `App.tsx`. That
+ * doc STATES 31 for `text-destructive` (its :116); its scope READS 21 under the
+ * instrument below (`App.tsx` contributes 0) against 28 here. The two are not
+ * comparable and are not meant to be reconciled, and the 31 is a DATED reading
+ * taken with a looser instrument — dated evidence, not a figure to overwrite, and
+ * correcting it is that doc's own card.
  * Those are OCCURRENCES, not files: the same instrument run with `-l` instead of
  * `-oh` gives 15 / 14 / 8 / 1 files for the same four tokens in the same order, so
  * a reader must not read 28 as the size of a codebase surface. The instrument,
@@ -45,35 +46,33 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  * `'src/lib/palettes/' | xargs grep -ohE "TOKEN([^-a-z0-9]|$)" | wc -l`
  * — boundary-exact, so a use of the separate `-foreground` variant of a token is
  * not booked as a use of the token; tests excluded; and `src/lib/palettes/`
- * excluded so this record cannot count the sentences in which it is written (an
- * earlier draft of the record did, which is why the old figures could never be
- * reproduced). The same scope with its boundary and its exclusion dropped — a
- * bare `grep -oh`, tests still excluded — read 47 / 31 / 20 / 3 at `25eeaa12`,
- * and 95 / 51 / 34 / 6 with the test files left in. Both are stamped to that
- * tree and neither is offered as a "today" figure, because a self-inclusive count
- * sums the sentences of this record and so moves whenever this file's prose is
- * edited; it is not a hypothetical, the commit before this one changed nothing
- * but this comment and the loose figure moved from 45 / 31 / 20 / 2 to
- * 47 / 31 / 20 / 3 with no code change at all. That is exactly why the primary
- * instrument excludes `src/lib/palettes/`: a record that counts its own
- * sentences cannot be reproduced by the reader it is quoting to. This edit is
- * itself another instance: it adds no code and no token use, yet it moves the
- * same two loose readings to 47 / 32 / 20 / 4 and 95 / 52 / 34 / 7, because the
- * sentences it rewrote contained token names the loose instrument books. Only
- * the primary figure above is stable against an edit like this one, and it is
- * the one every `reason` in this file cites. The
- * 82 / 25 / 19 / 4 these lines used to state was that looser instrument's
- * reading when it was taken, and BOTH causes behind the gap to 28 are real: code
- * has changed since 82 was recorded, and the instrument itself accounts for the
- * rest (the boundary stops a use of the separate `-foreground` variant from being
- * booked as a use of the token, and dropping the exclusion books this file's own
- * prose). Neither cause is offered here as a stable subtraction — the first is
- * measured against a tree that no longer exists and the second is a figure that
- * shifts with every edit to this comment — but the claim the argument below
- * actually rests on survives every one of them: `text-destructive` is the
- * most-used status text on each variant at either stamp (28 / 22 / 14 / 1
- * primary, then the four-loose quartets above, where it leads in each), so the
- * argument stands and the number was the thing that was wrong.
+ * excluded so this record cannot count the sentences it is written in (an earlier
+ * draft did, which is why its figures moved under any edit to its own prose). The
+ * same scope with its boundary and its exclusion dropped — a bare `grep -oh`,
+ * tests still excluded — read 47 / 31 / 20 / 3 at `25eeaa12` and 95 / 51 / 34 / 6
+ * with the test files left in; its parent read 45 / 31 / 20 / 2, a prose-only +2 / 0 / 0 / +1.
+ * `f23487a1` added no code and no token use yet moved them again, to 47 / 32 / 20 / 4 and 95 /
+ * 52 / 34 / 7, NOT from this file: this file's own occurrences of the four names were FLAT there
+ * at 6 / 3 / 3 / 2 and both increments came from the sibling `catppuccin.ts`, edited in that
+ * same commit, 2 / 1 / 2 / 0 → 2 / 2 / 2 / 1.
+ * Excluding this file alone would not have held; excluding the whole
+ * `src/lib/palettes/` directory is what makes the primary figure immune. Every
+ * loose figure above is stamped to the tree it was measured at and none is
+ * offered as a "today" figure — a record that counts its own sentences cannot be
+ * reproduced by the reader it is quoting to. Only the primary figure is stable
+ * against an edit like this one, and it is the figure the reasons in this file
+ * that cite a census all quote. The 82 / 25 / 19 / 4 these lines used to state is
+ * no phantom either: naive, tests left in, `src/lib/palettes/` excluded, it is
+ * exactly that at `ffd79a9b`, the tree that wrote it (without the exclusion that
+ * tree reads 93 / 32 / 25 / 5), and it reproduces again at `39138adc`, where the
+ * directory does not yet exist. Both read 28 / 15 / 11 / 1 under the primary
+ * instrument, so per token against today's 28 / 22 / 14 / 1: `text-destructive`
+ * 28 then and 28 now — its whole 82 → 28 gap is instrument, ZERO code change —
+ * while `text-warning` is the token that genuinely moved in code, 15 to 22, with
+ * `text-success` 11 to 14 and `text-caution` 1 to 1. So the gap is one cause per
+ * token and not a subtraction, and the claim the argument below rests on survives
+ * it: `text-destructive` leads each variant at either stamp, so the number was
+ * the thing that was wrong.
  * All four are recorded as walls with the number each reaches, NOT fixed here:
  * changing a default surface or hue is a palette decision the plan assigns to Task 7's
  * closeout with user input, and inventing values inside a gate refactor is exactly the
