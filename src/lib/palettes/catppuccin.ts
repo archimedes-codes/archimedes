@@ -414,7 +414,7 @@ export const spec: PaletteSpec = {
         "color-caution": {
           floor: 3.1,
           reason:
-            "worst resting reading: Peach #fe640b is 3.19 on the #ccd0da chrome band (4.05 on the page, 4.35 on the slab). `caution` paints the context bar's percentage LABEL, so it is held to a text floor and not the 3:1 glyph floor.",
+            "worst resting reading: the inherited `@theme` caution #a16207 is 3.19 on the #ccd0da chrome band (4.05 on the page, 4.35 on the slab). Inherited and not Latte's own: this reading declares no `caution` — `extraBeyondDefault` is empty and `.theme-catppuccin-light` states no such line, so the token resolves through `@theme` to the shared light-safe ramp. The hue this reason used to name, Peach #fe640b, was a STALE ATTRIBUTION left behind by a re-hue: Peach reaches 1.93 on this band, so it could not have produced the 3.19 recorded here, and `floor: 3.1` would have read as red against it. The figures were re-measured correctly when the value was re-hued and only the name was left behind; they are unchanged here. `caution` paints the context bar's percentage LABEL, so it is held to a text floor and not the 3:1 glyph floor.",
           expiresAt: 4.5,
         },
       },
@@ -461,7 +461,7 @@ export const spec: PaletteSpec = {
         "color-caution": {
           floor: 2.7,
           reason:
-            "the Surface 1 chip step #bcc0cc: Peach #fe640b reaches 2.71 there.",
+            "the Surface 1 chip step #bcc0cc: the inherited `@theme` caution #a16207 reaches 2.71 there (the resting reason above says why the hue is inherited rather than Latte's own; the Peach #fe640b this line used to name reaches 1.64 on this step and so cannot be the value these figures were taken from).",
           expiresAt: 4.5,
         },
       },
