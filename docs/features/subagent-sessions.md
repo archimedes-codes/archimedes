@@ -84,9 +84,15 @@ dispatch** — never an error. The layers:
   `reasoning_effort`).
 - **`tools`**: the explicit param VERBATIM (a non-empty set that empties out
   after the minus yields NO tools — not re-expanded), else the frontmatter
-  `tools` (unknown names dropped; a list that empties out is treated as
-  absent), else the parent's `enabled_tools` (the `[]` = all harness
-  convention) — **always minus `subagent` AND `list_agents`**.
+  `tools` (names found in NEITHER table are dropped and a list that empties out
+  is treated as absent — but since ADR 0125 a **Host** verb named there is no
+  longer an unknown name, because `narrow`'s membership set is `tool_specs()` ⊎
+  the parent's `host_tool_names`, so `tools: [write_artifact]` now yields
+  exactly that verb), else the parent's `enabled_tools` (the `[]` = all harness
+  convention — and since ADR 0125 that expansion is the **COMPOSED** set, the
+  engine's `tool_specs()` **plus** the parent envelope's Host tools, deduped
+  first-occurrence-wins, not `tool_specs()` alone) — **always minus `subagent`
+  AND `list_agents`**.
 - **system prompt**: the explicit `systemPrompt`, else the frontmatter body
   (an empty body means "no system prompt"), plus the todo-guidance line when
   the child has `manage_todo_list` (ADR 0017); `None` → no system message.

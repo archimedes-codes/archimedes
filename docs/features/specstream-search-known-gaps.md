@@ -375,7 +375,7 @@ recommendation names "a spend/balance readout" outright, and records that `X-Bal
 not a Search-provider id and not a model-provider id — which is the same unowned slot §5 of the Keenable
 file describes for a credential store: a real seam, its own design pass, not a key in `details`.
 
-## 5. A user Abort does not interrupt the verb, and neither `narrow` nor `permission:` can scope it
+## 5. A user Abort does not interrupt the verb, and `permission:` cannot scope it (`narrow` can now narrow TO it, not into it)
 
 **Abort.** `exec::run` has no `ctx.cancel` in this process — the Worker holds the turn token, the
 Supervisor does not — so the `CancellationToken` the verb hands `safe_fetch` is a fresh, never-cancelled
@@ -409,11 +409,19 @@ verified at 0.10.0:
   on neither leg. It is a **silent no-op** with an announcement attached, exactly as ADR 0121's
   `Consequences` records.
 
-**`narrow` cannot filter host verbs at all**, and that one is an accepted crate decision rather than a
-residual hole: `narrow` filters a definition's `tools:` list against `tool_specs()`, which is the
-**engine's** 19-name table, and host verbs are deliberately not in it. A host-only `tools:` list narrows
-to nothing and ADR 0067's emptied-means-absent rule then hands the child the parent's set. The crate
-states the three reasons in place; do not restate them, read them.
+**`narrow` can narrow TO the verb, and can no longer be cited as a hole** (was: *"cannot filter host
+verbs at all"*; reversed 2026-12-01 by
+[ADR 0125](../decisions/0125-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)).
+`fulcrum-harness` 0.11.0 (fulcrum PR #44, merge `e532e07`, tag `v0.11.0`) widened `narrow`'s membership
+test from `tool_specs()` alone to `tool_specs()` ⊎ `host_tool_names` — the **composed** set — so a
+definition's `tools: [specstream_search]` now yields exactly that verb for the child instead of emptying
+and widening to the parent's whole set under ADR 0067's emptied-means-absent rule, which itself is
+**unchanged** (a name found in NEITHER table still widens: the typo defence stands). What `narrow`
+still does **not** do is scope the verb's **execution** — it selects which tools a child is given, never
+what a call may cost or how long it may run, so the Abort gap above is untouched by it. The crate's own
+`launch.rs` block that used to record the old limitation as an accepted decision with three reasons now
+describes shipped behaviour; ADR 0125 carries the reversal, the fourth `tool_specs()` read site it
+closed, and the probe figure that measured it.
 
 **What DOES work: `enabled_tools`.** `list_tools()` composes `tool_specs()` with
 `host_tool_specs()`, so the verb reaches the Settings checkbox list, and the crate's advertised-set
@@ -421,10 +429,10 @@ function filters the **composed** set by `enabled_tools` — unchecking it genui
 rather than advertising-and-refusing it. The control that notices a new verb arriving there is the loop
 in `commands/settings.rs`'s `list_tools_lists_the_engine_tools_and_the_host_tools_together`, whose own
 comment reads *"Every new host verb goes here"*, and `specstream_search` is in it — the ninth. ADR 0121
-names `enabled_tools` as the working control for a Host verb for exactly the reasons above; both
-limitations in this section are **pre-existing for every host verb**, are recorded in
+names `enabled_tools` as the working control for a Host verb for exactly the reasons above; the
+`permission:` limitation in this section is **pre-existing for every host verb**, is recorded in
 `docs/decisions/0121-a-search-provider-is-host-tool-territory-and-the-search-providers-seam-is-rejected.md`,
-and are not opened or closed by this branch.
+and is neither opened nor closed by this branch.
 
 ## What is NOT a gap
 

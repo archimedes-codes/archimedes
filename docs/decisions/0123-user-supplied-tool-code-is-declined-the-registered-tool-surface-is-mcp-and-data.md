@@ -149,6 +149,20 @@ registration card.
   `UnrecognizedToolKey`, and **inert at the gate**) and **#46** (`narrow` filters a definition's `tools:`
   against the engine's specs, so it cannot narrow to host tools at all). Both are ≥0.9.0 engine work, so
   "registered" must not be sold as "permissionable" until they close.
+  **Amended by ADR 0125, 2026-12-01: this bullet is HALF RESOLVED, and the half that closed is #46.**
+  `fulcrum-harness` 0.11.0 (fulcrum PR #44, merge `e532e07`, tag `v0.11.0`; desktop at `b9e000e7`) widened
+  `narrow`'s membership test to `tool_specs()` ⊎ `host_tool_names` — the composed set ADR 0102's
+  2026-11-25 Amendment asked for by name — so a definition's `tools:` list **can** now narrow to a Host
+  verb, and the clause above (*"it cannot narrow to host tools at all"*) is superseded **by reference**,
+  not rewritten, because `docs/decisions/` is append-only and this ADR is on `main`.
+  [ADR 0125](0125-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)
+  is the durable record; it also closes a **fourth** `tool_specs()` read site nobody had named as broken
+  on the default configuration, and credits the research report that measured it first. **"Until they
+  close" is therefore now singular: #46 is CLOSED, #45 is not.** The `ToolKey` half above stands in full —
+  a `permission:` block naming a Host verb is still parsed, announced as `UnrecognizedToolKey`, and inert
+  at the gate — so the bullet's selling rule survives narrowed rather than deleted: "registered" must
+  still **not** be sold as "permissionable", because narrow-only is a *capability* control, not a
+  *consent* control, and the consent question was the one this ADR declined.
 - **`docs/research/keenable-as-a-search-provider.md` is stale on this point.** Its claim that "the sanctioned
   mechanism exists on paper and is not built" describes a world before `adec7dbe` (ADR 0102) — it shipped in
   **0.8.0**. Read it as pre-0102 context.
