@@ -249,9 +249,9 @@ were both measured in the wrong direction, and the real one is worse than either
   `:1284` **is** the current delimiter, so moving that pair out moves the delimiter to a later marker. Replaying
   the test's own `find`/`or_else` over mutated copies of the file, counting newlines in the slice: HEAD **78**;
   move `set_board_strict` with its doc comment → **123**; move both Strict commands → **104**; move only the
-  marker line and leave its doc comment behind → **78**, unchanged. Same three numbers either way for the
-  assertions — all arms keep their HEAD verdicts — so the guard's *extent* is set by wherever an unrelated
-  command and its comments happen to sit, and no edit reddens anything. Growing silently is the milder failure;
+  marker line and leave its doc comment behind → **78**, unchanged. In all four, every assertion keeps its HEAD
+  verdict — no edit reddens anything — so the guard's *extent* is set by wherever an unrelated
+  command and its comments happen to sit. Growing silently is the milder failure;
   the point is that the extent is not owned by the thing under test.
 - The arm that actually fails is `!body.contains("db.move_task(")` (`repo:…/tests/stages.rs:352`) and its twin
   at `:358`, and **the mechanism is a move out of the file, not a move within it.** `compact_linked_session`
