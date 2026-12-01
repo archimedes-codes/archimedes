@@ -1709,7 +1709,7 @@ describe("the .theme-dracula-dark block follows the official Dracula spec", () =
     // predicate is exactly when it happens.
     //
     // So the OLD census is reproduced verbatim: every plain-hex token matching the
-    // surface pattern `73d667fd`'s loop used, in the block it read
+    // surface pattern the original Dracula-only loop used, in the block it read
     // (`.theme-dracula-dark`), each graded against the floors that loop applied.
     // Every one of those readings must still be measured, either by naming the
     // token or by naming a token that resolves to the SAME hex (an alias step —

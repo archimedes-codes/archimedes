@@ -13,7 +13,7 @@
 //! boundary a subject boundary and not a line count. The shared fixtures live in
 //! [`super::support`].
 //!
-//! THE DEFECT THIS CHILD EXISTS FOR. `next_outcomes` (this branch's own `f5de1834`) is
+//! THE DEFECT THIS CHILD EXISTS FOR. `next_outcomes` (PR #224) is
 //! the feature that lets a model NAME the edge it wants; the claim door passed that name
 //! and the settle door passed a literal `None`. The dedupe is DESTINATION-scoped, so a
 //! `mark_done` naming `fail` launched `approved`, the settle resolved `research`, found
