@@ -237,7 +237,10 @@ shape it wants — `## What refutes this` occurs four times (`0079:72`, `0080:18
    human promise and nothing more. A diff is a place to stand, not a detector —
    this file is the proof. `git show bd3650dc -- scripts/file-size-baseline.txt`
    contains `+721⇥src-tauri/src/commands/tasks.rs`, a first ledger entry, and
-   nobody acted on it. So the asymmetry to design around is real: a **rise** past
+   nobody acted on it. (Read that precisely, because the easy wrong lesson is "the tool did it behind my back":
+   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:1010-1020`) and a plain check
+   leaves it byte-identical, so that `+721` line is a deliberate run's output that was committed unread — the
+   visibility was there, the decision was not.) So the asymmetry to design around is real: a **rise** past
    an existing entry reddens CI and does bite; a **first** entry is only a diff
    line, and `bd3650dc` shows one being seen and going unactioned.
 

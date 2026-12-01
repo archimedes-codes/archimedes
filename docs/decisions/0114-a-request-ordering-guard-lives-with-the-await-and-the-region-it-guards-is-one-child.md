@@ -280,11 +280,19 @@ from the start.
 
 **One consequence of the dead arm is a live defect and it is not about any split.** Because the delimiter is
 *the next* `#[tauri::command]`, the window that pin scans is `:1206 → :1284`, which includes
-`delete_stage_inner` (`:1236`) whole; its `!body.contains("compact_linked_session")` arm goes **silently green**
-if that helper moves to a sibling while `delete_stage` stays — the forbidden string stops being reachable text in
-the file the test reads, so the assertion can no longer fail **for the reason it exists**. That is PR #215's
-shipped failure mode, in this file's own test tree, today. See §4 and §5 of the research note; it is a separate
-card, and nothing in this amendment fixes it.
+`delete_stage_inner` (`:1236`) whole — and that inclusion is the **only** reason its two `!body.contains(…)`
+arms (`:352` `db.move_task(`, `:358` `compact_linked_session`) have anything to bite on. **Corrected
+2026-12-01 on review, in this amendment's own words: the trigger is not the helper moving.**
+`compact_linked_session` (`:806`) is never mentioned inside `:1206`–`:1283` at all (`grep -c` over that range →
+**0**), so moving *it* changes nothing; the guard dies when **the scanned implementation moves out of the
+file**. Measured by replaying the test's own `find`/`or_else` over mutated copies: relocate
+`delete_stage_inner` to a `tasks/board.rs` sibling — the shape this ADR's companion (ADR 0113) mandates — and
+write the forbidden `db.move_task(` call there, and the pin reports a clean 32-newline window (down from 78)
+with every assertion still passing, because `include_str!("../../tasks.rs")` cannot see a sibling. The window's
+extent is likewise not owned by the thing under test: moving the Strict pair takes it to 104 or 123 newlines
+depending on where a doc comment lands, with no assertion's verdict changed. That is PR #215's shipped failure
+mode, in this file's own test tree, today. See §4 and §5 of the research note; it is a separate card, and
+nothing in this amendment fixes it.
 
 **“Correct when the split lands, not before” — read accurately, this correction is not a deviation from it.**
 The instruction above (`:123`) sits in the bullet whose subject is **`TaskDetailDialog`** — its sentence before
