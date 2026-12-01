@@ -234,7 +234,7 @@ describe("taskPrompt — the <artifacts> block (issue #180 D2)", () => {
 
 describe("taskPrompt — the launch draft", () => {
   it("puts the skill token before the task block, never after", () => {
-    // THE SURVIVING ORDERING PIN (issue #179 re-pin). `3ebab9e2` removed the older
+    // THE SURVIVING ORDERING PIN (issue #179 re-pin). PR #178 removed the older
     // form of this case, which compared `indexOf("<skill")` to `indexOf("<task ")`:
     // that asserted the INLINED shape, and inlining is exactly what was deleted,
     // because a `<task>` block trailing an appended `<skill>` block makes
