@@ -466,3 +466,226 @@ The card's `Done-when` is now sharper than when it was written. Planning from th
 5. Include **`src-tauri/`'s 5 sites** (gap 3), or say explicitly why the rule stops at `src/`.
 6. Leave the class-C 15 alone or sweep them as a second, mechanical pass — they lose nothing if untouched,
    and a reviewer can verify each row against its quoted prose.
+
+## Salvage: the five messages no server can serve (committed 2026-12-01)
+
+These five commits return **422 "No commit found"** from
+`gh api repos/archimedes-codes/archimedes/commits/<full-sha>`, are held by no ref local or remote, and
+survive in the primary checkout's `.git/logs/HEAD` at ages 52/52/52/49/19 days against a
+`gc.reflogExpireUnreachable` default of 30 days. Their text is committed here so the claims that cite them
+outlive the objects. Recovered with `git log -1 --format='%B' <full-sha>`.
+
+### `256245265a0dbbfbac11ad51e1092a0e6531aaa8` — fix: derive the completion directory from the path part, not the whole token
+
+dirPrefix — the catalog's CACHE KEY and therefore the ONE directory the
+renderer reads — was "the remainder up to its last /". The out-of-Space token
+admits spaces, so prose typed after the path is absorbed into the remainder, and
+a / inside that prose is not a separator: ?~/notes/ see src/x issued a real read
+for "~/notes/ see src/", a directory that exists only because the sentence did.
+dirPartOfOutsideQuery now cuts at the last / BEFORE THE FIRST SPACE, so the read
+is the directory the token actually names. It lives in skills.ts beside
+isOutsideSpaceQuery because it is grammar knowledge, not rendering.
+
+The SEGMENT is deliberately left derived from the whole remainder. Truncating it
+too would silently rewrite ADR 0035's accepted cost (the absorbed tail lands
+inside the segment, the matcher is a subsequence test over it, the directory's
+contents decide), which the absorbed-prose test pins.
+
+READ THE COST BEFORE MERGING THIS — it is not cosmetic, and it is pinned so it
+cannot be missed. The same cut lands inside a directory NAME that legitimately
+contains a space, which is the case the spaces were admitted FOR:
+?~/Library/Application Support/Font Book now reads ~/Library/ instead of
+~/Library/Application Support/. That is not just a mistyped hand-typed path
+either — a DIRECTORY row inserts its absolute path verbatim, so clicking
+"Application Support" leaves a token naming ~/Library/Application Support/ while
+the rows come from ~/Library/. A spaced directory becomes undescentable.
+
+Both readings are the SAME string shape ("space, then text containing a /"), so
+no frontend rule separates them; only a filesystem probe could, and that is a
+different feature. Fixing this properly means deciding which one the app prefers
+per platform, or probing. Three tests carry the decision: two unit cases on the
+derivation, and the pair in ChatStream.test.tsx that pins the read that comes out
+of it — one pinning that trailing prose fetches only the named directory, one
+pinning the spaced-name cost with a comment saying it is a cost and not an
+endorsement. Reverting to remainder.slice(0, remainder.lastIndexOf("/") + 1)
+restores the old behaviour and reddens exactly those.
+
+MUTATION-CHECKED: restoring the whole-remainder derivation reddens 4 tests (the
+2 unit cases and the 2 component cases) and nothing else.
+
+### `560f6105b1c2ccc45bee660af8168123542e6a94` — fix: hold Enter still while an out-of-Space descent's rows are in flight
+
+Selecting a DIRECTORY row points dirPrefix at a directory whose rows are one
+IPC round trip away, so the picker has ZERO rows for that window — and
+ComposerRow's Enter intercept is gated on filtered.length > 0 (the shape of
+ADR 0033's rule that a picker is never a gate). The natural
+"Enter to descend, Enter to pick" therefore fell through to sendPrompt and
+delivered "?/home/u/.config/htop/" — sigil, absolute path, trailing slash —
+to the model. Measured before the fix: sendPrompt("s1",
+"?/home/u/.config/htop/"). It was also PERMANENT for a directory that cannot
+be read, since a failed fetch degrades to the empty value and the rows never
+arrive.
+
+useCompletionDir now returns { dir, pending }. pending is true ONLY while a
+fetch for the CURRENT non-null dirPrefix has not settled: false for null,
+false for a settled cache hit, false after a resolve, and false after a
+REJECT — rejection is a settlement, which is the clause that turns "blank
+because unreadable" into a directory where Enter is dead forever if you get
+it wrong. Derived from the fetch settling; no timer is involved, and there is
+no timer to remove.
+
+ComposerRow swallows Enter only when the open token is an out-of-Space one,
+pending is true, and there is no row to insert. ADR 0033's rule is NOT
+widened: a relative ?query and a stray ? in prose have no dirPrefix, so the
+flag is false there and Enter still sends with zero rows — pinned, including
+against a pending flag that counted the null-key fetch or that ignored which
+token the caret is on.
+
+The hook's return shape changed, so useCompletionDir's five existing tests
+were updated deliberately: the identity assertions now read through .dir, and
+the guarantee they defend (the empty payload is ONE module constant) is
+unchanged and still mutation-checked.
+
+ADR 0035 reasoned about this window only as a STALENESS question — "blank is
+better than stale and insertable". The missing half is the INPUT half:
+blankness is also what removes the Enter intercept, because the intercept is
+gated on the row count. Both halves are true, so the blankness stays (it is
+still the right answer for stale rows) and Enter is held for the one round
+trip it takes to tell the two cases apart. Flagging for the docs agent.
+
+### `86afd0d84ce217821e61af5e8d7849e5f3f7c2ee` — test: pin the picker's two filters by driving the picker, not its source text
+
+skills.test.ts read ChatStream.tsx with readFileSync, lifted the picker's
+.filter(...) predicates out with a hand-rolled paren balancer, and ran them
+through new Function. Measured blast radius of behaviour-preserving edits to
+ChatStream.tsx: renaming the local `hits` variable throws at module scope so
+the whole 119-test file loads zero tests; extracting the predicate to a named
+function reddens 2; renaming the arrow parameter reddens 2; adding a comment
+containing an un-backticked fuzzyMatch( reddens 1 (the assertion counted
+occurrences in raw source text). Unique detection value: none — every mutation
+it caught was caught elsewhere too.
+
+The guarantee it existed to defend is a behaviour, so it is pinned where the
+filters are observable: a new group at the bottom of ChatStream.test.tsx drives
+the real picker for all four prefixes. The Mention side must refuse the
+subsequence-only needle sm against a fixture named skill-manager; both `?`
+arms — the Space Listing AND out-of-Space Directory completion, which are two
+separate predicates over two different shapes — must accept it.
+
+The fixture is the load-bearing part and it needed two needles, not one: a
+substring hit is ALWAYS also a subsequence hit, so no single name can be a
+control for both filters under the same needle. `deploy` (needle dep) is a hit
+under BOTH, so every negative assertion first watches the control row appear
+on the same prefix and only then swaps the needle — otherwise "no rows for sm"
+is indistinguishable from "the catalog never loaded", which is how a filter pin
+goes green while testing nothing. Case-insensitivity is probed from the CATALOG
+side (a row named Deploy), because the Mention grammar forms no token for an
+uppercase needle at all.
+
+MUTATION-CHECKED both directions, which is the point: flipping the Mention
+predicate to fuzzyMatch reddens exactly ONE test in the whole suite (the new
+one) and leaves 1461 green; flipping the out-of-Space completion predicate to
+substring reddens the completion half. The deleted pin's comment claimed the
+component suite stayed green under that first mutation — true of the fixtures
+that existed then, false of these, which is the claim this commit replaces.
+
+Dropped, and stated rather than silently lost: the raw-source assertion that
+counted fuzzyMatch( call sites and required both to sit between the `?` branch
+and the Mention filter. That is a claim about the shape of one file, not about
+behaviour, and it cannot be expressed as one — what it guarded ("the Mention
+side has none") is guarded by the substring test above.
+
+### `4a6dd8dcce21d610c54be12673f01e30d4591069` — fix: an announced pause must not mute the pause underneath it
+
+note: this object has an EMPTY body, subject only, which is why no quote is possible for it
+
+### `73d667fda4188bebbf4670c864f31a982bc8a5d6` — refactor(themes): rename the default Palette from zai to default
+
+The default Palette was named `zai` in three places at once — the persisted
+`AppPalette` value, the `AppTheme` mode strings, and the CSS classes — and
+`zai` is also the id of a live model provider. This takes the branding out of
+the theme naming and leaves the provider catalog alone.
+
+  AppTheme     "zai-light" | "zai-dark"   ->  "default-light" | "default-dark"
+  AppPalette   "zai" | "dracula"          ->  "default" | "dracula"
+  classes      .theme-zai-light/-dark     ->  .theme-default-light/-dark
+               .theme-dracula             ->  .theme-dracula-dark
+
+Class naming is now uniform (`theme-<palette>-<mode>`); none of these names is
+persisted, so there is no compatibility cost. ADR 0027's "at most one .theme-*
+class" invariant is preserved.
+
+No alias for the stored value. A `settings.json` still holding the old value is
+unrecognised, which is safe rather than broken: `resolveTheme` branches on
+`palette === "dracula"` and on nothing else, so any other value resolves by mode
+exactly as `null` does and the Default palette renders; `closedSelectValue`
+renders the Default label for it rather than blanking the picker, and re-saves
+nothing. `settings.test.ts` pins the resolver over a list of out-of-vocabulary
+values rather than one fixture, so a future third arm of the resolver cannot
+pass unnoticed.
+
+Two fixes this rename forced, both latent rather than specific to it:
+
+- The Palette picker's save handler read
+  `value === "zai" ? null : "dracula"`, which would have written `"dracula"` for
+  a THIRD palette's selection — correct while the vocabulary was two, a silent
+  mis-save the moment it is three. It now passes the chosen value through.
+- "Dracula is dark-only" was true of the only alternative Palette and so read as
+  a rule about palettes. Whether a Palette follows the Theme mode is the
+  Palette's own property; the row description and the CONTEXT.md glossary now
+  say so, which is what the five Palettes added after this rely on.
+
+Docs: ADR 0027 gains an appended amendment (the original text and its
+"Figures, corrected" table are untouched — 49 insertions, 0 deletions), and the
+stale Dracula declaration counts are corrected to what the live gate asserts:
+120 = 89 structural + 25 descriptors + 6 ramp, inheriting 54 of 168 (the docs
+and `dracula.css` both said 115 / 59). Every quantitative claim is cited by
+content, never by line.
+
+Not renamed, deliberately: `src-tauri/**` holds the Z.AI provider catalog
+(`id: "zai"`, `id: "zai-api"`, the `api.z.ai` URLs) and is byte-identical on this
+branch; `cargo test` is green at 969/0 across 40 targets, and its 13-line
+`zai|z\.ai` set is unchanged. The frontend's 6 provider-fixture lines survive.
+
+Gates: pnpm test 180 files / 3824 passed / 1 skipped, pnpm build clean, cargo
+test 969 passed / 0 failed, cargo fmt and clippy clean. `grep -rni zai src`
+returns only the 2 provider `id:` lines.
+
+The other eight orphans are on the server via `refs/pull/*/head` and need no salvage; their subjects are:
+`0966c4c0` feat(harness): give ToolCtx an event sink and make tool_execution_update live (B1) ·
+`1483d94` Merge task07 into feature/improvement-correctness-seams (a merge commit, empty body) ·
+`29b16df` Merge task04 into feature/improvement-correctness-seams (a merge commit, empty body) ·
+`3ebab9e2` fix(tasks): a launch sends the $skill token instead of inlining the whole SKILL.md ·
+`9fa594e` test(fe): guard the lib/tauri barrel before splitting it (D1) ·
+`bc77cb8` refactor(fe): one owner for IPC event names and interactive-event discriminants ·
+`c4c10a0` refactor(fe): move the 11 listen* wrappers to tauri/events.ts; lib/tauri.ts is now a pure barrel (D1) ·
+`db4f4ca` fix(agent): the elevated path latches the completion fact; group kills use the latched pid.
+
+## Corrections at `f935a0b6` (this branch's own grounding, not the report's `4fa1a9f3` pass)
+
+Six of the eight items below are corrections; items 7 and 8 are re-measurements that confirm the report. They
+are recorded here rather than edited in place, so the report stays a faithful record of what its own run
+measured.
+
+1. **`371e6dc5` and `47432a38` DO carry PR numbers.** Their subjects end `…duplicate number (#80)` and
+   `…3 of them false) (#137)`. Only `c02ae689`, `ffd79a9b`, `c9f91f2d` carry none.
+2. **`2562452`'s "exact revert expression `remainder.slice(0, remainder.lastIndexOf("/") + 1)`" is not
+   object-only** — that exact expression is live tracked code at `src/lib/skills.ts:502`, as the *surviving*
+   derivation. The revert's expression is the same string; nothing is at risk here.
+3. **`86afd0d`'s "the whole 119-test file loads zero tests" is not object-only** — durable at
+   `src/components/ChatStreamDirectoryCompletion.test.tsx:1608`.
+4. **`73d667fd`'s census equation `120 = 89 structural + 25 descriptors + 6 ramp` is not object-only** — it
+   appears four times in tracked prose, once as a test title
+   (`src/lib/paletteCompleteness.test.ts:1039`), and at `docs/decisions/0027-…:189`,
+   `docs/decisions/0096-…:57`, `docs/features/palettes.md:95`.
+5. **"Three of the eight citation-bearing files are baselined" is wrong twice over**: there are twelve
+   citation-bearing files in `src/`, and **four** of the 17 are ledgered — the test ledger also holds
+   `src-tauri/tests/ipc.rs` 1487. And there are **seven** `scripts/*.test.sh` harnesses, not eight.
+6. **`c02ae689` does not carry `86afd0d`'s content.** Its stat touches `ChatStream.test.tsx` and
+   `skills.test.ts` and no `ChatStreamDirectoryCompletion.test.tsx`, and its body has no `fuzzyMatch` /
+   `substring` / `subsequence` text. The file holding 3 of the 4 `560f610` sites and the picker's-two-filters
+   group arrived in `dd7ed4fb … (#135) (#142)`. A sweep that re-points all three hashes at `c02ae689` cites
+   the wrong landing.
+7. The `permission_gate_db.rs` citation was **re-checked and the original `:8` stands** — the sentence wraps
+   `:6-8` and the hash token itself is on `:8`. Listed here because it was re-measured, not because it moved.
+8. `src-tauri/src/fake_worker.rs` is now `src-tauri/src/bin/fake_worker.rs`.
