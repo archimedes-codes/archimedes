@@ -1,6 +1,6 @@
 ---
 status: live
-last-verified: 2026-11-17
+last-verified: 2026-12-01
 verified-by: every number below re-measured on `main` at `22f61dd1` (the squash of PR #206, the tree
   this doc ships in) — code-line counts with the ratchet's own classifier, test counts with
   `cargo test --lib -- --list` and `npx vitest list`, and the deferred-set constraints re-checked
@@ -25,8 +25,10 @@ re-verified: 2026-11-20 — only the `agent/errors.rs` bullet in "What was delib
   quotes the pattern is filtered) and **1583** code lines from the ratchet's own run — **1563** was never
   the census's figure either, it is the `whole-file` column of `scripts/check-file-size.sh:49`'s header
   table, re-measured at that script's own base `1355cd2a`, while the census says **1,560** on its own
-  `cfg-cut` instrument at its own base `4c06b1de`. Nothing else in this record
-  was re-run that day.
+  `cfg-cut` instrument at its own base `4c06b1de`. Nothing else in this record was re-run that day. Re-verified
+  again 2026-12-01, on the split re-ask: only the `commands/tasks.rs` entry — **721** code lines at a **721**
+  ledger line, zero headroom (from **540** at `1355cd2a`), `pub(crate)` **8**, private `fn` **15**, both
+  blockers struck, so the decline rests on that entry's research doc §2 rather than on either one.
 ---
 
 # godfile-decomposition — close-out record
@@ -148,11 +150,11 @@ mechanical reason, not a deferral for lack of time.
   `SpacesError` sat at exactly half), and no test enumerated the families at all. A split makes that
   strictly worse — twelve independent omissions, still no enumerator — and it is closed by
   `src-tauri/tests/error_wire_gate.rs`.
-- **`commands/tasks.rs`** (worst risk-per-line: `pub(crate)` widenings — recorded here as 14, **an
-  earlier correction on this branch "measured" it at 6 and that correction is withdrawn below: 6 is the
-  declarations the unsplit file already carries, a different unit, so the 14 stands as an unverified
-  estimate** — and an `include_str!` region delimited by a banner the split would move, which is the
-  blocker that actually holds),
+- **`commands/tasks.rs`** (**DO NOT SPLIT**, and re-measured 2026-12-01 the decline rests on the **benefit** side: **0** defects in `docs/features/` or `docs/decisions/` attribute to its length, **1** strict `fix:` commit in its **13**, all **52** of its top-level declarations fit under **48** code lines (`move_task_inner` is the largest, so `grep`-to-read works), and it co-changes with its own `commands/tasks/tests/` in **13 of 13** commits — the cheap direction to split in, not the expensive one. What a split would buy is the nine-split return distribution of `docs/research/commands-tasks-rs-the-split-declined-on-a-dead-banner-arm-and-zero-headroom.md` §2, whose figures this entry cites rather than re-measures, and which returns code lines *added* in 4 of 5 Rust/TSX cases —
+  **both** of this entry's recorded blockers are **struck**, and are kept here as struck because the useful fact is that they were believed. The `include_str!` region is delimited by its PRIMARY `#[tauri::command]` arm, so the `// ── A4` banner is the unreachable `.or_else` fallback of `commands/tasks/tests/stages.rs`'s `the_relocation_does_not_call_move_task` (the `.or_else` sits at `:347`; from `delete_stage` at `:1206` the next `#[tauri::command]` is at `:1284` and the banner is at `:1844` — 560 lines behind a winner that never yields), so a moved banner moves nothing. And the widening count is **0**, not 14: a child module reads its parent's private `fn` with no widening (in-repo proof — `commands/tasks/tests/board.rs` imports the private `patch_field`), **5** only if the helpers are pushed down into a sibling, **9** as an upper bound, never 14. The cost that does hold is a different one and it is loud, not silent: none of the three `include_str!("../../tasks.rs")` sites can go vacuously green on a move, because each anchors on a `pub async fn <name>(` string and panics on absence — two with `.expect(…)`, `tests/workflows.rs` with `.unwrap_or_else(|| panic!(…))` — the same cost class `storage/db.rs` paid and ADR 0113 priced, caught at compile time rather than by a reviewer;
+  its size position is not what this entry implied either: **721** code lines on the ratchet's own classifier, ledgered at **721** — **zero headroom**, up from the **540** every blocker here was priced against at PR #206's base `1355cd2a` (+33.5 % in 12 days) — and it entered the ledger with nobody acting, because the seed records files *above* 700 automatically: no `--update` was needed and no gate reddened, though the `+721` line is visible in `bd3650dc`'s baseline diff. "Under the tripwire" is therefore false in the operative sense: the ratchet already binds on this file, so further growth is a red gate, not a quiet drift;
+  the answer for the day it crosses 800 — or a rise forces the question — is recorded here so that PR does not re-litigate it. The boundary is the file's two big subjects: board/Task verbs `:501`–`:898` (**187** code lines, 8 commands) and the Stage verbs `:899`–`:1321` (**196**, 11 commands), with the parent KEEPING the **119**-code-line helper prelude `:152`–`:500`, which is exactly what makes the widening cost 0; the 23- and 41-code-line guard and run blocks are the two smallest regions in the file and are not worth their own mirror test children (ADR 0113); and `archive_cascade.rs` is this file's own precedent for a carve-out (`pub(super)` children, `use archive_cascade::{…}` back in the parent.
+  The one shape with **no** in-repo production precedent is the tempting lazy one — keep `tasks.rs` a file and add `tasks/<subject>.rs` siblings beside it — because the shipped precedent is that **the parent becomes `mod.rs`**, and that rename breaks the three `include_str!("../../tasks.rs")` sites loudly at compile time, which is the point. Evidence: the research doc above — §2 benefit, §3 cost, §4 the dead arm, §5 the boundary — and a future re-litigation must cite that file, not this record's superseded text),
   **`StageEditor.tsx`** (**SPLIT** — this entry used to read *"needs a 3-deep split to be honest — a
   redesign"*; the **depth** was right and the **redesign** was not. The census's other half — that
   extracting the single return into one `StageRow` *relocates* rather than solves the problem —
@@ -227,20 +229,18 @@ on real disk), the rest from the `grep -c` printed beside each one.
   accordingly (ADR 0114, `docs/research/taskdetaildialog-artifact-guard-ownership.md`): 500 → **385**
   code lines (`grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src/components/TaskDetailDialog.tsx`), with
   `TaskDetailDialog.test.tsx` byte-identical to the pre-split base and all 63 of its tests passing.
-- **`commands/tasks.rs` is recorded here with 14 `pub(crate)` widenings; an earlier correction on this
-  branch said "measured 6" and that correction was WRONG — the two numbers are different units.**
-  `grep -c "pub(crate)" src-tauri/src/commands/tasks.rs` → **6** counts the `pub(crate)` declarations the
-  **unsplit** file already carries today; the 14 was an estimate of the widenings the **proposed five-file
-  split would require**. Counting the first does not refute the second, so the "2.3× too high" claim this
-  bullet used to make is withdrawn and the 14 stands as **unverified** — nobody has re-derived it item by
-  item. (The one thing that can be said for it: the file holds exactly **14** private top-level `fn`
-  declarations — `grep -cE '^(async )?fn ' src-tauri/src/commands/tasks.rs` → 14 — and those are the
-  population a split would widen from, so the figure is at least consistent with the claim it was making.)
-  This is the same failure this section exists to record, applied to a correction made here: a `grep -c`
-  answers the question its pattern asks, and a pattern over the wrong population prints a confident wrong
-  answer. The file's other blocker **holds**: `include_str!("../../tasks.rs")` delimits a region on a
-  banner the split would move (`src-tauri/src/commands/tasks/tests/stages.rs:294`). The decline therefore
-  **stands**, on that blocker and the unverified 14 — not on a refutation.
+- **`commands/tasks.rs` is recorded here with 14 `pub(crate)` widenings; an earlier correction here said "measured 6"
+  and was WRONG — the numbers are different units, so its "2.3× too high" claim stays withdrawn.** Neither was ever a
+  widening count: `grep -c "pub(crate)" src-tauri/src/commands/tasks.rs` → 6 counted the declarations the **unsplit**
+  file already carries, `grep -cE '^(async )?fn ' …` → 14 its private top-level `fn`s, and the 14 in the headline
+  estimated the widenings a **proposed five-file split would require**. Re-measured 2026-12-01 those greps read **8**
+  and **15**, and a split needs **0** widenings in the `storage/db/` shape (proof: the entry above). A `grep -c` answers
+  the question its pattern asks, and a pattern over the wrong population prints a confident wrong answer. Neither
+  blocker holds either: the `include_str!("../../tasks.rs")` region is delimited by its PRIMARY `#[tauri::command]` arm,
+  so the `// ── A4` banner is the unreachable `.or_else` fallback in `commands/tasks/tests/stages.rs`'s
+  `the_relocation_does_not_call_move_task` — cite the symbol, grep for it, do not pin the line, and this bullet's own
+  `stages.rs:294` is stale (the `.or_else` is at `:347`). The decline therefore **stands** on neither blocker, but on §2
+  of `docs/research/commands-tasks-rs-the-split-declined-on-a-dead-banner-arm-and-zero-headroom.md`.
 - **Every other declined file's blocker held on re-measurement**, with two figures corrected in the
   process. `storage/batching.rs`: 539 code / 1403 raw → **61.6%** non-code, not the 57% this record
   quotes — and 57% was never the same quantity anyway, since comment-only lines alone are **57.3%**
