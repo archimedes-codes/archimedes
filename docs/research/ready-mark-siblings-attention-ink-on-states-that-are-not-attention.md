@@ -200,12 +200,14 @@ The card's process note is mechanically true, and here is the instrument:
 ### One structural oddity found alongside
 
 `--color-git-*` defines identity hues for eight git states (`src/styles/theme.css:177-184`,
-with dark readings at `:378+`, re-hued per palette, and governed by
-`src/lib/paletteCompleteness.test.ts`) and has **zero production consumers** — `grep -rn
-'text-git-\|bg-git-\|border-git-' src/` outside palettes and tests is empty. Meanwhile
-`DiffCount.tsx:15,20` rides the *semantic* tokens for the same idea. It is this card's class in
-miniature: a token family built for the right reason (identity, not status), unused, while the
-status tokens carry a meaning they weren't for.
+with dark readings at `:378+`), **inherited by every palette, not re-hued**: no Palette
+stylesheet restates the family and 11 of the 13 spec rows name all eight under
+`inheritedFromDefault` (`docs/features/palettes.md`, "Tokens that paint nothing", carries the
+census and the greps behind it). Governed by `src/lib/paletteCompleteness.test.ts`, the family
+has **zero production consumers** — `grep -rn 'text-git-\|bg-git-\|border-git-' src/` outside
+palettes and tests is empty. Meanwhile `DiffCount.tsx:15,20` rides the *semantic* tokens for
+the same idea. It is this card's class in miniature: a token family built for the right reason
+(identity, not status), unused, while the status tokens carry a meaning they weren't for.
 
 ## Evidence
 

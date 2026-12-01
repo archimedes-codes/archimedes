@@ -396,25 +396,25 @@ export const spec: PaletteSpec = {
         "color-destructive": {
           floor: 3.5,
           reason:
-            "worst resting reading: Red #d20f39 is 3.52 on the #ccd0da chrome band (4.46 on the page, 4.80 on the slab). `text-destructive` is the app's most-used status text (60 uses in `src/components/` + `App.tsx`, tests excluded, against `text-warning` 21 and `text-success` 11). Latte publishes one Red and one Maroon, and Maroon #e64553 is LIGHTER (L 0.2170 against Red's 0.1434, so only 2.55 on the band), so no published red clears 4.5 there.",
+            "worst resting reading: Red #d20f39 is 3.52 on the #ccd0da chrome band (4.46 on the page, 4.80 on the slab). `text-destructive` is the app's most-used status text (21 uses over `src/components/` + `App.tsx`, tests excluded, boundary-exact, against `text-warning` 20, `text-success` 10 and `text-caution` 0 — a one-occurrence lead over `text-warning`, so the ranking is stated here and not leaned on; the 60 this line used to state is NOT unreproducible — it is `*.tsx` only, tests INCLUDED, over this same scope, and it reads 60 here and at `ffd79a9b`, the tree that wrote it, so the retired parenthetical's own `tests excluded` never described the number it carried and a reader who trusted it would have re-measured 25). This is THIS FILE's scope and deliberately NOT the scope `default.ts`'s header counts over (`src/components` + `src/lib`, `src/lib/palettes/` excluded, where the same instrument reads 28 / 22 / 14 / 1), so the two figures are neither comparable nor a contradiction. These are the last stragglers of the defect class Task 5 corrected at six sites in `default.ts` and one in `rose-pine.ts`. Latte publishes one Red and one Maroon, and Maroon #e64553 is LIGHTER (L 0.2170 against Red's 0.1434, so only 2.55 on the band), so no published red clears 4.5 there.",
           expiresAt: 4.5,
         },
         "color-success": {
           floor: 2.1,
           reason:
-            "worst resting reading: Green #40a02b is 2.17 on the #ccd0da chrome band (2.75 on the page, 2.96 on the slab). The style guide assigns Success to Green outright and Latte publishes no darker green; `text-success` has 11 uses by the same count.",
+            "worst resting reading: Green #40a02b is 2.17 on the #ccd0da chrome band (2.75 on the page, 2.96 on the slab). The style guide assigns Success to Green outright and Latte publishes no darker green; `text-success` has 10 uses by the same count (`src/components/` + `App.tsx`, tests excluded, boundary-exact — not `default.ts`'s wider `src/components` + `src/lib` scope, where it reads 14), against the 11 this line used to state.",
           expiresAt: 4.5,
         },
         "color-warning": {
           floor: 1.6,
           reason:
-            "worst resting reading: Yellow #df8e1d is 1.70 on the #ccd0da chrome band (2.15 on the page, 2.31 on the slab) — the worst reading of the whole Palette. Latte publishes ONE yellow and the style guide assigns Warnings to it; the darker candidate would be Peach #fe640b (L 0.3021 against Yellow's 0.3512, so 1.93 on the band), which is this reading's `caution`, so trading the hue for 0.23 makes a warning and a caution-indicator the same colour.",
+            "worst resting reading: Yellow #df8e1d is 1.70 on the #ccd0da chrome band (2.15 on the page, 2.31 on the slab) — the worst reading of the whole Palette. Latte publishes ONE yellow and the style guide assigns Warnings to it; the darker candidate would be Peach #fe640b (L 0.3021 against Yellow's 0.3512, so 1.93 on the band), and in the DARK reading Peach is exactly what `caution` is (`--color-caution: #fab387`), so trading the hue for 0.23 there makes a warning and a caution-indicator the same colour. This light reading resolves differently — it declares no `caution` and inherits `@theme`'s #a16207, the darker amber the two reasons below name — so the collision is not a light-mode one; the point stands wherever both hues are published, and the 1.70 wall is the same either way.",
           expiresAt: 4.5,
         },
         "color-caution": {
           floor: 3.1,
           reason:
-            "worst resting reading: Peach #fe640b is 3.19 on the #ccd0da chrome band (4.05 on the page, 4.35 on the slab). `caution` paints the context bar's percentage LABEL, so it is held to a text floor and not the 3:1 glyph floor.",
+            "worst resting reading: the inherited `@theme` caution #a16207 is 3.19 on the #ccd0da chrome band (4.05 on the page, 4.35 on the slab). Inherited and not Latte's own: this reading declares no `caution` — `extraBeyondDefault` is empty and `.theme-catppuccin-light` states no such line, so the token resolves through `@theme` to the shared light-safe ramp. The hue this reason used to name, Peach #fe640b, was a STALE ATTRIBUTION left behind by a re-hue: Peach reaches 1.93 on this band, so it could not have produced the 3.19 recorded here, and `floor: 3.1` would have read as red against it. The figures were re-measured correctly when the value was re-hued and only the name was left behind; they are unchanged here. `caution` paints the context bar's percentage LABEL, so it is held to a text floor and not the 3:1 glyph floor.",
           expiresAt: 4.5,
         },
       },
@@ -461,7 +461,7 @@ export const spec: PaletteSpec = {
         "color-caution": {
           floor: 2.7,
           reason:
-            "the Surface 1 chip step #bcc0cc: Peach #fe640b reaches 2.71 there.",
+            "the Surface 1 chip step #bcc0cc: the inherited `@theme` caution #a16207 reaches 2.71 there (the resting reason above says why the hue is inherited rather than Latte's own; the Peach #fe640b this line used to name reaches 1.64 on this step and so cannot be the value these figures were taken from).",
           expiresAt: 4.5,
         },
       },
@@ -741,7 +741,7 @@ export const spec: PaletteSpec = {
         "color-destructive": {
           floor: 3.9,
           reason:
-            "Red #f38ba8 is 3.94 on the selection step #45475a (5.43 on the raised card, 7.58 on the Mantle page, 7.08 on the Base slab). Mocha publishes one Red and one Maroon, and Maroon #eba0ac reaches 4.41 there — still short. No published value clears 4.5 on Surface 1, and `text-destructive` is the app's most-used status text (60 uses in `src/components/` + `App.tsx`, tests excluded).",
+            "Red #f38ba8 is 3.94 on the selection step #45475a (5.43 on the raised card, 7.58 on the Mantle page, 7.08 on the Base slab). Mocha publishes one Red and one Maroon, and Maroon #eba0ac reaches 4.41 there — still short. No published value clears 4.5 on Surface 1, and `text-destructive` is the app's most-used status text (21 uses over `src/components/` + `App.tsx`, tests excluded, boundary-exact — the same count as the light reading above, because the census counts the class and not a mode, and the same deliberately narrower scope, NOT `default.ts`'s `src/components` + `src/lib` scope, where the same instrument reads 28).",
           expiresAt: 4.5,
         },
       },

@@ -308,15 +308,16 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   `TMPDIR=/real/disk` to the one command, never export it repo-wide. All three
   details, with the measurement: `docs/agents/repo-gotchas.md`.
 - **ADR numbers collide on disk, and a plan will confidently name one that is
-  taken.** `0086` is used by two files — pre-existing. **Do not derive the
+  taken.** `0086` and `0121` are each used by two files — both pre-existing;
+  re-measure with the command below rather than trusting this list. **Do not derive the
   number from a plan or from `max+1` alone**: the directory has gaps, so `max+1`
   avoids collisions but a gap-filler will not. **Verify against the DIRECTORY,
   not `git ls-files`** — two untracked neighbours have already held the numbers
   a tracked-only check declared free. After you pick, run
   `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` and require that
   **your chosen number is not in its output**. Do NOT require the output to be
-  empty: `0086` is already duplicated, so this prints `0086` on a perfectly
-  healthy directory and an "expect nothing" gate can never be satisfied — a gate
+  empty: `0086` and `0121` are already duplicated, so this prints `0086` and `0121` on a
+  perfectly healthy directory and an "expect nothing" gate can never be satisfied — a gate
   that always fails is worse than no gate, because it trains the next agent to
   wave the check off as broken noise and skip it. The rule is **no NEW
   duplicate**, not "no duplicate".

@@ -29,7 +29,7 @@ In practice, a manual-only check buried inside Settings → Updates meant users 
    - If the GitHub API returns a non-empty markdown `body`, it becomes `CheckOutcome::Available.notes` (rendered in the UI through the shared `AgentMarkdown` renderer per ADR 0101) alongside `releaseUrl`. On any error, timeout, or rate-limit (60 unauthenticated requests/hour per IP — well above a 12h cadence), `check_update` **silently falls back** to `latest.json`'s `notes` field and derived release URL. A release-notes fetch failure can never fail an update check.
 
 3. **Unobtrusive availability indicator.**
-   - When the shared updater store holds `available` or `downloaded`, a small red indicator dot renders on the **Settings door** icon in the **Session list** command band and on the **Updates** entry in Settings' **Menu panel**.
+   - When the shared updater store holds `available` or `downloaded`, a small red indicator dot (ink amended 2026-12-01 — now `caution`, see the amendment below) renders on the **Settings door** icon in the **Session list** command band and on the **Updates** entry in Settings' **Menu panel**.
 
 ## Considered Options
 
@@ -43,3 +43,14 @@ In practice, a manual-only check buried inside Settings → Updates meant users 
 - **ADR 0053's capability boundary stays intact:** zero additions to `capabilities/default.json`, zero new Rust crates, and `install_update` remains exclusively user-triggered.
 - **Curated GitHub release notes appear live in-app** without re-releasing or re-signing `latest.json`.
 - **Unauthenticated rate-limit ceiling (60 req/hr/IP)** is bounded by fetching only when a new version is discovered on a 12h cadence, and degrades cleanly to `latest.json`'s one-line summary if ever hit on a shared NAT IP.
+
+## Amendment (2026-12-01) — the dot's ink is `caution`, not red; the decision is untouched
+
+One detail of § 3 above is superseded by `docs/css-theme-tokens.md` § "A mark's ink is a claim":
+a status mark takes its ink from the **state's** meaning, and a token's conventional meaning is a
+claim the state has to actually make. An available update is an **offer** (`getUpdatePending`,
+`src/lib/updateStore.ts`), so a red dot on the Settings door stated a fault Settings is not in, and
+suppressed the one surface holding the Install button. Both dots now render `bg-caution` (amber).
+The decision — 12-hour default-on checks, Rust-side Release notes, an unobtrusive indicator,
+manual-only install — is unchanged, and the sentence above stays as it was written: that is what
+was believed on 2026-11-30.

@@ -759,10 +759,31 @@ export default function SpacesList({
           <span className="relative flex size-4 shrink-0 items-center justify-center">
             <SettingsIcon className="size-4" />
             {updatePending ? (
+              // THE DOT IS AN OFFER, NOT A FAULT. `getUpdatePending`
+              // (`src/lib/updateStore.ts`) is the install OFFER; `bg-destructive`
+              // claims a failure that does not exist, and a red mark on this door
+              // says "Settings is in a bad state" — suppressing the one surface that
+              // holds the Install button, so the mark fought its own purpose. Rule:
+              // docs/css-theme-tokens.md § "A mark's ink is a claim". MEASURED BY
+              // HAND, both arms (no gate grades a component fill against its
+              // surface): PLAIN, on the pane's `bg-frame`, `caution` holds >=3:1 in
+              // all six light readings, worst 3.09 (kanagawa) against
+              // `destructive`'s 2.51 (everforest). PRESSED — the arm that matters,
+              // because `SpacesList` is hoisted above the view switch, so the door
+              // wears `bg-selected` WHILE the user is on Settings: `caution` fails
+              // 3:1 in 3 of the 6 light doors, `destructive` in 5, and `caution`'s
+              // floor is 2.51 against `destructive`'s 2.03 — better in aggregate and
+              // on the floor, WORSE in two readings (ayu-light 2.51 v 2.72,
+              // catppuccin-light 2.59 v 2.86). Exact only for catppuccin-light and
+              // default-light, the two LIGHT readings that DECLARE a `--color-selected`
+              // of their own; the other four inherit `var(--color-neutral-950)`, which
+              // has no literal in `src/styles/` and throws in `resolveToHex`, so their
+              // doors are ESTIMATES against a documented ~`#0a0a0a`. Semantics carry
+              // this change; the numbers are here so the arms are known, not discovered.
               <span
                 role="img"
                 aria-label="Update available"
-                className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-destructive"
+                className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-caution"
               />
             ) : null}
           </span>

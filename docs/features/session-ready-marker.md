@@ -353,6 +353,7 @@ records it.
   difference: a bell for a hand-off, a question mark for a blockage, a spinner for
   progress. Sharing one hue across the attention family is coherent precisely
   because only one mark renders.
+- **The general rule** is `docs/css-theme-tokens.md` § "A mark's ink is a claim". This bullet list is that rule's worked example.
 - **A separate prop, not a fifth `SessionStatus`.** Adding `"ready"` to that union
   would drag in `sessionStatusOf`, `useSessionStatus`, `SpaceTabs`,
   `TaskDetailDialog`, and `TasksBoard.test.tsx`'s dot census. The two inputs are

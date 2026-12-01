@@ -29,11 +29,54 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  *   `--color-destructive` #e03131 4.25 on #f8f8f8 · 4.51 on #ffffff · 3.62 on #e6e6e6
  *   `--color-destructive` #ff5c5c 3.99 on #363636 (default dark's `secondary`/`tag`/`menu-hover`)
  *
- * All four are consumed as TEXT (`text-warning` 25 uses, `text-success` 19,
- * `text-destructive` 82 across `src/components` + `src/lib`). They are recorded
- * as walls with the number each reaches, NOT fixed here: changing a default
- * surface or hue is a palette decision the plan assigns to Task 7's closeout
- * with user input, and inventing values inside a gate refactor is exactly the
+ * All four are consumed as TEXT. Census, re-measured: `text-destructive` 28,
+ * `text-warning` 22, `text-success` 14, `text-caution` 1 — over `src/components` +
+ * `src/lib`, which is THIS FILE'S scope and deliberately NOT the scope the census
+ * `docs/features/palettes.md` publishes over `src/components/` + `App.tsx`. That
+ * doc STATES 31 for `text-destructive` (its :116); its scope READS 21 under the
+ * instrument below (`App.tsx` contributes 0) against 28 here. The two are not
+ * comparable and are not meant to be reconciled, and the 31 is a DATED reading
+ * taken with a looser instrument — dated evidence, not a figure to overwrite, and
+ * correcting it is that doc's own card.
+ * Those are OCCURRENCES, not files: the same instrument run with `-l` instead of
+ * `-oh` gives 15 / 14 / 8 / 1 files for the same four tokens in the same order, so
+ * a reader must not read 28 as the size of a codebase surface. The instrument,
+ * stated because the numbers above are unreadable without it:
+ * `find src/components src/lib -name '*.ts*' -not -name '*.test.*' | grep -v`
+ * `'src/lib/palettes/' | xargs grep -ohE "TOKEN([^-a-z0-9]|$)" | wc -l`
+ * — boundary-exact, so a use of the separate `-foreground` variant of a token is
+ * not booked as a use of the token; tests excluded; and `src/lib/palettes/`
+ * excluded so this record cannot count the sentences it is written in (an earlier
+ * draft did, which is why its figures moved under any edit to its own prose). The
+ * same scope with its boundary and its exclusion dropped — a bare `grep -oh`,
+ * tests still excluded — read 47 / 31 / 20 / 3 at `25eeaa12` and 95 / 51 / 34 / 6
+ * with the test files left in; its parent read 45 / 31 / 20 / 2, a
+ * prose-only +2 / 0 / 0 / +1. `f23487a1` added no code and no token use
+ * yet moved them again, to 47 / 32 / 20 / 4 and 95 / 52 / 34 / 7, NOT
+ * from this file: this file's own occurrences of the four names were
+ * FLAT there at 6 / 3 / 3 / 2 and both increments came from the sibling
+ * `catppuccin.ts`, edited in that same commit, 2 / 1 / 2 / 0 → 2 / 2 / 2 / 1.
+ * Excluding this file alone would not have held; excluding the whole
+ * `src/lib/palettes/` directory is what makes the primary figure immune. Every
+ * loose figure above is stamped to the tree it was measured at and none is
+ * offered as a "today" figure — a record that counts its own sentences cannot be
+ * reproduced by the reader it is quoting to. Only the primary figure is stable
+ * against an edit like this one, and it is the figure the reasons in this file
+ * that cite a census all quote. The 82 / 25 / 19 / 4 these lines used to state is
+ * no phantom either: naive, tests left in, `src/lib/palettes/` excluded, it is
+ * exactly that at `ffd79a9b`, the tree that wrote it (without the exclusion that
+ * tree reads 93 / 32 / 25 / 5), and it reproduces again at `39138adc`, where the
+ * directory does not yet exist. Both read 28 / 15 / 11 / 1 under the primary
+ * instrument, so per token against today's 28 / 22 / 14 / 1: `text-destructive`
+ * 28 then and 28 now — its whole 82 → 28 gap is instrument, ZERO code change —
+ * while `text-warning` is the token that genuinely moved in code, 15 to 22, with
+ * `text-success` 11 to 14 and `text-caution` 1 to 1. So the gap is one cause per
+ * token and not a subtraction, and the claim the argument below rests on survives
+ * it: `text-destructive` leads each variant at either stamp, so the number was
+ * the thing that was wrong.
+ * All four are recorded as walls with the number each reaches, NOT fixed here:
+ * changing a default surface or hue is a palette decision the plan assigns to Task 7's
+ * closeout with user input, and inventing values inside a gate refactor is exactly the
  * "invented hue" failure ADR 0027 was written about. Each floor carries
  * `expiresAt: 4.5`, so the exemption dies the moment the hue clears the floor —
  * the ratchet Dracula's `RAISED_FLOOR` invented, applied per Palette by ADR 0105.
@@ -243,8 +286,11 @@ export const spec: PaletteSpec = {
       // Every one of these is a RECORDED WALL, not a fixed defect. Grading the
       // Default palette the way Dracula is graded found that all four status hues
       // fail the 4.5 text minimum somewhere in the LIGHT reading, and all four are
-      // consumed as text (`text-destructive` 82, `text-warning` 25, `text-success`
-      // 19, `text-caution` 4 uses across `src/components` + `src/lib`). Each floor
+      // consumed as text (`text-destructive` 28, `text-warning` 22, `text-success`
+      // 14, `text-caution` 1 OCCURRENCES across `src/components` + `src/lib` —
+      // the census instrument is stated in full on this file's header block, which
+      // is boundary-exact, excludes tests and excludes `src/lib/palettes/` so a
+      // count can never include the sentence recording it). Each floor
       // is the WORST resting reading, measured here rather than recalled from
       // another palette's figures (ADR 0096: "a contrast check in one palette
       // proves nothing"). None is fixed in this commit: moving a Default palette
@@ -256,19 +302,19 @@ export const spec: PaletteSpec = {
         "color-warning": {
           floor: 2.6,
           reason:
-            "worst resting reading: #e07b00 is 2.63 on the #f0f0f0 tooltip/menu-hover band (2.82 on the #f8f8f8 page, 3.00 on white). `text-warning` has 25 consumers.",
+            "worst resting reading: #e07b00 is 2.63 on the #f0f0f0 tooltip/menu-hover band (2.82 on the #f8f8f8 page, 3.00 on white). `text-warning` is read as text 22 times — OCCURRENCES, not files (file counts are on this file's header block, along with the instrument, which is boundary-exact and excludes `src/lib/palettes/` so this sentence is not in its own count).",
           expiresAt: 4.5,
         },
         "color-success": {
           floor: 3.8,
           reason:
-            "worst resting reading: #1e8a3e is 3.87 on the #f0f0f0 band (4.15 on the #f8f8f8 page, 4.41 on white). `text-success` has 19 consumers.",
+            "worst resting reading: #1e8a3e is 3.87 on the #f0f0f0 band (4.15 on the #f8f8f8 page, 4.41 on white). `text-success` is read as text 14 times — OCCURRENCES, not files (file counts and the instrument are on this file's header block; boundary-exact, `src/lib/palettes/` excluded).",
           expiresAt: 4.5,
         },
         "color-destructive": {
           floor: 3.9,
           reason:
-            "worst resting reading: #e03131 is 3.96 on the #f0f0f0 band (4.25 on the #f8f8f8 page, 4.51 on white). `text-destructive` is the app's most-used status text (82 consumers).",
+            "worst resting reading: #e03131 is 3.96 on the #f0f0f0 band (4.25 on the #f8f8f8 page, 4.51 on white). `text-destructive` is the app's most-used status text, read as text 28 times — OCCURRENCES, not files (file counts and the instrument are on this file's header block; boundary-exact and `src/lib/palettes/` excluded, so the more numerous uses of the separate `-foreground` variant are not folded in).",
           expiresAt: 4.5,
         },
         "color-caution": {
@@ -425,7 +471,7 @@ export const spec: PaletteSpec = {
         "color-destructive": {
           floor: 3.9,
           reason:
-            "measured wall: #ff5c5c reaches 3.99 on the #363636 step (`secondary`/`tag`/`menu-hover`) — the brightest red this palette carries, and `text-destructive` is the app's most-used status text (82 consumers). Recorded, not fixed here: moving a Default palette hue is Task 7's decision with user input.",
+            "measured wall: #ff5c5c reaches 3.99 on the #363636 step (`secondary`/`tag`/`menu-hover`) — the brightest red this palette carries, and `text-destructive` is the app's most-used status text, read as text 28 times — OCCURRENCES, not files (file counts and the instrument are on this file's header block; boundary-exact, `src/lib/palettes/` excluded; and mode-agnostic — the census counts the class, not a reading, so the dark block carries the same figure as the light one). Recorded, not fixed here: moving a Default palette hue is Task 7's decision with user input.",
           expiresAt: 4.5,
         },
       },
