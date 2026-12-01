@@ -1757,8 +1757,8 @@ impl SessionManager {
             agent_overrides: settings.agent_overrides.clone(),
             providers: settings.providers.clone(),
         });
-        // (ADR 0102 / issue #183 D1) THE host-tool hop — the seven board / artifact
-        // specs ride the envelope as DATA, and the ENGINE composes
+        // (ADR 0102 / issue #183 D1) THE host-tool hop — the nine board / artifact /
+        // search specs ride the envelope as DATA, and the ENGINE composes
         // `builtins() ++ host_entries(env.host_tools)` into the advertised set.
         //
         // WHY A HOP AT ALL: the engine cannot advertise a spec it has never seen, so
@@ -1778,16 +1778,16 @@ impl SessionManager {
         // `diagnostics_dir`, which is what lets a CHILD be advertised a board verb
         // (the ADR 0117 end-to-end in `worker_e2e.rs` is the pin).
         //
-        // UNCONDITIONAL, and that is the semantics: these seven are not a settings
+        // UNCONDITIONAL, and that is the semantics: these nine are not a settings
         // toggle. `settings.enabled_tools` still filters what is ADVERTISED, and it is
         // applied one level down (`StartEnv::enabled_tools` → `set_enabled_tools` →
-        // `is_tool_enabled`), so an empty `enabled_tools` means all 26 and a
-        // restrictive list means exactly the names it lists — the same rule every
-        // engine tool obeys. What D2 still owes these seven is the OTHER read site:
-        // `commands/settings.rs::list_tools` composes the Settings checkbox list from
-        // `tool_specs()` alone, so until it composes this list too a host tool is
-        // advertised to the model and invisible to Settings, and therefore
-        // un-disableable through the UI. That gap is known and one commit wide.
+        // `is_tool_enabled`), so an empty `enabled_tools` means all 28 — the 19 engine
+        // names of `tool_specs()` plus these 9, the census
+        // `host_tools/tests/surface.rs` owns — and a restrictive list means exactly the
+        // names it lists, the same rule every engine tool obeys. D2 landed the OTHER
+        // read site: `commands/settings.rs::list_tools` composes `tool_specs()` AND this
+        // list, so a host tool is never advertised to the model while invisible to the
+        // Settings checkboxes that would disable it.
         let env = env.with_host_tools(crate::agent::host_tools::host_tool_specs());
         // (Fulcrum T2) The resume seed: the stored `sessions.cost_usd` figure
         // rides the envelope so the Worker's fresh `AgentLoop` CONTINUES the
