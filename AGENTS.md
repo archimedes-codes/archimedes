@@ -164,9 +164,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   failure this rule exists to prevent. **The default move is to extract, not to
   add:** put the seam in a small file (a trait / interface / types module that
   reads in one screen) and push the per-subject bodies into siblings named after
-  their subject — `storage/db/` is the in-repo worked example (`seams.rs` 221
+  their subject — `storage/db/` is the in-repo worked example (`seams.rs` 92
   holds the trait wiring, `board.rs` / `tasks.rs` / `stages.rs` / `messages.rs`
-  hold the SQL, all 155–254), shipped as PR #215. In TypeScript the twin is
+  hold the SQL, all 155–336), shipped as PR #215. In TypeScript the twin is
   `types.ts` plus one module per subject. **Split on a subject boundary** — that
   is still what makes a split *correct*, and size alone with no subject to
   separate is the one case not to split (`errors.rs` was deliberately left alone
