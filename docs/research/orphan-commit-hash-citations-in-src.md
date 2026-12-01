@@ -661,7 +661,7 @@ The other eight orphans are on the server via `refs/pull/*/head` and need no sal
 `c4c10a0` refactor(fe): move the 11 listen* wrappers to tauri/events.ts; lib/tauri.ts is now a pure barrel (D1) ·
 `db4f4ca` fix(agent): the elevated path latches the completion fact; group kills use the latched pid.
 
-## Corrections at `f935a0b6` (this branch's own grounding, not the report's `4fa1a9f3` pass)
+## Corrections recorded 2026-12-01 (this branch's own grounding, not the report's `4fa1a9f3` pass)
 
 Six of the eight items below are corrections; items 7 and 8 are re-measurements that confirm the report. They
 are recorded here rather than edited in place, so the report stays a faithful record of what its own run
