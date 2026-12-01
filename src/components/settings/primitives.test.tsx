@@ -144,7 +144,7 @@ describe("settings primitives (the ZCode port)", () => {
       expect(dot.className).toContain("-top-0.5");
       expect(dot.className).toContain("size-2");
       expect(dot.className).toContain("rounded-full");
-      expect(dot.className).toContain("bg-destructive");
+      expect(dot.className).toContain("bg-caution");
     });
 
     it("keeps the button's accessible name exactly the label (the dot adds no text)", () => {
