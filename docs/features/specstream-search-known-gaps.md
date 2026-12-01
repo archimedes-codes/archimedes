@@ -411,8 +411,8 @@ verified at 0.10.0:
 
 **`narrow` can narrow TO the verb, and can no longer be cited as a hole** (was: *"cannot filter host
 verbs at all"*; reversed 2026-12-01 by
-[ADR 0125](../decisions/0125-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)).
-`fulcrum-harness` 0.11.0 (fulcrum PR #44, merge `e532e07`, tag `v0.11.0`) widened `narrow`'s membership
+[ADR 0126](../decisions/0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)).
+`fulcrum-harness` 0.11.0 (fulcrum PR #44, tag `v0.11.0`) widened `narrow`'s membership
 test from `tool_specs()` alone to `tool_specs()` ⊎ `host_tool_names` — the **composed** set — so a
 definition's `tools: [specstream_search]` now yields exactly that verb for the child instead of emptying
 and widening to the parent's whole set under ADR 0067's emptied-means-absent rule, which itself is
@@ -420,7 +420,7 @@ and widening to the parent's whole set under ADR 0067's emptied-means-absent rul
 still does **not** do is scope the verb's **execution** — it selects which tools a child is given, never
 what a call may cost or how long it may run, so the Abort gap above is untouched by it. The crate's own
 `launch.rs` block that used to record the old limitation as an accepted decision with three reasons now
-describes shipped behaviour; ADR 0125 carries the reversal, the fourth `tool_specs()` read site it
+describes shipped behaviour; ADR 0126 carries the reversal, the fourth `tool_specs()` read site it
 closed, and the probe figure that measured it.
 
 **What DOES work: `enabled_tools`.** `list_tools()` composes `tool_specs()` with

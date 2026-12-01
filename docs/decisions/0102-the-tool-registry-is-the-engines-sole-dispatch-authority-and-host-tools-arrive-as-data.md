@@ -180,7 +180,7 @@ registration, because scanning the old file would have left a green test arguing
 
 ## Amendment (2026-12-01) — the `narrow` paragraph above is SUPERSEDED BY REFERENCE; it is not rewritten
 
-Appended by ADR 0125. Nothing above is rewritten, including the 2026-11-25 Amendment in full — its
+Appended by ADR 0126. Nothing above is rewritten, including the 2026-11-25 Amendment in full — its
 **`narrow` paragraph** (*"CORRECTION — `narrow` is a THIRD `tool_specs()` read site and it was NOT
 fixed; the consequence is accepted upstream"*) is superseded **by reference**, and it stays in place
 deliberately, because that paragraph is the **evidence that the direction was already blessed**: its
@@ -191,14 +191,15 @@ engine's `launch.rs` block that recorded the hole as an accepted decision now de
 behaviour. ADR 0067's emptied-means-ABSENT rule — the typo defence that paragraph leaned on as reason
 2 — is **unchanged**: a list of names found in NEITHER table still widens to the parent's set.
 
-**And this Amendment's own census is now incomplete, which ADR 0125 fixes.** It counted three
+**And this Amendment's own census is now incomplete, which ADR 0126 fixes.** It counted three
 `tool_specs()` read sites (§2.3's two, plus `narrow`). There was a **fourth** —
 `worker/manager/subagent_flow.rs`'s empty-parent-list expansion — and unlike `narrow` it needed no
-unusual frontmatter to reach: it is the **default configuration**, and since F3 (`ca458e0`) it had been
+unusual frontmatter to reach: it is the **default configuration**, and since F3 (fulcrum's *"Tasks leave
+the engine surface"* landing, `2026-11-25`) it had been
 advertising a default child **17 engine names and zero Host verbs**. That site, the asymmetry it
 produced (*the less restrictive setting produced the narrower child*), the probe that measured it, and
 the fact that it had already been found and filed by
 `docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md` §(d) are all recorded in
-**[ADR 0125](0125-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**,
+**[ADR 0126](0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**,
 which is the durable record. `ToolKey` is still not widened (card **#45** open), so the `permission:`
 half of what this ADR's Amendment described is **still true as written**.

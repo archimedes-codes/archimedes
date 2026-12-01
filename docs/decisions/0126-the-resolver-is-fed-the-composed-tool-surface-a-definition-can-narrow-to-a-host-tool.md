@@ -6,7 +6,7 @@ superseded-by:
 
 # The resolver is fed the **composed** tool surface; a definition can `narrow` to a **Host tool**, and the fourth `tool_specs()` read site is closed
 
-**Shipped: `fulcrum-harness` 0.11.0** (fulcrum **PR #44**, merge `e532e07`, tag `v0.11.0`), consumed desktop-side at `b9e000e7`. Two changes, one defect and one gap, both on the path that decides which tools a **Subagent** child is told it has.
+**Shipped: `fulcrum-harness` 0.11.0** (fulcrum **PR #44**, tag `v0.11.0`), consumed desktop-side in **#232**. Two changes, one defect and one gap, both on the path that decides which tools a **Subagent** child is told it has.
 
 1. **The fourth `tool_specs()` read site is fixed.** `worker/manager/subagent_flow.rs`'s empty-parent-list arm — the "`[]` means ALL" expansion — now composes `tool_specs()`' names **with the parent envelope's Host tool names** (deduped by name, first occurrence wins, mirroring `advertised_tool_specs`'s `seen` rule; the `subagent` / `list_agents` recursion guard still applied **last** and unchanged).
 2. **`narrow` is host-aware.** `resolve_launch` and `resolve_agent_launch` take `host_tool_names: &[String]`, and `narrow`'s membership test is `tool_specs()` ⊎ `host_tool_names` — the **COMPOSED** set. This is the sentence ADR 0102's 2026-11-25 Amendment asked for verbatim: *"A future run that wants host-tool narrowing must feed `narrow` the composed set."* A definition's `tools: [get_artifact]` now yields `Some(["get_artifact"])`. The threaded source is `AgentLoop::host_tool_names()` — the registry entries the table does not carry, derived by the same rule `advertised_tool_specs` already applies.
@@ -37,14 +37,11 @@ That inversion is the whole reason this is a decision record and not a bugfix no
 
 ## How it got in: F3 moved the verbs out of the table and never touched the expansion
 
-F3 — fulcrum `ca458e0`, *"F3: Tasks leave the engine surface — `tool_specs()` goes 26 → 19, the desktop owns Tasks"* — relocated the board and artifact verbs from `tool_specs()` into the desktop's `host_tool_specs()`. The composition happened at every read site that already composed, and at this one it did not, because this one had no reason to. **The evidence is the diff of that commit for that file:**
+F3 — fulcrum's *"F3: Tasks leave the engine surface — `tool_specs()` goes 26 → 19, the desktop owns Tasks"* (landed in fulcrum `2026-11-25`) — relocated the board and artifact verbs from `tool_specs()` into the desktop's `host_tool_specs()`. The composition happened at every read site that already composed, and at this one it did not, because this one had no reason to. **The evidence is the diff of that commit for that file, and the evidence is quoted here rather than left behind a handle:**
 
-```
-$ git show ca458e0 -- src/worker/manager/subagent_flow.rs | wc -l
-0
-```
+> **F3's changeset for `src/worker/manager/subagent_flow.rs` is EMPTY — `git show <F3> -- src/worker/manager/subagent_flow.rs | wc -l` prints `0`** (run it in a **fulcrum** clone; it resolves no commit in this repo, which is why the figure is transcribed above rather than cited).
 
-That command prints **nothing** — F3's changeset does not contain `subagent_flow.rs` at all, so no reviewer of that PR ever saw the line that was about to become wrong. Nothing reddened either: no test drove `launch.tools: None` **together with** an empty `parent_enabled_tools`, and the fixture could not have — `src/fixtures/worker.rs` hard-codes `parent_enabled_tools` as `["subagent"]` or `["bash", "read"]`, so no fixture arm can produce the input hop 4 reads. The engine's pin for this branch, `an_empty_parent_list_expands_to_the_engine_names_plus_the_parents_host_tools`, therefore builds its parent-side wire **inline** and its doc comment names that fixture limitation as the reason.
+That is the whole of it — F3's changeset does not contain `subagent_flow.rs` at all, so no reviewer of that PR ever saw the line that was about to become wrong. Nothing reddened either: no test drove `launch.tools: None` **together with** an empty `parent_enabled_tools`, and the fixture could not have — `src/fixtures/worker.rs` hard-codes `parent_enabled_tools` as `["subagent"]` or `["bash", "read"]`, so no fixture arm can produce the input hop 4 reads. The engine's pin for this branch, `an_empty_parent_list_expands_to_the_engine_names_plus_the_parents_host_tools`, therefore builds its parent-side wire **inline** and its doc comment names that fixture limitation as the reason.
 
 ## The measurements, quoted verbatim
 
@@ -66,7 +63,7 @@ Squash-merges orphan hashes, so the figures are quoted as text rather than left 
 - **ADR 0067's emptied-means-ABSENT rule is UNCHANGED.** A `tools:` list of names found in **NEITHER** table still empties, and an emptied list is still treated as ABSENT — which widens to the parent's set. That is the **typo defence**, and it is why this change had to be *composing a set* rather than *trusting a list*: from the resolver's seat, "narrow to Host verbs" and "a list of names I have never heard of" were previously indistinguishable, and guessing the difference is precisely what 0067 refuses to do. Composing the set removes the ambiguity instead of overruling the rule. Pinned by `a_list_of_names_in_neither_table_still_widens`.
 - **The `subagent` / `list_agents` strip stays FIRST and UNCONDITIONAL** — a guard, not a filter, so it may not depend on the input. Pinned by `subagent_and_list_agents_are_stripped_even_when_the_host_list_names_them`.
 
-The gap was **threading, not data**: `AgentLoop::tool_registry()` already held the composed set; `SubagentParent` simply did not carry the Host half. `host_tool_names: &[String]` is a **BREAKING source change** — both resolvers are `pub` — and `&[]` is the honest "this session has no Host tools" value, not a placeholder: it reproduces the pre-0125 narrowing exactly, which is what lets every existing call site keep asserting what it asserted before.
+The gap was **threading, not data**: `AgentLoop::tool_registry()` already held the composed set; `SubagentParent` simply did not carry the Host half. `host_tool_names: &[String]` is a **BREAKING source change** — both resolvers are `pub` — and `&[]` is the honest "this session has no Host tools" value, not a placeholder: it reproduces the pre-0126 narrowing exactly, which is what lets every existing call site keep asserting what it asserted before.
 
 ## Provenance — this was measured before it was fixed, and the card that called it latent was wrong in a specific way
 
@@ -74,13 +71,13 @@ The gap was **threading, not data**: `AgentLoop::tool_registry()` already held t
 
 > **Independent of registration; belongs on its own card.**
 
-**ADR 0125 is that card** — the card the report asked for and that was never opened, five days after the report's stamp. Any claim that this was never measured, or that nobody had found it, is false and must not be written.
+**ADR 0126 is that card** — the card the report asked for and that was never opened, five days after the report's stamp. Any claim that this was never measured, or that nobody had found it, is false and must not be written.
 
 What went wrong is narrower and more instructive than a missed discovery, and the ordering matters. **Card #46 came first.** It was created `2026-11-25`, in the same sitting that shipped F3 and ADR 0102, was scoped to `narrow`, measured `narrow`, found `narrow`'s consequence conservative (the child inherits the parent's set rather than losing tools), and recorded the conclusion in its own words:
 
 > **This is latent today, and that is the measured part.**
 
-**The report came next** (`2026-11-26`) and named a **fourth** `tool_specs()` read site the card had not considered. That is where the wrongness lives: **the report named four sites, the card had been written against three, and card #46's "latent" premise was therefore wrong** — but wrong *as a side effect of its scope*, not as a misreading. Card #46's measurement of `narrow` is correct and still is; `narrow` genuinely needed unusual frontmatter to reach, so *"no user is affected yet"* was true **of that site**. The fourth site — the one the report named in the sitting after the card was filed — needed nothing at all: no frontmatter, no override, no setting other than having a child. It had been shipping broken on every default install since F3 reached this repo (`ca458e0` in fulcrum, `2026-11-25`, consumed desktop-side by `adec7dbe` on `2026-11-26`) until `b9e000e7` on `2026-12-01` — **five days of exposure, and every install in it** — while a card in `research` carried the word "latent" about a *different* read site of the *same* table. The general lesson, and the reason this is written down rather than just fixed:
+**The report came next** (`2026-11-26`) and named a **fourth** `tool_specs()` read site the card had not considered. That is where the wrongness lives: **the report named four sites, the card had been written against three, and card #46's "latent" premise was therefore wrong** — but wrong *as a side effect of its scope*, not as a misreading. Card #46's measurement of `narrow` is correct and still is; `narrow` genuinely needed unusual frontmatter to reach, so *"no user is affected yet"* was true **of that site**. The fourth site — the one the report named in the sitting after the card was filed — needed nothing at all: no frontmatter, no override, no setting other than having a child. It had been shipping broken on every default install since F3 reached this repo (fulcrum's F3, `2026-11-25`, consumed desktop-side by `adec7dbe` on `2026-11-26`) until **#232** on `2026-12-01` — **five days of exposure, and every install in it** — while a card in `research` carried the word "latent" about a *different* read site of the *same* table. The general lesson, and the reason this is written down rather than just fixed:
 
 > **Measuring one read site of a shared table and reporting the *table's* gap as benign is a claim about four sites supported by evidence about one.** "Latent" scoped to a function is not "latent" scoped to a defect, and a card's title is what the next reader judges the whole area by.
 

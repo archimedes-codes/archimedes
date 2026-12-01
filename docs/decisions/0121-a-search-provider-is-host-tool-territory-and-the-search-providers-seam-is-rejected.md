@@ -137,15 +137,15 @@ be, and what no offline test can catch is vendor **drift** — a field renamed i
 `sources` itself renamed, both of which still parse `Ok`. **Five stands** again; §1 changed shape, not
 status, and the enumeration above is the only place this ADR names that item.
 
-**Amended by ADR 0125, 2026-12-01 — the `narrow` clause in `Consequences` above is SUPERSEDED BY
+**Amended by ADR 0126, 2026-12-01 — the `narrow` clause in `Consequences` above is SUPERSEDED BY
 REFERENCE; the `permission:`-gate half of the same sentence STANDS.** The sentence reads *"…and
 `narrow` cannot filter Host verbs at all (`harness/launch.rs:280-291` filters a definition's `tools:`
 against the 19 engine specs)"*. That clause is no longer true and is **not rewritten**, because
 `docs/decisions/` is append-only and this ADR is on `main`. `fulcrum-harness` 0.11.0 (fulcrum PR #44,
-merge `e532e07`, tag `v0.11.0`; desktop at `b9e000e7`) widened `narrow`'s membership test to
+tag `v0.11.0`; consumed desktop-side in #232) widened `narrow`'s membership test to
 `tool_specs()` ⊎ `host_tool_names` — the **composed** set ADR 0102's 2026-11-25 Amendment asked for by
 name — so `specstream_search` (or any other Host verb) named in a definition's `tools:` now survives
-the narrowing instead of emptying out and widening to the parent's set. **[ADR 0125](0125-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**
+the narrowing instead of emptying out and widening to the parent's set. **[ADR 0126](0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**
 is the durable record, including the fourth `tool_specs()` read site it closed and the probe figure that
 measured it.
 

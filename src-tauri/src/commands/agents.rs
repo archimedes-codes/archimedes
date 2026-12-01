@@ -246,7 +246,7 @@ fn stored_fields(layer: &crate::agent::harness::launch::OverrideLayer<'_>) -> Ov
 /// deliberately NO second selector here, because two selectors is how the
 /// command and the dispatch drift.
 ///
-/// `host_tool_names` (ADR 0125) is the HOST half of `narrow`'s membership set —
+/// `host_tool_names` (ADR 0126) is the HOST half of `narrow`'s membership set —
 /// the verbs `tool_specs()` does not carry. The command below passes the SAME
 /// list the Settings checkboxes already show (`host_tool_specs()`), so a
 /// definition whose `tools:` names a board verb reports the narrowing the next
@@ -766,7 +766,7 @@ mod tests {
         &rows[0]
     }
 
-    /// (ADR 0125) The HOST half of `narrow`'s membership set — the very list
+    /// (ADR 0126) The HOST half of `narrow`'s membership set — the very list
     /// [`list_agent_definition_reports`] hands the resolver in production, built
     /// from the same `host_tool_specs()` the Settings checkboxes read. Every test
     /// in this module passes it, so a row here is resolved over the membership
@@ -814,7 +814,7 @@ mod tests {
     /// found — the two sides can never be handed different inputs, and the
     /// `path` assertion below is what proves it.
     ///
-    /// (ADR 0125) Both legs are handed the SAME `host_names()` list, and that is
+    /// (ADR 0126) Both legs are handed the SAME `host_names()` list, and that is
     /// load-bearing rather than boilerplate: `narrow`'s membership set is
     /// `tool_specs()` ⊎ `host_tool_names`, so a host list on one leg and `&[]` on
     /// the other would compare a modal that CAN narrow to a board verb against a
@@ -927,7 +927,7 @@ mod tests {
                     permission: OverrideSource::Parent,
                 },
             ),
-            // (ADR 0125) A frontmatter `tools:` list that names ONLY a HOST verb
+            // (ADR 0126) A frontmatter `tools:` list that names ONLY a HOST verb
             // narrows to that verb — the verb SURVIVES on both legs. Before
             // 0.11.0 `narrow` matched against `tool_specs()` alone, so
             // `get_artifact` was dropped, the list emptied, ADR 0067's
@@ -935,7 +935,7 @@ mod tests {
             // this row would have read `effective.tools: None` / `source: parent`.
             // `get_artifact` is a host spec (`host_tools/specs.rs`), so a drop of
             // `host_tool_names` from EITHER leg reddens the `tools` comparison
-            // below — that is what makes this row the ADR 0125 pin rather than a
+            // below — that is what makes this row the ADR 0126 pin rather than a
             // fifth layer case.
             (
                 r#"{ "agentOverrides": {} }"#,
@@ -972,7 +972,7 @@ mod tests {
             // keeps the post-fold shape (ADR 0066) honest on this side of the
             // parity compare rather than hand-synthesising it.
             let packaged = crate::config::load_settings(&config_dir).agent_overrides;
-            // (ADR 0125) ONE host list for BOTH legs — see the doc comment. In
+            // (ADR 0126) ONE host list for BOTH legs — see the doc comment. In
             // production the dispatch's copy comes from the parent loop's live
             // registry and the modal's from `host_tool_specs()`; the equality of
             // those two is the crate-side pin, not this one.

@@ -3215,7 +3215,7 @@ async fn the_first_prompt_titles_the_session_before_the_turn_finishes() {
 /// - The definition's `tools:` list names a REAL tool. `agents.rs::parse_tools`
 ///   comma-splits with no known-tool check, but `resolve_agent_launch`'s `narrow()`
 ///   then drops every name that is in NEITHER half of its membership set —
-///   `tool_specs()` ⊎ the caller's `host_tool_names` (ADR 0125) — so a typo'd name
+///   `tool_specs()` ⊎ the caller's `host_tool_names` (ADR 0126) — so a typo'd name
 ///   would silently leave the child with NO tools and the canned call would never
 ///   reach the task seam. `write_artifact` is a HOST spec, so it survives only
 ///   because the parent loop threads its host names into the resolver; that
@@ -3255,7 +3255,7 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     // enabled set, and through 0.10.0 the answer was NO — `narrow()` filtered
     // against `tool_specs()`, which does not carry the host verbs, so a host-only
     // list narrowed to nothing and ADR 0067's emptied-means-ABSENT rule handed the
-    // child the PARENT's set instead. `fulcrum-harness` 0.11.0 (ADR 0125) closes
+    // child the PARENT's set instead. `fulcrum-harness` 0.11.0 (ADR 0126) closes
     // it: `narrow`'s membership set is now `tool_specs()` ⊎ the caller's
     // `host_tool_names`, threaded from the parent loop's live registry, so the
     // frontmatter leg below is the leg that gives the child its verb — and the
@@ -3357,7 +3357,7 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
         true,
         // The parent needs the `subagent` tool to make the dispatch at all — and
         // NOTHING else for the child's sake: the frontmatter's own
-        // `tools: [write_artifact]` (ADR 0125) is the leg that gives the child its
+        // `tools: [write_artifact]` (ADR 0126) is the leg that gives the child its
         // verb, so the inherited-parent leg no longer has to hand-carry it. The
         // verb still passes `narrow`'s membership test because that test reads the
         // parent loop's live host registry (`AgentLoop::host_tool_names()`), which
@@ -3422,7 +3422,7 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
         vec!["write_artifact".to_string()],
         "the CHILD's enabled set is exactly the one board verb BECAUSE THE DEFINITION \
          SAID SO — the FRONTMATTER leg (`tools: [write_artifact]`, kept by `narrow` over \
-         `tool_specs()` ⊎ the parent's `host_tool_names()`, ADR 0125), NOT the \
+         `tool_specs()` ⊎ the parent's `host_tool_names()`, ADR 0126), NOT the \
          inherited-parent leg: the parent's `enabled_tools` is `[\"subagent\"]` and names \
          no board verb, so an inherited child would come out `[]`. A child with NO tools \
          could not make the `write_artifact` call the addressing pin below waits for, so \
