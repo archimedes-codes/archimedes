@@ -50,11 +50,12 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  * draft did, which is why its figures moved under any edit to its own prose). The
  * same scope with its boundary and its exclusion dropped — a bare `grep -oh`,
  * tests still excluded — read 47 / 31 / 20 / 3 at `25eeaa12` and 95 / 51 / 34 / 6
- * with the test files left in; its parent read 45 / 31 / 20 / 2, a prose-only +2 / 0 / 0 / +1.
- * `f23487a1` added no code and no token use yet moved them again, to 47 / 32 / 20 / 4 and 95 /
- * 52 / 34 / 7, NOT from this file: this file's own occurrences of the four names were FLAT there
- * at 6 / 3 / 3 / 2 and both increments came from the sibling `catppuccin.ts`, edited in that
- * same commit, 2 / 1 / 2 / 0 → 2 / 2 / 2 / 1.
+ * with the test files left in; its parent read 45 / 31 / 20 / 2, a
+ * prose-only +2 / 0 / 0 / +1. `f23487a1` added no code and no token use
+ * yet moved them again, to 47 / 32 / 20 / 4 and 95 / 52 / 34 / 7, NOT
+ * from this file: this file's own occurrences of the four names were
+ * FLAT there at 6 / 3 / 3 / 2 and both increments came from the sibling
+ * `catppuccin.ts`, edited in that same commit, 2 / 1 / 2 / 0 → 2 / 2 / 2 / 1.
  * Excluding this file alone would not have held; excluding the whole
  * `src/lib/palettes/` directory is what makes the primary figure immune. Every
  * loose figure above is stamped to the tree it was measured at and none is
