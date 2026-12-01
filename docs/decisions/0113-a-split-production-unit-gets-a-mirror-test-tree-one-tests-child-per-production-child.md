@@ -173,3 +173,44 @@ first split and it is **closed, not exempted**: it now has
   a `db/tests/<subject>.rs` creeping back toward 1,000 code lines reddens the ratchet.
 - **`docs/agents/test-counts-and-splits.md`'s "the shape that works" paragraph should be read with
   this ADR**, which supplies the naming rule it omits.
+
+## Amendment (2026-12-01) — the `commands/tasks.rs` figure in the scope section has moved
+
+**AMENDED 2026-12-01 — one number in the scope section above is stale, and it is the number this repo's task
+titles have been copying.** `:23` states that `commands/tasks.rs` is *“one 540-code-line file”*. Measured at
+this HEAD with the instrument's own classifier —
+`grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/commands/tasks.rs` — the file is **721 code lines**, and
+`scripts/file-size-baseline.txt` ledgeres it at **721** (`grep -n 'commands/tasks.rs' scripts/file-size-baseline.txt`
+→ `18:721`), i.e. **zero headroom** under ADR 0112's ratchet: it may not grow by one line without a visible
+`--update` diff. Raw `wc -l` reports **1973**, which is not a code-line figure and must not be quoted as one —
+the classifier is the instrument. **The `540` was not wrong, it was a date**: it reproduces exactly at
+`94af00d1`, the commit that landed this ADR, and the census's own base `4c06b1de` measures `534` — so the figure
+was accurate on the day it was written and the file has since grown **181** code lines. What is stale is the
+number, not the reasoning; a figure quoted here without its command is what goes silently false, which is why
+this amendment prints the command above rather than only the result. The prose around the number is untouched
+and still correct: `commands/tasks.rs` is **one** file with subject-named test children, and that is still the
+shape the mirror rule describes.
+
+**The mirror rule that section states is reaffirmed, against a claim that its outcome is a cost.** The census
+records as a *cost* of splitting this file that *“two new filenames collide with existing test filenames”*.
+**A name collision is what this rule mandates, not a price.** The rule is that `foo/tests/` holds one child per
+production child **with the same name** — so a split of `commands/tasks.rs` into subject siblings is *supposed*
+to produce `tests/board.rs`, `tests/stages.rs`, `tests/artifacts.rs` and the rest, matching names on both sides
+of the mirror. That is the shipped shape of `commands/files/` (4 siblings, names mirrored) and `storage/db/`
+(19 siblings, **18** shared basenames), and “collision” here is the sound of the rule being obeyed. Counting it
+as a cost inverts the rule this ADR exists to state.
+
+**The one genuine conflict in this directory is named, and it is not a mirror collision.**
+`commands/tasks/archive_cascade.rs` already exists as a production sibling — the closest working carve-out from
+this very file (`pub(super)` children, `use archive_cascade::{…}` in the parent, doc-links back via
+`super::move_task`) — so the basename `archive_cascade` is **taken** and a new production child may not claim it.
+That is a real naming constraint. The two census figures are not: neither is a blocker, and neither is a
+widening.
+
+**What this touches, and what it does not.** Touched: the size figure at `:23` and nothing else in this ADR's
+reasoning. Untouched: the mirror ruling itself, its `status:`, its date, its numbering, the `mod.rs` parent
+reversal and its pricing, the “mirror binds the *naming*, not the count” permission and its withdrawal for
+`seams.rs`, and the ADR 0112 self-defending consequence. **No new decision is made here** — the size figure is
+corrected and the naming rule is reaffirmed against a mischaracterisation of it. The companion correction to the
+*decline* of this same file is **ADR 0114**'s amendment of the same date, which strikes the
+`include_str!`/banner blocker that file named and lets the decline stand on the benefit evidence instead.
