@@ -42,25 +42,27 @@ import { normalizeToolOutput } from "./toolOutput";
  * ---------------------------------------------------------------------------
  *
  * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 40-key producer union that
- * the plan re-derived from the tree ONCE
- * (`docs/roadmap/improvement-correctness-seams-task07b-details-registry.md`,
- * §"The frozen producer list", re-derived at HEAD `29b16df` by enumerating every
+ * the plan re-derived from the tree ONCE, at plan time, by enumerating every
  * production `details: Some(json!({...}))` / `ToolResult::ok_text(.., Some(json!(..)))`
- * site). task08's planner copies THAT literal verbatim, so the two halves agree by
- * construction; drift between them is this guard's own first test subject. It is
- * deliberately NOT re-derived at implementation time — a NEW key appearing on
- * either side is a live wire change to be reported and moved between the two
- * annotated lists, never a silent edit of this constant.
+ * site. Those producers have since moved OUT of this repository — the agent engine
+ * now lives in the `fulcrum` crate, not in `src-tauri/` — so this list is
+ * deliberately NOT re-derivable from this tree, and THIS constant is the version
+ * of record. task08's planner copies it verbatim, so the two halves agree by
+ * construction; drift between them is this guard's own first test subject. A NEW
+ * key appearing on either side is a live wire change to be reported and moved
+ * between the two annotated lists, never a silent edit of this constant.
  *
  * ---------------------------------------------------------------------------
  * VERIFICATION RECORD (the tree-first re-check this file owes its numbers)
  * ---------------------------------------------------------------------------
  *
- * The frozen 34-key list was re-checked against the tree at this task's HEAD
- * (`1483d94`, after task06's `db4f4ca` rewrite of `interactive/mod.rs`): every
- * production emission site was opened and its key set read, exactly as the plan's
- * census greps describe. THE DISTINCT KEY UNION WAS THE FROZEN 34, BYTE-FOR-BYTE —
- * no key added, no key dropped — so the contract handed to task08 stood as is.
+ * The frozen 34-key list was re-checked against the engine AS IT WAS THEN, after
+ * task06's PR #137 rewrite of `interactive/mod.rs`: every production emission site
+ * was opened and its key set read. THE DISTINCT KEY UNION WAS THE FROZEN 34,
+ * BYTE-FOR-BYTE — no key added, no key dropped — so the contract handed to task08
+ * stood as is. That RESULT is durable; the MEASUREMENT behind it is not — the engine
+ * moved to the `fulcrum` crate at PR #158, so `grep 'details: Some(json' src-tauri/`
+ * returns ZERO hits here and a reader CANNOT re-run this census from this checkout.
  *
  * ONE key has entered since, and it is a live wire change recorded rather than a
  * silent edit: `calls`, the codemode nested-call list C2 emits on the parent
@@ -138,14 +140,14 @@ import { normalizeToolOutput } from "./toolOutput";
  * ONE number in the plan's census TEXT has since drifted, and it is a SITE count,
  * not a key: the plan counts 39 emission sites (28 `details: Some` + 11
  * `ok_text(.., Some(..))`); the tree at this HEAD carries **38** (27 + 11). The
- * whole difference is `interactive/mod.rs`'s `sudo_exec` arms, which `db4f4ca`
- * collapsed from 8 to 7 (the `format!("timed out after …")` and
- * `format!("command failed with exit code {}")` error arms became ONE arm carrying
- * a classifier-supplied `error`), and changed the three pre-flight arms'
- * `exitCode: -1` to `exitCode: null`. Both are VALUE changes inside already-listed
- * keys: no key entered or left the vocabulary, so the frozen list is untouched and
- * nothing moved between the annotated lists. The Part-3 sudo fixtures follow the
- * CURRENT 7 arms, tree-first.
+ * whole difference is `interactive/mod.rs`'s `sudo_exec` arms (that module is now
+ * in the `fulcrum` engine crate, not `src-tauri/`), which PR #137 collapsed from 8
+ * to 7 (the `format!("timed out after …")` and `format!("command failed with exit
+ * code {}")` error arms became ONE arm carrying a classifier-supplied `error`), and
+ * changed the three pre-flight arms' `exitCode: -1` to `exitCode: null`. Both are
+ * VALUE changes inside already-listed keys: no key entered or left the vocabulary,
+ * so the frozen list is untouched and nothing moved between the annotated lists.
+ * The Part-3 sudo fixtures follow the CURRENT 7 arms, tree-first.
  *
  * Part 3 also corrected its own transcription against the tree: the plan's register
  * sketch writes the todo group as `{operation,todos{,error}}` and the web group as
@@ -214,12 +216,12 @@ const stripJsComments = (source: string): string =>
 // task seam adds — `board`, `task`, `moveOutcome`, `artifactMeta` — plus
 // `advanceAdvice`, the launch instruction the mark-done node signal adds to
 // `mark_done`'s answer). Re-derived from
-// the tree ONCE at plan time (vet round 2, HEAD 29b16df) by enumerating
-// EVERY production `details: Some(json!({...}))` / `ok_text(.., Some(json!))`
-// site (39 sites, 7 files — see the grep in §The frozen producer list);
-// FROZEN here. task08 (Wave 3, Rust) owns the Rust-side enumeration and
-// copies THIS literal verbatim. Any edit must move a key between Live and
-// legacy-envelope, never silently add it.
+// the tree ONCE at plan time (vet round 2) by enumerating EVERY production
+// `details: Some(json!({...}))` / `ok_text(.., Some(json!))` site — 39 sites, 7
+// files, the tree as it stood THEN; that enumeration now belongs to the `fulcrum`
+// engine crate, so it is not re-runnable from this checkout. FROZEN here. task08
+// (Wave 3, Rust) owns the Rust-side enumeration and copies THIS literal verbatim.
+// Any edit must move a key between Live and legacy-envelope, never silently add it.
 //
 // READ THAT LAST SENTENCE WITH THE GUARD'S REAL SCOPE IN MIND. "Never silently add
 // it" is a rule about THIS list, and nothing in this file can enforce it against the
