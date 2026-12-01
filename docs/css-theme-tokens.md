@@ -89,3 +89,69 @@ real surfaces.
    * a second light value there would shadow this one and leave a classless
    * document unlegible. */
 
+
+## A mark's ink is a claim (the state's meaning, not the token's)
+
+This section is PROSE, not a moved `@theme` comment — unlike the three sections
+above it, it has no block in `src/styles/theme.css` pointing here. It is the rule
+the two passages above already argue for, stated once: `## File-type descriptors`
+refuses `--color-destructive`/`--color-success` on `.rs`/`.py` because that
+"claims a file failed or was added", and `## Ramp tokens` refuses
+`--color-warning`/`--color-destructive` for thinking levels because that "would
+make a max-effort model read as a failure". Both are the same rule as this one.
+
+**A status mark takes its ink and its SHAPE from the STATE's meaning. A token's
+conventional meaning is a claim, and borrowing it for a state that does not make
+that claim is a false statement — not a style choice.**
+
+Two tests, applied per mark:
+
+1. **Does the shape contradict what the app trains that shape to mean?** The app
+   spends real ink teaching that a green tick means DONE
+   (`SubagentStatusIcon`'s `completed` draws `CheckCircle2` in `text-success`;
+   `ChecklistPanel`'s done indicator is a check circle in `text-success`). A
+   `ready` card means the opposite — a person is needed NOW — so it wears a bell
+   (`docs/features/session-ready-marker.md` § "The mark on the card").
+2. **Does the ink assert something the state does not assert?**
+   `--color-destructive` is the strongest alarm hue, and every other consumer of
+   it states a real failure, a destructive action, or a removal count
+   (`DiffCount`'s `-N`). Painting an *offer* with it
+   (`updateStore.getUpdatePending()` — "Whether an offer is on the table") claims
+   a fault that does not exist.
+
+**No gate can see a violation of this rule, and that is the finding.** Every
+colour instrument in the repo grades CONTRAST:
+`src/lib/paletteTestKit.ts`'s `GRADED_TEXT_TOKENS` is text-only at a 4.5 floor;
+`src/lib/fileIconContrast.test.ts` grades 3:1 but only `--color-file-*`, and names
+`color-card` as a *forbidden* surface; the one place a status FILL is graded at 3:1
+is `src/lib/paletteCompleteness.test.ts`'s context-bar band table, Dracula only,
+against `--color-context-track`. No test reads a component's colour class for
+meaning. The only semantic-shaped asserts are **per-site token pins that freeze a
+choice after it was made** (`TaskCardReady.test.tsx`, `ChecklistPanel.test.tsx`,
+`CodemodeCard.test.tsx`, `tasks/TaskDetailProperties.test.tsx`). The green tick
+therefore passed CI **by construction**, not by luck. The instrument that catches
+this class is a person looking at the running app.
+
+**Scope limit on "share one hue across the family".** `src/components/TaskCard.tsx:430-431`
+justifies the bell's amber with "Since only one mark ever renders, sharing the hue
+across the family is coherent rather than ambiguous". That argument is sound ON THE
+CARD, because `cardMarkOf` guarantees exactly one glyph. It is NOT a global licence:
+app-wide, amber also sits on the todo board's `in_progress` `◉` and on
+`SubagentStatusIcon`'s running spinner, neither of which needs a person. Read the
+card's sentence as scoped to the card.
+
+**Decided, not yet built** (both decisions are the owner's; the edits are the named
+cards' work, and DELETE this bullet when both close). This bullet is a dated
+record of two decisions, not a to-do list for whoever reads it:
+- The three `text-warning` notes (`TasksBoard` `boost-note`, `TaskDetailDialog`
+  `launch-note`, `tasks/TaskDetailProperties` `move-note`) are SUCCESS states and
+  lose their amber. All three already carry `role="status"`; the first two carry
+  the comments arguing they are not alerts (`move-note` has no comment there — its
+  `role="status"` is pinned by a test instead).
+- A RUNNING mark is neutral, not amber: `SessionStatusMark`'s spinner
+  (`text-foreground` / `text-foreground-subtlest`, `src/components/SessionStatusMark.tsx:123`)
+  is right and `SubagentStatusIcon`'s `animate-spin text-warning` is wrong.
+  `STATUS_CHIP_STYLES.running` additionally violates "Glyph, never a coloured word"
+  (`docs/features/session-ready-marker.md`) by painting amber as `text-ui-xs`
+  text — 10px at the default 14px UI font.
+
