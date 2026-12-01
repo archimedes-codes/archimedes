@@ -52,7 +52,7 @@
  *    `$research`-before-`<task ` ordering for the create surface and this module is
  *    what makes it true for every surface.
  *
- * Note what is NOT pinned any more: `3ebab9e2` deleted the older assertion that
+ * Note what is NOT pinned any more: PR #178 deleted the older assertion that
  * compared `indexOf("<skill")` to `indexOf("<task ")`, because that shape described
  * an INLINED skill and inlining is what was removed — it put 18 KB of SKILL.md into
  * the user's own bubble. A model-visible Skill ships the bare token (spec §6.2), so
