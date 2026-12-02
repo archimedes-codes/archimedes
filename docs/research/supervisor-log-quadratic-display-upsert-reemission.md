@@ -385,7 +385,7 @@ those turns — which argues for *summarising* the snapshots, not for treating t
 ## Unresolved contradictions
 
 1. **99.95% vs 99.274%.** A sibling measurement file written this session
-   (`docs/research/log-byte-accounting-retention-verify.md`, untracked) reports 99.274% by counting only
+   (`docs/research/log-byte-accounting-retention-verify.md`, since committed to the repo) reports 99.274% by counting only
    `display-upsert` + `sink-frame` + `event` as "frames" and excluding `transcript-insert` /
    `context-usage` / `interactive-request` / `ready`. **Both are arithmetically correct about different
    sets**; this report uses **99.833% inbound frames** and then decomposes by type, which is the

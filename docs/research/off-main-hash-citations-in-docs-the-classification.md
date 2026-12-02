@@ -362,11 +362,34 @@ cards, not this one:** the inverted `docs/roadmap/` durability claim in `AGENTS.
 by the session that wrote it. ADR 0125 §7 and this file's own convention are that a figure is stamped
 with the commit it was measured at, and the house pattern (ADR 0016, ADR 0082) is to leave the original
 readable and correct it below rather than overwrite it. This section was written on
-`bugfix/orphan-hash-citations-in-docs-sweep`, which recovered this file by cherry-picking `0b9e5ad7`
-(itself the sole commit of the never-merged `bugfix/orphan-hash-citations-in-docs`) onto `main` at
-`92822352`. Every number below is re-measured here, at HEAD `338cb051` — the cherry-pick, which is the
-last commit to touch anything the instrument reads; the re-stamp commit adds only this section, and this
-file is one of the instrument's three exempt files, so the figure cannot move with it.
+`bugfix/orphan-hash-citations-in-docs-sweep`, which recovered this file by cherry-picking the sole commit
+of the never-merged `bugfix/orphan-hash-citations-in-docs` — subject: *"docs(docs): classify the 324
+docs/ hash citations PR #231 scoped out; fix the 2 named ADR sites"*, body preserved verbatim in PR
+#241's squash commit — onto `main` at `92822352`. Every number below is re-measured here, at that
+cherry-pick, which is the last commit to touch anything the instrument reads; the re-stamp commit adds
+only this section, and this file is one of the instrument's three exempt files, so the figure cannot move
+with it.
+
+**The two revs this section used to name for those two commits are retired (2026-12-02).** They were
+`0b9e5ad7` (the cherry-picked original) and `338cb051` (the cherry-pick on the sweep branch), and both
+were **branch-local hashes** — the exact class ADR 0125 §2 forbids as a citation. Neither is an ancestor
+of `main`: squash-merge erases both by construction, so a reader on `main` cannot resolve either one, and
+the sweep branch was never merged. They are replaced here by rank 3 (PR #241) plus the quoted subject,
+which is what §2's ranking prescribes for credit-for-a-landing, and by a role name for the measurement
+coordinate. **Nothing is lost by the substitution**: both commit messages survive verbatim inside the
+squash commit's body (`git log -1 --format=%B` on `main`'s PR #241 commit carries both subjects and both
+bodies), so the reasoning is durable while the addresses were never going to be. This is the one place in
+the tracked corpus where this card's own instrument minted the rot it was sent to sweep, and it is fixed
+in place rather than appended below, because a doomed rev cannot be made honest by proximity.
+
+**Re-measured with only this edit applied** (§7's instrument, `{7,8}`, tracked, kept = resolves to a commit
+**and** is not an ancestor of `main`): the corpus reads **389** off-`main` sites in 26 files where it read
+**390** before, of which the three exempt files hold **35** (ADR 0125) + **151** (the salvage record) +
+**92** (this file, was 93), so the **non-exempt residual is unchanged at 111**. The retired sites are
+subtracted from the exempt column only, exactly as the arithmetic above intends:
+`111 = 389 − 35 − 151 − 92`. Two tokens naming the doomed revs remain in this file **on purpose**, in the
+paragraph above — they are the retirement notice, and they are dead to a reader on `main`, which is the
+point being recorded.
 
 ### Population: 324 → 325 → 323
 
@@ -374,7 +397,7 @@ file is one of the instrument's three exempt files, so the figure cannot move wi
 |---|---:|---:|---:|
 | `ac48f121` (this file's original run) | 324 | 142 | — |
 | `main` = `92822352`, before the cherry-pick | **325** | **143** | **56** |
-| this branch = `338cb051`, after the cherry-pick | **323** | **141** | **56** |
+| the sweep branch, after the cherry-pick | **323** | **141** | **56** |
 
 **All three numbers, deliberately** — the first two are the population, the third is this branch's
 progress, and reading only the last one hides the fact that the corpus grew while this card sat unmerged.
