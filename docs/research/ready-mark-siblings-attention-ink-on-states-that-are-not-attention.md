@@ -1,15 +1,16 @@
 ---
 status: current
 last-verified: 2026-12-02
-verified-by: one-pass local audit of `src/` at `main` @ `4fa1a9f3` (no web research) — every claim
+verified-by: >
+  one-pass local audit of `src/` at `main` @ `4fa1a9f3` (no web research) — every claim
   cites a `repo:path:line`. A `researcher` subagent returned nothing and was replaced by an
   `explore` dispatch plus the author's own greps; the two censuses were cross-read, and the three
   findings below were re-verified against the source and its comments by the author alone. NO
   RUNNING APP — see Gaps; that is the exact instrument this card's finding says matters most.
   RE-STAMPED 2026-12-02 for the Amendment at the end of this file — **F3 is DECIDED and
-  BUILT** by card **#59** (`15b2db5f`), which took the subagent spinner and the `running`
+  BUILT** by card **#59**, shipped in **PR #237**, which took the subagent spinner and the `running`
   chip word to `text-foreground`; the audit body above is the pre-fix reading and is
-  deliberately not rewritten. Re-read from source at that commit, no running app.
+  deliberately not rewritten. Re-read from source at that tree, no running app.
 task: tsk_1551871b-15a9-454f-a32d-0d60fdc11225
 ---
 
@@ -275,9 +276,10 @@ the same idea. It is this card's class in miniature: a token family built for th
 
 ## Amendment (2026-12-02) — F3 DECIDED and built
 
-**F3 is closed on the half that was fixable by reading, and card #59 built it**
-(`15b2db5f`, "a running mark is neutral, not amber — the spinner and the status word").
-The owner ruled in favour of **neutral**: the subagent spinner no longer wears amber, so
+**F3 is closed on the half that was fixable by reading, and card #59 built it**,
+shipped as **PR #237** (subject *"A RUNNING mark is neutral, not amber — the spinner and the
+status word"*). The owner ruled in favour of **neutral**: the subagent spinner no longer wears
+amber, so
 `SubagentStatusIcon` and `SessionStatusMark` now agree about what a spinning glyph means
 and amber is no longer painted on a state that does not need a person. The asymmetry this
 finding turned on — *"one of them is wrong about what amber means"* — is resolved in
