@@ -81,6 +81,21 @@ describe("SubagentDetailHost (the subagent transcript sheet)", () => {
     expect(screen.getByText("running")).toBeTruthy();
   });
 
+  it("paints the status chip in NEUTRAL ink — a running subagent is progress, not a hand-off", () => {
+    useSubagents.getState().addSession(entry);
+    render(<SubagentDetailHost />);
+    select("sub1");
+    // Whole class TOKENS: `text-foreground` is a PREFIX of `text-foreground-subtle` and
+    // `-subtlest`, so a substring match would pass on either — and `-subtlest` is the ink
+    // that fails 3:1 in everforest-light (2.56) and kanagawa-light (2.21).
+    const tokens = (screen.getByText("running").getAttribute("class") ?? "").split(/\s+/);
+    expect(tokens).toContain("text-ui-xs");
+    expect(tokens).toContain("text-foreground");
+    expect(tokens).not.toContain("text-warning");
+    expect(tokens).not.toContain("text-foreground-subtle");
+    expect(tokens).not.toContain("text-foreground-subtlest");
+  });
+
   it("shows the selected subagent's transcript in the modal (rendered exactly once)", () => {
     useSubagents.getState().addSession(entry);
     useSessions.getState().applySessionUpdate("sub1", {
