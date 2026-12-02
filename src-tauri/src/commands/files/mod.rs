@@ -11,6 +11,16 @@
 //! 0033): it lists NAMES in the active **Space** so the picker can offer a
 //! PATH. It reads no file bytes — `?` completes to a path and the agent's
 //! own Boundary/policy-gated `read` stays the enforcement point.
+//!
+//! `list_completion_entries` is the other half of that same `?`: the entry list
+//! for an OUT-OF-SPACE completion — a token the user typed as `?~/…`, `?/…` or
+//! `?C:/…`, which names a directory the active Space does not contain (ADR
+//! 0035). It lists ONE directory (never a walk) and answers the entries plus a
+//! truncation flag. Like its sibling it never answers `Err`: an unexpandable
+//! query, an unreadable directory and an absent query all degrade to an EMPTY
+//! listing, and the no-query case touches the filesystem not at all. The same
+//! rule holds here — `?` completes to a PATH, so the Boundary/policy-gated
+//! `read` the agent performs afterwards remains the enforcement point.
 
 pub mod completion;
 pub mod image;

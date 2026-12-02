@@ -1,7 +1,7 @@
 //! The Settings IPC surface: the `#[tauri::command]` wrappers over the
 //! `crate::config` service (the `settings.json` model + I/O live there —
-//! this module is the IPC layer only) + the two wire DTOs (`ModelDto`,
-//! `KnownProviderDto`).
+//! this module is the IPC layer only) + the wire DTOs (`ModelDto`,
+//! `KnownProviderDto`, `ProviderBudgetDto`, `ProviderBudgetDtoResponse`).
 
 use std::path::Path;
 use std::sync::Arc;

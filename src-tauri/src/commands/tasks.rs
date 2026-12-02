@@ -1,17 +1,22 @@
 //! Tauri commands for the per-Space Task board (spec §2 — ADR 0090).
 //!
-//! TWENTY-SIX commands (re-count with `grep -c '#\[tauri::command\]'` against this
-//! file — every prose total in a header rots, and this one had: it read
-//! TWENTY-SIX while the tree held twenty-five, from the moment `workflow_run_open`
-//! was deleted as dead IPC, and the twenty-sixth command this change registers
-//! happens to land the figure back on the truth). Twenty-five of them are a
-//! `spawn_blocking` delegation to `impl Db` in `storage/db/`, in the shape
-//! `commands/spaces.rs` sets: `State<'_, Arc<Db>>` first, `state.inner().clone()`
-//! into the closure, `Result<_, TasksError>` out. The twenty-fifth,
-//! [`start_task_session`], returns the `SessionError` family instead because it is
-//! a Session command wearing board clothing — see its own doc.
+//! Every command here is a `spawn_blocking` delegation to `impl Db` in
+//! `storage/db/`, in the shape `commands/spaces.rs` sets: `State<'_, Arc<Db>>`
+//! first, `state.inner().clone()` into the closure, `Result<_, TasksError>` out.
+//! The one exception is [`start_task_session`], which returns the `SessionError`
+//! family instead because it is a Session command wearing board clothing — see
+//! its own doc.
 //!
-//! The twenty-five delegations are the seven the board shipped with
+//! **This header states no command total, on purpose.** A prose total is correct
+//! for exactly one commit: this header read TWENTY-SIX while the tree held
+//! twenty-five, was corrected for it, and rotted again in the very next commit
+//! that added a command — and the re-count it printed was itself the wrong
+//! instrument, because the bracketed `#[tauri::command]` pattern also matches
+//! doc-comment prose and disagrees with the real count in several files in this
+//! directory. `docs/agents/test-counts-and-splits.md` states the rule this header
+//! now follows: run the instrument, do not record the number.
+//!
+//! The delegations are the seven the board shipped with
 //! ([`get_board`], [`create_task`], [`get_task`], [`edit_task`], [`move_task`],
 //! [`reorder_tasks`], [`link_session`]) plus the eight issue #179 added: the six
 //! Stage verbs ([`create_stage`], [`rename_stage`], [`set_stage_skill`],
@@ -31,15 +36,15 @@
 //! reads its bound through — plus the two
 //! `workflow_runs` commands ([`workflow_run_step`],
 //! [`workflow_run_close`]), the record that same runtime counts its steps and its
-//! spend against. The plainest of the twenty-five are the badge read, the guard
+//! spend against. The plainest of these are the badge read, the guard
 //! pair and those two: one `State<'_, Arc<Db>>` argument apiece (two for the
 //! setter, three for the step verb), nothing
 //! refused above the hop.
 //!
-//! NINE of the twenty-six do NOT go through [`board_call`], and it is not an
+//! Several commands do NOT go through [`board_call`], and it is not an
 //! oversight: [`set_board_strict`], [`get_board_strict`], [`get_auto_guards`] and
 //! [`set_auto_guards`] write and read the `spaces` table and the two
-//! `workflow_runs` commands write and read their own table, so those six storage layers
+//! `workflow_runs` commands write and read their own table, so those storage layers
 //! answer `DbError` rather than `BoardError`, and `board_call` is typed to
 //! `BoardError`. They go through [`db_call`], its twin for that family — the same
 //! two-layer flattening, mapping
@@ -1198,7 +1203,7 @@ fn require_position_pair(x: Option<f64>, y: Option<f64>) -> Result<Option<(f64, 
 /// where a box is. See [`require_position_pair`] for the refusal and
 /// `Db::set_stage_position` for the type-level half of the same rule.
 ///
-/// Answers the stored `StageDto` like the six Stage verbs beside it, so the canvas
+/// Answers the stored `StageRow` like the Stage verbs beside it, so the canvas
 /// updates the node from this call rather than from a second round trip. A slug
 /// the Space does not have is refused BEFORE the write, naming the valid slugs.
 #[tauri::command]
@@ -1339,7 +1344,7 @@ pub(crate) async fn delete_stage_inner(
 ///
 /// Lands in THIS file rather than `commands/spaces.rs` even though it writes the
 /// `spaces` table, because it is the board's toggle: it gates `move_task`, it
-/// co-terminates with the eight Stage commands it configures, and spec §4 spells its
+/// co-terminates with the Stage commands it configures (the #179 set), and spec §4 spells its
 /// signature in the board's command list. Which table a command writes is not what
 /// groups commands — what the caller is doing with them is.
 ///

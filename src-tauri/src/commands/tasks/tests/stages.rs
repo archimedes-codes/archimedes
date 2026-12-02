@@ -397,11 +397,13 @@ fn the_relocation_does_not_call_move_task() {
 /// (the file's registration claim) all ELEVEN Stage commands are in
 /// `lib.rs`'s `generate_handler!` list, inside the board block. `seed.rs` pins
 /// this shape for `start_task_session`, [`super::workflows`] pins it for the two
-/// auto-guard commands AND the three `workflow_runs` commands, and the claim
-/// `commands/tasks.rs`'s header makes ("TWENTY-SIX commands", measured against the
-/// `#[tauri::command]` count) is
-/// only true if every name is actually wired — a missing entry is a command the
-/// webview cannot reach and no Rust test would notice. This pin stays at the Stage
+/// auto-guard commands AND the three `workflow_runs` commands, and THIS pin is
+/// what proves the board's enumerated names are actually wired:
+/// `commands/tasks.rs`'s header deliberately makes no count claim at all (a prose
+/// total is true for exactly one commit — see `docs/agents/test-counts-and-splits.md`),
+/// so nothing in a comment asserts that every name is reachable; a missing entry is
+/// a command the webview cannot reach and no Rust test would notice, which is what
+/// this pin is for. This pin stays at the Stage
 /// names on purpose: it is named for the Stage commands, and widening it to cover
 /// unrelated verbs would make its own name a lie. `set_stage_position` joins the
 /// list because it edits the `stages` row like the ten before it; the canvas that

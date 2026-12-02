@@ -49,13 +49,17 @@ usage() {
   echo "usage: $(basename "$0") [repo-root] [--self-test]" >&2
 }
 
-# The VACUITY FLOOR (teeth 2). These are what the walk measures on this tree
-# TODAY — 46 registered commands, 45 distinct consumed names across 45 invoke
-# occurrences, 373 `.ts`/`.tsx` files under `src/` — rounded DOWN to the point
-# where the only thing that can trip them is a walk that read nothing. They are
-# deliberately NOT the current counts: a legitimate registration added next
-# month passes untouched, and a `sed` window that matched no block, a `find` with
-# a dead pattern, or a stripping step that swallowed the whole tree all fail.
+# The VACUITY FLOOR (teeth 2). These are rounded-DOWN blind-walk tripwires, NOT
+# the counts this walk measures on today's tree — the live numbers move with every
+# command that is registered or dropped, and narrating them here is exactly how
+# `commands/tasks.rs`'s header rotted (see `docs/agents/test-counts-and-splits.md`:
+# run the instrument, do not record the number). Run the script to read today's
+# figures; they are printed. What these floors assert is only that the walk SAW
+# roughly what the tree holds, rounded down far enough that the only thing able to
+# trip them is a walk that read nothing. They are deliberately NOT current counts:
+# a legitimate registration added next month passes untouched, and a `sed` window that
+# matched no block, a `find` with a dead pattern, or a stripping step that swallowed
+# the whole tree all fail.
 FLOOR_REGISTERED=45
 FLOOR_CONSUMED_DISTINCT=45
 FLOOR_CONSUMED_OCCURRENCES=45

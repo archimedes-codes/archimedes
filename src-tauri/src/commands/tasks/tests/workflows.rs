@@ -1,13 +1,14 @@
 //! Tests for the workflow commands in [`crate::commands::tasks`]: the two
-//! per-Space auto-guard commands, the two `workflow_runs` commands, and the
-//! `lib.rs` registration of all four.
+//! per-Space auto-guard commands (`get_auto_guards`, `set_auto_guards`), the three
+//! `workflow_runs` commands (`workflow_run_step`, `workflow_run_close`,
+//! `workflow_advance_advice`), and the `lib.rs` registration of all five.
 //!
 //! The mirror rule this child exists under: `commands/tasks/tests/` splits BY
 //! SUBJECT the way `storage/db/tests/` does, and the workflow guard + run record
 //! are one subject (the wire half of the `db/auto_guards.rs` and
 //! `db/workflow_runs.rs` siblings those two storage subjects were split into). The
-//! ten-name pin in
-//! [`super::stages`] is deliberately NOT widened to cover these four — it is named
+//! eleven-name pin in
+//! [`super::stages`] is deliberately NOT widened to cover these five — it is named
 //! for the Stage commands and stretching it would make its own name a lie.
 //!
 //! WHY THE RUN RECORD NOW HAS COMMANDS AND A FILE THAT ONCE PINNED ITS ABSENCE.
@@ -18,9 +19,11 @@
 //! or not at all — and a step bound and a USD ceiling nothing can write are a
 //! guard that cannot be enforced. The absence pin is therefore gone, replaced by
 //! the registration pin below, and the tests after it pin the wire shape the
-//! runtime is written against. The pair is TWO and not three because a third
-//! command, `workflow_run_open`, was registered and then deleted as dead IPC — see
-//! `the_workflow_run_commands_registered_in_the_invoke_handler_are_exactly_two`.
+//! runtime is written against. That pin is a membership check on the two run verbs
+//! whose signatures this file reads, plus a NEGATIVE on `workflow_run_open` — a
+//! command that was registered and then deleted as dead IPC — so re-adding it is a
+//! decision. The third `workflow_runs` command, `workflow_advance_advice`, is a
+//! board-advancing verb with its own semantics and is not this pin's subject.
 
 //! Module path spells `crate::commands::tasks::`, not `super::`: `super` here is
 //! `tests`, not `tasks` (the [`super::stages`] note verbatim, because the same
@@ -49,8 +52,12 @@ fn the_two_auto_guard_commands_are_registered_in_the_invoke_handler() {
     }
 }
 
-/// (the run record IS a command, now, on purpose) both `workflow_runs` commands
-/// are in `lib.rs`'s `generate_handler!` list — and the deleted third is NOT.
+/// (the run record IS a command, now, on purpose) the two run verbs this pin
+/// covers are in `lib.rs`'s `generate_handler!` list — and the deleted
+/// `workflow_run_open` is NOT. This is a membership check plus a negative, not a
+/// count: the third registered `workflow_runs` command,
+/// `workflow_advance_advice`, is a board-advancing verb with its own semantics and
+/// is not this pin's subject.
 ///
 /// This test REPLACES `the_workflow_run_verbs_are_not_commands_yet`, which pinned
 /// the opposite claim for one commit. The claim it rested on — the auto-advance
@@ -67,7 +74,7 @@ fn the_two_auto_guard_commands_are_registered_in_the_invoke_handler() {
 /// decision: a registration with no consumer is exactly the rot that gate was written
 /// to refuse, one layer above the layer it inspects.
 #[test]
-fn the_workflow_run_commands_registered_in_the_invoke_handler_are_exactly_two() {
+fn the_workflow_run_commands_are_registered_in_the_invoke_handler() {
     let lib = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
         .expect("src/lib.rs reads");
     for command in [
@@ -108,8 +115,8 @@ fn the_workflow_run_commands_registered_in_the_invoke_handler_are_exactly_two() 
 ///     the card alone, so a Space argument would be one the write cannot use.
 ///   - The third command this pin used to read, `workflow_run_open`, is gone — a
 ///     registered command whose only consumer was the TS wrapper that wrapped it.
-///     `the_workflow_run_commands_registered_in_the_invoke_handler_are_exactly_two`
-///     pins the count so a re-add is a decision and not a slip.
+///     `the_workflow_run_commands_are_registered_in_the_invoke_handler`
+///     pins its absence so a re-add is a decision and not a slip.
 #[test]
 fn the_run_commands_signatures_match_the_db_verbs_they_delegate_to() {
     let source = include_str!("../../tasks.rs");

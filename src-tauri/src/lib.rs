@@ -521,29 +521,29 @@ pub fn run() {
             commands::spaces::space_for_path,
             commands::spaces::set_space_trusted,
             commands::spaces::reorder_spaces,
-            // The per-Space Task board (spec §2, ADR 0090). Twenty-five entries —
-            // the count is what this list measures NOW, not the figure it
-            // inherited (it read "Sixteen" while nineteen names sat under it; the
-            // 21 it carried was verified, and this change re-measures it against
-            // the `#[tauri::command]` count in `commands/tasks.rs` rather than
-            // adding two to a figure and hoping). Re-measured again here: the two
-            // `workflow_runs` entries below bring the block to twenty-five, which is
-            // what `grep -c '#\[tauri::command\]' commands/tasks.rs` answers today
-            // (it read twenty-six until `workflow_run_open` was deleted as dead IPC —
-            // a registered command whose only "consumer" was the TS wrapper that
-            // wrapped it, which is the rot this file's gate exists to refuse). The
-            // claim the count carries has not changed: no capability change,
-            // `default.json` lists plugin permissions only and
-            // never enumerates `#[tauri::command]`s (the `get_provider_budget`
-            // comment above states the rule), so the webview reaches these through
-            // this list alone. `move_task` and `start_task_session` are the two
-            // entries that need a second managed type — `Arc<SessionManager>`,
-            // managed above for the session commands already — because a
-            // `compact` stage's boost is delivered through it and a Task's Session
-            // is started through it. The ten Stage/flag entries below are the
-            // eight #179 ones (six Stage verbs plus the Strict-workflow pair) and
-            // the two workflow fields the graph editor adds, and every one of them
-            // takes `Arc<Db>` alone: none starts or compacts a Session.
+            // The per-Space Task board (spec §2, ADR 0090). This block states no
+            // entry total, on purpose: a prose total here is true for exactly one
+            // commit, and this comment spent its life chasing figures it had
+            // already rotted out of — and the instrument it used to re-count was
+            // itself wrong, because the bracketed `#[tauri::command]` grep also
+            // matches doc-comment prose.
+            // `docs/agents/test-counts-and-splits.md` states the rule this comment
+            // now follows: run the instrument, do not record the number.
+            // What the registration list actually guarantees is not a count. There
+            // is no capability change here: `default.json` lists plugin permissions
+            // only and never enumerates `#[tauri::command]`s (the
+            // `get_provider_budget` comment above states the rule), so the webview
+            // reaches these commands through this list ALONE — a name missing below
+            // compiles clean and is simply unreachable, which is the rot this
+            // file's gate exists to refuse (`workflow_run_open` was deleted as dead
+            // IPC precisely because its only "consumer" was the TS wrapper that
+            // wrapped it). `move_task` and `start_task_session` are the entries
+            // that need a second managed type — `Arc<SessionManager>`, managed
+            // above for the session commands already — because a `compact` stage's
+            // boost is delivered through it and a Task's Session is started through
+            // it. Every other entry in this block takes `Arc<Db>` alone, the #179
+            // Stage verbs and the Strict-workflow pair included: none of them
+            // starts or compacts a Session.
             commands::tasks::get_board,
             commands::tasks::create_task,
             commands::tasks::get_task,

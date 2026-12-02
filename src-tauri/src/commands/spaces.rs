@@ -1,5 +1,8 @@
-//! Tauri commands for the space registry (read-only views plus the
-//! dialog's folder check). See `docs/roadmap/spaces.md` Task 4.
+//! Tauri commands for the space registry: the views the sidebar reads and the
+//! dialog's folder check, alongside the writers the same UI drives — forgetting a
+//! Space's bookkeeping row, rewriting the manual order of the list in one
+//! transaction, and flipping a Space's trust flag (which also pushes the new
+//! trust to that Space's running Workers). See `docs/roadmap/spaces.md` Task 4.
 use std::sync::Arc;
 
 use serde::Serialize;
