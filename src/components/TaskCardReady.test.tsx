@@ -28,8 +28,9 @@ import type { TaskRow, TaskSessionRow } from "../lib/tauri";
  * check circle in `text-success` too. The app spends real ink teaching that a green
  * tick means DONE. `ready` means the opposite — a person is needed NOW to review.
  *
- * So it wears `text-warning`, the attention ink this row already uses for the `?`
- * and `SubagentStatusIcon` already uses for running. Colour says "you are needed";
+ * So it wears `text-warning`, the attention ink this row already uses for the `?`;
+ * `SubagentStatusIcon` wore it for running until that mark was ruled neutral.
+ * Colour says "you are needed";
  * SHAPE says why: a bell for a hand-off, a question mark for a blockage, a spinner
  * for progress. Sharing the hue across the attention family is coherent precisely
  * BECAUSE only one mark ever renders.

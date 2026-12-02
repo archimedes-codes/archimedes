@@ -138,18 +138,22 @@ across the family is coherent rather than ambiguous". That argument is sound ON 
 CARD, because `cardMarkOf` guarantees exactly one glyph. It is NOT a global licence:
 app-wide, amber also sits on `ChecklistPanel`'s `in_progress` `◉` (that component's
 line 137 — the SidePane TODOS list, not `TasksBoard`, which carries no amber
-`in_progress` glyph) and on `SubagentStatusIcon`'s running spinner, neither of which needs a
-person. Read the card's sentence as scoped to the card.
+`in_progress` glyph): a pure progress mark that needs no person. It is the LAST
+co-wearer this rule has not dealt with — `SubagentStatusIcon`'s running spinner used
+to sit here too, and this rule is what removed it (card #59: a RUNNING mark is
+neutral, `text-foreground`). Read that `◉` as an OPEN question, not an endorsement:
+nothing here decides its amber is fine, and no owner has ruled on it. Read the
+card's sentence as scoped to the card.
 
-**Decided, not yet built** (the decision is the owner's; the edit is card #59's work,
-and DELETE this bullet when #59 closes). This bullet is a dated record of a decision,
-not a to-do list for whoever reads it:
-- A RUNNING mark is neutral, not amber: `SessionStatusMark`'s spinner
-  (`text-foreground` / `text-foreground-subtlest`, `src/components/SessionStatusMark.tsx:123`)
-  is right and `SubagentStatusIcon`'s `animate-spin text-warning` is wrong.
-  `STATUS_CHIP_STYLES.running` additionally violates "Glyph, never a coloured word"
-  (`docs/features/session-ready-marker.md`) by painting amber as `text-ui-xs`
-  text — 10px at the default 14px UI font.
+**Bullet retired (card #59 shipped).** The sibling bullet that used to sit here —
+*A RUNNING mark is neutral, not amber*, filed as **Decided, not yet built** with the
+instruction to delete it when #59 closed — is deleted, because its closing condition is
+met: `SubagentStatusIcon`'s running spinner and its `STATUS_CHIP_STYLES.running` word
+now read `text-foreground`, so the running mark and `SessionStatusMark`'s agree. The
+deleted bullet named no record of its own reasoning, so the two are named here instead:
+`docs/research/running-mark-neutral-ink.md` (added by the same PR that ships the ink) and
+the amendment in
+`docs/research/ready-mark-siblings-attention-ink-on-states-that-are-not-attention.md`.
 
 **Decided, and SHIPPED** (the sibling of the bullet above, recorded because the
 distinction it draws is the durable half of the decision and lives nowhere else): the

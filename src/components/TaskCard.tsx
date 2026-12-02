@@ -424,8 +424,8 @@ export default function TaskCard({
               in `text-success` too, so the app spends real ink teaching that
               green-tick means DONE. `ready` means the OPPOSITE — a person is needed
               NOW, to review. It belongs to the attention family, which is
-              `text-warning`, the ink this very row already uses for the `?` and
-              `SubagentStatusIcon` already uses for running. So colour now says
+              `text-warning`, the ink this very row already uses for the `?` — and
+              which `SubagentStatusIcon` wore for running. So colour now says
               "you are needed" and SHAPE says why: a bell for a hand-off, a question
               mark for a blockage. Since only one mark ever renders, sharing the hue
               across the family is coherent rather than ambiguous — and it is the

@@ -28,9 +28,10 @@ import type { SessionStatus } from "../hooks/useSessionStatus";
  * or a child Session holding one of those — is a question in the literal sense:
  * the Session has stopped and is asking you something. So the glyph is the app's
  * question icon rather than a dot, and it keeps the attention INK
- * (`text-warning`, the token the todo board's in-progress `◉` and
- * `SubagentStatusIcon`'s running mark also wear) that made the old dot outrank
- * the spinner. That ink is load-bearing: it is what still reads "blocked on you"
+ * (`text-warning`, the token the todo board's in-progress `◉` still wears and
+ * which `SubagentStatusIcon` wore for running until that mark was ruled
+ * progress) that made the old dot outrank the spinner. That ink is
+ * load-bearing: it is what still reads "blocked on you"
  * once the fill is gone, and `waiting` outranks `running` because a Session
  * parked on a human is not working.
  *

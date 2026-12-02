@@ -363,6 +363,9 @@ records it.
   defect (2.12 Everforest light), and `text-foreground-subtlest` on `bg-card` is
   2.36 / 2.18 with no palette gate able to see it. At 14px stroked the mark is WCAG
   non-text UI (the 3:1 class), where `text-warning` measures 3.00 on a white card.
+  This bullet argued about the card's own mark on `bg-card`, and its scope is local;
+  it had an unwitnessed live instance elsewhere — `STATUS_CHIP_STYLES.running` painted
+  the word `running` amber at `text-ui-xs` — which card #59 made neutral.
 - **Stroke compensated.** Lucide draws on a 24-unit viewBox at `stroke-width: 2`,
   so a 14px box renders ~1.17px — a hairline on the one mark with no text beside it.
   `READY_GLYPH_STROKE_WIDTH` matches `SessionStatusMark`'s own `?` compensation
