@@ -45,6 +45,8 @@ issue: https://github.com/archimedes-codes/archimedes/issues/155
 
 # Whole-window jank is renderer saturation, sustained while idle, and it is not WebView2-specific
 
+**Dated point-in-time record:** the revs this file cites — the session-start commit named in the front-matter stamp above (the stamp itself deliberately names the reachable one), and the four fixes named in *Corrections since publication* — are dated coordinates, not anchors, and none is reachable from `main` (this repo's squash-merge orphans per-issue commits); that section already records that the four will resolve nowhere once this branch lands. Re-derive every figure from the `/proc` and SQLite instruments the prose prints rather than from a commit a fresh clone does not hold.
+
 Research question: *issue #155 reports whole-window UI jank with a long conversation open while typing stays
 smooth. Three of its four suggested fixes shipped before the reporter's build and the symptom is unexplained —
 so what is the actual mechanism, and is the SQLite write path or the 25-process renderer count the cause?*

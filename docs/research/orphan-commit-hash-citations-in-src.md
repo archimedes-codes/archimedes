@@ -661,6 +661,673 @@ The other eight orphans are on the server via `refs/pull/*/head` and need no sal
 `c4c10a0` refactor(fe): move the 11 listen* wrappers to tauri/events.ts; lib/tauri.ts is now a pure barrel (D1) ·
 `db4f4ca` fix(agent): the elevated path latches the completion fact; group kills use the latched pid.
 
+## Salvage, second pass: the 19 the first pass missed (committed 2026-12-02)
+
+The section above covers **5** objects. **Only 2 of those 5 — `560f610…` and `4a6dd8d…` — are in
+today's cited-and-gone population of 21.** The other 3 (`2562452…`, `86afd0d…`, `73d667f…`) are
+server-gone (re-tested at this HEAD: all three return `422`) but carry **zero sites in the 325-site
+census**. Their only remaining appearances anywhere in the tree are ADR 0125's §6 removal table and
+this salvage record itself — and an appearance in the record that *names* a removed object is naming
+it, not citing it as evidence, which is exactly the distinction ADR 0125 draws for its own §6 table.
+They are therefore **not** in the 21. This pass covers the remaining **19**: every object the census
+flags as off-`main` that the server will not return and whose text was not already committed above.
+
+**The instrument is per-object, and the verdict is branched on exit status, never on captured
+output** — `gh api` writes the error body to stdout, so a test on captured output reads a `422` as a
+hit:
+
+    gh api "repos/archimedes-codes/archimedes/commits/<full-sha>" --jq .sha >/dev/null 2>&1 || echo GONE
+
+**What this run measured** (these are this branch's numbers, re-derived rather than copied):
+
+| Measurement | Result |
+|---|---|
+| Census at this HEAD (canonical instrument, tracked files only) | **323 sites / 141 tokens** |
+| Those 141 tokens through the instrument | **19 GONE**, 121 present |
+| Of the 19, already salvaged above | **0** — all 19 were unsalvaged |
+| Full cited-and-gone population | **21** = these 19 + `560f610…` + `4a6dd8d…`, whose 2 sites this branch's cherry-pick removed. Re-measured at `92822352` the stratum is **21 objects / 35 sites**; at this HEAD **19 / 33** |
+| Objects failing `git cat-file -e "<sha>^{commit}"` here | **0 — none lost.** All 19 were readable and are quoted in full |
+
+The card's **21 gone / 19 unsalvaged** reproduces exactly, and both `560f610…` and `4a6dd8d…` were
+re-tested and still return `422`.
+
+**None of this is recoverable from the server.** All 19 return `422 "No commit found"`, and the server
+is the only source outside this machine; nothing on this branch pushes them. When the local object
+goes, the only copy of the text below is this file. That is why the quote comes first and the hash is
+allowed to die afterwards — ADR 0125 §3, and the ordering is not stylistic.
+
+**Who is holding them, measured here** (this is a linked worktree sharing the primary checkout's
+object store, so reading them from here is the same read):
+
+- **17 of the 19** appear in the primary checkout's `.git/logs/HEAD` reflog, and for 16 of those the
+  reflog is the ONLY holder (`git for-each-ref --contains` is empty for all but `bf952ce5…`). Against
+  an unset `gc.reflogExpireUnreachable` (default **30 days**) that is a countdown, not a keeper.
+- **`3ce1319b…` and `d3d6d090…` have no holder at all** — loose, in no ref, in no reflog. Measured:
+  neither appears in `.git/logs/HEAD`, and `git for-each-ref --contains` returns nothing for either.
+  `3ce1319b…`'s loose-object mtime is **33 days**, already past `gc.pruneExpire`'s default
+  `2.weeks.ago`.
+- **`bf952ce5…`** is additionally held by the local branch `refs/heads/docs/durable-sessions-decisions`.
+  Safe from gc today, lost the moment someone deletes that stale branch — so it is salvaged here too,
+  and its entry says so.
+- **11 of the 19 are loose**, so `git prune` can reach them; the other 8 sit in packs, and
+  `git prune` alone spares those 8 until a repack moves them out. Of the 11 loose, 10 are already past
+  `gc.pruneExpire`'s default `2.weeks.ago` — only `d3d6d090…` (5 days) is not.
+- Which deadline actually binds depends on the holder, because `git prune` runs
+  `git fsck --unreachable`, and `git fsck` takes **all reflogs as heads** unless `--no-reflogs` is
+  given. The **2 objects with no holder at all** are therefore eligible for `git prune` on
+  `pruneExpire` alone (default **2 weeks**), while the **16 held only by the reflog** are protected by
+  it until `gc.reflogExpireUnreachable` drops those entries at 30 days. So `3ce1319b…` (33 days, no
+  holder) is **eligible for `git prune` right now**, and `d3d6d090…` (5 days, no holder) becomes
+  eligible in about 9 days.
+- **5 of the 19 are already past the 30-day reflog mark** by loose-object mtime: `9202099…` and
+  `ffab12d…` at 35 days, `3ce1319b…`, `8d5da2b…` and `c43b752…` at 33.
+- Auto-maintenance is armed: `git count-objects -v` reports **16,223** loose objects against a
+  `gc.auto` default of **6700**, with `gc.reflogExpireUnreachable` and `gc.pruneExpire` both unset.
+
+One of the 19 carries more weight than the rest: **`9202099…` is cited at
+`docs/features/subagent-sessions.md:202`**, and that file is the only `docs/` file a test actually
+reads — `src/lib/subagentSheetLayout.test.ts:75` lists it in `PROSE` and line 235 does
+`readFileSync(PROSE[0], "utf8")`, with a comment saying the read "deliberately has no tolerance for a
+missing file". Other docs files get *mentioned* in test comments; this one gets read. Losing the
+object takes the evidence out from under a citation that sits inside a test's scan path.
+
+Recovered with `git log -1 --format='%B' <full-sha>`. Where an object's body is empty the entry says
+so rather than quoting nothing, as in the section above.
+
+### `7ef766d76d5738a6236b4b9710c8f67a476a20ee` — refactor(side-pane): the Side pane is permanent — sidePaneState, ChecklistRail and ADR 0042's auto-open all retired
+
+Task 4 of docs/roadmap/permanent-sidebars.md. `sidePaneState` (+ its test) and
+`ChecklistRail` (+ its test) are deleted; `SidePane` reads no collapsed flag and
+holds no auto-open, so the pane's width is the dragged value and nothing else.
+
+`SidePane.tsx`:
+- the auto-open `useEffect`, `prevVisibleRef` / `prevSessionIdRef` /
+  `prevHydratedRef`, and the `visible` / `hydrated` derivations that only fed
+  them are gone, with the full orphan chain: `boardCount`
+  (`useBoardOpenCount` — its one use was `visible = boardCount > 0`),
+  `mainTodoItems` (`useMainChecklistItems`) and `boards` (`useChecklists`),
+  whose one use was the rail. `activeMessages` STAYS — it feeds
+  `firstUserMessage`, hence the session title. The `useChecklists` import goes
+  entirely; the pane now derives no board data at all, because `ChecklistPanel`
+  has always gated its own section.
+- `style={{ width }}`, the drag handle renders unconditionally, the scroller's
+  `invisible` and the `{collapsed && <ChecklistRail/>}` block are deleted.
+  `WIDTH_KEY`, `initialWidth`, `clampWidth`, the pointer capture and the
+  `mouseup`-only flush are untouched — the width never depended on the flag.
+- ADR 0042's 2026-10-13 amendment records an ACCEPTED RESIDUAL: a FAILED
+  `loadHistory` leaves the session permanently un-hydrated, which suppresses
+  every open edge forever, and it asks whoever takes it to write a
+  `src/store/sessions.ts` case. That residual DIES with the effect — there are
+  no edges left to suppress — so the debt is CANCELLED, not inherited, and the
+  `sessions.ts` case is no longer owed. (Recording it here; the ADR text itself
+  is Task 5's.)
+
+`SessionConfigBlock` loses the `collapsed` prop outright rather than making it
+optional: its only meaning was the `invisible`-while-collapsed rule, and an
+optional prop no caller can meaningfully set is a second thing to keep in sync.
+All THREE call sites went in this task or `tsc` fails with TS2322 (which
+`vitest list` cannot see, since listing does not type-check): `SidePane`,
+`NewTaskDialog` (the modal's own copy of the block, `sessionId` kept — nothing
+else there changed), and all six renders in `SessionConfigBlock.test.tsx`, where
+no assertion, title or case moved.
+
+`SidePane.test.tsx`: 23 it-blocks deleted — the instrument
+(`/tmp/audit.mjs … setSidePaneCollapsed`, body-scanning rather than title
+grep) printed exactly the 23 the plan names, including the loop-generated
+`holds NO collapse toggle while ${state}` (which calls the setter with a
+`state === "collapsed"` expression and so escapes a `true`-only regex) and the
+`SIDE_PANE_RAIL >= 24 + 8 + 8` arithmetic case. Printed lines 61 → 39; runtime
+62 → 39, the 23rd block being a 2-state loop (1 printed line, 2 tests). Plus
+one NEW case, `the frame renders at the dragged width and holds no collapse
+control` — both of its legs proven non-vacuous by mutation (width 40 → red;
+handle class removed → red). `liveSessions` and the `entry` fixture went with
+their only callers, and the `main2`/`sub2` dismissals stay with a comment
+saying why.
+
+Test infra: `resetModuleFlags` holds ONE flag now (`setNewSpaceDialogOpen(false)`).
+Its "~48 test files reset by hand" claim was re-measured, not copied: 8 files
+reference `resetModuleFlags` and 4 more reset the same dialog flag by hand, so
+the docblock says both numbers and notes that the ~48 counted the hand-written
+PANE resets. `fixtures.test.ts` rewrites the flag case to the dialog and DELETES
+the pane-persistence case — persistence is no longer a property of any module
+flag. Seven ChatStream/hook test files lose their hand-written setter line and
+import, keeping `localStorage.clear()`.
+
+`App.test.tsx` needed only the flag reset, as planned. Its `right-pane-toggle`
+hits are Task 1's deliberate ABSENCE assertions (`queryByTestId(...)` →
+`toBeNull()`), which Task 1's own acceptance criteria require — so the plan's
+body-grep precondition is over-broad, not unmet: `getSidePaneCollapsed` is at
+zero hits and the gate-host cases are intact.
+
+Prose: `ChatStream.tsx`, `useHasPendingRequest.ts` (the dot's meaning and why
+the hook is shared anyway), `SubagentModals.tsx` (three passages, including the
+pointer-events rule that cited two now-deleted rails), `UpdateSection.tsx`,
+`newSpaceDialogState.ts` + its test's storage comment, and
+`SessionStatusMark.tsx` — eight passages re-worded to the two LIVE callers
+(`SpacesList` 16px, `SpaceTabs` 14px; 10px has no production caller, but the
+component, the `size` parameter and the stroke compensation all stay because
+they serve the 14px tab). Two deviations worth naming:
+- `ChecklistPanel.tsx` is NOT on the plan's prose list, but four of its comments
+  described the frame's auto-open as still live, which this commit makes false.
+  Comments only, no behaviour change.
+- `SessionStatusMark.test.tsx` (4 rail-titled cases) and `useSessionStatus.test.ts`
+  (all 12, via two `describe` titles) were re-worded, not trimmed: 11 and 12
+  printed cases before and after, verified. `useSessionStatus.test.ts`'s `rail()`
+  helper is now `batch()` — it read `useSessionStatuses`, which `SpaceTabs`
+  still calls.
+
+Reconciliation by NAME, not total: `npx vitest list | sort` 3238 → 3200 printed
+lines. Every one of the 56 vanished names is accounted for — ChecklistRail 11,
+sidePaneState 4, SidePane 23, fixtures 2, and 16 that reappeared with a re-worded
+title (SessionStatusMark 4, useSessionStatus 12, fixtures 1, plus the 1 new
+SidePane case as an addition). No name vanished unexplained.
+
+Validation: `pnpm test` green (174 files, 3530 passed, 1 skipped); `pnpm build`
+green; `grep -rn 'sidePaneState\|ChecklistRail\|SIDE_PANE_RAIL' src/` empty;
+`useEffect` in `SidePane.tsx` is the drag effect alone. Rust is untouched
+(`git status` shows no `src-tauri` change) and the three cargo gates are green
+as a no-op: `cargo test` 595+ passed, `cargo clippy --all-targets` 0 warnings
+after a forced re-check, `cargo fmt --all -- --check` clean.
+
+### `541722462f096a10031c292d5d2c460dfad08e56` — fix: code-block padding, header legibility, and the contrast holes the spec audit exposed
+
+FIX 1 — the highlighted code body had no padding. `CodeBlock` kept its body
+classes in two literals and they drifted: the fallback `<pre>` carried `p-3`
+and the highlighted `<div>` did not, so every real fence sat flush against the
+panel edge while the rare fallback was inset — the opposite of what the
+component's own comment promises. Shiki emits no padding and no rule pads
+`pre`/`.shiki`/`code`, so the class was the entire inset. Both branches now
+share one `CODE_BODY_CLASS`, and the test asserts the two class lists are
+EQUAL (asserting `bg-card` is absent cannot see the padding axis).
+
+FIX 2 — 7 of the 25 file descriptors fell below the 3:1 non-text floor on the
+code-block header, because the header rode `bg-card` (`#424450` under Dracula):
+file-ts/file-py 2.50, file-html 2.55, file-sass/file-graphql 2.57, file-java
+2.62, file-php 2.63. The hues are identity colours we do not re-hue, so the
+surface moves: the header is `bg-panel` (worst 3.06), which also restores
+parity with `FileChip`, whose transcript row carries no background at all.
+`fileIconContrast.test.ts` now grades a per-palette SURFACE table (rendered:
+page + panel; forbidden: card + selection) with the sub-3:1 failures pinned as
+an exact set, so the hole cannot recur in either direction.
+
+FIX 3 — `--color-destructive` is overwhelmingly TEXT (27 uses against 6 fills)
+and the error copy lives on the floating surfaces, not the page: 3.75 on
+`#343746` for `#ff5555`. It takes the spec's AnsiBrightRed `#ff6e6e`, the same
+move `diff-removed` already makes. Its dark ink IMPROVES (4.53 -> 5.23), the
+opposite of the predicted regression. Measured and documented per surface; the
+gate states 4.3 on the floating band because no spec-published red reaches 4.5
+there, and fails if the value ever clears 4.5 so the exemption cannot rot.
+
+FIX 4 — the Dracula thinking ramp printed a status hex at all five levels
+(low == interaction-ask-foreground, medium == success/diff-added,
+high == caution, xhigh == warning, max == destructive), which is the one thing
+the family's rationale forbids. Re-hued to the spec's ANSI BRIGHTS:
+low #a4ffff, medium #69ff94, high #ffffa5, xhigh #ff92df, max #ff5555.
+DEVIATION: xhigh is AnsiBrightMagenta, not the proposed Orange #ffb86c, which
+is `--color-warning`'s own value and would have re-created the collision being
+removed. `themeTokens.test.ts` now measures collisions against every
+UI-meaningful token and its allow-list is EMPTY (it shipped with four entries
+that enshrined the bug); the collision detector is proven non-vacuous and a
+stale exemption fails.
+
+FIX 5 — `--color-foreground-subtlest` had two jobs needing opposite values: 88
+text call sites (not "never body text") at 2.05-3.36, and the context bar's
+TRACK, where it is the only thing separating the bands. The roles are split:
+the text token is Foreground at 55% (5.12 page / 4.57 panel), and a new
+`--color-context-track` is the bar. Measured over every candidate surface under
+"must be visible against the well, then maximise the worst band", Dracula takes
+`#343746` (worst band 4.33, up from 1.73). Aliased back to `foreground-subtlest`
+in all four non-Dracula blocks, so zai renders byte-identically; `SidePane`'s
+splitter, the other fill consumer, also improves (1.74 -> 2.37).
+
+FIX 6 — `secondary`/`tag`/`card-selected` (`#44475a`, L 0.0647) were lighter
+than `card` (`#424450`, L 0.0587), so a badge inside a dropdown separated from
+its own float by 1.06. `secondary`/`tag`/`tooltip-tag` move to the raised step;
+`card-selected` KEEPS Selection, asserted as a state above every resting
+surface rather than as a rung. The ladder test now walks the full surface set as
+ordered groups with pinned plateaus, replacing the five-token chain that let the
+inversion through, and `#44475a` is pinned to exactly two carriers.
+
+FIX 7 — the label was lowercased but `codeToHtml` got the RAW lang, so
+```TypeScript and ```JSON threw inside Shiki, were swallowed by the catch, and
+rendered unhighlighted behind a confidently lowercased header. Both now derive
+from one normalised value.
+
+Gates: Dracula is 115 declarations (84 structural + 25 descriptors + 6 ramp),
+zai dark 168, the off-spec allow-list is still exactly 24, and the new token's
+var() target resolves in every block. 1123 frontend tests / 66 files, build
+clean, 600 Rust tests, fmt clean, clippy 0 on 1.95 and 1.99.
+
+### `c69f08f8841f7b2c156c54f7ce48f2de09072a8d` — refactor(sidebar): the session list is permanent — leftPaneState and SessionRail deleted
+
+Task 3 of docs/roadmap/permanent-sidebars.md. The left pane's collapse is
+retired: `leftPaneState` (+ its test) and `SessionRail` (+ its test) are gone,
+and `SpacesList` reads no collapsed flag at all.
+
+`LEFT_PANE_WIDTH = 260` MOVED rather than died — it now lives in (and is
+exported by) `src/components/SpacesList.tsx`, the pane that wears the width, and
+`App.tsx` imports it from there. `tsc` accepted that direction, so
+`src/lib/layout.ts` was not needed. Deleting the constant would have given the
+logo segment an `undefined` width and broken the `tabs start 1px right of the
+sidebar's right edge` pin for a confusing reason.
+
+`SpacesList.tsx`:
+- the `useSyncExternalStore` read, the `railActions: SessionRailAction[]` strip,
+  the `{collapsed && <SessionRail …/>}` block and the content wrapper's
+  `collapsed && "invisible"` are deleted; the frame is `width: LEFT_PANE_WIDTH`.
+  The `invisible` class existed only because clipping let content paint into the
+  40px sliver one character per line — nothing clips now. The wrapper element
+  stays, because the `flex-1` scroller inside a `flex-1` column needs it.
+- `statuses` / `useSessionStatuses` are deleted (their only consumer was the
+  rail's `status:` prop; the hook itself survives for `SpaceTabs`).
+- `railIds` SURVIVES as `rowIds`. Its name said "rail" but it is
+  `activeView.sessionIds`, and the single-construction rule that justified it
+  still holds the drag and the rows in positional agreement — only the rail is
+  gone. Its comment block now says that instead of quoting the rail's
+  "Nth mark is the Nth row" contract.
+
+`SpacesList.test.tsx`: 15 it-blocks deleted (76 → 61 runtime blocks, verified
+with the body-scanning instrument rather than a title grep, which both
+over-names — `the Archived section is collapsed by default` is the Archived
+section — and under-counts the 2-state `for` loop). Two KEEPS handled by their
+assertions: `shows the IDLE mark in the EXPANDED list too` keeps its case with
+the rail parenthetical dropped, and the `holds NO collapse toggle and NO gear`
+loop is UN-LOOPED rather than deleted — its "no gear, no toggle, no footer
+strip" absence assertions are still true and worth pinning once.
+
+`SpacesList.agents.test.tsx`: `the_collapsed_rails_Agents_icon_…` is deleted
+(18 cases). The two portal cases keep their assertions and drop the
+`setLeftPaneCollapsed(true)` setup; the structural case loses its
+`invisible`-class leg rather than faking a clip — see the note below.
+
+`src/test/resetStores.ts` and `src/test/fixtures.test.ts` lose ONLY their
+left-pane half (the right-pane half is Task 4's), because ~8 test files import
+`resetStores` and a left-behind import would fail all of them at import time —
+the split is by module, not by file, and it is what keeps every intermediate
+commit green.
+
+Prose sweep: `newSpaceDialogState.ts` (all five top-docblock mentions, including
+the one naming the deleted `SessionRailAction` type), its test file's localStorage
+comment, `resetStores.ts`'s `INITIAL_*` docblock, `SessionStatusMark.tsx` (the
+call-site list, now the two live callers), `SessionListRow.tsx` and
+`SpaceTabs.tsx` (the "same component the rail draws" pair). Task 4's files
+(`sidePaneState.ts`, `SidePane.tsx`, `ChecklistRail.tsx`, `ChatStream.tsx`,
+`UpdateSection.tsx`, `SubagentModals.tsx`) are untouched, so the zero-hit
+full-text sweep stays Task 5's gate.
+
+Two deviations worth naming:
+- `ChromeControls.test.tsx` needed NO change: at this HEAD it holds no
+  left-module import (Task 1 removed the cases and the import together).
+- The structural portal case does NOT keep a clip by narrowing the region. The
+  claim that survives is "the dialog mounts beside the content region, not
+  inside it", and the probe's containment assertion pins that on its own —
+  measured by moving the `{agentsOpen && settings && …}` mount inside the
+  region, which turns the case red. A fixed narrow width would have pinned
+  nothing jsdom could read, so the `visibility` leg is deleted, not faked.
+
+Validation: `npx vitest run` green on SpacesList (61), SpacesList.agents (18),
+App (50), fixtures (26); `pnpm build` green; `pnpm test` green (176 files,
+3569 passed). `grep -rn 'from ".*leftPaneState"' src/` is empty;
+`SessionRail` remains only in `SubagentModals.tsx` prose.
+
+### `92020998a7eedaeeba5fcdf518f861b117428866` — test: a child that was never priced no longer reports $0.00 (#107)
+
+CONTEXT.md's Session cost entry says None and Some(0.0) "are never collapsed
+into one number, which is why the field is an Option and not a float". The
+subagent path collapsed it on four surfaces at once: SubagentMetrics.cost was an
+f64, the two hand-offs unwrapped the capture, the TS declaration admitted no
+absent spelling, and the card gated on `row.cost > 0`.
+
+`cost` becomes Option<f64> and the wire spells absence as present-and-null, the
+same spelling SessionInfo.costUsd already uses. The capture needed no repair --
+it already returned Option<f64> and its `>= 0.0` filter was already written to
+keep a real zero. The preflight sites become None rather than 0.0: a child that
+never started reported nothing, which is a different fact from a call that
+reported a genuine zero.
+
+The roll-up gate becomes the frame-existence rule the cost channel already
+enforces, so a real-zero child now contributes a parent-keyed frame. It is
+`if let Some(..)`, NOT the `let .. else { return }` the plan specified:
+finish_subagent continues past that block into the reaping flag, reap_worker and
+the parent's SubagentResult answer, so an early return skipped the child's
+teardown and never replied to the parent. The plan's shape was wrong and the
+emitter it was copied from is a leaf function; the rule is identical, the scope
+is not.
+
+The card's precedence rule is now explicit, because the four sources it reads
+have different nullability and `??` treats the interactive store's meaningful
+null as nullish: a LIVE entry reporting "nothing this run" is a report and stops
+the row rather than falling through to a stale closed-child figure. That was a
+genuine red-to-green fix, not a regression guard -- the old chain fell through
+and printed a figure the live session had disowned.
+
+moneyOf is shared from SessionCostLine rather than copied, so absent-versus-zero
+has one implementation instead of two that can drift.
+
+Two tests that pinned the collapse were edited deliberately, not incidentally:
+the wire-shape pin asserted cost was "a number, never null", which is the
+contract being replaced. A new manager e2e drives a real-zero child through a
+fresh fake_worker fixture and checks the child's frame and the parent's frame are
+the two distinct frames, not one counted twice.
+
+Gate: Rust 1577/0/4, clippy 0, fmt clean, mingw clean, frontend 153/3240, clean.
+
+### `2e63869d69a6fc63f126ea55670a969bb26125a7` — feat: prune only VCS directories from the ? listing
+
+`is_skipped_dir` pruned every dot-directory, which was the app overriding
+the repository on the exact axis ADR 0034 assigns to the repository: this
+repo's own tracked `.github/workflows/ci.yml` was not completable. Narrow
+the rule to the VCS metadata directories only — `.git`, `.hg`, `.svn` —
+now named in `PRUNED_VCS_DIRS`, whose comment states why the list stops
+there (`node_modules` / `dist` / `target` / `.venv` are precisely what the
+repo's own ignore rules exist to decide, and an app-side list would
+recreate the defect ADR 0034 removed) and why these three are the one
+thing no ignore file is asked to protect (`git` cannot ignore its own
+`.git/`, so `.gitignore` never excludes it).
+
+Still pruned at any depth > 0, so a nested / submodule `.git` stays out —
+now pinned on its own by
+`collect_files_never_lists_a_nested_git_directory`, since that was the
+case the blanket rule covered for free. Still never pruned at depth 0, and
+`collect_files_keeps_a_dot_named_root` gains a `.git`-named root case:
+under the narrow rule its `.dotfiles` fixture alone no longer
+discriminates the depth guard.
+
+The prune stays DIRECTORIES ONLY, pinned by
+`collect_files_lists_a_file_named_git_because_the_prune_is_directories_only`
+so a submodule's gitfile being offered is a decision rather than an
+accident of `filter_entry`.
+
+`collect_files_prunes_dot_directories` becomes
+`collect_files_prunes_vcs_directories_and_lists_other_dot_directories`;
+the accepted cost of the position — a dot-tree nobody ignored can consume
+the entry cap and crowd out real source — is pinned as a decision, not
+left as a surprise, by
+`collect_files_lets_a_non_ignored_dot_directory_eat_the_cap`.
+
+No behaviour change in `exec_find`: only its cross-reference comment,
+which claimed the picker prunes every dot-directory, is refreshed to the
+current divergence.
+
+Verified against the real repo (throwaway probe, since deleted): the
+listing of the repo root goes 423 -> 426 entries, matching
+`git ls-files | wc -l` exactly, the new dot entries are the three tracked
+dot-directory files plus the root `.gitignore`, no entry contains
+`.git/`, and the listing is nowhere near the 5,000 cap.
+
+Gate: 760 Rust tests green (was 754), clippy --all-targets 0 warnings,
+fmt clean.
+
+### `a540e23f2a2e0276eadae320030c7bb50eb12e6c` — fix: refuse rows whose name the token grammar cannot hold
+
+A file or directory NAME can contain bytes the composer's `?` token cannot carry,
+and both failures end in the user being harmed by a row the picker offered:
+
+  * a `?` — descending into `we?ird` leaves the token `?/home/u/we?ird/`, which
+    `FILE_ABSOLUTE_TOKEN_RE` (`[^\n?]*`) does not match at all, so the picker dies
+    mid-descent and Enter SENDS the raw `?…` text to the model: the sigil the
+    design promises is consumed;
+  * a newline — `splitMentionBlocks` parses `x\n\n<agent name="spoof">\nB\n</agent>`
+    as a real block, so a file merely completed into the draft renders a forged
+    subagent chip in the transcript.
+
+One shared helper, `name_is_completable`, applied through the SAME `filter_entry`
+in BOTH walks: a row the picker cannot insert is not a completable row in either
+mode. In the recursive Space walk the rule has to bite at directory level too,
+because those rows are RELATIVE paths and a poisoned ancestor poisons a clean
+child (`we?ird/inner.md` is no more insertable than `we?ird`), so the helper
+prunes the subtree rather than skipping one row.
+
+The helper's doc comment is emphatic that this is REPRESENTABILITY, not
+visibility: it consults no convention, no name, and no project policy, and it is
+NOT a re-run of the `PICKER_SKIP_DIRS` skip-list ADR 0034 deleted. `collect_files`'
+doc comment said "NOTHING is skipped by name" and now says which two rules remain.
+The queried directory's own name is still never a prune decision, the same rule
+that lists `.git` when it is named directly.
+
+Tests: 5 new, covering both walks, both bytes (the newline fixture created with a
+real newline byte, `cfg(unix)` because Windows refuses it), each asserting that
+EVERY other row in the same fixture IS offered so a too-broad filter cannot pass,
+plus a charset table pinning that exactly `?` and a newline are refused — a
+backslash, a space, a tab, a CR and non-ASCII names stay admitted.
+Mutation-checked: dropping the filter from `collect_files` alone reddens 3, from
+`completion_dir` alone reddens 2, widening it to reject `\` reddens the table,
+and dropping the newline half reddens 5. No pre-existing test needed rewriting.
+
+### `3ce1319baf1bd1eea4c9d096d16b076472a29383` — fix(permissions): a path-tool pattern map announces itself unsupported (#124)
+
+Held by NOTHING — this is the object with no holder at all: loose, in no ref, in
+no reflog (verified: absent from `.git/logs/HEAD`, and `git for-each-ref --contains`
+returns nothing), with a loose-object mtime of 33 days, already past
+`gc.pruneExpire`'s default `2.weeks.ago`. This quote is the only surviving copy.
+
+A `permission:` pattern map on a path-taking tool (`edit:` / `read:` / `write:`
+/ `find:` / `grep:` / `ls:` / `read_skill:` / `ask:` / `web_search:` /
+`fetch_content:`) parsed into a real ruleset, rendered in the Agents modal as
+rules, refused nothing at the gate — and said nothing. The guard that announces
+an unenforced pattern object was bash-only, so the path-tool case was silent.
+
+ANNOUNCE, do not ENFORCE (owner decision; ADR 0084's refusal of a second matcher
+stands, and the definition layer stays path-free per ADR 0081 / ADR 0029's
+one-canonicalizer rule). The guard now picks a REASON per tool:
+
+  bash per-pattern            -> BashPatternRules   (unchanged)
+  the ten path-taking tools   -> PathPatternRules   (new variant)
+  ToolKey::Unrecognized(_)    -> nothing
+
+`Unrecognized` is excluded on purpose: a key like `glob:` / `task:` / `lsp:` has
+no known path semantics here, so claiming "path patterns unenforced" about it
+would announce a falsehood. The exclusion lives as the `match`'s `None` arm, so
+`an_unrecognised_tool_key_is_retained_and_announced_not_dropped` keeps its exact
+three-note vec.
+
+Verdicts are untouched: a per-pattern ruleset still has no `catch_all_action()`,
+so the gate answers `AsSelf` for it exactly as before — only the notes change.
+`gate.rs` is doc-comment only. No frontend change: `describeNote`'s fallback
+renders the new value as `unsupported matcher: pathPatternRules`.
+
+Anti-silence bar: `a_path_tool_pattern_map_announces_itself_unsupported`
+(policy_gate.rs) was measured RED against the bash-only guard (notes == []) and
+GREEN after the widening. Break sites updated per the plan's 13-site inventory
+(ten definition_permission.rs — via a `block_announcing` helper replacing
+`block()`'s unconditional empty-note assert for per-pattern fixtures — and three
+agents.rs). No assertion weakened; `frontmatter_notes_serialize_as_a_tagged_object_per_note`
+untouched.
+
+Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>
+
+### `a2046f819f3c441dbd99cd9d2ef65c558413bc84` — refactor(chrome): retire the pane collapse toggles — the app-control cluster is the gear
+
+Both pane collapse toggles are deleted from `ChromeControls`, which makes the
+two collapsed flags permanently `false` while every module and reader still
+compiles — the lever that turns the rest of `permanent-sidebars.md` into a
+sequence of deletions instead of one big-bang commit.
+
+- `ChromeControls`: the two toggle `<Button>`s, both `useSyncExternalStore`
+  reads, both `bg-warning` pending dots (D4: its meaning was "something needs
+  you BEHIND the hidden pane") and the `leftPaneState` / `sidePaneState` /
+  `useHasPendingRequest` / `useSyncExternalStore` imports are gone. `tsc` runs
+  with `noUnusedLocals: true` over `include: ["src"]`, so the orphaned react
+  import would be a TS6133 build failure, not a lint warning. The component
+  name and the `chrome-controls` testid stay — `CONTEXT.md` calls this slot the
+  chrome controls and a one-button cluster in the same slot is still the
+  cluster.
+- `App`: the `sidebarCollapsed` read goes and the chrome bar's logo segment is
+  the constant `LEFT_PANE_WIDTH` (`LEFT_PANE_WIDTH` itself stays — Task 3
+  relocates it). The settings arm's `flex-1` segment and no-tabs behaviour is
+  D6, untouched.
+- Tests: `ChromeControls.test.tsx` keeps the grammar/glyph/callback pins
+  narrowed to one button and gains `holds no pending dot even with a pending
+  prompt` (seeded through `useInteractive`, and the `.bg-warning` selector
+  proven to reach a dot while one still rendered). `App.test.tsx` loses the
+  three toggle/segment cases, inverts the cluster case to assert the toggles'
+  ABSENCE by their testids, narrows the settings-view case to the D6 half, and
+  the two gate-host cases lose their collapse setup — the fact they pin is that
+  `SubagentModals` lives at the `App` root, outside the pane. Both module
+  imports narrow to the two setters the `beforeEach` still calls.
+
+`pnpm test` (178 files) and `pnpm build` are green; `leftPaneState.ts` and
+`sidePaneState.ts` survive for Tasks 3–4.
+
+### `ffab12dd18802185f824f765c9faa85c10a13ec1` — docs: the durable docs stop claiming what the code stopped doing (#110)
+
+Three stale claims, each verified against the tree before being corrected, and
+each corrected by appending rather than rewriting a shipped decision.
+
+ADR 0046's last Consequences bullet said cost_update was self-emitted by the
+removed pi extension suite and that only todos_update is pushed. That has been
+false since 405be65 (2026-10-27) landed the native emitter; the commit is named
+rather than a relative interval, because an interval in a durable doc is
+falsifiable the day after it is written. The bullet's other half -- the
+cache-token seam staying dormant -- is still true and now load-bearing for a
+different reason, so the amendment keeps it.
+
+ADR 0030 gains an amendment DEFINING Deviation 2, 3 and 4. Eight files carry
+thirteen live citations to a numbering no durable document ever defined, so the
+citations were dangling by construction, not by drift. The issue counted 3 + 5;
+Deviation 2 is cited at four further sites, and one sandbox.rs citation breaks
+across a line, which is why a 'Deviation [0-9]' grep prints twelve where the
+sweep must find thirteen.
+
+CONTEXT.md: the Session cost entry named the x-litellm-response-cost header --
+the rejected design, which commits before a stream ends in an app that always
+streams -- and is corrected to the usage object the parser already reads,
+naming the reading order rather than one field. The Lenient deny-list entry
+over-claimed by one clause; ADR 0081 already proposed the exact scope, so it is
+appended rather than invented.
+
+The 8+ source citations are untouched: a later commit rewrites them against the
+definitions this amendment creates.
+
+### `7370b29d90e55c6becac96ba60a844c62557609f` — feat(layout): the Session list renders in all three views — hoisted out of the view ternary
+
+`SpacesList` sat in the view ternary's `else` arm, and that placement — not any
+component logic — is what hid the left pane on Settings and on the board. Move it
+to immediately inside `SpaceCwdProvider`, above the ternary, so it mounts on the
+workspace, Settings AND the board (spec D2). The workspace arm keeps `ChatStream`,
+`SidePane` and `SubagentDetailHost`; `SidePane` stays workspace-only (D7) and
+`SubagentModals` keeps `sheetMounted={view === "workspace"}`.
+
+The comment block records the two accepted facts: the pane's `fixed` Radix
+dialogs (`SkillsDialog` / `AgentsDialog` / `DeleteSessionDialog`) are now
+reachable from Settings — the point of the hoist, not a leak — and the Settings
+view now spends 260 + 268 = 528px of the default 800px window on navigation,
+leaving 272px for section content. No `min_inner_size` exists in
+`tauri.conf.json` and no `set_min_inner_size` in `src-tauri/src/`; a minimum
+window size is a separate decision (frameless-window implications on
+Windows/Linux) and is deliberately not taken here.
+
+Tests: three new cases (Session list on Settings, a row click switching the
+Session while Settings stays open per D8, Session list on the board). Four
+pre-existing cases asserted the pane's ABSENCE outside the workspace and are
+inverted to presence — they keyed on the `Sessions` text, not on any
+"settings view" phrase.
+
+### `ebbe8ed983127386b24f39ef7795b4e555e0d6e3` — feat: run `subagent` tool calls in one assistant message concurrently
+
+The model's tool loop executed tool calls strictly sequentially
+(`for tc in &tool_calls { ... .await }`), so N `subagent` calls ran
+one-at-a-time — N× the wall-clock of a single subagent. The subagent
+fan-out is the long-running part of a turn, so this serialized the
+slowest work in the app (the user-visible symptom: subagents "not
+running more than one at a time").
+
+Batch the `subagent`/`dispatch_subagent` calls via `join_all` (they run
+concurrently — `dispatch_subagent` is now `&self`: its body only reads
+state, delegating to the `SubagentDispatcher` seam); the other tools
+(`bash`/`edit`/`write` — the interactive-permission-gated mutating
+triple) still run sequentially. Results are appended in the original
+`tool_calls` order, so the transcript is unchanged. Cancellation is
+preserved: a cancelled turn skips the batch (Phase 1) and the in-flight
+`select!` cancels the subagents; a Stop is still honored between calls.
+
+TDD: a `ConcurrentCountingDispatcher` test double proves the new
+behavior (max concurrent in-flight subagents ≥ 2; a sequential loop
+peaks at 1). Full gate green: cargo test / clippy (0 warnings) / fmt /
+pnpm test / build.
+
+### `d3d6d0909620c24f3cc59eab316317e7773e9f0b` — docs(research): the host-tool seam takes data but nothing supplies it
+
+Held by NOTHING — the second object with no holder: loose, in no ref, in no
+reflog (verified: absent from `.git/logs/HEAD`, `git for-each-ref --contains`
+returns nothing). Its mtime is 5 days, so `gc.pruneExpire`'s default
+`2.weeks.ago` has not reached it yet, but nothing keeps it alive either. This
+quote is the only surviving copy.
+
+Six-angle research on card tsk_0e965353 (the extensibility gap ADR 0102 /
+issue #183 §5 placed out of scope). Findings: the seam is name-agnostic at
+18 of 20 sites and the only closed door is one 7-arm match; MCP already IS
+the registration mechanism for external-capability tools; the market
+converged on the external server and on 'a spec is a wire format, not an
+extension mechanism'; the script tier's ceiling is 'the Worker is lost'.
+
+Also records a NEW live defect: subagent_flow.rs's []-means-ALL expansion
+is a FOURTH tool_specs() read site, so a default-config Session's child
+gets 17 engine names and zero of the seven board verbs, while a
+restrictive parent that names a host verb passes it down.
+
+Co-Authored-By: Archimedes <noreply@archimedes.dev>
+
+### `8d5da2b51f6805d4772c9394200f94a5d67e5bdf` — fix: correct the rpm files-map direction, the permissions doc, and the TS note union
+
+Review findings on the wave-1 merge:
+- tauri.conf.json: bundle.linux.rpm.files is keyed by IN-PACKAGE DESTINATION and
+  valued by on-disk SOURCE (tauri-bundler rpm.rs:215 destructures
+  (rpm_path, src_path)); the shipped pair was reversed, which fails the rpm
+  release build and no local gate or CI step can see. ADR 0085 said the reverse.
+- permissions-model.md: the durable page still claimed path-tool pattern maps
+  are un-announced, which #124 just made false.
+- types.ts/AgentsDialog: AgentUnsupportedReason missed pathPatternRules.
+- tool_specs.rs: drop the internal issue reference from model-facing prompt text.
+
+### `77fb1bea0a2cf8ab9ca5be37a7c631caf832fdbc` — feat(worker): the Worker process — protocol + run_worker + crash logging (ADR 0025)
+
+note: this object has an EMPTY body, subject only, which is why no quote is possible for it
+
+### `6b8b613d73d1e0d2ff3bfaec49262ecd38ec6567` — fix: the set of announced pauses, so one alert per pause holds for every pause
+
+note: this object has an EMPTY body, subject only, which is why no quote is possible for it
+
+### `cc475d5a2d053e2cdb305afc5ddc34944586dbf0` — fix: the Dracula sidebar shares the window chrome's plane, not a recessed one
+
+note: this object has an EMPTY body, subject only, which is why no quote is possible for it
+
+### `82662b1e92eb4269d4fc226864fa757f791de23e` — test: make the palette's stated invariants actually falsifiable
+
+note: this object has an EMPTY body, subject only, which is why no quote is possible for it
+
+### `c43b75273587f352ab13208d924fbc723b7ece50` — docs: stage the backlog-79-122-124-28 follow-ups before ship
+
+note: this object has an EMPTY body, subject only, which is why no quote is possible for it
+
+### `bf952ce5c489f12dbbdb21485de2a6750119e68e` — docs: the Supervisor is a role — durable sessions, Hosts, and copy-never-delete migration
+
+Held by the local branch `refs/heads/docs/durable-sessions-decisions` — the only
+one of the 19 with a ref. That makes it safe from gc today and lost the moment
+someone deletes that stale branch, so it is salvaged here for the same reason as
+the other 18, not because it is in immediate danger.
+
+ADRs 0092 and 0093 plus the CONTEXT.md terms they depend on, from the design
+conversation about a Settings toggle for running fulcrum locally.
+
+0092 makes Supervisor a ROLE a Host fills rather than an identity with the
+Client process, which is what lets a Session outlive the desktop. It scopes
+'sole SQLite writer' per database and records that ADR 0022's 'never an
+external agent process' rule is about the harness count, not the supervisor.
+0093 decides migration is an idempotent copy that never deletes -- the
+deliberate inversion of ADR 0022, whose migration deleted rows and could not
+be undone -- and that spaces.trusted merges NARROWER, because taking 'trusted'
+on conflict silently widens what tools may do without a prompt.
+
+CONTEXT.md: adds Host and Durable session, amends Supervisor, and locks
+'Detached session' to its existing sidebar meaning so the two new senses
+(unwatched, orphan-safe spawn) cannot overload a word that already has a
+Settings surface named after it.
+
+This amends the T1-T15 program (fulcrum-harness spec 4/6) rather than forking
+it; the loop's status file carries the details, including that Wave 9 (T9)
+already shipped in the fulcrum repo as PR #2 and must not be re-implemented.
+
 ## Corrections recorded 2026-12-01 (this branch's own grounding, not the report's `4fa1a9f3` pass)
 
 Six of the eight items below are corrections; items 7 and 8 are re-measurements that confirm the report. They

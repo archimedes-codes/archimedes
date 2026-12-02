@@ -12,9 +12,8 @@ constructed**, resolved from `settings.json` through the constructor's already-a
 **never** a carried field on `Model` or `ModelCatalog`. Every session start (`default_build_loop`,
 `worker/core.rs:246`) and every mid-session model switch (`AgentLoop::set_model`, `harness/loop.rs:661`)
 re-resolves the header map from disk rather than inheriting a spawn-time snapshot. This is R1 of the
-LiteLLM-connection-suite run (interface contract §10; branch `feature/litellm-connection-suite`, landed at
-`f7ddc878` + `eb81b107`, the run's first halves needed this decision before they could ship a completion
-wire).
+LiteLLM-connection-suite run (interface contract §10; **issue #129**, on branch `feature/litellm-connection-suite`,
+the run's first halves needed this decision before they could ship a completion wire).
 
 **Why it is an ADR now:** it is the one architectural decision of that run that outlives the feature and is
 not discovery/wire-related — the credential store, OAuth/OIDC/ADC, budget, and the discovery work are all
@@ -106,13 +105,15 @@ reasoning, and measured alternatives.
 
 - **The census figures are the run's measurements, quoted with attribution** — the interface contract's §10
   recorded the first `Model`/`ModelCatalog` counts at the planning round; the 37-`ModelCatalog`-literal
-  number is the status file's brace-matched re-count at `eb81b107` time (the interface's own "80
+  number is the status file's brace-matched re-count at the 2026-11-01 completion-wire landing of
+  **issue #129** (the interface's own "80
   occurrences / six exhaustive literals in unowned files" framing is noted there as understating the
   outermost-exhaustive count). A grep today yields different absolute numbers (the tree moved through 10
   waves) — the load-bearing fact is the ORDER of magnitude and that 17 of the 37 sat in unowned files, which
   is why the carrier was rejected WITHOUT re-measuring at each wave.
 - **No test measured in this ADR was executed to write it.** The mutation-check claim ("fails on the second
-  turn") is the changelog's recorded observation of the run's own test runs at `eb81b107`, and the test is
+  turn") is the changelog's recorded observation of the run's own test runs at that same 2026-11-01
+  **issue #129** landing, and the test is
   read as source here, not run.
 - **This ADR does not restate ADR 0026's amendments** (discovery ladder / per-model wire / normalization /
   quirks) — those are discovery-and-wire concerns owned by that ADR's two dated blocks. The cross-reference

@@ -50,11 +50,16 @@ rather than a timestamp, and the slot changes hands only for a higher-ranked pau
   under it.** The announced set (`spent`) is a SET and the candidate list is a LIST,
   and both shapes are load-bearing: with a single announced-pause slot, announcing the
   second pause erased the record of the first and re-alerted a pause the user had
-  already been told about (`6b8b613`); with a single head candidate compared against
-  that set, one already-announced question — which is a steady state, since
+  already been told about; with a single head candidate compared against that set, one
+  already-announced question — which is a steady state, since
   `ask`/`confirm`/`password` gates have no timeout — vetoed every later pause in every
   other Session *permanently*, because a `settled` pulse exists on exactly one
-  snapshot and is never re-delivered (`4a6dd8d`).
+  snapshot and is never re-delivered. Both shapes are pinned in `src/lib/attention.ts`
+  — `AttentionMemory.spent` is an array and `attentionCandidates` returns a LIST, each
+  defect stated in the comment above it — and each by its own test in
+  `src/lib/attention.test.ts`: `attentionStep — REGRESSION: one alert per pause, for
+  EVERY pause` is the single-slot trace, and `attentionStep — R5: an announced pause
+  must not mute the pause underneath it` is the single-head veto.
 
 ## Considered Options
 

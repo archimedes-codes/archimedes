@@ -168,8 +168,8 @@ recorded here because they change what this ADR asserts.
 stale, and one of them was never true**
 
 The `Consequences` list above quotes token counts taken from the stylesheet as
-it stood when the ADR was written. Four commits later (`cc475d5`, `82662b1`,
-`5417224` and this pass) they are wrong, and one of them was wrong on the day it
+it stood when the ADR was written. Four commits later (three same-day landings, then
+this pass) they are wrong, and one of them was wrong on the day it
 was written. The DECISION — the two axes, Dracula pinning dark, blocks restating
 palette-owned tokens — is untouched; only the measurements are corrected, and
 they are restated here rather than edited in place, so the original text stays

@@ -127,9 +127,12 @@ bug".
     a wrong claim actually sat is part of the correction: a reader who "fixed" it here would have edited a
     sentence that was never false.
   - **What this ADR's Consequences SHOULD have said, and now does, because the Archive's door is its subject.**
-    `a958b8d1` makes the model's `move_task` refuse an `archive` destination **directly**: `Db::move_task`'s
-    `MoveAuthor::Model` arm tests `is_archive_slug(to_stage)` and answers
-    `BoardError::ArchiveMoveRefused`, before the reachability walk. It is SECOND in that chain and not
+    The door is in the tree, and that is the whole claim: `Db::move_task`'s
+    `MoveAuthor::Model` arm (`src-tauri/src/storage/db/tasks.rs`) tests `is_archive_slug(to_stage)` and answers
+    `BoardError::ArchiveMoveRefused`, before the reachability walk — pinned by
+    `a_model_cannot_move_a_card_into_the_archive_on_a_configured_graph_and_a_person_can` and
+    `a_model_moving_into_the_archive_on_a_seeded_board_is_refused_as_the_archive_and_not_as_the_walk`
+    (`src-tauri/src/storage/db/tests/archive.rs`). It is SECOND in that chain and not
     first: the `board_strict` gate above the `match` on the author reads the card's own row and may answer
     `StrictMoveRefused` ahead of it on a strict Space, and that refusal refuses too, so nothing lands
     either way. The

@@ -25,7 +25,7 @@ re-verified: 2026-11-20 — only the `agent/errors.rs` bullet in "What was delib
   quotes the pattern is filtered) and **1583** code lines from the ratchet's own run — **1563** was never
   the census's figure either, it is the `whole-file` column of `scripts/check-file-size.sh:49`'s header
   table, re-measured at that script's own base `1355cd2a`, while the census says **1,560** on its own
-  `cfg-cut` instrument at its own base `4c06b1de`. Nothing else in this record was re-run that day. Re-verified
+  `cfg-cut` instrument at its own base (the tree of **PR (#202)**'s squash, which is that rev's only `main`-reachable form). Nothing else in this record was re-run that day. Re-verified
   again 2026-12-01, on the split re-ask: only the `commands/tasks.rs` entry — **721** code lines at a **721**
   ledger line, zero headroom (from **540** at `1355cd2a`), `pub(crate)` **8**, private `fn` **15**, both
   blockers struck, so the decline rests on that entry's research doc §2 rather than on either one.
@@ -121,7 +121,7 @@ mechanical reason, not a deferral for lack of time.
      rationale at every *new* panic-on-poison site.
   Also unmovable: `Db::open` is ~355 lines of sequential migration gates whose *ordering* is the
   design. A split buys navigability; `open` is the actual complexity.
-- **`agent/session/mod.rs` (1583 code lines by the ratchet's classifier — `grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/agent/session/mod.rs`; the census's own `cfg-cut` instrument says 1,560 at its base `4c06b1de`) — deferred, and it is a design change not a file move.** Its
+- **`agent/session/mod.rs` (1583 code lines by the ratchet's classifier — `grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/agent/session/mod.rs`; the census's own `cfg-cut` instrument says 1,560 at its base, the tree of **PR (#202)**'s squash) — deferred, and it is a design change not a file move.** Its
   poisoned-mutex **recovery** semantics (`unwrap_or_else(|p| p.into_inner())`, **16** production sites in `mod.rs`
   alone — `docs/agents/census.md:25`, counted with its comment-anchored filter; the raw `grep -c "into_inner()"`
   prints 17 because a prose comment quotes the pattern) are correct *because* one lock guards a map of independent per-session rows. Partitioning
@@ -257,7 +257,7 @@ on real disk), the rest from the `grep -c` printed beside each one.
   has been quoting since `5756b87c` is not the census's figure — it is the `whole-file` column of
   `scripts/check-file-size.sh:49`'s
   header table, measured at that table's own base `1355cd2a` — and the census's number is **1,560**, its own
-  `cfg-cut` instrument at its own base `4c06b1de`. Three instruments, three quantities; `bash scripts/check-file-size.sh --update` printed
+  `cfg-cut` instrument at its own base (the tree of **PR (#202)**'s squash). Three instruments, three quantities; `bash scripts/check-file-size.sh --update` printed
   `baseline unchanged: 11 file(s) over 700 code lines`, so the ledger's `1583` line is this tree's
   measurement and **1583 is the figure to quote** — a hand-run classifier is not the ratchet's classifier
   and must not be quoted as a ratchet figure (the research report records the three-way

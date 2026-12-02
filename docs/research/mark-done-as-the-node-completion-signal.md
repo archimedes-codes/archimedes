@@ -8,6 +8,8 @@ decisions: D1-D6 recorded from the owner in the research session of 2026-11-26; 
 
 # `mark_done` as the node-completion signal
 
+**Dated point-in-time record:** the revs this file cites — its front-matter measurement stamp, and the HEAD a cross-file card count was true at — are dated coordinates, not anchors, and neither is reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive any figure from the paths, symbols and test names the prose already carries rather than from a commit a fresh clone does not hold.
+
 ## Executive Summary
 
 **The settled question:** what must be true for `mark_done` to be the completion signal at a

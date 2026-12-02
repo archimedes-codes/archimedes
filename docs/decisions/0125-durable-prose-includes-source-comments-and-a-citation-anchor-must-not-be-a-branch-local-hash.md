@@ -348,3 +348,180 @@ revisit condition in §4 is what has to change.
   not this one's business. What this file *does* owe that bullet is the discipline it prescribes: the
   collision check was run for this file, the gate is **"no NEW duplicate"** and not "no duplicates", and
   the number was verified against the directory rather than derived from `max+1`.
+
+## Amendment (2026-12-02) — `docs/` is in scope now, and the treatment is per-directory
+
+**AMENDED 2026-12-02 — the `## Consequences` bullet that scoped `docs/` out has been discharged, and what
+replaces it is a per-directory treatment, not one policy for the whole directory.** What stands unchanged,
+and stands *harder* for having been tested against a classified corpus rather than asserted against an
+unmeasured one: §1's ruling that a shipped `.ts`/`.tsx`/`.rs` comment is durable prose, §2's content-first
+ranking with **a branch-local hash never the citation**, §3's ordering (quote the evidence *before* the
+hash goes) and its corollary *"if you cannot quote the evidence, the sentence must lose the claim too"*,
+§4's refusal of a CI guard with its clone-dependency argument and its revisit condition, §5's three
+instrument warnings, §6's 28 first-party sites and the meaning of its **Hash** column, §7's warning not to
+fold `docs/research` into a percentage, and all three rejections in `## Considered options`. This ADR is
+NOT superseded and its `status` is unchanged — `accepted`, `date: 2026-12-01` and the empty
+`superseded-by:` all stay, because nothing below reverses a decision; only the scope moves.
+
+**The sentence this amendment exists to retire, quoted:** the `## Consequences` bullet at 325–339 says
+**"None of the `docs/` sites has had a load-bearingness read."** That was true on 2026-12-01, and it is
+the stated reason the bullet declined to sweep. It is false now. It is deliberately left standing above
+exactly as written rather than edited — the accounting ADR 0016 and ADR 0082 both use, where the shipped
+text is a true record of what was knowable the day it was written and the correction belongs below. The
+read has been done: `docs/research/off-main-hash-citations-in-docs-the-classification.md` classifies every
+site in the corpus, and Tasks 1–7 of `bugfix/orphan-hash-citations-in-docs-sweep` executed that
+classification. Note what is *not* being corrected: the bullet's **conclusion** — that sweeping
+unclassified sites "is a mechanical diff that destroys claims to hit a number" — was right, and is exactly
+what made the eventual sweep safe. Only its premise has been overtaken.
+
+### The per-directory treatment
+
+The population is the **325** sites measured at `main` = `92822352` with the three exempt files excluded
+(the instrument is §7's, `{7,8}`, tracked files only, kept = the token resolves to a commit **and** is not
+an ancestor of `main`). `docs/roadmap/`'s 120 are a *separate* population — see below, they are not part of
+the 325 and are not reachable by this instrument at all.
+
+| Directory | Sites at `main` | Treatment | Still carrying a hash at this HEAD |
+|---|---:|---|---:|
+| `docs/features/` | **192** | **re-anchor** (157) + **exempt** (35 re-run coordinates) | **35** |
+| `docs/decisions/` | **48** | **re-anchor**, all 48 | **0** |
+| `docs/agents/` | **16** | **re-anchor** (14 provenance revs) + **quote-then-strip** (2 command operands) | **0** |
+| `docs/research/` | **60** | **explicitly-marked-historical** (prose route, 19 files) | **60** |
+| `docs/reviews/` | **9** | **explicitly-marked-historical** (prose route, 2 files) | **9** |
+| `AGENTS.md`, `CONTEXT.md` | **0** | nothing to do | **0** |
+| **Tracked population** | **325** | | **104** |
+| `docs/roadmap/` (untracked) | 120 | **out-of-scope-by-disposability** — a measurement, not a judgement | not measurable |
+
+Per-directory, not uniform, and the reason is that the directories do different jobs: `docs/decisions/` and
+`docs/agents/` are *always-loaded current context* that a reader is told to act on, so a dead rev in one is
+a broken pointer; `docs/research/` and `docs/reviews/` are *dated artefacts* whose revs are part of the
+record of what was observed on a day, so rewriting them falsifies the artefact to tidy the count. The
+residual is therefore **104 sites by decision**, not 104 oversights, and the classification file names each
+one. A survivor not named there is an oversight — that is the whole point of writing the table down.
+
+### Which clauses of the bullet above are overtaken, and on what
+
+The bullet's figures were measured at `ac48f121` and the corpus moved. Each is corrected here rather than
+edited there, and each correction names the one clause it touches — ADR 0082's accounting idiom.
+
+- **`318`** is overtaken **on the count only**: the tracked population is **325** at `main` = `92822352`.
+  The delta is exactly one site, and it is not this card's doing — one site arrived at
+  `docs/agents/repo-gotchas.md:238` via **PR #233** *after* the classification was written, and the
+  classification file names its rev. Everything else reads identically at both commits.
+- **`433`** is overtaken **on the count only**: it is `318 + 115`, and the same sum at `main` is
+  **453** = `325 + 128`. The instrument's *own* exemption is a third figure again: with all three exempt
+  files un-filtered the corpus reads **481 sites / 58 files** at `main`, because ADR 0125's own §5/§6
+  tables hold **28** and are themselves exempt (below).
+- **"One file alone holds 120 of the 318"** is overtaken **on the denominator only** — 120 of the **325**.
+  The concentration claim holds: that one file is
+  `docs/features/improvement-correctness-seams-closeout.md`, and its 120 split 85 re-anchored to PR and
+  symbol against the **35** coordinates named below.
+- **"The truly-gone subset is counted at 35 citations in the upstream report, a figure not reproduced
+  here"** is overtaken **on the not-reproduced clause**: the server sweep over the whole `docs/` population
+  has now been run — all 143 distinct tokens of the 325-site population through `gh api`, branched on exit
+  status per §5 — and it returns **21 objects / 35 sites**. The number was right; the caveat is what aged.
+- **"the second-largest holder … 115 of them"** is overtaken **on both of its claims**. At `main` the
+  salvage report holds **128**, which makes it the **largest** holder in `docs/`, above the closeout's 120;
+  and the question it left open — *"whether that shape is exempt or simply next"* — is now answered
+  **exempt**, on the ground §6's column heading already establishes: every token there names an object
+  being removed, not a claim's evidence.
+
+### `docs/roadmap/` is excluded by measurement, not by judgement
+
+The 120 `docs/roadmap/` sites are out of scope because **they are not in the repository**, not because
+they were judged not to matter. Measured here: `.gitignore:36` ignores the directory, `git ls-files
+docs/roadmap/` returns **2** files against the 24 present in a full checkout, and those 2 tracked files
+together hold **0** hash tokens. A session starting from a fresh clone cannot see the 120 sites, cannot
+sweep them, and cannot measure having swept them; `finish` deletes the files on ship. That is a fact about
+the instrument's reach. Anyone tempted to read this row as a verdict on the roadmap corpus should read
+instead the classification file's *`docs/roadmap/`: out of scope, and the two tracked files stay*, which
+records that the two tracked files hold facts with no second home — including the corpus's only citation-rot
+measurement, which is part of the empirical basis this ADR's rule rests on.
+
+### The coordinate exemption, and why a re-run address must not become a PR number
+
+**35 sites are exempt**: `29d9563` ×33 and `93b6901` ×2, all in
+`docs/features/improvement-correctness-seams-closeout.md`, named and justified in that file under *Re-run
+coordinates*. They are not citations. They are **addresses a claim can be re-run against** — the prose
+reads `re-run at \`29d9563\`, same` and `measured at \`29d9563\`, not at \`HEAD\`` — and the file states its
+own reason at line 107: *"that is why the commands above name `29d9563` rather than `HEAD`."*
+
+Substituting a PR number for one is not a downgrade, it is a destruction, for two reasons. A PR number
+names a **diff**; a re-run address names a **tree state**, and the two are not interconvertible — the diff
+does not tell a reader which tree to check out to reproduce a gate figure. And the mapping is not even
+mechanical. Measured at this HEAD: both objects are merge commits (`parents=2`) unreachable from `main`,
+which squash-merge erases by construction, and `gh api …/commits/<sha>/pulls` answers **PR #137 for both** —
+while `29d9563`'s own subject carries **`#136`** (*"Merge origin/main (0.9.2, two-stage titling #136) into
+feature/improvement-correctness-seams"*), a number belonging to a **different** PR, the one whose commits it
+merged in. So "use the PR number" has two defensible answers for one token and they disagree, and neither
+#136 nor #137 denotes the tree a reader checks out to re-run a gate. A PR number pasted over a coordinate
+leaves a well-formed citation that points at nothing a reader can re-run against: the failure §3 exists to
+prevent, wearing a compliant costume.
+
+**This exemption is a declared exception to §2, and it is narrow.** §2 rank 4 permits only a
+`main`-reachable hash, and these two are not reachable from `main` — that is why they are *exempt* and not
+merely *re-anchored differently*, and why the exemption is written here rather than left to be inferred.
+Both were re-tested at this HEAD through §5's sound instrument and both are **server-present**, so they are
+recoverable by a reader who holds them even though `main` does not reach them. The recorded fallback, if a
+future reader finds a coordinate unreadable, is to **translate it into a durable description of the tree
+state** — not to re-anchor it, which is the move just rejected.
+
+**Do not conflate the two 35s.** *35 sites are exempt* because they are re-run coordinates on 2
+server-present merge commits. Separately, *35 sites cite one of the 21 objects the server refuses with
+`422`*. The sets are **disjoint — measured intersection: 0 sites** (the 422 set sits 22 in
+`docs/decisions/`, 6 `docs/reviews/`, 6 `docs/features/`, 1 `docs/research/`). A reader who merges them will
+either salvage objects the server still serves or delete dead ones that were decided to stay.
+
+**This amendment's own tokens are exempt on the same basis as §5 and §6's.** The two coordinates named
+above are the **only** hashes this amendment adds, and they appear in a table whose column heading says
+what they are — the sanctioned shape this file established for itself at 31 and §6. That is a deliberate
+**third** home for a hash in this file, and it is an exception to the line above at 31 which claimed §5's
+and §6's tables were the *only* ones; the exception is taken here, in the open, rather than by editing that
+sentence. This file's own off-`main` count moves from **28** to **35** — the 28 of §5/§6 plus the **7**
+coordinate tokens named in this amendment, and nothing else. The `main` identifier `92822352` appears here
+too but is **not** in that count: `main` is an ancestor of `main`, so the instrument rejects it, and it is a
+compliant rank-4 citation rather than an exempt one. The file remains exempt, and the exemption is stated
+here in prose. **It is not enforced by a filter** — the instrument's three `grep -v` exclusions are a
+convenience for reading a task total. With them removed the same instrument reports **481 sites / 58 files**
+at `main`, and **383 / 25** at this HEAD: the **104**-site residual plus **279** sites in the three exempt
+files (35 here + 151 in the salvage report + 93 in the classification file). A reader who wants the
+population runs the instrument *without* the filters and reads the exemption here.
+
+## Considered Options (amendment)
+
+**§6's existing `## Considered options` is not edited.** All three of its rejections stand as written;
+nothing below contradicts them. This section records what *this* decision rejected, in the house idiom
+(`0025:52`, `0025:126`, `0080:247` all carry a separate `## Considered Options (amendment)`).
+
+- **Uniform re-anchoring across all of `docs/` (rejected).** One rule for every site, the shape a
+  mechanical sweep would take. Rejected on two measured grounds, each independently fatal. **(a) It deletes
+  tree-state addresses.** The 35 coordinates and the 69 marked-historical sites are not stale breadcrumbs;
+  they are the address a claim was measured at and the record of what was observed on a dated day.
+  Re-anchoring `re-run at \`29d9563\`` to a PR number converts a reproducible instruction into a citation of
+  a diff that no longer describes a tree — and it does so silently, because the result reads as fixed.
+  **(b) It invents PR numbers for ambiguous tokens.** Two distinct failures, both measured. 42 sites in
+  `docs/features/` sit on 17 hashes whose matched `main` squash carries **two** `(#NNN)` tags
+  (stacked squash-merges) — there the sweep does not find the right number, it **picks** one. And 43 sites
+  sit on 4 branch-side merge commits that squash-merge erases by construction, whose subjects never appear
+  on `main` at all — there there is no number to find, so the sweep **manufactures** one. In both cases
+  **a wrong PR number is worse than an orphan hash**: an orphan is visibly dead, a wrong number is
+  confidently wrong, which is the exact failure mode §5 spends its whole section on. A policy that has to
+  guess on 42 sites and invent on 43 more is not a policy, it is an exception list, and
+  `## Considered options`'s first rejection above already refused that shape for being "an exception list".
+- **A filter-enforced exemption (rejected).** The three exempt files could have been excluded by a guard,
+  making the exemption self-executing. Rejected: a filter makes an exemption invisible, and an invisible
+  exemption is indistinguishable from a blind spot — the next reader cannot tell a deliberate survivor from
+  a directory nobody looked at, which is the exact ambiguity this amendment exists to close. The exemption
+  is therefore declared in prose in all three exempt files *and* here, and the filters in §7's reading are
+  documented as a convenience rather than as the mechanism. This is the same reason §4 declines a CI guard:
+  a check that hides its own scope teaches the next agent to trust a number it cannot audit.
+- **A new ADR (rejected).** The classification is substantial enough to want its own number and its own
+  `## Considered options`, and the classification file said so. Rejected: a second ADR would duplicate a
+  scope claim that already has a home in this file's `## Consequences`, and ADR numbers here are
+  append-only and immutable — a rival ADR cannot amend the bullet it is superseding, it can only contradict
+  it. `0126` is taken (PR #232); `0127` would create no new duplicate and was still not used, because the
+  human chose an amendment and this file's own Consequences already model the in-place pattern at §1. The
+  collision gate was re-run for this change: `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d`
+  prints **`0086` and `0121`**, and this change adds no file, so it adds no new duplicate. The gate is
+  *"no NEW duplicate"*, never *"empty output"* — a gate that can never pass is the failure `AGENTS.md`
+  refuses in terms, and this ADR quoted it in §4 for exactly that reason.

@@ -7,6 +7,8 @@ task: tsk_0ad5c061-9feb-4924-a2cb-2ff16a95c1c8
 
 # Workflows as the board's configuration
 
+**Dated point-in-time record:** the rev this file's front-matter stamp names — the HEAD every local claim was re-measured at — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every local figure from the greps and paths the prose prints rather than from a commit a fresh clone does not hold; the web sources are unaffected and re-runnable.
+
 **The settled question.** Can the Task board's Stage configuration become a workflow graph — where a
 **Stage transition** is a trigger that runs a chain of **steps** (**Skill** launches, and steps that need
 no LLM), editable in an n8n-style canvas behind a new **Workflows** door in the **Session list** — while

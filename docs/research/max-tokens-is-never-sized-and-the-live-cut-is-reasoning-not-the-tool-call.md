@@ -24,6 +24,8 @@ supersedes: none
 
 # The output cap is never sized — and the live cut is reasoning, not the tool call
 
+**Dated point-in-time record:** the rev this file cites below — the ship commit its transcript census is dated against — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive any figure from the SQL and the paths the prose already carries rather than from a commit a fresh clone does not hold.
+
 **The settled question (Phase 0):** which layer should own the output-cap number for a tool-calling
 turn — a derived engine policy, a measured gateway default, or a user-visible setting — and does
 ADR 0108's no-retry rule still hold now that a truncated turn dispatches nothing?

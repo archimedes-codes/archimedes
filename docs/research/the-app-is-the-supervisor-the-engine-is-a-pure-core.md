@@ -18,6 +18,8 @@ adr: docs/decisions/0122-the-client-is-the-supervisor-the-engine-is-a-pure-core.
 
 # The Client is the Supervisor, the engine is a pure core
 
+**Dated point-in-time record:** the two revs this file cites — the desktop HEAD the three angles were read against, and the tip of the unmerged `docs/durable-sessions-decisions` branch — are dated coordinates, not anchors, and neither is reachable from `main` (this repo's squash-merge orphans per-issue commits). The branch tip is additionally **gone from the server** (re-tested at this HEAD with ADR 0125 §5's sound instrument, `gh api repos/…/commits/<full-sha>` → `422`) and is held here only by that stale local branch; its message survives in the salvage record `docs/research/orphan-commit-hash-citations-in-src.md`, which is the durable place to read it. Re-derive everything else from the paths, symbols and ADR numbers the prose carries rather than from a commit a fresh clone does not hold.
+
 Research question: *Is the engine's ownership boundary — a crate that owns `Settings` and a separate
 `fulcrum serve` daemon — justified by a capability the desktop cannot provide, or is it residue from a
 standalone-daemon plan the owner now rejects?*

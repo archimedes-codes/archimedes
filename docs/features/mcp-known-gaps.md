@@ -1,7 +1,7 @@
 ---
 status: live
 last-verified: 2026-11-27
-verified-by: read against this tree at `2b6bd26` (`agent/mcp/tool.rs`, `agent/harness/tool_specs.rs`) — every gap below re-confirmed still open, not copied from the plan — DATED PATH NOTE 2026-11-25, and it is about a PATH and not about any gap below. The second path this line cites, `agent/harness/tool_specs.rs`, no longer exists in this tree. `agent/harness/` is now an ALIAS module with only `{mod,store,trust}.rs` (the harness moved to the crates.io-pinned `fulcrum-harness`), and since ADR 0102 / issue #183 `tool_specs()` is the ENGINE's 19-name table while the board verbs are this repo's own Host-tool specs in `agent/host_tools/specs.rs`. CORRECTION 2026-11-27, of a figure THIS line had WRONG: it said "the seven board verbs", and `mark_done` (shipped in `d4b4995b`) made that stale — the count measured at `d4b4995b` is EIGHT, not seven — not at `2b6bd26`, where `specs.rs` does not exist at all (it arrived later, in `adec7dbe`), so the read at the head of this line and this count are two different trees and this clause says which is which — and it is re-run rather than carried (`grep -c "ToolSpec {" src-tauri/src/agent/host_tools/specs.rs` gives 8, `src-tauri/src/agent/host_tools/tests/surface.rs` declares `const HOST_TOOL_NAMES: [&str; 8]` and pins `the_eight_host_specs_are_disjoint_from_the_engine_advertised_set`, and the composed advertised set that file asserts (the engine's 19 plus the eight board verbs, no name in both halves) is 27). RE-RUN 2026-12-02, which moves all three figures: `specstream_search` (ADR 0121's desktop-owned Search provider) is the NINTH host spec, so the same two greps now give 9 and `[&str; 9]`, the disjointness test is renamed `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set`, and the composed set is 28. Neither the count nor the rename opens or closes an `mcp` gap — the point of stamping it is that a reader re-runs it rather than trusting it, and the ninth name is itself evidence of the mechanism this section is about: it could NOT be named `web_search`, because the engine already carries that name and the compose step drops a host spec on a collision. No `mcp` gap is closed or opened by that move. `mcp` stays a loop-internal arm, its `action: "auth"` needs to prompt so no name-level `ScriptAccess` field can express its reach, and the `mcp` spec text itself is unchanged among the crate's 19. NEW SECTION 2026-11-27 — `## MCP as the way to add a tool, and what an MCP tool is invisible to (#47)` — seven registration-consequence claims, each re-measured in that sitting against the registry extract of the PINNED `fulcrum-harness` 0.8.0 (`src-tauri/Cargo.toml` declares it, so the crate line numbers below cannot drift) plus this tree. The three-layer `mcpServers` merge with the project layer last, `mcp` outside `POLICIED_TOOLS` with `mcp: deny` a no-op at BOTH the gate and the child's advertised set, `enabled_tools` unable to name a server or one of its tools, `push_config_update` excluding `mcp_servers` while `apply_config_update` has no parameter to receive it, `collect_tools` awaiting every server serially under a 60 s per-request bound, the `#`-mention picker dropping a `disabled` server with no note, and `annotations` discarded by both `list_tools` parsers (0 hits crate-wide). CORRECTION 2026-11-27, of one claim that section carried as false-in-the-tree: it said there was NO Settings off-switch for an MCP server, that `draftToEntry` never set `disabled` and that the section listed every entry unfiltered, so `disabled: true` was reachable only by hand-editing `settings.json`. Both halves of it have SINCE SHIPPED in this same run (#47): `93d4be46` added the per-server off-switch (`McpDraft.disabled`, the `Switch server off` control, the `Off` badge, `draftToEntry`'s conditional write that omits the key when false) and `0cb795ff` gave the off state its own honest sentence in `test_mcp_server` / `auth_mcp_server` (`disabled_mcp_server_error`, ahead of `classify_server`). The two items that carried it now say that instead, and every `McpSection.tsx` and `commands/settings.rs` line number near those edits was RE-MEASURED at the merged tree — the siblings inserted code above them. Rust read, not executed — no test reads this file, so the citations ARE the instrument. `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md` (`status: accepted`) HAS LANDED since this file was first written; it records that a user-supplied tool SCRIPT executed in-process is DECLINED and that the registered-tool surface is MCP and data — the security half of the registration story — and it is still deliberately NOT cited in any item above, so nothing here depends on it. SQUASH-ORPHAN CAVEAT 2026-11-27: this repo squash-merges feature branches into `main`, so the hashes this file cites are dating anchors and not durable handles — the hashes this file cites that come from this branch's own run and are measured not ancestors of `main` at this sitting (`0cb795ff`, `649b241a`, `93073edc`, `93d4be46`, `a9b2347`, `bac7b122`, `d2cb1fa`) are unreachable once this branch squash-merges, and this enumeration is deliberately left uncounted because any total goes stale the moment a citation is added, so the named greps and test names are the durable instrument.
+verified-by: read against this tree at `2b6bd26` (`agent/mcp/tool.rs`, `agent/harness/tool_specs.rs`) — every gap below re-confirmed still open, not copied from the plan — DATED PATH NOTE 2026-11-25, and it is about a PATH and not about any gap below. The second path this line cites, `agent/harness/tool_specs.rs`, no longer exists in this tree. `agent/harness/` is now an ALIAS module with only `{mod,store,trust}.rs` (the harness moved to the crates.io-pinned `fulcrum-harness`), and since ADR 0102 / issue #183 `tool_specs()` is the ENGINE's 19-name table while the board verbs are this repo's own Host-tool specs in `agent/host_tools/specs.rs`. CORRECTION 2026-11-27, of a figure THIS line had WRONG: it said "the seven board verbs", and `mark_done` (shipped in `d4b4995b`) made that stale — the count measured at `d4b4995b` is EIGHT, not seven — not at `2b6bd26`, where `specs.rs` does not exist at all (it arrived later, in `adec7dbe`), so the read at the head of this line and this count are two different trees and this clause says which is which — and it is re-run rather than carried (`grep -c "ToolSpec {" src-tauri/src/agent/host_tools/specs.rs` gives 8, `src-tauri/src/agent/host_tools/tests/surface.rs` declares `const HOST_TOOL_NAMES: [&str; 8]` and pins `the_eight_host_specs_are_disjoint_from_the_engine_advertised_set`, and the composed advertised set that file asserts (the engine's 19 plus the eight board verbs, no name in both halves) is 27). RE-RUN 2026-12-02, which moves all three figures: `specstream_search` (ADR 0121's desktop-owned Search provider) is the NINTH host spec, so the same two greps now give 9 and `[&str; 9]`, the disjointness test is renamed `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set`, and the composed set is 28. Neither the count nor the rename opens or closes an `mcp` gap — the point of stamping it is that a reader re-runs it rather than trusting it, and the ninth name is itself evidence of the mechanism this section is about: it could NOT be named `web_search`, because the engine already carries that name and the compose step drops a host spec on a collision. No `mcp` gap is closed or opened by that move. `mcp` stays a loop-internal arm, its `action: "auth"` needs to prompt so no name-level `ScriptAccess` field can express its reach, and the `mcp` spec text itself is unchanged among the crate's 19. NEW SECTION 2026-11-27 — `## MCP as the way to add a tool, and what an MCP tool is invisible to (#47)` — seven registration-consequence claims, each re-measured in that sitting against the registry extract of the PINNED `fulcrum-harness` 0.8.0 (`src-tauri/Cargo.toml` declares it, so the crate line numbers below cannot drift) plus this tree. The three-layer `mcpServers` merge with the project layer last, `mcp` outside `POLICIED_TOOLS` with `mcp: deny` a no-op at BOTH the gate and the child's advertised set, `enabled_tools` unable to name a server or one of its tools, `push_config_update` excluding `mcp_servers` while `apply_config_update` has no parameter to receive it, `collect_tools` awaiting every server serially under a 60 s per-request bound, the `#`-mention picker dropping a `disabled` server with no note, and `annotations` discarded by both `list_tools` parsers (0 hits crate-wide). CORRECTION 2026-11-27, of one claim that section carried as false-in-the-tree: it said there was NO Settings off-switch for an MCP server, that `draftToEntry` never set `disabled` and that the section listed every entry unfiltered, so `disabled: true` was reachable only by hand-editing `settings.json`. Both halves of it have SINCE SHIPPED in this same run (ADR 0123's registration surface, landed in **PR (#225)**): PR (#225) added the per-server off-switch (`McpDraft.disabled`, the `Switch server off` control, the `Off` badge, `draftToEntry`'s conditional write that omits the key when false) and PR (#225) gave the off state its own honest sentence in `test_mcp_server` / `auth_mcp_server` (`disabled_mcp_server_error`, ahead of `classify_server`). The two items that carried it now say that instead, and every `McpSection.tsx` and `commands/settings.rs` line number near those edits was RE-MEASURED at the merged tree — the siblings inserted code above them. Rust read, not executed — no test reads this file, so the citations ARE the instrument. `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md` (`status: accepted`) HAS LANDED since this file was first written; it records that a user-supplied tool SCRIPT executed in-process is DECLINED and that the registered-tool surface is MCP and data — the security half of the registration story — and it is still deliberately NOT cited in any item above, so nothing here depends on it. SQUASH-ORPHAN CAVEAT 2026-11-27, RE-ANCHORED: this repo squash-merges feature branches into `main`, so a hash cited here is a dating anchor and not a durable handle. Every hash this file cited that came from a branch-side run and was measured not an ancestor of `main` at the sitting that wrote it has now been re-anchored to the PR that landed it — the MCP off-switch run to **PR (#225)** (its squash is that run's only `main`-reachable form, and the `(#47)` in that squash's subject is an ISSUE number, not a PR — `gh api repos/archimedes-codes/archimedes/pulls/47` is 404 while `…/issues/47` resolves) and the T7/T9 issue-triage items to **PR (#83)** — because the squash erases the branch revs and ADR 0125 §2 ranks a PR above a hash. This enumeration is deliberately left uncounted because any total goes stale the moment a citation is added, so the named greps and test names are the durable instrument.
 ---
 
 # MCP — known gaps
@@ -12,7 +12,7 @@ ship, and the issue tracker holds only the parts of it that were filed. This is
 the surviving home for the rest — read it before concluding that a token, a
 state or an option is handled.
 
-## The five `NeedsAuth` / OAuth residuals (#68, shipped by T7 as `d2cb1fa`)
+## The five `NeedsAuth` / OAuth residuals (#68, shipped by T7 in PR #83)
 
 T7 fixed the two reported symptoms — a skipped server now FAILS a bare `mcp`
 call instead of reporting `Tool not found`, and an expired stored token is now
@@ -145,10 +145,10 @@ version is immutable, so those line numbers cannot drift.
   `harness/loop/tools.rs:259-271`). `disabled: true` is therefore the ONLY
   per-server switch, and it works by making `classify_server` answer `None`
   (`mcp/types.rs:280-282`). **The Settings off-switch for it exists** (it
-  landed in the same run as this section, `93d4be46`, after this item was
+  landed in the same run as this section, PR #225, after this item was
   written). The dialog draft carries the flag (`McpDraft.disabled`,
   `src/components/settings/McpSection.tsx:235`, grep `disabled: boolean;` —
-  names locate, the numbers only date them, measured at `649b241a`) and the
+  names locate, the numbers only date them, measured at the PR #225 tree) and the
   `Switch server off` control binds it for BOTH kinds, because that row sits
   AFTER the kind ternary (`src/components/settings/McpSection.tsx:444-448`,
   grep `Switch server off`). `draftToEntry`
@@ -162,7 +162,7 @@ version is immutable, so those line numbers cannot drift.
   cannot work while the entry is not registered
   (`src/components/settings/McpSection.tsx:155`, grep
   `disabled={testing || authenticating || isDisabled}`). Test is NOT deadened:
-  `649b241a` dropped `isDisabled` from its predicate on purpose
+  PR #225 dropped `isDisabled` from its predicate on purpose
   (`src/components/settings/McpSection.tsx:177`, grep
   `disabled={testing || authenticating}`), so clicking Test on an off row
   reaches the command and the row ANSWERS with the off sentence rather than
@@ -198,9 +198,9 @@ version is immutable, so those line numbers cannot drift.
   the point of save: the add/edit dialog's `<DialogDescription>` says
   "Switching a server off means Settings stops registering it; it takes effect
   for new sessions" (`src/components/settings/McpSection.tsx:328-334`, grep
-  `takes effect`; `93073edc` reworded this copy from "the harness never
+  `takes effect`; PR #225 reworded this copy from "the harness never
   registers it" — names locate, the numbers only date them, measured at
-  `649b241a`), and that block renders while the dialog is still OPEN, i.e.
+  the PR #225 tree), and that block renders while the dialog is still OPEN, i.e.
   BEFORE save. It is the only such sentence (`grep -c 'takes effect'` there is
   **1**) and it names only the switch, so a plain add or edit that never
   touches it gets no disclosure at all — `saveMcpServer`
@@ -242,7 +242,7 @@ version is immutable, so those line numbers cannot drift.
   same-named desktop entry whether or not that entry is switched off
   (`load_servers_project_overrides_desktop_by_name`, `mcp/config.rs:204`) —
   plain precedence, and the order the first bullet states.
-  Related, and since `0cb795ff` no longer mis-reported — and since `649b241a`
+  Related, and since PR #225 no longer mis-reported — and since the same PR
   reachable from the row itself, because Test is not gated on the off state
   (the item above), though hover-revealed in that badge's `title` and not
   printed inline: `test_mcp_server` and `auth_mcp_server` answer a
@@ -252,7 +252,7 @@ version is immutable, so those line numbers cannot drift.
   (`src-tauri/src/commands/settings.rs`, grep-anchored:
   `disabled_mcp_server_error` `:222-231`, its `test_mcp_server` call site
   `:240-242`, its `auth_mcp_server` one `:256-258` — names locate, the numbers
-  only date them, measured at `bac7b122`); it is a `SettingsError::Other`,
+  only date them, measured at the PR #225 tree); it is a `SettingsError::Other`,
   which renders `{0}` bare
   (`src-tauri/src/agent/errors.rs:609-610`), so the sentence stands alone
   instead of inside "invalid MCP server entry (…)". `classify_server`'s `None`
@@ -261,7 +261,7 @@ version is immutable, so those line numbers cannot drift.
   the collapsed "need a `url` or a `command`" (the `ok_or_else` on
   `classify_server`'s `None`, in both commands — grep
   `SettingsError::InvalidMcpServer` in `settings.rs:243-245` and `:259-261`,
-  measured at `bac7b122`) still covers the OTHER two: the legacy-`sse` entry
+  measured at the PR #225 tree) still covers the OTHER two: the legacy-`sse` entry
   and the genuinely-malformed one. The off cause is the one the pre-check took
   over.
   (The `#` trigger is itself off by default — `mcpMentionsEnabled`,
@@ -287,7 +287,7 @@ deletes the roadmap family which recorded them.
 
 **The web tools still owe option (b) of #82** (`open work`): narrow the handlers
 to ONE param dialect (drop the camelCase acceptance) and fix the truncation notice
-+ `details` key to say `response_id`. The interim shipped with T9 (`a9b2347`) — the
++ `details` key to say `response_id`. The interim shipped with T9 (PR #83) — the
 specs advertise exactly what the handlers read, so #78's unknown-param checker has
 zero known false positives (an unknown top-level param is REJECTED, not warned, since
 [ADR 0079](../decisions/0079-an-unknown-top-level-tool-parameter-rejects-the-call.md)) —

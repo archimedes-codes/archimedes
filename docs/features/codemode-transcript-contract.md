@@ -2,8 +2,8 @@
 status: live
 last-verified: 2026-11-02
 verified-by: >-
-  every claim below re-read against THIS tree on PR #151 (pre-squash commit `b4aeec80`,
-  which this branch's squash merge orphans — cite the PR number) — the producer
+  every claim below re-read against THIS tree on PR #151 (at that branch's pre-squash commit,
+  which this branch's squash merge orphans — cite the PR number, per ADR 0125 §2) — the producer
   (`agent/harness/loop/codemode.rs`: `NestedRow`, `NestedStatus`, `RowBook`, `Bridge::emit_live`,
   `Bridge::drain_after_script`, `ORPHAN_DRAIN`, and the `tests/codemode.rs` frame assertions), the
   pipeline (`agent/normalize.rs`'s `tool_execution_update` / `toolcall_delta` arms, `TurnState`,

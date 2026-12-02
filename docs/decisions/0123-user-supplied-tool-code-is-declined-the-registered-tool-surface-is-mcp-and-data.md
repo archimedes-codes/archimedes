@@ -170,8 +170,11 @@ registration card.
   §F2 the MCP verdict and the three invisibility claims, §F3 the market convergence, §F4 the script ceiling
   and the engine survey, §F5 the twenty-surface table, §F6 where work lands) comes from
   `docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md`, which **was not merged when this
-  ADR was written** — read it at commit `d3d6d090` (`git show
-  d3d6d090:docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md`) if the path does not
+  ADR was written** — it landed as **PR #47** (*"docs(research): the host-tool seam takes data but nothing
+  supplies it"*, squash `f8567285` on `main`; that PR added the file at the very blob this ADR read, so the
+  prose below is its text) — read it at
+  `f8567285:docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md` (`git show
+  f8567285:docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md`) if the path does not
   resolve in your tree. Its load-bearing local claims were re-read at this repo's HEAD, not inherited.
 - **The falsifier: a Space-supplied or hand-authored `host_tools` list makes declined work required.**
   `host_entries` refuses — by dropping and logging — any spec whose name `tool_specs()` already carries, and
