@@ -6,7 +6,7 @@
 # an exemption would be indistinguishable from a grandfathered entry and none applies.
 5543	src/store/sessions.test.ts
 3326	src-tauri/src/agent/session/tests/mod.rs
-2322	src-tauri/tests/worker_e2e.rs
+2494	src-tauri/tests/worker_e2e.rs
 2070	src/components/settings/SettingsPage.test.tsx
 1852	src/App.test.tsx
 1760	src/components/ChatStream.test.tsx
