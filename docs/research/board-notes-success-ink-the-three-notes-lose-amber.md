@@ -11,6 +11,8 @@ task: tsk_12063d9b-37a3-47e4-a057-058c16189661
 
 # The three board notes lose their amber: what a narrow fix actually touches, and the one claim on the card that is false
 
+**Dated point-in-time record:** the three revs this file cites — the branch HEAD its front-matter stamp names above (a merge commit, which squash-merge erases by construction, and which sits above the H1 so no prose marker can precede it), the commit that authored the durable rule this card cites as its authority, and the sibling commit whose own message is quoted below as primary evidence — are dated coordinates, not anchors, and none is reachable from `main` (this repo's squash-merge orphans per-issue commits; the rule itself reached `main` afterwards, under the squash of PR #233), so re-derive every claim below from the paths, symbols, line reads and contrast ratios the prose carries rather than from a commit a fresh clone does not hold.
+
 ## Executive Summary
 
 Board card *"The three board notes are SUCCESS states — drop their `text-warning` (DECIDED, not

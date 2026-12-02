@@ -629,3 +629,84 @@ open ("*a new ADR 0126 is warranted only if…*"); the human chose the amendment
 by PR #232, and the amendment carries the rejected-uniform-policy option that a second ADR would otherwise
 have held. **Still on its own card, and untouched here:** the inverted `docs/roadmap/` durability claim at
 `AGENTS.md:399-404` and `repo-gotchas.md:217`, and the `0121` duplicate `AGENTS.md` does not mention.
+
+### Post-script: what merging `origin/main` after the measurement point added — **7 sites, in one file, not two**
+
+The table above counts **325** sites at `main` = `92822352` and counts them **at that measurement point, deliberately** — restated here rather than implied, because this branch then merged current
+`origin/main` = `23381ef6` and the merge moved the corpus. Nothing above is edited; every figure below was
+re-measured first-hand with §7's instrument (`{7,8}`, tracked files only, the three exempt files excluded,
+kept = the token resolves to a commit **and** is not an ancestor of the commit the population is measured
+against) at each of the three commits named.
+
+| Measured at | Filtered population | Files |
+|---|---:|---:|
+| `main` = `92822352` (the table's measurement point) | **325** — 16 `agents` / 48 `decisions` / 192 `features` / 60 `research` / 9 `reviews` | 56 |
+| `origin/main` = `23381ef6` (post-merge `main`) | **332** — same, `research` 67 | 57 |
+| this branch's HEAD (post-merge, Tasks 1–8 executed) | **111** | 23 |
+
+**The merge's delta is +7 sites, and all 7 are in one file, not split across the two new research files.**
+Three `docs/` files arrived between the two `main`s (`git diff --diff-filter=A 92822352 23381ef6`): ADR 0127
+and the two research notes. Measured individually:
+
+- **`docs/research/board-notes-success-ink-the-three-notes-lose-amber.md` — 7 sites on 3 tokens**: the branch
+  HEAD its front-matter `verified-by:` stamp names ×3 (lines 4, 46, 63 — the first inside the stamp, above the
+  H1), the commit that authored the durable rule the card cites as its authority ×1 (45), and the sibling
+  commit whose own message is quoted as primary evidence ×3 (238, 261, 441). All three resolve to commits and
+  none is an ancestor of `origin/main`, so all seven are real instrument hits. All three are **server-present**
+  — `gh api …/commits/<full-sha>` for all three returned **exit 0**, branched on exit status per §5 — and all
+  three are held by the ref `origin/feature/ready-mark-siblings`. They are **not named by hash here**: this
+  section is exempt material and the tokens are dead to `main`, so they are identified by role, the way Task
+  7's markers identify theirs; the instrument above is what pins them to lines.
+- **`docs/research/enabled-tools-does-not-gate-narrow-replace-or-intersect.md` — 0 sites.** Its three
+  hash-shaped tokens are: the measurement-point `main` squash named above ×3 (lines 4, 456, 502), which **is**
+  an ancestor of `origin/main` and is therefore rejected by the instrument as a compliant rank-4 citation; the
+  crates.io registry hash inside a filesystem path (453), which resolves to **no commit object**; and the tail
+  of the front-matter `task:` UUID (5), which likewise resolves to **no commit object**. It carries **no
+  marker**, and that is not an oversight: the marker's sentence asserts that the revs a file names are
+  unreachable from `main`, and here that sentence would be **false** — the file says so of itself at
+  `:500-502`, "*No branch-local hash is used as a citation.*" Marking it would manufacture a dead coordinate
+  where the instrument finds none.
+- **`docs/decisions/0127-….md` — 0 hash tokens of any shape**, so nothing to declare.
+
+**So the card's "+7 sites across 2 files" is corrected here to +7 across 1 file**, and the correction is
+written rather than quietly absorbed: a reader sent to find a second marked file would hunt for a survivor
+that does not exist, which is the mirror image of the hole this file's non-summing table used to hide.
+
+**The post-merge residual is therefore 111 sites, and every one of them is decided**: **35** exempt re-run
+coordinates + **67** `docs/research/` marked-historical (60 + the 7 above) + **9** `docs/reviews/`
+marked-historical = **111**. The `docs/research/` file count moves 19 → **20**. The arithmetic of the marked
+set, measured: `docs/research/` holds **38** tracked files, **20** carry sites and **20** carry a marker, and
+those two sets **coincide exactly**; 2 files carry no hash token at all, and the remaining 16 carry
+hash-shaped tokens that are all either `main`-reachable or not commits — which is why the marker count tracks
+the *site-carrying* count and not the directory.
+
+**These 7 sites do not touch the two 35s, and those two 35s remain disjoint.** The 7 sit on 3 objects, none
+of which is one of the **2** coordinate objects the *Exempt / Gone* table names above and none of which the
+server refuses — all three return **exit 0**, not `422` — so that table keeps its **measured intersection of
+0 sites**, and the reminder stands: the **35 exempt re-run coordinates** are not the **35 sites citing the
+21 `422`-gone objects**, and the new 7 belong to neither set. (The two coordinates are named by role rather
+than by hash here, so this section adds **0** hash tokens of its own.)
+
+**Marker placement, measured.** The marker is the first body line under the H1, **line 14**; the file's first
+instrument hit is **line 4**, inside the YAML `verified-by:` stamp *above* the H1, which **no prose marker can
+precede** — the same limit Task 7 recorded for the front-matter-stamped files, whose precedent this follows
+(`drop-seeded-discuss-stage.md` and `edit-task-cannot-clear-a-field.md` name the stamp's rev from below it;
+`whole-window-jank-renderer-saturation.md` names one the stamp *deliberately* avoids). The marker identifies
+its three revs **by role** — the branch HEAD the stamp names, the commit that authored the durable rule, the
+sibling commit whose message is quoted as evidence — and quotes **no hash**, so it adds **0** tokens: the
+instrument reads **111 before and 111 after** this section and the marker, and the only diff is the line
+numbers below line 12 of that file shifting by 2.
+
+**Unfiltered reconciliation, re-run at all three commits.** With the three `grep -v` exclusions removed the
+same instrument reads **488 sites / 59 files** at `origin/main` = `23381ef6`, **390 / 26** at this HEAD (the
+pre-merge branch tip read **383 / 25**; the +7 is this file), against **481 / 58** at `main` = `92822352`.
+The exemption identity still closes: `111 = 390 − 35 (ADR 0125) − 151 (the salvage report) − 93 (this file)`,
+and the three exempt files are exempt **in prose, not by filter**, exactly as stated above.
+
+**One claim the merge made stale, left standing.** The marked file asserts its authority — `docs/css-theme-tokens.md`
+§ "A mark's ink is a claim" — *"does not exist on `main`"*. That was true of the `main` its base held. Measured
+now, the rule is on `main`: the squash of PR #233 landed it *before* `main` = `92822352`. The prose is **not
+rewritten** — §Consequences' accounting idiom, correction below rather than inside the artefact — and the
+marker carries the correction in a parenthesised clause ("*the rule itself reached `main` afterwards*"). Every
+measurement in that file is untouched, and none of this section's additions quote a dead hash.
+
