@@ -264,6 +264,35 @@ pub struct Settings {
     pub subagent_dead_bound_secs: u64,
 }
 
+impl Settings {
+    /// The resolver's `enabled_tools` argument: `[]` means ALL, so an empty
+    /// checkbox list is "no opinion" (`None`), never an empty allowlist.
+    ///
+    /// THE `None` IS THE WHOLE METHOD. The harness's convention is that an
+    /// EMPTY `enabled_tools` list expands to every tool (the expansion lives in
+    /// `subagent_flow.rs`'s `None` arm), so a user who has ticked nothing has
+    /// not restricted anything — and handing the resolver `Some(&[])` would say
+    /// the opposite: `narrow_gated` reads a non-empty `Some(list)` as an
+    /// allowlist, intersects the definition's `tools:` against it, empties, and
+    /// REFUSES the dispatch. Every Agent definition in the app would refuse on a
+    /// fresh install. That is why this folds the empty case to `None` rather
+    /// than passing the list through.
+    ///
+    /// DELIBERATELY NOT WIRED INTO `session/mod.rs`'s `StartEnv` mapping (the
+    /// `if settings.enabled_tools.is_empty() { None } else { Some(…) }` at the
+    /// native session start). That site is the SAME rule expressed inline, and it
+    /// is a DIFFERENT leg — the `StartEnv` wire field, not the resolver's
+    /// parameter — in a file ratcheted at zero headroom on code lines, where
+    /// routing it through here would be a size-ledger diff for ZERO behaviour
+    /// change. Do not "unify" the two to save three lines: the equality of these
+    /// two normalisations is pinned by the tests on each leg, not by sharing a
+    /// call. This method exists because the Agents modal leg needed the rule at
+    /// all — it previously passed no gate whatsoever.
+    pub fn enabled_tools_gate(&self) -> Option<&[String]> {
+        (!self.enabled_tools.is_empty()).then_some(&self.enabled_tools)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -316,6 +345,32 @@ impl Default for FontSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_enabled_tools_list_is_no_gate_and_a_non_empty_one_is_the_list() {
+        // `enabled_tools_gate`'s TWO cases, and the FIRST is the one that matters
+        // on a fresh install: `enabled_tools` defaults to `[]`, `[]` means ALL, so
+        // the gate must be `None`. A `Some(&[])` there would read as an EMPTY
+        // ALLOWLIST, and `narrow_gated` would intersect every definition's
+        // `tools:` against it, empty, and REFUSE every dispatch in the app.
+        assert_eq!(Settings::default().enabled_tools_gate(), None);
+        let empty_file = Settings {
+            enabled_tools: Vec::new(),
+            ..Default::default()
+        };
+        assert_eq!(empty_file.enabled_tools_gate(), None);
+        // The other arm: a non-empty list IS the allowlist, verbatim and by
+        // borrow — a copy or a re-sort here would silently disagree with the
+        // checkboxes the Settings page renders.
+        let gated = Settings {
+            enabled_tools: vec!["subagent".to_string(), "write_artifact".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            gated.enabled_tools_gate(),
+            Some(&["subagent".to_string(), "write_artifact".to_string()][..])
+        );
+    }
 
     #[test]
     fn font_settings_default_is_size_14_not_zero() {

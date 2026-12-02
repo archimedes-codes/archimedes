@@ -143,7 +143,7 @@ fn resolve_launch_ignores_a_settings_file_holding_a_different_override() {
     // no other thread mutates `HOME` concurrently.
     let _restore = RestoreHome(original_home.clone());
     unsafe { std::env::set_var("HOME", home.path()) };
-    let (resolved, resolution) = resolve_launch(
+    let (resolved, resolution, _) = resolve_launch(
         &LaunchConfig::default(),
         "scout",
         &catalog,
@@ -154,6 +154,17 @@ fn resolve_launch_ignores_a_settings_file_holding_a_different_override() {
         // frontmatter names `bash`, which `tool_specs()` carries, so the host
         // half of `narrow`'s membership set is irrelevant to what is asserted.
         &[],
+        // (ADR 0126, `fulcrum-harness` 0.12.0) `None` is the honest value for the
+        // GATE argument here for the same reason `&[]` is honest for the host
+        // list: this case pins WHICH MAP AUTHORIZES a model (the packaged one,
+        // not the file on disk) and asserts nothing about the tool surface.
+        // `None` = "the app has no allowlist opinion", which is what a settings
+        // document with no `enabledTools` key actually says — the fixture's JSON
+        // carries only `agentOverrides`. A `Some(..)` here would be a second,
+        // unrelated variable in a test whose whole job is one comparison, and it
+        // would keep passing regardless: the gate acts on `tools`, this case
+        // reads `model`.
+        None,
     );
     assert_eq!(
         resolution,

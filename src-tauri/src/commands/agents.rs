@@ -257,6 +257,16 @@ pub(crate) fn agent_definition_reports(
     catalog: &ModelCatalog,
     host_tool_names: &[String],
 ) -> Vec<AgentDefinitionReportDto> {
+    // (ADR 0126) The GATE, read ONCE for every definition: `enabled_tools` is a
+    // property of the SETTINGS document, not of a definition, so the modal hands
+    // the same `Option<&[String]>` to every `resolve_agent_launch` call — which is
+    // also what makes a row's `tools` comparable across rows. Hoisted rather than
+    // inlined into the call because the inline spelling (the method name is long)
+    // is one code line rustfmt must wrap into eight, and this file is ratcheted at
+    // zero headroom on code lines: a comment-free 7-line growth for a formatting
+    // artifact is exactly what the ratchet exists to make visible, so it is
+    // deliberately not paid for here.
+    let gate = settings.enabled_tools_gate();
     defs.iter()
         .map(|def| {
             // The `Some(..)` is not optional — `override_layer` takes
@@ -264,7 +274,8 @@ pub(crate) fn agent_definition_reports(
             let layer = override_layer(Some(&settings.agent_overrides), &def.name);
             // The EMPTY `LaunchConfig` the doc comment above the `fn` names.
             let explicit = LaunchConfig::default();
-            let resolved = resolve_agent_launch(&explicit, def, &layer, catalog, host_tool_names);
+            let resolved =
+                resolve_agent_launch(&explicit, def, &layer, catalog, host_tool_names, gate);
             AgentDefinitionReportDto {
                 name: def.name.clone(),
                 description: def.description.clone(),
@@ -977,13 +988,19 @@ mod tests {
             // registry and the modal's from `host_tool_specs()`; the equality of
             // those two is the crate-side pin, not this one.
             let hosts = host_names();
-            let (dispatch, name_resolution) = crate::agent::harness::launch::resolve_launch(
+            // `None` for the gate: every fixture's `settings.json` in this table
+            // carries NO `enabledTools` key, so the modal leg's
+            // `settings.enabled_tools_gate()` is `None` too and the parity
+            // compare below still compares LIKE with LIKE. A non-`None` here
+            // would gate one leg and not the other.
+            let (dispatch, name_resolution, _) = crate::agent::harness::launch::resolve_launch(
                 &LaunchConfig::default(),
                 "scout",
                 &cat,
                 Some(&packaged),
                 &space,
                 &hosts,
+                None,
             );
             // (issue #47) The parity cases are all MATCHED cases — the fixture
             // writes `scout.md` into the scratch Space for every one of them,
