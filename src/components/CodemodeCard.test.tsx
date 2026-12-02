@@ -236,7 +236,12 @@ describe("CodemodeCard — nested calls from rawOutput.details.calls", () => {
     expect(rows).toHaveLength(4);
     // The glyph classes are the REAL `SubagentStatusIcon` classes — the caller
     // passes no classes of its own.
-    expect(glyphClass(rows[0])).toContain("animate-spin text-warning");
+    const running = glyphClass(rows[0]).split(/\s+/);
+    expect(running).toContain("animate-spin");
+    expect(running).toContain("text-foreground");
+    expect(running).not.toContain("text-warning");
+    expect(running).not.toContain("text-foreground-subtle");
+    expect(running).not.toContain("text-foreground-subtlest");
     expect(glyphClass(rows[1])).toContain("text-success");
     expect(glyphClass(rows[2])).toContain("text-destructive");
     expect(glyphClass(rows[3])).toContain("text-destructive");
@@ -427,6 +432,11 @@ describe("CodemodeCard — nested calls from rawOutput.details.calls", () => {
     openCard();
 
     const row = screen.getByTestId("codemode-call-row");
-    expect(glyphClass(row)).toContain("animate-spin text-warning");
+    const running = glyphClass(row).split(/\s+/);
+    expect(running).toContain("animate-spin");
+    expect(running).toContain("text-foreground");
+    expect(running).not.toContain("text-warning");
+    expect(running).not.toContain("text-foreground-subtle");
+    expect(running).not.toContain("text-foreground-subtlest");
   });
 });

@@ -1,11 +1,15 @@
 ---
 status: current
-last-verified: 2026-12-01
+last-verified: 2026-12-02
 verified-by: one-pass local audit of `src/` at `main` @ `4fa1a9f3` (no web research) — every claim
   cites a `repo:path:line`. A `researcher` subagent returned nothing and was replaced by an
   `explore` dispatch plus the author's own greps; the two censuses were cross-read, and the three
   findings below were re-verified against the source and its comments by the author alone. NO
   RUNNING APP — see Gaps; that is the exact instrument this card's finding says matters most.
+  RE-STAMPED 2026-12-02 for the Amendment at the end of this file — **F3 is DECIDED and
+  BUILT** by card **#59** (`15b2db5f`), which took the subagent spinner and the `running`
+  chip word to `text-foreground`; the audit body above is the pre-fix reading and is
+  deliberately not rewritten. Re-read from source at that commit, no running app.
 task: tsk_1551871b-15a9-454f-a32d-0d60fdc11225
 ---
 
@@ -268,3 +272,68 @@ the same idea. It is this card's class in miniature: a token family built for th
    `/home/daniel/Coding/Archimedes/archimedes-bugfix-ready-mark-semantics`). It is **unused and
    empty** — consistent with that artifact's own conclusion ("close-as-already-fixed"), and
    removable.
+
+## Amendment (2026-12-02) — F3 DECIDED and built
+
+**F3 is closed on the half that was fixable by reading, and card #59 built it**
+(`15b2db5f`, "a running mark is neutral, not amber — the spinner and the status word").
+The owner ruled in favour of **neutral**: the subagent spinner no longer wears amber, so
+`SubagentStatusIcon` and `SessionStatusMark` now agree about what a spinning glyph means
+and amber is no longer painted on a state that does not need a person. The asymmetry this
+finding turned on — *"one of them is wrong about what amber means"* — is resolved in
+favour of `SessionStatusMark`. `CodemodeCard.test.tsx`'s `animate-spin text-warning` pin
+moved with the fix, so the pin named above as the thing freezing the wrong choice now
+freezes the right one.
+
+**Which neutral, and why not the obvious one.** The ink is `text-foreground`, written
+unconditionally — **not** `SessionStatusMark`'s `active ? … : …` ternary, despite that
+line being the precedent the card pointed at. Two reasons, both in
+`docs/research/running-mark-neutral-ink.md`:
+
+- `active` is a **selection** ink, not a running ink. It answers "which row did you
+  click", and three of the five callers never pass it, so copying the ternary would ship
+  `text-foreground-subtlest` on most surfaces rather than the brighter value.
+- `text-foreground-subtlest` **fails the WCAG 1.4.11 3:1 non-text bar** in two light
+  readings — everforest-light 2.5586, kanagawa-light 2.2086, each against its own
+  `--color-panel`. A fix that trades amber for a fainter failing ink fixes the semantics
+  and ships a contrast regression on the very glyph it was meant to correct.
+  `text-foreground` clears 3:1 in every gradeable reading.
+
+**The chip word was a SECOND violation, and it is fixed too.** `STATUS_CHIP_STYLES.running`
+painted the bare word `running` amber at `text-ui-xs` — 10px at the default 14px UI font —
+which is the defect `docs/features/session-ready-marker.md` § "Glyph, never a coloured
+word" names, in a component nobody had graded. It carries zero test references of its own,
+so the edit is silent without a new assertion; `SubagentDetailHost.test.tsx` now supplies
+one. It went to `text-foreground` on the same 4.5:1 text argument, not the 3:1 glyph one.
+
+**The open half is `ChecklistPanel`'s `◉`.** The in-progress todo glyph at
+`src/components/ChecklistPanel.tsx:137` is the third amber "work is happening" mark F3
+counted, and card #59 does not touch it. Amber therefore *still* means two things
+app-wide, and the scope-limit paragraph in `docs/css-theme-tokens.md` § "A mark's ink is a
+claim" now names that `◉` as the only remaining co-wearer — as an **open question, not an
+endorsement**. No owner has ruled on it.
+
+**F2 is NOT open — it shipped, and this amendment's first draft said otherwise.** An
+earlier revision of this paragraph asserted "F2 is likewise still open". That was true
+when the paragraph was drafted and is false on `main`: **PR #236** (`1a5e441e`, "the three
+board notes are success states — neutral ink, and the boost's failure keeps its alert")
+moved all three notes to `text-foreground`. Re-measured at this commit, not carried over:
+`tasks/TaskDetailProperties.tsx:100` `move-note`, `TaskDetailDialog.tsx:561` `launch-note`
+and `TasksBoard.tsx` `boost-note` all render `text-foreground`, and each has an ink pin
+(`TasksBoardNoteInk.test.tsx`, `TaskDetailDialog.test.tsx`,
+`tasks/TaskDetailProperties.test.tsx`). The boost's FAILURE arm kept `text-destructive` +
+`role="alert"`, so F2 was resolved as a correction of *which* states are attention states,
+not as a ruling that amber is wrong for failures. F1 (the dot's ink) and the `◉` above are
+the owner decisions that remain. F2's finding body and its two Gaps entries above are
+**left as written** — they are the dated audit record of the tree at `435aca14`, and this
+paragraph is where the correction lives, per this file's own convention.
+
+**What is deliberately NOT rewritten above.** F3's code block still shows
+`SubagentStatusIcon.tsx:26    running subagent → LoaderCircle animate-spin text-warning`,
+and the "Graded `consistent`" table still grades the subagent `running` / `completed` /
+`failed` row as *"shape and hue both match the state"*. Both describe the tree this audit
+read at `4fa1a9f3`, and both were true there. A dated record is evidence about the moment
+it was written, not a mirror of the current tree: rewriting them would destroy the proof
+that the amber spinner once looked defensible to a careful reader, which is the whole
+reason this report exists. Read those two places as pre-fix. Everything else in this
+amendment — and only there — describes the fix.

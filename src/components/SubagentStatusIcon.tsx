@@ -7,7 +7,7 @@ import type { SubagentEntry } from "../store/subagents";
 import { cn } from "./lib/utils";
 
 export const STATUS_CHIP_STYLES: Record<SubagentEntry["status"], string> = {
-  running: "text-warning",
+  running: "text-foreground",
   completed: "text-success",
   failed: "text-destructive",
 };
@@ -23,7 +23,7 @@ export function StatusIcon({ status }: { status: SubagentEntry["status"] }) {
   // the loser instead of leaving two inks to be settled by CSS source order.
   const className = "size-4 shrink-0";
   if (status === "running") {
-    return <LoaderCircle className={cn(className, "animate-spin text-warning")} />;
+    return <LoaderCircle className={cn(className, "animate-spin text-foreground")} />;
   }
   if (status === "completed") {
     return <CheckCircle2 className={cn(className, "text-success")} />;
