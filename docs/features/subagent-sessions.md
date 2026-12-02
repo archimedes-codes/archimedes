@@ -83,16 +83,30 @@ dispatch** — never an error. The layers:
   soft-passes; a mismatch is DROPPED — never sent upstream as a bogus
   `reasoning_effort`).
 - **`tools`**: the explicit param VERBATIM (a non-empty set that empties out
-  after the minus yields NO tools — not re-expanded), else the frontmatter
-  `tools` (names found in NEITHER table are dropped and a list that empties out
-  is treated as absent — but since ADR 0126 a **Host** verb named there is no
-  longer an unknown name, because `narrow`'s membership set is `tool_specs()` ⊎
-  the parent's `host_tool_names`, so `tools: [write_artifact]` now yields
-  exactly that verb), else the parent's `enabled_tools` (the `[]` = all harness
-  convention — and since ADR 0126 that expansion is the **COMPOSED** set, the
-  engine's `tool_specs()` **plus** the parent envelope's Host tools, deduped
+  after the minus yields NO tools — not re-expanded, and **never gated** — this
+  is the fourth route to a child's tool set and the one the Settings checkbox
+  does not reach), else the frontmatter `tools` (names found in NEITHER table
+  are dropped and a list that empties out is treated as absent — but since ADR
+  0126 a **Host** verb named there is no longer an unknown name, because
+  `narrow`'s membership set is `tool_specs()` ⊎ the parent's
+  `host_tool_names`, so `tools: [write_artifact]` now yields exactly that verb),
+  else the parent's `enabled_tools` (the `[]` = all harness convention — and
+  since ADR 0126 that expansion is the **COMPOSED** set, the engine's
+  `tool_specs()` **plus** the parent envelope's Host tools, deduped
   first-occurrence-wins, not `tool_specs()` alone) — **always minus `subagent`
-  AND `list_agents`**.
+  AND `list_agents`**. Since ADR 0127 there is a third step between membership
+  and the answer, and it is the user's: the `Override` and `File` rungs'
+  surviving names are INTERSECTED with the parent Session's `enabled_tools`
+  (guard → membership → gate, in that order), so a definition can only choose
+  from what the user enabled and a verb the user unchecked cannot be handed to
+  a named child. **A rung the gate empties REFUSES the dispatch** — an error
+  tool result naming the dropped verbs and the rung that spoke, with no child
+  started — rather than falling through to the parent's set, because falling
+  through would make adding a restriction grant tools; an empty `enabled_tools`
+  is "no opinion" and refuses nothing, and a typo'd name is still absent, not
+  refused. The guard stays FIRST and input-independent — a strip, not a filter,
+  so it may not depend on the input — and the gate runs THIRD, on what
+  membership left; `subagent` and `list_agents` leave whichever rung spoke.
 - **system prompt**: the explicit `systemPrompt`, else the frontmatter body
   (an empty body means "no system prompt"), plus the todo-guidance line when
   the child has `manage_todo_list` (ADR 0017); `None` → no system message.
