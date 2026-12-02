@@ -6,10 +6,10 @@ verified-by: one-pass local audit of `src/` at `main` @ `4fa1a9f3` (no web resea
   `explore` dispatch plus the author's own greps; the two censuses were cross-read, and the three
   findings below were re-verified against the source and its comments by the author alone. NO
   RUNNING APP — see Gaps; that is the exact instrument this card's finding says matters most.
-  RE-STAMPED 2026-12-02 for the Amendment at the end of this file: **F3 is DECIDED and BUILT**
-  by card #59 (`15b2db5f`), which took the subagent spinner and the `running` chip word to
-  `text-foreground`; the audit body above is the pre-fix reading and is deliberately not
-  rewritten. Re-read from source at that commit (grep + `git show`), no running app.
+  RE-STAMPED 2026-12-02 for the Amendment at the end of this file — **F3 is DECIDED and
+  BUILT** by card **#59** (`15b2db5f`), which took the subagent spinner and the `running`
+  chip word to `text-foreground`; the audit body above is the pre-fix reading and is
+  deliberately not rewritten. Re-read from source at that commit, no running app.
 task: tsk_1551871b-15a9-454f-a32d-0d60fdc11225
 ---
 
