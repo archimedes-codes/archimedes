@@ -153,6 +153,13 @@ export default function TasksBoard({
   const boostNote = useTasks((s) =>
     activeSpacePath ? s.boostNotes[activeSpacePath] : undefined,
   );
+  // THE OTHER ARM, same shape and same per-Space key: `boostNotes` says the boost had
+  // nothing to do, `boostErrors` says the boost could not be asked. Rust makes the two
+  // mutually exclusive (`commands/tasks.rs` maps `Boost` to exactly one of them), so at
+  // most one of these two selectors is ever non-`undefined` for one move.
+  const boostError = useTasks((s) =>
+    activeSpacePath ? s.boostErrors[activeSpacePath] : undefined,
+  );
   const load = useTasks((s) => s.load);
   const moveCard = useTasks((s) => s.moveTask);
   const reorderInStage = useTasks((s) => s.reorderWithinStage);
@@ -556,14 +563,19 @@ export default function TasksBoard({
         </Button>
       </header>
 
-      {/* The two things a board render needs that are NOT board rows, and both are
-          warnings rather than failures:
-            - `boostNote`: the card MOVED and the destination's `on_enter` boost did
-              not fire (spec §5's caveat 2 — a stored Session makes a `compact`
-              compaction a silent no-op). Rendering it is the difference between a
-              drag that is honest and one that is silently half-done.
-            - `error`: the inline IPC-error line, which carries `role="alert"` so the
-              failure is announced and not merely painted red.
+      {/* The two things a board render needs that are NOT board rows, and they are NOT
+          the same kind of thing — which is why they wear different ink and different
+          roles:
+            - `boostNote`: a SUCCESS with a caveat, in neutral `text-foreground`. The
+              card MOVED and the destination's `on_enter` boost did not fire (spec §5's
+              caveat 2 — a stored Session makes a `compact` compaction a silent no-op).
+              Rendering it is the difference between a drag that is honest and one that
+              is silently half-done.
+            - `error`: a FAILURE, in alarm ink and with `role="alert"` so the failure is
+              announced and not merely painted red.
+          The boost's own failure is a THIRD thing and it belongs to the second group,
+          not the first: `boostError` (the arm Rust answers with when the boost could not
+          be requested) is rendered as an `IpcErrorLine` below, beside `error`'s.
           Both sit in the header band, ABOVE the columns: a note about a card that has
           already moved must not be attached to the column it moved into, where it
           would read as a property of the column. */}
@@ -577,7 +589,18 @@ export default function TasksBoard({
           // announce a successful drag as a failure.
           role="status"
         >
-          <span className="min-w-0 flex-1 text-ui-sm text-warning">
+          {/* `text-foreground` and NOT the amber token: this state is a success with a
+              caveat, not an attention state, and amber is the hue the rest of the app
+              spends real ink teaching as "a person is needed". The arm that IS a failure
+              is `boostError`, rendered as an `IpcErrorLine` below with alarm ink and
+              `role="alert"`. Spelling `text-foreground` explicitly changes nothing
+              computed — `App.tsx` and `dialog.tsx` both set it on an ancestor — but it
+              makes the ink a visible decision AT THE SITE, which is what the pin in
+              `TasksBoardNoteInk.test.tsx` reads. (The hue is named rather than the token
+              spelled here because the census instrument in `lib/palettes/default.ts`
+              counts class-name MENTIONS including in prose, and this file is inside its
+              scope.) */}
+          <span className="min-w-0 flex-1 text-ui-sm text-foreground">
             {boostNote}
           </span>
           <Button
@@ -587,6 +610,8 @@ export default function TasksBoard({
             aria-label="Dismiss"
             title="Dismiss"
             onClick={() =>
+              // ONE button, both maps: `dismissBoostNote` deletes the Space's entry from
+              // `boostNotes` AND `boostErrors`, so a single click puts away both bands.
               activeSpacePath !== null && dismissBoostNote(activeSpacePath)
             }
           >
@@ -595,6 +620,19 @@ export default function TasksBoard({
         </div>
       )}
       <IpcErrorLine error={error} className="shrink-0 px-3 pb-2" />
+      {/* THE BOOST'S FAILURE, and the gate is the point. `boostError` is a failure and
+          needs `role="alert"`, but it cannot simply be added beside `error`'s line:
+          `IpcErrorLine.tsx`'s header warns that a second `IpcErrorLine` in one tree makes
+          a `getByRole("alert")` throw on multiple matches, and a screen reader would read
+          two failures where the person needs one. The two CAN coexist in the store —
+          `reorderWithinStage`'s rejection writes `error` and touches NO boost map, as do
+          ~15 other `set({ error })` sites — so "at most one is on screen" is NOT a
+          property of write ordering; it is a behaviour, and this expression is it. The
+          store's `error` wins because it describes the action the person just took.
+          Pinned in both directions by `TasksBoardNoteInk.test.tsx`. */}
+      {!error && (
+        <IpcErrorLine error={boostError ?? null} className="shrink-0 px-3 pb-2" />
+      )}
 
       {activeSpacePath === null ? (
         <EmptyListLine>

@@ -613,6 +613,62 @@ describe("TaskDetailDialog — the graph buttons", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("the launch note is a success with a caveat: text-foreground, and not text-warning", async () => {
+    // THE INK PIN. `launch-note` appeared in ZERO test files before this case — the
+    // one repo-wide hit was its own source line — so the amber was invisible to CI in
+    // both directions, exactly the class `docs/css-theme-tokens.md` says no colour
+    // gate can see (every instrument here grades contrast, none reads a class for
+    // meaning). The note means the Session started and only the card's move was
+    // skipped, so it is not an attention state and wears neutral ink.
+    //
+    // Queried by TESTID and not by role: `Spinner` also carries `role="status"`, so a
+    // singular `getByRole("status")` is ambiguous here (the case above gets away with
+    // it only because no spinner is mounted in it).
+    renderDialog({
+      task: taskRow(),
+      boards: [
+        column("backlog", "Backlog", [taskRow()], { nextSlugs: ["research"] }),
+        column("doing", "Doing"),
+      ],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "research" }));
+    const note = await screen.findByTestId("launch-note");
+
+    const cls = (note.getAttribute("class") ?? "").split(/\s+/);
+    expect(cls).toContain("text-foreground");
+    expect(cls).not.toContain("text-warning");
+    expect(note.getAttribute("role")).toBe("status");
+  });
+
+  it("a boostError reaches the alert only if THIS card moved — never one captured for another", async () => {
+    // THE REFUTED DESIGN, pinned so it cannot come back as a "simplification": reading
+    // `boostErrors[spacePath]` from the store would show card A's transport failure
+    // inside card B's Properties column, and `role="alert"` would ANNOUNCE that failure
+    // for a card nobody is moving. `boostErrors` is keyed per Space and survives moves,
+    // so the sentence has to be captured at the instant the move completes.
+    const FOR_ANOTHER_CARD = "i/o error: another card's WorkerManager is gone";
+    const FOR_THIS_MOVE = "i/o error: this card's WorkerManager is gone";
+    useTasks.setState({ boostErrors: { [SPACE]: FOR_ANOTHER_CARD } });
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "compact",
+      boostNote: null,
+      boostError: FOR_THIS_MOVE,
+      archived: false,
+    });
+    renderDialog({
+      boards: [column("backlog", "Backlog", [taskRow()]), column("doing", "Doing")],
+    });
+    // HALF ONE: a populated per-Space slot and NO alert. The card has not moved.
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+
+    // HALF TWO: move THIS card, and the alert that appears is this move's sentence.
+    fireEvent.click(within(dialog()).getByRole("combobox", { name: "Stage" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Doing" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(FOR_THIS_MOVE);
+    expect(alert.textContent).not.toBe(FOR_ANOTHER_CARD);
+  });
+
   it("a destination with NO Skill is never disabled, and launches with no token", async () => {
     // Spec §7.1's other half, and the one a `skills.some(...)` predicate destroys by
     // accident: a Stage whose `on_enter_skill` is NULL has nothing to wait for, so
