@@ -40,6 +40,8 @@ convention exists in **2 of 28** `#[cfg(test)]` sites, was never written down, a
 **moved the pile rather than dissolving it** — `ChatStream.test.tsx` went 5,583 → 2,905 while
 `ChatStreamDirectoryCompletion.test.tsx` arrived at 1,243.
 
+**Dated point-in-time record — see the Provenance note below before re-running or quoting any figure from here on.**
+
 Measured baseline at `73abf9a4` (HEAD; `521e8484` is its pre-squash twin — `git diff --stat` between
 them is empty, so both are valid anchors):
 

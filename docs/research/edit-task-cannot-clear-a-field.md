@@ -7,6 +7,8 @@ task: tsk_b203ca5b-7496-4018-89d1-3f760237b6e7
 
 # `edit_task` cannot clear a field — but the seam it lives in is scheduled for deletion, so the fix belongs on the other side of #183
 
+**Dated point-in-time record:** the rev this file's front-matter stamp names — the branch HEAD the three researcher angles were read at, and a merge commit, which squash-merge erases by construction — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits; **PR #186** is the reachable anchor for that branch's work), so re-derive every claim below from the paths, symbols and test names the prose carries rather than from a commit a fresh clone does not hold.
+
 Research question: *For the `edit_task` patch verb as a whole (`title` / `body` / `spec_path`), which shape makes "clear this field" expressible — a sentinel, a split verb, or a seam change — and what does each cost across the desktop ↔ `fulcrum-harness` boundary?*
 
 Decision context: filed while wiring the `finish` skill to re-point a card at its durable doc on ship

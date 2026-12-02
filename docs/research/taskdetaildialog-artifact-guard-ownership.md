@@ -25,6 +25,8 @@ re-verified: 2026-11-21, during PR #213 — THREE figures corrected, nothing els
 
 # TaskDetailDialog's artifact guard: where it must live if the file is split
 
+**Dated point-in-time record:** the rev this file cites below — the census's own base — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every figure from the matcher greps and test-name instruments the prose prints rather than from a commit a fresh clone does not hold.
+
 **The settled question.** *Where does `TaskDetailDialog.tsx`'s artifact request-ordering guard belong if
 children are extracted — the dialog, a shared hook, or duplicated per child — and does unifying the two
 async reads first remove the ordering problem?* Move-only (`behaviour MOVED, not improved`, PR #206's rule)

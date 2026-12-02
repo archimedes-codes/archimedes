@@ -7,6 +7,8 @@ task: tsk_6ff47c39-9d12-4d10-a820-b102fa705569
 
 # A `mark_ready` host verb — the read path moves, the verb's name is illegal, and `update_session` should not ride along
 
+**Dated point-in-time record:** the rev this file's front-matter stamp names — the `feature/tool-separation` HEAD the three angles were read against — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every claim below from the paths, symbols and test names the prose carries rather than from a commit a fresh clone does not hold.
+
 **Settled question (one sentence):** for the `mark_ready` + `update_session` host-verb pair, what must change on the read path, where does the write path land, and what happens to the magic-word marker and to Sessions already persisted under it — given the owner's decision that a persisted `ready` column **is** in scope and the restart boundary is the bug worth fixing.
 
 **Scope note.** The owner chose **both** session verbs and **standard depth (3 angles)**. The angles

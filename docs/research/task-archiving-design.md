@@ -10,6 +10,8 @@ task: tsk_22bf5762-192e-47e9-879f-99b5174ef00c
 
 # Task Archiving — approved design
 
+**Dated point-in-time record:** the six revs this design cites below — each named as the commit that closed, corrected or pinned something — are dated coordinates, not anchors, and none is reachable from `main` (this repo's squash-merge orphans per-issue commits); four of the six are held by no ref at all in this clone. The durable record is the behaviour: re-derive each claim from the paths, symbols and test names the prose carries rather than from a commit a fresh clone does not hold.
+
 The WHAT and WHY for archiving a **Task** off the **Task board**, and with it every **Session** linked to
 that Task. This is not a plan: the numbered, TDD-stepped breakdown is `specify`'s work in a session started
 from the card, and it starts from this file.

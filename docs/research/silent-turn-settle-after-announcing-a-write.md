@@ -26,6 +26,8 @@ issue: https://github.com/archimedes-codes/archimedes/issues/190
 
 # The turn settles as success having dispatched nothing
 
+**Dated point-in-time record:** the rev this file cites below — the desktop working tree the transcripts were read from — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every figure from the `snap.db` queries the Appendix prints rather than from a commit a fresh clone does not hold.
+
 **The settled question (from Phase 0):** root-cause the "the model says *I'm going to write it now*,
 then nothing" symptom in our own harness, using the stored transcripts and logs as primary evidence,
 and end in a defect report that `specify` can turn into a fix. The user's own characterisation of
