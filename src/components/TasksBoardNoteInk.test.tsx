@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import TasksBoard from "./TasksBoard";
 import { useTasks } from "../store/tasks";
@@ -274,5 +274,81 @@ describe("the board renders its two note bands in the ink each one means", () =>
     expect(screen.getByRole("alert").textContent).toBe(
       "reorder was refused by the workflow",
     );
+  });
+
+  it("a boostError ALONE can be dismissed — the failure band carries its own Dismiss", async () => {
+    // THE ARM WITH NO BAND. Rust answers `Boost::Failed` with `boostError` set and
+    // `boostNote` null, so the `boost-note` div — which owns the board's only Dismiss
+    // button — never mounts for this failure. Without a control on the failure line
+    // itself the message is UNDISMISSABLE: `dismissBoostNote` exists in the store and
+    // clears both maps, but nothing on screen could reach it, so the person had to
+    // make a SECOND card move (which clears it as a side effect) or reopen the board.
+    // A failure the user cannot put away is a failure that outlives its own news.
+    seedBoard(card("t1", 1, "doing"));
+    useTasks.setState({ boostErrors: { [SPACE]: RUST_FAILURE } });
+    render(<TasksBoard />);
+    await screen.findByRole("alert");
+    // The precondition that makes this arm different from the note's: no band, so
+    // the Dismiss cannot be inherited from one.
+    expect(screen.queryByTestId("boost-note")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    // Gone from the DOM and gone from the store — a control that only hid the line
+    // while leaving `boostErrors` populated would repaint it on the next render.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useTasks.getState().boostErrors[SPACE]).toBeUndefined();
+  });
+
+  it("each arm carries EXACTLY ONE Dismiss — the two bands are mutually exclusive", async () => {
+    // The button is found by NAME in every dismiss test, and `getByRole` throws on
+    // multiple matches, so a second Dismiss somewhere on the board breaks tests that
+    // never touched this file. Rust guarantees the collision cannot happen from the
+    // data side — `commands/tasks.rs` maps one `Boost` to exactly one of
+    // `boostNote` / `boostError` — but the board renders from TWO store maps that are
+    // written by different calls, so the count is pinned here per arm rather than
+    // inherited from a Rust invariant the frontend cannot see.
+    seedBoard(card("t1", 1, "doing"));
+    useTasks.setState({ boostNotes: { [SPACE]: BENIGN_NOTE } });
+    const { unmount } = render(<TasksBoard />);
+    await screen.findByTestId("boost-note");
+    expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+    unmount();
+
+    // BOTH maps are reset explicitly: `setState` merges, so a second half that only
+    // wrote `boostErrors` would still be holding the first half's note and would read
+    // as two bands — a count of 1 that proved nothing about the failure arm.
+    useTasks.getState().reset();
+    seedBoard(card("t1", 1, "doing"));
+    useTasks.setState({ boostErrors: { [SPACE]: RUST_FAILURE } });
+    render(<TasksBoard />);
+    await screen.findByRole("alert");
+    expect(useTasks.getState().boostNotes[SPACE]).toBeUndefined();
+    expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+  });
+
+  it("the store's own error line has NO Dismiss — it is superseded, not dismissed", async () => {
+    // THE CONTROL THAT IS DELIBERATELY ABSENT. `error` is the store's single IPC
+    // failure slot and it is not the boost's to put away: `dismissBoostNote` deletes
+    // the two boost maps and nothing else, so a Dismiss button on `error`'s line
+    // would either lie (clearing a failure that is still true) or need a second verb
+    // nobody asked for. `error` is cleared by the next action instead — `moveTask`
+    // sets `error: null` as it paints the new drop. The board's mount `load()` also
+    // clears it (`volume === "load"` writes `error: null`), which is why this case
+    // drives the failure through the action rather than seeding it with `setState`.
+    seedBoard(card("t1", 1, "doing"), card("t2", 2, "doing"));
+    render(<TasksBoard />);
+    vi.mocked(reorderTasks).mockRejectedValueOnce(
+      new Error("reorder was refused by the workflow"),
+    );
+    useTasks.getState().reorderWithinStage(SPACE, "doing", ["t2", "t1"]);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "reorder was refused by the workflow",
+      ),
+    );
+
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(useTasks.getState().error).toBe("reorder was refused by the workflow");
   });
 });

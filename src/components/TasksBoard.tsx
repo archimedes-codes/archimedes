@@ -630,8 +630,38 @@ export default function TasksBoard({
           property of write ordering; it is a behaviour, and this expression is it. The
           store's `error` wins because it describes the action the person just took.
           Pinned in both directions by `TasksBoardNoteInk.test.tsx`. */}
-      {!error && (
-        <IpcErrorLine error={boostError ?? null} className="shrink-0 px-3 pb-2" />
+      {!error && boostError && (
+        // THE FAILURE'S OWN DISMISS. This arm has no `boost-note` band above it —
+        // Rust answers `Boost::Failed` with `boostError` set and `boostNote` null —
+        // so the note band's button is not on screen to inherit, and without a
+        // control HERE the sentence was undismissable: `dismissBoostNote` already
+        // clears both maps (see `store/taskMove`'s "dismisses a Space holding ONLY a
+        // `boostError`" pin) but nothing on the board could reach it, so the person
+        // had to make a SECOND card move to clear a message about the first, or
+        // reopen the board. Same button, same verb, same accessible name as the
+        // note's; the two bands are mutually exclusive upstream, so one surface
+        // never carries two of them.
+        //
+        // The wrapper is a flex row so the line keeps `IpcErrorLine`'s own ink and
+        // `role="alert"` untouched — the ink and the role are pinned in
+        // `TasksBoardNoteInk.test.tsx` and this changes neither. The line takes
+        // `min-w-0 flex-1` (the note band's own recipe) so a long Rust sentence
+        // wraps instead of shoving the button out of the header band.
+        <div className="flex shrink-0 items-start gap-2 px-3 pb-2">
+          <IpcErrorLine error={boostError} className="min-w-0 flex-1" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() =>
+              activeSpacePath !== null && dismissBoostNote(activeSpacePath)
+            }
+          >
+            <XIcon className="size-4" />
+          </Button>
+        </div>
       )}
 
       {activeSpacePath === null ? (
