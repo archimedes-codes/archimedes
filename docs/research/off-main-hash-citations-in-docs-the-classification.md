@@ -372,24 +372,28 @@ with it.
 
 **The two revs this section used to name for those two commits are retired (2026-12-02).** They were
 `0b9e5ad7` (the cherry-picked original) and `338cb051` (the cherry-pick on the sweep branch), and both
-were **branch-local hashes** — the exact class ADR 0125 §2 forbids as a citation. Neither is an ancestor
-of `main`: squash-merge erases both by construction, so a reader on `main` cannot resolve either one, and
-the sweep branch was never merged. They are replaced here by rank 3 (PR #241) plus the quoted subject,
-which is what §2's ranking prescribes for credit-for-a-landing, and by a role name for the measurement
-coordinate. **Nothing is lost by the substitution**: both commit messages survive verbatim inside the
-squash commit's body (`git log -1 --format=%B` on `main`'s PR #241 commit carries both subjects and both
-bodies), so the reasoning is durable while the addresses were never going to be. This is the one place in
-the tracked corpus where this card's own instrument minted the rot it was sent to sweep, and it is fixed
-in place rather than appended below, because a doomed rev cannot be made honest by proximity.
+were **branch-local hashes** — the exact class ADR 0125 §2 forbids as a citation, "not as a dating anchor,
+not as credit for a landing". Neither is an ancestor of `main`, and both are **unresolvable in a fresh
+`main`-only clone** (verified by cloning this repo `--single-branch --branch main` and running §7's own
+`git rev-parse --verify -q "${h}^{commit}"`). They are still **server-OK by full SHA** — `gh api …/commits/<sha>`
+returns exit 0 for both, because PR #241's own ref holds the objects — so this retirement is §2 compliance,
+not a salvage, and that distinction is exactly the one §5's server-reachability column exists to keep. They
+are replaced here by rank 3 (PR #241) plus the quoted subject, which is what §2's ranking prescribes for
+credit-for-a-landing, and by a role name for the measurement coordinate. **Nothing is lost by the
+substitution**: both commit messages survive verbatim inside the squash commit's body — measured, not
+assumed: 40 non-blank body lines each, 0 missing from `git log -1 --format=%B` on `main`'s PR #241 commit.
+This is the one place in the tracked corpus where this card's own instrument minted the rot it was sent to
+sweep, and it is fixed in place rather than appended below, because a rev no clone can resolve cannot be
+made honest by proximity.
 
 **Re-measured with only this edit applied** (§7's instrument, `{7,8}`, tracked, kept = resolves to a commit
 **and** is not an ancestor of `main`): the corpus reads **389** off-`main` sites in 26 files where it read
 **390** before, of which the three exempt files hold **35** (ADR 0125) + **151** (the salvage record) +
 **92** (this file, was 93), so the **non-exempt residual is unchanged at 111**. The retired sites are
 subtracted from the exempt column only, exactly as the arithmetic above intends:
-`111 = 389 − 35 − 151 − 92`. Two tokens naming the doomed revs remain in this file **on purpose**, in the
-paragraph above — they are the retirement notice, and they are dead to a reader on `main`, which is the
-point being recorded.
+`111 = 389 − 35 − 151 − 92`. Two tokens naming the retired revs remain in this file **on purpose**, in the
+paragraph above — they are the retirement notice, and §7's instrument still counts them as hits, which is
+the point being recorded rather than an oversight.
 
 ### Population: 324 → 325 → 323
 
