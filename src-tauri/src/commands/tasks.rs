@@ -98,22 +98,41 @@ use archive_cascade::{archive_linked_sessions, archive_relocated_cards};
 /// What a `move_task` reports: the destination stage's `on_enter`, plus — only
 /// when this layer owed the caller a boost it could not deliver — why.
 ///
-/// The `boostNote` field is why this is a command-layer DTO and not a re-export
+/// The TWO boost fields are why this is a command-layer DTO and not a re-export
 /// of the storage layer's `MoveOutcome`: the MOVE and the BOOST are two outcomes,
 /// and folding them into one `Result` makes one of them lie. An `Err` would tell
 /// the frontend that a drag which succeeded had failed; dropping the note would
 /// be exactly the silent-green spec §5's caveat 2 calls out ("a stored
 /// (non-live) Session is a silent no-op"). So the move's truth is `onEnter` and
-/// the boost's truth is `boostNote`.
+/// the boost's truth is `boostNote` OR `boostError`.
+///
+/// TWO and not one, because the boost has two different failures and they are not
+/// the same kind of fact. `boostNote` is a CAVEAT — the card moved and nothing is
+/// pending. `boostError` is a FAILURE — the boost was owed and could not even be
+/// REQUESTED. They were one `Option<String>` until this split, which put a dead
+/// `WorkerManager` in the same ink as a benign caveat; see [`Boost`].
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveTaskOutcome {
     /// `'none' | 'compact' | 'fresh'` — the stage the card landed in.
     pub on_enter: String,
-    /// `Some(..)` when `onEnter == "compact"` and no compaction was delivered.
-    /// `None` when nothing was owed, or when the boost was requested. A NOTE,
-    /// never a failure: the card moved either way.
+    /// `Some(..)` when `onEnter == "compact"`, a link WAS chosen, and its Session
+    /// turned out to be stored rather than live — `compact_session`'s `Ok(false)`.
+    /// `None` when nothing was owed, when the boost was requested, and — note —
+    /// when the boost FAILED, which is [`boost_error`][Self::boost_error]'s arm. A
+    /// NOTE, never a failure: the card moved either way and nothing is pending.
     pub boost_note: Option<String>,
+    /// `Some(..)` when the boost was owed and could not even be REQUESTED — the
+    /// [`Boost::Failed`] arm. A real failure, so it rides its own field and reaches
+    /// an `IpcErrorLine` (`role="alert"`, `text-destructive`) rather than the neutral
+    /// note: the note's whole claim is "the card moved and this is not a failure",
+    /// and a dead Worker does not get to make it.
+    ///
+    /// MUTUALLY EXCLUSIVE with [`boost_note`][Self::boost_note] on every arm — the
+    /// caller maps one `Boost` to one field, and the frontend relies on that to keep
+    /// one `role="alert"` per surface. The text is `SessionError`'s own `Display`
+    /// string, unaltered: ADR 0063 puts sentence ownership in Rust.
+    pub boost_error: Option<String>,
     /// Did this move ARRIVE in the Archive — and so cascade, archiving every
     /// Session linked to the card and closing the live ones? A RECORD of an act
     /// this layer already performed ([`archive_cascade`]), never an offer: the
@@ -149,6 +168,36 @@ pub struct MoveTaskOutcome {
 /// this repo keeps documenting the shape where a configured effect silently
 /// fails to fire.
 const NO_LIVE_SESSION: &str = "no live session to compact";
+
+/// The boost's OWN answer, distinct from the move's. Four arms, because the boost has
+/// two different failures and only one of them is a success with a caveat:
+/// [`Boost::NothingToCompact`] is the silent no-op spec §5's caveat 2 exists to surface
+/// (the card moved, nothing is pending, nothing can be retried), while
+/// [`Boost::Failed`] is the boost being OWED AND NOT EVEN REQUESTED — a dead Worker, an
+/// unknown Session, an unattached `WorkerManager`. The first is a note, the second is an
+/// error, and collapsing them into one `Option<String>` is what made a transport failure
+/// render in the same ink as a benign caveat. [`Boost::NothingOwed`] is the no-target
+/// case and is kept SEPARATE from [`Boost::Delivered`] on purpose: see the
+/// `let Some(chosen) … else` in [`compact_linked_session`] and *Out of scope*.
+///
+/// Named `Boost` and not `BoostOutcome` deliberately: `storage/db/rows.rs` documents
+/// that three move answers already exist (`MoveOutcome`, `MoveTaskOutcome`,
+/// `MoveToolOutcome`) and calls conflating them the recorded lossy-twin trap
+/// (ADR 0102 §"The lossy inherent twins"). This is not a fourth `*Outcome` — it is the
+/// boost's private intermediate, and it never reaches the wire.
+///
+/// NEVER SERIALISED, so no `serde` derive: the DTO above carries the two flattened
+/// `Option<String>` fields the frontend reads.
+enum Boost {
+    /// The compaction frame was sent. `Ok(true)`.
+    Delivered,
+    /// A link was chosen and its Session is stored, not live. `Ok(false)`.
+    NothingToCompact,
+    /// No link was chosen at all. Renders NOTHING today.
+    NothingOwed,
+    /// The boost was owed and could not be requested. `Err`.
+    Failed(String),
+}
 
 /// Refuse a Task title that is not a title. A PRE-FLIGHT ONLY — it no longer
 /// produces the value that gets stored.
@@ -782,14 +831,24 @@ pub(crate) async fn move_task_inner(
     // before writing, so naming it is naming a stage that exists. A slug is what
     // a stage is addressed by below this layer, so the text is accurate whether
     // or not the row's `label` differs from it.
-    let boost_note = if outcome.on_enter == "compact" {
-        compact_linked_session(sm, from_stage.as_deref(), to_stage, &links).await
+    // The boost's answer arrives as TWO mutually exclusive fields, and the
+    // exclusivity is a contract and not a coincidence: `Boost` maps to exactly one
+    // of them on every arm, and the frontend relies on it to keep one
+    // `role="alert"` per surface. `Delivered` and `NothingOwed` both render nothing
+    // today — see `Boost::NothingOwed` for why that silence is #54/#55's to settle.
+    let (boost_note, boost_error) = if outcome.on_enter == "compact" {
+        match compact_linked_session(sm, from_stage.as_deref(), to_stage, &links).await {
+            Boost::Delivered | Boost::NothingOwed => (None, None),
+            Boost::NothingToCompact => (Some(NO_LIVE_SESSION.to_string()), None),
+            Boost::Failed(e) => (None, Some(e)),
+        }
     } else {
-        None
+        (None, None)
     };
     Ok(MoveTaskOutcome {
         on_enter: outcome.on_enter,
         boost_note,
+        boost_error,
         // The ARRIVAL FACT, straight from storage, and NOT a reading of the cascade
         // above: `outcome.archives` is `is_archive_slug(to_stage)` evaluated on the
         // slug the write landed on, so the field answers the question its name asks
@@ -801,15 +860,26 @@ pub(crate) async fn move_task_inner(
 
 /// Deliver (or decline to deliver) a `compact` stage's boost.
 ///
-/// Returns the NOTE to surface, `None` when a compaction was requested. Never an
-/// `Err`: the card moved, and a failure to boost is a fact about the boost.
+/// Returns the boost's own [`Boost`], never an `Err`: the card moved, and a failure to
+/// boost is a fact about the boost. The CALLER flattens it into the DTO's two fields.
 async fn compact_linked_session(
     sm: &Arc<SessionManager>,
     from_stage: Option<&str>,
     to_stage: &str,
     links: &[TaskSessionRow],
-) -> Option<String> {
-    let chosen = pick_compact_target(from_stage, links)?;
+) -> Boost {
+    // `None` is "no link at all", and this arm deliberately renders NOTHING.
+    // `pick_compact_target`'s own doc says `None` is what SURFACES
+    // `NO_LIVE_SESSION`, and `commands/tasks/tests/board.rs`'s
+    // `pick_compact_target_prefers_the_link_at_the_stage_being_left` asserts the DOC's
+    // reading while the code asserts the opposite. That disagreement is real, it is
+    // unresolved, and cards #54/#55 own it. Do NOT "fix" it here: do not change
+    // `pick_compact_target`, do not change that test, and do not turn this arm into
+    // `Some(NO_LIVE_SESSION)`. `Boost::NothingOwed` keeps the disagreement visible in
+    // the type instead of in a comment a later editor can delete.
+    let Some(chosen) = pick_compact_target(from_stage, links) else {
+        return Boost::NothingOwed;
+    };
     let instructions = handoff_instructions(from_stage, to_stage);
     match sm
         .compact_session(&chosen.session_id, Some(instructions))
@@ -818,9 +888,9 @@ async fn compact_linked_session(
         // `Ok(true)` means the frame was SENT, not that a summary exists — spec
         // §5's caveat 1. The outcome rides `compaction_start` / `compaction_end`,
         // so this command never reports a summary it does not have.
-        Ok(true) => None,
-        Ok(false) => Some(NO_LIVE_SESSION.to_string()),
-        Err(e) => Some(e.to_string()),
+        Ok(true) => Boost::Delivered,
+        Ok(false) => Boost::NothingToCompact,
+        Err(e) => Boost::Failed(e.to_string()),
     }
 }
 

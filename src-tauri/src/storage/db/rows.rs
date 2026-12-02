@@ -973,7 +973,7 @@ pub struct TaskDetail {
 /// | type | fields | who answers with it |
 /// |---|---|---|
 /// | [`MoveOutcome`] (here) | `on_enter` | `Db::move_task` — storage |
-/// | [`crate::commands::tasks::MoveTaskOutcome`] | `on_enter`, `boost_note` | the `moveTask` Tauri command |
+/// | [`crate::commands::tasks::MoveTaskOutcome`] | `on_enter`, `boost_note`, `boost_error` | the `moveTask` Tauri command |
 /// | **this** | `to_stage`, `on_enter`, `note` | the `move_task` host tool's answer |
 ///
 /// `to_stage` is the CALLER's own argument echoed back: the desktop's `move_task`
