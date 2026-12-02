@@ -79,6 +79,11 @@ re-runnable check.
   there means the object is gone from GitHub and unrecoverable anywhere. `git for-each-ref --contains <h>`
   is a third and different question — "does any ref *here* hold it" — and it **over-counts dead**, because
   GitHub can serve commits reachable from nothing it advertises. ADR 0125 §5 carries all three.
+  **And `docs/` is now in scope, per-directory, since ADR 0125's amendment of 2026-12-02:** that bullet's
+  claim that *"None of the `docs/` sites has had a load-bearingness read"* has been retired, and the
+  per-directory treatment (re-anchor / quote-then-strip / explicitly-marked-historical / exempt) with its
+  full 325-site classification is in ADR 0125's `## Amendment (2026-12-02)` and in
+  `docs/research/off-main-hash-citations-in-docs-the-classification.md`.
 - **`gh api` writes its error body to STDOUT, not stderr.** So `2>/dev/null` does not suppress a
   404/422, and a `-n "$(...)"` truthiness test is **true for every failure** — a loop built that
   way reported "all 11 commits present on GitHub" for 11 commits that were all absent. Branch on

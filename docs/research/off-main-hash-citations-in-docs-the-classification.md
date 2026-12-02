@@ -470,3 +470,160 @@ the two named files and **5** sit inside them (`0033:26 2e63869`, `0033:29 560f6
 `0040:53` is the half-anchored sentence *Deliberate survivors* already flags as the most urgent item handed
 forward. So the residue after this branch is **43 + 3 = 46**, which is the same total the original row gave,
 reached by a route that does not hide the 5 inside the two files the reader is told are done.
+
+## The completed classification table — all 325 sites, one verdict each
+
+**Appended, not edited**, in this file's own convention: the table at *Classification — the artifact the
+Done-when asks for* stands above exactly as the session that wrote it wrote it, and this section completes
+it. The original table could not be complete — it was written at `ac48f121`, one site short of the
+population, and it left `docs/decisions/` as "46 to plan" because the sweep had not run. **The population
+this table counts is the 325 sites measured at `main` = `92822352`** (the canonical instrument, tracked
+files only, the three exempt files excluded; 56 files, 143 distinct tokens). It is counted **at its
+measurement point, not re-measured here** — the instrument now reads **104** on this branch, and a table
+built from a re-run would silently drop every site that was *rewritten away* rather than *re-anchored*,
+which is precisely the class of oversight this table exists to make impossible.
+
+Verdicts are the card's vocabulary — **re-anchor** / **quote-then-strip** / **explicitly-marked-historical**
+/ **out-of-scope-by-disposability** — plus **exempt**. Counts are stamped at this branch's HEAD on
+**2026-12-02** (Tasks 1–7 merged; the tip is a branch-local commit that the squash will orphan, so it is
+dated rather than named — writing that hash here would be the exact defect this card sweeps, and a branch
+name does not survive the squash either), and the treatment column names the task that executed each row.
+
+| Corpus | Sites | Verdict | Executed by | Still carries a hash at HEAD |
+|---|---:|---|---|---:|
+| `docs/features/` — re-run coordinates (`29d9563` ×33, `93b6901` ×2) | **35** | **exempt** | Task 6 declared, Task 8 ratified in ADR 0125's amendment | **35** |
+| `docs/features/` — closeout commit-inventory table (lines 126–141: 43 sites, of which 1 is a coordinate) | **42** | **re-anchor** | Task 6 | 0 |
+| `docs/features/` — closeout prose citing a change | **43** | **re-anchor** | Task 6 | 0 |
+| `docs/features/` — the 15 files outside the closeout | **72** | **re-anchor** | Task 6 | 0 |
+| `docs/decisions/` — `0033` + `0040`, the 5 named-file sites | **5** | **re-anchor** | Task 1 removed **2** (`0033:29 560f610`, `0040:57 4a6dd8d`, the cherry-pick); Task 3 removed the **3 residue** (`0033:26 2e63869`, `0033:29 a540e23`, `0040:53 6b8b613`) | 0 |
+| `docs/decisions/` — the other 13 files | **43** | **re-anchor** | Task 5 | 0 |
+| `docs/agents/` — provenance revs | **14** | **re-anchor** | Task 4 | 0 |
+| `docs/agents/` — command operands (reader-runs-them) | **2** | **quote-then-strip** | Task 4 | 0 |
+| `docs/research/` — 19 files | **60** | **explicitly-marked-historical** (prose) | Task 7 | **60** |
+| `docs/reviews/` — 2 files | **9** | **explicitly-marked-historical** (prose) | Task 7 | **9** |
+| `AGENTS.md`, `CONTEXT.md` | **0** | nothing to do — 0 sites in the population | — | 0 |
+| **Tracked population at `main`** | **325** | | | **104** |
+| `docs/roadmap/` — 22 untracked gitignored files | **120** | **out-of-scope-by-disposability** | not executable — a measurement, not a judgement | not measurable |
+
+**The sum, spelled out so a non-summing table cannot hide an oversight:**
+`35 + 5 + 43 + 16 + 157 + 9 + 60 = 325`. Grouped as the card asked for it: 35 exempt + 5 (Task 3, the two
+named files) + 43 (Task 5, `docs/decisions/`) + 16 (Task 4, `docs/agents/`) + 157 (Task 6,
+`docs/features/`) + 9 (Task 7, reviews) + 60 (Task 7, research) = **325**. And the table's own ten rows sum
+the same way: `35 + 42 + 43 + 72 + 5 + 43 + 14 + 2 + 60 + 9 = 325`. The `docs/decisions/` row splits
+`5 + 43 = 48`, matching F1; the four `docs/features/` rows split `35 + 42 + 43 + 72 = 192`, matching F1's
+per-directory figure exactly and making the rows **disjoint** — no site appears twice, which is the property
+the original table lacked (see the next section).
+
+**And the card's 444 reconciles without residue.** F1 already had it: **324** tracked at `ac48f121` + **120**
+untracked `docs/roadmap/` = **444**, the card's figure exactly. This table counts the tracked half at the
+later `main` = `92822352`, where it is **325** — the one-site difference is the PR #233 site that moved
+`docs/agents/` from 15 to 16 — so the same sum reads **445** here. One mechanism explains both, and neither
+total was ever wrong; they are the same corpus at two commits.
+
+### The original table did not sum, and this is the oversight it hid
+
+This section's whole reason to exist is the card's warning that **a table that does not sum is how an
+oversight hides inside a classification**, so the original table's arithmetic gets stated before its
+corrections. Its nine tracked rows read `44 + 42 + 34 + 42 + 48 + 13 + 2 + 60 + 9` = **294**, against a
+population of **325**. **The hole was 31 sites**, and it was two things at once:
+
+- **30 `docs/features/` sites had no row.** The first three rows are scoped to the closeout file and sum to
+  `44 + 42 + 34 = 120`, exactly that file's population — so they were never the whole of `docs/features/`.
+  The fourth row (the 42 AMBIGUOUS sites) reaches into the two files that hold the ambiguous hashes
+  (`litellm-provider-connections.md` 24 + `mcp-known-gaps.md` 20 = 44 sites, 42 of them AMBIGUOUS), leaving
+  **2** there plus **28** in the 13 files outside all of those — **30 sites in 15 files** that no row named.
+  F1's own per-directory line said `docs/features/` was **192**, so the table was silently 30 short of its
+  own finding; the file even wrote *"Every `docs/` citation now has a declared treatment"* two lines above
+  the table.
+- **1 `docs/agents/` site arrived after the table was written** (PR #233, already traced in the Re-stamp).
+
+`30 + 1 = 31`, which closes the gap to 325 exactly. **Nothing in those 30 sites was exotic** — all were
+re-anchored by Task 6 — which is the point: the missing rows were not hiding a hard case, they were hiding
+an unfinished corpus behind a confident heading. Task 6 re-anchored 157 `docs/features/` sites, and `157 =
+42 + 43 + 72`, i.e. the two closeout rows **plus the 72 that had no row**.
+
+### Corrections to the original table's counts
+
+- **`docs/features/` coordinates: 34 → 35.** The original row read `29d9563` ×33 + `93b6901` ×**1**. Measured
+  at `main`, `93b6901` appears **twice** — line 128 (inside the inventory table) and line 474 (in prose) — so
+  the coordinate class is **35**, not 34. This is the *same* one-site drift the Re-stamp already traced for
+  `docs/agents/`: the original table was written at `ac48f121` and the population grew before the sweep ran.
+  The exemption's *rationale* is untouched; only its count moved.
+- **`docs/features/` inventory-table: 44 → 42, and prose: 42 → 43.** The original inventory row counted all
+  sites in lines 126–141 as re-anchorable. Measured, that range holds **43** sites, one of which is
+  `93b6901` at line 128 — a coordinate, not a citation, so it belongs in the exempt row: **42** re-anchored
+  from the table. The remaining closeout non-coordinate sites are **43**, one more than the original prose
+  row claimed. The three closeout rows now sum `42 + 43 + 35 = 120`, matching the file exactly. F3's
+  cross-tab (`43 inventory / 42 prose / 34 coordinate / 1 NO-PR`) is the same measurement read with the
+  coordinate split differently; this is the reading that makes the rows disjoint.
+- **A missing row added: the 15 `docs/features/` files outside the closeout — 72 sites, re-anchor.** This is
+  the 30-site hole above, made a row. They are not a footnote to the closeout; 44 of the 72 sit in the two
+  files whose PR numbers are ambiguous, which is where F2's "resolve 4 collision pairs by hand" work
+  actually landed.
+- **`docs/decisions/` "2 fixed here; 46 to plan" → 5 + 43, all executed.** The Re-stamp already corrected
+  the *split*; this row records that both halves have now been done, and that "46 to plan" is spent.
+- **`docs/agents/` 15 → 16**, per the Re-stamp (`repo-gotchas.md:238`, PR #233). Split 14 re-anchor + 2
+  quote-then-strip, as F4 predicted; F4's 13 + 2 was against the 15-site population.
+- **`docs/research/` 60 and `docs/reviews/` 9: unchanged, and now executed.** Both were *planned* verdicts
+  above; Task 7 wrote the markers. 19 research files and 2 review files carry one, and all 69 sites remain.
+- **The two new rows the prior session could not know.** (1) **The 19 salvaged messages.** Task 2 quoted the
+  full text of the 19 server-gone objects that had no durable copy into
+  `docs/research/orphan-commit-hash-citations-in-src.md`; those objects are a *salvage* treatment, not a
+  citation treatment — the site that names a removed object is naming it, which is §6's distinction. (2)
+  **The 3 residue sites.** `0033:26`, `0033:29` and `0040:53` were recorded above as *out of scope, left in
+  place, classified for the next session*. They are no longer residue: Task 3 fixed them, and `0040:53` —
+  the half-anchored sentence this file called the most urgent item handed forward — is closed.
+
+### The residual, stated honestly: 104 sites carry a hash **by decision**
+
+The instrument on this branch reads **104 sites / 37 distinct tokens / 22 files** (exclusions applied). Every
+one is a decided survivor, and each is named above:
+
+| Residual class | Sites | Files | Why it stays |
+|---|---:|---:|---|
+| Re-run coordinates (`docs/features/`) | **35** | 1 | An address a claim is re-run against, not a citation. Both objects are **server-present**; ADR 0125's amendment carries the exemption and the reason a PR number cannot substitute. |
+| `docs/research/` marked-historical | **60** | 19 | Dated artefacts. The rev is part of the record of what was observed on a day; rewriting it falsifies the artefact to tidy a count. Each file now carries a prose marker. |
+| `docs/reviews/` marked-historical | **9** | 2 | Same, on the prose route — 0/2 have front-matter, and `2026-11-07:59` is the precedent. |
+| **Total residual** | **104** | 22 | |
+
+**And three exempt files, which the instrument excludes and which are exempt in prose, not by filter.** At
+this HEAD they hold **279** off-`main` sites between them: ADR 0125 itself **35** (28 in §5/§6 + the 7
+coordinate tokens its amendment adds), the salvage report **151**, this file **93**. With the three `grep -v`
+exclusions removed the same instrument reads **383 sites / 25 files** at this HEAD and **481 / 58** at
+`main` = `92822352`; `325 = 481 − 28 − 128` and `104 = 383 − 35 − 151 − 93`. Each of the three says in its own
+body that it is exempt and why. **The exemption must be declared in prose, not enforced by a filter** — a
+filter makes a deliberate survivor indistinguishable from a directory nobody looked at, which is the exact
+ambiguity this table exists to close.
+
+### The two 35s are **disjoint** — do not merge them
+
+| | What it counts | Objects | Sites | Server |
+|---|---|---:|---:|---|
+| **Exempt** | re-run coordinates that stay | **2** (`29d9563`, `93b6901`) | **35** | **present** (both re-tested at this HEAD through `gh api`, branched on exit status) |
+| **Gone** | objects the server refuses with `422` | **21** | **35** (22 `docs/decisions/`, 6 `docs/reviews/`, 6 `docs/features/`, 1 `docs/research/`) | **422 — gone everywhere** |
+
+**Measured intersection: 0 sites.** Neither coordinate is in the 21-object set, and no `422` object is a
+coordinate. The 21-object / 35-site stratum was re-derived first-hand for this section — all 143 distinct
+tokens of the 325-site population through `gh api repos/…/commits/<full-sha>`, full 40-char shas, branched on
+exit status per ADR 0125 §5 — and it reproduces the Re-stamp's figure exactly. **A reader who merges the two
+sets will either salvage objects the server still serves or delete dead objects that were decided to stay.**
+Of the 21, **19** had no durable copy of their message and were salvaged by Task 2; the other 2 (`560f610`,
+`4a6dd8d`) are the two sites Task 1's cherry-pick removed, which is why the stratum reads 19 objects / 33
+sites after this branch.
+
+### What this file promised, and what was actually done
+
+*Next step* above listed six items in order. All six are closed, with two ordering deviations worth naming:
+(1) `0040:53` — closed by Task 3, and Task 3 took all 5 named-file sites in one pass rather than the residue
+alone, which is what ADR 0125's own per-hash consequence recommends for a half-fixed sentence; (2) the 46
+`docs/decisions/` sites — closed as **43** by Task 5, because 3 of the 46 were the residue, already counted
+in row 5; (3) `docs/features/` — closed by Task 6, **157** re-anchored with the 4 collision pairs resolved by
+hand, and the coordinate class **exempted at 35 rather than 34** (correction above); (4) the 2 broken
+`docs/agents/` commands — closed by Task 4 as quote-then-strip, together with 14 provenance revs; (5) mark
+`docs/research/` + `docs/reviews/` historical in prose — closed by Task 7, 69 sites across 21 files;
+(6) **amend ADR 0125's `## Consequences`** — closed by Task 8, as an appended `## Amendment (2026-12-02)`
+plus a `## Considered Options (amendment)`, **not** a new ADR. The recommendation above left that last choice
+open ("*a new ADR 0126 is warranted only if…*"); the human chose the amendment, `0126` has since been taken
+by PR #232, and the amendment carries the rejected-uniform-policy option that a second ADR would otherwise
+have held. **Still on its own card, and untouched here:** the inverted `docs/roadmap/` durability claim at
+`AGENTS.md:399-404` and `repo-gotchas.md:217`, and the `0121` duplicate `AGENTS.md` does not mention.
