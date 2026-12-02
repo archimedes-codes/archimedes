@@ -160,7 +160,10 @@ export async function editTask(
 
 /** Move a card to another column and run that column's `on_enter`.
  *
- * `boostNote` on the result is a WARNING, not a failure — see the module header. */
+ * `boostNote` on the result is a WARNING, not a failure — see the module header.
+ * `boostError` is the boost's FAILURE and still not the move's: the card moved and the
+ * `on_enter` boost could not be requested. The two fields arrive apart and mean apart,
+ * so a caller must not fold them into one sentence. */
 export async function moveTask(
   spacePath: string,
   taskId: string,

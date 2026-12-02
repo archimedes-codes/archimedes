@@ -325,7 +325,7 @@ beforeEach(() => {
   useSessions.setState({ sessions: [], historySessions: [], archivedSessions: [] });
   vi.mocked(startTaskSession).mockResolvedValue(info());
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
   vi.mocked(createTask).mockResolvedValue(taskRow());
   // Restated after `clearAllMocks` for the same reason `deleteSession`'s default is
   // restated in `SessionsSection.test.tsx`: a case that installed a one-shot

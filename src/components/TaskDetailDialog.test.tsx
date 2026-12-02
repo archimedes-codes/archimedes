@@ -253,7 +253,7 @@ beforeEach(() => {
     archived: false,
   });
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
 });
 
 describe("TaskDetailDialog — what the card cannot show", () => {
