@@ -368,3 +368,92 @@ Two rules apply to every entry here:
   is its own task with its own blast radius. And because this one is LOCAL, a green CI leg proves
   nothing about it: the load-sensitive entries above need a loaded runner to bite, this one only needs
   two files to be scheduled as near-simultaneous workers on your own machine.
+
+- **`src/components/settings/WebSearchSection.test.tsx`'s `SpecStream` describe — the test
+  `clears with an empty field and reports \`not configured\` again` — flakes on BOTH CI OS legs, and
+  it needs an owner, not a drive-by fix.** Its assertion, quoted because line numbers move and this
+  does not: `TestingLibraryElementError: Unable to find an element with the text: configured`. The
+  row's status badge has not been filled in yet when the assertion reads it.
+  **Four observations, two OS legs, three head SHAs, and in every one of the four the junit report
+  reads `WebSearchSection.test.tsx` with `tests="28" failures="1"` — exactly one failure, always this
+  test**: runs **`46657698521`** (ubuntu, job `142678511661`, red on attempt 1, green on the re-run)
+  and **`46657686717`** (macOS, job `142678470104`, red on attempt 1, green on the re-run), **both at
+  the same SHA — one is the `pull_request` run and the other is the `push` run at that SHA** — plus
+  **`46845876309`** (ubuntu, red at `a970f17d`, while its sibling `push` run **`46845865277`** at that
+  same SHA was green on all four of its jobs) and **`46855119504`** (macOS, red at `6a5e50b8`, with
+  the ubuntu, Windows and Shell-scripts legs green and **never re-attempted**, so this one's re-run
+  outcome is UNKNOWN and must not be reported as green).
+  **That cross-event / cross-leg split at an unchanged SHA is the load signature** — the same one the
+  `a_slow_stream_completes_but_a_silent_stream_errors` entry names ("a failure at a commit whose diff
+  cannot reach the failing test is proof") and the `resolve_derives_anthropic_messages_wire…` entry
+  calls cleanest-available ("same tree, three legs pass, one fails"). One caveat on the word *load*:
+  see the timing paragraph below — the signature here proves the diff is not the cause, it does not
+  prove a loaded runner is.
+  **The diff cannot reach it, and the check is the one command this file's header prescribes.**
+  `git show --stat --format=""` prints **8 files** on `a970f17d` and **8 files** on `6a5e50b8`, and
+  **zero** of them are `.ts` or `.tsx` on either — the first is Rust and Cargo metadata, the second is
+  markdown plus one `.rs`. The `3406827e` pair is one file, also not TypeScript. A diff containing no
+  frontend source cannot change what this test renders.
+  **THE MECHANISM IS LOCATED, NOT EXPLAINED — do not read this entry as a fix.** There is no
+  `fireEvent` before the failing assertion, so the un-awaited thing is not an interaction, it is the
+  MOUNT read: the component's `useEffect` calls `readStatus()`, which fires `getSearchProviderKeys()`
+  and sets state in a `.then`. The helper the test waits on, `rowFor`, promises in its docstring to
+  return the row *"once its async status read has landed"*, but its body is `await
+  screen.findAllByText(label)` — and `label` is `"SpecStream"`, the row's STATIC heading, which is on
+  screen whether or not the read resolved, so it settles on the first poll either way. The same file
+  already measured this exact hazard and fixed it once: `await act(async () => {});` sits at `:748`
+  with a comment recording that under the defect a `waitFor` *"discriminated by TIMING OUT, and in the
+  passing case it resolves on its first poll"*, i.e. `waitFor` cannot separate the settled row from
+  the mount default. **None of the five `await act(async` sites in the file (`:579`, `:629`, `:748`,
+  `:914`, `:922`) is in this test.** That asymmetry — five tests that drain the queue, this one that
+  does not — is the hazard's address. (**Every `path:NNN` in this entry is dated provenance, not a
+  match key** — rule #2 above governs, and the quoted test NAME is how you match this flake.)
+  **Why the window opened now and not at the commit that
+  introduced the file (`4705d36d`, 2026-10-16, six weeks before the first observation) is unknown
+  here**, and this entry does not guess. What IS measured: the failing test is FAST, 33–78 ms against
+  `testTimeout: 20_000` (`vite.config.ts:49`), which is the signature of returning early, not of
+  losing a CPU fight — so `waitFor`-with-a-longer-clock reasoning does not apply to it.
+  **The CI DOM dump proves the component answered CORRECTLY, which is what makes this a test-timing
+  entry and not a product-defect entry.** In all four reports the dumped row shows the badge `…`, a
+  `Retry SpecStream key status read` button, and Save disabled — and that triple is exactly
+  `status === undefined` by construction (`WebSearchSection.tsx:490` sets `const unknown = status ===
+  undefined`, `:520` renders `unknown ? "…" : configured ? "configured" : "not configured"`, `:544`
+  is the Retry's `aria-label`). The UI was in the claim-free state the design reserves for "the read
+  is in flight"; the test asserted a settled answer out of it.
+  **The tmpfs class is excluded, by its tell — do not file this under it.** `AGENTS.md` defines that
+  class by the tell **"0 tests ran"** (`ENOENT: … open '/tmp/<rand>/…'` at import time, summary
+  `Tests no tests`). Here the run totals are **5553, 5553, 5557 and 5576 tests**, one named failure
+  apiece, with a per-test duration recorded for it, and `grep -c ENOENT` over each report is **`0`**.
+  The tell is absent by construction, not merely unreported.
+  **Reading the evidence is a trap on two of the four, so read it this way.** `46657698521` and
+  `46657686717` both report top-level `conclusion: success` because they were re-attempted, and
+  `gh run view <id>` will show you a wall of green ticks. So will `gh run view --job <job-id> --log`:
+  measured, both cited job IDs return the CURRENT attempt's log, which reads `232 passed`. The proof
+  is the attempt-1 **junit artifact** — `vitest-results-ubuntu-latest` and
+  `vitest-results-macos-latest` — which names `clears with an empty field and reports \`not
+  configured\` again` under `failures="1"`. Two notes that make those artifacts findable: the upload
+  step is `if: failure()`, so **the artifact's OS suffix is itself the record of which single leg
+  went red**, and the default jobs endpoint lists only the LATEST attempt's job IDs, so
+  `142678511661` / `142678470104` do not appear under their runs — they resolve directly via
+  `actions/jobs/<id>`, where each reports `conclusion=failure`.
+  **Cite the run IDs and job IDs above, not the head SHAs** — rule #1 of this file. `3406827e` and
+  `7964a399` are already reachable from **0 refs** (`git for-each-ref --contains` → `0`); `a970f17d`
+  and `6a5e50b8` survive only on their still-open PR branches, which squash-merge will remove.
+  **Durability: the four junit artifacts were retrievable on 2026-12-02 (`expired=false`), but they
+  will not stay that way** — `.github/workflows/ci.yml:362` uploads them with `retention-days: 7`.
+  The durable payload is therefore the **test name plus the run IDs**, not the artifact; the quoted
+  assertion above is the part that survives the object.
+  **Do NOT cite `46651245879` as an observation of this flake** (it is cited in the originating
+  card, and it is not evidence): its macOS job `142655706913` has `steps: []`, an empty
+  `runner_name`, and conclusion `cancelled` after sitting queued for 900 s, and the run carries
+  **zero** artifacts. A job that never started cannot have run `pnpm test`, and that run's ubuntu leg
+  PASSED this file. Putting a non-evidentiary handle in a file whose stated purpose is to avoid dead
+  handles is the failure mode this entry exists to prevent.
+  **So re-run the job before investigating** — and then do not "fix" this three ways it is easy to
+  "fix": not by wrapping the `:644` read in a `waitFor`, which cannot discriminate (the file's own
+  `:748` comment measured that it resolves on its first poll) and only moves the flake; not by
+  reaching for `46651245879`; and not by raising the timeout, when the test finished in 33–78 ms of a
+  20,000 ms budget. The real work is what `:748` already does for five other tests — make the
+  mount read's settlement a matter of construction rather than of polling timing — and that is a
+  change to the test's shape, with the same file's other `rowFor` call sites to audit alongside it.
+  **It needs an owner, not a drive-by fix.**
