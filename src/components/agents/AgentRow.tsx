@@ -19,6 +19,7 @@ import {
   storedPinDiff,
   toolsInheritLabel,
   toolsNotEnabledLabel,
+  toolsRefusedLabel,
 } from "./agentLabels";
 import { PermissionReport } from "./PermissionReport";
 import { ShadowReport } from "./ShadowReport";
@@ -224,24 +225,32 @@ export function AgentRow({
           <span className="w-16 shrink-0 text-ui-sm text-foreground-subtlest">
             Tools
           </span>
-          {stored?.tools === undefined ? (
-            <MutedCaption className="min-w-0 truncate">
-              {/* Two spans, not one interpolated sentence: ADR 0067's labelled
-                  empty state has to be findable as ITS OWN text (the
-                  `Inherits parent tools` string is what the ADR names, and the
-                  test — and a screen reader's announcement — should be able to
-                  point at it). */}
-              <span>file: {(row.file.tools ?? []).join(", ") || "—"}</span>
-              <span> · </span>
+          {/* (ADR 0126) ONE caption, THREE possible tails — and the refusal is
+              the first arm, not an addition to the other two. The gate can empty
+              a `tools:` list whether or not the user stored an override (the
+              File rung is the ordinary one), so the refusal is decided BEFORE the
+              `stored?.tools` branch rather than inside the `runs:` arm: a row
+              with no override that reads `Inherits the file's tools` while the
+              dispatch refuses is the same lie in other words. The `file:` column
+              stays verbatim in every arm — the gate removes a tool from the
+              DISPATCH, never from the record of what the file said. */}
+          <MutedCaption className="min-w-0 truncate">
+            <span>file: {(row.file.tools ?? []).join(", ") || "—"}</span>
+            <span> · </span>
+            {row.toolsRefused.length > 0 ? (
+              <span>{toolsRefusedLabel(row.toolsRefused)}</span>
+            ) : stored?.tools === undefined ? (
               <span>{toolsInheritLabel(row.source.tools)}</span>
-            </MutedCaption>
-          ) : (
-            <MutedCaption className="min-w-0 truncate">
-              file: {(row.file.tools ?? []).join(", ") || "—"} · runs:{" "}
-              {(row.effective.tools ?? []).join(", ") || "—"} (
-              {sourceLabel(row.source.tools, "tools")})
-            </MutedCaption>
-          )}
+            ) : (
+              // A `<span>` per tail (the arm above already needed one for ADR
+              // 0067's "findable as its own text" rule), and the shape the row
+              // has always printed: `runs: … (layer)`.
+              <span>
+                runs: {(row.effective.tools ?? []).join(", ") || "—"} (
+                {sourceLabel(row.source.tools, "tools")})
+              </span>
+            )}
+          </MutedCaption>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-16">
           {tools.map((name) => {

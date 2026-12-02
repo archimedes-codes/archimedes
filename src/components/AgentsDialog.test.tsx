@@ -47,6 +47,10 @@ function row(overrides: Partial<AgentDefinitionReportDto> = {}): AgentDefinition
     // `[]`. The ordinary row therefore renders no permission line at all.
     filePermission: null,
     frontmatterNotes: [],
+    // (ADR 0126) REQUIRED like `frontmatterNotes`: Rust's `unwrap_or_default()`
+    // always serializes the `Vec`, so an ordinary row's refusal is `[]` — and
+    // `[]` is what tells the row to render the ordinary `runs:` caption.
+    toolsRefused: [],
     ...overrides,
   };
 }
@@ -279,6 +283,32 @@ function marks(): HTMLElement[] {
  *  imported so the test fails if the string moves out of `agentLabels.ts` into a
  *  component, which is what the "one home for the wording" rule forbids. */
 const UNCHECKED_MARK = "disabled in Settings";
+
+/** The wording `agentLabels.toolsRefusedLabel` produces, for the same reason and
+ *  with the same consequence: it is quoted, so a string that moves into
+ *  `AgentRow.tsx` reddens. Its tail is `UNCHECKED_MARK` VERBATIM — the two
+ *  strings share one home (`toolsRefusedLabel` calls `toolsNotEnabledLabel`), so
+ *  this constant is BUILT from the other rather than a second copy of the words,
+ *  which is what stops the refusal and the checkbox mark from drifting apart.
+ *  `grep` is the dropped verb the three tests below pass. */
+const REFUSED_MARK = `runs nothing — every tool it named is ${UNCHECKED_MARK}: grep`;
+
+/** The Tools field's own line (the `div` its label spans head). */
+function toolsLine(): HTMLElement {
+  return screen.getByText("Tools").closest("div") as HTMLElement;
+}
+
+/** The columns the three refusal tests share: a `tools:` list of the one verb
+ *  the gate emptied, supplied by the File rung. `effective` is the only column
+ *  that differs between them — the refused rows launch with NOTHING (`[]`), the
+ *  unrefused one launches with the verb — so it is the parameter. */
+const toolsColumns = (
+  effective: string[] | null,
+): Pick<AgentDefinitionReportDto, "file" | "effective" | "source"> => ({
+  file: { model: null, thinking: null, tools: ["grep"], permission: null },
+  effective: { model: null, thinking: null, tools: effective, permission: null },
+  source: { model: "parent", thinking: "parent", tools: "file", permission: "parent" },
+});
 
 beforeEach(() => {
   // `Element.prototype.scrollIntoView` is NOT stubbed here any more — jsdom has
@@ -574,6 +604,51 @@ describe("AgentsDialog", () => {
     // read_file label and nowhere else.
     expect(marks()).toHaveLength(1);
     expect(marks()[0].closest("label")).toBe(toolLabel("read_file"));
+  });
+
+  it("a_definition_the_tool_gate_empties_shows_the_refusal_instead_of_runs", async () => {
+    // (ADR 0126) The total-drop case. `effective.tools` is `[]` here, and the
+    // ordinary caption would render that as `runs: —` — which reads as "inherits
+    // the parent" and is a lie: the dispatch REFUSES. The stored entry is what
+    // puts the row in the `runs:` branch at all — without one the row takes ADR
+    // 0067's inherit copy (the test below) and the assertion on the absence of
+    // `runs:` could not fail.
+    openDialog({
+      agentOverrides: { scout: { tools: ["grep"] } },
+      rows: [row({ ...toolsColumns([]), toolsRefused: ["grep"] })],
+    });
+    await screen.findByText("scout");
+    const line = toolsLine();
+    expect(line.textContent).toContain(REFUSED_MARK);
+    // And the lie it replaces is GONE — not appended to, which would leave the
+    // row asserting both things at once.
+    expect(line.textContent).not.toContain("runs:");
+    // The `file:` column is still verbatim frontmatter: the gate removes a tool
+    // from the DISPATCH, never from the record of what the file said.
+    expect(line.textContent).toContain("file: grep");
+  });
+
+  it("a_refused_file_tools_list_replaces_the_inherit_copy_too", async () => {
+    // The FILE rung with NO stored override — the modal's ordinary shape, and the
+    // one the test above never reaches: that row reads `Inherits the file's
+    // tools`, which promises the very launch the dispatch refuses. This is why
+    // `AgentRow` decides the refusal BEFORE the `stored?.tools` branch.
+    openDialog({ rows: [row({ ...toolsColumns(null), toolsRefused: ["grep"] })] });
+    expect(await screen.findByText(REFUSED_MARK)).toBeTruthy();
+    expect(screen.queryByText("Inherits the file's tools")).toBeNull();
+  });
+
+  it("toolsRefused_empty_renders_the_ordinary_runs_caption (the default install)", async () => {
+    // The other half of the pin, and the one that keeps the refusal from being a
+    // permanent caption: `[]` is Rust's "nothing refused" — every row of the
+    // default install, where `enabledTools` is empty and the gate is a no-op.
+    openDialog({
+      agentOverrides: { scout: { tools: ["grep"] } },
+      rows: [row({ ...toolsColumns(["grep"]), toolsRefused: [] })],
+    });
+    await screen.findByText("scout");
+    expect(toolsLine().textContent).not.toContain(REFUSED_MARK);
+    expect(toolsLine().textContent).toContain("runs: grep");
   });
 
   it("a_pinned_model_missing_from_the_catalog_renders_as_a_disabled_item", async () => {

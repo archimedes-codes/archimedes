@@ -108,6 +108,7 @@ function agentRow(overrides: Partial<AgentDefinitionReportDto> = {}): AgentDefin
     // inline twin had to be edited separately).
     filePermission: null,
     frontmatterNotes: [],
+    toolsRefused: [],
     ...overrides,
   };
 }
