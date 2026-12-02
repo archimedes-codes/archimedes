@@ -13,7 +13,7 @@ verified-by: >-
   `pnpm build` clean. No test was lost: the diff adds 4 Rust test fns and removes 0, and adds 6 `it()`
   blocks with 1 rename.
   Earlier verification, still the basis for §3-§5: every claim re-measured at the head of
-  `feature/provider-disposition-durability` (desktop `3a6ff501`, engine `8741b09` / tag `v0.3.1`)
+  `feature/provider-disposition-durability` (desktop head, landed in **PR #197** — that squash is the branch's only `main`-reachable form; engine `8741b09` / tag `v0.3.1`)
   rather than copied from the plan that produced it.
   Instruments: `grep -n 'stopReasons:' src/store/sessions.ts` → **three** writers now (`openSession`,
   `resumeSession`, `turnCompleted`) where the research report measured exactly one;

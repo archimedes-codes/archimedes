@@ -1,7 +1,7 @@
 ---
 status: live
 last-verified: 2026-11-23
-verified-by: §1–§3 as originally recorded — each claim re-measured against this tree at `041ef6ad` rather than
+verified-by: §1–§3 as originally recorded — each claim re-measured against the `ui-and-console-fixes` review-findings tree (landed in **PR (#164)**) rather than
   copied from the roadmap plan that recorded it (`git merge-base --is-ancestor <fix commit> v0.9.2` for the three
   already-shipped fixes, all three true; `grep -l 'memo(' src/components/**/*.tsx` for the memo census, 3 files,
   none a tool card before this branch; and a read of `src/components/chat/MessageList.tsx` (`react-virtuoso`),
@@ -108,7 +108,7 @@ The props that are genuinely unstable, and why each defeats `memo`:
 Shallow comparison bails on every one of these, so `memo` on those components would pass CI having
 changed nothing — the worst kind of green.
 
-**What shipped instead (PR-less branch `feature/ui-and-console-fixes`, commit `335efff6`):**
+**What shipped instead (branch `feature/ui-and-console-fixes`, landed in PR #164; its CodemodeCard-collapse commit is branch-side and the squash erased it):**
 `memo(DiffBlock)` — the one unconditionally-correct candidate, two string props, value-compared —
 pinned by `src/components/DiffBlock.test.tsx`, which counts renders through a module counter that is
 gated behind `import.meta.env?.MODE === "test"` so it is dead-coded out of production bundles. The

@@ -1,7 +1,9 @@
 ---
 status: live
 last-verified: 2026-11-02
-verified-by: re-read against THIS tree on `feature/backlog-79-122-124-28` (HEAD `c43b752`), every
+verified-by: re-read against THIS tree on `feature/backlog-79-122-124-28` (the run that landed as the
+  `main` squash closing (#79/#122/#124/#28); that branch's own HEAD commit is orphaned by the squash, so this
+  block's named symbols are the instrument, not a rev), every
   gap below re-confirmed still open by reading the code that would have to change — not copied from
   the plan or the run's status file. **Symbols actually read for #122:** `EMPTY_CONTENT_SANITISE_PLACEHOLDER`,
   `content_is_the_sanitise_placeholder`, `content_is_effectively_empty` and the outbound guard inside
@@ -26,10 +28,10 @@ verified-by: re-read against THIS tree on `feature/backlog-79-122-124-28` (HEAD 
   `src/` and `src-tauri/` → **0 hits** (it exists only in the deleted plan); `grep` for a `content_json`
   rewrite in `storage/db.rs` → **0 hits**; `grep` for `root set` in ADR 0084 → **0 hits** (see the
   root-set bullet, where that correction matters); `grep` for any TS test reading
-  `definition_permission.rs` → **0 hits**; `git show --stat 3ce1319` vs `8d5da2b` for the union drift.
+  `definition_permission.rs` → **0 hits**; `git show --stat` on the (#124) commit (its subject names issue (#124)) vs the review commit that added `"pathPatternRules"` to the TS `AgentUnsupportedReason` union in `src/lib/tauri/types.ts`, for the union drift — both are branch-side revs the squash orphaned, so the symbol and the issue number carry the claim (ADR 0125 §2 ranks 1–2).
   **Not run (for the #122 / #124 pins):** the Rust suite — those pins are cited by name as the tests that
   exist and were read as source, not as measurements taken here.
-  **#148 addendum (2026-11-02):** verified at HEAD (`e0b0430`) on `feature/tool-result-empty-content-sanitization`;
+  **#148 addendum (2026-11-02):** verified at the head of `feature/tool-result-empty-content-sanitization`, which landed in **PR (#150)** (the squash `fix(agent): sanitize empty tool results on wire (#148) (#150)` — the `(#148)` in it is the ISSUE, `#150` is the PR that produced that squash);
   symbols read: `TOOL_EMPTY_OUTPUT_PLACEHOLDER` and `tool_content_wire` plus the `ChatRole::Tool` branch of
   `request_body` (`agent/harness/provider/openai.rs`); `anthropic_tool_result_content`, the `Blocks` arm of
   `anthropic_messages` and `EMPTY_USER_MESSAGE_PLACEHOLDER` (`agent/harness/provider/anthropic.rs`); and
@@ -211,9 +213,10 @@ from the deleted follow-up note: the modal's per-tool copy — `describeNote` in
 
 - **No parity test between the Rust `UnsupportedReason` enum and the TS `AgentUnsupportedReason`
   union. — open work.** The union in `src/lib/tauri/types.ts` is a hand-copy, and it drifted
-  once already on this branch: `3ce1319` added the Rust `PathPatternRules` variant across four
-  Rust files and no TS file, and `8d5da2b` — a review commit — is what added
-  `"pathPatternRules"` to the union. Nothing could have caught it earlier, and nothing catches
+  once already on this branch: the #124 commit added the Rust `PathPatternRules` variant across four
+  Rust files and no TS file, and a later review commit — whose `main`-reachable form is the squash, not a
+  rev — is what added `"pathPatternRules"` to the union, the symbol now readable as
+  `AgentUnsupportedReason` in `src/lib/tauri/types.ts`. Nothing could have caught it earlier, and nothing catches
   the next one: no test in `src/` reads `definition_permission.rs` (grep → 0 hits); the modal
   pin `unrecognised_and_unsupported_rows_are_named_not_dropped` builds its fixture through a
   `note(kind, value: string)` helper, so the reason travels as a bare `string` and a renamed or

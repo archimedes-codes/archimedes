@@ -1,7 +1,7 @@
 ---
 status: live
 last-verified: 2026-11-01
-verified-by: every claim below read against this tree at `8bac7ed0` (the branch head and the run's final gate) and against the roadmap family `docs/roadmap/litellm-connection-suite-{interface,status}.md` BEFORE they are deleted on ship — this file is the durable copy of that family's rulings. Commit hashes cited are the ten WAVE commits of `feature/litellm-connection-suite` — the squash-mergeable commits, not per-issue hashes (AGENTS.md's squash-orphan trap). Not executed for this record: no `cargo`, no `pnpm`, no script.
+verified-by: every claim below read against this tree at the branch head and the run's final gate (the last wave commit of `feature/litellm-connection-suite`, landed in **PR (#144)** — that squash is the branch's only `main`-reachable form, so this file names PRs, not wave hashes) and against the roadmap family `docs/roadmap/litellm-connection-suite-{interface,status}.md` BEFORE they are deleted on ship — this file is the durable copy of that family's rulings. The ten WAVE commits of `feature/litellm-connection-suite` were originally cited by hash; all ten landed in **PR (#144)** and are now cited that way, because the squash-merge convention orphans the branch-side hashes (AGENTS.md's squash-orphan trap, ADR 0125 §2). The issue numbers each wave closed (#125–#132) stay in the wave rows and are what distinguishes them. Not executed for this record: no `cargo`, no `pnpm`, no script.
 ---
 
 # LiteLLM provider connections (credential store, OAuth/OIDC/ADC, key helpers, headers, discovery, budget)
@@ -23,23 +23,24 @@ that ADR for them. What is here is everything the ADR does not own.
 
 ## 1. What shipped — one line per capability, with its wave commit
 
-All ten are the squash-mergeable wave commits of this branch (one per wave, in order; the branch is linear
-`5ab3adc5..8bac7ed0`):
+All ten are the squash-mergeable wave commits of this branch (one per wave, in order; the branch was linear from
+`5ab3adc5` — reachable from `main` — to its head, and the squash erased the ten wave revs). All ten landed in
+**PR #144**, so the wave and the issue it closed are now the handle:
 
-| Wave | Commit | Shipped |
+| Wave | Landed in | Shipped |
 |---|---|---|
-| 1 (T1, #125) | `3868641d` | Credential store (`provider_auth/store.rs` — `provider-auth.json`, 0600-at-creation, stage-then-rename), the resolution dispatcher (`resolve_bearer` / `resolve_bearer_at`, `provider_auth/mod.rs:88/:112`), the Supervisor refresh loop (`SupervisorRefresher`), `auth_mode` on `ProviderConfig`, `refresh_live_credentials` (`session/mod.rs:2229` — the sibling of `refresh_live_models`, which stays byte-identical) |
-| 2 (T2a, #129) | `f7ddc878` | Key-helper `!command` execution (`provider_auth/key_helper.rs` — no shell, 7-step ordered contract), `$VAR`/`${VAR}` expansion (`provider_auth/headers.rs`), the insecure-HTTP gate, custom headers on the DISCOVERY wire + `refresh_model_metadata` header parity, `execute_helpers` threading through `resolve` |
-| 3 (T2b, #129) | `eb81b107` | **R1 delivered** — custom headers on the COMPLETION wire: `build_client`'s `custom_headers` param, `build_provider_with_headers` (`provider/mod.rs:109`), `provider_headers_for`, `with_custom_headers` on all three wires, both construction sites (`default_build_loop`, `set_model`) |
-| 4 (T3a, #130) | `42f96b3e` | Discovery fallback ladder (`/model/info` → `/v1/models` → `/v1/model/info` → `/health` gate + per-id probe) + conservative multi-deployment grouping (`reduce_litellm_route`, `derive_wire_for_route` — `catalog.rs:1004/:1035`) |
-| 5 (T3b, #131) | `af8d8643` | Per-model wire derivation at the resolve seam, base-URL normalization helper (strip applied, **append deliberately not** — §3), the two vendor quirks (GPT-5.5+ `reasoning_effort`-with-tools suppression; Anthropic prompt caching) |
-| 6 (T4, #128) | `823d7ed3` | Google ADC (`provider_auth/gcloud.rs`) — discovery (env file only), `authorized_user`-only validation, native exchange, 50-minute in-memory cache, **never written to disk** |
-| 7 (T5, #126) | `3123d673` | OAuth 2.1 PKCE + RFC 7591 DCR (`provider_auth/litellm_oauth.rs`), CLI SSO device flow + pasted token (`provider_auth/cli_sso.rs`), the callback fix (constant-time `state` + additive `bind_with`, `mcp/callback.rs:58/:196`), **R8 fixed here** (§2), the login command surface |
-| 8 (T6, #127) | `7ebd3497` | Direct OIDC (`provider_auth/oidc.rs`) — IdP discovery **without gateway headers**, claims validation (iss/aud/azp/exp/nonce/sub), `sub`-consistency-on-refresh, the additive `ProviderCredential::Oidc` variant, three additive `SettingsError` variants |
-| 9 (T7, #132) | `314ab2bf` | Budget/quota polling (`provider_auth/budget.rs`) — `/key/info`, `/v2/user/info`, `/team/info`, `DenialMemory`, `classify_status`, `run_budget_tick` (a BODY the loop calls; no new `tokio::time::interval`), the `ProviderBudgetDto*` DTO + `get_provider_budget` (`commands/settings.rs:519`) |
-| 10 (T8, #126/#127/#132 UI) | `8bac7ed0` | The settings UI — `ProviderAuthSection.tsx` (auth-mode select, Sign-in, device-flow panel, team-choice panel, paste-token, headers/`allowInsecureHttp`/`oidc` editors) + the SettingsPage spend/budget line; **the six command wrappers that make `check-commands.sh` green** |
+| 1 (T1, #125) | PR #144 | Credential store (`provider_auth/store.rs` — `provider-auth.json`, 0600-at-creation, stage-then-rename), the resolution dispatcher (`resolve_bearer` / `resolve_bearer_at`, `provider_auth/mod.rs:88/:112`), the Supervisor refresh loop (`SupervisorRefresher`), `auth_mode` on `ProviderConfig`, `refresh_live_credentials` (`session/mod.rs:2229` — the sibling of `refresh_live_models`, which stays byte-identical) |
+| 2 (T2a, #129) | PR #144 | Key-helper `!command` execution (`provider_auth/key_helper.rs` — no shell, 7-step ordered contract), `$VAR`/`${VAR}` expansion (`provider_auth/headers.rs`), the insecure-HTTP gate, custom headers on the DISCOVERY wire + `refresh_model_metadata` header parity, `execute_helpers` threading through `resolve` |
+| 3 (T2b, #129) | PR #144 | **R1 delivered** — custom headers on the COMPLETION wire: `build_client`'s `custom_headers` param, `build_provider_with_headers` (`provider/mod.rs:109`), `provider_headers_for`, `with_custom_headers` on all three wires, both construction sites (`default_build_loop`, `set_model`) |
+| 4 (T3a, #130) | PR #144 | Discovery fallback ladder (`/model/info` → `/v1/models` → `/v1/model/info` → `/health` gate + per-id probe) + conservative multi-deployment grouping (`reduce_litellm_route`, `derive_wire_for_route` — `catalog.rs:1004/:1035`) |
+| 5 (T3b, #131) | PR #144 | Per-model wire derivation at the resolve seam, base-URL normalization helper (strip applied, **append deliberately not** — §3), the two vendor quirks (GPT-5.5+ `reasoning_effort`-with-tools suppression; Anthropic prompt caching) |
+| 6 (T4, #128) | PR #144 | Google ADC (`provider_auth/gcloud.rs`) — discovery (env file only), `authorized_user`-only validation, native exchange, 50-minute in-memory cache, **never written to disk** |
+| 7 (T5, #126) | PR #144 | OAuth 2.1 PKCE + RFC 7591 DCR (`provider_auth/litellm_oauth.rs`), CLI SSO device flow + pasted token (`provider_auth/cli_sso.rs`), the callback fix (constant-time `state` + additive `bind_with`, `mcp/callback.rs:58/:196`), **R8 fixed here** (§2), the login command surface |
+| 8 (T6, #127) | PR #144 | Direct OIDC (`provider_auth/oidc.rs`) — IdP discovery **without gateway headers**, claims validation (iss/aud/azp/exp/nonce/sub), `sub`-consistency-on-refresh, the additive `ProviderCredential::Oidc` variant, three additive `SettingsError` variants |
+| 9 (T7, #132) | PR #144 | Budget/quota polling (`provider_auth/budget.rs`) — `/key/info`, `/v2/user/info`, `/team/info`, `DenialMemory`, `classify_status`, `run_budget_tick` (a BODY the loop calls; no new `tokio::time::interval`), the `ProviderBudgetDto*` DTO + `get_provider_budget` (`commands/settings.rs:519`) |
+| 10 (T8, #126/#127/#132 UI) | PR #144 | The settings UI — `ProviderAuthSection.tsx` (auth-mode select, Sign-in, device-flow panel, team-choice panel, paste-token, headers/`allowInsecureHttp`/`oidc` editors) + the SettingsPage spend/budget line; **the six command wrappers that make `check-commands.sh` green** |
 
-Final gate at `8bac7ed0`: `cargo test` 2079 / 0 failed / 30 binaries · clippy 0 · fmt clean · `pnpm test`
+Final gate at the branch head (PR #144): `cargo test` 2079 / 0 failed / 30 binaries · clippy 0 · fmt clean · `pnpm test`
 166 files / 3413 passed | 1 skipped · `pnpm build` green · **all ten `scripts` CI jobs PASS**, including
 `check-commands.sh` (52 registered / 51 consumed / 1 cited pre-existing exemption). (The roadmap status file's
 Gate section records an earlier baseline at `5ab3adc5`: 1785 passed / 24 binaries — do not read those as the
@@ -53,13 +54,13 @@ says so). The three rules:
 
 - **An explicit `auth_mode` BEATS an inferred `!`-key prefix (R8, `mod.rs:172`).** The `!`-key helper arm's
   guard is `provider.auth_mode == "api_key" && provider.api_key.starts_with('!')` — narrowed, by T5 at
-  `3123d673`, from the `_`-guard T2a had landed in T1's placeholder slot. Why the narrowing is load-bearing,
+  T5 (PR #144), from the `_`-guard T2a had landed in T1's placeholder slot. Why the narrowing is load-bearing,
   and what the `_`-guard did wrong: a `_`-guard matches ANY `auth_mode`, so a row carrying BOTH a
   `!`-prefixed `api_key` AND `authMode: "oauth"` silently took the key-helper arm and **ignored its stored
   OAuth token**. The R8 fix keeps the interface's documented precedence (explicit mode beats inferred prefix)
   WITHOUT reordering the match (the arm stays in T1's landed slot). Pinned by
   `a_row_with_a_bang_key_and_oauth_mode_serves_the_stored_token` and its helper-side twin, both in
-  `tests/provider_oauth_flow.rs` (confirmed RED before the change). T6 at `7ebd3497` re-pinned the same
+  `tests/provider_oauth_flow.rs` (confirmed RED before the change). T6 (PR #144) re-pinned the same
   precedence for `authMode: "oidc"` and must not re-widen the guard. **Owned consequence:** a row with an
   UNRECOGNISED auth mode + a `!`-key now serves the static key instead of running the helper — the permissive
   boundary's own rule (validate at use); absent `authMode` is unaffected (serde defaults it to `"api_key"`).
@@ -86,7 +87,7 @@ says so). The three rules:
 
 `normalize_wire_base_url(base_url, api)` (`provider/anthropic.rs:102`, re-exported at
 `provider/mod.rs:22`) has TWO halves: a **strip** (for Messages, remove a trailing `/v1`) and an **append**
-(`{root}/v1` for Completions/Responses). T3b at `af8d8643` applied the strip at both construction sites
+(`{root}/v1` for Completions/Responses). T3b (PR #144) applied the strip at both construction sites
 (`build_provider` and `build_provider_with_headers` — `provider/mod.rs:46/:121`) and deliberately left the
 append implemented-and-unit-tested but **unapplied**. That is R9's ruling (interface §10), on the record so
 nobody re-litigates it:
@@ -117,11 +118,11 @@ LiteLLM is a Python FastAPI proxy, so its inbound wire keys are snake_case (`log
 parses the wiremock fixture (if the mock is also snake_case) and silently yields `None` facts — or 400s —
 against a real proxy. This was hit **independently by two waves**:
 
-- **T5 at `3123d673`:** the plan's `rename_all = "camelCase"` on `DeviceSession`/`CliAuthMetadata`
+- **T5 (PR #144):** the plan's `rename_all = "camelCase"` on `DeviceSession`/`CliAuthMetadata`
   contradicted its own §11 primary sources (a Python FastAPI proxy emits `login_id`/`poll_secret`/
   `contract_version`, snake_case) — camelCase would parse the mock and 400 against a real proxy. camelCase
   kept for **our IPC DTOs only**, both pinned.
-- **T7 at `314ab2bf`:** the plan's `camelCase` on `KeyInfoResponse` etc. again — the landed code
+- **T7 (PR #144):** the plan's `camelCase` on `KeyInfoResponse` etc. again — the landed code
   (`budget.rs:218`, on the `KeyInfoResponse` struct) documents it: `max_budget` would only match a
   `maxBudget` key, silently producing `None` facts for a perfectly readable endpoint.
 
@@ -135,7 +136,7 @@ inherits this rule from the two `budget.rs` / `cli_sso.rs` precedents.
 `ProviderCredential` (`provider_auth/store.rs`, `#[serde(tag = "type")]`) is T1's deliberate **compile-error
 extension point**: the `match` in `refresh::refresh_credential` is EXHAUSTIVE by design, so adding a variant
 is a compile error, not a silent no-op — that is T4/T5/T6's extension seam (T6 added `Oidc` this way). The
-cost is real and reaches OUTSIDE the adding task's file set (measured at `7ebd3497`'s changelog entry):
+cost is real and reaches OUTSIDE the adding task's file set (measured at T6's changelog entry, PR #144):
 
 - **~4 irrefutable-`let` bindings** redden: `refresh.rs`'s `let ProviderCredential::OAuth(next) = &refreshed
   else { … }` (a panic-arm, `refresh.rs:1274`) plus 2 in `tests/provider_oauth_flow.rs` (`:329`, `:1153`) —
@@ -161,12 +162,12 @@ A wave is **not** green on AGENTS.md's five commands alone. CI's `scripts` job
 (`check-versions.test.sh`, `check-temp-dir-census.test.sh`, `check-commands.sh --self-test`,
 `compose-updater-manifest.test.sh`, `check-release-signatures.test.sh`, `release-notes.test.sh`).
 
-Honest record of this run: **`check-commands.sh` stayed RED for five waves** (T5 `3123d673` through T7
-`314ab2bf`) because the wave gate omitted the `scripts` job — six registered IPC commands
+Honest record of this run: **`check-commands.sh` stayed RED for five waves** (T5 through
+T7, all PR #144) because the wave gate omitted the `scripts` job — six registered IPC commands
 (`provider_login_oauth`, `provider_login_oidc`, `provider_login_sso_poll`, `provider_login_sso_choose_team`,
 `provider_login_paste_token`, `get_provider_budget`) had no consumer until the frontend half (T8) landed.
 The gate itself was CORRECT (the Rust half shipped in waves 5–7, the frontend half in wave 10). It was fixed
-at `8bac7ed0` by **consuming** the six commands — 52 registered / 51 consumed / 1 cited pre-existing
+at the branch head (PR #144) by **consuming** the six commands — 52 registered / 51 consumed / 1 cited pre-existing
 exemption — script unedited.
 
 **The fix is a consumer, never an `allowlist_entries` exemption** (`scripts/check-commands.sh:71`). An
@@ -223,12 +224,12 @@ by it.
 ## Honest limits
 
 - The roadmap family was consumed as the authority for the rulings (R1–R9, the precedence, the gate finding)
-  and every claim it makes that this file repeats was RE-READ against the tree at `8bac7ed0` — the
+  and every claim it makes that this file repeats was RE-READ against the tree at the branch head (PR #144) — the
   `mod.rs` precedence (`:172`-era guard), the `config.rs:37` doc, the `set_model` re-lookup
   (`loop.rs:661`), the snake_case structs (`budget.rs`, `cli_sso.rs`), the `let … else` binding sites, the
   `check-commands.sh` allowlist contract, and the CI `scripts` job. Where tree and record disagreed the tree
   won; no discrepancy was found.
-- The gate numbers are `8bac7ed0`'s, re-measured by the run (final row of the status file); the `5ab3adc5`
+- The gate numbers are the branch head's (PR #144), re-measured by the run (final row of the status file); the `5ab3adc5`
   baseline is quoted as historical.
 - Nothing here was executed for this record: no `cargo`, no `pnpm`, no shell script ran. Test names and
   line numbers are read as source, not run.
