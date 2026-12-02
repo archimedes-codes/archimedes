@@ -234,8 +234,8 @@ TWO numbers are each used by two files. `0086`:
 `0086-two-stage-async-session-titling-with-wire-isolation.md`. `0121`:
 `0121-periodic-update-checks-and-github-release-notes.md` and
 `0121-a-search-provider-is-host-tool-territory-and-the-search-providers-seam-is-rejected.md`.
-Measured at `9cb94746`: `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` prints `0086`, and
-the directory held 81 files under 80 distinct numbers. Re-measured at `f1b0cbdd`: the same command prints
+Measured on 2026-11-02: `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` prints `0086`, and
+the directory held 81 files under 80 distinct numbers. Re-measured on 2026-12-01: the same command prints
 `0086` **and** `0121`, and the directory holds 117 files under 115 distinct numbers. `0121` reached `main`
 twice over, on two branches (`ec5f4f37`, `4fa1a9f3`), so a `git log --oneline` glance names neither as the
 commit that landed it. But the instrument is what matters, because **a plan that names the next number is

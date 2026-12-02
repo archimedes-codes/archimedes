@@ -52,7 +52,7 @@ Two rules apply to every entry here:
   real-worker permission test. When a red appears at a commit whose diff cannot reach the failing test,
   that is the proof, and the check is one command (`git show --stat --format="" <sha>`), so run it before
   reading the assertion. The `ad86d157` case was additionally proven by tree-identity: its tree is
-  byte-identical to `c22936db`, which had already passed all three OS legs on BOTH its `push` and
+  byte-identical to PR #200's head, which had already passed all three OS legs on BOTH its `push` and
   `pull_request` runs. **`gh run rerun <id> --failed` went green on the first attempt both times.**
   Unlike the bullet above, this one did NOT co-occur with the temp-dir census guard (`grep -c` over the
   failed log printed `0`), so a red here is one incident and nothing else needs explaining.
@@ -282,8 +282,9 @@ Two rules apply to every entry here:
   `every row declares its own id and its own CSS file`,
   `grades every shipped Palette clean, so the harness is not simply broken`, and
   `grades every graded text token in every Palette — a Palette cannot shrink the set`.
-  **Every `path:NNN` below is dated provenance, not a match key** — measured at `61c2e19d`, where every
-  one of them resolves (and still resolving at the tree this entry was written in). Rule #2 above is the
+  **Every `path:NNN` below is dated provenance, not a match key** — measured on
+  `feature/tool-registration` (PR #225) on 2026-11-27, where every one of them resolves (and still
+  resolving at the tree this entry was written in). Rule #2 above is the
   one that governs: the four NAMES are how you match this flake, and the line numbers are the part that
   moves.
   **THE TELL, which is cheap and recognisable: all four fail with the SAME message, and it names
@@ -341,24 +342,26 @@ Two rules apply to every entry here:
   and an extra `guardprobe` id passes both by design — `:239-248` records that the
   directory-may-exceed-registry direction was deliberately removed, so a surplus row is legal. Four CSS
   readers, four failures. That is the shape, not a coincidence.
-  **Evidence: one observation, LOCAL, at `61c2e19d` on 2026-11-27** (the integrated tree of
-  `feature/tool-registration`, a merge commit — so read its diff against BOTH parents, not with a bare
+  **Evidence: one observation, LOCAL, on `feature/tool-registration` (PR #225) on 2026-11-27** (the
+  integrated tree of that branch, a merge commit — so read its diff against BOTH parents, not with a bare
   `git show --stat`, which on a merge lists only what differs from every parent and here printed a
   single file). `pnpm test` reported `Test Files 1 failed (220) / Tests 4 failed | 5285 passed |
   1 skipped`, and those four tests were the only failures. An **immediate re-run of the same command on
   the same commit** reported `Test Files 220 passed (220)` with **zero** occurrences of the string
   `guardprobe` in the output. **The re-run-green conclusion is sound rather than a coin flip, and the
-  check is the one this file's header prescribes:** the union of `61c2e19d`'s two parent diffs is seven
+  check is the one this file's header prescribes:** the union of that merge's two parent diffs is seven
   files — `src/components/settings/McpSection.tsx`, `McpSection.test.tsx`,
   `src-tauri/src/commands/settings.rs`, `scripts/file-size-baseline.txt`,
   `docs/features/mcp-known-gaps.md`, `CONTEXT.md`, and the new
   `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md`
-  — and **none of them is reachable from palette code**: `git diff --name-only main...61c2e19d |
-  grep -ciE 'palette|src/styles'` → `0`, and `git diff main...61c2e19d | grep -icE
-  'palette|guardprobe'` → `0`, i.e. the word does not appear anywhere in the diff text. A diff with
-  zero palette references cannot change what discovery enumerates. Per the file's own squash-orphan
-  rule, prefer the run's own output over this SHA once the branch squash-merges: `61c2e19d` is an
-  ancestor of `feature/tool-registration`'s HEAD today, but it will not survive the merge.
+  — and **none of them is reachable from palette code**. That was measured, not asserted, and the two
+  counts are the record: matching the seven changed paths against `palette|src/styles` returned **`0`**,
+  and matching the whole diff text against `palette|guardprobe` returned **`0`** too, i.e. the word does
+  not appear anywhere in the diff. A diff with zero palette references cannot change what discovery
+  enumerates. Per the file's own squash-orphan rule, the run's own output above is the record, not the
+  tree it ran in: that merge was an ancestor of `feature/tool-registration`'s HEAD when this was written
+  and did not survive the squash-merge, so the diff it names is reachable here only through a ref a fresh
+  clone does not fetch.
   **Re-run before investigating, and name the tell out loud so nobody re-derives the race.** Then do
   not treat this as a drive-by: unlike the load entries above there IS a real defect here, it is just
   not in the tests — closing it means the file-set change described above across the ten files, which
