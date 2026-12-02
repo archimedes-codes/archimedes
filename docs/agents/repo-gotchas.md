@@ -169,6 +169,50 @@ These are properties of the repo, not of any branch:
   behaviour — so to falsify a source-text lint, hoist a value into a local rather than deleting it
   (a non-compiling mutation never reaches the lint: two attempts died as `E0433`/`E0425` first).
   Aim at least one break at each NEW assert, not only the thing you already know about.
+- **`CARGO_TARGET_DIR` pointed at another checkout's `target/` breaks the `fake_worker` fixture and
+  the red reads like a regression in your code.** `AGENTS.md` says a second cold Rust build in a
+  sibling worktree is not affordable here (`target/` is ~150 G), and that pressure is exactly what
+  makes a run export `CARGO_TARGET_DIR=<primary>/target` before testing in a worktree. Result
+  measured on this branch: **46 `src-tauri` tests red** with
+  `spawn the session's Worker: worker error: io: spawn the worker: No such file or directory
+  (os error 2)`, and nothing in the message names the target directory or the env var.
+  **The mechanism is a COMPILE-time path, so a redirected build cannot populate it.** Three
+  resolvers spell it out: `agent/session/tests/mod.rs:296-301`,
+  `commands/tasks/tests/archive.rs:73-78`, `commands/tasks/tests/seed.rs:66-71` — each is
+  `PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent()…join("target/debug/fake_worker")`.
+  `env!` bakes the COMPILING checkout's own manifest dir into the binary, `.parent()` is that
+  checkout's repo root, so the fixture path always names *that tree's* `target/debug/` while the
+  redirected build writes the binary into the OTHER tree's. **41 tests actually reach a spawn**
+  (35 in `session/tests/mod.rs`, 6 in `tasks/tests/archive.rs`; a grep counts 83+11+4 tests in
+  those files, most of which never build a `WorkerManager`, so quote 41, not the file totals). The
+  seven INTEGRATION tests (`tests/{worker_stderr,harness_dispatch_native,
+  harness_loop_subagents_db,harness_subagent_dispatch,harness_subagent_worker,ipc,session_native}.rs`)
+  are immune, and the reason is the fix: `env!("CARGO_BIN_EXE_fake_worker")` asks CARGO for the
+  path instead of reconstructing it — which is exactly what the crate extraction's "S3 Step A-bis"
+  note at `tests/harness_loop_subagents_db.rs:32-36` records for the same class of ENOENT (there,
+  a single `.parent()` from `crates/` yielded `crates/target/debug/fake_worker`). The lib-side
+  resolvers are the ones left unconverted.
+  **The discriminator: it is `ENOENT` from a SPAWN, not an assertion failure.** `cargo test --lib
+  <one of those tests>` reproduces it while `cargo build --all-targets` in the redirected dir
+  SUCCEEDS — a green build plus dozens of spawn-ENOENT failures at once is the harness, not the
+  code. Do not start by reading the diff.
+  **The fix, and what was actually measured.** Run without `CARGO_TARGET_DIR` so the worktree
+  builds its own, or symlink the worktree's `target` at the primary's —
+  `ln -s <primary>/target <worktree>/target` — which is what made the suite pass on this branch
+  (this worktree's `target` IS that symlink; the `env!`-derived path resolves through it and the
+  fixture is found). A plain linked worktree running plain `cargo test` is unaffected: cargo
+  creates `<worktree>/target/` and builds the fixture there. **Measured on this machine:** the
+  46-red failure, and the symlink making it green. **Not measured:** a third layout — nobody
+  tested, for example, a worktree with no `target/` and no symlink while `CARGO_TARGET_DIR` points
+  elsewhere, so do not extend this bullet to a configuration nobody here ran.
+  **And the same error string has an unrelated second cause, so the string alone does not pick the
+  diagnosis.** `commands/key_focus.rs` documents it on `worker_program_from`: `tauri dev` poisons
+  `current_exe()` — cargo unlinks and re-links `target/debug/archimedes` under the running app, the
+  kernel appends `" (deleted)"` to what `/proc/self/exe` reads back, and `execve` on that string
+  fails `ENOENT` with the SAME message. The two are told apart by where they appear: the
+  `CARGO_TARGET_DIR` shape is dozens of `cargo test` failures at once, the `key_focus` shape is a
+  running app whose every Session dies after a Rust edit. `key_focus.rs` carries the runtime half;
+  this bullet is the test-harness half.
 - **Do not `git add -f` a file under `docs/roadmap/` to get it into a sibling worktree — `cp` it there.**
   The directory is gitignored (`.gitignore:36`, the `docs/roadmap/` entry — locate by that string,
   the number moves whenever a rule is added above it) and plan families are working memory: they belong
@@ -231,6 +275,39 @@ These are properties of the repo, not of any branch:
   reads that directory. The proof is the directory count and the presence of the
   files that must survive. (The one doc-scanning test is
   `src/lib/subagentSheetLayout.test.ts`, and it reads `docs/features/`.)
+- **A bare ` #<digit>` inside a `docs/features/` front-matter VALUE silently truncates that
+  field, and it is the SILENT half of the bullet above.** ` #` opens a YAML comment inside a
+  plain scalar, so there is no `ParserError`, the file still loads, and the value is simply cut
+  at the space — the field you just spent the edit writing is gone and every instrument reports
+  success. Measured in a throwaway file under `/tmp` (not by editing repo front-matter): a
+  105-char `verified-by` reading `Human review of PR #123 plus a full local suite run …` parses
+  to the 18 chars `Human review of PR`, and the same line with the corpus's parenthesised
+  `(#123)` form parses at its full 96. **The rule: inside front-matter use `(#123)`; put a bare
+  `PR #123` in the BODY, never in a front-matter value** — which is already the corpus's habit
+  (27 `(#NNN)` forms inside `docs/features/` front-matter as measured on this tree). And when a
+  docs edit touches front-matter, **compare the field's length before and after**; a value that
+  got shorter than the text you typed is the bug.
+  **During this sweep three files lost their `verified-by` value this way and the run caught it
+  by exactly that comparison — HEAD-vs-worktree front-matter length after each edit.** The run
+  recorded drops of 4,672 → 73 and 8,798 → 139 and a third of similar shape; those intermediate
+  trees were repaired before committing, so **they are not reproducible from git history** — what
+  survives is the run's detection method and the mechanism, which is reproducible and is stated
+  above. Do not go looking in `git log` for those two figures.
+  **Do not read every short `verified-by` as your doing: diff against HEAD.** Measured at `HEAD`
+  on this tree, **11 of the 34 files in `docs/features/` carry a `verified-by` that parses CLEANLY
+  and is ALREADY truncated** — the worst are `image-attachments.md`, `model-selection.md` and
+  `thinking-display.md`, whose 117-, 1,899- and 92-char values all parse to the **2 chars `PR`**,
+  because their baseline text opens `verified-by: PR #4 (squash-merged to main as …)`. Those are
+  pre-existing, present at `main` at the same lengths, and none of them is yours. Note the
+  interaction with the bullet above, because the two are one trap with two faces: a file whose
+  multi-line value is missing its `|`/`>` indicator CANNOT truncate silently — it raises the
+  `ParserError` and fails loudly — so the silent class is precisely the files that parse clean,
+  and the 11 above are all in that class.
+  The re-runnable check (prints both lengths, so a drop is visible without a YAML parser):
+  `for f in docs/features/*.md; do awk '/^---$/{n++; next} n==1 && /^verified-by:/ {
+  sub(/^verified-by:[ \t]*/,""); v=$0; p=index(v," #"); printf "%-58s raw=%-6d yaml=%d\n",
+  FILENAME, length(v), (p?p-1:length(v)) }' "$f"; done | sort -t= -k2 -rn` — run it at `HEAD`
+  first and keep that output, then run it in the worktree and diff the two.
 
 ## ADR numbers collide on disk
 
