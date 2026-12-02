@@ -220,7 +220,7 @@ const cards = (spacePath: string): StageWithTasks[] =>
     : board([stage("backlog", { spacePath: OTHER }), []]);
 
 /** The outcome `moveTask` answers with when nothing needs saying. */
-const quiet: MoveTaskOutcome = { onEnter: "none", boostNote: null, archived: false };
+const quiet: MoveTaskOutcome = { onEnter: "none", boostNote: null, boostError: null, archived: false };
 
 /** Flush the fire-and-forget IPC chain of a `reorderWithinStage` call. That
  *  action returns `void` (a reorder has no UI to await it — the optimistic slice
@@ -462,7 +462,7 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
     // no-op. The card moved; the boost did not fire. Swallowing the note here is
     // the silent-green case, so the store must hold it for the board to render.
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact", boostNote: "no live session to compact", archived: false,
+      onEnter: "compact", boostNote: "no live session to compact", boostError: null, archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     // The move landed…
@@ -472,15 +472,15 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
   });
 
   it("holds no note when the outcome's `boostNote` is null (no phantom warning)", async () => {
-    vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+    vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBeUndefined();
   });
 
   it("replaces an older note rather than stacking warnings per Space", async () => {
     vi.mocked(moveTask)
-      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "first", archived: false })
-      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "second", archived: false });
+      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "first", boostError: null, archived: false })
+      .mockResolvedValueOnce({ onEnter: "compact", boostNote: "second", boostError: null, archived: false });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     await useTasks.getState().moveTask(SPACE, "t2", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBe("second");
@@ -499,7 +499,7 @@ describe("useTasks.moveTask (the cross-column drag verb)", () => {
 
   it("clears the note on dismiss (a read warning must be puttable away)", async () => {
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact", boostNote: "no live session to compact", archived: false,
+      onEnter: "compact", boostNote: "no live session to compact", boostError: null, archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     expect(useTasks.getState().boostNotes[SPACE]).toBeTruthy();
@@ -1341,7 +1341,7 @@ describe("useTasks.reset — the store-owned half of isolation", () => {
     vi.mocked(getBoard).mockResolvedValue(cards(SPACE));
     await useTasks.getState().load(SPACE);
     vi.mocked(moveTask).mockResolvedValue({
-      onEnter: "compact", boostNote: "no live session to compact", archived: false,
+      onEnter: "compact", boostNote: "no live session to compact", boostError: null, archived: false,
     });
     await useTasks.getState().moveTask(SPACE, "t1", "doing");
     useTasks.setState({ error: "boom" });

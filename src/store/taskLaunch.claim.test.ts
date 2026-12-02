@@ -256,7 +256,7 @@ beforeEach(() => {
   // a case that installs a one-shot rejection must not decide what THIS case answers.
   vi.mocked(startTaskSession).mockResolvedValue(info());
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
   vi.mocked(taskNumbers).mockResolvedValue([]);
   vi.mocked(workflowAdvanceAdvice).mockResolvedValue(UNCLAIMED);
   vi.mocked(getTask).mockResolvedValue(taskRow());

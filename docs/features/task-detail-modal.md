@@ -157,7 +157,12 @@ and written the sentence to its `error` cell. The dialog then shows that sentenc
 under the control, and the control shows the original Stage again.
 
 A `boostNote` (a warning, not a failure: the card moved, but a `compact` column with no live Session
-compacted nothing) renders as a `role="status"` line, `data-testid="move-note"`, in the Properties column.
+compacted nothing) renders as a `role="status"` line, `data-testid="move-note"`, in the Properties column,
+in NEUTRAL ink (`text-foreground`). It is not an attention state — the drag succeeded — so it wears no
+amber, and this sentence is the record of why: `move-note` carries no "not an alert" comment of its own at
+the site, and its `role="status"` is pinned by `tasks/TaskDetailProperties.test.tsx`, which also pins the
+ink. The OTHER boost arm is not a note: a `boostError` (the destination's boost could not even be
+requested) renders instead as the `role="alert"` line above, in `text-destructive` — a failure, announced.
 
 With no Space the Stage control is disabled.
 

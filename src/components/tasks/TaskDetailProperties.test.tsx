@@ -153,6 +153,20 @@ describe("TaskDetailProperties — Stage", () => {
     const note = screen.getByTestId("move-note");
     expect(note.getAttribute("role")).toBe("status");
     expect(note.textContent).toBe("No live session to compact.");
+    // THE INK. A `boostNote` is a SUCCESS with a caveat — the card moved — so it is
+    // not an attention state and wears neutral ink. No gate in the repo reads a
+    // class for meaning (`docs/css-theme-tokens.md`), so this line is the only thing
+    // that can tell amber from foreground here.
+    const noteTokens = (note.getAttribute("class") ?? "").split(/\s+/);
+    expect(noteTokens).toContain("text-foreground");
+    expect(noteTokens).not.toContain("text-warning");
+    // THE BELL GUARD LIVES NEXT DOOR, and it is the test that fires if the token
+    // above is widened into it: `a ready claim with no live status shows the
+    // BellRing glyph in text-warning, and not text-success` asserts `text-warning`
+    // on `property-ready-glyph`, and that glyph is a genuine attention state — a
+    // person is needed NOW. Both inks live in this one production file, which is why
+    // the two cases are deliberately in the same file: delete the bell's token and
+    // that case reddens, widen the note's and this one does.
   });
 });
 

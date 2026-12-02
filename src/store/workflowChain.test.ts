@@ -388,7 +388,7 @@ beforeEach(() => {
   ]);
   vi.mocked(startTaskSession).mockResolvedValue(info());
   vi.mocked(sendPrompt).mockResolvedValue("end_turn");
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
   vi.mocked(taskNumbers).mockResolvedValue([]);
   vi.mocked(workflowRunClose).mockResolvedValue(undefined);
   // The decider's answer for this test — and a DEDUPE, not a constant.

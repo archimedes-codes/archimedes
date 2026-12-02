@@ -171,7 +171,7 @@ beforeEach(() => {
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
 
   vi.mocked(editTask).mockImplementation(async (id, title, body, specPath) =>
     taskRow({
@@ -433,7 +433,7 @@ describe("TaskDetailDialog — Stage switching", () => {
     seedBoard(taskRow(), [column("doing", "In Progress")]);
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
-      boostNote: "No live session",
+      boostNote: "No live session", boostError: null,
       archived: false,
     });
     renderHarness();

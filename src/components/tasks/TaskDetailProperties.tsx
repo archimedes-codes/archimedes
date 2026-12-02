@@ -97,7 +97,7 @@ export function TaskDetailProperties({
         </Select>
         <IpcErrorLine error={moveError} />
         {moveNote !== null && (
-          <div role="status" data-testid="move-note" className="text-ui-sm text-warning">
+          <div role="status" data-testid="move-note" className="text-ui-sm text-foreground">
             {moveNote}
           </div>
         )}

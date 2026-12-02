@@ -30,7 +30,7 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  *   `--color-destructive` #ff5c5c 3.99 on #363636 (default dark's `secondary`/`tag`/`menu-hover`)
  *
  * All four are consumed as TEXT. Census, re-measured: `text-destructive` 28,
- * `text-warning` 22, `text-success` 14, `text-caution` 1 — over `src/components` +
+ * `text-warning` 19, `text-success` 14, `text-caution` 1 — over `src/components` +
  * `src/lib`, which is THIS FILE'S scope and deliberately NOT the scope the census
  * `docs/features/palettes.md` publishes over `src/components/` + `App.tsx`. That
  * doc STATES 31 for `text-destructive` (its :116); its scope READS 21 under the
@@ -39,7 +39,7 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  * taken with a looser instrument — dated evidence, not a figure to overwrite, and
  * correcting it is that doc's own card.
  * Those are OCCURRENCES, not files: the same instrument run with `-l` instead of
- * `-oh` gives 15 / 14 / 8 / 1 files for the same four tokens in the same order, so
+ * `-oh` gives 15 / 12 / 8 / 1 files for the same four tokens in the same order, so
  * a reader must not read 28 as the size of a codebase surface. The instrument,
  * stated because the numbers above are unreadable without it:
  * `find src/components src/lib -name '*.ts*' -not -name '*.test.*' | grep -v`
@@ -67,10 +67,17 @@ import { SURFACE_TOKEN_PATTERN, type PaletteSpec } from "../paletteSpec";
  * exactly that at `ffd79a9b`, the tree that wrote it (without the exclusion that
  * tree reads 93 / 32 / 25 / 5), and it reproduces again at `39138adc`, where the
  * directory does not yet exist. Both read 28 / 15 / 11 / 1 under the primary
- * instrument, so per token against today's 28 / 22 / 14 / 1: `text-destructive`
+ * instrument, so per token against today's 28 / 19 / 14 / 1: `text-destructive`
  * 28 then and 28 now — its whole 82 → 28 gap is instrument, ZERO code change —
- * while `text-warning` is the token that genuinely moved in code, 15 to 22, with
- * `text-success` 11 to 14 and `text-caution` 1 to 1. So the gap is one cause per
+ * while `text-warning` is the token that genuinely moved in code, 15 to 19, with
+ * `text-success` 11 to 14 and `text-caution` 1 to 1. The 19 is NOT a rise from
+ * those 15 uninterrupted: the peak was 22, and three of those occurrences were the
+ * three board notes (`TasksBoard` `boost-note`, `TaskDetailDialog` `launch-note`,
+ * `tasks/TaskDetailProperties` `move-note`), which turned out to be SUCCESS states
+ * wearing attention ink and were moved to `text-foreground` — the failure arm of
+ * the boost kept alarm ink, so this is a correction and not a reduction of the
+ * token. Stamped here because the figure is otherwise unreadable against the 22
+ * this file carried until that change. So the gap is one cause per
  * token and not a subtraction, and the claim the argument below rests on survives
  * it: `text-destructive` leads each variant at either stamp, so the number was
  * the thing that was wrong.
@@ -286,7 +293,7 @@ export const spec: PaletteSpec = {
       // Every one of these is a RECORDED WALL, not a fixed defect. Grading the
       // Default palette the way Dracula is graded found that all four status hues
       // fail the 4.5 text minimum somewhere in the LIGHT reading, and all four are
-      // consumed as text (`text-destructive` 28, `text-warning` 22, `text-success`
+      // consumed as text (`text-destructive` 28, `text-warning` 19, `text-success`
       // 14, `text-caution` 1 OCCURRENCES across `src/components` + `src/lib` —
       // the census instrument is stated in full on this file's header block, which
       // is boundary-exact, excludes tests and excludes `src/lib/palettes/` so a
@@ -302,7 +309,7 @@ export const spec: PaletteSpec = {
         "color-warning": {
           floor: 2.6,
           reason:
-            "worst resting reading: #e07b00 is 2.63 on the #f0f0f0 tooltip/menu-hover band (2.82 on the #f8f8f8 page, 3.00 on white). `text-warning` is read as text 22 times — OCCURRENCES, not files (file counts are on this file's header block, along with the instrument, which is boundary-exact and excludes `src/lib/palettes/` so this sentence is not in its own count).",
+            "worst resting reading: #e07b00 is 2.63 on the #f0f0f0 tooltip/menu-hover band (2.82 on the #f8f8f8 page, 3.00 on white). `text-warning` is read as text 19 times — OCCURRENCES, not files (file counts are on this file's header block, along with the instrument, which is boundary-exact and excludes `src/lib/palettes/` so this sentence is not in its own count).",
           expiresAt: 4.5,
         },
         "color-success": {

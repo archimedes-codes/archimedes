@@ -133,6 +133,22 @@ export default function TaskDetailDialog({
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [specError, setSpecError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  // THE BOOST'S FAILURE, CAPTURED LOCALLY — and NOT read from the store like
+  // `boostNote` is below. `boostErrors` is keyed PER SPACE and survives across moves,
+  // so a store read here would show card A's transport failure inside card B's
+  // Properties column; escalating a stale, misattributed sentence to `role="alert"`
+  // makes a screen reader announce a failure for a card the person is not moving. So
+  // it is captured at the instant the move completes (the pattern `note`/`setNote`
+  // above uses for the launch note) and it therefore describes THIS card's move.
+  //
+  // HOW LONG IT LIVES is a modal fact: this state outlives the move and lives as long
+  // as the dialog is mounted, which is correct TODAY because the dialog is modal —
+  // `detailCard` is not `key`-ed and the dialog unmounts only when `detailCard` becomes
+  // `undefined` (which a reload dropping the card also causes), so a person cannot
+  // switch cards underneath it. If this dialog ever stops being modal, THIS state has
+  // to be reset on card change, or it reintroduces exactly the misattribution the local
+  // capture exists to prevent.
+  const [moveBoostError, setMoveBoostError] = useState<string | null>(null);
 
   // THE STORE READS, all in this file (ADR 0074). The prop is authoritative for which
   // Space the card belongs to; `task.spacePath` is the fallback for a null prop.
@@ -142,6 +158,12 @@ export default function TaskDetailDialog({
   const boostNote = useTasks((state) =>
     spacePath ? (state.boostNotes[spacePath] ?? null) : null,
   );
+  // A KNOWN PRE-EXISTING LIMIT, deliberately NOT fixed here, recorded so the next
+  // reader does not "discover" it as a bug in this change: `boostNotes` is keyed PER
+  // SPACE, so this read can surface a stale NOTE on a card the person never moved.
+  // That is today's behaviour and it is neutral prose rather than an alert, which is
+  // why it tolerates the staleness the `moveBoostError` above cannot; re-keying the
+  // note per card is a separate card.
 
   // The artifact reader (ADR 0114). Mounted once here; the tab strip and the pane read
   // the same selection. The store action is passed in, never selected in the hook.
@@ -264,9 +286,18 @@ export default function TaskDetailDialog({
   const moveStage = async (slug: string): Promise<void> => {
     if (spacePath === null) return;
     setMoveError(null);
+    setMoveBoostError(null);
     const landed = await moveTask(spacePath, task.id, slug);
     if (landed !== slug) {
       setMoveError(useTasks.getState().error ?? "Could not move this task.");
+    } else {
+      // Captured NOW, while it still describes THIS card's move. Task 2's optimistic
+      // clear has already wiped the previous move's error, so this is this move's or
+      // nothing. Within one move the two arms are exclusive — a refused move returns
+      // `Err` from `move_task` before any boost runs (the DB refuses before the write),
+      // so `moveError` and `moveBoostError` never both speak and the `??` at the prop
+      // below cannot hide one behind the other.
+      setMoveBoostError(useTasks.getState().boostErrors[spacePath] ?? null);
     }
   };
 
@@ -506,7 +537,11 @@ export default function TaskDetailDialog({
               onMoveStage={moveStage}
               onSaveSpecPath={saveSpecPath}
               onEditingChange={setSpecEditing}
-              moveError={moveError}
+              // ONE prop and NO new prop: `TaskDetailProperties` already renders its
+              // `moveError` as an `IpcErrorLine`, which is exactly the surface the boost's
+              // failure needs. The two are mutually exclusive within one move, so `??`
+              // selects rather than hides.
+              moveError={moveError ?? moveBoostError}
               moveNote={boostNote}
               specError={specError}
             />
@@ -514,12 +549,15 @@ export default function TaskDetailDialog({
         </div>
 
         {/* A WARNING, not a failure. Outside `detail-scroll`, directly above the footer. Not
-            an `IpcErrorLine`: that is `role="alert"`, and a successful launch is not an alert. */}
+            an `IpcErrorLine`: that is `role="alert"`, and a successful launch is not an alert.
+            The INK is neutral (`text-foreground`) for the same reason the role is not `alert`:
+            the note is not an attention state — the Session started, only the card's move was
+            skipped — so it must not wear the amber the app reserves for "a person is needed". */}
         {(note !== null || error !== null) && (
           <div className="flex shrink-0 flex-col gap-1">
             {note !== null && (
               <div
-                className="shrink-0 text-ui-sm text-warning"
+                className="shrink-0 text-ui-sm text-foreground"
                 data-testid="launch-note"
                 role="status"
               >

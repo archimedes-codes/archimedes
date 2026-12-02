@@ -103,7 +103,7 @@ function column(slug: string, tasks: TaskRow[] = []): StageWithTasks {
   };
 }
 
-/** A `BoardSlice` this verb can drive: the three fields it is allowed to write, and
+/** A `BoardSlice` this verb can drive: the four fields it is allowed to write, and
  *  nothing else. `set` accepts both shapes zustand's `setState` takes (an object and a
  *  updater function) because the verb uses both. */
 function makeSlice(initial: Partial<BoardSlice> = {}): {
@@ -114,6 +114,7 @@ function makeSlice(initial: Partial<BoardSlice> = {}): {
   let state: BoardSlice = {
     boardsBySpace: {},
     boostNotes: {},
+    boostErrors: {},
     error: null,
     ...initial,
   };
@@ -167,7 +168,7 @@ const macrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resol
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
   // The sidebar refresh's read. Defaulted to EMPTY rather than rejected: the cases
   // that do not archive anything must not be able to fail on it, and a bare `vi.fn()`
   // would resolve `undefined` into `mergeArchivedRows` — a crash, not a no-op.
@@ -220,7 +221,7 @@ describe("moveTaskVerb — the slice-free arm (NO_BOARD, D19)", () => {
     // failure the caller already received as a `null`.
     const accepted = makeSlice();
     await move(accepted, NO_BOARD);
-    expect(accepted.slice()).toEqual({ boardsBySpace: {}, boostNotes: {}, error: null });
+    expect(accepted.slice()).toEqual({ boardsBySpace: {}, boostNotes: {}, boostErrors: {}, error: null });
 
     vi.mocked(moveTask).mockRejectedValue({ kind: "command", message: "move refused" });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -229,7 +230,7 @@ describe("moveTaskVerb — the slice-free arm (NO_BOARD, D19)", () => {
       await move(refused, NO_BOARD);
       // Not even a `boardsBySpace` KEY for the Space — an entry holding `undefined` is a
       // different answer from "never loaded", and the whole slice contract reads absence.
-      expect(refused.slice()).toEqual({ boardsBySpace: {}, boostNotes: {}, error: null });
+      expect(refused.slice()).toEqual({ boardsBySpace: {}, boostNotes: {}, boostErrors: {}, error: null });
     } finally {
       consoleError.mockRestore();
     }
@@ -242,7 +243,7 @@ describe("moveTaskVerb — the slice-free arm (NO_BOARD, D19)", () => {
     // refusal, or a `compact` column would close every chain that enters it.
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
-      boostNote: "no live Session to compact",
+      boostNote: "no live Session to compact", boostError: null,
       archived: false,
     });
     const store = makeSlice();
@@ -314,6 +315,114 @@ describe("moveTaskVerb — the board-required arm (every existing caller)", () =
   });
 });
 
+describe("moveTaskVerb — the boost's FAILURE field (per-Space `boostErrors`)", () => {
+  it("holds a `boostError` in its OWN map, leaving `boostNotes` empty", async () => {
+    // The two fields must not share a band. `boostNote` says "nothing to do" and renders
+    // as advice; `boostError` says "the boost could not be requested" and renders as a
+    // failure. One map would force the component to guess which ink a sentence wants,
+    // which is how a refusal ends up styled as a hint.
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "compact",
+      boostNote: null,
+      boostError: "no live session to reach",
+      archived: false,
+    });
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    expect(store.slice().boostErrors[SPACE]).toBe("no live session to reach");
+    expect(store.slice().boostNotes).toEqual({});
+  });
+
+  it("keeps a `boostNote` and a `boostError` apart when one move returns both", async () => {
+    // Both arms of the boost CAN answer together (Rust returns two `Option`s), and each
+    // belongs in its own map. Asserting the pair pins the write against a future edit that
+    // routes both through one key as a "simplification".
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "compact",
+      boostNote: "nothing to compact",
+      boostError: "the boost could not be requested",
+      archived: false,
+    });
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    expect(store.slice().boostNotes[SPACE]).toBe("nothing to compact");
+    expect(store.slice().boostErrors[SPACE]).toBe("the boost could not be requested");
+  });
+
+  it("a fresh move clears BOTH maps and the previous `error`", async () => {
+    // The optimistic clear already existed for `boostNotes` for one reason: an old note
+    // describes a DIFFERENT drop. The same argument binds `boostErrors` — and binds
+    // `error` harder, because a stale red line above a drag that succeeded is the exact
+    // silent-green inversion this repo keeps paying to close.
+    const store = makeSlice({
+      boardsBySpace: { [SPACE]: loadedBoard() },
+      boostNotes: { [SPACE]: "an older warning" },
+      boostErrors: { [SPACE]: "an older failure" },
+      error: "an older error line",
+    });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    expect(store.slice().boostNotes).toEqual({});
+    expect(store.slice().boostErrors).toEqual({});
+    expect(store.slice().error).toBeNull();
+  });
+
+  it("a `boostError` does not fail the move (the card moved either way)", async () => {
+    // The failure is the BOOST's and not the MOVE's: the card changed columns in one
+    // committed transaction, and treating a boost refusal as a rejection would revert a
+    // paint that is true and answer `null`, which the chain turns into a `launch_refused`
+    // on a move that happened.
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "compact",
+      boostNote: null,
+      boostError: "no live session to reach",
+      archived: false,
+    });
+    const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
+    expect(store.slice().error).toBeNull();
+    const columns = store.slice().boardsBySpace[SPACE]!;
+    expect(columns.find((c) => c.stage.slug === "implement")?.tasks.map((t) => t.task.id)).toContain(
+      "tsk_1",
+    );
+  });
+
+  it("the REAL store holds the failure map, and one dismiss puts away both bands", async () => {
+    // Drives `useTasks` and not the hand-rolled slice, because the two halves pinned here
+    // live in `tasks.ts`: the initial state must HOLD `boostErrors` (a missing key makes
+    // the optimistic clear evaluate `in undefined` and throw), and `dismissBoostNote`
+    // must clear BOTH maps — one button, both sentences.
+    resetStores();
+    useTasks.setState({ boardsBySpace: { [SPACE]: loadedBoard() } });
+    vi.mocked(moveTask).mockResolvedValue({
+      onEnter: "compact",
+      boostNote: "nothing to compact",
+      boostError: "the boost could not be requested",
+      archived: false,
+    });
+    await useTasks.getState().moveTask(SPACE, "tsk_1", "implement");
+    expect(useTasks.getState().boostNotes[SPACE]).toBe("nothing to compact");
+    expect(useTasks.getState().boostErrors[SPACE]).toBe("the boost could not be requested");
+
+    useTasks.getState().dismissBoostNote(SPACE);
+    expect(useTasks.getState().boostNotes).toEqual({});
+    expect(useTasks.getState().boostErrors).toEqual({});
+  });
+
+  it("dismisses a Space holding ONLY a `boostError` (the early return must not skip it)", async () => {
+    // The hazard the old shape carried: the guard read `boostNotes` alone, so a Space whose
+    // ONLY sentence was a failure could never be dismissed and its red line stayed up
+    // forever. Both maps are checked now, and a Space holding neither stays a no-op.
+    resetStores();
+    useTasks.setState({
+      boardsBySpace: { [SPACE]: loadedBoard() },
+      boostErrors: { [SPACE]: "the boost could not be requested" },
+    });
+    useTasks.getState().dismissBoostNote(SPACE);
+    expect(useTasks.getState().boostErrors).toEqual({});
+    expect(useTasks.getState().boostNotes).toEqual({});
+  });
+});
+
 describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0124)", () => {
   // The Rust cascade flags every Session linked to an archived card and closes the
   // live ones; the store's row lists were never told. `moveTaskVerb` is the ONE place
@@ -352,7 +461,7 @@ describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0
     const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     await expect(move(store, BOARD_REQUIRED)).resolves.toBe("implement");
@@ -388,7 +497,7 @@ describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0
     vi.mocked(listSessions).mockResolvedValue([archivedRow]);
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
@@ -420,7 +529,7 @@ describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0
     vi.mocked(listSessions).mockResolvedValue([archivedRow]);
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     const store = makeSlice();
@@ -438,7 +547,7 @@ describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0
     vi.mocked(listSessions).mockRejectedValue({ kind: "command", message: "read failed" });
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -499,7 +608,7 @@ describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0
       .mockImplementationOnce(() => newer.promise);
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
 
@@ -543,7 +652,7 @@ describe("moveTaskVerb — the sidebar's Archived section after a cascade (ADR 0
     vi.mocked(listSessions).mockImplementation(() => parked.promise);
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     const store = makeSlice({ boardsBySpace: { [SPACE]: loadedBoard() } });
@@ -592,7 +701,7 @@ describe("moveTaskVerb — the derived `archived` flag across a move (ADR 0124)"
   it("the optimistic paint leaves the flag stale, and a `refresh` re-reads it from the DB", async () => {
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     // The Archive answers the card back the way the read does: `stageSlug` moved AND
@@ -618,7 +727,7 @@ describe("moveTaskVerb — the derived `archived` flag across a move (ADR 0124)"
     useTasks.setState({ boardsBySpace: {} });
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "none",
-      boostNote: null,
+      boostNote: null, boostError: null,
       archived: true,
     });
     await expect(

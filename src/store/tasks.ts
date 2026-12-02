@@ -124,10 +124,11 @@ import { moveTaskVerb, type BoardSlice, type MoveTaskMode } from "./taskMove";
 /** The board plus the two things a board render needs that are NOT board rows.
  *
  *  EXTENDS [`BoardSlice`] — the slice the move verb in `taskMove.ts` is allowed to
- *  write — rather than re-declaring those three fields. The type relationship is what
+ *  write — rather than re-declaring those fields. The type relationship is what
  *  keeps the extracted verb honest: it can paint `boardsBySpace`, clear a `boostNotes`
- *  entry and set `error`, and it cannot reach anything else on the store, because the
- *  `set`/`get` it is handed are typed to the slice and not to this interface. */
+ *  or `boostErrors` entry and set `error`, and it cannot reach anything else on the
+ *  store, because the `set`/`get` it is handed are typed to the slice and not to this
+ *  interface. */
 interface BoardState extends BoardSlice {
   loading: boolean;
 
@@ -229,7 +230,9 @@ interface BoardState extends BoardSlice {
     stageSlug: string,
     ids: string[],
   ) => void;
-  /** Put one Space's `boostNote` away (the warning line's dismiss). */
+  /** Put one Space's boost sentences away — the ONE dismiss button behind both the
+   *  `boostNote` warning line and the `boostError` failure line. Clears both per-Space
+   *  maps, because a person dismissing the sentence in front of them means both. */
   dismissBoostNote: (spacePath: string) => void;
 
   // -------------------------------------------------------------------------
@@ -794,6 +797,7 @@ const readBoard = async (
 export const useTasks = create<BoardState>((set, get) => ({
   boardsBySpace: {},
   boostNotes: {},
+  boostErrors: {},
   loading: false,
   error: null,
 
@@ -964,10 +968,17 @@ export const useTasks = create<BoardState>((set, get) => ({
 
   dismissBoostNote: (spacePath) =>
     set((state) => {
-      if (!(spacePath in state.boostNotes)) return state;
+      // BOTH maps, and both checked: one dismiss button puts away both bands, and an
+      // early return that read only `boostNotes` would leave a failure line on screen
+      // for a Space whose warning was dismissed. A Space holding neither is a no-op.
+      if (!(spacePath in state.boostNotes) && !(spacePath in state.boostErrors)) {
+        return state;
+      }
       const boostNotes = { ...state.boostNotes };
+      const boostErrors = { ...state.boostErrors };
       delete boostNotes[spacePath];
-      return { boostNotes };
+      delete boostErrors[spacePath];
+      return { boostNotes, boostErrors };
     }),
 
   // -------------------------------------------------------------------------

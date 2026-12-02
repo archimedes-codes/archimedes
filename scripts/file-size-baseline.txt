@@ -14,4 +14,4 @@
 1086	src-tauri/src/agent/errors.rs
 866	src-tauri/src/agent/provider_auth/refresh.rs
 740	src-tauri/src/storage/db/mod.rs
-721	src-tauri/src/commands/tasks.rs
+735	src-tauri/src/commands/tasks.rs
