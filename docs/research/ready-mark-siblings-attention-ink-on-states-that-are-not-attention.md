@@ -311,8 +311,22 @@ one. It went to `text-foreground` on the same 4.5:1 text argument, not the 3:1 g
 counted, and card #59 does not touch it. Amber therefore *still* means two things
 app-wide, and the scope-limit paragraph in `docs/css-theme-tokens.md` § "A mark's ink is a
 claim" now names that `◉` as the only remaining co-wearer — as an **open question, not an
-endorsement**. No owner has ruled on it. F2 is likewise still open, and nothing here
-settles it.
+endorsement**. No owner has ruled on it.
+
+**F2 is NOT open — it shipped, and this amendment's first draft said otherwise.** An
+earlier revision of this paragraph asserted "F2 is likewise still open". That was true
+when the paragraph was drafted and is false on `main`: **PR #236** (`1a5e441e`, "the three
+board notes are success states — neutral ink, and the boost's failure keeps its alert")
+moved all three notes to `text-foreground`. Re-measured at this commit, not carried over:
+`tasks/TaskDetailProperties.tsx:100` `move-note`, `TaskDetailDialog.tsx:561` `launch-note`
+and `TasksBoard.tsx` `boost-note` all render `text-foreground`, and each has an ink pin
+(`TasksBoardNoteInk.test.tsx`, `TaskDetailDialog.test.tsx`,
+`tasks/TaskDetailProperties.test.tsx`). The boost's FAILURE arm kept `text-destructive` +
+`role="alert"`, so F2 was resolved as a correction of *which* states are attention states,
+not as a ruling that amber is wrong for failures. F1 (the dot's ink) and the `◉` above are
+the owner decisions that remain. F2's finding body and its two Gaps entries above are
+**left as written** — they are the dated audit record of the tree at `435aca14`, and this
+paragraph is where the correction lives, per this file's own convention.
 
 **What is deliberately NOT rewritten above.** F3's code block still shows
 `SubagentStatusIcon.tsx:26    running subagent → LoaderCircle animate-spin text-warning`,
