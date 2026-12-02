@@ -282,9 +282,10 @@ been mis-cited as a mirror violation.
 ## Historic, and deliberately unreproducible
 
 Oversized blocks that were **dissolved**, kept so the claims above are traceable
-rather than invented. Their numbers are provenance, tied to the commit that fixed
-them — this is the one place a figure is meaningful, because an instrument that
-printed it against the pre-fix tree prints nothing against HEAD.
+rather than invented. Their numbers are provenance, tied to the split that fixed
+them (named by the file each cluster moved to) — this is the one place a figure is
+meaningful, because an instrument that printed it against the pre-fix tree prints
+nothing against HEAD.
 
 - `describe("ChatStream", …)` in `src/components/ChatStream.test.tsx`: 3,483
   lines / 149 `it(`, i.e. 152 runtime tests once its one 3-case `it.each` is
@@ -292,17 +293,18 @@ printed it against the pre-fix tree prints nothing against HEAD.
   `it`s" for the whole file is exact), over ~8 subjects. The audit measured
   4,156 test lines over a **710-line `ChatStream.tsx`** — and that ratio pointed
   at the FILE, never at a block, which is the whole reason the ratio trigger was
-  rejected. Dissolved by **`6690966d`**, which moved the mention-picker cluster
-  to its own file. Both the `it(`-count instrument and
+  rejected. Dissolved when the mention-picker cluster moved to its own file,
+  `src/components/ChatStreamMentionPicker.test.tsx`. Both the `it(`-count instrument and
   a brace counter now print nothing against the current file, and `grep -n
   '^describe(' src/components/ChatStream.test.tsx` finds no
-  `describe("ChatStream",` at all. Reproduces only against `6690966d^`.
+  `describe("ChatStream",` at all. Reproduces only against the tree from **before** that split — the
+  `describe("ChatStream", …)` block it names no longer exists to measure.
 - `describe("SpacesList")` in `src/components/SpacesList.test.tsx`: 37 `it(` before the
-  Agents-modal cluster left for `SpacesList.agents.test.tsx` in **`650bfe55`**. No "now" figure is
+  Agents-modal cluster left for `SpacesList.agents.test.tsx`. No "now" figure is
   recorded, because this file records no totals on purpose — the cluster's departure is the claim, the
   residual count is yours to re-run.
 - `mod session_tests` in `src-tauri/src/agent/session/mod.rs`: 71 test
-  attributes. That module **no longer exists anywhere**; **`936dcafe`** moved it
+  attributes. That module **no longer exists anywhere**; it moved
   to `src-tauri/src/agent/session/tests/mod.rs`. Its anchors
   `fn mint_session_id_format()` and
   `fn session_manager_builder_cyclic_weak_reference_drops_cleanly()` still exist

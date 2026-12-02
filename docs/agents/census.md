@@ -32,13 +32,15 @@ prints **42** because a prose comment in `session/mod.rs` quotes the very patter
 happens to give 41 today but would silently drop any real call site carrying a trailing `//` comment.
 **These session figures are NOT this branch's drift — this branch touches `agent/session/` zero
 times** (`git diff --stat <base>..HEAD -- src-tauri/src/agent/session/` prints nothing). The drift is
-`main`'s and it is dated: at **`f1d9501f`** (2026-11-15) the same commands gave `mod.rs` **15**,
-`naming.rs` **6**, `router.rs` **7**, `session/tests/mod.rs` **1** — anchored **29**, production **25**
-— and the tree reached today's 41 / 29 at **`29beb578`** (2026-11-18), which is on `main` and an
-ancestor of this branch's base. `naming.rs` is unchanged at 6 = 3 + 3 across the whole span. (An
-earlier version of this paragraph attributed **+7** of that to this branch and called `f1d9501f`
-"identical to `main`". Both are false: `f1d9501f` is not an ancestor of `main`, and the 12 anchored and
-4 production lines between the two figures are `main`'s, not this branch's.)
+`main`'s and it is dated: on `feature/whole-window-jank` (PR #191), at the commit dated 2026-11-15, the
+same commands gave `mod.rs` **15**, `naming.rs` **6**, `router.rs` **7**, `session/tests/mod.rs` **1** —
+anchored **29**, production **25** — and the tree reached today's 41 / 29 at **`29beb578`** (2026-11-18),
+which is on `main` and an ancestor of this branch's base. `naming.rs` is unchanged at 6 = 3 + 3 across
+the whole span. (An earlier version of this paragraph attributed **+7** of that to this branch and
+called that 2026-11-15 tree "identical to `main`". Both are false: `feature/whole-window-jank` was
+squash-merged, so the commit that reading was taken at is not an ancestor of `main` — only PR #191's
+squash commit is — and the 12 anchored and 4 production lines between the two figures are `main`'s, not
+this branch's.)
 The `storage/db/` unit panics with
 `.expect("db mutex poisoned")` because `Db` holds ONE
 `rusqlite::Connection` in a `StdMutex`
