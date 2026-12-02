@@ -97,7 +97,7 @@ split. Probed against this repo's edition and toolchain, that cost **does not ex
   `db/tests/board.rs` to a production file by reading both, which is the navigation cost the mirror
   exists to remove. `commands/files/` already proves the file-for-file form is free.
 - **Split the test region without splitting production.** Rejected as a repeat of a recorded failure:
-  `936dcafe` moved `mod session_tests` into the correct directory shape and the flat module survived
+  **PR #168** moved `mod session_tests` into the correct directory shape and the flat module survived
   the move — `docs/agents/test-counts-and-splits.md` calls it *"a completed move, not a completed
   split."*
 
@@ -184,7 +184,8 @@ this HEAD with the instrument's own classifier —
 → `18:721`), i.e. **zero headroom** under ADR 0112's ratchet: it may not grow by one line without a visible
 `--update` diff. Raw `wc -l` reports **1973**, which is not a code-line figure and must not be quoted as one —
 the classifier is the instrument. **The `540` was not wrong, it was a date**: it reproduces exactly at
-`94af00d1`, the commit that landed this ADR, and the census's own base `4c06b1de` measures `534` — so the figure
+`94af00d1`, the commit that landed this ADR, and the census's own base — the tree **PR #202**'s squash
+`b19dfe2e` carries for this file, re-measured with the same command — measures `534`, so the figure
 was accurate on the day it was written and the file has since grown **181** code lines. What is stale is the
 number, not the reasoning; a figure quoted here without its command is what goes silently false, which is why
 this amendment prints the command above rather than only the result. The prose around the number is untouched

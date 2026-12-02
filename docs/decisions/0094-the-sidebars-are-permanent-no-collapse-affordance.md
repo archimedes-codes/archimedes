@@ -84,6 +84,15 @@ The consequence is stronger than "the code no longer does that": the code **cann
 
 ## Citing the code
 
-The implementation is five serial tasks on `feature/kanban-task-board`. At authoring time the four code commits are `a2046f81` (retire the pane collapse toggles), `7370b29d` (render the Session list in all three views), `c69f08f8` (delete `leftPaneState` / `SessionRail`) and `7ef766d7` (delete `sidePaneState` / `ChecklistRail` / ADR 0042's auto-open).
+The implementation is five serial tasks on `feature/kanban-task-board`, landed as one squash on `main`
+(`18592d0a`, *"feat(nav): the Session list is the view switcher — Settings joins Tasks; both Back buttons
+retired; ADR 0095 + 0094 D8 reversed; ChromeControls retired"* — a `main`-reachable squash, and the only hash
+this section prints, precisely because it survives the merge). The branch's four code commits are not named by
+hash, and their work is named by what the tree shows instead: the pane collapse toggles retired from the chrome
+bar, the Session list rendered in all three views, `leftPaneState` / `SessionRail` deleted
+(`src/lib/leftPaneState.ts`, `src/components/SessionRail.tsx`), and `sidePaneState` / the collapsed-pane
+readout / ADR 0042's auto-open retired (`src/lib/sidePaneState.ts`, the collapsed side-pane readout that
+shipped as `src/components/TodoRail.tsx`, the auto-open `useEffect` in `SidePane.tsx`). Each of those is a
+`git ls-files` / `git log --diff-filter=D` fact on `main`, not a pointer into the object store.
 
-**Those four hashes are NOT the durable citation, and they are named here under protest.** The repo squash-merges, so each becomes unreachable the moment the branch is deleted (`AGENTS.md`'s squash-orphan bullet measures 17 such hashes already stranded in `docs/`). No PR number is citable either: at authoring time the branch is unmerged and `gh` is unauthenticated in this environment, so the number cannot be read rather than merely inconvenient. **The durable handle is the squash commit (or the PR number) that lands this branch**, and the reader who has it should prefer it. Where a hash would otherwise be load-bearing evidence, the text is quoted verbatim above instead — the deleted components' names, the two `localStorage` keys, the reserved `bottom-9` / `pb-10` classes and the 528px arithmetic all stand on their own without a reachable object, which is what `AGENTS.md` prescribes for exactly this case.
+**Those four branch commits would not have been a durable citation even if they were named.** The repo squash-merges, so each becomes unreachable the moment the branch is deleted (`AGENTS.md`'s squash-orphan bullet measures 17 such hashes already stranded in `docs/`), and at authoring time the branch was unmerged and `gh` was unauthenticated in this environment, so no PR number could be read rather than merely inconvenient. **The durable handle is the squash commit that landed this branch, named above**, and where a hash would otherwise be load-bearing evidence, the text is quoted verbatim above instead — the deleted components' names, the two `localStorage` keys, the reserved `bottom-9` / `pb-10` classes and the 528px arithmetic all stand on their own without a reachable object, which is what `AGENTS.md` prescribes for exactly this case.
