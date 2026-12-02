@@ -39,6 +39,26 @@ export function toolsInheritLabel(source: OverrideSource): string {
 }
 
 /**
+ * The mark on a tool checkbox whose verb the user has UNCHECKED in **Settings**
+ * (the app-wide `enabledTools` filter).
+ *
+ * The catalog the checkboxes are built from is `listTools()` — the FULL composed
+ * list, deliberately never narrowed (ADR 0102: a verb is never hidden from the
+ * control that would disable it) — so a name the user switched off still appears
+ * here, and under the engine's gate it is inert in a dispatch. This is the
+ * visible reason, so the surprise is not silent.
+ *
+ * NO ARGUMENT ON PURPOSE. The verb's own name is the label text sitting one
+ * character to the left, so a sentence that repeated it would be the interpolated
+ * string ADR 0067's tools-line comment rejects ("two spans, not one sentence":
+ * each fact has to stay findable as its own text). It takes no name for the same
+ * reason `toolsInheritLabel` takes no tool list.
+ */
+export function toolsNotEnabledLabel(): string {
+  return "disabled in Settings";
+}
+
+/**
  * The shadowing report's heading for one row (ADR 0065: disclosed, never listed).
  *
  * The clause names the WINNER's scope (the CAUSE), never the excluded entry's —

@@ -176,6 +176,8 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
 function renderControlled(props: {
   rows: AgentDefinitionReportDto[];
   agentOverrides: AgentOverrides;
+  /** The app-wide enabled-tool filter; `[]` (the default) = all enabled. */
+  enabledTools?: string[];
 }): { patches: AgentOverrides[] } {
   const patches: AgentOverrides[] = [];
   function Harness() {
@@ -186,7 +188,10 @@ function renderControlled(props: {
       <AgentsDialog
         rows={props.rows}
         noSpaceOpen={false}
-        settings={settings({ agentOverrides: overrides })}
+        settings={settings({
+          agentOverrides: overrides,
+          enabledTools: props.enabledTools ?? [],
+        })}
         models={MODELS}
         tools={TOOLS}
         onPatch={(next) => {
@@ -215,6 +220,10 @@ function openDialog(props: {
   noSpaceOpen?: boolean;
   /** The catalog the per-agent model picker lists. Defaults to `MODELS`. */
   models?: ModelDto[];
+  /** The app-wide enabled-tool filter (`settings.enabledTools`). Defaults to
+   *  `[]`, which is the REAL default and means "every tool enabled" — the case
+   *  that must mark nothing. */
+  enabledTools?: string[];
 } = {}) {
   // The spies are always created here (the callers only ever want a fresh one),
   // which also keeps the return type a `Mock` rather than a union with a bare
@@ -225,7 +234,10 @@ function openDialog(props: {
     <AgentsDialog
       rows={props.rows ?? [row()]}
       noSpaceOpen={props.noSpaceOpen ?? false}
-      settings={settings({ agentOverrides: props.agentOverrides ?? {} })}
+      settings={settings({
+        agentOverrides: props.agentOverrides ?? {},
+        enabledTools: props.enabledTools ?? [],
+      })}
       models={props.models ?? MODELS}
       tools={TOOLS}
       onPatch={onPatch}
@@ -234,6 +246,39 @@ function openDialog(props: {
   );
   return { onPatch, onClose };
 }
+
+/** The `<label>` wrapping one tool checkbox — the node the unchecked-tool mark
+ *  must land INSIDE, because the mark is only honest when it reads as belonging
+ *  to that one verb (a caption elsewhere in the row would not say WHICH name it
+ *  qualifies). */
+function toolLabel(name: string): HTMLElement {
+  const checkbox = screen.getByRole("checkbox", {
+    name: `Override tool ${name} for scout`,
+  });
+  const label = checkbox.closest("label");
+  if (label === null) throw new Error(`no <label> wraps the ${name} checkbox`);
+  return label as HTMLElement;
+}
+
+/** Every node carrying the unchecked-tool mark, so a test can pin BOTH "the one
+ *  verb is marked" and "the other is not" without a substring that could match a
+ *  tool name (`grep` is also a shell verb, so a looser regex is a trap).
+ *  INNERMOST nodes only — every ancestor of the mark's own element also
+ *  "contains" the string, and counting those would make a single mark read as
+ *  four. */
+function marks(): HTMLElement[] {
+  const all = Array.from(
+    document.querySelectorAll<HTMLElement>("*"),
+  ).filter((node) => node.textContent?.includes(UNCHECKED_MARK) ?? false);
+  return all.filter(
+    (node) => !all.some((other) => other !== node && node.contains(other)),
+  );
+}
+
+/** The wording `agentLabels.toolsNotEnabledLabel` produces — quoted HERE rather
+ *  imported so the test fails if the string moves out of `agentLabels.ts` into a
+ *  component, which is what the "one home for the wording" rule forbids. */
+const UNCHECKED_MARK = "disabled in Settings";
 
 beforeEach(() => {
   // `Element.prototype.scrollIntoView` is NOT stubbed here any more — jsdom has
@@ -423,6 +468,112 @@ describe("AgentsDialog", () => {
     expect(patches[1]).toEqual({});
     // …and the row now says what that means.
     expect(await screen.findByText("Inherits parent tools")).toBeTruthy();
+  });
+
+  // -------------------------------------------------------------------------
+  // The unchecked-tool mark.
+  //
+  // The checkbox catalog is `listTools()` — the FULL composed list, fetched in
+  // `SpacesList` and handed down — so under the enabled-tools gate a verb the
+  // user unchecked in **Settings** still appears here, ticked or untickable, and
+  // is silently inert in a dispatch. The enabled set is not fetched for this
+  // modal: it is ALREADY in the document the dialog is handed
+  // (`settings.enabledTools`). These pins hold the rendering honest: the mark is
+  // shown for a name the user unchecked, withheld for `[]` (= all enabled), and
+  // NEVER costs the checkbox its click.
+  // -------------------------------------------------------------------------
+
+  it("a_tool_the_user_unchecked_in_Settings_is_marked_on_its_checkbox", async () => {
+    // `enabledTools: ["grep"]` — `read_file` is OFF app-wide, so a `tools:`
+    // override naming it is a preference that cannot take effect. The row says
+    // so, on the verb it applies to, and `grep` (which IS enabled) carries
+    // nothing.
+    openDialog({ enabledTools: ["grep"] });
+    await screen.findByText("scout");
+    expect(toolLabel("read_file").textContent).toContain(UNCHECKED_MARK);
+    expect(toolLabel("grep").textContent).not.toContain(UNCHECKED_MARK);
+    // And the mark exists ONCE — the whole cluster has one unchecked name in it,
+    // so a mark that leaked onto every row or into the row's caption would be a
+    // line nobody can attribute to a verb.
+    expect(marks()).toHaveLength(1);
+  });
+
+  it("enabledTools_empty_marks_nothing ([] is the all-enabled convention)", async () => {
+    // The trap this pins: a naive `!enabledTools.includes(name)` reads `[]` as
+    // "everything unchecked" and marks the ENTIRE catalog — the opposite of what
+    // the field means (`settings_types.rs`: `[]` = all tools enabled; the copy in
+    // `GeneralSection` says "empty = all tools"). The normalisation to "null =
+    // all" happens once, in the dialog.
+    openDialog({ enabledTools: [] });
+    await screen.findByText("scout");
+    expect(marks()).toHaveLength(0);
+    expect(toolLabel("read_file").textContent).not.toContain(UNCHECKED_MARK);
+    expect(toolLabel("grep").textContent).not.toContain(UNCHECKED_MARK);
+  });
+
+  it("a marked checkbox is still tickable and still writes the override", async () => {
+    // The mark is INFORMATION, never a control state. An override entry naming a
+    // currently-unchecked verb is a real, storable preference — the user may turn
+    // the verb back on in Settings tomorrow, and the entry they wrote today is
+    // then live. So the checkbox stays tickable and the write still names the
+    // tool. This is the pin that stops the "obvious" fix of adding `disabled` —
+    // a state no checkbox in this repo has ever had.
+    const { onPatch } = openDialog({ enabledTools: ["grep"] });
+    await screen.findByText("scout");
+    // First: the verb IS marked (otherwise this test proves nothing about a
+    // marked control — it would pass on an unmarked one).
+    expect(toolLabel("read_file").textContent).toContain(UNCHECKED_MARK);
+    const box = screen.getByRole("checkbox", {
+      name: "Override tool read_file for scout",
+    }) as HTMLInputElement;
+    expect(box.hasAttribute("disabled")).toBe(false);
+    expect(box.disabled).toBe(false);
+    fireEvent.click(box);
+    // The write is the ordinary one: the tool name lands in the entry's list.
+    // (The tick itself is not asserted — the checkbox is CONTROLLED by the
+    // stored entry and this harness never re-renders with the write, so the DOM
+    // box stays unticked here; `unticking_every_tool_…` is the render that
+    // watches the ticked state move.)
+    expect(onPatch).toHaveBeenCalledTimes(1);
+    expect(onPatch.mock.calls[0][0]).toEqual({ scout: { tools: ["read_file"] } });
+  });
+
+  it("the mark does not disturb the layer columns or the inherit copy", async () => {
+    // The mark sits in the CHECKBOX CLUSTER only. The three field lines'
+    // ADR 0068 layer labels and ADR 0067's labelled empty state are Rust's
+    // answer about a FETCH, and an app-wide tool filter says nothing about which
+    // layer supplied a field — so the same row with a name unchecked still
+    // reports `override` / `file` / `Inherits parent tools` exactly as before.
+    openDialog({
+      enabledTools: ["grep"],
+      agentOverrides: { scout: { model: "tama/Qwen3.8" } },
+      rows: [
+        row({
+          override: { model: "tama/Qwen3.8", thinking: null, tools: null, permission: null },
+          file: { model: "openai/GPT-5", thinking: "low", tools: null, permission: null },
+          effective: {
+            model: "tama/Qwen3.8",
+            thinking: "low",
+            tools: null,
+            permission: null,
+          },
+          source: {
+            model: "override",
+            thinking: "file",
+            tools: "parent",
+            permission: "parent",
+          },
+        }),
+      ],
+    });
+    await screen.findByText("scout");
+    const modelLine = screen.getByText("Model").closest("div")!;
+    expect(within(modelLine as HTMLElement).getByText("override")).toBeTruthy();
+    expect(screen.getByText("Inherits parent tools")).toBeTruthy();
+    // The mark is present, and it is nowhere near those lines: it is inside the
+    // read_file label and nowhere else.
+    expect(marks()).toHaveLength(1);
+    expect(marks()[0].closest("label")).toBe(toolLabel("read_file"));
   });
 
   it("a_pinned_model_missing_from_the_catalog_renders_as_a_disabled_item", async () => {
