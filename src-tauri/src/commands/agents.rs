@@ -207,6 +207,25 @@ pub struct AgentDefinitionReportDto {
     /// on the wire, not `Option`: the Rust side ALWAYS serializes the `Vec`
     /// (empty as `[]`), exactly like `shadowed` (ADR 0065's report shape).
     pub frontmatter_notes: Vec<crate::agent::definition_permission::FrontmatterNote>,
+    /// (ADR 0126) The tool names the enabled-tools gate REMOVED from the rung
+    /// that won, when that gate emptied the list entirely — carried from
+    /// `ResolvedLaunch::tools_refused`'s `dropped`, so the same two names the
+    /// `subagent` dispatch refuses with. REQUIRED on the wire, not `Option`,
+    /// on the `shadowed` / `frontmatter_notes` precedent: `unwrap_or_default()`
+    /// makes the empty case an empty `Vec`, which serializes as `[]` and never
+    /// as an absent key.
+    ///
+    /// This column exists because the other two cannot say it. A definition
+    /// whose WHOLE `tools:` list is unchecked leaves `file` verbatim (by ADR
+    /// 0068's design) and `effective` empty, and an empty `effective` reads
+    /// EXACTLY like "this layer named no tool" — so the row would render
+    /// `runs: —` and imply inheritance. That is a lie of the class ADR 0126
+    /// names, and it is why the refusal is its own field rather than a
+    /// formatting rule on `effective`. `source` (WHICH rung the gate emptied)
+    /// is deliberately NOT carried: the row explains a refused dispatch, and
+    /// the fix it points at — tick the verb back on in Settings — is the same
+    /// whichever rung spoke.
+    pub tools_refused: Vec<String>,
 }
 
 /// The three columns the resolver reads, plus the ones it never touches.
@@ -257,6 +276,16 @@ pub(crate) fn agent_definition_reports(
     catalog: &ModelCatalog,
     host_tool_names: &[String],
 ) -> Vec<AgentDefinitionReportDto> {
+    // (ADR 0126) The GATE, read ONCE for every definition: `enabled_tools` is a
+    // property of the SETTINGS document, not of a definition, so the modal hands
+    // the same `Option<&[String]>` to every `resolve_agent_launch` call — which is
+    // also what makes a row's `tools` comparable across rows. Hoisted rather than
+    // inlined into the call because the inline spelling (the method name is long)
+    // is one code line rustfmt must wrap into eight, and this file is ratcheted at
+    // zero headroom on code lines: a comment-free 7-line growth for a formatting
+    // artifact is exactly what the ratchet exists to make visible, so it is
+    // deliberately not paid for here.
+    let gate = settings.enabled_tools_gate();
     defs.iter()
         .map(|def| {
             // The `Some(..)` is not optional — `override_layer` takes
@@ -264,7 +293,8 @@ pub(crate) fn agent_definition_reports(
             let layer = override_layer(Some(&settings.agent_overrides), &def.name);
             // The EMPTY `LaunchConfig` the doc comment above the `fn` names.
             let explicit = LaunchConfig::default();
-            let resolved = resolve_agent_launch(&explicit, def, &layer, catalog, host_tool_names);
+            let resolved =
+                resolve_agent_launch(&explicit, def, &layer, catalog, host_tool_names, gate);
             AgentDefinitionReportDto {
                 name: def.name.clone(),
                 description: def.description.clone(),
@@ -295,6 +325,13 @@ pub(crate) fn agent_definition_reports(
                 // effective verdict — the strict-of-two merge is runtime work).
                 file_permission: def.permission.clone(),
                 frontmatter_notes: def.frontmatter_notes.clone(),
+                // `unwrap_or_default()` is the empty case (nothing refused), and it
+                // is what makes the wire key ALWAYS present — see the field's doc
+                // comment for why the row cannot say this through `effective`.
+                tools_refused: resolved
+                    .tools_refused
+                    .map(|r| r.dropped)
+                    .unwrap_or_default(),
             }
         })
         // Discovery already sorts (case-insensitive by name, `path` as the
@@ -752,6 +789,18 @@ mod tests {
         }
     }
 
+    /// Settings carrying ONLY an `enabled_tools` list (ADR 0126's gate) — the
+    /// SIBLING of `settings_with`, which sets `agentOverrides` and therefore
+    /// leaves the gate a no-op (`Settings::enabled_tools_gate()` maps the empty
+    /// list to `None` = "no opinion"). Every test that predates the gate reads
+    /// that no-op; this is the one fixture that turns it on.
+    fn settings_enabling(tools: &[&str]) -> Settings {
+        Settings {
+            enabled_tools: tools.iter().map(|t| t.to_string()).collect(),
+            ..Settings::default()
+        }
+    }
+
     /// An override entry speaking about one field.
     fn model_override(model: &str) -> AgentOverrideFields {
         AgentOverrideFields {
@@ -977,13 +1026,19 @@ mod tests {
             // registry and the modal's from `host_tool_specs()`; the equality of
             // those two is the crate-side pin, not this one.
             let hosts = host_names();
-            let (dispatch, name_resolution) = crate::agent::harness::launch::resolve_launch(
+            // `None` for the gate: every fixture's `settings.json` in this table
+            // carries NO `enabledTools` key, so the modal leg's
+            // `settings.enabled_tools_gate()` is `None` too and the parity
+            // compare below still compares LIKE with LIKE. A non-`None` here
+            // would gate one leg and not the other.
+            let (dispatch, name_resolution, _) = crate::agent::harness::launch::resolve_launch(
                 &LaunchConfig::default(),
                 "scout",
                 &cat,
                 Some(&packaged),
                 &space,
                 &hosts,
+                None,
             );
             // (issue #47) The parity cases are all MATCHED cases — the fixture
             // writes `scout.md` into the scratch Space for every one of them,
@@ -1370,6 +1425,59 @@ mod tests {
         assert_eq!(row.source.tools, OverrideSource::File);
     }
 
+    /// (ADR 0126) The gate-emptied case, REPORTED. Under a restrictive
+    /// `enabled_tools` the same definition above launches with NOTHING, and the
+    /// resolver says so (`ResolvedLaunch::tools_refused`). The row must carry
+    /// that verdict, because the two columns alone cannot say it: `file` still
+    /// reads `read, subagent, list_agents, no_such_tool` (verbatim, by design)
+    /// and `effective` reads `[]`, which is indistinguishable from "the file
+    /// named no tool this layer knows" — the exact lie ADR 0126 was written to
+    /// stop. So the refusal is its own column, and the `file` column stays
+    /// verbatim: the gate removes a tool from the DISPATCH, never from the
+    /// record of what the file said.
+    #[test]
+    fn a_definition_whose_tools_the_gate_empties_reports_the_refusal() {
+        let mut def = definition("scout", AgentScope::User);
+        def.tools = Some(vec![
+            "read".to_string(),
+            "subagent".to_string(),
+            "list_agents".to_string(),
+            "no_such_tool".to_string(),
+        ]);
+        let rows = agent_definition_reports(
+            // `read` is a HOST verb that the user has switched OFF app-wide;
+            // `no_such_tool` is in no table at all, so it is not in the
+            // refusal's `dropped` (membership already disowned it — blaming the
+            // app's settings for a typo would be a second lie about one name).
+            &settings_enabling(&["no_such_tool"]),
+            std::slice::from_ref(&def),
+            &catalog(),
+            &host_names(),
+        );
+        let row = one_row(&rows);
+        assert_eq!(
+            row.file.tools,
+            Some(vec![
+                "read".to_string(),
+                "subagent".to_string(),
+                "list_agents".to_string(),
+                "no_such_tool".to_string()
+            ]),
+            "the gate does not edit the `file` column — it is still verbatim frontmatter"
+        );
+        assert_eq!(
+            row.tools_refused,
+            vec!["read".to_string()],
+            "the refusal names what the GATE removed, not what membership removed"
+        );
+        assert_eq!(
+            row.effective.tools,
+            Some(Vec::new()),
+            "the gate emptied the list — which is what the refusal exists to explain"
+        );
+        assert_eq!(row.source.tools, OverrideSource::File);
+    }
+
     /// (ADR 0067) An EMPTY override `tools` list SPEAKS NOT — it falls through
     /// to the file rather than handing the child zero tools. `override` still
     /// shows the stored `[]` (what the file holds) while `effective` shows the
@@ -1481,6 +1589,11 @@ mod tests {
             "shadowed",
             "filePermission",
             "frontmatterNotes",
+            // (ADR 0126) Added HERE deliberately: this loop asserts with
+            // `contains_key` and NO count, so a new DTO field would not redden
+            // it — it would just quietly stop pinning the shape. A field that
+            // is not named here is a field nothing guards.
+            "toolsRefused",
         ] {
             assert!(row.contains_key(key), "missing `{key}` in {json}");
         }

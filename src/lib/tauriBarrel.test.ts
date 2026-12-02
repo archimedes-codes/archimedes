@@ -1196,8 +1196,20 @@ describe("the scanner actually reads the tree", () => {
     // (`@/lib/update`, mocked wholesale, see `tauriBoundary.test.ts`'s `PARALLEL_IPC_MODULES`),
     // so none of the four adds a barrel IPC wrapper or a wire type: the barrel's public
     // surface is UNCHANGED and both pinned API lists below are untouched.
-    expect(mockers).toHaveLength(78);
-    // 77 of the 78 SPREAD `vi.importActual`, which is the shape that makes the
+    // 78 -> 79 for the ink pin's own subject file: `components/TasksBoardNoteInk.test.tsx`,
+    // added because `TasksBoard.test.tsx` sits at 998 code lines against the 1,000-line test
+    // gate, so a case costing more than two lines has to live next door (the precedent is
+    // `TasksBoardReady.test.tsx`, which split off the same production file for the same
+    // ratchet). It needs the seam for the reason every other board mocker does — mounting the
+    // real `TasksBoard` over the real stores fires the mount `get_board` read, and a real
+    // `invoke` rejects in jsdom and would paint an error line over the surface under test. It
+    // SPREADS `vi.importActual`, so the spread half moves 77 -> 78 and the one wholesale
+    // replacement is STILL `hooks/useWindowMaximized.test.ts`. NO mocker is REMOVED. The
+    // barrel's OWN surface is UNCHANGED: this commit adds no IPC wrapper and no wire type
+    // (`MoveTaskOutcome.boostError` is Task 1's, already in the pinned lists), so both pinned
+    // API lists below are untouched.
+    expect(mockers).toHaveLength(79);
+    // 78 of the 79 SPREAD `vi.importActual`, which is the shape that makes the
     // seam forgiving: an unlisted export still resolves. The new mockers spread
     // too (they list the arms their own tests drive and leave every other barrel
     // export — `invoke` included — to the real module), so the remaining one
@@ -1208,7 +1220,7 @@ describe("the scanner actually reads the tree", () => {
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(77);
+    ).toBe(78);
   });
 });
 

@@ -14,7 +14,13 @@ import {
   SelectValue,
 } from "../ui/select";
 import { LayerTag } from "./LayerTag";
-import { sourceLabel, storedPinDiff, toolsInheritLabel } from "./agentLabels";
+import {
+  sourceLabel,
+  storedPinDiff,
+  toolsInheritLabel,
+  toolsNotEnabledLabel,
+  toolsRefusedLabel,
+} from "./agentLabels";
 import { PermissionReport } from "./PermissionReport";
 import { ShadowReport } from "./ShadowReport";
 
@@ -35,6 +41,7 @@ export function AgentRow({
   providers,
   thinkingLevelUnion,
   tools,
+  enabledTools,
   edited,
   onPatch,
 }: {
@@ -48,6 +55,11 @@ export function AgentRow({
   providers: { id: string; name: string }[];
   thinkingLevelUnion: string[];
   tools: string[];
+  /** The app-wide enabled-tool filter (`settings.enabledTools`), normalised by
+   *  the dialog: `null` = every tool enabled (the `[]` = all convention), so the
+   *  row never re-decides it. A name in `tools` that is absent from this list is
+   *  inert in a dispatch, and gets a mark. */
+  enabledTools: string[] | null;
   /** Which `<name, field>` pairs this dialog has already written — the stored-pin
    *  cue skips those (their difference is explained by the edit). */
   edited: ReadonlySet<string>;
@@ -213,52 +225,82 @@ export function AgentRow({
           <span className="w-16 shrink-0 text-ui-sm text-foreground-subtlest">
             Tools
           </span>
-          {stored?.tools === undefined ? (
-            <MutedCaption className="min-w-0 truncate">
-              {/* Two spans, not one interpolated sentence: ADR 0067's labelled
-                  empty state has to be findable as ITS OWN text (the
-                  `Inherits parent tools` string is what the ADR names, and the
-                  test — and a screen reader's announcement — should be able to
-                  point at it). */}
-              <span>file: {(row.file.tools ?? []).join(", ") || "—"}</span>
-              <span> · </span>
+          {/* (ADR 0126) ONE caption, THREE possible tails — and the refusal is
+              the first arm, not an addition to the other two. The gate can empty
+              a `tools:` list whether or not the user stored an override (the
+              File rung is the ordinary one), so the refusal is decided BEFORE the
+              `stored?.tools` branch rather than inside the `runs:` arm: a row
+              with no override that reads `Inherits the file's tools` while the
+              dispatch refuses is the same lie in other words. The `file:` column
+              stays verbatim in every arm — the gate removes a tool from the
+              DISPATCH, never from the record of what the file said. */}
+          <MutedCaption className="min-w-0 truncate">
+            <span>file: {(row.file.tools ?? []).join(", ") || "—"}</span>
+            <span> · </span>
+            {row.toolsRefused.length > 0 ? (
+              <span>{toolsRefusedLabel(row.toolsRefused)}</span>
+            ) : stored?.tools === undefined ? (
               <span>{toolsInheritLabel(row.source.tools)}</span>
-            </MutedCaption>
-          ) : (
-            <MutedCaption className="min-w-0 truncate">
-              file: {(row.file.tools ?? []).join(", ") || "—"} · runs:{" "}
-              {(row.effective.tools ?? []).join(", ") || "—"} (
-              {sourceLabel(row.source.tools, "tools")})
-            </MutedCaption>
-          )}
+            ) : (
+              // A `<span>` per tail (the arm above already needed one for ADR
+              // 0067's "findable as its own text" rule), and the shape the row
+              // has always printed: `runs: … (layer)`.
+              <span>
+                runs: {(row.effective.tools ?? []).join(", ") || "—"} (
+                {sourceLabel(row.source.tools, "tools")})
+              </span>
+            )}
+          </MutedCaption>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-16">
-          {tools.map((name) => (
-            <label
-              key={name}
-              className="flex items-center gap-1.5 text-ui-sm text-foreground"
-            >
-              <input
-                type="checkbox"
-                checked={stored?.tools?.includes(name) ?? false}
-                // "tick this override", so the label names what the control
-                // actually does (the deleted cluster said `Enable tool …`,
-                // which reads as the app-wide enabled-tools toggle — a
-                // different setting on a different screen).
-                aria-label={`Override tool ${name} for ${row.name}`}
-                onChange={(e) =>
-                  onPatch(
-                    row.name,
-                    "tools",
-                    e.target.checked
-                      ? [...(stored?.tools ?? []), name]
-                      : (stored?.tools ?? []).filter((t) => t !== name),
-                  )
-                }
-              />
-              {name}
-            </label>
-          ))}
+          {tools.map((name) => {
+            // A verb the user unchecked in Settings, still listed because the
+            // catalog is the FULL composed list (`listTools()` — ADR 0102 refuses
+            // to hide a tool from the very control that would disable it). It is
+            // INERT in a dispatch under the engine's gate, so it gets a visible
+            // reason — and the control stays ENABLED: an override entry naming an
+            // unchecked verb is a real, storable preference (switch the verb back
+            // on tomorrow and the entry is live), so making the checkbox
+            // `disabled` would delete a preference the user is allowed to hold.
+            // That is why this is a TEXT mark and not a dimmed input: the in-file
+            // precedent for a disabled control (`staleModel` above, `staleLevel`
+            // below) is a control that cannot change anything when clicked, which
+            // this one can.
+            const notEnabled =
+              enabledTools !== null && !enabledTools.includes(name);
+            return (
+              <label
+                key={name}
+                className="flex items-center gap-1.5 text-ui-sm text-foreground"
+              >
+                <input
+                  type="checkbox"
+                  checked={stored?.tools?.includes(name) ?? false}
+                  // "tick this override", so the label names what the control
+                  // actually does (the deleted cluster said `Enable tool …`,
+                  // which reads as the app-wide enabled-tools toggle — a
+                  // different setting on a different screen).
+                  aria-label={`Override tool ${name} for ${row.name}`}
+                  onChange={(e) =>
+                    onPatch(
+                      row.name,
+                      "tools",
+                      e.target.checked
+                        ? [...(stored?.tools ?? []), name]
+                        : (stored?.tools ?? []).filter((t) => t !== name),
+                    )
+                  }
+                />
+                {name}
+                {notEnabled && (
+                  // Inside the `<label>`, so the mark belongs to THIS verb and
+                  // not to the cluster. A sibling caption would leave the user
+                  // counting checkboxes to find out which name it qualified.
+                  <MutedCaption>{toolsNotEnabledLabel()}</MutedCaption>
+                )}
+              </label>
+            );
+          })}
         </div>
       </div>
 

@@ -409,9 +409,9 @@ async fn the_cascade_closes_the_live_session_and_leaves_the_stored_one_alone() {
 /// hand-wrote `MoveTaskOutcome { archived: outcome.archives, .. }` would stay green
 /// while the command dropped the field).
 ///
-/// The three wire keys are pinned at the same time, because this change is what adds
-/// the third: `src/lib/tauri/types.ts`'s `MoveTaskOutcome` mirror gains `archived` in
-/// Task 3, and until then the field is simply unread.
+/// The four wire keys are pinned at the same time, because the Archive PR added the
+/// third (`archived`, mirrored into `src/lib/tauri/types.ts` by that card) and this
+/// change adds the fourth (`boostError`).
 #[tokio::test]
 async fn moving_into_the_archive_reports_archived_true_on_the_command() {
     let dir = crate::test_support::ScratchDir::in_env_temp("cmd-archive-drag-in-", "db");
@@ -453,8 +453,8 @@ async fn moving_into_the_archive_reports_archived_true_on_the_command() {
     keys.sort();
     assert_eq!(
         keys,
-        vec!["archived", "boostNote", "onEnter"],
-        "the wire shape the frontend mirror has to catch up with — camelCase, THREE keys"
+        vec!["archived", "boostError", "boostNote", "onEnter"],
+        "the wire shape the frontend mirror has to catch up with — camelCase, FOUR keys"
     );
 }
 

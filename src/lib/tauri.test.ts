@@ -541,6 +541,11 @@ describe("listAgentDefinitionReports (the sidebar Agents modal's IPC boundary, A
       // REQUIRED like `shadowed`: a clean file's empty `Vec` is `[]`, never
       // `null` and never an absent key.
       frontmatterNotes: [{ unknownKey: "mode" }, { unrecognizedToolKey: "glob" }],
+      // (ADR 0126) REQUIRED like `frontmatterNotes` for the same reason: Rust
+      // fills it with `unwrap_or_default()`, so the key always arrives. A
+      // refusal is non-empty only when the gate emptied a `tools:` list, and
+      // this fixture's row is not that shape.
+      toolsRefused: [],
     };
     mockedInvoke.mockResolvedValue([row]);
     await expect(listAgentDefinitionReports("/p/space")).resolves.toEqual([row]);
@@ -614,6 +619,8 @@ describe("listAgentDefinitionReports (the sidebar Agents modal's IPC boundary, A
       shadowed: [],
       filePermission: null,
       frontmatterNotes: [],
+      // (ADR 0126) The third always-present `Vec`, at the same empty value.
+      toolsRefused: [],
     };
     mockedInvoke.mockResolvedValue([row]);
     const [out] = await listAgentDefinitionReports("/p/space");

@@ -39,6 +39,54 @@ export function toolsInheritLabel(source: OverrideSource): string {
 }
 
 /**
+ * The mark on a tool checkbox whose verb the user has UNCHECKED in **Settings**
+ * (the app-wide `enabledTools` filter).
+ *
+ * The catalog the checkboxes are built from is `listTools()` — the FULL composed
+ * list, deliberately never narrowed (ADR 0102: a verb is never hidden from the
+ * control that would disable it) — so a name the user switched off still appears
+ * here, and under the engine's gate it is inert in a dispatch. This is the
+ * visible reason, so the surprise is not silent.
+ *
+ * NO ARGUMENT ON PURPOSE. The verb's own name is the label text sitting one
+ * character to the left, so a sentence that repeated it would be the interpolated
+ * string ADR 0067's tools-line comment rejects ("two spans, not one sentence":
+ * each fact has to stay findable as its own text). It takes no name for the same
+ * reason `toolsInheritLabel` takes no tool list.
+ */
+export function toolsNotEnabledLabel(): string {
+  return "disabled in Settings";
+}
+
+/**
+ * (ADR 0126) The sentence on a row whose WHOLE `tools:` list the enabled-tools
+ * gate emptied — the case the other two columns cannot report.
+ *
+ * `file` stays verbatim (ADR 0068: the gate removes a tool from the DISPATCH,
+ * never from the record of what the file said) and `effective` becomes `[]`, so
+ * the ordinary caption renders `runs: —` / `Inherits the file's tools`. Both
+ * readings promise a launch that will not happen: the `subagent` dispatch
+ * REFUSES the call before the worker exists. This is the row saying so first.
+ *
+ * The clause naming the CAUSE is `toolsNotEnabledLabel()` and NOT a second copy
+ * of it — the checkbox mark and this sentence explain one fact at two scales (a
+ * verb the user unchecked, and a list that emptied because of it), so they share
+ * the wording and one edit keeps them from ever contradicting each other. What
+ * they do NOT share is the argument: the mark takes none, because the verb's
+ * name is the label one character to its left, while this one is read far from
+ * any checkbox and must name the verbs itself.
+ *
+ * The engine's own refusal (`dispatch.rs`) says the same thing at dispatch time
+ * and names WHICH rung spoke; the row does not, because the fix it points at —
+ * tick the verb back on in Settings — is the same either way.
+ */
+export function toolsRefusedLabel(refused: string[]): string {
+  return `runs nothing — every tool it named is ${toolsNotEnabledLabel()}: ${refused.join(
+    ", ",
+  )}`;
+}
+
+/**
  * The shadowing report's heading for one row (ADR 0065: disclosed, never listed).
  *
  * The clause names the WINNER's scope (the CAUSE), never the excluded entry's —

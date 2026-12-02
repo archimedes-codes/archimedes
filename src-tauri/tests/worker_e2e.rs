@@ -3210,7 +3210,7 @@ async fn the_first_prompt_titles_the_session_before_the_turn_finishes() {
 /// against a future change that starts keying persistence off the delivery id — and
 /// it is labelled here so the next reader does not count it as coverage.
 ///
-/// # Two fixture notes
+/// # Three fixture notes
 ///
 /// - The definition's `tools:` list names a REAL tool. `agents.rs::parse_tools`
 ///   comma-splits with no known-tool check, but `resolve_agent_launch`'s `narrow()`
@@ -3220,9 +3220,22 @@ async fn the_first_prompt_titles_the_session_before_the_turn_finishes() {
 ///   reach the task seam. `write_artifact` is a HOST spec, so it survives only
 ///   because the parent loop threads its host names into the resolver; that
 ///   threading is what this fixture's frontmatter leg now pins end to end.
+///   MEMBERSHIP is not the last word any more: after it comes the app's
+///   `enabled_tools` GATE, and this fixture's parent list carries
+///   `write_artifact` precisely so the gate lets the verb through instead of
+///   refusing the dispatch (see the third note).
 /// - `sessionNamingEnabled: false` is written into `settings.json` BEFORE the first
 ///   read: `mount_request_script` is `up_to_n_times(1)`, so a naming request would
 ///   STEAL a mounted body and starve the turn that needs it.
+/// - The parent's `enabled_tools` is `["subagent", "write_artifact", "list_board"]`,
+///   and it used to be `["subagent"]`. That is not a widening for its own sake: the
+///   gate added by `fulcrum-harness` 0.12.0 intersects the definition's frontmatter
+///   list with the user's allowlist and REFUSES a dispatch that empties, so under
+///   `["subagent"]` this fixture refuses and the addressing pin below never runs.
+///   `list_board` is then what keeps the child's-set assertion discriminating — see
+///   the comment at the `start_env` call for the two-leg argument and the
+///   `list_board` MUTATION that proves it. The refusal itself is pinned by
+///   `a_frontmatter_tool_the_user_disabled_refuses_the_dispatch_and_starts_no_child`.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() {
@@ -3258,8 +3271,18 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     // child the PARENT's set instead. `fulcrum-harness` 0.11.0 (ADR 0126) closes
     // it: `narrow`'s membership set is now `tool_specs()` ⊎ the caller's
     // `host_tool_names`, threaded from the parent loop's live registry, so the
-    // frontmatter leg below is the leg that gives the child its verb — and the
-    // parent's own list no longer has to carry `write_artifact` for the child's sake.
+    // frontmatter leg below is the leg that gives the child its verb.
+    //
+    // What 0.11.0 did NOT do — and what this fixture therefore used to be able to
+    // claim — is connect that leg to the USER. Through 0.11.0 the frontmatter's
+    // list reached the child whoever the user was: the parent's `enabled_tools`
+    // played no part below the explicit param, which is why the parent's list here
+    // used to be just `["subagent"]` and the child still got its verb. 0.12.0 adds
+    // the GATE: membership → `enabled_tools`, and an emptied rung REFUSES the
+    // dispatch. So the frontmatter leg still supplies `write_artifact`, but it
+    // supplies it BECAUSE THE USER ENABLED IT — the parent's list below names the
+    // verb for that reason, and `["subagent"]` today refuses instead of running.
+    // The refusal is pinned by its own test, not by this one.
     std::fs::write(
         home.join(".pi/agent/agents/scout.md"),
         "---\nname: scout\nmodel: fake/sub-model\ntools: [write_artifact]\n---\nYou are a scout. Write the spec.\n",
@@ -3355,14 +3378,37 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
         // Trusted, so the child (which inherits the posture) needs no gate for its
         // board call — this test is about the ADDRESSING, not the permission gate.
         true,
-        // The parent needs the `subagent` tool to make the dispatch at all — and
-        // NOTHING else for the child's sake: the frontmatter's own
-        // `tools: [write_artifact]` (ADR 0126) is the leg that gives the child its
-        // verb, so the inherited-parent leg no longer has to hand-carry it. The
-        // verb still passes `narrow`'s membership test because that test reads the
-        // parent loop's live host registry (`AgentLoop::host_tool_names()`), which
-        // carries all nine host specs regardless of what `enabled_tools` narrows.
-        Some(vec!["subagent".to_string()]),
+        // THE PARENT'S ALLOWLIST, and it is deliberately WIDER than the child needs.
+        //
+        // `subagent` is here because the parent cannot make the dispatch without it.
+        // `write_artifact` is here because the gate (ADR 0126, `fulcrum-harness`
+        // 0.12.0) INTERSECTS the definition's frontmatter `tools:` with this list and
+        // REFUSES the dispatch when that empties — so a parent that had the verb
+        // switched off would refuse, and this test would never reach its addressing
+        // assertions at all. The child gets `write_artifact` BECAUSE THE USER ENABLED
+        // IT, and that is now part of what the frontmatter leg needs.
+        //
+        // `list_board` is here to keep the child's set DISCRIMINATING, and it is the
+        // reason this list has three names instead of two. The child's set is asserted
+        // below to be exactly `["write_artifact"]`, and TWO legs could produce that:
+        // the FRONTMATTER leg (the definition's list, gated) and the INHERITED leg
+        // (`subagent_flow.rs`'s `None` arm — the parent's list minus the recursion
+        // guard). With `["subagent", "write_artifact"]` the inherited leg would yield
+        // `["write_artifact"]` too — byte-identical to the assertion — and the test
+        // would stop telling the two legs apart. With `list_board` in the parent's
+        // list the inherited leg yields `["write_artifact", "list_board"]` and only the
+        // frontmatter leg yields the one-name set the assertion demands, so the teeth
+        // stay. Prove it by MUTATION, not by reverting the widening (reverting to
+        // `["subagent"]` reddens on the child-START wait because the dispatch REFUSES,
+        // which says nothing about the tools assertion): add `list_board` to the
+        // fixture's frontmatter and the assertion still passes (the child gains it),
+        // then remove it from this list and the child loses it. Both measured.
+        // `list_board` is a real Host verb (`host_tools/specs.rs`).
+        Some(vec![
+            "subagent".to_string(),
+            "write_artifact".to_string(),
+            "list_board".to_string(),
+        ]),
         true, // `subagent_enabled: true` (the recursion guard is OFF for the parent)
     );
     persister.set_cwd(&env.session_id, &env.cwd);
@@ -3420,15 +3466,20 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     assert_eq!(
         enabled,
         vec!["write_artifact".to_string()],
-        "the CHILD's enabled set is exactly the one board verb BECAUSE THE DEFINITION \
-         SAID SO — the FRONTMATTER leg (`tools: [write_artifact]`, kept by `narrow` over \
-         `tool_specs()` ⊎ the parent's `host_tool_names()`, ADR 0126), NOT the \
-         inherited-parent leg: the parent's `enabled_tools` is `[\"subagent\"]` and names \
-         no board verb, so an inherited child would come out `[]`. A child with NO tools \
-         could not make the `write_artifact` call the addressing pin below waits for, so \
-         a drop here would turn that pin green by never running it — and this still proves \
-         `host_tools` INHERITANCE across the wire, the `subagent_flow` hop D1's single \
-         `with_host_tools` line feeds."
+        "the CHILD's enabled set is the definition's choice INTERSECTED WITH THE USER'S, \
+         NOT the parent's list. The FRONTMATTER leg (`tools: [write_artifact]`, kept by \
+         `narrow` over `tool_specs()` ⊎ the parent's `host_tool_names()`, ADR 0126) is \
+         what supplies the verb, and the GATE (ADR 0126, `fulcrum-harness` 0.12.0) is \
+         what lets it through: the parent's `enabled_tools` names `write_artifact`, so \
+         the intersection is non-empty and the dispatch runs. It is NOT the \
+         INHERITED-PARENT leg, and that is what the third name in the parent's list \
+         proves: the inherited leg (`subagent_flow.rs`'s `None` arm — the parent's list \
+         minus the recursion guard) would hand this child `[\"write_artifact\", \
+         \"list_board\"]`, so a one-name set here can only have come from the \
+         definition. A child with NO tools could not make the `write_artifact` call the \
+         addressing pin below waits for, so a drop here would turn that pin green by \
+         never running it — and this still proves `host_tools` INHERITANCE across the \
+         wire, the `subagent_flow` hop D1's single `with_host_tools` line feeds."
     );
 
     // ── THE ANSWER REACHED THE CHILD. This is the discriminating assertion, and
@@ -3571,4 +3622,273 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
             "a task frame is never re-emitted to the UI"
         );
     }
+}
+
+/// (ADR 0126, `fulcrum-harness` 0.12.0) THE REFUSAL, end to end: a definition
+/// whose frontmatter `tools:` names ONLY a verb the user has switched off is
+/// REFUSED at the dispatch, and NO child process is ever started for it.
+///
+/// # What the gate is, and why refusing beats running
+///
+/// `enabled_tools` (Settings → Tools, the app-wide allowlist) reaches the
+/// resolver as `Option<&[String]>` and now gates the `Override` and `File`
+/// rungs of the launch chain: guard → membership → GATE, in that order. A rung
+/// whose list membership left with names in it, and which the app's allowlist
+/// then intersected down to NOTHING, makes the child start with zero tools. That
+/// is not a config anyone meant — the definition asked for a verb and the user
+/// turned it off — and the child cannot report it: it fails every call it makes.
+/// So `resolve_launch` reports a `ToolGateRefusal` and `dispatch_subagent`
+/// answers the `subagent` call with `is_error: true` and the text
+/// `refused: agent … would start with zero tools …` BEFORE the worker exists.
+///
+/// The two OTHER ways a list empties deliberately refuse NOTHING, and this test
+/// is only about the third: a name in NEITHER membership table (ADR 0067's typo
+/// defence) falls through to the parent's set, and a whole-tool `deny` (ADR 0084)
+/// yields `Some(vec![])` — an intentional zero.
+///
+/// # Why this is the end-to-end pin and not a resolver unit test
+///
+/// The resolver half is pinned crate-side. What only THIS file can prove is the
+/// whole desktop path: the allowlist is read from `settings.json` by the real
+/// Supervisor (`session/mod.rs`'s `StartEnv` mapping), crosses the real pipe into
+/// a REAL `archimedes --worker`, reaches `AgentLoop::enabled_tools`, reaches
+/// `SubagentParent`, and comes back up as a failed tool result on the PARENT's
+/// transcript — with no child session row, no child `SinkFrame`, and no request
+/// ever made to the child's provider. A unit test can pass while any one of
+/// those hops drops the field; that is the shape this file exists for.
+///
+/// # The three observations, and why each is the only reachable one
+///
+/// 1. **The error flag** rides the DISPLAY row, not the persisted one:
+///    `db.messages_for` yields `kind: "tool-call"` rows whose payload `status`
+///    is `"failed"` exactly when `is_error` was set (`normalize.rs`'s
+///    `tool_execution_end` arm derives it, and the sibling `e2e-full` case pins
+///    the `"completed"` side of that same arm). The poll below waits for the row
+///    to LEAVE `in_progress` — it waits for the close, then asserts WHICH close
+///    it was, so the assertion is not the value it polled for.
+/// 2. **The refusal text** rides the PERSISTED `native_messages` row
+///    (`wait_for_tool_row` → `content[0].text`). It cannot prove `is_error`:
+///    that row is a serialized `ChatMessage`, which has no such field — the flag
+///    is dropped at the `ChatMessage` hop, which is exactly why (1) exists.
+/// 3. **No child started.** A child start arrives as a `SinkFrame` re-emitted
+///    verbatim (`router.rs` keeps raw `RpcEvent`s off the UI deliberately), so
+///    the proof is the ABSENCE of a `subagent-session-started` frame. The drain
+///    is bounded and it is SOUND because of the ordering: that frame is emitted
+///    when the dispatch begins, and the parent's turn cannot settle before the
+///    dispatch returns, so by the time the parent's final row is persisted the
+///    frame is either in this channel or it was never emitted. (5) backs it with
+///    the child's provider having been consulted ZERO times.
+///
+/// `tool_execution_end` via the `tool_execution_end(evs, …)` helper at the top of
+/// this file is NOT reachable here: that helper reads `E2e`-collected events, and
+/// this case must run on the `SessionManagerBuilder` path to get the real router
+/// and the real `settings.json` → `StartEnv` leg at all.
+///
+/// # Non-vacuity — measured on 0.11.0
+///
+/// With the pin held at 0.11.0 (no gate) this test FAILS on the child-start
+/// assertion: the frontmatter leg hands the child `["write_artifact"]`, the child
+/// starts, and `subagent-session-started` IS on the sink. That is the failure this
+/// test was written to have before the behaviour existed.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frontmatter_tool_the_user_disabled_refuses_the_dispatch_and_starts_no_child() {
+    // The `HOME` isolation, verbatim from the sibling subagent case: the Worker
+    // CHILD discovers definitions under `~/.pi/agent/agents`, and without the
+    // lock + scratch home this dispatch could find the DEVELOPER's definitions.
+    let _lock = archimedes_lib::test_support::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let home = temp_dir();
+    let original_home = std::env::var_os("HOME");
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                // SAFETY: the `ENV_LOCK` is still held — declared first, drops last.
+                Some(v) => unsafe { std::env::set_var("HOME", v) },
+                None => unsafe { std::env::remove_var("HOME") },
+            }
+        }
+    }
+    let _restore = RestoreHome(original_home);
+    std::fs::create_dir_all(home.join(".pi/agent/agents")).expect("the agents dir is created");
+    // The SAME fixture as the addressing case: one definition, one host verb, a
+    // model that resolves against the PARENT's catalog. Only the parent's
+    // `enabled_tools` differs — and that is the whole experiment.
+    std::fs::write(
+        home.join(".pi/agent/agents/scout.md"),
+        "---\nname: scout\nmodel: fake/sub-model\ntools: [write_artifact]\n---\nYou are a scout. Write the spec.\n",
+    )
+    .expect("the agent definition is written");
+    // SAFETY: the `ENV_LOCK` is held for the whole set→assert→restore span.
+    unsafe { std::env::set_var("HOME", home.path()) };
+
+    let main_server = MockServer::start().await;
+    let sub_server = MockServer::start().await;
+
+    let dir = temp_dir();
+    let db: Arc<Db> = Arc::new(Db::open(&dir.join("e2e.db")).expect("db opens"));
+    // Naming OFF, BEFORE the first read (`mount_request_script` is
+    // `up_to_n_times(1)`, so a naming request would steal a mounted body).
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{ "sessionNamingEnabled": false }"#,
+    )
+    .expect("the settings file is written");
+
+    // The parent asks for `scout`, then settles on its final text. The CHILD's
+    // script is a plain answer with NO tool call: if the gate ever stops
+    // refusing, the child runs cleanly and this test still fails on the
+    // child-start assertion below rather than hanging on an unmounted mock.
+    mount_request_script(
+        &main_server,
+        &[
+            sse_tool_call(
+                "call_sub",
+                "subagent",
+                &serde_json::json!({ "agentName": "scout", "task": "write the spec" }),
+            ),
+            sse_final("refused and settled"),
+        ],
+    )
+    .await;
+    mount_request_script(&sub_server, &[sse_final("the child answered")]).await;
+
+    // THE production wiring — the real router, the real persister.
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel::<(String, Value)>();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx: sink_tx });
+    let persister = Arc::new(TranscriptPersister::new(db.clone()));
+    let (sm, wm) = SessionManagerBuilder::new(
+        dir.path().to_path_buf(),
+        db.clone(),
+        sink,
+        persister.clone(),
+    )
+    .with_worker_factory(Arc::new(RealWorkerFactory))
+    .build();
+    sm.attach_worker_manager(wm.clone());
+
+    let cwd = temp_dir();
+    let main_model = wire_model(&main_server, "e2e-refuse-main-model");
+    let (env, _config_dir) = start_env(
+        "e2e-refuse-board",
+        cwd.path(),
+        main_model.clone(),
+        ModelCatalog {
+            models: vec![main_model, wire_model(&sub_server, "sub-model")],
+            ..Default::default()
+        },
+        true,
+        // THE GATE. `subagent` is here because the parent must be able to make
+        // the call at all; `write_artifact` is NOT, and the definition names
+        // nothing else — so the frontmatter rung empties under the gate.
+        Some(vec!["subagent".to_string()]),
+        true,
+    );
+    persister.set_cwd(&env.session_id, &env.cwd);
+    wm.attach("e2e-refuse-board", &env)
+        .await
+        .expect("the real parent Worker attaches (ready handshake + start)");
+    wm.handle_for("e2e-refuse-board")
+        .expect("the session is attached")
+        .send_prompt("dispatch the scout", &[])
+        .expect("the prompt is sent");
+
+    // The parent's turn SETTLES — the refusal is a tool RESULT, not a dead turn:
+    // system + user + assistant(tool_calls) + tool + final assistant.
+    let parent_rows = wait_for_rows(&db, "e2e-refuse-board", 5).await;
+    assert_eq!(
+        parent_rows.len(),
+        5,
+        "the parent settled after its `subagent` call resolved with the refusal, \
+         got {parent_rows:?}"
+    );
+
+    // (3) NO CHILD. Bounded drain, ordered argument in the doc comment above.
+    let started: Vec<Value> = {
+        let mut seen = Vec::new();
+        while let Ok((event, payload)) = sink_rx.try_recv() {
+            if event == "subagent-session-started" {
+                seen.push(payload);
+            }
+        }
+        seen
+    };
+    assert!(
+        started.is_empty(),
+        "a dispatch the gate refuses starts NO child — the definition's only verb \
+         is switched off in this app's settings, so the refusal happens before the \
+         worker exists, got {started:?}",
+    );
+
+    // (1) THE ERROR FLAG, read off the DISPLAY row. Poll for the row to LEAVE
+    // `in_progress` (the close), then assert which close it was.
+    let tool_payload = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let rows = db
+                .messages_for("e2e-refuse-board")
+                .expect("the display rows load");
+            let closed = rows
+                .iter()
+                .filter(|r| r.kind == "tool-call" && r.message_key.as_deref() == Some("call_sub"))
+                .map(|r| {
+                    serde_json::from_str::<Value>(&r.payload_json).expect("the payload is JSON")
+                })
+                .find(|p| p.get("status").and_then(Value::as_str) != Some("in_progress"));
+            if let Some(payload) = closed {
+                break payload;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("the parent's `call_sub` tool-call row never left `in_progress`");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    assert_eq!(
+        tool_payload.get("status").and_then(Value::as_str),
+        Some("failed"),
+        "the refusal is an ERROR result on the parent's tool card — the `is_error` \
+         flag the persisted `ChatMessage` row cannot carry, got {tool_payload:?}",
+    );
+
+    // (2) THE REFUSAL TEXT, read off the PERSISTED tool row.
+    let refusal = wait_for_tool_row(&db, "e2e-refuse-board", 4, "call_sub").await;
+    let refusal_text = refusal["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        refusal_text.contains("write_artifact"),
+        "the refusal names the verb the user disabled — that is the whole point of \
+         `ToolGateRefusal::dropped`, and it is what makes the message actionable, \
+         got {refusal_text}"
+    );
+    assert!(
+        refusal_text.contains("zero tools"),
+        "the refusal says WHY, got {refusal_text}"
+    );
+
+    // (5) The child's provider was NEVER consulted — the second, independent
+    // "no child ran" proof (the sink drain above could in principle be a
+    // delivery problem; this one cannot be).
+    assert_eq!(
+        sub_server
+            .received_requests()
+            .await
+            .expect("the child's provider records requests")
+            .len(),
+        0,
+        "a refused dispatch never starts a child, so the child's model is never called"
+    );
+
+    // The clean-exit trio (the sibling subagent case's shape).
+    let handle = wm
+        .detach("e2e-refuse-board")
+        .expect("the session is attached for the close");
+    let code = tokio::time::timeout(Duration::from_secs(15), handle.exited())
+        .await
+        .expect("the Worker exits after the close");
+    assert_eq!(code, Some(0), "a clean close exits 0, got {code:?}");
 }

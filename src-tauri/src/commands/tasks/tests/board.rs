@@ -6,11 +6,21 @@
 //! module path's spelling of `super::` had to become `crate::commands::tasks::`,
 //! because `super` here is `tests`, not `tasks`.
 
-use crate::agent::TasksError;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::agent::harness::{Model, ModelCatalog};
+use crate::agent::worker::client::{WorkerError, WorkerHandle};
+use crate::agent::worker::manager::{WorkerFactory, WorkerManager};
+use crate::agent::{EventSink, SessionManager, TasksError};
 use crate::commands::tasks::{
-    board_call, handoff_instructions, pick_compact_target, require_title,
+    board_call, handoff_instructions, move_task_inner, pick_compact_target, require_title,
 };
-use crate::storage::TaskSessionRow;
+use crate::storage::{BatchingPersistence, Db, TaskSessionRow};
+use crate::types::SessionInfo;
 
 fn link(session: &str, stage: Option<&str>) -> TaskSessionRow {
     TaskSessionRow {
@@ -977,5 +987,299 @@ fn both_archive_refusals_map_to_the_wire_with_the_storage_sentence_untouched() {
         TasksError::from(undeletable()).kind(),
         "not_found",
         "and it rides `NotFound` with the Stage refusals it sits beside"
+    );
+}
+
+// ── fixtures for the boost's two failures ───────────────────────────────────
+//
+// Every item below is a COPY of `commands/tasks/tests/archive.rs`'s private
+// fixture, because that module's helpers are private to `archive.rs` and this
+// file must not edit a sibling test module to borrow one — `archive.rs:38-40`
+// states the same rule about its own copy of `seed.rs::task_test_catalog`, and
+// `pub`-ling them is what that rule forbids (`E0603: function 'build_managers'
+// is private` is what reaching for one gives).
+
+/// The native test catalog (one `fake/m1` model whose `base_url` does not resolve).
+///
+/// A COPY of `archive.rs::archive_test_catalog` (itself a copy of
+/// `seed.rs::task_test_catalog`). The unreachable URL is deliberate: the
+/// best-effort metadata refresh degrades to the static entry, so no test here
+/// can reach the network.
+fn archive_test_catalog() -> ModelCatalog {
+    ModelCatalog {
+        models: vec![Model {
+            id: "m1".to_string(),
+            provider: "fake".to_string(),
+            base_url: "http://fake".to_string(),
+            api_key: "k".to_string(),
+            context_window: 128_000,
+            cost_per_mtok_in: 0.0,
+            cost_per_mtok_out: 0.0,
+            supports_tools: true,
+            supports_thinking: false,
+            thinking_levels: Vec::new(),
+            api: Some("openai-completions".to_string()),
+        }],
+        default_model: Some("fake/m1".to_string()),
+        compaction: crate::agent::harness::catalog::CompactionConfig::default(),
+    }
+}
+
+/// The `fake_worker` fixture factory — the same binary `seed.rs` launches.
+struct ArchiveFixtureFactory;
+
+impl WorkerFactory for ArchiveFixtureFactory {
+    fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+        WorkerHandle::spawn(&fixture_path())
+    }
+}
+
+fn fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the src-tauri package has a parent (the repo root)")
+        .join("target/debug/fake_worker")
+}
+
+/// A no-op `EventSink` — nothing here asserts on emitted frames.
+struct DiscardingSink;
+
+impl EventSink for DiscardingSink {
+    fn emit(&self, _event: &str, _payload: Value) {}
+}
+
+/// A real `SessionManager` + `WorkerManager` pair over the same `Db`, built
+/// through public API only.
+///
+/// A COPY of `archive.rs::build_managers`, VERBATIM including the
+/// `attach_worker_manager` line — the note arm needs a manager whose
+/// `worker_manager` IS attached, so `compact_session` gets past its first guard
+/// and reaches the `is_live` check that answers `Ok(false)`.
+fn build_managers(dir: &Path, db: Arc<Db>) -> (Arc<SessionManager>, Arc<WorkerManager>) {
+    let sink: Arc<dyn EventSink> = Arc::new(DiscardingSink);
+    let mut manager = SessionManager::new(dir.to_path_buf());
+    manager.attach_db(db);
+    manager.set_catalog(archive_test_catalog());
+    manager.set_sink(sink);
+    let manager = Arc::new(manager);
+    let wm = {
+        let m = manager.clone();
+        let m2 = manager.clone();
+        Arc::new(WorkerManager::new(
+            Arc::new(ArchiveFixtureFactory),
+            Arc::new(move |s: String, c: Option<i32>, p: Option<u32>| {
+                m.on_worker_crash(&s, c, p);
+            }),
+            Arc::new(
+                move |s: String, b: bool, e: crate::agent::worker::client::WorkerInboundEvent| {
+                    m2.on_worker_event(&s, b, e);
+                },
+            ),
+            Arc::new(|_s: &str| None),
+        ))
+    };
+    manager.attach_worker_manager(wm.clone());
+    (manager, wm)
+}
+
+/// The SAME builder, with `attach_worker_manager` REMOVED.
+///
+/// THE SECOND BUILDER EXISTS BECAUSE THE TWO ARMS MUST DIFFER ON EXACTLY THAT
+/// LINE. `compact_session` reads `self.worker_manager.get()` FIRST, before it
+/// looks at the Session at all (`agent/session/mod.rs`), and `worker_manager` is
+/// an empty `OnceLock` filled only by `attach_worker_manager`. So an un-attached
+/// manager fails on ANY session id — which is how a test reaches the boost's
+/// `Err` arm without a dead Worker or an unknown Session. Sharing one builder
+/// between the two tests would make the error arm UNREACHABLE: the call falls
+/// through to `Ok(false)` and reports the note instead of the error, which reads
+/// like a fixture bug rather than a fixture gap. `build_managers` itself is NOT
+/// changed — six `archive.rs` tests depend on it attaching.
+fn build_managers_unattached(dir: &Path, db: Arc<Db>) -> (Arc<SessionManager>, Arc<WorkerManager>) {
+    let sink: Arc<dyn EventSink> = Arc::new(DiscardingSink);
+    let mut manager = SessionManager::new(dir.to_path_buf());
+    manager.attach_db(db);
+    manager.set_catalog(archive_test_catalog());
+    manager.set_sink(sink);
+    let manager = Arc::new(manager);
+    let wm = {
+        let m = manager.clone();
+        let m2 = manager.clone();
+        Arc::new(WorkerManager::new(
+            Arc::new(ArchiveFixtureFactory),
+            Arc::new(move |s: String, c: Option<i32>, p: Option<u32>| {
+                m.on_worker_crash(&s, c, p);
+            }),
+            Arc::new(
+                move |s: String, b: bool, e: crate::agent::worker::client::WorkerInboundEvent| {
+                    m2.on_worker_event(&s, b, e);
+                },
+            ),
+            Arc::new(|_s: &str| None),
+        ))
+    };
+    // NO `manager.attach_worker_manager(wm.clone())` — that absence IS the test.
+    (manager, wm)
+}
+
+/// The batching decorator, on an HOUR interval (the `archive.rs` copy): a timer
+/// firing mid-test would make a flush happen for a reason nothing here measures.
+fn batched_for(db: &Arc<Db>) -> Arc<BatchingPersistence> {
+    Arc::new(BatchingPersistence::with_interval(
+        db.clone(),
+        Duration::from_secs(3600),
+    ))
+}
+
+/// A stored (non-subagent) `sessions` row — the row `task_sessions.session_id`
+/// points at, and the row that is NOT live, which is what makes the boost answer
+/// `Ok(false)`.
+fn stored_session(id: &str) -> SessionInfo {
+    SessionInfo {
+        session_id: id.to_string(),
+        cwd: PathBuf::from("/tmp/board-boost"),
+        capabilities: serde_json::json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    }
+}
+
+/// A `Db` on a scratch dir with its board seeded, a card in `doing`, and one
+/// stored Session per `ids` linked to it AT `doing`.
+///
+/// A COPY of `archive.rs::board_with_linked_card`. The `stage_slug = Some("doing")`
+/// on the link is load-bearing for the boost: `pick_compact_target` prefers the
+/// link at the stage being LEFT, so a card moved `doing` → `done` finds its link.
+fn board_with_linked_card(db: &Arc<Db>, space: &str, ids: &[&str]) -> String {
+    db.get_board(space).expect("seed the board (six columns)");
+    let task = db
+        .create_task(space, "Boost me", None, Some("doing"))
+        .expect("create the card in `doing`");
+    for id in ids {
+        db.record_session(&stored_session(id))
+            .expect("record the linked session");
+        db.link_session(&task.id, id, Some("doing"))
+            .expect("link it to the card");
+    }
+    task.id
+}
+
+/// Make one column of this Space a `compact` stage, through a SECOND raw
+/// connection to the same file.
+///
+/// `Db.conn` is private to `storage::db` and NO `set_stage_on_enter` verb exists
+/// (`create_stage`, `rename_stage`, `set_stage_skill`, `set_stage_next`,
+/// `set_stage_auto`, `set_stage_prompt_prefix`, `set_stage_position`,
+/// `reorder_stages`, `delete_stage` — none touches `on_enter`, and
+/// `seed_default_stages` leaves it out of its `INSERT` column list so the DDL's
+/// `DEFAULT 'none'` stays the single source of that value). So a command-layer
+/// test cannot make a `compact` column through the public API at all —
+/// `db.conn.lock()` here is `error[E0616]: field 'conn' of struct 'db::Db' is
+/// private`. The second connection is the seam `archive.rs:183` uses, already
+/// six times in this test tree, and `rusqlite` is a normal dependency, so no
+/// manifest change. `board.rs` imports NO rusqlite, hence the fully qualified
+/// `rusqlite::params![…]`.
+fn make_column_compact(db_path: &Path, space: &str, slug: &str) {
+    let conn = rusqlite::Connection::open(db_path).expect("an independent connection");
+    conn.execute(
+        "UPDATE stages SET on_enter = 'compact' WHERE space_path = ?1 AND slug = ?2",
+        rusqlite::params![space, slug],
+    )
+    .expect("make the DESTINATION a compact stage");
+}
+
+// ── the boost's two failures ────────────────────────────────────────────────
+
+/// (the `Ok(false)` arm) a `compact` destination whose linked Session is STORED,
+/// not live, reports the NOTE and no error.
+///
+/// Through `move_task_inner`, not the helper: a test that hand-wrote
+/// `MoveTaskOutcome { boost_note: …, .. }` would stay green while the command
+/// dropped the field (`archive.rs:407-410` gives the same reason). `done` is the
+/// `compact` column because the boost fires on the column the card LANDS in —
+/// `move_task_inner` reads `outcome.on_enter`, which storage reads AFTER the
+/// write.
+#[tokio::test]
+async fn a_stored_session_reports_the_note_and_no_error() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("cmd-board-boost-note-", "db");
+    let db = Arc::new(Db::open(&dir.join("t.db")).expect("db opens"));
+    let batched = batched_for(&db);
+    let (sm, wm) = build_managers(&dir, db.clone());
+    let space = "/cmd-board/boost-note";
+    let task = board_with_linked_card(&db, space, &["sess-boost-note"]);
+    make_column_compact(&dir.join("t.db"), space, "done");
+
+    let outcome = move_task_inner(&db, &sm, &batched, &wm, space, &task, "done")
+        .await
+        .expect("the drag into a compact column lands");
+
+    assert_eq!(
+        outcome.boost_note.as_deref(),
+        Some("no live session to compact"),
+        "spec §5's caveat 2, surfaced: the boost the user configured did NOT happen"
+    );
+    assert!(
+        outcome.boost_error.is_none(),
+        "nothing was OWED AND UNREQUESTABLE — a stored Session is a caveat, not a failure: {outcome:?}"
+    );
+    assert!(
+        outcome.boost_note.is_some() != outcome.boost_error.is_some(),
+        "the two fields are MUTUALLY EXCLUSIVE — the frontend keeps one `role=\"alert\"` \
+         per surface only while that holds: {outcome:?}"
+    );
+}
+
+/// (the `Err` arm) a boost that could not even be REQUESTED reports the ERROR
+/// and no note.
+///
+/// THE ARM IS REACHED by leaving the `WorkerManager` un-attached:
+/// `compact_session` reads `worker_manager.get()` BEFORE it looks at the Session
+/// (`agent/session/mod.rs`), so its FIRST `Err` arm fires on any session id —
+/// `SessionError::Io("the session's WorkerManager is not attached")`, whose
+/// Display is `"i/o error: …"`. `outcome.archives` is `false` for a `compact`
+/// column, so the Archive cascade — the only other thing needing the
+/// `WorkerManager` — never runs.
+///
+/// This is the case that used to be indistinguishable from the note above: both
+/// rode one `Option<String>` and both arrived in the same amber node. A dead
+/// Worker does not get to claim "the card moved and this is not a failure".
+#[tokio::test]
+async fn an_unreachable_session_reports_the_error_and_no_note() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("cmd-board-boost-err-", "db");
+    let db = Arc::new(Db::open(&dir.join("t.db")).expect("db opens"));
+    let batched = batched_for(&db);
+    let (sm, wm) = build_managers_unattached(&dir, db.clone());
+    let space = "/cmd-board/boost-err";
+    let task = board_with_linked_card(&db, space, &["sess-boost-err"]);
+    make_column_compact(&dir.join("t.db"), space, "done");
+
+    let outcome = move_task_inner(&db, &sm, &batched, &wm, space, &task, "done")
+        .await
+        .expect("the MOVE still lands — a failed boost is never a failed move");
+
+    let error = outcome
+        .boost_error
+        .as_deref()
+        .expect("a boost that could not be requested is a FAILURE, not a note");
+    assert!(
+        error.contains("WorkerManager is not attached"),
+        "the `SessionError` Display string rides through untouched (ADR 0063 puts \
+         sentence ownership in Rust): {error:?}"
+    );
+    assert!(
+        outcome.boost_note.is_none(),
+        "and NOT the benign note — the two arms must not both speak: {outcome:?}"
+    );
+    assert!(
+        outcome.boost_note.is_some() != outcome.boost_error.is_some(),
+        "the two fields are MUTUALLY EXCLUSIVE on every arm: {outcome:?}"
+    );
+    assert!(
+        !outcome.archived,
+        "a `compact` column is not the Archive, so the cascade (which needs the \
+         `WorkerManager`) never ran and cannot be what failed here"
     );
 }

@@ -137,22 +137,35 @@ justifies the bell's amber with "Since only one mark ever renders, sharing the h
 across the family is coherent rather than ambiguous". That argument is sound ON THE
 CARD, because `cardMarkOf` guarantees exactly one glyph. It is NOT a global licence:
 app-wide, amber also sits on `ChecklistPanel`'s `in_progress` `◉` (that component's
-line 139 — the SidePane TODOS list, not `TasksBoard`, which carries no amber
+line 137 — the SidePane TODOS list, not `TasksBoard`, which carries no amber
 `in_progress` glyph) and on `SubagentStatusIcon`'s running spinner, neither of which needs a
 person. Read the card's sentence as scoped to the card.
 
-**Decided, not yet built** (both decisions are the owner's; the edits are the named
-cards' work, and DELETE this bullet when both close). This bullet is a dated
-record of two decisions, not a to-do list for whoever reads it:
-- The three `text-warning` notes (`TasksBoard` `boost-note`, `TaskDetailDialog`
-  `launch-note`, `tasks/TaskDetailProperties` `move-note`) are SUCCESS states and
-  lose their amber. All three already carry `role="status"`; the first two carry
-  the comments arguing they are not alerts (`move-note` has no comment there — its
-  `role="status"` is pinned by a test instead).
+**Decided, not yet built** (the decision is the owner's; the edit is card #59's work,
+and DELETE this bullet when #59 closes). This bullet is a dated record of a decision,
+not a to-do list for whoever reads it:
 - A RUNNING mark is neutral, not amber: `SessionStatusMark`'s spinner
   (`text-foreground` / `text-foreground-subtlest`, `src/components/SessionStatusMark.tsx:123`)
   is right and `SubagentStatusIcon`'s `animate-spin text-warning` is wrong.
   `STATUS_CHIP_STYLES.running` additionally violates "Glyph, never a coloured word"
   (`docs/features/session-ready-marker.md`) by painting amber as `text-ui-xs`
   text — 10px at the default 14px UI font.
+
+**Decided, and SHIPPED** (the sibling of the bullet above, recorded because the
+distinction it draws is the durable half of the decision and lives nowhere else): the
+three `text-warning` notes (`TasksBoard` `boost-note`, `TaskDetailDialog` `launch-note`,
+`tasks/TaskDetailProperties` `move-note`) were SUCCESS states wearing attention ink and
+now carry `text-foreground`. All three still carry `role="status"`; the first two carry
+the comments arguing they are not alerts (`move-note` has no comment there — its
+`role="status"` is pinned by a test instead), and each of the three now has an ink pin
+(`TasksBoardNoteInk.test.tsx`, `TaskDetailDialog.test.tsx`,
+`tasks/TaskDetailProperties.test.tsx`) because no colour gate in this repo reads a class
+for meaning. **The boost's `Err` arm kept its alarm ink.** `boostNote`
+(`Boost::NothingToCompact`: the card moved and a `compact` column had nothing to
+compact) is a success with a caveat, so it is neutral; `boostError` (`Boost::Failed`:
+the compaction could not even be requested) is a failure, so it renders as an
+`IpcErrorLine` with `text-destructive` and `role="alert"`. Neutralising the notes was
+therefore a correction of which states are attention states, NOT a decision that amber
+is wrong for failures — the two arms are mutually exclusive in Rust, and the board gates
+its two `IpcErrorLine`s so a surface never carries two `role="alert"` nodes.
 

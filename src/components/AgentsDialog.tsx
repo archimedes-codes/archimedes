@@ -241,6 +241,26 @@ export default function AgentsDialog({
   // that state, so this `[]` is markup the row never sees — it exists to keep
   // the row's `providers` prop typed, not to be a fallback anyone should rely on.
   const providers = settings?.providers ?? [];
+  // The app-wide enabled-tool filter, resolved HERE rather than in the row, for
+  // the same reason `views` and `providers` are: `renderRow` is a callback and a
+  // captured `settings` does not narrow inside one (see the note above `views`).
+  //
+  // `null` means "every tool enabled", and this is the ONE place the `[]` = all
+  // convention is turned into that (`settings_types.rs`; the Settings screen
+  // states it as "empty = all tools"). Normalising once is what lets `AgentRow`
+  // ask "is this name absent?" without re-deriving the convention and getting the
+  // empty case backwards — a bare `!settings.enabledTools.includes(name)` marks
+  // the ENTIRE catalog whenever the filter is off, which is the exact opposite of
+  // what the field means.
+  //
+  // The set travels on the `settings` document the dialog is ALREADY handed —
+  // `tools` stays the full composed `listTools()` catalog (ADR 0102: a verb is
+  // never hidden from the checkboxes that would disable it), so nothing is
+  // fetched and nothing is removed from the picker. Only marked.
+  const enabledTools =
+    settings === null || settings.enabledTools.length === 0
+      ? null
+      : settings.enabledTools;
 
   return (
     <CatalogSearchDialog<(typeof views)[number]>
@@ -297,6 +317,7 @@ export default function AgentsDialog({
           providers={providers}
           thinkingLevelUnion={thinkingLevelUnion}
           tools={tools}
+          enabledTools={enabledTools}
           edited={edited}
           onPatch={patch}
         />

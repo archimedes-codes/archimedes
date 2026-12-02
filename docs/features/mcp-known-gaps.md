@@ -136,8 +136,11 @@ version is immutable, so those line numbers cannot drift.
   (`docs/decisions/0030-file-access-policy.md:46`).
 - **No `enabled_tools` value can mean "not this server" or "not this tool".**
   `enabled_tools` is a name filter over `advertised_tool_specs`
-  (`harness/loop.rs:2208-2211`), and MCP tools are not in that set and
-  structurally cannot be — a server tool has no `ToolSpec` and no executor, it
+  (`harness/loop.rs:2208-2211`) — and since ADR 0127 it has a SECOND read site,
+  the `narrow` gate in `harness/launch.rs`, which intersects a definition's or
+  an override's `tools:` list before a **Subagent session** is dispatched. MCP
+  tools are outside BOTH, and structurally cannot be in either — a server tool
+  has no `ToolSpec` and no executor, it
   is a name the one `mcp` arm forwards at call time (`mcp/types.rs:99-103`,
   `harness/loop/tools.rs:259-271`). `disabled: true` is therefore the ONLY
   per-server switch, and it works by making `classify_server` answer `None`

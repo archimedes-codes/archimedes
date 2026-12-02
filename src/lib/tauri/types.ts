@@ -821,10 +821,26 @@ export interface StageWithTasks {
  *
  * `boostNote` is a WARNING about the stage's `onEnter` boost, never a failed
  * move: the card moved. It is present when a `compact` stage had no live Session
- * to compact — the silent-green case spec §5's caveat 2 exists to surface. */
+ * to compact — the silent-green case spec §5's caveat 2 exists to surface.
+ *
+ * `boostError` is the OTHER arm and the one the two fields must not be confused
+ * for: the boost could not be REQUESTED at all (no live Session to reach, the
+ * launch refused), so the side effect the column promised did not happen because
+ * of a failure rather than because there was nothing to do. Both fields ride the
+ * SAME successful move — the card moved either way, and a failed boost is still
+ * not a failed move — which is exactly why they travel as two fields and render
+ * in two inks: a note is advice, an error is a refusal. `null` when the boost ran
+ * or there was no boost to run.
+ *
+ * REQUIRED like `boostNote`, and unlike `archived` this one is not free: every
+ * hand-written `MoveTaskOutcome` fixture in the tests must carry it, which is the
+ * point — an optional field compiles against every fixture and then renders
+ * nothing when real data arrives, the silent-green shape again. Rust twin:
+ * `pub boost_error: Option<String>` with `#[serde(rename_all = "camelCase")]`. */
 export interface MoveTaskOutcome {
   onEnter: "none" | "compact" | "fresh";
   boostNote: string | null;
+  boostError: string | null;
   /** Did this move ARRIVE in the **Archive stage** (ADR 0124)?
    *
    *  THE ARRIVAL FACT, and nothing else. It records that the card landed on the
@@ -1845,6 +1861,20 @@ export interface AgentDefinitionReportDto {
    *  serializes the `Vec` (empty as `[]`, never `null`), and a clean file's `[]`
    *  renders nothing. */
   frontmatterNotes: AgentFrontmatterNote[];
+  /** (ADR 0126) The tool names the app-wide enabled-tools gate REMOVED, when it
+   *  emptied the winning layer's list entirely — the same names the `subagent`
+   *  dispatch refuses with. `[]` means nothing was refused.
+   *
+   *  REQUIRED, not `?` and not `| null`, on the `shadowed` / `frontmatterNotes`
+   *  precedent: Rust fills it with `unwrap_or_default()`, so it always
+   *  serializes the `Vec` and the key always arrives (empty as `[]`).
+   *
+   *  The row needs it because the two columns cannot say it: a definition whose
+   *  whole `tools:` list is unchecked leaves `file` verbatim (ADR 0068) and
+   *  `effective` empty, and an empty `effective` is indistinguishable from
+   *  "this layer named no tool" — which the row would render as `runs: —` and
+   *  read as inheritance. That is the lie ADR 0126 exists to stop. */
+  toolsRefused: string[];
 }
 
 

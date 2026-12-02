@@ -33,6 +33,8 @@ vi.mock("../lib/tauri", async () => {
         // unreachable from here, so the defaults are repeated rather than shared.
         filePermission: null,
         frontmatterNotes: [],
+        // (ADR 0126) REQUIRED `Vec`, `[]` = nothing refused.
+        toolsRefused: [],
       } satisfies AgentDefinitionReportDto,
     ]),
   };
@@ -59,6 +61,8 @@ function row(overrides: Partial<AgentDefinitionReportDto> = {}): AgentDefinition
     // precedent, so a default row renders no permission line.
     filePermission: null,
     frontmatterNotes: [],
+    // (ADR 0126) REQUIRED `Vec`, `[]` = nothing refused.
+    toolsRefused: [],
     ...overrides,
   };
 }
