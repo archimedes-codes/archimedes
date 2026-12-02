@@ -303,7 +303,7 @@ before re-proposing.
    itself**, and the two documents agree. Both sections carried figures that had rotted: the "Honesty"
    bullet asserted **76 files / highest 0085** where `ls docs/decisions/ | wc -l` gives **82** and the
    highest number gives **0091**, and the corrected paragraph attributed the collision to a **skipped**
-   `uniq -d` check. The clocks refute the causal claim: `fe2111de` 2026-10-30 09:09 (glossary, first add) →
+   `uniq -d` check. The clocks refute the causal claim: 2026-10-30 09:09 (the glossary commit's author clock, first add, landed in **PR (#137)** →
    `4998a98f` 2026-10-30 16:13 (titling, #136) → `47432a38` 2026-10-31 13:02 (glossary re-add, #137). The
    first add predates the titling commit by ~7h on a branch that held no dupe, so the original probe was
    plausibly accurate and the collision materialised at the squash-merge onto a main that already carried

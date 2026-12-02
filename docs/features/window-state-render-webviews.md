@@ -1,7 +1,7 @@
 ---
 status: live
 last-verified: 2026-10-25
-verified-by: read against this tree at `8b5d270` — the plugin behaviour below was re-read from the vendored
+verified-by: read against this tree at the head of the window-state fix run (landed in **PR (#98)** — that squash is its only `main`-reachable form; the `(#91)` in its subject is the ISSUE, not the PR) — the plugin behaviour below was re-read from the vendored
   `tauri-plugin-window-state-2.4.0` source resolved by `src-tauri/Cargo.lock`, not copied from the plan that
   found it
 ---

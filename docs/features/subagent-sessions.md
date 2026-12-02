@@ -198,8 +198,10 @@ filter on the number: a child that reported nothing contributes nothing, a
 priced child contributes exactly its total, a real zero included.
 `SubagentMetrics.cost` is an `Option<f64>` — `None` means "no call reported a
 cost", `Some(0.0)` means "a call reported a real zero", which IS a figure — so
-the hand-off carries the distinction through untouched (issue #107, commit
-`9202099`; ADR 0082's Amendment 3 closes that follow-up). **The figure survives a reload** (#105): the Supervisor — the
+the hand-off carries the distinction through untouched (issue #107 — the
+branch-side commit that shipped it is orphaned by the squash, so the issue number
+is the durable anchor here, per ADR 0125 §2's rank 2; ADR 0082's Amendment 3
+closes that follow-up). **The figure survives a reload** (#105): the Supervisor — the
 sole DB writer, since the Worker holds no `Db` — accumulates every `cost_update`
 frame it already routes into `sessions.cost_usd`, a nullable `REAL` with no
 `DEFAULT` so `NULL` ("no call ever reported a cost") stays distinct from `0.0`

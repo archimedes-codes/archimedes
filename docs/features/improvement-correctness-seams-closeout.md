@@ -1,7 +1,7 @@
 ---
 status: live
 last-verified: 2026-10-31
-verified-by: read against this tree at `29d9563` (the post-merge gate); the Gate 1 figures are kept as what was measured at `377ea86`, not silently rewritten (see the two-gate note below and *Corrections on re-derivation* at the end). A THIRD pass (2026-10-31, at `057f10f`) re-derived the prose rather than the numbers: the `needs-auth` unblock recipe's acceptance claim was FALSE and has been rewritten from a throwaway-worktree implementation (see *Third pass* and the recipe's measured tables), and the Gate 2 commit counts are pinned to `29d9563` instead of `HEAD`
+verified-by: read against this tree at `29d9563` (the post-merge gate); the Gate 1 figures are kept as what was measured at the branch's LAST PRE-MERGE CODE/GATE COMMIT (PR (#137)), not silently rewritten (see the two-gate note below and *Corrections on re-derivation* at the end). A THIRD pass (2026-10-31, at the branch's last docs commit, PR (#137)) re-derived the prose rather than the numbers: the `needs-auth` unblock recipe's acceptance claim was FALSE and has been rewritten from a throwaway-worktree implementation (see *Third pass* and the recipe's measured tables), and the Gate 2 commit counts are pinned to `29d9563` instead of `HEAD` — the two branch-side merge coordinates this doc retains as re-run addresses are named and justified under *Re-run coordinates* below
 re-verified: 2026-11-20 — three of this recipe's steps were checked against HEAD and **none of them landed as
   written**: `settings_error_kind_spellings_are_frozen` still does not exist in `src-tauri/`, and neither do the
   two command-level pins (`test_mcp_server_a_401_on_an_oauth_server_is_the_auth_kind`,
@@ -33,28 +33,55 @@ family recorded, because that family is deleted on ship and squash-merge orphans
 the roadmap cites. It records: the gates, the false findings that survived an audit, the open
 `needs-auth` work, and the unblock recipe.
 
-> **This doc carries TWO gates.** Gate 1 is the branch's final gate at `377ea86`, the last CODE /
-> gate commit before `origin/main` was merged in — the branch tip at the moment of the merge was
-> `2eeba39`, one docs commit later (this close-out record, the only commit between them). Gate 2 is
+> ### Re-run coordinates — the two revs this doc still names are deliberately NOT re-anchored
+>
+> **Read this before treating any hash below as a citation.** Exactly two revs survive in this doc, and
+> **neither is a citation of a change** — one is the **post-merge gate tree** (33 sites), the other is
+> **task09's branch-side merge** (2 sites). Enumerate them with the sweep's own instrument:
+> `git ls-files docs/features/improvement-correctness-seams-closeout.md | xargs grep -Eno '\b[0-9a-f]{7,8}\b'`,
+> filtered to objects that resolve and are not ancestors of `main`. Each is a **tree-state address**: the
+> argument position in a command the reader is told to re-run (`… — re-run at <rev>, same`,
+> `measured at <rev>, not at HEAD`, `git rev-list --count <rev> --not origin/main`,
+> `git diff --name-only origin/main...<rev> | wc -l`). Both are **branch-side merge coordinates** and both
+> are `parents=2` merge commits (`git cat-file -p <rev> | grep -c '^parent'` → **2** for each), which is why
+> neither has a `main`-reachable form and why no PR number can stand in for either: the squash-merge that
+> would mint that PR number is precisely the operation that erases the tree the rev denotes. Substituting a
+> number would delete the only thing that makes those commands re-runnable. They are therefore **deliberately
+> retained as re-run addresses and marked historical** — they name branch-side trees that existed and no
+> longer exist anywhere, and every figure quoted from one is dated to it rather than asserted at `HEAD`.
+> **This repo squash-merges feature branches into `main`** (AGENTS.md, `## Conventions`), so both are
+> unreachable from `main` **by construction, not by neglect** — that parent count is the reason — and this
+> enumeration is deliberately left uncounted because any total goes stale the moment a mention is added; the
+> greps and test names in this doc are the durable instrument (ADR 0125 §2 rank 1). **Every other hash this
+> doc used to carry is gone**: all 85 remaining sites were re-anchored to the PR they landed in, which is
+> what this doc's own instruction at the commit-inventory table asked for and what ADR 0125 §2 ranks above a
+> hash.
+
+> **This doc carries TWO gates.** Gate 1 is the branch's final gate at its last CODE /
+> gate commit before `origin/main` was merged in — that commit and the one after it both landed in
+> **PR #137**, whose squash is their only `main`-reachable form, so this doc names them by their place in
+> the branch rather than by a hash that the squash erased. The branch tip at the moment of the merge was
+> one docs commit later (this close-out record, the only commit between them). Gate 2 is
 > the post-merge gate at `29d9563` — the tree
 > that will actually be squash-merged. Gate 1's numbers are not stale: they are the record of what was
-> measured at `377ea86`. They are simply no longer HEAD's numbers. The re-derivation that produced
+> measured at that pre-merge code/gate commit. They are simply no longer HEAD's numbers. The re-derivation that produced
 > Gate 2 also caught figures that were WRONG at every commit — grep artifacts and names that do not
 > exist in the tree. Those are corrected in place; the full split (superseded vs wrong) is
 > *Corrections on re-derivation* at the end of this doc.
 
+
 ---
 
-## Gate 1 — the final gate at `377ea86` (the last pre-merge code/gate commit, `main` untouched at the time)
+## Gate 1 — the final gate at the branch's last pre-merge code/gate commit (PR #137; `main` untouched at the time)
 
 | layer | result |
 |---|---|
-| rust (src-tauri) | **1,761 passed / 0 failed / 4 ignored** — baseline `e8e3ad7` was 1,757; +4 = 3 drift guards + 1 isolation test (re-checked per-commit at Gate 2: `9c27c2b` +53/−50 attrs = the 3 mapper drift guards, `3268d76` +1 = the gate-cluster isolation test, `377ea86` +70/−70 = pure move) |
+| rust (src-tauri) | **1,761 passed / 0 failed / 4 ignored** — the baseline at the end of task11 (the last of its 4 `mcp/http.rs` contract-test commits, PR #137) was 1,757; +4 = 3 drift guards + 1 isolation test (re-checked per-commit at Gate 2: task12 commit 3a +53/−50 attrs = the 3 mapper drift guards, task12 commit 3b +1 = the gate-cluster isolation test, task12b +70/−70 = pure move; all PR #137 — the per-commit split is what Gate 2 re-checked, so it is named by task, since the squash erased those hashes) |
 | rust clippy | **0 warnings** (`--all-targets`) |
 | rust fmt | clean |
 | mingw check | `cargo check --target x86_64-pc-windows-gnu --all-targets` — clean (compile-shape only, no wine, no Windows behaviour claimed) |
 | frontend (repo root) | `pnpm test` — **157 files / 3,300 passed + 1 skipped** ; `pnpm build` — clean |
-| versions | `bash scripts/check-versions.sh` — **versions match: 0.9.1** (re-confirmed at Gate 2 in a `377ea86` worktree: the script prints `0.9.1` there) |
+| versions | `bash scripts/check-versions.sh` — **versions match: 0.9.1** (re-confirmed at Gate 2 in a worktree checked out at Gate 1's commit — the last pre-merge code/gate commit, PR #137 — the script prints `0.9.1` there) |
 | commands | `bash scripts/check-commands.sh` — 46 registered, 45 consumed names, both directions agree (re-run at `29d9563`: unchanged) |
 
 **Branch scale at Gate 1** (vs the branch base `3a2779d`): 59 commits (51 non-merge + 8 task-branch
@@ -72,7 +99,7 @@ task12b's diff ALONE and was never true of the branch — F20-ts (task14b) and F
 ## Gate 2 — the final gate at `29d9563` (post-merge: `origin/main` = `c1873c4`, 0.9.2, two-stage titling #136)
 
 The merge `29d9563` took `origin/main` (`c1873c4`, "chore(release): bump version to 0.9.2") into the
-branch tip `2eeba39`. One conflicted file, `storage/db.rs`, five regions, all the same collision:
+branch tip — the one docs commit after Gate 1's code/gate commit, both PR #137. One conflicted file, `storage/db.rs`, five regions, all the same collision:
 main's #136 appended a 10th `sessions` column (`title_stage`) to the four inline SELECT copies that
 task12 had collapsed into `SESSION_COLUMNS` + `session_row_from`; the resolution keeps the branch's
 shape and carries `title_stage` through it. Main's new migration gate is expressed as a `gate()` call
@@ -96,12 +123,12 @@ that SHA on purpose, because `HEAD` moves and they do not. At `29d9563`:
 UNCHANGED: main's other changed files — `transport.rs`, `MessageList.tsx`, `AskQuestionCard*`,
 `test/setup.tsx` — are absent from the branch-vs-main three-dot diff because the branch never touched
 them, and the two files both sides changed, `storage/db.rs` and `session/naming.rs`, were already
-counted branch files), plus **7 docs** — Gate 1's 6 plus this close-out record (added at `2eeba39`) — and the same
+counted branch files), plus **7 docs** — Gate 1's 6 plus this close-out record (added at the branch's final docs commit, PR #137) — and the same
 `CONTEXT.md`, `scripts/check-commands.sh`, `.github/workflows/ci.yml`, `package.json` +
 `pnpm-lock.yaml`. Gate 1's 59/115 stays true as Gate 1's measurement of the pre-merge branch.
 
 > **Re-derived at the current `HEAD`:** the commit counts are **62 — 53 non-merge + 9 merges**, i.e.
-> Gate 2's figures plus the one docs commit that re-derived them (`057f10f`); the file counts are
+> Gate 2's figures plus the one docs commit that re-derived them (PR #137, the last docs commit on the branch); the file counts are
 > **unchanged at 116 / 53 Rust / 51 TS / 7 docs**. Anyone re-running these commands at a later `HEAD`
 > should expect the commit total to have grown again while the file split holds — that is why the
 > commands above name `29d9563` rather than `HEAD`.
@@ -121,24 +148,29 @@ numbers as the plan's schedule.
 The SHAs below are **branch-local and become unreachable the moment this branch is squash-merged** — that
 is this repo's convention, not an oversight (AGENTS.md: "the squash-merge convention silently orphans the
 commit hashes the docs cite"). They are here to make the PR reviewable NOW. After merge, the durable
-record is **this doc + the PR diff**, so cite the **PR number**, not these hashes.
+record is **this doc + the PR diff**, so cite the **PR number**, not these hashes. **That instruction has
+now been carried out below:** every per-commit SHA this table used to carry has been replaced by the PR it
+landed in — **PR #137**, whose squash `47432a38` is this branch's only `main`-reachable form — and the
+per-task label in the *area* column is what keeps the rows distinguishable, because the whole table folded
+into one PR. The single rev kept below is task09's merge coordinate, explained at *Re-run coordinates*
+directly above.
 
-| area | commit | scope |
+| area | landed in | scope |
 |---|---|---|
-| **F1-F5, F8-F11, F14-copy, F15/F16, F18, F19** (tasks 01–07b + 09) | `b7c71cf` `3e4f288` `fe2111d` `94c3923` `ea3b350` `db4f4ca` `9d8687c` `667abf0` + task09's merge `93b6901` (its 9 commits `4040e30`…`ee9eaad`) | provider in-stream error arm, `StalledInfo` removal + dead npm dep, ADR 0086 glossary conformance, last-active one-rule, reduced-motion hook swap, child-completion latch + latched-pid group kills, `CompactionReason` TS union, details-registry pin + dead TS fields, muted-caption census guard + the 5 glossary copy fixes |
-| **F4-rust + F5-rust** (task08) | `c6e2ecc` | `CompactionReason` (wire-byte-identical), `details` fixtures, `tool_result_response_value` pin, stale comment fix |
-| **F6** (task08b) | `03fdca8` | `PermissionContext` + `TurnControl` + `PolicedTool` — the permission cluster and the turn latch become types |
-| **F13** (task10) | `65d901e` | SessionState registry merge + registrar alias deletion (architectural boundary only) |
-| **F7a** (task10b) | `f1f5b0e` | two pump tests (first out, last in — flake-proof) |
-| **F8-rust** (task13) | `55aa4db` | dead IPC cleanup + command-consumer guard |
-| **F10** (task16) | `cccae82` | shared root-discovery extraction |
-| **F20-rust** (task14) | `587aef6` `7de5b08` `9a6d7c3` `f5846db` `adc3240` `ff1e86d` | hand-built envelope (no serde derive — ADR 0063): HistoryError → six history commands → Attention/Clipboard enums → external_open → update commands → ADR 0063 amend |
-| **F20-rust cont.** (task14c) | `421e019` `8682049` `1c787de` `eb3c9df` `ca21149` | the phantom/`String` retypes split out at the file ceiling |
-| **F20-ts** (task14b) | `dfd4b2f` `f453395` `a6ec37c` `7f64315` | TS wrappers + `types.ts` migrated to envelope, needs-auth red parked |
-| **F14-wire** (task15) | `4cbd721` `9d43dbd` | glossary wire renames — family A `list_agent_config`→`list_agent_definition_reports`, `AgentConfigDto`→`AgentDefinitionReportDto`, `listAgentConfig`→`listAgentDefinitionReports`; family B `list_space_files`→`list_space_listing`, `FileListDto`→`ListingDto` (the names an earlier draft of this row cited — `list_agent_sessions`, `AgentSessionDto`, `mcp_server_spec`, `mcp_server_instance` — do not exist in the tree; see *Corrections*) |
-| **F7b** (task11) | `94244ce` `556d49d` `6c937fa` `e8e3ad7` | `mcp/http.rs` 4 contract tests (cancel arms, `response_to_result` branches, Bearer on wire, **exact request bytes** — the 4th written by orchestrator after child cut off) |
-| **F12** (task12, HALF 1) | `6472923` `80b1d4d` `bd55aa1` `9c27c2b` `3268d76` | `gate()` transaction factory (8 gates), 3 `const` SELECT + 3 mappers + 7 call sites, drift guards (arity tie + typed gets + independent golden list), migration cluster consolidated with `preexisting_db` |
-| **F17** (task12b, HALF 2) | `377ea86` | `launch.rs` + `sandbox.rs` inline tests → sibling `tests/` dirs (child-module shape, `super::*` still reaches privates), coverage gate machinery moved intact |
+| **F1-F5, F8-F11, F14-copy, F15/F16, F18, F19** (tasks 01–07b + 09) | PR #137 (tasks 01–07b + 09; task09's merge coordinate `93b6901` — see *Re-run coordinates*) | provider in-stream error arm, `StalledInfo` removal + dead npm dep, ADR 0086 glossary conformance, last-active one-rule, reduced-motion hook swap, child-completion latch + latched-pid group kills, `CompactionReason` TS union, details-registry pin + dead TS fields, muted-caption census guard + the 5 glossary copy fixes |
+| **F4-rust + F5-rust** (task08) | PR #137 (task08) | `CompactionReason` (wire-byte-identical), `details` fixtures, `tool_result_response_value` pin, stale comment fix |
+| **F6** (task08b) | PR #137 (task08b) | `PermissionContext` + `TurnControl` + `PolicedTool` — the permission cluster and the turn latch become types |
+| **F13** (task10) | PR #137 (task10) | SessionState registry merge + registrar alias deletion (architectural boundary only) |
+| **F7a** (task10b) | PR #137 (task10b) | two pump tests (first out, last in — flake-proof) |
+| **F8-rust** (task13) | PR #137 (task13) | dead IPC cleanup + command-consumer guard |
+| **F10** (task16) | PR #137 (task16) | shared root-discovery extraction |
+| **F20-rust** (task14) | PR #137 (task14) | hand-built envelope (no serde derive — ADR 0063): HistoryError → six history commands → Attention/Clipboard enums → external_open → update commands → ADR 0063 amend |
+| **F20-rust cont.** (task14c) | PR #137 (task14c) | the phantom/`String` retypes split out at the file ceiling |
+| **F20-ts** (task14b) | PR #137 (task14b) | TS wrappers + `types.ts` migrated to envelope, needs-auth red parked |
+| **F14-wire** (task15) | PR #137 (task15) | glossary wire renames — family A `list_agent_config`→`list_agent_definition_reports`, `AgentConfigDto`→`AgentDefinitionReportDto`, `listAgentConfig`→`listAgentDefinitionReports`; family B `list_space_files`→`list_space_listing`, `FileListDto`→`ListingDto` (the names an earlier draft of this row cited — `list_agent_sessions`, `AgentSessionDto`, `mcp_server_spec`, `mcp_server_instance` — do not exist in the tree; see *Corrections*) |
+| **F7b** (task11) | PR #137 (task11) | `mcp/http.rs` 4 contract tests (cancel arms, `response_to_result` branches, Bearer on wire, **exact request bytes** — the 4th written by orchestrator after child cut off) |
+| **F12** (task12, HALF 1) | PR #137 (task12, HALF 1) | `gate()` transaction factory (8 gates), 3 `const` SELECT + 3 mappers + 7 call sites, drift guards (arity tie + typed gets + independent golden list), migration cluster consolidated with `preexisting_db` |
+| **F17** (task12b, HALF 2) | PR #137 (task12b, HALF 2) | `launch.rs` + `sandbox.rs` inline tests → sibling `tests/` dirs (child-module shape, `super::*` still reaches privates), coverage gate machinery moved intact |
 
 ---
 
@@ -150,9 +182,10 @@ record is **this doc + the PR diff**, so cite the **PR number**, not these hashe
 - the same-tick `forget` effect
 - TWO tests pinning both (`QueueRow.test.tsx:396` "reduced motion sends the trash straight to forget", `:407` "reduced motion renders a plain div")
 
-(The audit read those pins at `:324`/`:335`, which was true at its own baseline `3cf6c42`; `ea3b350`
-inserted the subscribing stub and a third test above them, shifting both — their bodies are
-byte-identical to the `3cf6c42` text, verified by diff at `29d9563`.)
+(The audit read those pins at `:324`/`:335`, which was true at its own baseline — the commit that added
+`docs/reviews/2026-10-30-codebase-improvement.md`, the 20-finding audit report this branch implements;
+task05 (the reduced-motion hook swap, PR #137) inserted the subscribing stub and a third test above them,
+shifting both — their bodies are byte-identical to that audit-baseline text, verified by diff at `29d9563`.)
 
 The behaviour shipped in `1654a3f` with QueueRow itself. What the tree DOES show, and what task05 became about:
 - (a) QueueRow's local 10-line `prefersReducedMotion()` does NOT subscribe to changes, so a mid-session OS toggle needs a remount — the hook does subscribe.
@@ -197,7 +230,7 @@ What is open:
 ### Unblock recipe (what must change — measured in a throwaway worktree)
 
 Re-verified against the tree at `29d9563`, and then re-run end-to-end at this branch's `HEAD`
-(`057f10f`) in the probe worktree. The first draft of this recipe named machinery that does
+(the re-derivation docs commit, PR #137) in the probe worktree. The first draft of this recipe named machinery that does
 not exist: there is **no `AgentError` type and no `ErrorCode` impl** in `agent/errors.rs` (the file is
 one enum per family — `SessionError`, `SettingsError`, … — each with a hand-written `pub fn kind()`),
 and `src/lib/errors.ts` has **no `ErrorCode` union** (it exports per-family `*ErrorKind` unions). It
@@ -429,7 +462,7 @@ resolution note, and the `ipcError.test.ts` comment.
 | parked skip intact | orchestrator | `grep -n 'it.skip.*needs-auth' src/components/settings/McpSection.test.tsx` → line 153 — re-run at `29d9563`, same |
 | component text-match | orchestrator | `grep -n 'needs-auth' src/components/settings/McpSection.tsx` → line 114 — re-run at `29d9563`, same |
 | envelope `code: "needs_auth"` comment | orchestrator | `grep -n 'blocked candidate.*needs_auth' src/lib/errors.ts` → line 159 — re-run at `29d9563`, same |
-| F18 premise false | orchestrator | read `QueueRow.tsx` + `QueueRow.test.tsx:324,335` (at the audit baseline `3cf6c42`; `:396,407` since `ea3b350`) + `1654a3f` |
+| F18 premise false | orchestrator | read `QueueRow.tsx` + `QueueRow.test.tsx:324,335` (at the audit baseline — the commit that added `docs/reviews/2026-10-30-codebase-improvement.md`; `:396,407` since task05, PR #137) + `1654a3f` (`feat: queue prompts sent while a turn is in flight (#76)`, reachable from `main`) |
 | F7b premise false | orchestrator | `grep -c 'tokio::test' src-tauri/src/agent/mcp/http.rs` = 5; ran all 5 (9 at HEAD, +4 from task11) |
 | task13 row destroyed | orchestrator | one 1,114-char line held 2 rows; split by inserting newline. All 22 rows = 7 cells, re-checked at `29d9563` |
 | sandbox coverage gate vacuous | orchestrator | `cargo test` captures stdout → `grep -c SKIP-SANDBOX` always 0; `--nocapture` on this host shows `PARTIAL — 1 skipped` (tty context); CI must assert on `SANDBOX-COVERAGE: ENFORCED` with `--nocapture`, never on skip-count — REPRODUCED at `29d9563` (captured run: 0 markers; `--nocapture`: `SANDBOX-COVERAGE: PARTIAL — 1 … SKIPPED`, Landlock ABI 10) |
@@ -440,15 +473,15 @@ resolution note, and the `ipcError.test.ts` comment.
 
 A reviewer caught the version number. Re-deriving EVERY number split the findings into two piles.
 
-**SUPERSEDED by the merge `29d9563` (true at `377ea86`, kept as Gate 1 history):**
+**SUPERSEDED by the merge into `29d9563` (true at Gate 1's code/gate commit, kept as Gate 1 history):**
 
-| figure | Gate 1 (`377ea86`) | Gate 2 (`29d9563`) |
+| figure | Gate 1 (last pre-merge code/gate commit, PR #137) | Gate 2 (`29d9563`) |
 |---|---|---|
 | versions | 0.9.1 | **0.9.2** |
 | rust tests | 1,761 / 0 / 4 | **1,783 / 0 / 4** (+22 from main: naming 16, transport 2, db 4) |
 | frontend tests | 157 files / 3,300 + 1 skipped | 157 files / **3,318** + 1 skipped (+18, all `MessageList.scroll.test.tsx`) |
 | branch scale | 59 commits (51+8), 115 files, 6 docs | **61 commits (52+9), 116 files, 7 docs** (code split 53 Rust / 51 TS unchanged) |
-| gate heading + `verified-by` SHA | "Final gate at `377ea86`" | now a PRE-merge record; Gate 2 at `29d9563` added |
+| gate heading + `verified-by` rev | "Final gate at Gate 1's code/gate commit" | now a PRE-merge record; Gate 2 at `29d9563` added |
 | tracked `docs/roadmap/` files | 2 | **3** (`litellm-connection-suite.md` arrived from main at `820c4ce`) |
 | "`main` untouched" | true | main moved `3a2779d` → `c1873c4`; the branch merged it |
 
@@ -460,20 +493,20 @@ superseded):**
    **`AgentLoop::new()` (`loop.rs:550`) with 22 parameters** — the finding itself, the code comment,
    and the status file all say 22. The 24 was a `grep ':'` that also counted the two doc-comment
    lines INSIDE the signature that contain a colon.
-2. **`QueueRow.test.tsx:324`/`:335`** — cited as HEAD lines, but `ea3b350` (a branch commit, i.e.
+2. **`QueueRow.test.tsx:324`/`:335`** — cited as HEAD lines, but the task05 reduced-motion hook swap (a branch commit, i.e.
    BEFORE this doc's own HEAD) shifted them to **`:396`/`:407`**; 324/335 was only true at the audit
-   baseline `3cf6c42`. Bodies byte-identical across the shift (verified by diff).
+   baseline of the 2026-10-30 audit report (`docs/reviews/2026-10-30-codebase-improvement.md`, the audit commit that predates the branch's own task commits). Bodies byte-identical across the shift (verified by diff).
 3. **task15's rename list** — `list_agent_sessions`, `AgentSessionDto`, `mcp_server_spec`,
    `mcp_server_instance` do not exist anywhere in the tree. The landed renames are
    `list_agent_definition_reports`, `AgentDefinitionReportDto`, `listAgentDefinitionReports`,
-   `list_space_listing`, `ListingDto` (quoted from `4cbd721` / `9d43dbd`).
+   `list_space_listing`, `ListingDto` (quoted from task15's two wire-rename commits, family A and family B, both PR #137).
 4. **`StepRegistry`** in the tasks-01–09 scope cell — no such symbol exists in the tree or in any
    roadmap file; the same cell also listed "SessionState registrar" (task10) and "error envelope"
-   (task14), which belong to OTHER rows. The cell now lists what those eight SHAs actually did.
+   (task14), which belong to OTHER rows. The cell now lists what those eight task commits actually did.
 5. **The tasks-01–09 row claimed F19/F14-copy but listed none of task09's commits** — task09 is 9
-   commits merged at `93b6901`, now named in the row.
-6. **The `c6e2ecc` row was labelled "F6 (task08b)"** — `c6e2ecc` is task08 (F4-rust/F5-rust);
-   task08b/F6 is `03fdca8`. The row is split in two.
+   commits merged at `93b6901` (a re-run coordinate, see *Re-run coordinates*), now named in the row.
+6. **The task08 row was labelled "F6 (task08b)"** — task08 is F4-rust/F5-rust;
+   task08b is F6. The row is split in two.
 7. **"nothing else in the tree references `needs-auth`"** — false: the hyphen marker is 31 hits across
    9 files, and the recipe's own file list is 7 files, not 4 (see the needs-auth section).
 8. **The unblock recipe's `AgentError` + `ErrorCode` impl + TS `ErrorCode` union** — none of those
@@ -485,14 +518,15 @@ superseded):**
    that contains it is dated 2026-10-30.
 10. **The F7b map row's "`db/tests` shape"** — task11 owns `mcp/http.rs` only; the `db/tests` shape is
     task12's.
-11. **"the last branch commit before `origin/main` was merged in" was `377ea86`** — the branch tip at
-    the merge was **`2eeba39`** (this close-out record); `29d9563`'s first parent is `2eeba39`, and
-    `377ea86..2eeba39` is exactly one commit. `377ea86` is the last CODE / gate commit before the merge,
-    which is why Gate 1 belongs to it — but it was not the tip.
+11. **"the last branch commit before `origin/main` was merged in" named the last CODE / gate commit** — the
+    branch tip at the merge was **this close-out record** (a docs commit); `29d9563`'s first parent is that
+    docs commit, and exactly one commit separates it from the last code/gate commit. The code/gate commit is
+    the last CODE / gate commit before the merge, which is why Gate 1 belongs to it — but it was not the tip.
+    Both landed in PR #137, which is the only `main`-reachable form of either.
 12. **The Gate 2 branch-scale figures were quoted from `git rev-list --count HEAD --not origin/main`**
     — a command whose answer moves with `HEAD`. At `29d9563` it yields 61 / 52 / 9, which is what the
-    table printed; at `057f10f` it yields **62 / 53 / 9**. The figures are now pinned to `29d9563` in the
-    command itself, with the current-`HEAD` re-derivation stated beside them.
+    table printed; at the branch's last docs commit it yields **62 / 53 / 9**. The figures are now pinned to
+    `29d9563` in the command itself, with the current-`HEAD` re-derivation stated beside them.
 13. **The `needs-auth` headline said "0 hits in … `src/lib/errors.ts`"** while the very next bullet cited
     `errors.ts:159` as containing `"needs_auth"` — a self-contradiction on one line. It was a
     hyphen-vs-underscore grep artifact: `needs-auth` is 0/1/1 on the three files and `needs_auth` is
@@ -525,7 +559,7 @@ what changed here:
 | acceptance check | the parked TS test | **two new Rust command pins** (a 401 listener asserting `mcp_auth_failed`, a 500 listener asserting `mcp_test_failed`); the first is genuinely red-first |
 | drift coverage | assumed adequate | **no `SettingsError` kind pin existed** — a misspelled `mcp_auth_failed` passes 1,651 Rust tests + `tsc`; `settings_error_kind_spellings_are_frozen` is now named as a required step **(CLOSED 2026-11-20 by a different device: that named test never landed and cannot, because `errors.rs` is ratcheted at 1135 code lines and an inline `#[cfg(test)]` region counts. The closure is the gate at `src-tauri/tests/error_wire_gate.rs`, which gates nine variant-bearing families by exhaustive match plus an independent frozen literal, and scans for all twelve `From` impls.)** |
 | Gate 2 commit counts | quoted from `HEAD` | pinned to `29d9563` (61/52/9), with the `HEAD` re-derivation (62/53/9) stated |
-| Gate 1's place in history | "`377ea86`, the last branch commit before the merge" | `2eeba39` was the tip; `377ea86` is the last code/gate commit |
+| Gate 1's place in history | "the last branch commit before the merge" | the close-out docs commit was the tip; Gate 1's commit is the last code/gate commit (both PR #137) |
 | the `needs-auth` headline | "0 hits in … `src/lib/errors.ts`" next to a bullet citing `errors.ts:159` | hyphen 0/1/1, underscore 0/0/1 — the strings are named |
 
 ---
@@ -552,7 +586,7 @@ Cite the **PR number** for any of this after merge; the per-commit SHAs above ar
 
 | finding | task | area | landed in |
 |---|---|---|---|
-| F1 provider in-stream errors | task01 | `provider/types.rs`, completions + Responses wires | `b7c71cf`, preceded by `3cf6c42` (the audit report itself) |
+| F1 provider in-stream errors | task01 | `provider/types.rs`, completions + Responses wires | task01, PR #137; preceded by the audit report commit (`docs/reviews/2026-10-30-codebase-improvement.md`) |
 | F2 dead `StalledInfo`, stale ordering prose | task02 | TS interface + barrel + lockfile | task02 |
 | F3 glossary conformance policy | task03 | **ADR 0086**, `CONTEXT.md` | task03 |
 | F8-F11 muted-caption pair, copy | task04, 07, 07b, 09 | `MutedCaption.tsx` + census guard, Settings rows | tasks 04/07/07b/09 |
