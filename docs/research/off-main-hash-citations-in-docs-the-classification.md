@@ -475,9 +475,11 @@ reached by a route that does not hide the 5 inside the two files the reader is t
 
 **Appended, not edited**, in this file's own convention: the table at *Classification — the artifact the
 Done-when asks for* stands above exactly as the session that wrote it wrote it, and this section completes
-it. The original table could not be complete — it was written at `ac48f121`, one site short of the
-population, and it left `docs/decisions/` as "46 to plan" because the sweep had not run. **The population
-this table counts is the 325 sites measured at `main` = `92822352`** (the canonical instrument, tracked
+it. The original table could not be complete — it was written at `ac48f121`, and it left `docs/decisions/` as
+"46 to plan" because the sweep had not run. The Re-stamp above called it *"one site short of complete"*; the
+section *The original table did not sum* below finds that was an understatement — **it summed 31 short**, and
+the extra 30 were a whole unclassified slice of `docs/features/`. **The population this table counts is the
+325 sites measured at `main` = `92822352`** (the canonical instrument, tracked
 files only, the three exempt files excluded; 56 files, 143 distinct tokens). It is counted **at its
 measurement point, not re-measured here** — the instrument now reads **104** on this branch, and a table
 built from a re-run would silently drop every site that was *rewritten away* rather than *re-anchored*,
