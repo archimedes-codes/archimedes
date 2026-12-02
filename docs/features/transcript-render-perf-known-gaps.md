@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-11-23
-verified-by: §1–§3 as originally recorded — each claim re-measured against the `ui-and-console-fixes` review-findings tree (landed in **PR (#164)**) rather than
+verified-by: >-
+  §1–§3 as originally recorded — each claim re-measured against the `ui-and-console-fixes` review-findings tree (landed in **PR (#164)**) rather than
   copied from the roadmap plan that recorded it (`git merge-base --is-ancestor <fix commit> v0.9.2` for the three
   already-shipped fixes, all three true; `grep -l 'memo(' src/components/**/*.tsx` for the memo census, 3 files,
   none a tool card before this branch; and a read of `src/components/chat/MessageList.tsx` (`react-virtuoso`),
@@ -39,7 +40,8 @@ verified-by: §1–§3 as originally recorded — each claim re-measured against
   and §5.5's claim that `SidePane` does not inherit the carried-label salvage (**it does** — it reads
   `sessionFieldOf(…, "title")`, which is exactly what the salvage writes). The four per-issue commit hashes
   this file cited are gone, replaced by a content-marker check: they die with the squash-merge.
-re-verified: 2026-11-23 — §5.1 only (the wal_autocheckpoint paragraph, its two probes, and the two dead `src-tauri/src/storage/db.rs` paths PR #215 orphaned when it split that file into `storage/db/`), answered with the VACUUM measurements ADR 0118 records; §5.3's `insert_native_message` premise re-checked and still true
+re-verified: >-
+  2026-11-23 — §5.1 only (the wal_autocheckpoint paragraph, its two probes, and the two dead `src-tauri/src/storage/db.rs` paths PR #215 orphaned when it split that file into `storage/db/`), answered with the VACUUM measurements ADR 0118 records; §5.3's `insert_native_message` premise re-checked and still true
 ---
 
 # Transcript render performance — known gaps

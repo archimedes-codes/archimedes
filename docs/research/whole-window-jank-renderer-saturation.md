@@ -1,7 +1,8 @@
 ---
 status: current
 last-verified: 2026-11-14
-verified-by: mixed instruments, run read-only at `2f2d5f19` on 2026-11-14 (the session began at `98b25a59`,
+verified-by: >-
+  mixed instruments, run read-only at `2f2d5f19` on 2026-11-14 (the session began at `98b25a59`,
   which became **unreachable from `main` mid-run** — this repo's squash-merge orphans per-issue commits — so the
   stamp names the reachable commit; `git diff --stat 98b25a59 HEAD` is **empty for all nine cited files**
   (`sessions.ts`, `ChatStream.tsx`, `chat/MessageList.tsx`, `SubagentDelegatingCard.tsx`, `storage/db.rs`,

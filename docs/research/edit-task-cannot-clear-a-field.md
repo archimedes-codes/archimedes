@@ -1,7 +1,8 @@
 ---
 status: current
 last-verified: 2026-11-13
-verified-by: code research — 3 researcher angles (desktop blast radius, external PATCH-semantics practice, cross-repo cost of an engine change) run read-only at `17000d0d` on `feature/task-board-selected-space`, plus inline re-verification of every load-bearing claim. Rust: `cargo tree -i fulcrum-harness` and `cargo test -p fulcrum-harness --no-run` were run; **no mutation was compiled**, so every "this would fail to compile / this assertion would not move" claim is a reading of the source, not a measurement — this repo's own mutation standard is unmet here. The external-practice angle returned TRANSMISSION-GARBLED; its two sharpest claims (RFC 7386, GraphQL §2.9.5) were re-fetched and are quoted from the primary source below, and its bug-report citations (Stripe, MCP SDKs) were NOT independently verified and are marked lower-confidence. No test counts are claimed anywhere in this report — tests are named, not counted.
+verified-by: >-
+  code research — 3 researcher angles (desktop blast radius, external PATCH-semantics practice, cross-repo cost of an engine change) run read-only at `17000d0d` on `feature/task-board-selected-space`, plus inline re-verification of every load-bearing claim. Rust: `cargo tree -i fulcrum-harness` and `cargo test -p fulcrum-harness --no-run` were run; **no mutation was compiled**, so every "this would fail to compile / this assertion would not move" claim is a reading of the source, not a measurement — this repo's own mutation standard is unmet here. The external-practice angle returned TRANSMISSION-GARBLED; its two sharpest claims (RFC 7386, GraphQL §2.9.5) were re-fetched and are quoted from the primary source below, and its bug-report citations (Stripe, MCP SDKs) were NOT independently verified and are marked lower-confidence. No test counts are claimed anywhere in this report — tests are named, not counted.
 task: tsk_b203ca5b-7496-4018-89d1-3f760237b6e7
 ---
 

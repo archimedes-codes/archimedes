@@ -1,7 +1,8 @@
 ---
 status: current
 last-verified: 2026-11-22
-verified-by: mixed instruments at `312c60e9` on 2026-11-14 — 3 parallel researchers (write path / disk
+verified-by: >-
+  mixed instruments at `312c60e9` on 2026-11-14 — 3 parallel researchers (write path / disk
   census / decision-corpus audit) + main-agent re-verification of every load-bearing claim. **Live
   read-only SQLite measurement** on this machine's 2.17 GiB `~/.local/share/archimedes/archimedes.db`
   (`dbstat` per-table sizing, per-kind/per-role payload byte sums, `PRAGMA page_count`/`freelist_count`/

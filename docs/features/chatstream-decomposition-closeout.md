@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-11-01
-verified-by: read against `main` at `dd7ed4fb` (the squash of PR #142, the tree this doc ships in).
+verified-by: >-
+  read against `main` at `dd7ed4fb` (the squash of PR #142, the tree this doc ships in).
   Every line count below was re-measured with `wc -l` on that tree, not copied from the plan
   family this doc replaces. The load-bearing constraints are deliberately NOT restated here —
   each points at the code and the mechanical pin that owns it, because a second copy is a second

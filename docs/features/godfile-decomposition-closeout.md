@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-12-01
-verified-by: every number below re-measured on `main` at `22f61dd1` (the squash of PR #206, the tree
+verified-by: >-
+  every number below re-measured on `main` at `22f61dd1` (the squash of PR #206, the tree
   this doc ships in) — code-line counts with the ratchet's own classifier, test counts with
   `cargo test --lib -- --list` and `npx vitest list`, and the deferred-set constraints re-checked
   against the source (the four `include_str!("../../db.rs")` sites, the vacuous `REFERENCES spaces`
@@ -9,7 +10,8 @@ verified-by: every number below re-measured on `main` at `22f61dd1` (the squash 
   before/after pair was taken against `1355cd2a`, the commit PR #206 branched from. Nothing here is
   copied from the plan family this doc replaces, and the plan's own figures were measured at an
   older HEAD — where the two disagree, the numbers below are the current ones.
-re-verified: 2026-11-20 — only the `agent/errors.rs` bullet in "What was deliberately NOT split" was
+re-verified: >-
+  2026-11-20 — only the `agent/errors.rs` bullet in "What was deliberately NOT split" was
   touched: its stated reason was false (ADR 0063 is not a one-file rule — see the 2026-11-20 amendment),
   it quoted a `//!` header sentence that has since been re-worded, and the one cost the shape does enable
   now has a closure at `src-tauri/tests/error_wire_gate.rs`. The 1135 code-line figure was re-measured with

@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-09-23
-verified-by: PR #3 (squash-merged to main as 8d57012) — pnpm test (264) + pnpm build; Greptile + CI green
+verified-by: >-
+  PR #3 (squash-merged to main as 8d57012) — pnpm test (264) + pnpm build; Greptile + CI green
 ---
 
 # Thinking display

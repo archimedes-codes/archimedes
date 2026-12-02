@@ -1,7 +1,8 @@
 ---
 status: current
 last-verified: 2026-11-20
-verified-by: code research — 4 researcher angles (ADR 0063's per-family guarantee; mechanical split cost; the
+verified-by: >-
+  code research — 4 researcher angles (ADR 0063's per-family guarantee; mechanical split cost; the
   size-ratchet consequence; the realised-cost audit) run READ-ONLY at HEAD `add3054a`. Angles A and C returned
   complete reports; angle D returned complete; angle B (mechanical census) was cancelled twice in transmission
   and was RE-RUN BY HAND by the primary, so its numbers carry no adversarial second opinion and are marked as
@@ -10,7 +11,8 @@ verified-by: code research — 4 researcher angles (ADR 0063's per-family guaran
   comments stripped), the 14 `errors.rs:<N>` citations, the 6-of-9 files-over-1,000-from-tests table, and
   `bash scripts/check-file-size.sh`. No mutation was compiled: every "this would still fail to compile" claim
   is a reading of the source, not a measurement, and is marked as such.
-re-verified: 2026-11-20, at the commit that puts this file in git. Three corrections, each measured: §2b's
+re-verified: >-
+  2026-11-20, at the commit that puts this file in git. Three corrections, each measured: §2b's
   pin count is **five**, not four, and `OpenError` is pinned (`open_error_kind_of_maps_the_refusal_codes`)
   rather than unpinned — see the correction note there; `SpacesError` is **2 of 4** unpinned, not "3 of 4",
   so "majority" was false for it; and deviation 10 records that this card's own header re-word moved raw

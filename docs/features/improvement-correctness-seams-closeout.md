@@ -1,8 +1,10 @@
 ---
 status: live
 last-verified: 2026-10-31
-verified-by: read against this tree at `29d9563` (the post-merge gate); the Gate 1 figures are kept as what was measured at the branch's LAST PRE-MERGE CODE/GATE COMMIT (PR (#137)), not silently rewritten (see the two-gate note below and *Corrections on re-derivation* at the end). A THIRD pass (2026-10-31, at the branch's last docs commit, PR (#137)) re-derived the prose rather than the numbers: the `needs-auth` unblock recipe's acceptance claim was FALSE and has been rewritten from a throwaway-worktree implementation (see *Third pass* and the recipe's measured tables), and the Gate 2 commit counts are pinned to `29d9563` instead of `HEAD` — the two branch-side merge coordinates this doc retains as re-run addresses are named and justified under *Re-run coordinates* below
-re-verified: 2026-11-20 — three of this recipe's steps were checked against HEAD and **none of them landed as
+verified-by: >-
+  read against this tree at `29d9563` (the post-merge gate); the Gate 1 figures are kept as what was measured at the branch's LAST PRE-MERGE CODE/GATE COMMIT (PR (#137)), not silently rewritten (see the two-gate note below and *Corrections on re-derivation* at the end). A THIRD pass (2026-10-31, at the branch's last docs commit, PR (#137)) re-derived the prose rather than the numbers: the `needs-auth` unblock recipe's acceptance claim was FALSE and has been rewritten from a throwaway-worktree implementation (see *Third pass* and the recipe's measured tables), and the Gate 2 commit counts are pinned to `29d9563` instead of `HEAD` — the two branch-side merge coordinates this doc retains as re-run addresses are named and justified under *Re-run coordinates* below
+re-verified: >-
+  2026-11-20 — three of this recipe's steps were checked against HEAD and **none of them landed as
   written**: `settings_error_kind_spellings_are_frozen` still does not exist in `src-tauri/`, and neither do the
   two command-level pins (`test_mcp_server_a_401_on_an_oauth_server_is_the_auth_kind`,
   `test_mcp_server_a_non_auth_failure_keeps_the_test_failed_kind`), so `mcp_auth_failed` is now frozen by the

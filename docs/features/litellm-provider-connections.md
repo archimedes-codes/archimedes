@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-11-01
-verified-by: every claim below read against this tree at the branch head and the run's final gate (the last wave commit of `feature/litellm-connection-suite`, landed in **PR (#144)** — that squash is the branch's only `main`-reachable form, so this file names PRs, not wave hashes) and against the roadmap family `docs/roadmap/litellm-connection-suite-{interface,status}.md` BEFORE they are deleted on ship — this file is the durable copy of that family's rulings. The ten WAVE commits of `feature/litellm-connection-suite` were originally cited by hash; all ten landed in **PR (#144)** and are now cited that way, because the squash-merge convention orphans the branch-side hashes (AGENTS.md's squash-orphan trap, ADR 0125 §2). The issue numbers each wave closed (#125–#132) stay in the wave rows and are what distinguishes them. Not executed for this record: no `cargo`, no `pnpm`, no script.
+verified-by: >-
+  every claim below read against this tree at the branch head and the run's final gate (the last wave commit of `feature/litellm-connection-suite`, landed in **PR (#144)** — that squash is the branch's only `main`-reachable form, so this file names PRs, not wave hashes) and against the roadmap family `docs/roadmap/litellm-connection-suite-{interface,status}.md` BEFORE they are deleted on ship — this file is the durable copy of that family's rulings. The ten WAVE commits of `feature/litellm-connection-suite` were originally cited by hash; all ten landed in **PR (#144)** and are now cited that way, because the squash-merge convention orphans the branch-side hashes (AGENTS.md's squash-orphan trap, ADR 0125 §2). The issue numbers each wave closed (#125–#132) stay in the wave rows and are what distinguishes them. Not executed for this record: no `cargo`, no `pnpm`, no script.
 ---
 
 # LiteLLM provider connections (credential store, OAuth/OIDC/ADC, key helpers, headers, discovery, budget)

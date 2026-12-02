@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-10-25
-verified-by: every claim below re-read against this tree at `e923a7f`, not lifted from the plan or the loop status file — both read queries' `ORDER BY` and their tie-breakers, the bottom-join expression on all three `INSERT`s, `mergeSessionOrder`'s single non-test call site, `useDragReorder`'s `axis` argument and both call sites' indicator classes, `archivedInSpace`'s explicit sort, and the store's data-field census re-counted from the `SessionsState` interface. Where the roadmap and the tree disagreed the tree won, and the sentence that replaced it says so. Gates re-measured at the same commit: `pnpm test` 3144 passed / 151 files · `pnpm build` green · `cargo test` 1468 passed / 0 failed · `cargo clippy --all-targets` 0 warnings · `cargo fmt --check` clean.
+verified-by: >-
+  every claim below re-read against this tree at `e923a7f`, not lifted from the plan or the loop status file — both read queries' `ORDER BY` and their tie-breakers, the bottom-join expression on all three `INSERT`s, `mergeSessionOrder`'s single non-test call site, `useDragReorder`'s `axis` argument and both call sites' indicator classes, `archivedInSpace`'s explicit sort, and the store's data-field census re-counted from the `SessionsState` interface. Where the roadmap and the tree disagreed the tree won, and the sentence that replaced it says so. Gates re-measured at the same commit: `pnpm test` 3144 passed / 151 files · `pnpm build` green · `cargo test` 1468 passed / 0 failed · `cargo clippy --all-targets` 0 warnings · `cargo fmt --check` clean.
 ---
 
 # Manual list order — the Space tabs and a Space's Session rows

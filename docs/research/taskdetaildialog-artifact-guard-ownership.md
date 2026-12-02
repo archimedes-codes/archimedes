@@ -1,14 +1,16 @@
 ---
 status: current
 last-verified: 2026-11-20
-verified-by: one web researcher subagent (5 sources, cited) + primary first-hand measurement of every local
+verified-by: >-
+  one web researcher subagent (5 sources, cited) + primary first-hand measurement of every local
   claim at HEAD `b2d6ea95`. Four further researcher dispatches hit their turn limit and returned nothing,
   so the seam inventory, the gate sweep, and the declined-set re-check were re-run by hand rather than
   delegated — they carry no adversarial second opinion. Local instruments: `bash scripts/check-file-size.sh`
   (run with `TMPDIR` on real disk), `grep`/`git grep` over `src/` and `src-tauri/`, and a line-by-line read
   of `src/components/TaskDetailDialog.tsx` and its 1,589-line test file.
 task: tsk_043da34a-1255-495e-9ee1-217448c864f6
-re-verified: 2026-11-21, during PR #213 — THREE figures corrected, nothing else touched. §6's wrapper
+re-verified: >-
+  2026-11-21, during PR #213 — THREE figures corrected, nothing else touched. §6's wrapper
   counterfactual — that a child adding a helping `<div>` would redden four of the five structural pins — was
   **asserted and never executed, and it is false**: re-run during that review, six wrapper variants on the
   section's returned element each leave **63 passed / 0 failed**, only `overflow-y-auto` reddens **1**, and

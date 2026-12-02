@@ -1,7 +1,8 @@
 ---
 status: current
 last-verified: 2026-12-01
-verified-by: local code research — 3 parallel researcher angles re-measuring the tree at HEAD `4fa1a9f3`,
+verified-by: >-
+  local code research — 3 parallel researcher angles re-measuring the tree at HEAD `4fa1a9f3`,
   plus four claims re-verified by the parent session by hand (the `.or_else` delimiter arms read in full,
   the private-fn visibility rule proven with a `rustc` compile probe, the ledger/headroom figures recomputed
   with the ratchet's own classifier, the unbannered-region code-line count recomputed per range). No web
@@ -10,7 +11,8 @@ verified-by: local code research — 3 parallel researcher angles re-measuring t
   `docs/research/production-godfile-census-and-the-size-metric.md`) are known to carry stale numbers and
   say so in their own front-matter.
 task: tsk_d78ced24-7733-46f2-8176-8ad535153833
-re-verified: 2026-12-01, on arrival on the record branch — TWO data points touched, nothing else. The
+re-verified: >-
+  2026-12-01, on arrival on the record branch — TWO data points touched, nothing else. The
   shape figures (**22** code lines / **47** top-level items → measured **48** and **52**; the largest item is
   `move_task_inner`, `:721`–`:800`, counted by the ratchet's own classifier over the declaration →
   closing-brace span with `awk 'NR>=721 && NR<=800' src-tauri/src/commands/tasks.rs | grep -vcE

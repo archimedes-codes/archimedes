@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-11-02
-verified-by: re-read against THIS tree on `feature/backlog-79-122-124-28` (the run that landed as the
+verified-by: >-
+  re-read against THIS tree on `feature/backlog-79-122-124-28` (the run that landed as the
   `main` squash closing (#79/#122/#124/#28); that branch's own HEAD commit is orphaned by the squash, so this
   block's named symbols are the instrument, not a rev), every
   gap below re-confirmed still open by reading the code that would have to change — not copied from

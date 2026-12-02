@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-09-24
-verified-by: PR #4 (squash-merged to main as f7ae3d9) — pnpm test + pnpm build; cargo test + cargo clippy (0 warnings) + cargo fmt
+verified-by: >-
+  PR #4 (squash-merged to main as f7ae3d9) — pnpm test + pnpm build; cargo test + cargo clippy (0 warnings) + cargo fmt
 ---
 
 # Image attachments

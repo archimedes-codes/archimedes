@@ -1,7 +1,8 @@
 ---
 status: live
 last-verified: 2026-11-02
-verified-by: written while shipping the codemode family, from the approved spec (revision 2, fetched from the owner-designated gist to `docs/roadmap/codemode.md` during the run) reconciled line by line against this tree on PR #151 (at that branch's pre-squash tip commit, which the squash orphans — cite the PR number, as ADR 0125 §2 ranks it). Claims re-checked here rather than copied — the MinGW compiler, the mingw build dir, `LOOP_INTERNAL_TOOLS`, the census tables, the exclusion list and the four limits. Single-line `verified-by` with no interior colon so this parses as strict YAML, which several other files in this directory do not.
+verified-by: >-
+  written while shipping the codemode family, from the approved spec (revision 2, fetched from the owner-designated gist to `docs/roadmap/codemode.md` during the run) reconciled line by line against this tree on PR #151 (at that branch's pre-squash tip commit, which the squash orphans — cite the PR number, as ADR 0125 §2 ranks it). Claims re-checked here rather than copied — the MinGW compiler, the mingw build dir, `LOOP_INTERNAL_TOOLS`, the census tables, the exclusion list and the four limits. Single-line `verified-by` with no interior colon so this parses as strict YAML, which several other files in this directory do not.
 ---
 
 # Codemode — the design

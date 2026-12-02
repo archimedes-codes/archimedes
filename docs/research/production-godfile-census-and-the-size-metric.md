@@ -1,13 +1,15 @@
 ---
 status: current
 last-verified: 2026-11-16
-verified-by: 6 parallel researcher subagents (Rust storage / Rust agent-session / Rust commands-config /
+verified-by: >-
+  6 parallel researcher subagents (Rust storage / Rust agent-session / Rust commands-config /
   TS state-lib / TS components / metric evidence) + primary re-verification of every load-bearing claim
   at HEAD `4c06b1de`. Local tree measurements plus web research (Hatton 1997, Fenton & Ohlsson 2000,
   Koru et al. 2008/2009, Nagappan & Ball ICSE 2005, SmartBear/Cisco, Google eng-practices, ESLint,
   Clippy, SwiftLint). 2026-11-16.
 task: tsk_0ef56cb0-1b91-4017-8744-76bc3d7d6f74
-re-verified: 2026-11-21, during PR #213 — TWO data points touched, nothing else: the
+re-verified: >-
+  2026-11-21, during PR #213 — TWO data points touched, nothing else: the
   `TaskDetailDialog.tsx` *"partial only"* grade and its `requestIdRef` reason (refuted on all three
   claims; the file is now split — ADR 0114, and the Corrections section of
   `docs/features/godfile-decomposition-closeout.md`), and `commands/tasks.rs`'s *"14 `pub(crate)`
