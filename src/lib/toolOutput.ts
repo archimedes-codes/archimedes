@@ -20,6 +20,13 @@ import {
   WrenchIcon,
   ArchiveIcon,
   Minimize2Icon,
+  SquarePlusIcon,
+  ClipboardPenIcon,
+  ClipboardListIcon,
+  ArrowRightLeftIcon,
+  CircleCheckIcon,
+  LayoutGridIcon,
+  CodeXmlIcon,
 } from "lucide-react";
 
 /** Truncate to `max` chars, appending an ellipsis when cut. */
@@ -104,8 +111,28 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return typeof q === "string" ? truncate(q, 60) : undefined;
     }
     case "list_skills":
-      // The bare catalog call — nothing worth showing.
+    case "list_agents":
+    case "list_board":
+    case "codemode":
+      // Bare catalog calls and codemode (whose header renders nested-call chips)
+      // should never fall through to a raw JSON dump of their input.
       return undefined;
+    case "create_task":
+    case "edit_task": {
+      const taskTitle = str("title");
+      return taskTitle ? truncate(taskTitle, 60) : undefined;
+    }
+    case "get_task":
+      return undefined;
+    case "move_task": {
+      const toStage = str("to_stage");
+      return toStage ? `→ ${toStage}` : undefined;
+    }
+    case "get_artifact":
+    case "write_artifact":
+      return str("key");
+    case "mark_done":
+      return str("outcome");
     case "read_skill": {
       const name = str("name");
       if (!name) return undefined;
@@ -541,7 +568,17 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   ask: { completed: "Asked", running: "Asking" },
   manage_todo_list: { completed: "Todos", running: "Updating todos" },
   list_skills: { completed: "Skills", running: "Listing skills" },
+  list_agents: { completed: "Listed Agents", running: "Listing Agents" },
   read_skill: { completed: "Skill", running: "Loading skill" },
+  create_task: { completed: "Created Task", running: "Creating Task" },
+  edit_task: { completed: "Updated Task", running: "Updating Task" },
+  get_task: { completed: "Read Task", running: "Reading Task" },
+  move_task: { completed: "Moved Task", running: "Moving Task" },
+  mark_done: { completed: "Marked Done", running: "Marking Done" },
+  list_board: { completed: "Listed Board", running: "Listing Board" },
+  get_artifact: { completed: "Read Artifact", running: "Reading Artifact" },
+  write_artifact: { completed: "Wrote Artifact", running: "Writing Artifact" },
+  codemode: { completed: "Coded", running: "Coding" },
   subagent: { completed: "Delegated", running: "Delegating" },
   mcp: { completed: "MCP", running: "MCP" },
   // Not a dispatched tool — the harness names this card when it compacts the
@@ -583,7 +620,17 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   ask: MessageCircleQuestionIcon,
   manage_todo_list: ListTodoIcon,
   list_skills: SparklesIcon,
+  list_agents: BotIcon,
   read_skill: WandSparklesIcon,
+  create_task: SquarePlusIcon,
+  edit_task: ClipboardPenIcon,
+  get_task: ClipboardListIcon,
+  move_task: ArrowRightLeftIcon,
+  mark_done: CircleCheckIcon,
+  list_board: LayoutGridIcon,
+  get_artifact: FileTextIcon,
+  write_artifact: FilePenIcon,
+  codemode: CodeXmlIcon,
   subagent: BotIcon,
   mcp: PlugIcon,
   // The context is folded smaller and kept as a summary — the shrink glyph.

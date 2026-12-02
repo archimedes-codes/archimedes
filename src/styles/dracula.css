@@ -339,11 +339,11 @@
   --color-tooltip-tag-foreground: var(--color-foreground);
   --color-tooltip-foreground: #f8f8f2;
   /* borders + text */
-  /* Dark, low-noise seam (`#21222c`, Background Dark — spec-published, matching
-   * `--color-card-border`): darker than the `#282a36` slab and `#343746` cards
-   * while remaining subtly legible on `#191a21`, avoiding chalky light outlines
-   * across settings dividers, inputs, dialogs, and buttons. */
-  --color-border: #21222c; /* Background Dark */
+  /* Subtle dark slate (`#343746`, Background Light — spec-published): stays
+   * low-noise on the `#282a36` slab while remaining visibly distinct on both
+   * `#21222c` composer/markdown bands (tables, blockquotes, code blocks) and
+   * `#191a21` panels, without the bright `#6272a4` glare. */
+  --color-border: #343746; /* Background Light */
   /* Hover boundary steps up to Comment (`#6272a4`), keeping focus reserved for
    * Functional Purple (`--color-brand`). */
   --color-border-hover: #6272a4;

@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { WheelEvent } from "react";
 import { PlusIcon, XIcon } from "lucide-react";
 import { basenameOfPath } from "../lib/paths";
 import { titleFor } from "../lib/sessionTitle";
@@ -274,6 +275,32 @@ export default function SpaceTabs() {
     axis: "x",
   });
 
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Translate vertical mouse-wheel scrolling over an overflowing tab strip into
+  // horizontal scrolling so narrow windows can reach every tab without needing
+  // a trackpad or horizontal wheel.
+  const handleStripWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    if (e.deltaY !== 0 && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }
+  }, []);
+
+  // Keep the selected tab visible when switching Spaces or opening a new Space
+  // in an overflowing strip.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !activeSpacePath) return;
+    const selected = el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    const target = selected?.parentElement ?? selected;
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
+  }, [activeSpacePath, spaces.length]);
+
   // A tab close, from either gesture: ask when the Space still holds open
   // Sessions, otherwise just do it.
   const requestClose = (path: string, name: string) => {
@@ -341,10 +368,16 @@ export default function SpaceTabs() {
     <div
       role="tablist"
       aria-orientation="horizontal"
-      className="flex h-full min-w-0 flex-1 items-center gap-1 pl-1 pr-2"
+      className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-hidden pl-1 pr-2"
       data-testid="space-tabs"
     >
-      {spaces.map((s) => {
+      <div
+        ref={scrollRef}
+        onWheel={handleStripWheel}
+        className="flex h-full min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        data-testid="space-tabs-scroll"
+      >
+        {spaces.map((s) => {
         const name = basenameOfPath(s.path) || s.path;
         const active = s.path === activeSpacePath;
         // The Space's OWN status, folded out of its live Sessions with the
@@ -418,7 +451,7 @@ export default function SpaceTabs() {
               // element, untouched here) and `SpaceTabs.pill.test.tsx` reduces
               // class lists to geometry — a merge that only drops a losing arm
               // cannot move either.
-              "flex h-8 max-w-48 items-center rounded-md",
+              "flex h-8 max-w-48 shrink-0 items-center rounded-md",
               active ? "bg-surface-hover" : "bg-surface hover:bg-surface-hover",
               // THE DROP INDICATOR — one edge, one class, on the pill that is
               // already there (spec §Indicator). `border-brand` is named rather
@@ -609,6 +642,7 @@ export default function SpaceTabs() {
           </div>
         );
       })}
+      </div>
       <Button
         type="button"
         aria-label="New Space"

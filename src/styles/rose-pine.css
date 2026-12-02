@@ -215,11 +215,11 @@
   --color-accent: #ebbcba; /* rose */
   --color-find-highlight: #403d52; /* highlightMed: a band, not a hue of its own */
   --color-find-highlight-active: #f6c177; /* gold */
-  /* THE SEAM-FAMILY SOURCE. `base` (`#191724`, matching `--color-card-border`):
-   * dark recessed seams across `surface` (`#1f1d2e`) panels, `highlightLow`
-   * (`#21202e`) slabs, and `overlay` (`#26233a`) cards; `highlightMed` on hover. */
-  --color-border: #191724;
-  --color-border-hover: #403d52; /* highlightMed */
+  /* THE SEAM-FAMILY SOURCE. `highlightMed` (`#403d52`): subtle dark plum border
+   * legible on `surface` (`#1f1d2e`) composer/markdown bands, `highlightLow`
+   * (`#21202e`) slabs, and `overlay` (`#26233a`) cards; `highlightHigh` on hover. */
+  --color-border: #403d52; /* highlightMed */
+  --color-border-hover: #524f67; /* highlightHigh */
   --color-header: #21202e; /* highlightLow: a chrome float, one plane with the slab */
   /* RECESSED, `surface`. The cards that live INSIDE the slab carry no borders, so
    * sitting BELOW the slab is the only thing that makes them cards rather than a

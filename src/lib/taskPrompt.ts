@@ -139,6 +139,69 @@ export function escapeAttr(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function unescapeAttr(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&");
+}
+
+/** One `<task>` launch block parsed out of a user message for display. */
+export interface ParsedTaskBlock {
+  id: string;
+  stage: string;
+  title: string;
+  artifacts: string[];
+  body: string;
+}
+
+const TRAILING_TASK_BLOCK_RE =
+  /<task id="([^"]*)" stage="([^"]*)" title="([^"]*)">\n([\s\S]*?)<\/task>\s*$/;
+const ARTIFACTS_LINE_RE = /^<artifacts>([^<]*)<\/artifacts>(?:\n|$)/;
+
+/**
+ * Split a trailing `<task …>…</task>` launch block off a user message for
+ * display-only card rendering (the persisted/sent message text is unchanged).
+ *
+ * Mirrors `splitMentionBlocks`'s no-loss policy: if there is more than one
+ * `<task` opening tag or anything follows `</task>`, returns `{ text, task: null }`
+ * verbatim so no prose can ever be silently dropped.
+ */
+export function splitTaskBlock(text: string): {
+  text: string;
+  task: ParsedTaskBlock | null;
+} {
+  const opens = (text.match(/<task[ >/]/g) ?? []).length;
+  if (opens !== 1) return { text, task: null };
+  const match = TRAILING_TASK_BLOCK_RE.exec(text);
+  if (!match) return { text, task: null };
+
+  let inner = match[4].replace(/\n$/, "");
+  let artifacts: string[] = [];
+  const artMatch = ARTIFACTS_LINE_RE.exec(inner);
+  if (artMatch) {
+    artifacts = artMatch[1]
+      .split(",")
+      .map((k) => unescapeAttr(k.trim()))
+      .filter((k) => k !== "");
+    inner = inner.slice(artMatch[0].length);
+  }
+  const body = inner.replace(/&lt;\/task>/gi, "</task>").trim();
+  const prefix = text.slice(0, match.index).replace(/\s+$/, "");
+
+  return {
+    text: prefix,
+    task: {
+      id: unescapeAttr(match[1]),
+      stage: unescapeAttr(match[2]),
+      title: unescapeAttr(match[3]),
+      artifacts,
+      body,
+    },
+  };
+}
+
 /**
  * The `<task>` block: open, self-contained, LAST in the message — the
  * `<skill>` shape (`lib/skills.ts`'s `buildBlock`), no nesting, no fence. The

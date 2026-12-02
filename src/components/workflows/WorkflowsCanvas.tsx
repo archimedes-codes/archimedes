@@ -32,6 +32,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { workflowNodeTypes } from "./WorkflowNodes";
 import { NodeSettingsPanel } from "./NodeSettingsPanel";
+import { WorkflowFileActions } from "./WorkflowFileActions";
 import {
   layoutWorkflowGraph,
   storedPositionOf,
@@ -688,6 +689,12 @@ export default function WorkflowsCanvas() {
                 size={1.25}
                 color="var(--color-workflow-trace)"
               />
+              <Panel position="top-right">
+                <WorkflowFileActions
+                  spacePath={activeSpacePath}
+                  currentColumns={columns ?? []}
+                />
+              </Panel>
               <Panel position="bottom-left">
                 <Button
                   type="button"

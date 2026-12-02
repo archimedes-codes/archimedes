@@ -490,38 +490,38 @@ fn open_backfills_space_rows_from_existing_sessions() {
     let gone = base.join(format!("gone-{}", uuid::Uuid::new_v4()));
     let db_path = base.join("archimedes.db");
 
-    let mk_session = |id: &str, cwd: std::path::PathBuf| SessionInfo {
-        session_id: id.to_string(),
-        cwd,
-        capabilities: serde_json::json!({
-            "piSessionId": id,
-            "loadSession": true,
-            "promptCapabilities": { "image": true, "audio": false, "embeddedContext": false },
-        }),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    };
+    // Build a genuine pre-`spaces` database (has `sessions`, no `spaces` table)
+    // so the one-time `sessions.cwd` backfill runs on first `Db::open`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("raw sqlite open");
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                cwd TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                title TEXT,
+                capabilities_json TEXT NOT NULL
+            );",
+        )
+        .expect("create legacy sessions table");
+        // Two sessions in cwd_a (the `SELECT DISTINCT` must collapse them), one in
+        // cwd_b (an existing folder), and one in the never-created `gone` folder.
+        for (id, cwd) in [
+            ("sess-a1", &cwd_a),
+            ("sess-a2", &cwd_a),
+            ("sess-b1", &cwd_b),
+            ("sess-g1", &gone),
+        ] {
+            conn.execute(
+                "INSERT INTO sessions (id, cwd, created_at, title, capabilities_json) \
+                 VALUES (?1, ?2, 1, NULL, '{}')",
+                rusqlite::params![id, cwd.display().to_string()],
+            )
+            .expect("insert legacy session");
+        }
+    }
 
-    let db1 = Db::open(&db_path).expect("db should open");
-    // Two sessions in cwd_a (the `SELECT DISTINCT` must collapse them), one in
-    // cwd_b (an existing folder that got a row through a real session), and
-    // one in the never-created `gone` folder.
-    db1.record_session(&mk_session("sess-a1", cwd_a.clone()))
-        .expect("record a1");
-    db1.record_session(&mk_session("sess-a2", cwd_a.clone()))
-        .expect("record a2");
-    db1.record_session(&mk_session("sess-b1", cwd_b.clone()))
-        .expect("record b1");
-    db1.record_session(&mk_session("sess-g1", gone.clone()))
-        .expect("record g1");
-    // db1 stays open while db2 runs its backfill — that's fine: the backfill
-    // only issues `INSERT ... DO NOTHING`.
-
-    let db2 = Db::open(&db_path).expect("db should reopen");
+    let db2 = Db::open(&db_path).expect("db should open and backfill spaces");
     let spaces = db2.list_spaces().expect("list_spaces");
     assert_eq!(
         spaces.len(),
@@ -566,6 +566,24 @@ fn open_backfills_space_rows_from_existing_sessions() {
     assert_eq!(
         before, after,
         "the backfill must not refresh last_opened_at or created_at"
+    );
+
+    // Closing a space (`delete_space`) must NOT be undone by a subsequent open.
+    db3.delete_space(&canonical_a.display().to_string())
+        .expect("delete canonical_a");
+    drop(db3);
+    drop(db2);
+    let db4 = Db::open(&db_path).expect("db should reopen after delete_space");
+    let spaces4: Vec<String> = db4
+        .list_spaces()
+        .expect("list_spaces")
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(
+        spaces4,
+        vec![canonical_b.display().to_string()],
+        "a closed space must stay closed across restarts"
     );
 }
 

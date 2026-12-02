@@ -14,6 +14,7 @@ import { fileIconFor } from "../lib/fileIcons";
 import { useCopyButton } from "../hooks/useCopyButton";
 import { StatusIcon } from "./SubagentStatusIcon";
 import { ToolCallCardHeader } from "./ToolCallCardHeader";
+import { toolIcon } from "../lib/toolOutput";
 import { Button } from "./ui/button";
 import { cn } from "./lib/utils";
 
@@ -66,7 +67,8 @@ const COPY_GLYPH_WALL =
  *  `CodeBlock` uses, and the same rule: the highlighted and the fallback body
  *  must never differ in shape (Shiki writes its own inline paper colour, so no
  *  background class here). */
-const CODE_BODY_CLASS = "overflow-x-auto p-3 font-mono text-sm";
+const CODE_BODY_CLASS =
+  "overflow-x-auto bg-panel p-3 font-mono text-sm [&_pre]:!bg-transparent";
 
 /**
  * The script body's highlighter — `MessageBubble`'s module-private singleton
@@ -393,6 +395,60 @@ export default function CodemodeCard({
       ? textOf((rawInput as Record<string, unknown>).code)
       : "";
 
+  // Deduplicated nested-tool chips for the header row (preserving first-seen
+  // order, with repeat counts) so collapsed codemode rows read like file rows.
+  const nestedToolChips = (() => {
+    const byName = new Map<string, { name: string; count: number; failed: boolean }>();
+    for (const row of rows) {
+      const name =
+        typeof row.toolName === "string" && row.toolName !== "" ? row.toolName : "tool";
+      const failed = row.status === "error" || row.isError === true;
+      const existing = byName.get(name);
+      if (existing) {
+        existing.count += 1;
+        if (failed) existing.failed = true;
+      } else {
+        byName.set(name, { name, count: 1, failed });
+      }
+    }
+    return Array.from(byName.values());
+  })();
+  const MAX_HEADER_CHIPS = 5;
+  const visibleChips = nestedToolChips.slice(0, MAX_HEADER_CHIPS);
+  const overflowChips = nestedToolChips.length - visibleChips.length;
+  const headerChips =
+    visibleChips.length > 0 ? (
+      <span
+        data-testid="codemode-header-tools"
+        className="flex min-w-0 items-center gap-2.5 overflow-hidden text-ui-sm text-foreground-subtle"
+      >
+        {visibleChips.map((chip) => {
+          const ChipIcon = toolIcon(chip.name);
+          return (
+            <span
+              key={chip.name}
+              data-testid="codemode-header-tool"
+              className="inline-flex min-w-0 shrink-0 items-center gap-1"
+            >
+              <ChipIcon
+                className={cn(
+                  "size-3.5 shrink-0",
+                  chip.failed ? "text-destructive" : "text-foreground-subtlest",
+                )}
+              />
+              <span className="truncate font-mono">{chip.name}</span>
+              {chip.count > 1 && (
+                <span className="text-foreground-subtlest">×{chip.count}</span>
+              )}
+            </span>
+          );
+        })}
+        {overflowChips > 0 && (
+          <span className="shrink-0 text-foreground-subtlest">+{overflowChips}</span>
+        )}
+      </span>
+    ) : undefined;
+
   return (
     <div className="flex w-full flex-col">
       <ToolCallCardHeader
@@ -407,6 +463,7 @@ export default function CodemodeCard({
         range={undefined}
         isShell={false}
         command={undefined}
+        headerChips={headerChips}
       />
       {open && (
         <>

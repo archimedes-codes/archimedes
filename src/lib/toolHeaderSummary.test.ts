@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import { WrenchIcon } from "lucide-react";
+import { summarizeToolCall, toolIcon, toolVerb } from "./toolOutput";
+import { summarizeToolCallHeader } from "./toolHeaderSummary";
+
+describe("task, board, artifact, agent, and codemode verbs & icons", () => {
+  it.each([
+    ["create_task", "Creating Task", "Created Task"],
+    ["edit_task", "Updating Task", "Updated Task"],
+    ["get_task", "Reading Task", "Read Task"],
+    ["move_task", "Moving Task", "Moved Task"],
+    ["mark_done", "Marking Done", "Marked Done"],
+    ["list_board", "Listing Board", "Listed Board"],
+    ["get_artifact", "Reading Artifact", "Read Artifact"],
+    ["write_artifact", "Writing Artifact", "Wrote Artifact"],
+    ["list_agents", "Listing Agents", "Listed Agents"],
+    ["codemode", "Coding", "Coded"],
+  ])("maps %s to %s / %s with a dedicated icon", (tool, running, completed) => {
+    expect(toolVerb(tool, "pending")).toBe(running);
+    expect(toolVerb(tool, "completed")).toBe(completed);
+    expect(toolVerb(tool, "failed")).toBe(completed);
+    expect(toolIcon(tool)).not.toBe(WrenchIcon);
+  });
+
+  it("never dumps raw JSON in summarizeToolCall for housed tools", () => {
+    expect(
+      summarizeToolCall("list_board", { space_path: "/home/dev/repo" }),
+    ).toBeUndefined();
+    expect(summarizeToolCall("list_agents", {})).toBeUndefined();
+    expect(
+      summarizeToolCall("codemode", { code: "const x = await read('a.ts');" }),
+    ).toBeUndefined();
+    expect(
+      summarizeToolCall("get_task", { task_id: "tsk_1a2b" }),
+    ).toBeUndefined();
+    expect(
+      summarizeToolCall("create_task", {
+        space_path: "/repo",
+        title: "Fix printer_type dereference",
+        body: "## The bug\n\nLots of markdown...",
+      }),
+    ).toBe("Fix printer_type dereference");
+    expect(
+      summarizeToolCall("move_task", {
+        space_path: "/repo",
+        task_id: "tsk_1a2b",
+        to_stage: "in-progress",
+      }),
+    ).toBe("→ in-progress");
+    expect(
+      summarizeToolCall("write_artifact", {
+        task_id: "tsk_1a2b",
+        key: "spec",
+        markdown: "# Huge spec",
+      }),
+    ).toBe("spec");
+  });
+});
+
+describe("summarizeToolCallHeader", () => {
+  it("shows task number and title from details.task for create_task / edit_task / get_task", () => {
+    const output = {
+      content: [{ type: "text", text: "created #68 [/repo] tsk_1 — Fix crash" }],
+      details: { task: { id: "tsk_1", number: 68, title: "Fix crash" } },
+    };
+    expect(
+      summarizeToolCallHeader("create_task", { title: "Fix crash", body: "..." }, output),
+    ).toBe("T68 Fix crash");
+    expect(
+      summarizeToolCallHeader("edit_task", { task_id: "tsk_1" }, output),
+    ).toBe("T68 Fix crash");
+    expect(
+      summarizeToolCallHeader("get_task", { task_id: "tsk_1" }, output),
+    ).toBe("T68 Fix crash");
+  });
+
+  it("falls back to text content parsing for task number and title when details is absent", () => {
+    const output = {
+      content: [{ type: "text", text: "#12 [doing] tsk_9 — Polish markdown tables (artifacts: spec)\nbody: hi" }],
+    };
+    expect(
+      summarizeToolCallHeader("get_task", { task_id: "tsk_9" }, output),
+    ).toBe("T12 Polish markdown tables");
+  });
+
+  it("shows destination stage for move_task and mark_done", () => {
+    expect(
+      summarizeToolCallHeader(
+        "move_task",
+        { space_path: "/repo", task_id: "tsk_1", to_stage: "review" },
+        { details: { moveOutcome: { toStage: "review", onEnter: null, note: null } } },
+      ),
+    ).toBe("→ review");
+    expect(
+      summarizeToolCallHeader(
+        "mark_done",
+        { outcome: "done" },
+        { details: { advanceAdvice: { destination: { slug: "review", label: "Review" } } } },
+      ),
+    ).toBe("→ Review");
+  });
+
+  it("shows chosen options for answered ask calls and falls back to the question while pending", () => {
+    const input = {
+      questions: [
+        { id: "q1", question: "Which strategy should we use?", options: ["Fast", "Thorough"] },
+      ],
+    };
+    // Pending (no rawOutput yet) → shows the question.
+    expect(summarizeToolCallHeader("ask", input, undefined)).toBe(
+      "Which strategy should we use?",
+    );
+
+    // Completed with selected option → shows the chosen option instead of the question.
+    const answered = {
+      details: {
+        results: [
+          {
+            id: "q1",
+            question: "Which strategy should we use?",
+            options: ["Fast", "Thorough"],
+            multi: false,
+            selected: ["Thorough"],
+          },
+        ],
+        customInput: null,
+        description: null,
+      },
+    };
+    expect(summarizeToolCallHeader("ask", input, answered)).toBe("Thorough");
+
+    // Multiple questions + custom Other input → joins cleanly.
+    const multiAnswered = {
+      details: {
+        results: [
+          { id: "q1", selected: ["Fast", "Cached"] },
+          { id: "q2", selected: [], customInput: "Use SQLite WAL" },
+        ],
+      },
+    };
+    expect(summarizeToolCallHeader("ask", input, multiAnswered)).toBe(
+      "Fast, Cached · Use SQLite WAL",
+    );
+  });
+});

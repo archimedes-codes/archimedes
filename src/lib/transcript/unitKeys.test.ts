@@ -3,6 +3,7 @@ import type { Message } from "../sessionTypes";
 import type { RenderUnit, ToolCallMessage } from "../toolGroups";
 import {
   messageKey,
+  tagMessageRowId,
   unitKeys,
   unitContainsKey,
   prependedUnitCount,
@@ -110,6 +111,26 @@ describe("unitKeys", () => {
       ];
 
       expect(unitKeys(units)).toEqual(["user:100", "user:100#1", "user:100#2"]);
+    });
+
+    it("keeps DB-hydrated keys prepend-invariant even when messageId is 'default'", () => {
+      const existing: Message = tagMessageRowId(
+        { kind: "agent-thought", messageId: "default", text: "later", at: 200 },
+        50,
+      );
+      const before = unitKeys([{ kind: "single", message: existing }]);
+
+      const older: Message = tagMessageRowId(
+        { kind: "agent-thought", messageId: "default", text: "earlier", at: 100 },
+        10,
+      );
+      const after = unitKeys([
+        { kind: "single", message: older },
+        { kind: "single", message: existing },
+      ]);
+
+      expect(after[1]).toBe(before[0]);
+      expect(after[0]).not.toBe(after[1]);
     });
   });
 

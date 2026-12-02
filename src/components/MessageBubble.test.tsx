@@ -517,7 +517,7 @@ describe("MessageBubble", () => {
 
     // The nested row is the card's own marker (the plain card would dump the
     // result as JSON text, and the subagent card would list subagents).
-    expect(screen.getByText("bash")).toBeTruthy();
+    expect(screen.getByTestId("codemode-call-row").textContent).toContain("bash");
     // The script block's header is unique to `CodemodeCard`; it renders on the
     // first paint, while the Shiki highlight itself resolves asynchronously out
     // of a `useEffect` — hence the awaited query for the highlighted body.

@@ -1304,7 +1304,7 @@ describe("the .theme-dracula-dark block follows the official Dracula spec", () =
   });
 
   it.each([
-    ["color-border", "#21222c"], // Background Dark: darker seam, matching card-border
+    ["color-border", "#343746"], // Background Light: subtle dark slate visible on composer/panel/slab
     ["color-border-hover", "#6272a4"], // Comment: calm slate hover boundary
     ["color-brand", "#815cd6"], // spec: focus rings use Functional Purple
     ["color-primary", "#815cd6"],

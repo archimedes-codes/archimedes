@@ -4,6 +4,8 @@ import { MutedCaption } from "../MutedCaption";
 import { AddStageField } from "./AddStageField";
 import { AutoChainGuards } from "./AutoChainGuards";
 import { StrictWorkflowToggle } from "./StrictWorkflowToggle";
+import { WorkflowLibrarySection } from "./WorkflowLibrarySection";
+import { useWorkflows } from "../../store/workflows";
 
 /**
  * The **workflow's** settings — what the panel shows when nothing is selected, i.e.
@@ -73,6 +75,7 @@ export function WorkflowSettingsBody({
    *  unreachable, which is the same promise all three subjects are built on. */
   spacePath: string;
 }): ReactElement {
+  const appliedVersion = useWorkflows((s) => s.appliedVersion);
   return (
     <div
       className="flex min-w-0 flex-col gap-4"
@@ -86,11 +89,13 @@ export function WorkflowSettingsBody({
         column to edit that column.
       </MutedCaption>
 
-      <StrictWorkflowToggle spacePath={spacePath} />
+      <StrictWorkflowToggle key={`strict-${appliedVersion}`} spacePath={spacePath} />
 
-      <AutoChainGuards spacePath={spacePath} />
+      <AutoChainGuards key={`guards-${appliedVersion}`} spacePath={spacePath} />
 
       <AddStageField spacePath={spacePath} />
+
+      <WorkflowLibrarySection spacePath={spacePath} />
     </div>
   );
 }

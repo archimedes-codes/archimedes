@@ -399,7 +399,7 @@ const READERS: readonly ReaderSpec[] = [
  *  card's D3 rewrite collapsed two copies into. */
 const CARD_EVIDENCE = {
   file: CARD,
-  from: "const entryForTask",
+  from: "function SubagentRow(",
   to: "const hasRunning =",
   prefixes: ["(?<![\\w$.])progress", "(?<![\\w$.])result", "(?<![\\w$.])p", "(?<![\\w$.])r"],
 };

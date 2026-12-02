@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useEffect, useState, type ReactNode } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChevronDown } from "lucide-react";
 import MessageBubble from "../MessageBubble";
@@ -21,6 +21,11 @@ import {
   setAttentionFocusRequest,
   type AttentionFocusRequest,
 } from "../../lib/attentionFocusSignal";
+import {
+  isInsideNestedScrollable,
+  isTranscriptShort,
+  scrollElementToBottom,
+} from "./transcriptScrollHelpers";
 
 /** A unit that reads as a TOOL ROW (a tool call, or a folded `Changes` group). */
 function isToolUnit(unit: RenderUnit): boolean {
@@ -74,6 +79,11 @@ function VirtuosoFooterWrapper({ context }: { context?: VirtuosoContext }) {
   );
 }
 
+const VIRTUOSO_COMPONENTS = {
+  Header: TranscriptHeader,
+  Footer: VirtuosoFooterWrapper,
+};
+
 export interface MessageListProps {
   units: RenderUnit[];
   messageCount?: number;
@@ -90,6 +100,9 @@ export interface MessageListProps {
   stopReason: StopReason | undefined;
   hasMore: boolean;
   loadingMore: boolean;
+  /** True while a stored session's initial history page is in flight so the
+   *  empty-state WebGL film does not flash before the transcript arrives. */
+  isLoadingHistory?: boolean;
   generation: number;
   onStartReached: () => void;
   /**
@@ -147,71 +160,16 @@ const SETTLE_PIN_INTERVAL_MS = 50;
 /** A transcript that never confirms its bottom is not settling — it is stuck. */
 const SETTLE_MAX_PINS = 24;
 const SETTLE_MAX_DURATION_MS = 1500;
-
-/**
- * Checks if an event occurred inside a nested scrollable element (e.g. code
- * block, diff viewer, or tool call output) that absorbs the scroll, rather
- * than the main transcript scroller.
- */
-function isInsideNestedScrollable(
-  target: EventTarget | null,
-  scroller: HTMLElement | null,
-  deltaY?: number,
-  deltaX?: number,
-): boolean {
-  let curr: Element | null =
-    target instanceof Element ? target : ((target as Node)?.parentElement ?? null);
-  if (!scroller || !curr || !scroller.contains(curr)) return false;
-
-  while (curr && curr !== scroller && curr !== document.body) {
-    const isClassScrollable =
-      typeof curr.className === "string" &&
-      /\boverflow-(y-)?(auto|scroll)\b/.test(curr.className);
-    const style = window.getComputedStyle(curr);
-    const isStyleScrollableY =
-      style.overflowY === "auto" ||
-      style.overflowY === "scroll" ||
-      style.overflow === "auto" ||
-      style.overflow === "scroll";
-    const isStyleScrollableX =
-      style.overflowX === "auto" || style.overflowX === "scroll";
-
-    if (isClassScrollable || isStyleScrollableY) {
-      if (curr.clientHeight > 0 && curr.scrollHeight > curr.clientHeight) {
-        return true;
-      }
-      if (
-        curr.clientHeight === 0 &&
-        (isClassScrollable ||
-          (curr instanceof HTMLElement &&
-            (curr.style.overflowY === "auto" || curr.style.overflowY === "scroll")))
-      ) {
-        return true;
-      }
-    }
-
-    if (
-      (isStyleScrollableX ||
-        (typeof curr.className === "string" &&
-          /\boverflow-x-(auto|scroll)\b/.test(curr.className))) &&
-      deltaX !== undefined &&
-      Math.abs(deltaX) > Math.abs(deltaY ?? 0)
-    ) {
-      return true;
-    }
-    curr = curr.parentElement;
-  }
-  return false;
-}
-
-/**
- * Checks if the transcript is shorter than the viewport (all content fits,
- * so the scroller cannot physically scroll).
- */
-function isTranscriptShort(scroller: HTMLElement | null): boolean {
-  if (!scroller) return false;
-  return scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight;
-}
+/** How long the arrival ResizeObserver keeps snapping late content growth
+ *  (async Shiki highlights, Footer cards, images, font reflow) to the bottom
+ *  unless the user scrolls up first. */
+const ARRIVAL_OBSERVER_MS = 2500;
+/** Brief settle cooldown after a scrollback prepend lands so Virtuoso's own
+ *  scroll-position adjustment does not chain-fire back-to-back DB fetches. */
+const PREPEND_COOLDOWN_MS = 250;
+/** Distance from the top within which a deferred `startReached` still fires
+ *  once the post-prepend settle cooldown elapses. */
+const PREPEND_TOP_RETRY_PX = 800;
 
 interface TranscriptScrollerProps {
   units: RenderUnit[];
@@ -313,6 +271,90 @@ function TranscriptScroller({
   const [isBottomLocked, setIsBottomLocked] = useState(true);
   const isBottomLockedRef = useRef(true);
   isBottomLockedRef.current = isBottomLocked;
+  // True once the user deliberately scrolls up or paginates into older history;
+  // cleared on Send or clicking the scroll-to-bottom button. While false and
+  // bottom-locked, late layout/Shiki/Footer growth snaps flush to the bottom.
+  const userDetachedRef = useRef(false);
+  const arrivalWindowOpenRef = useRef(false);
+  const arrivalObserverRef = useRef<ResizeObserver | null>(null);
+  const arrivalTimerRef = useRef<number | null>(null);
+
+  const stopArrivalObserver = () => {
+    arrivalWindowOpenRef.current = false;
+    if (arrivalObserverRef.current) {
+      arrivalObserverRef.current.disconnect();
+      arrivalObserverRef.current = null;
+    }
+    if (arrivalTimerRef.current !== null) {
+      window.clearTimeout(arrivalTimerRef.current);
+      arrivalTimerRef.current = null;
+    }
+  };
+
+  const unlockBottom = () => {
+    userDetachedRef.current = true;
+    stopArrivalObserver();
+    setIsBottomLocked(false);
+  };
+
+  const startArrivalObserver = () => {
+    stopArrivalObserver();
+    arrivalWindowOpenRef.current = true;
+    arrivalTimerRef.current = window.setTimeout(
+      stopArrivalObserver,
+      ARRIVAL_OBSERVER_MS,
+    );
+    if (typeof ResizeObserver === "undefined") return;
+    const scroller = getScrollerElement();
+    if (!scroller) return;
+    const observer = new ResizeObserver(() => {
+      if (!isBottomLockedRef.current || userDetachedRef.current) {
+        stopArrivalObserver();
+        return;
+      }
+      const el = getScrollerElement();
+      scrollElementToBottom(el);
+    });
+    observer.observe(scroller);
+    const viewport = scroller.firstElementChild;
+    if (viewport instanceof Element) {
+      observer.observe(viewport);
+      // In react-virtuoso, `viewport` (`[data-viewport-type="element"]`) is
+      // sized to `height: 100%` of the scroller, so its own box never grows;
+      // the actual growing elements are its direct children (Header,
+      // `[data-testid="virtuoso-item-list"]`, and Footer).
+      for (const child of Array.from(viewport.children)) {
+        observer.observe(child);
+      }
+    }
+    arrivalObserverRef.current = observer;
+  };
+
+  // Hold the scroller at `opacity-0` for Virtuoso's initial 2-frame layout &
+  // bottom-jump so the user never sees a flash of unmeasured rows at the wrong
+  // scroll offset when switching sessions. Still laid out normally (never
+  // `display: none`) so ResizeObserver / scrollToIndex measure accurately.
+  const [revealed, setRevealed] = useState(false);
+  useEffect(() => {
+    startArrivalObserver();
+    let raf2: number | null = null;
+    const reveal = () => {
+      if (isBottomLockedRef.current && !userDetachedRef.current) {
+        scrollElementToBottom(getScrollerElement());
+      }
+      setRevealed(true);
+    };
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(reveal);
+    });
+    const fallback = window.setTimeout(reveal, 120);
+    return () => {
+      stopArrivalObserver();
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+      window.clearTimeout(fallback);
+    };
+  }, []);
 
   const isAtBottomRef = useRef(true);
 
@@ -327,8 +369,19 @@ function TranscriptScroller({
   };
 
   const prevLastUserKeyRef = useRef<string | null>(null);
-  const keys = unitKeys(units);
+  const keys = useMemo(() => unitKeys(units), [units]);
   const firstItemIndex = useFirstItemIndex(units, activeSessionId, generation);
+  const prevFirstItemIndexRef = useRef(firstItemIndex);
+  const lastPrependAtRef = useRef(-Infinity);
+  const prependRetryTimerRef = useRef<number | null>(null);
+  const latestStartReachedPropsRef = useRef({ hasMore, loadingMore, onStartReached });
+  latestStartReachedPropsRef.current = { hasMore, loadingMore, onStartReached };
+
+  if (firstItemIndex < prevFirstItemIndexRef.current) {
+    lastPrependAtRef.current =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+  prevFirstItemIndexRef.current = firstItemIndex;
 
   // ── The arrival settle (§6) ───────────────────────────────────────────────
   // Open at mount (this component is keyed on `activeSessionId:generation`, so
@@ -337,15 +390,39 @@ function TranscriptScroller({
   // re-render, and nothing renders from it.
   const settleOpenRef = useRef(true);
   const settlePinsRef = useRef(0);
-  const lastSettlePinAtRef = useRef(0);
+  const lastSettlePinAtRef = useRef(-Infinity);
+  const settleTrailingTimerRef = useRef<number | null>(null);
+  const bottomSnapRafRef = useRef<number | null>(null);
   // The last total-list height react-virtuoso reported, `0` until it reports one.
   const lastListHeightRef = useRef(0);
   const settleStartedAtRef = useRef(
     typeof performance !== "undefined" ? performance.now() : 0,
   );
 
+  const clearSettleTimer = () => {
+    if (settleTrailingTimerRef.current !== null) {
+      window.clearTimeout(settleTrailingTimerRef.current);
+      settleTrailingTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearSettleTimer();
+      if (bottomSnapRafRef.current !== null) {
+        cancelAnimationFrame(bottomSnapRafRef.current);
+        bottomSnapRafRef.current = null;
+      }
+      if (prependRetryTimerRef.current !== null) {
+        window.clearTimeout(prependRetryTimerRef.current);
+        prependRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const closeSettle = () => {
     settleOpenRef.current = false;
+    clearSettleTimer();
   };
 
   /**
@@ -354,9 +431,10 @@ function TranscriptScroller({
    * its first height change and does nothing.
    */
   const openSettle = () => {
+    clearSettleTimer();
     settleOpenRef.current = true;
     settlePinsRef.current = 0;
-    lastSettlePinAtRef.current = 0;
+    lastSettlePinAtRef.current = -Infinity;
     // Back to "nothing measured yet". The baseline is what distinguishes a growth
     // (can strand) from a shrink (cannot), and a stale one carried across the
     // click makes real growth look like a decrease — so the re-armed settle would
@@ -365,6 +443,17 @@ function TranscriptScroller({
     lastListHeightRef.current = 0;
     settleStartedAtRef.current =
       typeof performance !== "undefined" ? performance.now() : 0;
+  };
+
+  const snapScrollerToAbsoluteBottom = () => {
+    if (bottomSnapRafRef.current !== null) {
+      cancelAnimationFrame(bottomSnapRafRef.current);
+    }
+    bottomSnapRafRef.current = requestAnimationFrame(() => {
+      bottomSnapRafRef.current = null;
+      if (!isBottomLockedRef.current || userDetachedRef.current) return;
+      scrollElementToBottom(getScrollerElement());
+    });
   };
 
   /**
@@ -396,8 +485,40 @@ function TranscriptScroller({
     if (distance <= BOTTOM_THRESHOLD) closeSettle();
   };
 
-  const handleTotalListHeightChanged = (height: number) => {
+  const executeSettlePin = (now: number) => {
     if (!settleOpenRef.current || !isBottomLockedRef.current) return;
+    if (
+      settlePinsRef.current >= SETTLE_MAX_PINS ||
+      now - settleStartedAtRef.current > SETTLE_MAX_DURATION_MS
+    ) {
+      closeSettle();
+      return;
+    }
+    lastSettlePinAtRef.current = now;
+    settlePinsRef.current += 1;
+    virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+    snapScrollerToAbsoluteBottom();
+  };
+
+  const handleTotalListHeightChanged = (height: number) => {
+    const previousHeight = lastListHeightRef.current;
+    if (!settleOpenRef.current) {
+      lastListHeightRef.current = height;
+      // Even after the Virtuoso settle closes on the first atBottom(true),
+      // keep snapping flush during the post-mount arrival window when late
+      // measurements (Shiki highlights, Footer, images) grow the list while
+      // the user has never scrolled up.
+      if (
+        height > previousHeight &&
+        isBottomLockedRef.current &&
+        !userDetachedRef.current &&
+        arrivalWindowOpenRef.current
+      ) {
+        snapScrollerToAbsoluteBottom();
+      }
+      return;
+    }
+    if (!isBottomLockedRef.current) return;
     // INCREASES ONLY, the same restriction react-virtuoso's own size watcher
     // applies (`notAtBottomBecause === "SIZE_INCREASED"`). A shrink cannot strand
     // a locked transcript — the browser clamps `scrollTop` and lands you at the
@@ -405,7 +526,6 @@ function TranscriptScroller({
     // an upward scroll and UNLOCKS, flashing the button the settle exists to
     // make unnecessary. `0` means "nothing measured yet", so the first report of
     // a real height counts as an increase and pins.
-    const previousHeight = lastListHeightRef.current;
     lastListHeightRef.current = height;
     if (height <= previousHeight) return;
     const now =
@@ -417,10 +537,22 @@ function TranscriptScroller({
       closeSettle();
       return;
     }
-    if (now - lastSettlePinAtRef.current < SETTLE_PIN_INTERVAL_MS) return;
-    lastSettlePinAtRef.current = now;
-    settlePinsRef.current += 1;
-    virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+    const elapsed = now - lastSettlePinAtRef.current;
+    if (elapsed < SETTLE_PIN_INTERVAL_MS) {
+      // Schedule a single trailing pin so the final measured height growth
+      // inside a throttle window is never silently dropped.
+      if (settleTrailingTimerRef.current === null) {
+        settleTrailingTimerRef.current = window.setTimeout(() => {
+          settleTrailingTimerRef.current = null;
+          const t =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
+          executeSettlePin(t);
+        }, SETTLE_PIN_INTERVAL_MS - elapsed);
+      }
+      return;
+    }
+    clearSettleTimer();
+    executeSettlePin(now);
   };
 
   const inlineGateCount = childGates.filter(isInlineChildGate).length;
@@ -470,8 +602,10 @@ function TranscriptScroller({
       const key = `${lastUnit.message.at}:${lastUnit.message.text}`;
       if (prevLastUserKeyRef.current !== key) {
         prevLastUserKeyRef.current = key;
+        userDetachedRef.current = false;
         setIsBottomLocked(true);
         virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+        snapScrollerToAbsoluteBottom();
       }
     }
   }, [lastUnit]);
@@ -484,14 +618,12 @@ function TranscriptScroller({
       }
       scroller.focus();
     }
+    userDetachedRef.current = false;
     setIsBottomLocked(true);
-    // Re-arm the settle: this is a second ARRIVAL at the bottom, and the same
-    // stranding that hides nothing-but-the-transcript at mount can repeat here.
-    // Without the re-arm the button the user just clicked disappears (locking
-    // hides it) while the list is still growing, so the transcript strands again
-    // with no button to click — the reported bug, one click later.
     openSettle();
+    startArrivalObserver();
     virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+    snapScrollerToAbsoluteBottom();
   };
 
   // Effect 4: Attention-alert click focus — one-shot, per nonce.
@@ -546,10 +678,10 @@ function TranscriptScroller({
           distanceFromBottom > BOTTOM_THRESHOLD ||
           distanceFromBottom - e.deltaY > BOTTOM_THRESHOLD
         ) {
-          setIsBottomLocked(false);
+          unlockBottom();
         }
       } else {
-        setIsBottomLocked(false);
+        unlockBottom();
       }
     }
   };
@@ -576,10 +708,10 @@ function TranscriptScroller({
             distanceFromBottom > BOTTOM_THRESHOLD ||
             distanceFromBottom + deltaY > BOTTOM_THRESHOLD
           ) {
-            setIsBottomLocked(false);
+            unlockBottom();
           }
         } else {
-          setIsBottomLocked(false);
+          unlockBottom();
         }
       }
     }
@@ -589,24 +721,60 @@ function TranscriptScroller({
   };
 
   const prevScrollTopRef = useRef<number | null>(null);
+  const prevScrollHeightRef = useRef<number | null>(null);
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const currentScrollTop = e.currentTarget.scrollTop;
+    const scroller = e.currentTarget;
+    const currentScrollTop = scroller.scrollTop;
+    const currentScrollHeight = scroller.scrollHeight;
+    const heightChanged =
+      prevScrollHeightRef.current !== null &&
+      prevScrollHeightRef.current !== currentScrollHeight;
     if (!isBottomLockedRef.current) {
       prevScrollTopRef.current = currentScrollTop;
+      prevScrollHeightRef.current = currentScrollHeight;
       return;
     }
-    if (prevScrollTopRef.current !== null && currentScrollTop < prevScrollTopRef.current) {
-      const scroller = e.currentTarget;
+    if (
+      !heightChanged &&
+      prevScrollTopRef.current !== null &&
+      currentScrollTop < prevScrollTopRef.current
+    ) {
       if (!isTranscriptShort(scroller)) {
         const distanceFromBottom =
-          scroller.scrollHeight - (currentScrollTop + scroller.clientHeight);
+          currentScrollHeight - (currentScrollTop + scroller.clientHeight);
         if (distanceFromBottom > BOTTOM_THRESHOLD) {
-          setIsBottomLocked(false);
+          unlockBottom();
         }
       }
     }
     prevScrollTopRef.current = currentScrollTop;
+    prevScrollHeightRef.current = currentScrollHeight;
   };
+
+  const virtuosoContext = useMemo<VirtuosoContext>(
+    () => ({
+      loadingMore,
+      hasMore,
+      activeSessionId,
+      prompts,
+      stackedAskRequests,
+      childGates,
+      turnDiffs,
+      stopReason,
+      inTurn,
+    }),
+    [
+      loadingMore,
+      hasMore,
+      activeSessionId,
+      prompts,
+      stackedAskRequests,
+      childGates,
+      turnDiffs,
+      stopReason,
+      inTurn,
+    ],
+  );
 
   return (
     <div
@@ -636,35 +804,51 @@ function TranscriptScroller({
           if (atBottom) {
             setIsBottomLocked(true);
             settleConfirmLanding();
+          } else if (isBottomLockedRef.current && !userDetachedRef.current) {
+            // Content growth pushed the bottom below the fold while the user
+            // never scrolled up — snap the scroller flush to the bottom.
+            snapScrollerToAbsoluteBottom();
           }
         }}
         totalListHeightChanged={handleTotalListHeightChanged}
         onScroll={handleScroll}
         startReached={() => {
-          // From here the PREPEND owns the scroll position: `useFirstItemIndex`
-          // lowers the anchor by the number of older rows so the viewport stays
-          // put, and a settle pin issued after that reads as "jump back to the
-          // bottom" and throws the anchor away.
-          closeSettle();
+          // Only when older history actually exists does a prepend own the
+          // scroll anchor (`useFirstItemIndex`). When `hasMore` is false,
+          // Virtuoso fires `startReached` on mount whenever row 0 sits inside
+          // the overscan window — that must NOT disengage the arrival pin.
+          if (hasMore) {
+            userDetachedRef.current = true;
+            stopArrivalObserver();
+            closeSettle();
+          }
+          const now =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
+          const elapsed = now - lastPrependAtRef.current;
+          if (elapsed < PREPEND_COOLDOWN_MS) {
+            if (prependRetryTimerRef.current === null) {
+              prependRetryTimerRef.current = window.setTimeout(() => {
+                prependRetryTimerRef.current = null;
+                const { hasMore: hm, loadingMore: lm, onStartReached: cb } =
+                  latestStartReachedPropsRef.current;
+                if (!hm || lm) return;
+                const scroller = getScrollerElement();
+                if (!scroller || scroller.scrollTop < PREPEND_TOP_RETRY_PX) {
+                  cb();
+                }
+              }, PREPEND_COOLDOWN_MS - elapsed);
+            }
+            return;
+          }
           onStartReached();
         }}
-        increaseViewportBy={{ top: 600, bottom: 600 }}
-        className="flex-1 min-w-0 max-w-full overflow-x-hidden focus:outline-none"
-        context={{
-          loadingMore,
-          hasMore,
-          activeSessionId,
-          prompts,
-          stackedAskRequests,
-          childGates,
-          turnDiffs,
-          stopReason,
-          inTurn,
-        }}
-        components={{
-          Header: TranscriptHeader,
-          Footer: VirtuosoFooterWrapper,
-        }}
+        increaseViewportBy={{ top: 800, bottom: 200 }}
+        className={cn(
+          "flex-1 min-w-0 max-w-full overflow-x-hidden [overflow-anchor:none] focus:outline-none",
+          !revealed && "opacity-0",
+        )}
+        context={virtuosoContext}
+        components={VIRTUOSO_COMPONENTS}
         itemContent={(index, unit) => {
           if (!unit) return null;
           const i = index - firstItemIndex;
@@ -780,7 +964,7 @@ function TranscriptScroller({
  * reads the signal module's state or subscribes to it — `ChatStream` does that
  * and hands the value down as the `focusRequest` prop.
  */
-export default function MessageList({
+const MessageList = memo(function MessageList({
   units,
   activeSessionId,
   inTurn,
@@ -795,6 +979,7 @@ export default function MessageList({
   stopReason,
   hasMore,
   loadingMore,
+  isLoadingHistory = false,
   generation,
   onStartReached,
   emptyStateAnimation = "off",
@@ -802,6 +987,17 @@ export default function MessageList({
 }: MessageListProps) {
   const emptyRef = useRef<HTMLDivElement>(null);
   const inlineGateCount = childGates.filter(isInlineChildGate).length;
+  // Delay showing the loading spinner by 150ms so fast local SQLite loads
+  // never flash a spinner for a single frame before the transcript appears.
+  const [showLoadingSpinner, setShowLoadingSpinner] = useState(false);
+  useEffect(() => {
+    if (!isLoadingHistory) {
+      setShowLoadingSpinner(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowLoadingSpinner(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [isLoadingHistory]);
 
   useEffect(() => {
     if (units.length === 0 && emptyRef.current) {
@@ -838,8 +1034,21 @@ export default function MessageList({
         data-testid="transcript-scroll"
         className="relative flex-1 flex flex-col gap-3 overflow-y-auto overflow-x-hidden min-w-0 max-w-full p-4"
       >
-        {!hasPendingRequest && !workingOrInTurn && agentState !== "blocked" && (
-          <EmptyStateFilm setting={emptyStateAnimation} />
+        {isLoadingHistory ? (
+          <div
+            data-testid="transcript-loading"
+            className="flex flex-1 items-center justify-center"
+          >
+            {showLoadingSpinner ? (
+              <Spinner className="size-4 text-foreground-subtle" />
+            ) : null}
+          </div>
+        ) : (
+          !hasPendingRequest &&
+          !workingOrInTurn &&
+          agentState !== "blocked" && (
+            <EmptyStateFilm setting={emptyStateAnimation} />
+          )
         )}
         <TranscriptFooter
           activeSessionId={activeSessionId}
@@ -873,4 +1082,6 @@ export default function MessageList({
       focusRequest={focusRequest}
     />
   );
-}
+});
+
+export default MessageList;

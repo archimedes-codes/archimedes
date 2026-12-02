@@ -120,4 +120,27 @@ describe("useFirstItemIndex", () => {
     rerender({ u: units, s: "s1", g: 2 });
     expect(result.current).toBe(START_INDEX);
   });
+
+  it("anchors accurately when prepended units share the same fallback key ('thought:default')", () => {
+    const existingFirst: RenderUnit = {
+      kind: "single",
+      message: { kind: "agent-thought", messageId: "default", text: "existing", at: 200 },
+    };
+    const { result, rerender } = renderHook(
+      ({ u }: { u: RenderUnit[] }) => useFirstItemIndex(u, "s1", 1),
+      { initialProps: { u: [existingFirst] } },
+    );
+    expect(result.current).toBe(START_INDEX);
+
+    const prepended1: RenderUnit = {
+      kind: "single",
+      message: { kind: "agent-thought", messageId: "default", text: "old 1", at: 10 },
+    };
+    const prepended2: RenderUnit = {
+      kind: "single",
+      message: { kind: "agent-thought", messageId: "default", text: "old 2", at: 20 },
+    };
+    rerender({ u: [prepended1, prepended2, existingFirst] });
+    expect(result.current).toBe(START_INDEX - 2);
+  });
 });

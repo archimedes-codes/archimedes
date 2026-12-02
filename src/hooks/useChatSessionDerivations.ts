@@ -139,6 +139,17 @@ export function useChatSessionDerivations() {
     history: historyEntry,
     loadOlder,
   });
+  // True while a stored/archived session's initial history page is in flight
+  // (`openSession` sets `activeSessionId` immediately and populates
+  // `history[id]` once `loadHistory` resolves). Suppressing the empty-state
+  // WebGL film during this gap avoids booting and tearing down a Three.js
+  // canvas on every session switch.
+  const isLoadingHistory =
+    !kind.isLive &&
+    activeSessionIsKnown &&
+    activeSessionId !== null &&
+    historyEntry === undefined &&
+    messages.length === 0;
 
   return {
     askRequests,
@@ -159,5 +170,6 @@ export function useChatSessionDerivations() {
     hasMore: pagination.hasMore,
     loadingMore: pagination.loadingMore,
     generation: pagination.generation,
+    isLoadingHistory,
   };
 }

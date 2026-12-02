@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -93,6 +95,7 @@ export default function ChatStream() {
     hasMore,
     loadingMore,
     generation,
+    isLoadingHistory,
   } = useChatSessionDerivations();
   // The five store actions the dispatch path used to pull here (`addUserMessage`,
   // `addSystemLine`, `beginTurn`, `turnCompleted`, `resumeSession`) moved with
@@ -200,6 +203,13 @@ export default function ChatStream() {
   // state flips).
   const quip = useSpinQuip(workingOrInTurn);
   const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
+  // Memoize the grouped transcript units and start-reached callback in the
+  // unconditional hook block so typing in the composer or rotating quips never
+  // forces `MessageList` / `Virtuoso` to re-derive keys and reconcile rows.
+  const units = useMemo(() => groupConsecutiveFileWrites(messages), [messages]);
+  const handleStartReached = useCallback(() => {
+    if (activeSessionId) void loadOlder(activeSessionId);
+  }, [activeSessionId, loadOlder]);
   // The session's config options, its context usage and the derived percentage /
   // ramp used to be computed HERE and threaded down as props, because the
   // composer's bottom row hosted the model / thinking selectors and the context
@@ -627,41 +637,9 @@ export default function ChatStream() {
   // of the picker's derivation half (it writes the picker cell) and is returned
   // from the hook call above.
 
-  // The transcript is grouped ONCE per render (not inside the map): a
-  // maximal run of consecutive `write`/`edit` tool calls folds into a
-  // single `Changes` card; everything else renders as before.
-  const units = groupConsecutiveFileWrites(messages);
-
   return (
-    // THE CENTER COLUMN IS THREE ISLANDS, NOT ONE (the composer used to live
-    // INSIDE the `main`). Chrome (`#191a21`) frames each island, and the gap
-    // between islands IS the separation: two surfaces of the SAME fill read as
-    // distinct when they are SIBLINGS with chrome between them, and read as ONE
-    // surface when one is nested in the other. That distinction is why the
-    // composer is a sibling here — as a child of a `bg-chat` main it
-    // would have had to be a different colour to be visible at all, and as a
-    // sibling it wears its own page-plane fill (`#21222c`) while the transcript
-    // beside it is `#282a36`, and the two still read as distinct islands.
-    // `rounded-xl` + `m-1` match the transcript and the side
-    // pane exactly, so the three islands are one visual family.
-    //
-    // The `min-h-0` on the `main` is still LOAD-BEARING (the classic flexbox
-    // `min-height: auto` trap): it is a `flex-1` item of the center column (a
-    // `flex-col`) with `overflow: visible`, so its automatic minimum size is the
-    // CONTENT's height — without `min-h-0` a long transcript grows the `main`
-    // past the column and the inner `overflow-y-auto` div (owned by
-    // `MessageList`, NOT the composer) never scrolls. Moving the composer out
-    // does not relax this: the transcript is still the tall child.
     <>
       <main className="m-1 flex min-w-0 min-h-0 flex-1 flex-col rounded-xl bg-chat">
-      {/* The old header row (session title + space chip + `Live`
-          conversation selector + `...` menu + side-pane toggle) is gone:
-          the Spaces are the top TABS (`SpaceTabs`, above this component —
-          the `...` menu + the toggle live on that row) and the session
-          title lives in the side pane (its top section). */}
-      {/* The stalled-session banner (a Worker crash — the `session-stalled`
-          event set the store's `stalled` entry): above the transcript, below
-          the (removed) header. `null` when the session is not stalled. */}
       {activeSessionId && <SessionStalledBanner sessionId={activeSessionId} />}
       <MessageList
         units={units}
@@ -679,12 +657,11 @@ export default function ChatStream() {
         stopReason={stopReason}
         hasMore={hasMore}
         loadingMore={loadingMore}
+        isLoadingHistory={isLoadingHistory}
         generation={generation}
         emptyStateAnimation={emptyStateAnimation}
         focusRequest={attentionFocusRequest}
-        onStartReached={() => {
-          if (activeSessionId) void loadOlder(activeSessionId);
-        }}
+        onStartReached={handleStartReached}
       />
 
       {error && <IpcErrorLine error={error} className="mb-2 px-3" />}

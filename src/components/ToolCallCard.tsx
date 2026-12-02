@@ -6,6 +6,7 @@ import {
   normalizeToolOutput,
   readLineRange,
 } from "../lib/toolOutput";
+import { resolveToolDiff } from "../lib/toolDiff";
 import FileChip from "./FileChip";
 import DiffCount from "./DiffCount";
 import DiffBlock from "./DiffBlock";
@@ -65,11 +66,14 @@ export default function ToolCallCard({
     isShell && typeof rawInput === "object" && rawInput !== null
       ? ((rawInput as Record<string, unknown>).command as string | undefined)
       : undefined;
-  // Defer output normalization until the card is expanded: the body is
-  // the only consumer, and joining/serializing large results on every
-  // streaming render while collapsed is wasted work.
+  // Defer diff derivation and output normalization until the card is expanded:
+  // the body is the only consumer, and computing patches or serializing large
+  // results on every streaming render while collapsed is wasted work.
+  const resolvedDiff = open
+    ? resolveToolDiff(title, diff, rawInput, rawOutput, status)
+    : undefined;
   const output =
-    open && !diff
+    open && !resolvedDiff
       ? normalizeToolOutput(rawOutput, status === "failed", title)
       : undefined;
 
@@ -89,9 +93,15 @@ export default function ToolCallCard({
         command={command}
       />
       {open && (
-        <div className="mt-1 rounded-xl bg-panel px-4 py-3">
-          {diff ? (
-            <DiffBlock path={diff.path} patch={diff.patch} />
+        <div
+          className={
+            resolvedDiff
+              ? "mt-1 rounded-xl bg-panel p-2"
+              : "mt-1 rounded-xl bg-panel px-4 py-3"
+          }
+        >
+          {resolvedDiff ? (
+            <DiffBlock path={resolvedDiff.path} patch={resolvedDiff.patch} />
           ) : (
             <>
               {(isShell && typeof command === "string" || files.length > 0) && (

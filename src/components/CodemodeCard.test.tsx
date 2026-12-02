@@ -136,7 +136,9 @@ describe("CodemodeCard — nested calls from rawOutput.details.calls", () => {
     // header toggle click. The header never sets `aria-expanded` (it is the
     // tooltip trigger), so the proof is the visible title text, following the
     // subagent precedent.
-    expect(screen.getByText("codemode")).toBeTruthy();
+    expect(screen.getByText("Coded")).toBeTruthy();
+    const headerTools = screen.getAllByTestId("codemode-header-tool");
+    expect(headerTools.map((el) => el.textContent)).toEqual(["read", "bash"]);
 
     const rows = screen.getAllByTestId("codemode-call-row");
     expect(rows).toHaveLength(2);

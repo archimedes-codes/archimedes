@@ -1215,12 +1215,13 @@ describe("the scanner actually reads the tree", () => {
     // 80 -> 79 after removing `SpacesList.agents.test.tsx` (the Agents editor
     // moved from the sidebar modal into Settings → Agents, tested by
     // `AgentsSection.test.tsx` without mocking the barrel).
-    expect(mockers).toHaveLength(79);
+    // 79 -> 80 for `store/workflows.test.ts` (workflow preset library & apply).
+    expect(mockers).toHaveLength(80);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(78);
+    ).toBe(79);
   });
 });
 

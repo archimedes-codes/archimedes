@@ -843,6 +843,15 @@ impl Db {
                 [],
             )?;
         }
+        // Probe BEFORE `SCHEMA` creates `spaces` so the one-time `sessions.cwd`
+        // backfill below runs ONLY when upgrading a pre-`spaces` database, and
+        // never resurrects a Space the user intentionally closed (`delete_space`
+        // removes the `spaces` row while keeping `sessions` intact).
+        let spaces_existed: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'spaces'",
+            [],
+            |row| row.get(0),
+        )?;
         conn.execute_batch(SCHEMA)?;
         // A chain interrupted by a process restart: close every run still open.
         //
@@ -1448,46 +1457,13 @@ impl Db {
             )?;
             tx.commit()?;
         }
-        // One-time backfill for pre-existing databases: give a space row to every
-        // distinct stored session cwd (canonicalized). A vanished folder is skipped
-        // silently — its sessions stay stored, just without a space.
-        // DO NOTHING on conflict: the backfill must NOT refresh `last_opened_at`
-        // or `created_at` on every open — an open is not an "open" the user did,
-        // and those timestamps stay the bookkeeping values the row was born with.
-        // (Recency is no longer the sort key at all — `list_spaces` reads
-        // `sort_order` — so this rule protects the stored timestamps, not a list
-        // order.)
-        //
-        // The INSERT joins at the BOTTOM (`MAX + 1`): on this upgrade path the
-        // seed may have numbered nothing, and a row left on `DEFAULT 0` would tie
-        // with every other backfilled row and hand the user an alphabetical list.
-        // ADR 0075's Consequences own the full reason.
-        //
-        // Key regime: rows are keyed by CANONICAL path — every upsert source
-        // canonicalizes (`upsert_space` is fed `info.cwd`, canonicalized at
-        // `start_session`/`resume_session`; the backfill above canonicalizes too),
-        // so this migration intentionally does NOT re-key pre-existing non-canonical
-        // rows. A hypothetical legacy non-canonical row is fail-closed: the
-        // canonical lookup never matches it, so it can only cause MORE prompts,
-        // never fewer.
-        let cwds: Vec<String> = {
-            let mut stmt = conn.prepare("SELECT DISTINCT cwd FROM sessions")?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        for cwd in cwds {
-            if let Ok(c) = std::fs::canonicalize(&cwd) {
-                let p = c.display().to_string();
-                let now = now_ms();
-                conn.execute(
-                    "INSERT INTO spaces (path, created_at, last_opened_at, sort_order) \
-                     VALUES (?1, ?2, ?2, COALESCE((SELECT MAX(sort_order) FROM spaces), -1) + 1)
-                     ON CONFLICT(path) DO NOTHING",
-                    params![p, now],
-                )?;
-            }
+        // One-time backfill for pre-`spaces` databases (gated on `spaces_existed == 0`
+        // probed before `SCHEMA` ran): give a space row to every distinct stored
+        // session cwd (canonicalized). Must NOT run on already-migrated databases —
+        // closing a Space deletes its `spaces` row while leaving `sessions` intact,
+        // so an ungated backfill resurrected every closed Space on app restart.
+        if spaces_existed == 0 {
+            backfill_spaces_from_sessions(&conn)?;
         }
         Ok(Self {
             conn: StdMutex::new(conn),
@@ -1878,9 +1854,10 @@ mod stages;
 mod tasks;
 mod workflow_runs;
 
-// `Db::open`'s gates run these four data steps inside their own transactions.
+// `Db::open`'s gates and one-time backfills run these data steps.
 use migrations::{
-    backfill_session_ready, backfill_session_todos, seed_session_sort_order, seed_space_sort_order,
+    backfill_session_ready, backfill_session_todos, backfill_spaces_from_sessions,
+    seed_session_sort_order, seed_space_sort_order,
 };
 
 // The 11 row/view types the split moved to [`rows`]. `storage/mod.rs`'s

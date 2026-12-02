@@ -88,7 +88,7 @@ export const COPY_GLYPH_WALL =
  * fall back the same way (a known gap, deliberately not widened here).
  */
 let highlighterPromise: Promise<Highlighter> | null = null;
-function getHighlighter(): Promise<Highlighter> {
+export function getShikiHighlighter(): Promise<Highlighter> {
   if (!highlighterPromise) {
     highlighterPromise = createHighlighter({
       themes: shikiThemesToLoad(),
@@ -121,7 +121,7 @@ function getHighlighter(): Promise<Highlighter> {
  * so the gate cannot pass by comparing one expression with itself.
  */
 export async function loadedShikiThemes(): Promise<string[]> {
-  return (await getHighlighter()).getLoadedThemes();
+  return (await getShikiHighlighter()).getLoadedThemes();
 }
 
 /**
@@ -155,7 +155,8 @@ export { shikiThemeFor } from "../lib/palettes";
  * Deliberately NO background class: the highlighted branch must not fight the
  * inline paper colour Shiki writes on its own `<pre>`.
  */
-const CODE_BODY_CLASS = "overflow-x-auto p-3 font-mono text-sm";
+const CODE_BODY_CLASS =
+  "overflow-x-auto bg-panel p-3 font-mono text-sm [&_pre]:!bg-transparent";
 
 /**
  * A fenced code block: a bordered panel whose header names the file type
@@ -277,7 +278,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    getHighlighter().then((highlighter) => {
+    getShikiHighlighter().then((highlighter) => {
       if (cancelled) return;
       try {
         setHtml(
@@ -446,12 +447,12 @@ export function AgentMarkdown({
       // column. (ZCode's virtual scrollbar / toolbar / preview dialog are NOT
       // ported — the app's global native-scrollbar styling covers scrolling.)
       table: ({ children }: { children?: ReactNode }) => (
-        <div className="my-3 w-full overflow-x-auto rounded-xl border border-border">
+        <div className="my-3 w-full overflow-x-auto rounded-xl border border-border bg-panel/45">
           <table className="w-max min-w-full text-ui-base">{children}</table>
         </div>
       ),
       thead: ({ children }: { children?: ReactNode }) => (
-        <thead>{children}</thead>
+        <thead className="bg-panel/70">{children}</thead>
       ),
       tbody: ({ children }: { children?: ReactNode }) => (
         <tbody>{children}</tbody>

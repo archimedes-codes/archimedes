@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import DiffBlock, { diffBlockRenderCount } from "./DiffBlock";
 
@@ -55,5 +55,42 @@ describe("DiffBlock memoization", () => {
     const before = diffBlockRenderCount();
     rerender(<DiffBlock path="/a.ts" patch="+y" />);
     expect(diffBlockRenderCount()).toBe(before + 1);
+  });
+});
+
+describe("DiffBlock Shiki highlighting", () => {
+  it("highlights code tokens with Shiki, displays line numbers, and shows +/- stats", async () => {
+    const patch = [
+      "--- a/src/example.ts",
+      "+++ b/src/example.ts",
+      "@@ -1,2 +1,2 @@",
+      "-const oldVal = 1;",
+      "+const newVal = 2;",
+      " export default newVal;",
+    ].join("\n");
+
+    const { container } = render(<DiffBlock path="src/example.ts" patch={patch} />);
+
+    expect(screen.getByText("src/example.ts")).toBeTruthy();
+    const header = screen.getByTestId("diff-block").firstElementChild!;
+    expect(header.textContent).toContain("+1");
+    expect(header.textContent).toContain("-1");
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("diff-block-body").getAttribute("data-shiki-diff"),
+      ).toBe("true");
+    });
+
+    // At least one syntax token span receives an inline Shiki color.
+    const coloredSpans = container.querySelectorAll(
+      '[data-testid="diff-block-body"] span[style*="color"]',
+    );
+    expect(coloredSpans.length).toBeGreaterThan(0);
+    // The full line text (sigil + code) stays intact and contains no anchor links.
+    const bodyText = screen.getByTestId("diff-block-body").textContent ?? "";
+    expect(bodyText).toContain("+const newVal = 2;");
+    expect(bodyText).toContain("-const oldVal = 1;");
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 });

@@ -70,7 +70,7 @@ export default function WindowControls() {
     // Settings door stayed OUTSIDE `[data-window-control]` on purpose (ADR 0038),
     // and `App.test.tsx` pins that. Any control added HERE inherits the
     // exemption, so add one deliberately.
-    <div className="flex items-center gap-0.5" data-window-control>
+    <div className="flex shrink-0 items-center gap-0.5" data-window-control>
       <Button
         type="button"
         variant="ghost"

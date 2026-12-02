@@ -18,8 +18,12 @@ const COMMAND_RE = /^\/([a-z][a-z0-9-]*)$/;
 const HAS_LETTER_RE = /[a-z]/;
 const URL_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const ACTIVE_FILE_QUERY_RE = /^\?[A-Za-z0-9._/~-]+$/;
+// Explicit path prefixes (`~/…`, `./…`, `../…`, `/dir/…`), multi-segment paths
+// (`a/b/c`), or two-segment paths ending in a file extension / dotfile
+// (`src/App.tsx`, `foo/.env`). Avoids false positives on English slash pairs
+// like `missing/malformed` or `true/false`.
 const SLASH_PATH_RE =
-  /^(?:~\/|\.\.?\/|\/[A-Za-z0-9._-]+\/|[A-Za-z0-9._-]+\/)[A-Za-z0-9._/@-]+$/;
+  /^(?:(?:~\/|\.\.?\/|\/[A-Za-z0-9._-]+\/)[A-Za-z0-9._/@-]+|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/@-]+|[A-Za-z0-9._-]+\/(?:\.[A-Za-z0-9._-]+|[A-Za-z0-9._-]+\.[A-Za-z0-9]+))$/;
 const BARE_FILE_RE =
   /^[A-Za-z_][A-Za-z0-9._-]*\.(?:ts|tsx|js|jsx|mjs|cjs|rs|py|go|rb|java|c|cpp|h|hpp|cs|php|swift|kt|md|mdx|txt|json|yaml|yml|toml|xml|html|css|scss|less|sql|sh|bash|zsh|lock|env|svg|png|jpg|jpeg|webp|pdf|log|csv|ini|cfg|conf|vue|svelte|astro|graphql|proto|tf|nix|lua|zig|ex|exs|erl|hs|ml|r|jl|dart|scala|clj|vim|el)$/i;
 

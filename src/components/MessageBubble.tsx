@@ -9,12 +9,14 @@ import {
 } from "lucide-react";
 import type { Message } from "../store/sessions";
 import { splitMentionBlocks, type MentionBlock, type SkillBlock } from "../lib/skills";
+import { splitTaskBlock } from "../lib/taskPrompt";
 import ToolCallCard from "./ToolCallCard";
 import CodemodeCard from "./CodemodeCard";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import DiffBlock from "./DiffBlock";
 import { AgentMarkdown, COPY_GLYPH_WALL } from "./AgentMarkdown";
 import { InlineMentionText } from "./chat/InlineMentionText";
+import { TaskPromptCard } from "./chat/TaskPromptCard";
 import { MutedCaption } from "./MutedCaption";
 import { cn } from "./lib/utils";
 import { useCopyButton } from "../hooks/useCopyButton";
@@ -339,7 +341,8 @@ export default memo(
         // persisted/sent text is unchanged. Images render as a read-only
         // thumbnail grid (the transcript is history — NO remove buttons).
         // `data:` URLs are safe here: the transcript is local.
-        const { text, blocks } = splitMentionBlocks(message.text);
+        const { text: withoutTask, task: taskBlock } = splitTaskBlock(message.text);
+        const { text, blocks } = splitMentionBlocks(withoutTask);
         return (
           // THE UNIT carries the 20px, not the band. The mention rows and the
           // image grid below are SIBLINGS of the band (annotations of this
@@ -368,6 +371,11 @@ export default memo(
                 className="whitespace-pre-wrap rounded-xl bg-composer px-3 py-2 [overflow-wrap:anywhere] text-ui-base text-foreground"
               >
                 <InlineMentionText text={text} mode="bubble" />
+              </div>
+            )}
+            {taskBlock && (
+              <div className={text === "" ? "" : "mt-2"}>
+                <TaskPromptCard task={taskBlock} />
               </div>
             )}
             {blocks.length > 0 && (

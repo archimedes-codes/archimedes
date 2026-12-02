@@ -412,7 +412,10 @@ describe("ToolCallCard (rendering)", () => {
     // spans concatenated WITHOUT a separator ("Editedc.ts+1-1").
     fireEvent.click(screen.getByRole("button", { name: /^Edited\s?c\.ts/ }));
     expect(container.querySelector(".bg-panel")).not.toBeNull();
-    expect(screen.getByText("done")).toBeTruthy();
+    // Expanded edit shows the diff view (not raw output prose).
+    expect(screen.getByTestId("diff-block")).toBeTruthy();
+    expect(screen.getByText("-a")).toBeTruthy();
+    expect(screen.getByText("+b")).toBeTruthy();
   });
   it("does not auto-open a completed WRITE either (the rule matched both)", () => {
     // The removed auto-open keyed on `title === "write" || "edit"`, so a write
@@ -686,6 +689,73 @@ describe("ToolCallCard (External open)", () => {
     // main text, not in the edit view.
     expect(screen.getByText("+go to https://x.test/a")).toBeTruthy();
     expect(screen.queryAllByRole("link")).toHaveLength(0);
+  });
+
+  it("renders a Shiki diff view instead of byte count when expanding a write (file create) card", () => {
+    render(
+      <ToolCallCard
+        title="write"
+        status="completed"
+        rawInput={{
+          path: "/a/b/new.ts",
+          content: "export const greeting = 'hi';\n",
+        }}
+        rawOutput={{
+          content: [{ type: "text", text: "Wrote 30 bytes to /a/b/new.ts" }],
+          details: { path: "/a/b/new.ts", bytes: 30 },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Wrote\s?new\.ts/ }));
+    expect(screen.getByTestId("diff-block")).toBeTruthy();
+    expect(screen.getByText("+export const greeting = 'hi';")).toBeTruthy();
+    expect(screen.queryByText(/30 bytes/)).toBeNull();
+  });
+
+  it("renders rawOutput.details.diff in DiffBlock when expanding an edit card", () => {
+    render(
+      <ToolCallCard
+        title="edit"
+        status="completed"
+        rawInput={{
+          path: "/a/b/c.ts",
+          edits: [{ oldText: "old()", newText: "better()" }],
+        }}
+        rawOutput={{
+          content: [{ type: "text", text: "Edited /a/b/c.ts" }],
+          details: {
+            path: "/a/b/c.ts",
+            occurrences: 1,
+            diff: "--- a/a/b/c.ts\n+++ b/a/b/c.ts\n@@ -12,1 +12,1 @@\n-old()\n+better()\n",
+          },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Edited\s?c\.ts/ }));
+    expect(screen.getByTestId("diff-block")).toBeTruthy();
+    expect(screen.getByText("-old()")).toBeTruthy();
+    expect(screen.getByText("+better()")).toBeTruthy();
+    expect(screen.queryByText("Edited /a/b/c.ts")).toBeNull();
+  });
+
+  it("still shows failure output when a write or edit card failed", () => {
+    render(
+      <ToolCallCard
+        title="write"
+        status="failed"
+        rawInput={{ path: "/a/b/new.ts", content: "const x = 1;" }}
+        rawOutput={{
+          content: [{ type: "text", text: "EACCES: permission denied" }],
+          details: { error: "EACCES: permission denied" },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Wrote\s?new\.ts/ }));
+    expect(screen.queryByTestId("diff-block")).toBeNull();
+    expect(screen.getByText("EACCES: permission denied")).toBeTruthy();
   });
 
   // C7 (finding 6d): the failure tooltip's copy button is a `<Button>`.

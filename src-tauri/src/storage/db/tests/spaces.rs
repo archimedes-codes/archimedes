@@ -231,6 +231,10 @@ fn backfilled_space_rows_join_at_the_bottom() {
     std::fs::create_dir_all(&cwd_b).unwrap();
     create_pre_sort_order_db(&path);
     let conn = Connection::open(&path).expect("raw open of the fixture db");
+    // Drop `spaces` so this fixture represents a genuine pre-`spaces` database
+    // (the one-time backfill only runs when `spaces` did not yet exist).
+    conn.execute("DROP TABLE spaces", [])
+        .expect("drop spaces for pre-spaces fixture");
     for (id, cwd) in [("s_a", &cwd_a), ("s_b", &cwd_b)] {
         conn.execute(
             "INSERT INTO sessions (id, cwd, created_at, capabilities_json, is_subagent) \
@@ -424,5 +428,74 @@ fn delete_space_leaves_the_board_rows_in_place() {
             .collect::<Vec<_>>(),
         vec!["sess-keep"],
         "and so is the Session link"
+    );
+}
+
+/// Closing a Space tab (`delete_space`) removes its `spaces` row while leaving
+/// its `sessions` rows intact (ADR 0043). Re-opening the database on app
+/// restart must NOT resurrect closed Spaces from `sessions.cwd` — neither when
+/// another Space remains open nor when the last Space was closed.
+#[test]
+fn delete_space_stays_closed_after_reopen_even_with_stored_sessions() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-space-close-", "scratch");
+    let path = dir.join("t.db");
+    let dir_a = dir.join("space_a");
+    let dir_b = dir.join("space_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let canon_a = std::fs::canonicalize(&dir_a).unwrap().display().to_string();
+    let canon_b = std::fs::canonicalize(&dir_b).unwrap().display().to_string();
+
+    let mk_session = |id: &str, cwd: &std::path::Path| crate::agent::SessionInfo {
+        session_id: id.to_string(),
+        cwd: cwd.to_path_buf(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    };
+
+    let db = Db::open(&path).expect("db should open");
+    db.upsert_space(&canon_a, false).expect("upsert a");
+    db.upsert_space(&canon_b, false).expect("upsert b");
+    db.record_session(&mk_session("sess-a", &dir_a))
+        .expect("record session in a");
+    db.record_session(&mk_session("sess-b", &dir_b))
+        .expect("record session in b");
+
+    // Close one Space and reopen (simulated app restart).
+    db.delete_space(&canon_a).expect("delete space a");
+    drop(db);
+
+    let db = Db::open(&path).expect("db should reopen after closing one space");
+    let listed: Vec<String> = db
+        .list_spaces()
+        .expect("list_spaces")
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(
+        listed,
+        vec![canon_b.clone()],
+        "closing a Space must stay closed across restarts even when its sessions still exist"
+    );
+
+    // Close the LAST Space so `spaces` is empty while `sessions` still has rows.
+    db.delete_space(&canon_b).expect("delete space b");
+    drop(db);
+
+    let db = Db::open(&path).expect("db should reopen after closing the last space");
+    let listed: Vec<String> = db
+        .list_spaces()
+        .expect("list_spaces")
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    assert!(
+        listed.is_empty(),
+        "closing the last Space must not resurrect any closed Spaces on restart; got {listed:?}"
     );
 }

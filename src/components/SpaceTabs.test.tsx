@@ -1504,3 +1504,43 @@ describe("SpaceTabs (dragging the tabs, ADR 0075)", () => {
     expect(reorderSpaces).not.toHaveBeenCalled();
   });
 });
+
+describe("SpaceTabs (overflow containment on narrow windows)", () => {
+  beforeEach(() => {
+    resetStores();
+    resetModuleFlags();
+  });
+
+  it("clips the strip inside its flex slot, scrolls tabs horizontally, and keeps New Space pinned outside the scroll box", () => {
+    useSessions.setState({
+      spaces: Array.from({ length: 10 }, (_, i) => space(`/w/project-${i}`)),
+      activeSpacePath: "/w/project-0",
+    });
+    render(<SpaceTabs />);
+
+    const strip = screen.getByTestId("space-tabs");
+    const scroller = screen.getByTestId("space-tabs-scroll");
+    const newSpaceButton = screen.getByRole("button", { name: "New Space" });
+
+    expect(strip.className).toContain("overflow-hidden");
+    expect(strip.className).toContain("min-w-0");
+    expect(scroller.className).toContain("overflow-x-auto");
+    expect(scroller.className).toContain("min-w-0");
+    expect(strip.contains(scroller)).toBe(true);
+    expect(scroller.contains(newSpaceButton)).toBe(false);
+    expect(strip.contains(newSpaceButton)).toBe(true);
+
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(scroller.contains(tab)).toBe(true);
+      expect(tab.parentElement!.className).toContain("shrink-0");
+    }
+
+    // Vertical wheel scroll over an overflowing tab strip translates to scrollLeft.
+    Object.defineProperty(scroller, "scrollWidth", { value: 900, configurable: true });
+    Object.defineProperty(scroller, "clientWidth", { value: 400, configurable: true });
+    scroller.scrollLeft = 0;
+
+    fireEvent.wheel(scroller, { deltaY: 80, deltaX: 0 });
+    expect(scroller.scrollLeft).toBe(80);
+  });
+});

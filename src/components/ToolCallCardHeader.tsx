@@ -1,12 +1,13 @@
+import type { ReactNode } from "react";
 import { CheckIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 import {
   failureText,
   searchProviderOf,
-  summarizeToolCall,
   toolIcon,
   toolVerb,
   type ToolFileSummary,
 } from "../lib/toolOutput";
+import { summarizeToolCallHeader } from "../lib/toolHeaderSummary";
 import type { ToolCallUiStatus } from "../store/sessions";
 import FileChip from "./FileChip";
 import DiffCount from "./DiffCount";
@@ -125,6 +126,7 @@ export function ToolCallCardHeader({
   range,
   isShell,
   command,
+  headerChips,
 }: {
   title: string;
   status: ToolCallUiStatus;
@@ -137,10 +139,11 @@ export function ToolCallCardHeader({
   range: string | undefined;
   isShell: boolean;
   command: string | undefined;
+  headerChips?: ReactNode;
 }) {
   const verb = toolVerb(title, status);
   const Icon = toolIcon(title);
-  const summary = summarizeToolCall(title, rawInput);
+  const summary = summarizeToolCallHeader(title, rawInput, rawOutput);
   const failure = status === "failed" ? failureText(rawOutput) : undefined;
   // Which Search engine answered (the trailing-metadata slot). `undefined` for
   // every other tool and for a result that carries no provider, so the badge
@@ -201,6 +204,8 @@ export function ToolCallCardHeader({
             </span>
           )}
         </>
+      ) : headerChips ? (
+        headerChips
       ) : isShell && typeof command === "string" && command !== "" ? (
         <span className="min-w-0 truncate font-mono text-ui-sm text-foreground-subtle">
           {command}

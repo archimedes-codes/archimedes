@@ -2,21 +2,52 @@ import type { Message } from "../sessionTypes";
 import type { RenderUnit } from "../toolGroups";
 
 /**
+ * Non-enumerable SQLite row identity attached by `rowToMessages` so every
+ * DB-hydrated message has a globally unique, prepend-invariant React key —
+ * even when `row.messageKey` is null (which hydrates as `messageId: "default"`).
+ * Stored in a WeakMap so `Message` object shapes stay byte-identical.
+ */
+const messageRowTags = new WeakMap<Message, string>();
+
+export function tagMessageRowId(msg: Message, rowId: number, subIndex = 0): Message {
+  messageRowTags.set(msg, subIndex === 0 ? `${rowId}` : `${rowId}.${subIndex}`);
+  return msg;
+}
+
+/**
  * Stable identity key for a single message.
  */
 export function messageKey(m: Message): string {
+  let base: string;
   switch (m.kind) {
     case "tool-call":
-      return `tool:${m.id}`;
+      base = `tool:${m.id}`;
+      break;
     case "agent-text":
-      return `text:${m.messageId}`;
+      base = `text:${m.messageId}`;
+      break;
     case "agent-thought":
-      return `thought:${m.messageId}`;
+      base = `thought:${m.messageId}`;
+      break;
     case "diff":
-      return `diff:${m.path}:${m.at}`;
+      base = `diff:${m.path}:${m.at}`;
+      break;
     case "user":
-      return `user:${m.at}`;
+      base = `user:${m.at}`;
+      break;
   }
+  const rowTag = messageRowTags.get(m);
+  return rowTag !== undefined ? `${base}@r${rowTag}` : base;
+}
+
+/**
+ * Checks whether a RenderUnit contains the exact Message object reference.
+ */
+export function unitContainsMessage(unit: RenderUnit, target: Message): boolean {
+  if (unit.kind === "single") {
+    return unit.message === target;
+  }
+  return unit.messages.includes(target as typeof unit.messages[number]);
 }
 
 /**

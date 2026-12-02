@@ -30,9 +30,9 @@ describe("tokenizeInlineMentions", () => {
     ]);
   });
 
-  it("does not false-positive on emails, prices, issue numbers, or URLs", () => {
+  it("does not false-positive on emails, prices, issue numbers, URLs, or English slash pairs", () => {
     const input =
-      "Email foo@bar.com about $100 for issue #42 at https://example.com/a/b.ts";
+      "Email foo@bar.com about $100 for issue #42 at https://example.com/a/b.ts if missing/malformed or true/false";
     const segments = tokenizeInlineMentions(input);
 
     expect(segments).toEqual([{ kind: "text", text: input }]);

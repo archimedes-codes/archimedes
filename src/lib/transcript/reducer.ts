@@ -8,6 +8,7 @@ import type {
 } from "../tauri";
 import type { DiffRef, Message, ToolCallUiStatus } from "../sessionTypes";
 import { diffMessages } from "./identity";
+import { tagMessageRowId } from "./unitKeys";
 
 export function mapStatus(status: AcpToolCallStatus | undefined): ToolCallUiStatus {
   switch (status) {
@@ -409,7 +410,7 @@ export function finalizeSessionMessages(messages: Message[]): Message[] {
  * also re-derives its standalone diff messages (diffs are stored inside the
  * tool call's content, not as separate rows).
  */
-export function rowToMessages(row: MessageRow): Message[] {
+function hydrateRow(row: MessageRow): Message[] {
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(row.payloadJson) as Record<string, unknown>;
@@ -500,4 +501,14 @@ export function rowToMessages(row: MessageRow): Message[] {
     default:
       return [];
   }
+}
+
+export function rowToMessages(row: MessageRow): Message[] {
+  const msgs = hydrateRow(row);
+  if (typeof row.id === "number") {
+    for (let i = 0; i < msgs.length; i++) {
+      tagMessageRowId(msgs[i], row.id, i);
+    }
+  }
+  return msgs;
 }

@@ -1051,19 +1051,14 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
         "button, a[href], [tabindex]:not([tabindex=\"-1\"])",
       ),
     ];
-    // One stop per node, not zero: everything tabbable inside the picture is a node's
-    // `<button>`, plus the two pieces of canvas chrome — Tidy up (a control, so it owes
-    // a stop) and the attribution link xyflow renders. Three columns therefore means
-    // FIVE — before the one-stop fix it was eight (three wrappers, three buttons, one
-    // control, one link).
+    // One stop per node, not zero: three node `<button>`s, plus canvas chrome
+    // controls (Save / Export / Import / Tidy up) and the xyflow attribution link.
     expect(tabbable.map((el) => el.tagName)).toEqual([
-      "BUTTON",
-      "BUTTON",
-      "BUTTON",
-      "BUTTON",
-      "A",
+      "BUTTON", "BUTTON", "BUTTON", "BUTTON", "BUTTON", "BUTTON", "BUTTON", "A",
     ]);
-    expect(tabbable[3].getAttribute("aria-label")).toBe("Tidy up");
+    expect(tabbable.slice(3, 7).map((el) => el.getAttribute("aria-label"))).toEqual([
+      "Save workflow", "Export workflow", "Import workflow", "Tidy up",
+    ]);
   });
 
   it("offers no delete key", async () => {

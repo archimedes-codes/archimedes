@@ -513,7 +513,43 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
 
+    // Completed subagents start minimized and reveal their rows on click.
+    expect(screen.queryByText("Done")).toBeNull();
+    fireEvent.click(screen.getByRole("button"));
     expect(screen.getByText("Done")).toBeTruthy();
+  });
+
+  it("auto-collapses when a running subagent finishes cleanly", () => {
+    useSubagents.getState().addSession(
+      entry({
+        sessionId: "sub-live",
+        agentName: "coder",
+        task: "implement feature",
+        status: "running",
+      }),
+    );
+    const { rerender } = render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="pending"
+        rawInput={{ task: "implement feature" }}
+        sessionId="main1"
+      />,
+    );
+    expect(screen.getByText("coder")).toBeTruthy();
+
+    act(() => {
+      useSubagents.getState().markClosed("sub-live", "completed");
+    });
+    rerender(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="completed"
+        rawInput={{ task: "implement feature" }}
+        sessionId="main1"
+      />,
+    );
+    expect(screen.queryByText("coder")).toBeNull();
   });
 
   it("falls back to 'subagent' when agent name is empty string or absent", () => {
@@ -632,6 +668,10 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
   const METRICS = { inputTokens: 500, outputTokens: 400, cost: 0.02, durationMs: 5000 };
 
   const metadataLine = () => {
+    if (document.querySelectorAll("div.font-mono.text-ui-xs").length === 0) {
+      const header = document.querySelector<HTMLButtonElement>("button");
+      if (header) fireEvent.click(header);
+    }
     const lines = Array.from(
       document.querySelectorAll("div.font-mono.text-ui-xs"),
     ).map((n) => n.textContent);
@@ -845,6 +885,10 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
   const METRICS = { inputTokens: 500, outputTokens: 400, cost: 0.02, durationMs: 5000 };
 
   const metadataLine = () => {
+    if (document.querySelectorAll("div.font-mono.text-ui-xs").length === 0) {
+      const header = document.querySelector<HTMLButtonElement>("button");
+      if (header) fireEvent.click(header);
+    }
     const lines = Array.from(
       document.querySelectorAll("div.font-mono.text-ui-xs"),
     ).map((n) => n.textContent);

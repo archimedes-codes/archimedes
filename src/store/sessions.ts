@@ -51,8 +51,8 @@ import { useSubagents } from "./subagents";
 import { useInteractive, type ChecklistItem } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
 
-export const INITIAL_HISTORY_PAGE = 500;
-export const OLDER_HISTORY_PAGE = 200;
+export const INITIAL_HISTORY_PAGE = 60;
+export const OLDER_HISTORY_PAGE = 120;
 
 // The transcript types are DEFINED in `lib/sessionTypes.ts` (finding 13b) and
 // re-exported here only so the component layer keeps one import site. `lib/`

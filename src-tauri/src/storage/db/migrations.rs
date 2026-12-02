@@ -270,3 +270,34 @@ pub(super) fn seed_session_sort_order(conn: &Connection) -> Result<(), DbError> 
     }
     Ok(())
 }
+
+/// One-time backfill for pre-`spaces` databases: give a `spaces` row to every
+/// distinct stored session `cwd` (canonicalized). A vanished folder is skipped
+/// silently — its sessions stay stored, just without a space.
+///
+/// Called ONLY when `spaces` did NOT exist before `SCHEMA` ran in `Db::open`.
+/// Running this unconditionally on every open would resurrect Spaces the user
+/// intentionally closed via `delete_space` (which deletes from `spaces` while
+/// keeping `sessions` intact per ADR 0043/0090).
+pub(super) fn backfill_spaces_from_sessions(conn: &Connection) -> Result<(), DbError> {
+    let cwds: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT DISTINCT cwd FROM sessions")?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for cwd in cwds {
+        if let Ok(c) = std::fs::canonicalize(&cwd) {
+            let p = c.display().to_string();
+            let now = fulcrum_harness::clock::now_ms();
+            conn.execute(
+                "INSERT INTO spaces (path, created_at, last_opened_at, sort_order) \
+                 VALUES (?1, ?2, ?2, COALESCE((SELECT MAX(sort_order) FROM spaces), -1) + 1)
+                 ON CONFLICT(path) DO NOTHING",
+                params![p, now],
+            )?;
+        }
+    }
+    Ok(())
+}

@@ -349,10 +349,10 @@
   --color-foreground-inverse: #1e2326; /* the deepest step, so an inverted fill inverts to the page */
   --color-tooltip-foreground: #d3c6aa;
   --color-tooltip-tag-foreground: #9da9a0; /* 3.67 on the chip */
-  /* borders — `bg_dim` (`#1e2326`) for quiet dark seams across `#272e33`
-   * panels, `#2e383c` slabs, and `#374145` floats; `bg5` (`#4f5b58`) on hover
-   * (focus rings remain `--color-brand`). */
-  --color-border: #1e2326;
+  /* borders — `bg2` (`#374145`): subtle dark seam that stays visible on
+   * `#1e2326` composer/markdown bands, `#272e33` panels, and `#2e383c` slabs;
+   * `bg5` (`#4f5b58`) on hover (focus rings remain `--color-brand`). */
+  --color-border: #374145; /* bg2 */
   --color-border-hover: #4f5b58; /* bg5 */
   /* accent — `purple`, the scheme's "Booleans, Numbers, Preprocessors".
    * `brand` is load-bearing: `--color-input-border-focused` aliases it, so this is
