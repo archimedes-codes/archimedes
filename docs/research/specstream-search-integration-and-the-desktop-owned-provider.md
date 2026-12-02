@@ -16,6 +16,8 @@ issue: https://github.com/archimedes-codes/archimedes/issues/223
 
 # SpecStream integration, and the desktop-owned Search provider
 
+**Dated point-in-time record:** the rev this file's front-matter stamp names — the desktop HEAD the two local-code angles were read at — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every local claim from the paths and symbols the prose carries rather than from a commit a fresh clone does not hold; the web evidence (SpecStream's published OpenAPI 3.1.0 and the keyless probes) is unaffected and re-runnable.
+
 Research question: *Can SpecStream be added to Archimedes as a Search provider (and what of its Extract
 and Deep Search products), should the desktop own that code rather than the `fulcrum` engine crate, and
 what is missing on the UI side of Search providers?*

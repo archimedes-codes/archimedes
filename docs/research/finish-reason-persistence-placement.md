@@ -25,6 +25,8 @@ decision: >-
 
 # Where the provider's disposition belongs — and why the card's cheap shape is the expensive one
 
+**Dated point-in-time record:** the revs this file cites below — the correction it credits as already landed on `main`, and the dependency pin of the implementing run — are dated coordinates, not anchors, and neither is reachable from `main` (this repo's squash-merge orphans per-issue commits). That correction is not lost: its message survives verbatim inside `main`'s squash of **PR #190 / #194**, which is the anchor to cite for it. For everything else, re-derive from the paths, symbols and test names the prose already carries rather than from a commit a fresh clone does not hold.
+
 **The settled question (from Phase 0):** is one optional `finish_reason` on `ChatMessage` the right
 place for the provider's disposition — does it stay off the provider request body, what does it cost,
 and does persisting it actually make the truncated-turn rate measurable? Plus the alternative placement

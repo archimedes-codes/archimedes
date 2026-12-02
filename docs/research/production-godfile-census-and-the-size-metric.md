@@ -31,6 +31,8 @@ re-verified: 2026-11-21, during PR #213 — TWO data points touched, nothing els
 
 # Production godfiles: the census, the seams, and whether size is a legitimate split trigger
 
+**Dated point-in-time record:** the revs this file cites — its own measurement base, named in the front-matter stamp above, and the two component-split precedents it argues from — are dated coordinates, not anchors, and none is reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every figure below from the paths, symbols and the census's own classifier rather than from a commit a fresh clone does not hold.
+
 ## Executive Summary
 
 **Settled question.** Which production files in Archimedes Desktop are genuinely too large to

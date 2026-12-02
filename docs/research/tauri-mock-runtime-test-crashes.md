@@ -6,6 +6,8 @@ verified-by: web research — 2 researcher angles (GitHub issues/PRs, upstream s
 
 # Why `tests/ipc.rs` crashes on Windows/macOS CI — and the fixes
 
+**Dated point-in-time record:** the rev this file cites below — the interim Linux-only `#![cfg]` gate — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits; this clone holds it only on a fetched pull ref), so re-derive the claim from `src-tauri/tests/ipc.rs` and its `#![cfg]` attribute rather than from a commit a fresh clone does not hold.
+
 ## Executive summary
 
 `src-tauri/tests/ipc.rs` (the only test binary that links the Tauri mock runtime via `tauri::test::mock_builder` + `tauri::generate_context!`) crashed on the first CI runs that ever reached it on the new platforms:

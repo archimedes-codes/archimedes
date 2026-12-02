@@ -7,6 +7,8 @@ task: tsk_14419c6c-7e83-4955-a4c4-5c5282e23626
 
 # Drop the seeded `discuss` Stage — the skill merge is a board migration, not a docs edit
 
+**Dated point-in-time record:** the rev this file's front-matter stamp names — the branch HEAD the three researcher angles were read at — is a dated coordinate, not an anchor, and it is not reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive every claim below from the paths, symbols and test names the prose carries rather than from a commit a fresh clone does not hold.
+
 **Settled question:** what exactly breaks, and what is the right fix, when the `discuss` Skill is deleted from disk and merged into `research` as Path A/Path B — given ADR 0098 made a **Stage** row the sole authority for what a launch loads?
 
 **Routing:** the design was walked through in-session (Path B) after this evidence pass (Path A) and approved section by section. The approved design is §Design below; `specify` is the writer of the spec and plan.

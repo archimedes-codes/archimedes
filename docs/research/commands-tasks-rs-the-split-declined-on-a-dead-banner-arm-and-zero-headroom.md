@@ -29,6 +29,8 @@ re-verified: 2026-12-01, on arrival on the record branch — TWO data points tou
 
 # `commands/tasks.rs` — is it worth splitting, and where is the boundary?
 
+**Dated point-in-time record:** the revs this file cites below — the census's own measurement base, and the commit body quoted as primary evidence for the two silently-lost guards — are dated coordinates, not anchors, and none is reachable from `main` (this repo's squash-merge orphans per-issue commits). That quoted body is not lost: it survives verbatim inside `main`'s squash of **PR #215**, which is the anchor to cite for it. For everything else, re-derive from the paths, symbols and test names the prose already carries rather than from a commit a fresh clone does not hold.
+
 **The settled question:** *Is splitting `src-tauri/src/commands/tasks.rs` worth doing now — judged on the
 benefit side — and if yes, where is the subject boundary?*
 

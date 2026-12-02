@@ -24,6 +24,8 @@ task: tsk_018fbd23-1334-477d-b84a-0e8f5ac5922d
 
 # `agent/errors.rs`: the per-family guarantee holds — and that is not the argument the decision rests on
 
+**Dated point-in-time record:** the two revs this file cites below — the prior census's measurement base, and the landed test-move credit — are dated coordinates, not anchors, and neither is reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive any figure from the paths, symbols and test names the prose already carries rather than from a commit a fresh clone does not hold.
+
 Research question: *Is ADR 0063's "one place owns the user-facing English" guarantee still true **per family**
 if the families are split, and does a new argument (not a new line count) exist that legitimately reopens the
 three recorded NOs?*

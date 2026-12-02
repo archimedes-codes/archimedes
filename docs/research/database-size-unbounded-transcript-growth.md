@@ -23,6 +23,8 @@ task: tsk_1e926ed5-474f-42db-b6ba-7e84d3b60391
 
 # Why `archimedes.db` is 2.17 GiB — where the bytes went, and whether that is by design
 
+**Dated point-in-time record:** the revs this file cites — its front-matter measurement stamp, and the WAL-checkpoint change it says changes the shape of a cost — are dated coordinates, not anchors, and none is reachable from `main` (this repo's squash-merge orphans per-issue commits), so re-derive any figure from the paths, symbols and SQL the prose already carries rather than from a commit a fresh clone does not hold.
+
 **Settled question:** where did the 2.17 GiB in `archimedes.db` go, is unbounded retention the design
 or an oversight, and what else does Archimedes own on disk? A cited report — no fix was designed here.
 
