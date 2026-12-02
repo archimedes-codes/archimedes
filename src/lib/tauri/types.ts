@@ -1845,6 +1845,20 @@ export interface AgentDefinitionReportDto {
    *  serializes the `Vec` (empty as `[]`, never `null`), and a clean file's `[]`
    *  renders nothing. */
   frontmatterNotes: AgentFrontmatterNote[];
+  /** (ADR 0126) The tool names the app-wide enabled-tools gate REMOVED, when it
+   *  emptied the winning layer's list entirely — the same names the `subagent`
+   *  dispatch refuses with. `[]` means nothing was refused.
+   *
+   *  REQUIRED, not `?` and not `| null`, on the `shadowed` / `frontmatterNotes`
+   *  precedent: Rust fills it with `unwrap_or_default()`, so it always
+   *  serializes the `Vec` and the key always arrives (empty as `[]`).
+   *
+   *  The row needs it because the two columns cannot say it: a definition whose
+   *  whole `tools:` list is unchecked leaves `file` verbatim (ADR 0068) and
+   *  `effective` empty, and an empty `effective` is indistinguishable from
+   *  "this layer named no tool" — which the row would render as `runs: —` and
+   *  read as inheritance. That is the lie ADR 0126 exists to stop. */
+  toolsRefused: string[];
 }
 
 

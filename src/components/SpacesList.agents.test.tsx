@@ -63,6 +63,9 @@ function agentRow(overrides: Partial<AgentDefinitionReportDto> = {}): AgentDefin
     // inline twin had to be edited separately).
     filePermission: null,
     frontmatterNotes: [],
+    // (ADR 0126) REQUIRED `Vec` like `frontmatterNotes`; `[]` = the gate refused
+    // nothing, which is what makes the row render its ordinary `runs:` caption.
+    toolsRefused: [],
     ...overrides,
   };
 }
