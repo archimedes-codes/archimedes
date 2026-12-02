@@ -236,12 +236,21 @@ SubagentDelegatingCard` → **4 files, 61 passed** (`TMPDIR` on real disk). Add
 running glyph, but it probes `document.querySelector("svg.animate-spin")`, so it survives an
 ink change and would only break if the spin were removed.
 
-Suggested replacement for both pins (the order-sensitive substring form is what is there
-today; the token-list form matches the house style in `TaskCardReady.test.tsx:125-126`):
+Suggested replacement for both pins (the order-sensitive substring form is what was there
+today; the token-list form matches the house style in `TaskCardReady.test.tsx:125-126`
+and is what this PR actually ships):
 
 ```tsx
-expect(glyphClass(rows[0])).toContain("animate-spin text-foreground");
+const running = glyphClass(rows[0]).split(/\s+/);
+expect(running).toContain("animate-spin");
+expect(running).toContain("text-foreground");
 ```
+
+**Why the split, restated because the first draft of this suggestion got it wrong:** a
+single `toContain("animate-spin text-foreground")` on the unsplit string is still an
+order-sensitive substring check, so it passes for `text-foreground-subtlest` — the exact
+wrong ink this finding exists to prevent, and the one `SessionStatusMark` uses when a row
+is unselected. Splitting first makes each assertion grade one whole token.
 
 ### F7 — Two more records go false; the deletion condition cannot be honoured as written
 
