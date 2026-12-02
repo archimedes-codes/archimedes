@@ -355,3 +355,118 @@ coordinates; (4) the 2 broken `docs/agents/` commands as quote-then-strip; (5) m
 `docs/reviews/` historical in prose; (6) amend 0125's `## Consequences` with this policy. **Separate
 cards, not this one:** the inverted `docs/roadmap/` durability claim in `AGENTS.md:399-404` and
 `repo-gotchas.md:217`, and the `0121` duplicate AGENTS.md does not mention.
+
+## Re-stamp at `92822352` (this branch)
+
+**Appended, not edited.** Everything above stands as the record of what was true at `ac48f121`, measured
+by the session that wrote it. ADR 0125 §7 and this file's own convention are that a figure is stamped
+with the commit it was measured at, and the house pattern (ADR 0016, ADR 0082) is to leave the original
+readable and correct it below rather than overwrite it. This section was written on
+`bugfix/orphan-hash-citations-in-docs-sweep`, which recovered this file by cherry-picking `0b9e5ad7`
+(itself the sole commit of the never-merged `bugfix/orphan-hash-citations-in-docs`) onto `main` at
+`92822352`. Every number below is re-measured here, at HEAD `338cb051` — the cherry-pick, which is the
+last commit to touch anything the instrument reads; the re-stamp commit adds only this section, and this
+file is one of the instrument's three exempt files, so the figure cannot move with it.
+
+### Population: 324 → 325 → 323
+
+| Measured at | Sites | Distinct tokens | Files |
+|---|---:|---:|---:|
+| `ac48f121` (this file's original run) | 324 | 142 | — |
+| `main` = `92822352`, before the cherry-pick | **325** | **143** | **56** |
+| this branch = `338cb051`, after the cherry-pick | **323** | **141** | **56** |
+
+**All three numbers, deliberately** — the first two are the population, the third is this branch's
+progress, and reading only the last one hides the fact that the corpus grew while this card sat unmerged.
+
+- **`ac48f121` → `92822352` is exactly one site, and it is not this card's doing.** `f1b0cbdd` was added
+  at `docs/agents/repo-gotchas.md:238` by **PR #233** (`435aca14`). Verified:
+  `git log -S'f1b0cbdd' ac48f121..main -- docs/agents/repo-gotchas.md` names `435aca14` and nothing else.
+  That file is therefore **2** sites, not 1 — `:237 9cb94746` and `:238 f1b0cbdd` — so **`docs/agents/`
+  moved 15 → 16** and the tracked total 324 → 325. Nothing else in the tree changed: `docs/features/` 192,
+  `docs/research/` 60, `docs/decisions/` 48 and `docs/reviews/` 9 read identically at both commits. The
+  new site is a *measurement coordinate* — line 238 reads *"Re-measured at `f1b0cbdd`: the same command
+  prints…"* — which is exactly the class this file's F3 §3 already says must not be re-anchored, and it
+  arrived **after** the classification table was written. The table is now one site short of complete.
+- **`92822352` → this branch is the 2 sites the cherry-pick removes** (`0033:29 560f610`, `0040:57 4a6dd8d`).
+  Both tokens leave the population entirely — neither appears anywhere else in the tracked corpus — which
+  is why sites and tokens both fall by exactly 2 (325→323, 143→141) and the file count stays at 56.
+
+### The card's 444, and what the missing 120 actually are
+
+The card's own figure is **444**. **120** of those are `docs/roadmap/` sites sitting in **untracked,
+gitignored** files (`.gitignore:36` is the rule), so a session started from the card in a clean checkout
+sees 325, not 444. Re-verified here: `git ls-files docs/roadmap/` → **2 files**, and the two of them
+together hold **0** hash tokens (`grep -Eco '\b[0-9a-f]{7,8}\b'` → `0` and `0`). The roadmap files are not
+this card's subject at all; the 120 belong to files that do not exist in this worktree. This is why the
+instrument is `git ls-files`-driven rather than `grep -r` — the exclusion is structural, not a filter to
+remember.
+
+### The server strata, now enumerated (the original run left this a carried claim)
+
+This file's Evidence table carried the server state for **5** objects only, and ADR 0125 §7 warned the
+server sweep had never been run over the whole `docs/` population. It has now been run over all 143
+distinct tokens at `92822352` (`gh api repos/…/commits/<full-sha>`, authenticated, full 40-char shas):
+
+| Stratum | Distinct objects | Sites |
+|---|---:|---:|
+| **422 — gone server-side**, readable only in this clone | **21** | **35** |
+| Present on the server, unreachable from `main` | 122 | 290 |
+
+**19 of the 21 are unsalvaged** — they appear nowhere in
+`docs/research/orphan-commit-hash-citations-in-src.md`, so no durable copy of their message exists and a
+`gc`/repack takes them (`git prune` alone spares them; they are packed). The 2 that are salvaged are
+`560f610` and `4a6dd8d`, the two sites this branch's cherry-pick fixes. Re-measured on this branch the
+stratum reads **19 gone / 33 sites** — the same 2 objects leaving, which is the check that the fix removed
+the objects from the population rather than merely deleting two mentions of them. **Task 2 is the salvage
+of the 19.** Largest holders: `2e63869` 6 sites, `ebbe8ed` 5, then `3ce1319` / `8d5da2b` / `9202099` /
+`a540e23` / `d3d6d090` at 2 each, and 13 singletons.
+
+### Re-anchor sub-classes at this HEAD, whole corpus
+
+The table above reports F2's split for `docs/features/` only (86 tokens / 192 sites). Run over the **whole**
+tracked population at `92822352` — all 143 tokens / 325 sites — with the same method (subject-grep → the
+matched `main` squash → count its `(#NNN)` tags):
+
+| Class | Tokens | Sites |
+|---|---:|---:|
+| PR-UNIQUE — exactly one tag on the matched squash | **86** | **174** |
+| PR-AMBIG — the matched squash carries 2+ tags | **26** | **63** |
+| PR-TAG-0 — matched a `main` squash that carries no tag | **1** | **5** |
+| NO-SUBJECT-MATCH — the subject never appears on `main` | **30** | **83** |
+
+**Method caveat, and it is load-bearing: the PR tag count comes from the matched squash's *subject*, never
+its body.** Three traps, all measured here:
+
+1. `git log main --grep="<subject>"` matches **subject OR body**, and a squash-merge's body contains the
+   per-commit subjects of every commit the squash folded. Matching on exact subject *equality* instead
+   collapses 142 of 143 tokens into NO-SUBJECT-MATCH — it is not a stricter version of the same method, it
+   is a broken one. Reading the tag off the matched commit's **body** is the opposite failure: a squash body
+   quotes branch-side commit messages that carry other PRs' numbers, and mints tags the squash never claimed
+   (measured: the squash `13821faf` carries **1** subject tag and **11** distinct `#NNN` refs in its body).
+2. **A token can match more than one `main` squash, and then `head -1` is a decision, not a fact.** Exactly
+   one token does here — `f1b0cbdd`, which matches both `435aca14` `(#233)` and `6ca62433` `(#230)` because
+   #230's body quotes #233's commit subject. `git log` is newest-first, so `head -1` lands on `435aca14`,
+   which is the right answer; a re-run that sorts differently gets a wrong PR number for it. This is the
+   multi-match case, and it is booked as PR-UNIQUE in the table above because the *tag count* is 1 — a run
+   that books multi-match as ambiguous instead reads **85 / 173 · 27 / 64 · 1 / 5 · 30 / 83**.
+3. The split is **instrument-sensitive** beyond that. Counting `(#NNN)` in the subject reads the table above;
+   counting any `#NNN` anywhere in the subject (so prose mentions like *"the PR #206 decline reason"* also
+   count) and treating a multi-match as ambiguous reads **76 / 162 · 36 / 75 · 1 / 5 · 30 / 83**. All three
+   partition the same 143 / 325. Anyone re-running this must state which rule they used, or the numbers look
+   like a disagreement about the corpus when they are a disagreement about the regex. **PR-TAG-0 is stable
+   across all of them** — one token, `ebbe8ed`, 5 sites.
+
+Of the 30 NO-SUBJECT-MATCH tokens, **4 are merge commits** (`29d9563` 33 sites, `93b6901` 2, `61c2e19d` 6,
+`17000d0d` 2 — 43 of the 83 sites between them), which squash-merge erases by construction; the other 26
+are single-parent branch-side commits. This supersedes F2's `docs/features/`-scoped `ABSENT 7 / 42`.
+
+### One correction to this file's own text
+
+The classification table's `docs/decisions/` row reads *"48 sites (2 fixed here; 46 to plan)"*. **The total
+is right; the split is not.** `docs/decisions/` at `92822352` holds 48 sites, of which **43** sit outside
+the two named files and **5** sit inside them (`0033:26 2e63869`, `0033:29 560f610`, `0033:29 a540e23`,
+`0040:53 6b8b613`, `0040:57 4a6dd8d`). The cherry-pick fixes **2**; **3 are left as residue** — Task 3, and
+`0040:53` is the half-anchored sentence *Deliberate survivors* already flags as the most urgent item handed
+forward. So the residue after this branch is **43 + 3 = 46**, which is the same total the original row gave,
+reached by a route that does not hide the 5 inside the two files the reader is told are done.
