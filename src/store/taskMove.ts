@@ -54,7 +54,7 @@ import { useSessions } from "./sessions";
 /** The slice a move paints into, spelled without the store's actions.
  *
  *  `tasks.ts`'s `BoardState` EXTENDS this, so the two cannot drift: the verb writes
- *  exactly these three fields and no others, and the type is what says so. */
+ *  exactly these four fields and no others, and the type is what says so. */
 export interface BoardSlice {
   /** Space path → that Space's columns, each carrying its own cards (NESTED:
    *  `{ stage, tasks }` — the wire shape `get_board` returns). Absent = never
@@ -69,6 +69,17 @@ export interface BoardSlice {
    *  the board say so instead of rendering a successful-looking drag that quietly
    *  did half its job. */
   boostNotes: Record<string, string>;
+  /** Space path → the last `moveTask` boost FAILURE that has not been dismissed.
+   *
+   *  THE ARM THAT COULD NOT BE REQUESTED. `boostNotes` above says the boost had
+   *  nothing to do (a `compact` column with no live Session); this says the boost
+   *  could not be asked at all — the launch was refused, the Session to reach was
+   *  gone. Both ride a move that SUCCEEDED, and they are stored apart for exactly
+   *  one reason: the component puts each in its own ink and role, so a failure must
+   *  not arrive wearing the advice band. See `IpcErrorLine` for the failure role
+   *  this one renders through. Keyed by Space and not held on a row for the same
+   *  reason as `boostNotes`: it is not a row and not a failed move. */
+  boostErrors: Record<string, string>;
   error: string | null;
 }
 
@@ -287,14 +298,26 @@ export async function moveTaskVerb(
   });
   set((state) => ({
     boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
-    // A fresh move clears the previous warning: it described a DIFFERENT drop,
-    // and leaving it up would attribute an old note to a new drag.
+    // A fresh move clears the previous warning AND the previous failure: each described
+    // a DIFFERENT drop, and leaving either up would attribute an old sentence to a new
+    // drag. `error: null` rides the same rule — a fresh move supersedes the previous
+    // failure the way it supersedes the previous note — but it does NOT on its own
+    // guarantee one alert per surface, because `reorderWithinStage` and the other
+    // `set({ error })` sites write `error` without touching the boost maps, so the
+    // render is gated at the component as well.
     boostNotes: (() => {
       if (!(spacePath in state.boostNotes)) return state.boostNotes;
       const rest = { ...state.boostNotes };
       delete rest[spacePath];
       return rest;
     })(),
+    boostErrors: (() => {
+      if (!(spacePath in state.boostErrors)) return state.boostErrors;
+      const rest = { ...state.boostErrors };
+      delete rest[spacePath];
+      return rest;
+    })(),
+    error: null,
   }));
 
   try {
@@ -306,6 +329,18 @@ export async function moveTaskVerb(
     if (outcome.boostNote) {
       set((state) => ({
         boostNotes: { ...state.boostNotes, [spacePath]: outcome.boostNote! },
+      }));
+    }
+    // `boostError` is the boost's FAILURE and the move's SUCCESS at once: the card
+    // moved, the side effect the column promised could not be requested. Held in its
+    // OWN map so the component gives it the failure ink and role rather than the
+    // advice band's — the two fields answer different questions and must not arrive in
+    // one sentence. Captured, never thrown: a failed boost must not revert a paint the
+    // database agrees with, and must not answer `null` (the chain reads that as
+    // `launch_refused` on a move that happened).
+    if (outcome.boostError) {
+      set((state) => ({
+        boostErrors: { ...state.boostErrors, [spacePath]: outcome.boostError! },
       }));
     }
     // The cascade's other half: the DB flagged the card's Sessions and closed the live
@@ -339,6 +374,9 @@ export async function moveTaskVerb(
  *  card into a `compact` column whose boost did not fire gets no amber note, because
  *  the note's only surface is a board that by definition is not mounted. The card
  *  still moved and the Session still starts, which is the half the chain is for.
+ *  `boostError` is DISCARDED for the same reason and costs the same: the failure map's
+ *  only surface is that same unmounted board, so writing it would hold a sentence no
+ *  render can reach while the chain's own transcript already carries the refusal.
  *
  *  `error` is NOT written on rejection either, for the same reason — and it is the
  *  honest half: the caller reads the `null` and records the refusal in the transcript

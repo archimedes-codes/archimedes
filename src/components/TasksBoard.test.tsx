@@ -272,7 +272,7 @@ beforeEach(() => {
   vi.mocked(moveTask).mockReset();
   vi.mocked(reorderTasks).mockReset();
   vi.mocked(getBoard).mockResolvedValue(SEED);
-  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, archived: false });
+  vi.mocked(moveTask).mockResolvedValue({ onEnter: "none", boostNote: null, boostError: null, archived: false });
   vi.mocked(reorderTasks).mockResolvedValue(undefined);
   // `createTask` is the modal's write path (A5). It gets a default here because
   // the factory declares a bare `vi.fn()`, which resolves `undefined` — and a
@@ -557,7 +557,7 @@ describe("TasksBoard — the boostNote warning (spec §5's caveat 2)", () => {
   it("renders the note the move returned, because the card moved AND the boost did not fire", async () => {
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
-      boostNote: "no live session to compact",
+      boostNote: "no live session to compact", boostError: null,
       archived: false,
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
@@ -599,7 +599,7 @@ describe("TasksBoard — the boostNote warning (spec §5's caveat 2)", () => {
   it("a read note can be dismissed", async () => {
     vi.mocked(moveTask).mockResolvedValue({
       onEnter: "compact",
-      boostNote: "no live session to compact",
+      boostNote: "no live session to compact", boostError: null,
       archived: false,
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
