@@ -1787,7 +1787,12 @@ impl SessionManager {
         // names it lists, the same rule every engine tool obeys. D2 landed the OTHER
         // read site: `commands/settings.rs::list_tools` composes `tool_specs()` AND this
         // list, so a host tool is never advertised to the model while invisible to the
-        // Settings checkboxes that would disable it.
+        // Settings checkboxes that would disable it. THE THIRD read site is the
+        // `narrow` GATE (ADR 0127, `fulcrum-harness` 0.12.0): this envelope's
+        // `enabled_tools` also intersects a definition's or an override's `tools:`
+        // list before a CHILD is dispatched, so an unchecked verb here is a verb a
+        // file cannot hand to a child — which is why these nine stay unconditional:
+        // the gate is what makes the toggle effective, not a filter on this line.
         let env = env.with_host_tools(crate::agent::host_tools::host_tool_specs());
         // (Fulcrum T2) The resume seed: the stored `sessions.cost_usd` figure
         // rides the envelope so the Worker's fresh `AgentLoop` CONTINUES the
