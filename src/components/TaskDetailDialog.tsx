@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState } from "react";
+import { ArrowRightIcon } from "lucide-react";
 import { Button } from "./ui/button";
 import { IpcErrorLine } from "./IpcErrorLine";
 import { MutedCaption } from "./MutedCaption";
@@ -448,7 +449,7 @@ export default function TaskDetailDialog({
               grows past the cap and clips. */}
           <div
             data-testid="detail-scroll"
-            className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto py-3 md:flex-row md:items-start md:gap-4"
+            className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto py-3 md:flex-row md:items-start md:gap-5"
           >
             <div
               role="tabpanel"
@@ -568,7 +569,7 @@ export default function TaskDetailDialog({
           </div>
         )}
 
-        <DialogFooter className="shrink-0 gap-2">
+        <DialogFooter className="shrink-0 gap-2 border-t border-border pt-3">
           {/* ONE BUTTON PER OUTGOING EDGE. The first is the Primary next step; the rest are
               outline. Each is disabled while busy, when the Space is absent, or when its own
               destination's skill is not in the catalog. */}
@@ -583,6 +584,8 @@ export default function TaskDetailDialog({
                 key={dest.slug}
                 type="button"
                 variant={index === 0 ? "default" : "outline"}
+                size="sm"
+                className="h-7 gap-1.5 px-2.5"
                 onClick={() => void launch(dest)}
                 disabled={disabled}
                 aria-label={dest.label}
@@ -594,7 +597,8 @@ export default function TaskDetailDialog({
                     : `Open a session that works on ${dest.label}`
                 }
               >
-                {dest.label}
+                <span>{dest.label}</span>
+                <ArrowRightIcon className="size-3.5" aria-hidden />
               </Button>
             );
           })}

@@ -349,14 +349,11 @@
   --color-foreground-inverse: #1e2326; /* the deepest step, so an inverted fill inverts to the page */
   --color-tooltip-foreground: #d3c6aa;
   --color-tooltip-tag-foreground: #9da9a0; /* 3.67 on the chip */
-  /* borders — `grey1` is the scheme's published "UI Borders" value, so the
-   * DEFAULT assignment is Everforest's own. 4.89 on the page, 3.70 on the slab,
-   * 3.23 on the float: over the 3:1 boundary floor on every plane a resting
-   * surface draws a line on, and 2.76 on the raised step, where a float's shadow
-   * carries the separation instead (the same reading `slabFloatSeparation.test.ts`
-   * records for Dracula's 2.51). */
-  --color-border: #859289;
-  --color-border-hover: #83c092; /* aqua — 4.95 on the float step */
+  /* borders — `bg_dim` (`#1e2326`) for quiet dark seams across `#272e33`
+   * panels, `#2e383c` slabs, and `#374145` floats; `bg5` (`#4f5b58`) on hover
+   * (focus rings remain `--color-brand`). */
+  --color-border: #1e2326;
+  --color-border-hover: #4f5b58; /* bg5 */
   /* accent — `purple`, the scheme's "Booleans, Numbers, Preprocessors".
    * `brand` is load-bearing: `--color-input-border-focused` aliases it, so this is
    * what puts the scheme's signature hue on the focus ring. It is ALSO

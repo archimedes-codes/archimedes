@@ -377,17 +377,15 @@ describe("SpaceTabs (the Spaces as browser-style tabs at the top of the chat)", 
     expect(inactive.className).toBe(active.className);
   });
 
-  it("the ✕ is inset from the pill's edge by the same margin the label is", () => {
+  it("the ✕ is visually balanced inside the pill's right edge", () => {
     useSessions.setState({ spaces: [space("/w/alpha")], activeSpacePath: "/w/alpha" });
     render(<SpaceTabs />);
     const tab = screen.getByRole("tab", { name: "alpha" });
     const close = screen.getByRole("button", { name: "Close alpha" });
-    // Class-level pin (jsdom lays nothing out): the label's leading inset and
-    // the ✕'s trailing inset are the SAME utility, so the ✕ no longer sits
-    // jammed against the pill's right edge while the label floats 12px from
-    // the left one.
+    // `size-5` (20px) holds a 14px glyph with 3px inner margin on each side,
+    // so `mr-1.5` (6px) puts the glyph ~9px from the right edge to balance `pl-3`.
     expect(tab.className).toMatch(/(^|\s)pl-3(\s|$)/);
-    expect(close.className).toMatch(/(^|\s)mr-3(\s|$)/);
+    expect(close.className).toMatch(/(^|\s)mr-1\.5(\s|$)/);
     expect(close.className).not.toMatch(/(^|\s)mr-1(\s|$)/);
   });
 
@@ -751,7 +749,7 @@ const NEW_SPACE_ADDITIONS = [
   "disabled:pointer-events-none",
   "group/button",
   "hover:text-foreground-subtle",
-  "inline-block",
+  "inline-flex",
   "items-center",
   "justify-center",
   "outline-none",

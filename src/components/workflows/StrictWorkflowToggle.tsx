@@ -77,25 +77,26 @@ export function StrictWorkflowToggle({
   };
 
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 border-t border-card-border pt-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <Switch
-          checked={strict ?? false}
-          // Inert while the flag is unread — see `readStrict`. Radix puts the
-          // inert half on the `disabled` PROPERTY (there is no `aria-disabled`).
-          disabled={strict === null}
-          aria-label="Strict workflow"
-          onCheckedChange={(checked) => void toggleStrict(checked)}
-        />
-        <span className="min-w-0 text-ui-sm text-foreground-subtle">
+    <div className="flex min-w-0 items-start justify-between gap-3 border-t border-card-border pt-3">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-ui-sm font-medium text-foreground">
           Strict workflow
         </span>
+        <MutedCaption>
+          {strict
+            ? "Only the columns a Stage points at can receive a card"
+            : "Any column can receive a card"}
+        </MutedCaption>
       </div>
-      <MutedCaption>
-        {strict
-          ? "Only the columns a Stage points at can receive a card"
-          : "Any column can receive a card"}
-      </MutedCaption>
+      <Switch
+        checked={strict ?? false}
+        // Inert while the flag is unread — see `readStrict`. Radix puts the
+        // inert half on the `disabled` PROPERTY (there is no `aria-disabled`).
+        disabled={strict === null}
+        aria-label="Strict workflow"
+        className="mt-0.5 shrink-0"
+        onCheckedChange={(checked) => void toggleStrict(checked)}
+      />
     </div>
   );
 }

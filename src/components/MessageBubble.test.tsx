@@ -587,7 +587,7 @@ describe("MessageBubble", () => {
     render(<MessageBubble message={message} />);
     // The user's text renders verbatim and the card header (the skill name)
     // is visible ... 
-    expect(screen.getByText("fix $debug")).toBeTruthy();
+    expect(screen.getByTestId("user-band").textContent).toBe("fix $debug");
     expect(screen.getByText("debug")).toBeTruthy();
     // ... but the card's BODY is NOT (collapsed default), `aria-expanded`
     // is `false`.
@@ -667,7 +667,7 @@ describe("MessageBubble", () => {
       };
       const { container } = render(<MessageBubble message={message} />);
       // The user's text renders verbatim (the `@scout` token stays in it).
-      expect(screen.getByText("ping @scout")).toBeTruthy();
+      expect(screen.getByTestId("user-band").textContent).toBe("ping @scout");
       // The chip: the kind label + the name + the soft-hint suffix.
       expect(screen.getByText("Agent")).toBeTruthy();
       expect(screen.getByText("scout")).toBeTruthy();
@@ -694,7 +694,7 @@ describe("MessageBubble", () => {
       at: 1,
     };
     const { container } = render(<MessageBubble message={message} />);
-    expect(screen.getByText("query #postgres")).toBeTruthy();
+    expect(screen.getByTestId("user-band").textContent).toBe("query #postgres");
     expect(screen.getByText("MCP")).toBeTruthy();
     expect(screen.getByText("postgres")).toBeTruthy();
     expect(screen.getByText("named by the user")).toBeTruthy();
@@ -745,7 +745,9 @@ describe("MessageBubble", () => {
         at: 1,
       };
       const { container } = render(<MessageBubble message={message} />);
-      expect(screen.getByText("x $debug @scout #postgres")).toBeTruthy();
+      expect(screen.getByTestId("user-band").textContent).toBe(
+        "x $debug @scout #postgres",
+      );
       // First-mention order: the skill card, then the agent chip, then the
       // MCP chip (the block rows are the `.bg-input` elements).
       const rows = [...container.querySelectorAll(".bg-input")];
@@ -770,7 +772,9 @@ describe("MessageBubble", () => {
       // the text renders byte-identically and no chip/card shows up.
       const message: Message = { kind: "user", text: "just text @not-an-agent", at: 1 };
       render(<MessageBubble message={message} />);
-      expect(screen.getByText("just text @not-an-agent")).toBeTruthy();
+      expect(screen.getByTestId("user-band").textContent).toBe(
+        "just text @not-an-agent",
+      );
       expect(screen.queryByText("named by the user")).toBeNull();
       expect(screen.queryByRole("button")).toBeNull();
     });
@@ -812,7 +816,7 @@ describe("MessageBubble", () => {
       // The text is the draft byte-for-byte — no chip replaced it, no path was
       // stripped or rewritten (compare with the chip tests above, where the
       // token stays in the text AND a row appears beside it).
-      expect(screen.getByText(draft)).toBeTruthy();
+      expect(screen.getByTestId("user-band").textContent).toBe(draft);
       // No chip, no collapsible card, no soft-hint suffix, no button at all.
       expect(screen.queryByText("named by the user")).toBeNull();
       expect(screen.queryByText("Skill")).toBeNull();
@@ -840,7 +844,9 @@ describe("MessageBubble", () => {
       at: 1,
     };
     const { container } = render(<MessageBubble message={message} />);
-    expect(screen.getByText("ask @scout about ?README.md")).toBeTruthy();
+    expect(screen.getByTestId("user-band").textContent).toBe(
+      "ask @scout about ?README.md",
+    );
     expect(screen.getByText("Agent")).toBeTruthy();
     expect(screen.getByText("named by the user")).toBeTruthy();
     // ONE row — the agent chip. The `?` path produced no row of its own.

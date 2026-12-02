@@ -311,11 +311,11 @@ describe("the workflow panel's auto-chain guards", () => {
     await waitFor(() => expect(getAutoGuards).toHaveBeenCalledWith(SPACE));
     expect(valueOf(guardField("Auto-chain maximum steps"))).toBe("");
     expect(valueOf(guardField("Auto-chain USD ceiling"))).toBe("");
-    const caption = within(panel()).getByText(/DEFAULT_AUTO_MAX_STEPS/);
-    expect(caption.textContent).toContain("DEFAULT_AUTO_CEILING_USD");
+    const caption = within(panel()).getByText(/built-in defaults/i);
+    expect(caption.textContent).toMatch(/not unlimited/i);
     // And the ceiling's blind spot is stated, not omitted: `cost_usd` NULL means "never
-    // reported", not "free" (ADR 0082), so a chain of NULL costs looks free.
-    expect(caption.textContent).toMatch(/never report one looks free/i);
+    // reported", not "free" (ADR 0082), so sessions that report no cost are bounded by steps.
+    expect(caption.textContent).toMatch(/report no cost/i);
   });
 
   it("is inert while the pair is unread, and does not write from that state", async () => {

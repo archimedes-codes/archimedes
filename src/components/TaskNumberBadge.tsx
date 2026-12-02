@@ -59,7 +59,7 @@ export function TaskNumberBadge({
           ? `Task T${badge.number}`
           : `Task T${badge.number} — started in ${badge.stageSlug}`
       }
-      className="mr-1 shrink-0 rounded-full bg-surface px-2 py-px font-mono text-ui-xs text-foreground-subtle"
+      className="mr-1.5 shrink-0 rounded-full bg-surface px-1.5 py-px font-mono text-ui-xs text-foreground-subtle"
     >
       T{badge.number}
     </span>

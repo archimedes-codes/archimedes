@@ -1335,12 +1335,9 @@ describe("ChatStream — composer mismatch states (one workingOrInTurn predicate
     // wrapper still exists.
     expect(send.parentElement).toBe(attach.parentElement);
     expect(send.parentElement!.className).toContain("ml-auto");
-    // They are the WRAPPER's only two children, Send last. (The wrapper, not
-    // the row: the row's other item is the working indicator, and it is a
-    // SIBLING of this wrapper — see the placement test above. Nothing may crowd
-    // in beside the two actions, and Send stays the right-most thing in the
-    // composer.)
-    expect(send.parentElement!.childElementCount).toBe(2);
+    // The four action buttons (Skills, Agents, Attach, Send) ride ONE `ml-auto`
+    // wrapper, Send last.
+    expect(send.parentElement!.childElementCount).toBe(4);
     expect(send.parentElement!.lastElementChild).toBe(send);
   });
 });

@@ -364,19 +364,8 @@ export default function TaskCard({
       {...drag}
       className={cn(
         // ADR 0097's RAISED rung: a card sits ON a column, so it goes up a step
-        // while the column goes down one — the two used to share a single
-        // translucent token, which made a card the same colour as the surface it
-        // rested on with the separation carried entirely by the border.
-        "flex flex-col gap-2 rounded-lg border border-card-border bg-card px-3 py-2.5",
-        // A dragged card reads as LIFTED — its ink drops while it is in the air.
-        // That is the card's ONLY drag state, because the card is what is being
-        // carried; "you will land here" belongs to the column (see `data-over`
-        // above), so the board never paints one target affordance twice.
-        //
-        // `cursor-pointer` is NEW and it is load-bearing rather than decorative: a
-        // card that opens on click but wears the default arrow reads as text, and
-        // the pointer is the only thing distinguishing "click me" from "drag me" on
-        // a surface that does BOTH.
+        // while the column goes down one.
+        "group flex flex-col gap-2.5 rounded-lg border border-card-border bg-card p-3 transition-colors hover:border-border-hover",
         "cursor-pointer",
       )}
     >
@@ -576,8 +565,12 @@ export default function TaskCard({
               className={cn(
                 // `ml-auto`: with `justify-between` a LONE footer child would sit at
                 // the start; the next step must stay right-aligned when the card
-                // has no sessions (the common case on a fresh board).
-                "ml-auto cursor-pointer rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground hover:bg-surface-hover",
+                // has no sessions. Stays quiet at rest (`border-card-border` + subtle
+                // ink) so stacked cards don't shout, brightening on hover and on
+                // ready cards.
+                "ml-auto cursor-pointer rounded-md border border-card-border bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground-subtle group-hover:border-border-hover group-hover:text-foreground hover:bg-surface-hover",
+                mark === "ready" &&
+                  "border-warning/50 bg-warning/10 text-foreground",
               )}
             >
               {launchStep.destination.label} →

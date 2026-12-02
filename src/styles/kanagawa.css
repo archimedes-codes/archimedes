@@ -372,11 +372,11 @@
   --color-foreground-inverse: #16161d;
   --color-tooltip-foreground: #dcd7ba;
   --color-tooltip-tag-foreground: #c8c093; /* 6.44 on the chip */
-  /* borders — `sumiInk6` is the README's float border verbatim. 2.41 on the page
-   * #181820, 2.46 on the recessed panel, 1.93 on the float step: under the 3:1 floor
-   * for a non-text boundary, and recorded as departure 3. */
-  --color-border: #54546d; /* sumiInk6 */
-  --color-border-hover: #7fb4ca; /* springBlue, "Specials and builtin functions" — 7.80 */
+  /* borders — `sumiInk4` (`#2a2a37`) for quiet dark seams across `sumiInk0`
+   * panels, `sumiInk3` slabs, and `sumiInk5` cards; `sumiInk6` (`#54546d`) on
+   * hover (focus rings remain `--color-brand`). */
+  --color-border: #2a2a37; /* sumiInk4 */
+  --color-border-hover: #54546d; /* sumiInk6 */
   /* accent — oniViolet, the README's "Statements and Keywords", the scheme's
    * signature violet. `brand` is load-bearing: `--color-input-border-focused`
    * aliases it, so this is what puts the accent on the focus ring. */

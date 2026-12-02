@@ -339,15 +339,14 @@
   --color-tooltip-tag-foreground: var(--color-foreground);
   --color-tooltip-foreground: #f8f8f2;
   /* borders + text */
-  /* The spec's rule, applied literally: "Subtle borders: use Current Line
-   * color". 3.36 on the page clears the 3:1 UI floor, and it reaches
-   * card/tab/input/popover borders through the aliases below, so this one
-   * line is the whole fix. (On the raised `#343746` step it is 2.51 — a
-   * float's border is a hint, its shadow is the separation. See
-   * `slabFloatSeparation.test.ts`. */
-  --color-border: #6272a4; /* Current Line == Comment */
-  /* "Interactive borders: use functional colors" — Functional Cyan, 3.47. */
-  --color-border-hover: #0081d6;
+  /* Dark, low-noise seam (`#21222c`, Background Dark — spec-published, matching
+   * `--color-card-border`): darker than the `#282a36` slab and `#343746` cards
+   * while remaining subtly legible on `#191a21`, avoiding chalky light outlines
+   * across settings dividers, inputs, dialogs, and buttons. */
+  --color-border: #21222c; /* Background Dark */
+  /* Hover boundary steps up to Comment (`#6272a4`), keeping focus reserved for
+   * Functional Purple (`--color-brand`). */
+  --color-border-hover: #6272a4;
   --color-input-border: var(--color-border);
   --color-input-border-hover: var(--color-border-hover);
   /* "Focus rings: Functional Purple" — lands via --color-brand below. */

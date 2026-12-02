@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
+import { Shuffle } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { BrailleLoader } from "@/components/ui/braille-loader";
-import { brailleLoaderVariants } from "@/lib/braille-loader";
+import {
+  brailleLoaderVariants,
+  RANDOM_SPINNER_STYLE,
+} from "@/lib/braille-loader";
 import { cn } from "@/components/lib/utils";
 import { Button } from "@/components/ui/button";
 import { humanizeVariant } from "./primitives";
@@ -128,62 +132,101 @@ export function FontSizeInput({
 }
 
 /**
- * The thinking-spinner picker (the `Appearance` section): a `4`-column
- * radiogroup grid of the FULL `braille-loader` gallery — every variant as
- * a LIVE `BrailleLoader` preview (an animated 2×N braille block) + its
- * humanized name. A cell picks its variant immediately (the page's
- * immediate-save pattern). The `aria-label` is the humanized name (it
- * wins over the cell's content for naming — the visible label stays a
- * plain visual duplicate).
+ * The thinking-spinner picker (the `Appearance` section): a full-width
+ * radiogroup with a right-aligned **Random** toggle (which picks a fresh
+ * spinner whenever the composer's thinking text changes) above a spacious
+ * 5-column grid of the FULL `braille-loader` gallery (25 variants → 5 clean
+ * rows with no orphan cell). Every variant renders as a LIVE `BrailleLoader`
+ * preview + its humanized name.
  */
 export function SpinnerStylePicker({
   value,
   onChange,
   ariaLabel,
+  header,
 }: {
   value: string;
   onChange: (variant: string) => void;
   ariaLabel?: string;
+  header?: ReactNode;
 }): ReactElement {
+  const isRandom = value === RANDOM_SPINNER_STYLE;
+  const randomButton = (
+    <Button
+      type="button"
+      role="radio"
+      variant="outline"
+      size="sm"
+      aria-checked={isRandom}
+      aria-label="Random"
+      onClick={() => onChange(RANDOM_SPINNER_STYLE)}
+      className={cn(
+        "h-7 shrink-0 gap-1.5 px-2.5",
+        isRandom
+          ? "border-primary bg-primary/10 text-foreground hover:bg-primary/10"
+          : "text-foreground-subtle hover:border-border-hover hover:text-foreground",
+      )}
+    >
+      <Shuffle className="size-3.5" aria-hidden="true" />
+      Random
+    </Button>
+  );
+
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel ?? "Thinking spinner"}
-      className="grid grid-cols-4 gap-1.5"
+      className="flex flex-col gap-3"
     >
-      {brailleLoaderVariants.map((variant) => {
-        const selected = value === variant;
-        const name = humanizeVariant(variant);
-        return (
-          <Button
-            key={variant}
-            type="button"
-            role="radio"
-            variant="ghost"
-            size="default"
-            aria-checked={selected}
-            aria-label={name}
-            onClick={() => onChange(variant)}
-            className={cn(
-              PICKER_CELL_WALL,
-              "flex flex-col items-center gap-1 rounded-md border px-2 py-1.5 transition-colors",
-              selected
-                ? "border-primary bg-primary/10 hover:bg-primary/10"
-                : "border-border hover:bg-muted",
-            )}
-          >
-            <BrailleLoader
-              variant={variant}
-              speed="normal"
-              fontSize={14}
-              label={name}
-            />
-            <span className="text-[10px] leading-none text-foreground-subtle">
-              {name}
-            </span>
-          </Button>
-        );
-      })}
+      <div
+        className={cn(
+          "flex items-start gap-4",
+          header ? "justify-between" : "justify-end",
+        )}
+      >
+        {header ? <div className="min-w-0">{header}</div> : null}
+        {randomButton}
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
+        {brailleLoaderVariants.map((variant) => {
+          const selected = value === variant;
+          const name = humanizeVariant(variant);
+          return (
+            <Button
+              key={variant}
+              type="button"
+              role="radio"
+              variant="ghost"
+              size="default"
+              aria-checked={selected}
+              aria-label={name}
+              onClick={() => onChange(variant)}
+              className={cn(
+                PICKER_CELL_WALL,
+                "flex flex-col items-center gap-1.5 rounded-lg border px-3 py-2.5 transition-colors",
+                selected
+                  ? "border-primary bg-primary/10 hover:bg-primary/10"
+                  : "border-border hover:border-border-hover hover:bg-muted",
+              )}
+            >
+              <BrailleLoader
+                variant={variant}
+                speed="normal"
+                fontSize={14}
+                label={name}
+              />
+              <span
+                className={cn(
+                  "text-ui-xs leading-tight",
+                  selected ? "text-foreground" : "text-foreground-subtle",
+                )}
+              >
+                {name}
+              </span>
+            </Button>
+          );
+        })}
+      </div>
     </div>
   );
 }

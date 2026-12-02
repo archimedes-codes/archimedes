@@ -14,6 +14,7 @@ import CodemodeCard from "./CodemodeCard";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import DiffBlock from "./DiffBlock";
 import { AgentMarkdown, COPY_GLYPH_WALL } from "./AgentMarkdown";
+import { InlineMentionText } from "./chat/InlineMentionText";
 import { MutedCaption } from "./MutedCaption";
 import { cn } from "./lib/utils";
 import { useCopyButton } from "../hooks/useCopyButton";
@@ -366,7 +367,7 @@ export default memo(
                 data-testid="user-band"
                 className="whitespace-pre-wrap rounded-xl bg-composer px-3 py-2 [overflow-wrap:anywhere] text-ui-base text-foreground"
               >
-                {text}
+                <InlineMentionText text={text} mode="bubble" />
               </div>
             )}
             {blocks.length > 0 && (

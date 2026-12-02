@@ -46,6 +46,23 @@ export const brailleLoaderVariants = [
 export type BrailleLoaderVariant = (typeof brailleLoaderVariants)[number];
 export type BrailleLoaderSpeed = "slow" | "normal" | "fast";
 
+/** Stored `settings.spinnerStyle` sentinel meaning "pick a fresh random
+ *  spinner every time the composer's thinking text rotates". */
+export const RANDOM_SPINNER_STYLE = "random" as const;
+
+/** Uniformly pick a braille loader variant; `exclude` is never returned
+ *  back-to-back (matching `pickQuip` in `lib/spin-quips.ts`). */
+export function pickRandomVariant(
+  exclude?: BrailleLoaderVariant,
+  rand: () => number = Math.random,
+): BrailleLoaderVariant {
+  const pick = (pool: readonly BrailleLoaderVariant[]): BrailleLoaderVariant =>
+    pool[Math.floor(rand() * pool.length)]!;
+  const first = pick(brailleLoaderVariants);
+  if (exclude === undefined || first !== exclude) return first;
+  return pick(brailleLoaderVariants.filter((v) => v !== exclude));
+}
+
 const contextCache = new Map<string, PrecomputeContext>();
 
 function getPrecomputeContext(width: number, height: number): PrecomputeContext {

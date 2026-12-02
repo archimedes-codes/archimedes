@@ -213,17 +213,22 @@ export default function AppearanceSection({
           </Select>
         }
       />
-      <SettingsRow
-        label="Thinking spinner"
-        description="The animation the composer's working indicator runs while the agent is busy"
-        controlLayout="wide"
-        control={
-          <SpinnerStylePicker
-            value={settings.spinnerStyle ?? "typing"}
-            onChange={(spinnerStyle) => onSave({ spinnerStyle })}
-          />
-        }
-      />
+      <SettingsDataRow>
+        <SpinnerStylePicker
+          value={settings.spinnerStyle ?? "typing"}
+          onChange={(spinnerStyle) => onSave({ spinnerStyle })}
+          header={
+            <div>
+              <div className="text-ui-base font-medium text-foreground">
+                Thinking spinner
+              </div>
+              <div className="mt-1 text-ui-base leading-6 text-foreground-subtle">
+                The animation the composer's working indicator runs while the agent is busy. Random picks a new spinner whenever the thinking text changes.
+              </div>
+            </div>
+          }
+        />
+      </SettingsDataRow>
       <SettingsRow
         label="Empty-session animation"
         description="The animation the transcript shows when a session has no messages yet. Reduced-motion settings always stop it."

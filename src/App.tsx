@@ -523,7 +523,7 @@ function App() {
         data-testid="chrome-bar"
       >
         {view === "settings" ? (
-          <div className="flex h-full flex-1 items-center pl-3">
+          <div className="flex h-full flex-1 items-center pl-5">
             <img
               src="/app-icon-large.png"
               alt="Archimedes"
@@ -535,7 +535,7 @@ function App() {
           <>
             <div
               style={{ width: LEFT_PANE_WIDTH }}
-              className="flex h-full shrink-0 items-center pl-3"
+              className="flex h-full shrink-0 items-center pl-5"
             >
               <img
                 src="/app-icon-large.png"

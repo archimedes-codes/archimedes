@@ -50,7 +50,7 @@ const COMPOSER_TRIGGER_WIDTH = "min-w-0 shrink max-w-72";
  * only because the two composer triggers face each other across a 4px gap, and
  * on a line of its own a trigger has no neighbour to share a seam with.
  */
-const FULL_WIDTH_TRIGGER = "min-w-0 shrink w-full";
+const FULL_WIDTH_TRIGGER = "min-w-0 shrink w-full h-7 px-2 gap-2";
 /** The model trigger's right edge (it faces the thinking trigger). */
 const COMPOSER_MODEL_EDGE = "pr-1";
 /** The thinking trigger's left edge (it faces the model trigger). */
@@ -347,24 +347,30 @@ function SessionConfigSelect({
         >
           {/* The model option never reaches this branch (it returns the
               dialog trigger above) — only the thinking-level icon (or
-              none) renders here. */}
-          {isThinking && (
-            <span
-              className={cn(
-                // Same reasoning as the trigger above: `thinkingIndicator.className`
-                // is a text COLOUR (`text-thinking-*`, or the fallback
-                // `text-foreground-subtle`) and `text-ui-sm` is a registered
-                // font-size group, so neither drops the other.
-                "text-ui-sm",
-                thinkingIndicator.className,
-              )}
-              aria-hidden
-              data-testid="thinking-level-icon"
-            >
-              {thinkingIndicator.glyph}
-            </span>
-          )}
-          <SelectValue />
+              none) renders here. Grouped with `SelectValue` in one flex-1
+              wrapper so `SelectTrigger`'s `justify-between` pushes only the
+              trailing chevron to the right edge while the label stays
+              left-aligned under the Model trigger above it. */}
+          <span
+            className={cn(
+              "flex min-w-0 flex-1 items-center truncate",
+              fullWidth ? "gap-2" : "gap-1.5",
+            )}
+          >
+            {isThinking && (
+              <span
+                className={cn(
+                  "flex size-3.5 shrink-0 items-center justify-center text-ui-sm leading-none",
+                  thinkingIndicator.className,
+                )}
+                aria-hidden
+                data-testid="thinking-level-icon"
+              >
+                {thinkingIndicator.glyph}
+              </span>
+            )}
+            <SelectValue />
+          </span>
         </SelectTrigger>
         <SelectContent>
           {option.options?.map((opt) => {

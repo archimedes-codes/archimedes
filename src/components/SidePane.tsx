@@ -247,23 +247,15 @@ export default function SidePane() {
           area (no tabs). The local UI state — section open/closed, scroll —
           lives in this subtree and survives every re-render of the pane. */}
       <div className="flex-1 overflow-y-auto p-3">
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3">
           {/* The session title (the old header's title — the header is
               gone, the title lives here): the generated title when there is
               one, else the first `user` message truncated to ~80 chars, else
-              the Space's base name. The same gradient-fade mask the header
-              used (background-agnostic). */}
+              the Space's base name. Wraps naturally across lines with no
+              horizontal fade mask clipping wrapped words. */}
           {sessionTitle !== null && (
-            <div
-              className="min-w-0 text-ui-base font-medium text-foreground"
-              style={{
-                maskImage:
-                  "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
-                WebkitMaskImage:
-                  "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
-              }}
-            >
-              {/* THE TASK BADGE (D7): the FIRST child inside the masked title div,
+            <div className="min-w-0 text-ui-base font-medium leading-snug text-foreground">
+              {/* THE TASK BADGE (D7): the FIRST child inside the title div,
                   immediately before the title's text — NOT a sibling of this div.
                   The scroll column's child count is pinned at 2 and the cost line
                   is pinned to be the column child immediately after the title's

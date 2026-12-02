@@ -1,34 +1,22 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
-  BotIcon,
   ListTodoIcon,
   PlusIcon,
   SettingsIcon,
-  SparklesIcon,
   WorkflowIcon,
 } from "lucide-react";
-import {
-  type ModelDto,
-  type SessionInfo,
-  listModels,
-  listTools,
-} from "../lib/tauri";
+import { type SessionInfo } from "../lib/tauri";
 import { sessionFieldOf } from "../lib/sessionLookup";
+import { groupSessionsByStage } from "../lib/sessionStageGroups";
 import { titleFor } from "../lib/sessionTitle";
 import type { AppView } from "../lib/appView";
 import { useSessions, spaceViewFor } from "../store/sessions";
+import { useTasks } from "../store/tasks";
 import { useDragReorder } from "../hooks/useDragReorder";
-import { useSkillCatalog } from "../hooks/useSkillCatalog";
-import { useAgentCatalog } from "../hooks/useAgentCatalog";
-// The Agents modal's write chain (D2): the optimistic publish, the serialized
-// saves, the publish epoch and the rollback-on-failure, with the settings
-// document the dialog's render gate reads.
-import { useAgentOverridesWrites } from "../hooks/useAgentOverridesWrites";
 import { getUpdatePending, subscribe as subscribeUpdateStore } from "../lib/updateStore";
-import SkillsDialog from "./SkillsDialog";
-import AgentsDialog from "./AgentsDialog";
 import DeleteSessionDialog from "./DeleteSessionDialog";
 import { EmptyListLine } from "./EmptyListLine";
+import { MutedCaption } from "./MutedCaption";
 import { cn } from "./lib/utils";
 import { Button } from "./ui/button";
 // The two row components and the **Archived** section are their own files now.
@@ -263,22 +251,10 @@ export default function SpacesList({
   const startSessionInActiveSpace = useSessions(
     (s) => s.startSessionInActiveSpace,
   );
-  // The Skills modal (the left pane has NO skill list — ZCode parity: the
-  // skills UI is a searchable modal, opened from the first of the row's two
-  // remaining buttons). The catalog fetch lives in `useSkillCatalog` below (the modal
-  // receives the rows as props — same hook key as the composer → one
-  // shared fetch).
-  const [skillsOpen, setSkillsOpen] = useState(false);
   // The Settings door's update dot (ADR 0121): the SHARED store's pending-offer
   // bit. The pane is unmounted while Settings is open, but the door it draws is
   // not — it is the same truth whichever view is up, so it reads the store.
   const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
-  // The Agents modal (ADR 0066 / ADR 0068) — the ONE Agent surface, mounted
-  // beside Skills with the SAME shape: the fetch lives in `useAgentCatalog`, the
-  // dialog takes rows as props. The settings document and the `agentOverrides`
-  // write path come from `useAgentOverridesWrites` below — this mount is still the
-  // only place that owns a write path, the hook is where that path now lives.
-  const [agentsOpen, setAgentsOpen] = useState(false);
 
   // The `spaces` arrive in the MANUAL order (`list_spaces` reads the stored
   // order column), and `views = spaces.map(spaceViewFor)` INHERITS it — so the
@@ -328,65 +304,53 @@ export default function SpacesList({
   // `useMemo`: this is a field read, and the module-level empty array keeps the
   // input identity stable while no Space is selected.
   const rowIds = activeView?.sessionIds ?? NO_SESSION_IDS;
-  // THE DRAG, over that SAME array. `rowIds` IS `activeView.sessionIds` (one
-  // construction of the Manual order — see the note above), so the gesture and
-  // the rows read ONE sequence and cannot disagree about
-  // which row is which. The pane holds NO order state of its own: the write is
-  // the store's optimistic `reorderSessions`, whose own rollback restores the
-  // slice it captured before the write (ADR 0075's Write path), and the gesture
-  // is T05's hook, which already answers the before/after question so nothing
-  // here computes an index.
+  // The active Space's board columns (if already loaded by TasksBoard,
+  // WorkflowsCanvas, or the silent refresh below): supplies the exact
+  // left-to-right stage order and display labels for the sidebar's stage
+  // separators.
+  const boardColumns = useTasks((s) =>
+    activeSpacePath ? s.boardsBySpace[activeSpacePath] : undefined,
+  );
+  const boardStages = useMemo(
+    () =>
+      boardColumns?.map((c) => ({ slug: c.stage.slug, label: c.stage.label })),
+    [boardColumns],
+  );
+  const stageGroups = useMemo(
+    () => groupSessionsByStage(rowIds, taskNumbers, boardStages),
+    [rowIds, taskNumbers, boardStages],
+  );
+  const hasStagedSessions = useMemo(
+    () => stageGroups.some((g) => g.slug !== null),
+    [stageGroups],
+  );
+  // Load custom board stage labels/order silently ONLY when this Space already
+  // has staged sessions (proving its board already exists, so `get_board` never
+  // seeds stages for a Space that does not use the Task board — ADR 0090).
+  useEffect(() => {
+    if (activeSpacePath && boardColumns === undefined && hasStagedSessions) {
+      void useTasks.getState().refresh(activeSpacePath);
+    }
+  }, [activeSpacePath, boardColumns, hasStagedSessions]);
+  // Visual row order for drag-reorder: identical to `rowIds` when ungrouped, or
+  // flattened stage-group order when stage dividers are visible so the Nth
+  // draggable always matches the Nth rendered row.
+  const orderedRowIds = useMemo(
+    () =>
+      stageGroups.length <= 1 && stageGroups[0]?.label === null
+        ? rowIds
+        : stageGroups.flatMap((g) => g.sessionIds),
+    [stageGroups, rowIds],
+  );
+  // THE DRAG, over that SAME array. `orderedRowIds` matches the rendered row
+  // sequence, so the gesture and the rows read ONE sequence and cannot disagree
+  // about which row is which.
   const reorderSessions = useSessions((s) => s.reorderSessions);
   const handleReorder = useCallback(
     (ids: string[]) => void reorderSessions(ids),
     [reorderSessions],
   );
-  const drag = useDragReorder({ ids: rowIds, onReorder: handleReorder });
-
-  // The active space's path for the skill catalog (a Session's `cwd` IS
-  // the Space's folder — CONTEXT.md): the SELECTED space (the tab), or
-  // `null` when none is selected (the catalog degrades to user-level
-  // skills — the hook's `null` handling).
-  const skills = useSkillCatalog(activeSpacePath);
-  // The Agent definitions the ACTIVE Space can see (`cwd: null` → the user-level
-  // set). The override map the modal edits is GLOBAL and identical from every
-  // Space — the Space decides only which definitions get LISTED.
-  const agentRows = useAgentCatalog(activeSpacePath);
-  // The settings document used to be read here (`useSettings((s) => s.settings)`);
-  // it now comes back from `useAgentOverridesWrites` below, which reads the same
-  // store through the same selector — the dialog's render gate and its write path
-  // are one owner.
-  // The Agents modal's two catalogs, fetched ONCE on mount into local state —
-  // the `SettingsPage.tsx` pattern, deliberately with no cache of its own (a
-  // second module-level cache for two lists the modal reads on open would be
-  // staleness for free).
-  const [models, setModels] = useState<ModelDto[]>([]);
-  const [toolNames, setToolNames] = useState<string[]>([]);
-  useEffect(() => {
-    listModels()
-      .then(setModels)
-      .catch(() => {});
-    listTools()
-      .then(setToolNames)
-      .catch(() => {});
-  }, []);
-
-  // The Agents modal's ONE write path for `agentOverrides` — D2 moved the chain
-  // (optimistic publish, serialized saves, the publish epoch, the rollback) into
-  // `useAgentOverridesWrites`, because the chain is the modal's contract and not
-  // this pane's: it is pinned property-by-property in
-  // `hooks/useAgentOverridesWrites.test.ts`, and `SpacesList.test.tsx` (with the
-  // two characterisation pins at the end of its Agents block) is the proof the
-  // move preserved the behaviour. The hook also owns the settings document this
-  // pane reads for the dialog's render gate — same store, same selector, one
-  // fewer place that knows where the document comes from.
-  //
-  // What is NOT in the hook and stays named here: nothing. The epoch capture
-  // moved with the chain rather than staying at a call site, because the link
-  // that reads it moved too — splitting the two would put the counter and its
-  // consumer in different files for no gain.
-  const { settings, rolledBackWrites, patchAgentOverrides } =
-    useAgentOverridesWrites();
+  const drag = useDragReorder({ ids: orderedRowIds, onReorder: handleReorder });
 
   // The session awaiting delete confirmation (the ONLY destructive
   // action in the sidebar — archive/unarchive are reversible and have
@@ -490,7 +454,7 @@ export default function SpacesList({
           layout below (a `flex-1` scroller inside a `flex-1` column, with a
           `shrink-0` band after it) needs the nesting. */}
       <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-2 p-3">
+      <div className="flex flex-col gap-1 px-3 pt-2 pb-1">
         {/* The **Workflows** canvas's door, FIRST in the row and therefore ABOVE
             `Tasks` — the owner's placement, and the reason this box now holds two
             doors rather than one. The order is a claim about discovery: the graph is
@@ -570,8 +534,10 @@ export default function SpacesList({
           so the affordance was a two-step gesture to reach one command. It is the
           same store action through the same closure the root ⌘N chord calls, so the
           no-Space dialog fallback comes from the store and is not re-decided here. */}
-      <div className="flex items-center justify-between px-3 py-2">
-        <span className="text-ui-base text-foreground-subtlest">Sessions</span>
+      <div className="flex items-center justify-between px-3 py-1.5">
+        <span className="pl-2 text-ui-sm font-medium text-foreground-subtlest">
+          Sessions
+        </span>
         <Button
           type="button"
           variant="ghost"
@@ -579,6 +545,7 @@ export default function SpacesList({
           aria-label="New Session"
           title={newSessionError ?? "New Session  ⌘N"}
           onClick={handleNewSession}
+          className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
         >
           <PlusIcon className="size-4" />
         </Button>
@@ -633,18 +600,46 @@ export default function SpacesList({
             fill. */}
         {activeView && (
           <div className="flex flex-col gap-0.5">
-            {activeView.sessionIds.map((id) => (
-              <SessionRow
-                key={id}
-                sessionId={id}
-                spaceName={activeView.title !== "" ? activeView.title : activeView.path}
-                active={currentView === "workspace" && activeSessionId === id}
-                onOpen={openSessionAndReturn}
-                drag={drag.dragProps(id)}
-                dropEdge={drag.overId === id ? drag.overEdge : null}
-                recencyMap={sessionRecency}
-                badgeMap={taskNumbers}
-              />
+            {stageGroups.map((group, groupIndex) => (
+              <div
+                key={group.slug ?? "__general__"}
+                className="flex flex-col gap-0.5"
+              >
+                {group.label !== null && (
+                  <div
+                    data-testid="session-stage-divider"
+                    data-stage={group.slug ?? "general"}
+                    className={cn(
+                      "flex items-center gap-2 px-2 pb-1",
+                      groupIndex === 0 ? "pt-1" : "pt-2.5",
+                    )}
+                  >
+                    <MutedCaption className="shrink-0 font-medium tracking-wide">
+                      {group.label}
+                    </MutedCaption>
+                    <span className="h-px flex-1 bg-border" aria-hidden />
+                  </div>
+                )}
+                {group.sessionIds.map((id) => (
+                  <SessionRow
+                    key={id}
+                    sessionId={id}
+                    spaceName={
+                      activeView.title !== ""
+                        ? activeView.title
+                        : activeView.path
+                    }
+                    active={
+                      currentView === "workspace" && activeSessionId === id
+                    }
+                    onOpen={openSessionAndReturn}
+                    drag={drag.dragProps(id)}
+                    dropEdge={drag.overId === id ? drag.overEdge : null}
+                    recencyMap={sessionRecency}
+                    badgeMap={taskNumbers}
+                  />
+                ))}
+              </div>
             ))}
           </div>
         )}
@@ -720,26 +715,6 @@ export default function SpacesList({
           type="button"
           variant="ghost"
           size="default"
-          onClick={() => setSkillsOpen(true)}
-          className={cn(SIDEBAR_COMMAND_BUTTON, PANE_COMMAND_ROW)}
-        >
-          <SparklesIcon className="size-4" />
-          <span className="flex-1 text-left">Skills</span>
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="default"
-          onClick={() => setAgentsOpen(true)}
-          className={cn(SIDEBAR_COMMAND_BUTTON, PANE_COMMAND_ROW)}
-        >
-          <BotIcon className="size-4" />
-          <span className="flex-1 text-left">Agents</span>
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="default"
           aria-pressed={currentView === "settings"}
           onClick={() =>
             currentView === "settings"
@@ -798,39 +773,9 @@ export default function SpacesList({
           inherits any more, but the dialogs stay outside: the content region is
           the SCROLLING list's box, and a modal is not list content. */}
       </div>
-      {/* NO Open Space dialog here: the render site is `App` root (the else-branch
-          of the view ternary unmounts this pane while Settings is open, so a dialog
-          owned here was raiseable-but-invisible on that page). The Skills and
-          delete-confirm dialogs STAY — they are this pane's own, and raising them
-          from the Settings page is not a thing. */}
-      {skillsOpen && (
-        <SkillsDialog skills={skills} onClose={() => setSkillsOpen(false)} />
-      )}
-      {/* The Agents modal — OUTSIDE the content region for the same structural
-          reason the comment above names: the content region is the list's
-          scrolling box, and this modal is not list content (it used to matter
-          twice over, because that region was `visibility: hidden` while the pane
-          was collapsed and visibility inherits into `fixed` descendants — that
-          clip is retired with the collapse).
-          `settings &&` is why the button stays clickable while the dialog waits:
-          with no settings document there is nothing correct to edit (the modal
-          reads `agentOverrides` off it), and `null` here means the boot load has
-          not landed or failed. */}
-      {agentsOpen && settings && (
-        <AgentsDialog
-          rows={agentRows}
-          noSpaceOpen={activeSpacePath === null}
-          settings={settings}
-          models={models}
-          tools={toolNames}
-          // The mount owns the save, so it is the only place that can say "that write
-          // did not land". The dialog hands its stored-pin suppression back on that
-          // fact — a rolled-back edit explains nothing about the fetch-time column.
-          rolledBackWrites={rolledBackWrites}
-          onPatch={(next) => void patchAgentOverrides(next)}
-          onClose={() => setAgentsOpen(false)}
-        />
-      )}
+      {/* NO Open Space dialog here: the render site is `App` root. Skills and
+          Agents moved to the composer mention triggers and Settings → Agents;
+          only the session delete-confirm dialog lives here. */}
       {deleteTarget && (
         <DeleteSessionDialog
           title={deleteTargetTitle}

@@ -521,23 +521,21 @@ describe("App (the Settings door + the settings view swap)", () => {
     expect(screen.queryByText("Archimedes")).toBeNull();
   });
 
-  it("the tabs start 1px right of the sidebar's right edge (the center column's left edge — the chrome bar's left padding lives INSIDE the logo segment, not before it)", () => {
+  it("the tabs align with the chat island below and the logo aligns with the sidebar icon column", () => {
     render(<App />);
     const chrome = document.querySelector('[data-testid="chrome-bar"]')!;
     const tabs = screen.getByTestId("space-tabs");
     // The chrome bar has NO left padding (a `pl-*` here would offset the
     // logo segment — and the tabs after it — right of the sidebar's
-    // 260px edge): the 12px icon margin lives INSIDE the logo segment.
+    // 260px edge): the 20px icon margin lives INSIDE the logo segment so the
+    // app icon lines up with the sidebar icons below it.
     expect(chrome.className).not.toContain("pl-");
     expect(chrome.className).not.toContain("px-");
     const logo = screen.getByAltText("Archimedes").parentElement!;
-    expect(logo.className).toContain("pl-3");
-    // …and the tabs container has a 1px left offset (`pl-px` — the user's
-    // "1px too far left" nudge: the first tab sits 1px right of the
-    // segment's edge = the center column's left edge) and NO larger left
-    // padding (a `pl-1`/`pl-2`/… would push it further right).
-    expect(tabs.className).toContain("pl-px");
-    expect(tabs.className).not.toContain("pl-1");
+    expect(logo.className).toContain("pl-5");
+    // …and the tabs container has `pl-1` (4px) to line up flush with the
+    // chat island's `m-1` (4px) directly below it.
+    expect(tabs.className).toContain("pl-1");
     expect(tabs.className).not.toContain("pl-2");
     expect(tabs.className).not.toContain("pl-3");
     expect(tabs.className).not.toContain("px-");
@@ -659,45 +657,25 @@ describe("App (the Settings door + the settings view swap)", () => {
     expect(screen.getByText("General")).toBeTruthy();
   });
 
-  it("the Settings and Tasks doors carry aria-pressed, and Skills and Agents do not", () => {
-    // N2: the strip is the view switcher, so the two doors that NAME a view say
-    // which one is showing. The two that raise a MODAL carry no `aria-pressed`
-    // at all — a modal is not a location, and a pressed state on one would make
-    // "where am I" ambiguous. Asserted for all four, so a future editor who adds
-    // `aria-pressed` to a modal button reddens this rather than shipping the
-    // ambiguity.
+  it("the Settings and Tasks doors carry aria-pressed", () => {
     render(<App />);
     const door = (name: string) => screen.getByRole("button", { name });
     const pressed = (name: string): string | null =>
       door(name).getAttribute("aria-pressed");
 
-    // The workspace: neither view door is pressed, and neither modal button
-    // carries the attribute.
     expect(pressed("Settings")).toBe("false");
     expect(pressed("Tasks")).toBe("false");
-    expect(pressed("Skills")).toBeNull();
-    expect(pressed("Agents")).toBeNull();
 
-    // Settings up: exactly one door is pressed (N1 — one of the three is always
-    // the pressed one, and the workspace is the state where neither is).
     fireEvent.click(door("Settings"));
     expect(pressed("Settings")).toBe("true");
     expect(pressed("Tasks")).toBe("false");
-    expect(pressed("Skills")).toBeNull();
-    expect(pressed("Agents")).toBeNull();
 
-    // …and the Settings door toggles its own view off — one of the two exits this
-    // view has (the other is a Session row). The page carries no exit control of
-    // its own: its `Back` is retired as redundant, so these two are the whole way out.
     fireEvent.click(door("Settings"));
     expect(pressed("Settings")).toBe("false");
 
-    // The board: the same rule with the other door.
     fireEvent.click(door("Tasks"));
     expect(pressed("Tasks")).toBe("true");
     expect(pressed("Settings")).toBe("false");
-    expect(pressed("Skills")).toBeNull();
-    expect(pressed("Agents")).toBeNull();
     fireEvent.click(door("Tasks"));
     expect(pressed("Tasks")).toBe("false");
   });

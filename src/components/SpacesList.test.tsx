@@ -5,7 +5,6 @@ import {
   cancelSession,
   closeSession,
   deleteSession,
-  listSkills,
   reorderSessions,
   setSessionArchived,
   startSession,
@@ -197,7 +196,6 @@ vi.mock("../lib/tauri", async () => {
 });
 
 const mockedStartSession = vi.mocked(startSession);
-const mockedListSkills = vi.mocked(listSkills);
 const mockedDeleteSession = vi.mocked(deleteSession);
 
 /**
@@ -438,8 +436,8 @@ describe("SpacesList", () => {
     // whole post-change shape: three labelled rows + one header `+`). `Tasks` is the
     // Task board's door — a COMMAND row, not a fourth section header, which is why it
     // rides the same recipe instead of owning a `Sessions`-style header.
-    expect(screen.getByRole("button", { name: "Skills" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Agents" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
     expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
     // …and the `Sessions` header row holds exactly ONE control — the `+`. This is
     // the "one +" half of the change; a second icon in that row (a re-added menu
@@ -778,34 +776,6 @@ describe("SpacesList", () => {
   // the auto-repeat case and the dialog/alertdialog guard cases).
 
 });
-
-describe("SpacesList — the Skills button and empty-state modal", () => {
-  it("the_skills_button_sits_in_the_button_row", async () => {
-    render(<SpacesList />);
-    // The first of the command row's TWO surviving labelled buttons (the skill
-    // LIST no longer renders in the pane — the button opens a modal; and the
-    // `New Session` / `Open Space` rows that used to lead this block are gone).
-    expect(await screen.findByText("Skills")).toBeTruthy();
-    expect(screen.getByText("Sessions")).toBeTruthy();
-    // The one-fetch property (single consumer): one `listSkills` call.
-    expect(mockedListSkills).toHaveBeenCalledTimes(1);
-  });
-
-  it("the_skills_modal_shows_the_empty_state_when_there_are_no_skills", async () => {
-    // `clearAllMocks` PRESERVES the factory's 1-skill implementation, so
-    // override it here. Declared LAST so the override cannot leak into
-    // the other test (the `beforeEach` cache-clear makes each test
-    // refetch; because implementations are preserved, this test's
-    // `mockResolvedValue([])` would leak to any test declared after it —
-    // declaration order is what keeps the two independent).
-    vi.mocked(listSkills).mockResolvedValue([]);
-    render(<SpacesList />);
-    // Open the modal from the button.
-    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
-    await screen.findByText("No skills found.");
-  });
-});
-
 
 describe("SpacesList (archive, ADR 0016)", () => {
   /** Seed an archived (flag-on) stored session in the `alpha` space.
@@ -1430,33 +1400,6 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(getNewSpaceDialogOpen()).toBe(false);
   });
 
-  it("an archived-only active session still resolves its space for the skill catalog", async () => {
-    // WHAT THIS CASE PINS TODAY: the catalog's fetch key is the SELECTED Space path
-    // (`SpacesList.tsx` passes `activeSpacePath` to `useSkillCatalog`, which caches
-    // by `spacePath ?? "__global__"`), and that key stays the Space's path — never
-    // `null` — even when the ONLY Session the fixture holds is an archived one. A
-    // `null` key is the silent failure: the catalog degrades to user-level skills
-    // with no error anywhere. So the case goes red if anyone re-keys the catalog on
-    // a projection that walks live/stored rows for the active Session — with no
-    // archived arm there, an archived-only fixture yields `null` and `listSkills`
-    // is then called with `null` (the `__global__` cache key) instead of the path.
-    //
-    // It does NOT discriminate the projection-vs-selection bug (a surface reading
-    // "the most recent Session" off a projection instead of the Selected Space).
-    // That is `TasksBoard.test.tsx`'s subject; here the selection and the archived
-    // row's `cwd` are the same path, so the case cannot tell the two apart.
-    // `active: true` stays because the title says "active session" and the fixture
-    // should be honest about it.
-    seedArchived("a1", { active: true });
-    render(<SpacesList />);
-    // The `useSkillCatalog` key is the Selected Space path, NOT `null` (which would
-    // silently degrade the catalog to user-level skills). `listSkills` is called
-    // with the fetch key.
-    await waitFor(() =>
-      expect(mockedListSkills).toHaveBeenCalledWith("/tmp/alpha"),
-    );
-  });
-
   it("logs a console error when Archive fails (the row is NOT moved)", async () => {
     vi.mocked(setSessionArchived).mockRejectedValueOnce(new Error("boom"));
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -1625,12 +1568,12 @@ describe("SpacesList (archive, ADR 0016)", () => {
         (b) => b.textContent?.trim() ?? "",
       ),
     ).toEqual(["Workflows", "Tasks"]);
-    const band = screen.getByRole("button", { name: "Skills" }).parentElement!;
+    const band = screen.getByRole("button", { name: "Settings" }).parentElement!;
     expect(
       [...band.querySelectorAll("button")].map(
         (b) => b.textContent?.trim() ?? "",
       ),
-    ).toEqual(["Skills", "Agents", "Settings"]);
+    ).toEqual(["Settings"]);
     // And they are genuinely two different boxes — a band merged back into the
     // top row would satisfy one of the two assertions above by accident.
     expect(band).not.toBe(tasksRow);
@@ -1651,7 +1594,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
     // cannot pass on a `null` scroller). The `Sessions` header is NOT — it sits
     // above the scroller, which is why the row is the sanity probe here.
     expect(scroller!.contains(screen.getByText("Refactor the parser"))).toBe(true);
-    for (const name of ["Skills", "Agents", "Settings"]) {
+    for (const name of ["Settings"]) {
       const door = screen.getByRole("button", { name });
       expect(
         scroller!.contains(door),
@@ -1662,19 +1605,13 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(scroller!.contains(screen.getByRole("button", { name: "Tasks" }))).toBe(
       false,
     );
-    // And BELOW it, not merely outside it — "outside" alone was already true of the
-    // old strip at the top, so the document-order half is what pins D1's `pinned
-    // BELOW the scroller`. jsdom has no layout, so position is document order.
-    const band = screen.getByRole("button", { name: "Skills" }).parentElement!;
+    const band = screen.getByRole("button", { name: "Settings" }).parentElement!;
     expect(
       scroller!.compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING,
       "the command band sits above the list instead of below it",
     ).toBeTruthy();
-    // The band is INSIDE the content region (the `<aside>`'s first child) — it is
-    // pane content, not a floating sibling, and moving it out to the `<aside>`'s
-    // `lastElementChild` would redden the "pane ends with the content region" pin.
     const contentRegion = (container.firstChild as HTMLElement).firstElementChild!;
-    expect(contentRegion.contains(screen.getByRole("button", { name: "Skills" }))).toBe(
+    expect(contentRegion.contains(screen.getByRole("button", { name: "Settings" }))).toBe(
       true,
     );
     // The band keeps a 1px top border for its LAYOUT and paints it transparent, so
@@ -1765,7 +1702,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
 
     // (b) THE GLYPH = 20px, across all four row kinds.
     expect(glyphPx(tasksBox.firstElementChild as HTMLElement, "Tasks")).toBe(20);
-    for (const door of ["Skills", "Agents", "Settings"]) {
+    for (const door of ["Settings"]) {
       expect(glyphPx(screen.getByRole("button", { name: door }), door)).toBe(20);
     }
     expect(glyphPx(rowEl("Refactor the parser"), "a live Session row")).toBe(20);
@@ -1816,8 +1753,6 @@ describe("SpacesList (archive, ADR 0016)", () => {
       screen.getByRole("button", { name }).className;
     expect(fillOf("Settings")).not.toContain("bg-selected");
     expect(fillOf("Tasks")).not.toContain("bg-selected");
-    expect(fillOf("Skills")).not.toContain("bg-selected");
-    expect(fillOf("Agents")).not.toContain("bg-selected");
 
     rerender(<SpacesList currentView="settings" />);
     expect(fillOf("Settings")).toContain("bg-selected");

@@ -104,7 +104,7 @@ const renderCard = (props: {
  *  `SVGAnimatedString` under jsdom, so the ATTRIBUTE is what is readable — the
  *  same reading `transcriptRow.test.tsx` uses for the chevron). */
 const glyphClass = (row: HTMLElement): string =>
-  row.querySelector("svg")?.getAttribute("class") ?? "";
+  row.querySelector("[data-braille-spinner], svg")?.getAttribute("class") ?? "";
 
 // The card starts collapsed; the header toggle opens the body. It is always
 // the FIRST button in DOM order (the copy buttons live in the body), so
@@ -237,7 +237,7 @@ describe("CodemodeCard — nested calls from rawOutput.details.calls", () => {
     // The glyph classes are the REAL `SubagentStatusIcon` classes — the caller
     // passes no classes of its own.
     const running = glyphClass(rows[0]).split(/\s+/);
-    expect(running).toContain("animate-spin");
+    expect(rows[0].querySelector("[data-braille-spinner]")).toBeTruthy();
     expect(running).toContain("text-foreground");
     expect(running).not.toContain("text-warning");
     expect(running).not.toContain("text-foreground-subtle");
@@ -433,7 +433,7 @@ describe("CodemodeCard — nested calls from rawOutput.details.calls", () => {
 
     const row = screen.getByTestId("codemode-call-row");
     const running = glyphClass(row).split(/\s+/);
-    expect(running).toContain("animate-spin");
+    expect(row.querySelector("[data-braille-spinner]")).toBeTruthy();
     expect(running).toContain("text-foreground");
     expect(running).not.toContain("text-warning");
     expect(running).not.toContain("text-foreground-subtle");

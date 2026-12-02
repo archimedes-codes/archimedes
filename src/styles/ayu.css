@@ -367,15 +367,11 @@
   --color-tooltip-tag-foreground: var(--color-foreground);
 
   /* borders + text */
-  /* The spec's subtle-boundary role, taken as Ayu's own grey: `syntax.comment`
-   * (`palette.gray.l4`). 3.25 on the page / 3.15 on the slab / 3.56 on sunk /
-   * 3.03 on raised — over the 3:1 non-text floor on every resting surface, and it
-   * reaches the input, tab and popover borders through the aliases below. */
-  --color-border: #5a6673;
-  /* The interactive boundary: `syntax.tag` (`palette.indigo.l2`), 8.20 on the
-   * slab. Ayu's own focus colour is `common.accent.tint` (the port's
-   * `focusBorder`), which lands on the focus ring via `--color-brand` below. */
-  --color-border-hover: #39bae6;
+  /* `ui.line` (`#1b1f29`, matching `--color-card-border`): Ayu's own dark UI
+   * border token; `palette.gray.l1` (`#333b44`) on hover (focus remains
+   * `--color-brand`). */
+  --color-border: #1b1f29;
+  --color-border-hover: #333b44;
   --color-input-border: var(--color-border);
   --color-input-border-hover: var(--color-border-hover);
   --color-input-border-focused: var(--color-brand);

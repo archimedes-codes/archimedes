@@ -1,8 +1,10 @@
-import { ArrowUp, Plus } from "lucide-react";
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
+import { ArrowUp, Bot, Plus, Sparkles } from "lucide-react";
+import { cn } from "../lib/utils";
 import { Button } from "../ui/button";
 import AttachmentStrip from "./AttachmentStrip";
 import ComposerMentions, { type MentionRow } from "./ComposerMentions";
+import { InlineMentionText } from "./InlineMentionText";
 import { activeMentionToken, isOutsideSpaceQuery, type ComposerPrefix } from "../../lib/skills";
 import type { ChatComposerAttachment } from "../../lib/chatAttachments";
 import type { BrailleLoaderVariant } from "../../lib/braille-loader";
@@ -119,6 +121,63 @@ export default function ComposerRow({
   spinnerStyle: BrailleLoaderVariant;
   quip: string;
 }) {
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+
+  /** Trigger the `$` (Skills) or `@` (Agents) mention picker from the composer
+   *  toolbar, inserting the sigil at the caret just as typing `$`/`@` does. */
+  const triggerMention = (prefix: "$" | "@") => {
+    const el = composerRef.current;
+    const caret = el?.selectionStart ?? draft.length;
+    const selEnd = el?.selectionEnd ?? caret;
+    const before = draft.slice(0, caret);
+    const after = draft.slice(selEnd);
+
+    // Clicking the already-open bare trigger toggles it back off cleanly.
+    if (
+      picker &&
+      picker.prefix === prefix &&
+      picker.query === "" &&
+      before.endsWith(prefix)
+    ) {
+      const nextBefore = before.slice(0, -1);
+      setDraft(nextBefore + after);
+      setPicker(null);
+      requestAnimationFrame(() => {
+        el?.focus();
+        el?.setSelectionRange(nextBefore.length, nextBefore.length);
+      });
+      return;
+    }
+
+    // Switching between bare `$` and `@` replaces the sigil in place.
+    if (
+      picker &&
+      picker.query === "" &&
+      (picker.prefix === "$" || picker.prefix === "@") &&
+      before.endsWith(picker.prefix)
+    ) {
+      const nextBefore = before.slice(0, -1) + prefix;
+      setDraft(nextBefore + after);
+      setPicker({ prefix, query: "", index: 0 });
+      requestAnimationFrame(() => {
+        el?.focus();
+        el?.setSelectionRange(nextBefore.length, nextBefore.length);
+      });
+      return;
+    }
+
+    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const insertion = needsSpace ? ` ${prefix}` : prefix;
+    const nextDraft = before + insertion + after;
+    const nextCaret = before.length + insertion.length;
+    setDraft(nextDraft);
+    setPicker({ prefix, query: "", index: 0 });
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+
   return (
     <div
       data-testid="composer-island"
@@ -139,10 +198,27 @@ export default function ComposerRow({
         onSelect={selectMention}
       />
       <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
-      <textarea
-        ref={composerRef}
-        value={draft}
-        onChange={(e) => {
+      <div className="relative">
+        {draft !== "" ? (
+          <div
+            ref={backdropRef}
+            aria-hidden="true"
+            data-testid="composer-highlight-backdrop"
+            className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground"
+          >
+            <InlineMentionText text={draft} mode="overlay" />
+            {draft.endsWith("\n") ? "\u200b" : null}
+          </div>
+        ) : null}
+        <textarea
+          ref={composerRef}
+          value={draft}
+          onScroll={(e) => {
+            if (backdropRef.current) {
+              backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+            }
+          }}
+          onChange={(e) => {
           // The `$`/`#`/`@`/`?`-trigger: a bare Mention glyph (empty token
           // remainder) opens the picker with the FULL list for that prefix,
           // a `?` needs ≥1 path char (ADR 0033 — what keeps `??` from
@@ -260,8 +336,9 @@ export default function ComposerRow({
         // accurate there too).
         placeholder="Ask for follow-up changes"
         rows={2}
-        className="max-h-32 w-full resize-none overflow-y-auto bg-transparent text-ui-base outline-none placeholder:text-foreground-subtlest"
+        className="relative block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
       />
+      </div>
       <div className="mt-1 flex flex-wrap items-center gap-2">
         {/* The composer's bottom row: the working indicator at the LEFT, the
             two buttons at the RIGHT. What used to sit between the buttons is
@@ -293,7 +370,43 @@ export default function ComposerRow({
           spinnerStyle={spinnerStyle}
           quip={quip}
         />
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+          {/* Mention triggers for Skills (`$`) and Agents (`@`) — open the same
+              inline mention picker as typing `$` or `@` in the textarea. */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Skills"
+            aria-pressed={picker?.prefix === "$"}
+            disabled={!composerEnabled}
+            title="Insert a skill ($)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => triggerMention("$")}
+            className={cn(
+              "text-foreground-subtle hover:text-foreground",
+              picker?.prefix === "$" && "bg-surface-hover text-foreground",
+            )}
+          >
+            <Sparkles className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Agents"
+            aria-pressed={picker?.prefix === "@"}
+            disabled={!composerEnabled}
+            title="Mention an agent (@)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => triggerMention("@")}
+            className={cn(
+              "text-foreground-subtle hover:text-foreground",
+              picker?.prefix === "@" && "bg-surface-hover text-foreground",
+            )}
+          >
+            <Bot className="size-4" />
+          </Button>
           {/* The `+` attach button (the native file picker — the same
               staging path as a paste / drop; disabled while the agent doesn't
               advertise image support, fail-closed, and while the composer is
@@ -312,6 +425,7 @@ export default function ComposerRow({
                 : "The agent does not support images"
             }
             onClick={() => void handleAttachClick()}
+            className="text-foreground-subtle hover:text-foreground"
           >
             <Plus className="size-4" />
           </Button>

@@ -49,32 +49,35 @@ export function AddStageField({ spacePath }: { spacePath: string }): ReactElemen
   };
 
   return (
-    <div className="flex min-w-0 items-center gap-2 border-t border-card-border pt-3">
-      <Input
-        aria-label="New column label"
-        className="min-w-0 flex-1"
-        placeholder="New column label"
-        value={newLabel}
-        onChange={(event) => setNewLabel(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") void addStage();
-        }}
-      />
-      {/* A column whose name is empty is a column nobody can rename by sight, so
-          the affordance is inert until there is a name — `aria-disabled` because
-          `Button` is a real `<button>` and the disabled PROPERTY would also be
-          read here; the guard in `addStage` is the one that actually decides. */}
-      <Button
-        type="button"
-        variant="outline"
-        aria-label="Add column"
-        className="shrink-0 gap-1"
-        aria-disabled={newLabel.trim() === "" || undefined}
-        onClick={() => void addStage()}
-      >
-        <PlusIcon className="size-3.5" />
-        <span>Add column</span>
-      </Button>
+    <div className="flex min-w-0 flex-col gap-2 border-t border-card-border pt-3">
+      <span className="text-ui-sm font-medium text-foreground">
+        Add column
+      </span>
+      <div className="flex min-w-0 items-center gap-2">
+        <Input
+          aria-label="New column label"
+          size="sm"
+          className="min-w-0 flex-1"
+          placeholder="Column name"
+          value={newLabel}
+          onChange={(event) => setNewLabel(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void addStage();
+          }}
+        />
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          aria-label="Add column"
+          className="h-7 shrink-0 gap-1 px-2.5"
+          aria-disabled={newLabel.trim() === "" || undefined}
+          onClick={() => void addStage()}
+        >
+          <PlusIcon className="size-3.5" />
+          <span>Add</span>
+        </Button>
+      </div>
     </div>
   );
 }

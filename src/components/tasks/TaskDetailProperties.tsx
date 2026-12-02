@@ -70,7 +70,7 @@ export function TaskDetailProperties({
   return (
     <aside
       data-testid="task-properties"
-      className="flex min-w-0 shrink-0 flex-col gap-4 break-words border-t border-border pt-3 md:w-64 md:shrink-0 md:border-t-0 md:border-l md:pt-0 md:pl-4"
+      className="flex min-w-0 shrink-0 flex-col gap-3.5 break-words border-t border-border pt-3 md:w-64 md:shrink-0 md:border-t-0 md:border-l md:pt-0 md:pl-5"
     >
       <div data-testid="property-row" data-property="stage" className="flex min-w-0 flex-col gap-1">
         <MutedCaption>Stage</MutedCaption>
@@ -144,24 +144,26 @@ export function TaskDetailProperties({
         error={specError}
       />
 
-      <div data-testid="property-row" data-property="updated" className="flex min-w-0 flex-col gap-1">
-        <MutedCaption>Updated</MutedCaption>
-        <span
-          className="text-ui-sm text-foreground-subtle"
-          title={absoluteTimeFromInstant(task.updatedAt)}
-        >
-          {relativeTimeFromInstant(task.updatedAt)}
-        </span>
-      </div>
+      <div className="grid grid-cols-2 gap-3 border-t border-border pt-3">
+        <div data-testid="property-row" data-property="updated" className="flex min-w-0 flex-col gap-1">
+          <MutedCaption>Updated</MutedCaption>
+          <span
+            className="text-ui-sm tabular-nums text-foreground-subtle"
+            title={absoluteTimeFromInstant(task.updatedAt)}
+          >
+            {relativeTimeFromInstant(task.updatedAt)}
+          </span>
+        </div>
 
-      <div data-testid="property-row" data-property="created" className="flex min-w-0 flex-col gap-1">
-        <MutedCaption>Created</MutedCaption>
-        <span
-          className="text-ui-sm text-foreground-subtle"
-          title={absoluteTimeFromInstant(task.createdAt)}
-        >
-          {relativeTimeFromInstant(task.createdAt)}
-        </span>
+        <div data-testid="property-row" data-property="created" className="flex min-w-0 flex-col gap-1">
+          <MutedCaption>Created</MutedCaption>
+          <span
+            className="text-ui-sm tabular-nums text-foreground-subtle"
+            title={absoluteTimeFromInstant(task.createdAt)}
+          >
+            {relativeTimeFromInstant(task.createdAt)}
+          </span>
+        </div>
       </div>
 
       <IdRow id={task.id} />

@@ -127,6 +127,34 @@ describe("AppearanceSection — Palette row", () => {
   });
 });
 
+describe("AppearanceSection — Thinking spinner row", () => {
+  function spinnerGroup(): HTMLElement {
+    return screen.getByRole("radiogroup", { name: "Thinking spinner" });
+  }
+
+  it("offers a Random option alongside every braille variant and saves 'random'", () => {
+    const { onSave } = renderSection({ spinnerStyle: "pendulum" });
+    const randomBtn = within(spinnerGroup()).getByRole("radio", {
+      name: "Random",
+    });
+    expect(randomBtn.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(randomBtn);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ spinnerStyle: "random" });
+  });
+
+  it("checks Random and unchecks fixed variants when spinnerStyle is 'random'", () => {
+    renderSection({ spinnerStyle: "random" });
+    const group = spinnerGroup();
+    expect(
+      within(group).getByRole("radio", { name: "Random" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(group).getByRole("radio", { name: "Typing" }).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+});
+
 describe("AppearanceSection — other rows are unchanged", () => {
   it("keeps the Theme setting as a select, still saving the theme", () => {
     const { onSave } = renderSection({ theme: "dark" });

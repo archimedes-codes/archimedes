@@ -352,7 +352,7 @@ export default function SessionConfigBlock({
             resume) shows the empty 0% track. No well, no rounded box — the bar
             rides the pane's own plane (see the component note for why). */}
         <div
-          className="flex min-w-0 items-center gap-2"
+          className="flex min-w-0 items-center gap-2 px-2 py-1"
           data-testid="context-usage-bar"
         >
           <Brain

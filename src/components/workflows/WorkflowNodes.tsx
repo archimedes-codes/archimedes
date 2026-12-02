@@ -68,7 +68,7 @@ import {
  *  measures 3.5–4.2 against a fill step of ~1.1, i.e. the outline dominates the elevation
  *  it is meant to be signalling. */
 const NODE_BOX =
-  "rounded-xl border border-card-border bg-card px-3 py-2 text-left shadow-sm";
+  "flex flex-col justify-between rounded-xl border border-card-border bg-card p-3 text-left shadow-sm transition-colors hover:border-border-hover";
 
 /** The shared box's SIZE, and the reason it is inline rather than a class.
  *
@@ -130,6 +130,7 @@ const BADGE =
 export function WorkflowStageNode({
   data,
   isConnectable,
+  selected,
 }: NodeProps<WorkflowStageFlowNode>): ReactElement {
   const { slug, label, onEnterSkill, auto, promptPrefix, taskCount, deadEnd, nextLabels } =
     data;
@@ -147,6 +148,7 @@ export function WorkflowStageNode({
       <Handle
         type="target"
         position={Position.Left}
+        className="!size-2.5 !border-2"
         {...handleAnchorProps(isConnectable)}
       />
       <button
@@ -157,6 +159,7 @@ export function WorkflowStageNode({
           // The one thing a person cannot see on a kanban gets the loudest mark on the
           // node: this is where an auto chain STOPS.
           deadEnd && "border-warning",
+          selected && "border-brand ring-2 ring-brand/25",
         )}
         // The accessible name says what the badges say visually, in the order a person
         // reads them, and includes the destinations — a node's outgoing edges are
@@ -171,24 +174,26 @@ export function WorkflowStageNode({
             : `Leads to ${nextLabels.join(", ")}.`
         }`}
       >
-        <span className="flex items-center gap-1.5">
+        <span className="flex w-full items-center gap-2">
+          <span
+            aria-hidden
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              deadEnd
+                ? "bg-warning"
+                : auto
+                  ? "bg-brand"
+                  : "bg-foreground-subtlest/60",
+            )}
+          />
           <span className="min-w-0 flex-1 truncate text-ui-base font-medium">
             {label}
           </span>
-          {/* The count is a QUANTITY, not de-emphasised prose, and it is the one number
-           *  on the node — so it does not get the app's faintest ink. `MutedCaption`'s
-           *  `text-foreground-subtlest` measures 2.38 on `bg-card` in default light and
-           *  2.18 in default dark, and no palette gate can see it: `--color-card` is in
-           *  the `raised` surface set for four dark readings and one light one, and
-           *  default names both `subtle` and `subtlest` `textUngradeable` (a `color-mix`
-           *  over an `oklch()` base). `subtle` is 4.12 / 4.44 there. Overridden through
-           *  `className`, which `cn()` merges over the base — the `mutedCaption` census
-           *  forbids re-spelling the pair, not asking for a step up. */}
-          <MutedCaption className="shrink-0 tabular-nums text-foreground-subtle">
+          <MutedCaption className="shrink-0 rounded-full bg-background px-2 py-0.5 font-mono tabular-nums text-foreground-subtle">
             {taskCount}
           </MutedCaption>
         </span>
-        <span className="mt-1 flex flex-wrap items-center gap-1">
+        <span className="flex w-full flex-wrap items-center gap-1">
           {/* The amber carries the MEANING and the fill carries the amber; the WORDS stay
            *  readable ink. This is the app's own split for a tinted state — see
            *  `SessionStalledBanner` / `NewSessionErrorBanner`, both `border-warning
@@ -249,6 +254,7 @@ export function WorkflowStageNode({
       <Handle
         type="source"
         position={Position.Right}
+        className="!size-2.5 !border-2"
         {...handleAnchorProps(isConnectable)}
       />
     </div>

@@ -1208,14 +1208,14 @@ describe("the scanner actually reads the tree", () => {
     // barrel's OWN surface is UNCHANGED: this commit adds no IPC wrapper and no wire type
     // (`MoveTaskOutcome.boostError` is Task 1's, already in the pinned lists), so both pinned
     // API lists below are untouched.
+    // 79 -> 80 for `components/SpacesList.stageDividers.test.tsx` (stage
+    // separators in the permanent sidebar, added as a sibling because
+    // `SpacesList.test.tsx` is baselined against the 1,000-line test ratchet).
+    // Spreads `vi.importActual`, so the spread half moves 78 -> 79.
+    // 80 -> 79 after removing `SpacesList.agents.test.tsx` (the Agents editor
+    // moved from the sidebar modal into Settings → Agents, tested by
+    // `AgentsSection.test.tsx` without mocking the barrel).
     expect(mockers).toHaveLength(79);
-    // 78 of the 79 SPREAD `vi.importActual`, which is the shape that makes the
-    // seam forgiving: an unlisted export still resolves. The new mockers spread
-    // too (they list the arms their own tests drive and leave every other barrel
-    // export — `invoke` included — to the real module), so the remaining one
-    // is still `hooks/useWindowMaximized.test.ts`, which replaces the module
-    // wholesale — so a name it forgets is `undefined`, the case the pinned-surface
-    // assertion below covers.
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),

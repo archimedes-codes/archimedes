@@ -189,18 +189,30 @@ export function AutoChainGuards({ spacePath }: { spacePath: string }): ReactElem
   const seed = (value: number | null): string => (value === null ? "" : String(value));
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 border-t border-card-border pt-3">
+    <div className="flex min-w-0 flex-col gap-2.5 border-t border-card-border pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-ui-sm font-medium text-foreground">
+          Auto-run limits
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={guards === null}
+          aria-label="Clear the auto-chain guards"
+          className={GUARD_BUTTON}
+          onClick={() => void clearGuards()}
+        >
+          <span>Clear</span>
+        </Button>
+      </div>
       <div className={GUARD_ROW}>
-        <span className={GUARD_GROUP}>
-          <span className={GUARD_LABEL}>
-            Max steps
-          </span>
+        <label className={GUARD_GROUP}>
+          <span className={GUARD_LABEL}>Max steps</span>
           <Input
-            // A TEXT field with `inputMode="decimal"`, deliberately — see the header's
-            // `type="number"` note. A number input would sanitize a stray keystroke to
-            // `""`, and `""` here is the CLEAR: the field would silently drop the
-            // Space's spend bound on a typo.
             inputMode="decimal"
+            size="sm"
+            placeholder="Default"
             disabled={guards === null}
             aria-label="Auto-chain maximum steps"
             className={GUARD_FIELD}
@@ -213,17 +225,13 @@ export function AutoChainGuards({ spacePath }: { spacePath: string }): ReactElem
             }}
             onBlur={(event) => void commit("maxSteps", event.currentTarget.value)}
           />
-        </span>
-        <span className={GUARD_GROUP}>
-          <span className={GUARD_LABEL}>
-            USD ceiling
-          </span>
+        </label>
+        <label className={GUARD_GROUP}>
+          <span className={GUARD_LABEL}>USD ceiling</span>
           <Input
-            // The same text-field choice as its sibling, for the same reason. The
-            // ceiling is a MONEY figure, so the parse keeps the fraction and refuses a
-            // negative — and unlike a stepper's `min`, which a typed value walks past,
-            // the parse cannot be walked past.
             inputMode="decimal"
+            size="sm"
+            placeholder="Default"
             disabled={guards === null}
             aria-label="Auto-chain USD ceiling"
             className={GUARD_FIELD}
@@ -236,47 +244,20 @@ export function AutoChainGuards({ spacePath }: { spacePath: string }): ReactElem
             }}
             onBlur={(event) => void commit("ceilingUsd", event.currentTarget.value)}
           />
-        </span>
-        {/* The CLEAR, as its own control rather than folded into the fields: emptying
-            a numeric field is awkward to do and awkward to read back, and a person who
-            wants "back to the shipped default" should not have to discover that
-            deleting the text is how they say it. */}
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={guards === null}
-          aria-label="Clear the auto-chain guards"
-          className={GUARD_BUTTON}
-          onClick={() => void clearGuards()}
-        >
-          <span>Clear</span>
-        </Button>
+        </label>
       </div>
-      {/* The fallbacks are NAMED, not shown as values — see the header. And the
-          ceiling's blind spot is stated rather than omitted, because a caption that
-          left it out would advertise a guard stronger than it is. */}
-      <MutedCaption as="p" className="min-w-0">
-        Unset falls back to the shipped defaults (DEFAULT_AUTO_MAX_STEPS,
-        DEFAULT_AUTO_CEILING_USD), not to unlimited. The ceiling counts REPORTED
-        Session costs only: a chain whose Sessions never report one looks free to it,
-        and the step bound is what stops that chain.
+      <MutedCaption as="p" className="min-w-0 leading-relaxed">
+        Blank uses built-in defaults (not unlimited). Spend ceilings count
+        reported session costs only — sessions that report no cost are bounded
+        by max steps.
       </MutedCaption>
     </div>
   );
 }
 
-/** The guard line: one quiet row under the rows, its own shell rather than
- *  `CONTROL_ROW` because it carries labelled FIELDS and not a cluster of small
- *  affordances. ONE consumer — this file — so it lives here, the bar
- *  `stageStyles.ts` states for itself. */
-const GUARD_ROW = "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2";
-/** A label-and-field pair. A `<span>` and not a `<div>`: this row's items are
- *  inline-flex and a block child would take the field out of the wrap. */
-const GUARD_GROUP = "flex min-w-0 items-center gap-1.5";
-const GUARD_LABEL = "shrink-0 text-ui-sm text-foreground-subtle";
-/** The two fields, narrow and identical — a bound you cannot compare side by side is
- *  two fields instead of one decision. */
-const GUARD_FIELD = "w-20 min-w-0";
-/** The Clear, on the `ROW_BUTTON` shape so it sits at the same weight as a row's. */
+const GUARD_ROW = "grid min-w-0 grid-cols-2 gap-2.5";
+const GUARD_GROUP = "flex min-w-0 flex-col gap-1";
+const GUARD_LABEL = "text-ui-xs text-foreground-subtle";
+const GUARD_FIELD = "w-full min-w-0";
 const GUARD_BUTTON =
-  "shrink-0 text-foreground-subtlest hover:bg-surface-hover hover:text-foreground";
+  "h-6 shrink-0 px-1.5 text-ui-xs text-foreground-subtle hover:bg-surface-hover hover:text-foreground";

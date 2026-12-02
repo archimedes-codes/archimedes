@@ -1372,7 +1372,7 @@ describe("TasksBoard — the live session-status mark on a card", () => {
     const mark = cardMark();
     expect(mark).toBeTruthy();
     expect(mark!.hasAttribute("data-dot"), "a spinner carries no data-dot").toBe(false);
-    expect(classTokens(mark!)).toContain("animate-spin");
+    expect(mark!.hasAttribute("data-braille-spinner")).toBe(true);
   });
 
   it("a card with a waiting Session AND a running one shows the QUESTION (the shared precedence)", () => {

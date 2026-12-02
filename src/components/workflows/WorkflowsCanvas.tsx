@@ -7,12 +7,17 @@ import {
 } from "react";
 import { Wand2Icon } from "lucide-react";
 import {
+  Background,
+  BackgroundVariant,
+  MarkerType,
   Panel,
   ReactFlow,
   useEdgesState,
   useNodesState,
   type Connection,
+  type DefaultEdgeOptions,
   type Edge,
+  type FitViewOptions,
 } from "@xyflow/react";
 // NO `@xyflow/react/dist/style.css` import here, and do not add one. `src/index.css`
 // owns that sheet and its cascade position (its comment argues the placement against the
@@ -284,6 +289,17 @@ import { useTaskBoardAutoRefresh } from "../../hooks/useTaskBoardAutoRefresh";
  *  and matches nothing. An escaped `\_` survives into the selector as the literal `_`
  *  the class actually contains.
  */
+const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.25, maxZoom: 1 };
+
+const DEFAULT_EDGE_OPTIONS: DefaultEdgeOptions = {
+  markerEnd: {
+    type: MarkerType.ArrowClosed,
+    width: 16,
+    height: 16,
+  },
+  style: { strokeWidth: 1.5 },
+};
+
 const CANVAS_THEME =
   // THE GRAPH PLANE IS THE ISLAND'S OWN PLANE. Two wrong answers were tried before this
   // one, and both are recorded here because each looks right from a different angle.
@@ -363,6 +379,20 @@ export default function WorkflowsCanvas() {
   // to cast it back — see `workflowGraphLayout.ts`'s `WorkflowFlowNode`.
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const autoSlugs = useMemo(
+    () =>
+      new Set(
+        (columns ?? []).filter((c) => c.stage.auto).map((c) => c.stage.slug),
+      ),
+    [columns],
+  );
+  const renderedEdges = useMemo(
+    () =>
+      edges.map((edge) =>
+        autoSlugs.has(edge.source) ? { ...edge, animated: true } : edge,
+      ),
+    [edges, autoSlugs],
+  );
   /** The selected node's slug, COPIED out of xyflow's selection for the panel and for
    *  nothing else. `null` is workflow mode, and it is also what an empty selection
    *  reports, so the two are the same state rather than two claims. */
@@ -634,58 +664,41 @@ export default function WorkflowsCanvas() {
             <ReactFlow
               className={CANVAS_THEME}
               nodes={nodes}
-              edges={edges}
+              edges={renderedEdges}
               nodeTypes={workflowNodeTypes}
+              defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+              fitView
+              fitViewOptions={FIT_VIEW_OPTIONS}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onSelectionChange={onSelectionChange}
               onConnect={onConnect}
               isValidConnection={isValidConnection}
               onNodeDragStop={onNodeDragStop}
-              // Connectable: the drag is the pointer's route to the destination write
-              // the panel's `Select` already makes by keyboard, and both go through
-              // `lib/workflowEdgeWrite`. It reaches the node COMPONENT and stops there
-              // — a `<Handle>` defaults to connectable on its own three props, so this
-              // flag only becomes real because `WorkflowNodes.tsx` forwards it into all
-              // three, which the canvas test pins class by class.
               nodesConnectable
-              // One stop per node, and it is the node's own `<button>`: left at its
-              // `true` default every wrapper is `tabIndex={0}` and eats a tab to
-              // *select* a node the button below it already selects.
               nodesFocusable={false}
-              // No removal by keyboard, in either direction: a column is deleted from
-              // the panel's own picker, which relocates its cards first, and an edge is
-              // removed by removing the destination — a canvas that deleted either on a
-              // keypress would be a second owner of a write that has a card-relocation
-              // step it cannot show.
               deleteKeyCode={null}
               edgesFocusable={false}
               minZoom={0.2}
               maxZoom={1.75}
             >
-              {/* **Tidy up**, on the picture rather than above it — where a graph's other
-                  controls live. A whole-graph reset is a rare verb and it used to sit in
-                  the window's top-right like the primary action of the page; the primary
-                  verb here is the one on the nodes. `bottom-left` is the cluster xyflow
-                  reserves for chrome (`Controls` and `MiniMap` are `<Panel>`s too), which
-                  leaves the credit's corner alone.
-
-                  It is INERT rather than absent when nothing is hand-arranged, so the
-                  canvas does not reflow on the first drag, and `aria-disabled` rather
-                  than the property so a screen reader is told why it did nothing rather
-                  than finding no button at all. That rule is load-bearing: the guard in
-                  `tidyUp` is what stops a click from firing one write per column. */}
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={20}
+                size={1.25}
+                color="var(--color-workflow-trace)"
+              />
               <Panel position="bottom-left">
                 <Button
                   type="button"
                   variant="ghost"
-                  size="default"
+                  size="sm"
                   aria-label="Tidy up"
-                  className="gap-1.5 rounded-lg border border-card-border bg-chat px-2 text-foreground-subtle shadow-sm hover:bg-surface-hover hover:text-foreground"
+                  className="h-7 gap-1.5 rounded-lg border border-card-border bg-chat px-2.5 text-ui-xs font-medium text-foreground-subtle shadow-sm hover:border-border-hover hover:bg-surface-hover hover:text-foreground"
                   aria-disabled={positionedSlugs.length === 0 || undefined}
                   onClick={tidyUp}
                 >
-                  <Wand2Icon className="size-4" />
+                  <Wand2Icon className="size-3.5" />
                   <span>Tidy up</span>
                 </Button>
               </Panel>

@@ -192,7 +192,7 @@ export function NodeSettingsPanel({
       <header
         className={cn(
           PANEL_INSET_X,
-          "flex min-w-0 shrink-0 items-center gap-2 pb-2 pt-3",
+          "flex min-w-0 shrink-0 items-center gap-2 border-b border-border pt-3 pb-3",
         )}
       >
         <span className={PANEL_TITLE}>

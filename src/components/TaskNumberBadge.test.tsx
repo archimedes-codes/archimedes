@@ -79,6 +79,6 @@ describe("TaskNumberBadge — the Task badge", () => {
     expect(tokens).not.toContain("text-foreground-subtlest");
     // The badge sits inside a span with no `gap` of its own, so it carries its
     // own right margin.
-    expect(tokens).toContain("mr-1");
+    expect(tokens).toContain("mr-1.5");
   });
 });

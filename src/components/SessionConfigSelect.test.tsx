@@ -100,7 +100,7 @@ describe("SessionConfigSelect", () => {
     expect(trigger.className).toContain("min-w-0");
   });
 
-  it("FULL WIDTH: the live thinking trigger (a Radix SelectTrigger) stretches too", () => {
+  it("FULL WIDTH: the live thinking trigger (a Radix SelectTrigger) stretches too and left-aligns its label with the model row", () => {
     render(
       <SessionConfigSelect
         option={thinkingOption}
@@ -113,6 +113,10 @@ describe("SessionConfigSelect", () => {
     expect(trigger.className).toContain("w-full");
     expect(trigger.className).not.toContain("max-w-72");
     expect(trigger.className).toContain("min-w-0");
+    expect(trigger.className).toContain("px-2");
+    expect(trigger.className).toContain("h-7");
+    const icon = screen.getByTestId("thinking-level-icon");
+    expect(icon.parentElement!.className).toContain("flex-1");
   });
 
   it("FULL WIDTH: the NULL-model stub stretches too (the pane renders it for a session with no config)", () => {

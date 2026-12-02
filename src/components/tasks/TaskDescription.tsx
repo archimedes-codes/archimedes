@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PencilIcon } from "lucide-react";
 import { AgentMarkdown } from "../AgentMarkdown";
 import { IpcErrorLine } from "../IpcErrorLine";
 import { MutedCaption } from "../MutedCaption";
@@ -80,7 +81,14 @@ export function TaskDescription({
       <div className="flex items-center justify-between gap-2">
         <MutedCaption>Description</MutedCaption>
         {!editing && (
-          <Button type="button" variant="ghost" size="xs" onClick={onStartEdit}>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="h-6 gap-1 px-2 text-ui-xs text-foreground-subtle hover:text-foreground"
+            onClick={onStartEdit}
+          >
+            <PencilIcon className="size-3" aria-hidden />
             Edit
           </Button>
         )}
@@ -109,7 +117,7 @@ export function TaskDescription({
             <div className="flex gap-2">
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 disabled={saving}
                 onClick={onCancel}

@@ -120,20 +120,22 @@ export function ArchivedSection({
     <div className="py-1">
       <RowButton
         onClick={() => setUserChoice(!open)}
-        className="group flex cursor-pointer items-center gap-1 rounded-lg px-2 hover:bg-surface-hover"
+        className="group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-surface-hover"
       >
         <ArchiveIcon className="size-4 shrink-0 text-foreground-subtlest" />
         <span className="flex-1 truncate text-ui-base text-foreground-subtlest group-hover:text-foreground-subtle">
           Archived
         </span>
-        <span className="text-ui-sm text-foreground-subtlest">
-          {visible.length}
+        <span className="flex shrink-0 items-center gap-1">
+          <span className="text-ui-sm tabular-nums text-foreground-subtlest">
+            {visible.length}
+          </span>
+          {open ? (
+            <ChevronDownIcon className="size-4 shrink-0 text-foreground-subtlest" />
+          ) : (
+            <ChevronRightIcon className="size-4 shrink-0 text-foreground-subtlest" />
+          )}
         </span>
-        {open ? (
-          <ChevronDownIcon className="size-4 shrink-0 text-foreground-subtlest" />
-        ) : (
-          <ChevronRightIcon className="size-4 shrink-0 text-foreground-subtlest" />
-        )}
       </RowButton>
       {open && (
         <div className="mt-1 flex flex-col gap-0.5">

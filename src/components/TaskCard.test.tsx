@@ -751,7 +751,7 @@ describe("TaskCard — the primary-next-step pill (issue #179 §7.1)", () => {
     expect(pill.tagName).toBe("BUTTON");
     expect(pill.getAttribute("type")).toBe("button");
     const tokens = classTokens(pill);
-    for (const t of ["ml-auto", "cursor-pointer", "rounded-md", "border", "border-border", "bg-surface", "px-2", "py-0.5", "text-ui-xs", "font-medium", "text-foreground", "hover:bg-surface-hover"]) {
+    for (const t of ["ml-auto", "cursor-pointer", "rounded-md", "border", "border-card-border", "bg-surface", "px-2", "py-0.5", "text-ui-xs", "font-medium", "text-foreground-subtle", "hover:bg-surface-hover"]) {
       expect(tokens).toContain(t);
     }
     expect(tokens).not.toContain("rounded-full");
@@ -1304,9 +1304,8 @@ describe("TaskCard — the live session-status mark", () => {
     const glyph = mark();
     expect(glyph).not.toBeNull();
     expect(glyph!.hasAttribute("data-dot")).toBe(false);
-    // `animate-spin` is the spinner's own class (`ui/spinner.tsx` + the mark), and
-    // it is the only way jsdom can see a spinner at all — no layout, no rotation.
-    expect(classTokens(glyph!)).toContain("animate-spin");
+    // `data-braille-spinner` identifies the spinning braille mark in jsdom.
+    expect(glyph!.hasAttribute("data-braille-spinner")).toBe(true);
   });
 
   it("live and stored render NOTHING (a ring is a different signal, and the tab suppresses it too)", () => {

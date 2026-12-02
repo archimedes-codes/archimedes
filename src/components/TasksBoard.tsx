@@ -502,63 +502,36 @@ export default function TasksBoard({
       data-testid="tasks-board"
       aria-label="Task board"
     >
-      <header className="flex shrink-0 items-center gap-2 px-3 py-2">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2.5">
         {/* An `h1` because this surface replaces the whole content row while it is
             up, and a screen reader needs the surface named the way Settings' page is
             named. */}
-        <h1 className="flex-1 text-ui-base font-medium">Tasks</h1>
-        {/* The creation affordance. It sits in the header rather than inside a
-            column because a new Task is not a property of any one column — the
-            modal files it in the FIRST stage, which is a board-level fact.
-            Disabled with no Selected Space — literally no Space open (a Space
-            with zero Sessions still enables this): `createTask(null, …)` is not
-            a thing, and a dead button that opens a modal which cannot send is
-            worse than one that says nothing is open. */}
+        <h1 className="flex-1 text-ui-base font-semibold text-foreground">Tasks</h1>
+        {/* Primary board creation CTA (`variant="default"`) paired with the
+            secondary `Configure` button (`variant="outline"`), matching the
+            app-wide 3-tier button hierarchy. */}
         <Button
           type="button"
-          variant="ghost"
-          size="default"
+          variant="default"
+          size="sm"
           aria-label="New task"
-          className="h-8 shrink-0 gap-2 rounded-lg px-2 text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+          className="h-7 shrink-0 gap-1.5 px-2.5"
           disabled={activeSpacePath === null}
           onClick={() => setNewTaskOpen(true)}
         >
-          <PlusIcon className="size-4" />
+          <PlusIcon className="size-3.5" />
           <span>New task</span>
         </Button>
-        {/* The **Configure** door, beside `New task` and AFTER it: create first,
-            configure second. Same ghost/idle-ink recipe as its neighbour so the two
-            read as one pair of quiet header affordances rather than one primary
-            action and one loud one, and the SAME disabled rule — with no Selected
-            Space (literally no Space open) there is no column set to edit, and a
-            button that navigates to a surface whose every write has no target is
-            worse than one that says nothing is open.
-
-            IT IS A NAVIGATION NOW and not a dialog. The canvas's settings panel
-            (`workflows/NodeSettingsPanel.tsx`) is the ONE editor for the stage
-            fields, so this door calls `onOpenWorkflows` — `App`'s
-            `setView("workflows")` — instead of mounting anything. The label stays
-            `Configure` rather than becoming `Open workflows`: the capability a
-            person is after is unchanged, only where it lives moved, and a door that
-            changes its name at the same moment it changes its destination is a door
-            that reads as removed.
-
-            WHY NOTHING IS EDITED ON THE BOARD ITSELF. A column header is a flex row
-            of spans INSIDE the drop-target `<div>` that carries
-            `useDragCard.columnProps()`, and `draggable` inherits to children — the
-            hazard `TaskCard.tsx` records for the card itself. Clicking a label to
-            rename it inside a drop zone is how "the rename starts a drag" gets
-            written, so every stage edit lives behind this door. */}
         <Button
           type="button"
-          variant="ghost"
-          size="default"
+          variant="outline"
+          size="sm"
           aria-label="Configure"
-          className="h-8 shrink-0 gap-2 rounded-lg px-2 text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+          className="h-7 shrink-0 gap-1.5 px-2.5"
           disabled={activeSpacePath === null}
           onClick={() => onOpenWorkflows?.()}
         >
-          <Settings2Icon className="size-4" />
+          <Settings2Icon className="size-3.5" />
           <span>Configure</span>
         </Button>
       </header>
@@ -699,7 +672,7 @@ export default function TasksBoard({
         //   - `overflow-y-auto` moves the vertical scroll HERE. With content-height
         //     columns no column scrolls itself, so a tall column has to scroll the
         //     board; both axes on one element is ordinary.
-        <div className="flex min-h-0 flex-1 items-start gap-2 overflow-x-auto overflow-y-auto px-3 pb-3">
+        <div className="flex min-h-0 flex-1 items-start gap-2 overflow-x-auto overflow-y-auto px-3 pt-3 pb-3">
           {stages.length === 0 ? (
             <EmptyListLine>This Space has no stages yet.</EmptyListLine>
           ) : (

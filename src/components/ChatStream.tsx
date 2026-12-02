@@ -29,11 +29,11 @@ import { usePromptQueueFlusher } from "../hooks/usePromptQueueFlusher";
 import { useActiveSpaceCwd } from "../hooks/useActiveSpaceCwd";
 import { useChildGates } from "../hooks/useChildGates";
 import { useSpinQuip } from "../hooks/useSpinQuip";
+import { useSpinnerStyle } from "../hooks/useSpinnerStyle";
 import { useMentionCatalogs, useCompletionDir } from "../hooks/useMentionCatalogs";
 import { useMentionPicker, type MentionPickerState } from "../hooks/useMentionPicker";
 import { useAutoGrowComposer } from "../hooks/useAutoGrowComposer";
 import { useWindowDropBackstop } from "../hooks/useWindowDropBackstop";
-import { normalizeVariant } from "../lib/braille-loader";
 import {
   getAttentionFocusRequest,
   subscribeAttentionFocus,
@@ -125,11 +125,11 @@ export default function ChatStream() {
     s.activeSessionId ? s.compacting[s.activeSessionId] : undefined,
   );
   // The working-indicator spinner style (the settings' `spinnerStyle` — a
-  // `braille-loader` variant name): `null` / absent = the `typing` default.
-  // A hand-edited settings file may carry an unknown name: `normalizeVariant`
-  // falls back to the loader's `breathe` default (never an invalid variant).
-  const spinnerStyle = normalizeVariant(
-    useSettings((s) => s.settings?.spinnerStyle ?? "typing"),
+  // `braille-loader` variant name or `"random"`): resolved below through
+  // `useSpinnerStyle(configuredSpinnerStyle, quip)` so `"random"` rotates in
+  // lockstep with the thinking quip.
+  const configuredSpinnerStyle = useSettings(
+    (s) => s.settings?.spinnerStyle ?? null,
   );
   // The empty-session film's setting (`emptyStateAnimation`): `"off"` /
   // `"static"` / `"animated"`, with `null` meaning the app default
@@ -199,6 +199,7 @@ export default function ChatStream() {
   // branch would be a conditional hook call and crash React when the
   // state flips).
   const quip = useSpinQuip(workingOrInTurn);
+  const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
   // The session's config options, its context usage and the derived percentage /
   // ramp used to be computed HERE and threaded down as props, because the
   // composer's bottom row hosted the model / thinking selectors and the context

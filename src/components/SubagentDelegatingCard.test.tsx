@@ -789,7 +789,7 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
     ).toBeTruthy();
     // The status glyph is UNCHANGED: the child is running, not failed — a miss
     // never fails a dispatch.
-    expect(document.querySelector("svg.animate-spin")).toBeTruthy();
+    expect(document.querySelector("[data-braille-spinner]")).toBeTruthy();
     expect(screen.queryByText("Crashed")).toBeNull();
   });
 

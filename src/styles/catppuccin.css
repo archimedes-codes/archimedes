@@ -419,20 +419,11 @@
    * ladder member (a translucent surface has no luminance of its own). */
   --color-selected: color-mix(in oklab, #9399b2 25%, transparent);
   /* borders + text */
-  /* Overlay 1 — departure 1. Clears the 3:1 boundary floor on every resting and
-   * raised plane of this reading: 5.07 on the Crust chrome, 4.75 on the Mantle
-   * page, 4.44 on the Base slab, 3.40 on the raised step. It does NOT clear it on
-   * the Surface 1 selection step (2.47), which is a transient state that carries
-   * its own fill and `--color-selected`'s wash rather than a seam. The style
-   * guide's terminal "Inactive Border" is Overlay 0, which measures 2.57 on the
-   * raised step; Overlay 1 is the flavour's next neutral up and the
-   * one that holds the floor, so this block buys the boundary the app asks for
-   * and pays for it with a slightly stronger rule than the guide's terminal. */
-  --color-border: #7f849c; /* Overlay 1 */
-  /* Interactive borders take the flavour's Links hue (the style guide's
-   * "Links, URLs: Blue"), 8.34 on the page, 7.79 on the slab. An alias, so the focus and hover
-   * rings move with the palette rather than being re-picked per token. */
-  --color-border-hover: var(--color-blue);
+  /* Mantle (`#181825`, matching `--color-card-border`): dark recessed seam on
+   * Base (`#1e1e2e`) slabs and Surface 0 (`#313244`) cards, and subtle step on
+   * Crust (`#11111b`) panels; Surface 1 (`#45475a`) on hover. */
+  --color-border: #181825; /* Mantle */
+  --color-border-hover: #45475a; /* Surface 1 */
   --color-input-border: var(--color-border);
   --color-input-border-hover: var(--color-border-hover);
   /* "Focus rings": the flavour's accent, via `--color-brand` below. */

@@ -1304,8 +1304,8 @@ describe("the .theme-dracula-dark block follows the official Dracula spec", () =
   });
 
   it.each([
-    ["color-border", "#6272a4"], // spec: subtle borders use Current Line
-    ["color-border-hover", "#0081d6"], // spec: interactive borders use functional colors
+    ["color-border", "#21222c"], // Background Dark: darker seam, matching card-border
+    ["color-border-hover", "#6272a4"], // Comment: calm slate hover boundary
     ["color-brand", "#815cd6"], // spec: focus rings use Functional Purple
     ["color-primary", "#815cd6"],
     ["color-card", "#343746"], // Background Light: the raised step (ladder shifted one step down)

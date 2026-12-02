@@ -156,7 +156,7 @@ const TAB_LABEL_WALL =
  * hazard, checked).
  */
 const NEW_SPACE_BUTTON_WALL =
-  "border-0 inline-block whitespace-normal select-auto transition-none text-[length:inherit] hover:text-foreground-subtle";
+  "border-0 whitespace-normal select-auto transition-none text-[length:inherit] hover:text-foreground-subtle";
 
 /**
  * The Spaces as browser-style tabs (the top of the chat column — the old
@@ -341,7 +341,7 @@ export default function SpaceTabs() {
     <div
       role="tablist"
       aria-orientation="horizontal"
-      className="flex h-full min-w-0 flex-1 items-center gap-1 pl-px pr-2"
+      className="flex h-full min-w-0 flex-1 items-center gap-1 pl-1 pr-2"
       data-testid="space-tabs"
     >
       {spaces.map((s) => {
@@ -602,7 +602,7 @@ export default function SpaceTabs() {
               // the base's `disabled:` pair is a change to the shared primitive
               // AND to that test's contract — both out of scope for a sweep whose
               // rule is that no assertion moves.
-              className="ml-1 mr-3 grid size-5 shrink-0 place-items-center rounded text-foreground-subtle hover:bg-surface-hover focus-visible:bg-surface-hover hover:text-foreground focus-visible:text-foreground"
+              className="ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded text-foreground-subtle hover:bg-surface-hover focus-visible:bg-surface-hover hover:text-foreground focus-visible:text-foreground"
             >
               <XIcon className="size-3.5" />
             </button>

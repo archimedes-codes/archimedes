@@ -1,0 +1,74 @@
+import type { ReactElement } from "react";
+import {
+  tokenizeInlineMentions,
+  type InlineMentionKind,
+} from "../../lib/inlineMentions";
+
+/**
+ * Styles for each mention kind in the composer's synced `<textarea>` overlay:
+ * ZERO horizontal padding/margin/border so glyph advance matches the native
+ * `<textarea>` caret 100% pixel-for-pixel; a subtle horizontal `box-shadow`
+ * bleed gives the pill look without shifting character positions.
+ */
+const OVERLAY_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
+  skill:
+    "rounded-[4px] bg-skill-node py-[1px] text-skill-node-foreground [box-shadow:-2px_0_0_var(--color-skill-node),2px_0_0_var(--color-skill-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  agent:
+    "rounded-[4px] bg-subagent-node py-[1px] text-subagent-node-foreground [box-shadow:-2px_0_0_var(--color-subagent-node),2px_0_0_var(--color-subagent-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  mcp:
+    "rounded-[4px] bg-plugin-node py-[1px] text-plugin-node-foreground [box-shadow:-2px_0_0_var(--color-plugin-node),2px_0_0_var(--color-plugin-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  command:
+    "rounded-[4px] bg-command-node py-[1px] text-command-node-foreground [box-shadow:-2px_0_0_var(--color-command-node),2px_0_0_var(--color-command-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  file:
+    "rounded-[4px] bg-file-node py-[1px] text-file-node-foreground [box-shadow:-2px_0_0_var(--color-file-node),2px_0_0_var(--color-file-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+};
+
+/**
+ * Styles for each mention kind inside static sent user message bubbles, where
+ * real horizontal padding and medium weight are free (no caret alignment needed).
+ */
+const BUBBLE_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
+  skill:
+    "rounded-md bg-skill-node px-1.5 py-0.5 font-medium text-skill-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  agent:
+    "rounded-md bg-subagent-node px-1.5 py-0.5 font-medium text-subagent-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  mcp:
+    "rounded-md bg-plugin-node px-1.5 py-0.5 font-medium text-plugin-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  command:
+    "rounded-md bg-command-node px-1.5 py-0.5 font-medium text-command-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  file:
+    "rounded-md bg-file-node px-1.5 py-0.5 font-medium text-file-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+};
+
+/**
+ * Renders prompt text with stylized inline chips for `$skill`, `@agent`,
+ * `#mcp`, `/command`, and file paths using the theme's role-chip palette tokens.
+ * Preserves the exact `textContent` verbatim (no added or removed characters).
+ */
+export function InlineMentionText({
+  text,
+  mode,
+}: {
+  text: string;
+  mode: "overlay" | "bubble";
+}): ReactElement {
+  const segments = tokenizeInlineMentions(text);
+  const styles = mode === "overlay" ? OVERLAY_STYLES : BUBBLE_STYLES;
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.kind === "text" ? (
+          segment.text
+        ) : (
+          <span
+            key={index}
+            data-mention-chip={segment.kind}
+            className={styles[segment.kind]}
+          >
+            {segment.text}
+          </span>
+        ),
+      )}
+    </>
+  );
+}

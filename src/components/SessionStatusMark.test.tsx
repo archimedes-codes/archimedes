@@ -41,11 +41,11 @@ function all() {
  * is what makes the 14px tab safe.
  */
 describe("SessionStatusMark (one glyph for one state, wherever it is drawn)", () => {
-  it("draws the spinner for a running session", () => {
+  it("draws the spinning braille glyph for a running session", () => {
     const { slot } = all();
     const run = slot("running");
     expect(run.getAttribute("role")).toBe("status");
-    expect(classOf(run)).toContain("animate-spin");
+    expect(run.hasAttribute("data-braille-spinner")).toBe(true);
   });
 
   it("draws a QUESTION MARK for a waiting session, in the attention colour", () => {

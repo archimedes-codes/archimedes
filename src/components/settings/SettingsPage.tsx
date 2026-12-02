@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactElement } from "react";
 import {
+  BotIcon,
   CpuIcon,
   DownloadIcon,
   FolderXIcon,
@@ -38,6 +39,7 @@ import { useModelCatalog } from "@/store/modelCatalog";
 import GeneralSection from "./GeneralSection";
 import AppearanceSection from "./AppearanceSection";
 import ProviderSection from "./ProviderSection";
+import AgentsSection from "./AgentsSection";
 import UpdateSection from "./UpdateSection";
 import McpSection, { type McpDraft } from "./McpSection";
 import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
@@ -56,6 +58,7 @@ type Section =
   | "general"
   | "appearance"
   | "models"
+  | "agents"
   | "mcp"
   | "permissions"
   | "sessions"
@@ -537,6 +540,15 @@ export default function SettingsPage({
     />
   );
 
+  const agentsSection = (
+    <AgentsSection
+      settings={settings}
+      models={models}
+      tools={tools}
+      thinkingLevelUnion={thinkingLevelUnion}
+    />
+  );
+
   const mcpSection = (
     <McpSection
       settings={settings}
@@ -611,6 +623,12 @@ export default function SettingsPage({
                 onClick={() => setSection("models")}
               />
               <SettingsSidebarButton
+                icon={BotIcon}
+                label="Agents"
+                active={section === "agents"}
+                onClick={() => setSection("agents")}
+              />
+              <SettingsSidebarButton
                 icon={ServerIcon}
                 label="MCP"
                 active={section === "mcp"}
@@ -667,7 +685,9 @@ export default function SettingsPage({
                 ? appearanceSection
                 : section === "models"
                   ? modelsSection
-                  : section === "mcp"
+                  : section === "agents"
+                    ? agentsSection
+                    : section === "mcp"
                     ? mcpSection
                     : section === "permissions"
                       ? permissionsSection

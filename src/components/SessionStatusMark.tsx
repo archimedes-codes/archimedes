@@ -1,5 +1,5 @@
 import { CircleQuestionMarkIcon } from "lucide-react";
-import { Spinner } from "./ui/spinner";
+import { BrailleSpinner } from "./ui/braille-spinner";
 import { cn } from "./lib/utils";
 import type { SessionStatus } from "../hooks/useSessionStatus";
 
@@ -147,25 +147,11 @@ export function SessionStatusMark({
 
   if (status === "running") {
     return (
-      <Spinner
+      <BrailleSpinner
         {...(testId ? { "data-testid": testId } : {})}
-        // In the ANNOUNCED mode the spinner is left exactly as `Spinner` renders
-        // it — `role="status"` + its own "Loading…" label — because that is the
-        // behaviour both placing surfaces had before this component existed,
-        // and a decoration-mode caller silences it anyway (a container that is
-        // one `role="img"` summary makes these marks decoration). Re-labelling it
-        // "Working" from here would rename a glyph every `Spinner` in the app
-        // uses; that is `Spinner`'s call, not this one's.
         {...(announce ? {} : a11y)}
-        style={box}
-        className={cn(
-          "animate-spin",
-          ink,
-          // See the ring branch below: `className` is geometry-only, and every
-          // production caller passes `""` (which `clsx` drops — the concatenation
-          // it replaces left a trailing space in the attribute).
-          className,
-        )}
+        size={size}
+        className={cn(ink, className)}
       />
     );
   }

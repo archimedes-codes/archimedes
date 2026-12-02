@@ -175,7 +175,7 @@ function TodoItems({
       {items.map((item, i) => (
         <li
           key={i}
-          className="flex min-h-8 items-start gap-2 rounded-md px-1.5 py-1.5 hover:bg-surface-hover"
+          className="-mx-1.5 flex min-h-8 items-start gap-2 rounded-md px-1.5 py-1.5 hover:bg-surface-hover"
         >
           <TodoIndicator status={item.status} />
           <span
@@ -395,7 +395,10 @@ export default function ChecklistPanel({
               {completed}/{mainItems.length}
             </MutedCaption>
           </div>
-          <Progress value={(completed / mainItems.length) * 100} />
+          <Progress
+            value={(completed / mainItems.length) * 100}
+            className="mt-2"
+          />
         </div>
       )}
       {/* The parent's rows: the FULL list while it is the only board, its one

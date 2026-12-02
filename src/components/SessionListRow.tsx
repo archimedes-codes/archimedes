@@ -160,7 +160,7 @@ export function SessionListRow({
         // moved the row 12px in, so the inner inset gave 4px back to keep the
         // glyph where it was. `pr-1` stays: the time/actions column is deliberately
         // close to the pill's right edge, and the rail now supplies that side too.
-        "group flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 py-1",
+        "group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5",
         active ? "bg-selected" : "hover:bg-surface-hover",
         // THE DROP INDICATOR — one edge, one class, and the ONLY reason a
         // border appears on this row. `border-brand` is named rather than left
