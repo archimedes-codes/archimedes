@@ -247,7 +247,7 @@ The pin is `the_writes_row_discloses_the_carve_out_is_a_guard_rail_not_a_boundar
   | Site | Claim | Verdict |
   |---|---|---|
   | `docs/decisions/0064-*.md`, "What is genuinely unaffected" | *"`agent/tools/sandbox.rs`[…line-number citation elided here — this ADR cites no line numbers, and 0064 itself says to grep rather than trust them…] canonicalizes the write root against already-canonicalized `protected_dirs`"* | **Stale as written** — after #92 an entry may be non-canonical (re-applied trailing components, or fully raw). The **conclusion still holds**: the comparison still behaves and nothing there needs changing; the **claim** needs scoping. 0064 is on `main` ⇒ append-only ⇒ **follow-up, one clause**. Measured: `fc7b635` touched four source files and **did not** touch 0064. |
-  | `src-tauri/src/agent/tools/sandbox.rs`, `rule_write_root`'s comment | *"Compare CANONICAL paths: `protected_dirs` is canonicalized"* | **Stale as written**, behaviour unchanged. Rust-side follow-up (it is a comment edit inside a file whose crate a Rust task owns). This table is the durable copy. |
+  | The `fulcrum-harness` crate's `tools/sandbox.rs`, `rule_write_root`'s comment | *"Compare CANONICAL paths: `protected_dirs` is canonicalized"* | **Stale as written**, behaviour unchanged. Rust-side follow-up (it is a comment edit inside a file whose crate a Rust task owns). This table is the durable copy. |
   | three sites citing *"(ADR 0030, Deviation 3)"*, plus **five** citing `Deviation 4` (measured — the plan said four, because its sweep covered `src-tauri/src` and not `src-tauri/tests`) | a numbered deviations list in an ADR | **Dangling** — the list lives only in a gitignored planning doc and dies on ship. Follow-up: give the deviations a durable home, then fix the citations. Not sweep work for a docs-only task. |
   | `boundary.rs`, the deleted sentence | *"Canonicalized; a missing dir is dropped."* | **Correctly gone.** Sweep for survivors on the deleted **sentence**, excluding `docs/roadmap/`: exactly **one** hit, and it is `boundary.rs`'s own test doc **quoting it as history** (inside `protected_dirs_keep_a_missing_dir`, the test that exists to reverse it). That is a **correct** hit — do not delete it. Sweeping the *second* deleted phrase, `matches NOTHING`, is noisier and the count must be stated per-pattern: **four** hits, one of them `exec/tests/policy.rs`'s own doc for `a_write_into_a_still_missing_protected_dir_is_refused` describing the old `is_ok_and` semantics (also correct, also history), the other three unrelated prose in `session/router.rs`, `lib/skills.ts` and `store/sessions.test.ts` that use the same capitalised phrase about entirely different things. **A combined `A\|B` sweep over both deleted phrases reports five, and only one of those is the sentence** — so record the count per pattern, never for the union. (Both sweeps also gain hits from **this ADR**, which quotes both phrases as history — expected, and correct to keep.) |
   | `docs/features/*.md` | any page describing the protected dirs | **None exists** (armed: the same pattern over `docs/decisions/` returns four files). No doc to correct; a documentation gap recorded above. |
@@ -275,8 +275,8 @@ arrived is a pin. The state moves from *unobserved* to **pinned-and-still-presen
 strictly better and is not a fix. Merged and append-only, so the original sentences stand
 above as written; `status` is unchanged.
 
-**What landed** (issue #104, two tests in `src-tauri/src/agent/tools/exec/tests/policy.rs`,
-test-only, no source change):
+**What landed** (issue #104, two tests in the `fulcrum-harness` crate's
+`tools/exec/tests/policy.rs`, test-only, no source change):
 
 - `a_write_into_a_protected_dirs_parent_stays_allowed` — `writes: Allow`, **no rules**, target
   `$HOME/.pi/agent/allowed.md` while `$HOME/.pi/agent/agents` is missing, asserting `!r.is_error`
@@ -355,3 +355,216 @@ shipped. Nothing here makes the compare tighter; it makes the next person who ti
 loosens it unable to do so silently. And the two follow-ups that section's neighbours name —
 `rule_write_root`'s stale "CANONICAL" comment and the dangling `Deviation N` numbering (now
 given a durable home by **ADR 0030's 2026-10-27 amendment**) — are tracked there, not here.
+
+## Amendment (2026-12-02) — the `Deviation N` numbering **does** have a durable home now, this ADR's two present-tense probes and its Deviation counts are **stale**, and the census grep **as written matches nothing anywhere**
+
+**AMENDED 2026-12-02, appended below everything above.** What stands unchanged and is not touched by a
+word: the whole decision — one half alone is a silent no-op, the two seams discriminate differently, the
+residue is permanent, the over-refusal is deliberately unfixed, the `$HOME` blast-radius warning, the
+mutation-count honesty, and the 2026-10-29 amendment in its entirety. `status` stays `accepted`, `date`
+stays as shipped, `superseded-by:` stays empty. **This amendment corrects three measurements and one
+cross-reference, all of them about the current tree, and it changes no decision.** It is appended rather
+than edited in place because every one of the four clauses is a **figure or a conclusion**, so none of them
+falls inside ADR 0125's 2026-12-03 pure-path-token-swap carve-out; the two address swaps this task did make
+in this file (the `rule_write_root` comment's file, and the `exec/tests/policy.rs` path in the 2026-10-29
+amendment's "What landed") are inside that carve-out and are the only in-place edits.
+
+**Why the file needed this at all.** The engine extraction was **partial**: much of what was
+`src-tauri/src/agent/` now lives in the `fulcrum-harness` crate, consumed here as a registry version pin
+(`src-tauri/Cargo.toml` holds the number — it is not repeated in prose, per ADR 0125's 2026-12-03 rule).
+Several of this ADR's measurements were taken **desktop-scoped**, and their scope quietly left the
+repository. A dead hash is visibly dead; a plausible-looking symbol reads as trustworthy, and nothing in the
+validation bar reads `docs/`. ADR 0125's 2026-12-03 amendment is the rule; every figure below was re-run for
+this amendment and the command is printed beside each one, because a fix that asserts a stale measurement on
+the page it is fixing is exactly what PR #241's post-ship review caught.
+
+### 1. *"no durable ADR defines that numbering"* is now false — the numbering has a home, and it is **ADR 0030's amendment**
+
+The clause, quoted from **Consequences** (*"The dangling `Deviation 3` / `Deviation 4` citation scheme, with
+its measurement"*):
+
+> but **no durable ADR defines that numbering**
+
+and the same section's follow-up table row:
+
+> **Dangling** — the list lives only in a gitignored planning doc and dies on ship.
+
+**False today, and correctly so.** `0030-file-access-policy.md` carries
+`## Amendment (2026-10-27) — the Deviation numbering is defined here — Deviation 2, Deviation 3 and
+Deviation 4`, and it **defines** Deviation 2, 3 and 4 with cited-by lists. This ADR's own final paragraph
+already points there ("*now given a durable home by **ADR 0030's 2026-10-27 amendment***"), so the finding
+was overtaken by the fix it asked for. **The durable handle for the scheme is ADR 0030's 2026-10-27
+amendment** — rank 2 in ADR 0125 §2's ranking, an `ADR NNNN` citation, which is what a reader should be
+given here rather than any file path. What this ADR recorded as *"unfixable by this ADR, and the fact is the
+finding"* was fixable by **0030**, and 0030 fixed it — its amendment landed the following day, on
+2026-10-28, within a day of this ADR shipping. The finding stands as
+history; it no longer reads as current state.
+
+### 2. The two probes: the **historical** clause stands, the **present-tense** clauses are wrong
+
+The same bullet makes four claims about one probe and they must be separated, because three of them are
+dated statements about the tree **as it was** and two are present-tense claims about the tree **as it is**.
+
+**Stands — do not delete this, it is correct.**
+
+> `git ls-files docs/ | xargs grep -l Deviation` was **empty** at plan time and now prints exactly one path
+> — **this ADR**
+
+That is a dated historical claim about two moments in this ADR's own authoring, and it is true as recorded. A
+careless editor fixing the two clauses sitting next to it deletes it. It is not touched here.
+
+**Now false — both of these are present-tense and both were re-measured.**
+
+> re-run excluding itself (`git ls-files docs/ | xargs grep -l Deviation | grep -v 0081`, **which is empty
+> now**) to confirm no OTHER document carries it
+
+> The one-line version of that probe, `grep -rn Deviation docs/ --include=*.md | grep -v docs/roadmap`,
+> **now prints exactly one line**
+
+Re-run for this amendment, at this HEAD, with `$CRATE` left alone (neither probe touches the crate):
+
+```
+$ git ls-files docs/ | xargs grep -l Deviation | grep -v 0081 | wc -l
+6
+```
+— `docs/decisions/0030-file-access-policy.md`,
+`docs/decisions/0083-the-self-modification-guard-is-an-ask-when-no-rule-matches.md`,
+`docs/features/permissions-model.md`, and three files under `docs/research/`. **Not empty.** 0030 is the
+first path in the list and is the document §1 above now points at.
+
+```
+$ grep -rn Deviation docs/ --include=*.md | grep -v docs/roadmap | wc -l
+23
+```
+— **23 at the rev this amendment was written**, and the count is deliberately given *without* a commit hash:
+this branch's own revs are branch-local objects, and ADR 0125 §2 rank 4 refuses a branch-local hash as a
+citation. The number is the historical measurement; the command above is what makes it checkable. Its by-file
+split at that rev, which is the durable half and does not depend on any rev except this file's own row:
+`0030` **9** lines, `0083` **3**, `docs/research/orphan-commit-hash-citations-in-src.md` **3**,
+`docs/research/agent-errors-rs-per-family-guarantee-and-the-reopen-argument.md` **3**,
+`docs/features/permissions-model.md` **2**, `docs/research/engine-side-symbol-anchors-the-classification.md`
+**1**, and **this ADR 3**.
+**Not one line.** 0030's amendment is the largest single cause and not the only one — `0083` and
+`permissions-model.md` also carry the word independently. **Neither number is reproducible from the shipped
+text**, which is the point of printing the command: the instruction *"state the two probes separately rather
+than quoting the second one as empty"* remains sound and is what survived; only the counts were stale.
+
+**And this amendment perturbs the probe it is quoting, which is precisely the shipped bullet's own warning
+arriving at this amendment.** The **23** above is a measurement of the tree *before* this section and ADR 0030's
+2026-12-02 amendment were written into it, and it cannot be reproduced after them. **The post-amendment read is
+deliberately not quoted here, and that is the honest call rather than an omission:** once those two corrections
+are in the tree the count moves with every further correction that names the scheme, so any number printed inside
+a correction would be false by the time the next one landed — the exact self-referential trap the shipped bullet
+fell into when it wrote *"now prints exactly one line — this ADR's own follow-up table row"*. A reader who wants
+today's figure runs the command; it is printed above and it is one line long. Two things that do **not** depend
+on the moving total are worth stating as rules: **exclude this ADR by file, never by content** — `| grep -v 0081`
+filters line *content*, so it also silently drops lines in *other* documents that merely mention 0081, and ADR
+0030's amendment is one of the files that loses lines that way; and **subtract this file's own file-scoped count
+from the total** rather than reaching for a content filter. The gitignored-planning-docs arm of that bullet
+(*"returns eleven lines"*) is **not re-runnable from this tree** — the files are gitignored and deleted on ship —
+so no new figure is offered for it and none should be quoted.
+
+### 3. The Deviation counts were desktop-scoped numbers whose scope left the repository
+
+The clause, quoted:
+
+> Three source comments call the deny-list *"(ADR 0030, Deviation 3)"* (`access.rs`, `boundary.rs`,
+> `policy_gate.rs`) and **five** more cite `Deviation 4` (`harness/loop.rs` three times,
+> `loop/tests/policy_gate.rs`, and `tests/worker_e2e.rs`; a sweep scoped to `src-tauri/src` sees four of the
+> five, since the fifth lives in `src-tauri/tests`)
+
+The **file names** are all still right — every one of them exists, in one tree or the other. The **counts**
+and the **scoping** are not. The extraction moved `harness/loop.rs`, `loop/tests/policy_gate.rs`,
+`tools/exec/access.rs` and `boundary.rs` into the crate; `tests/worker_e2e.rs` and `commands/settings.rs`
+never left. Re-measured, both trees, with `$CRATE` read from the pin rather than globbed (the registry holds
+superseded versions and a glob counts a build this tree does not compile):
+
+```
+$ grep -rn 'Deviation 3' src-tauri/src src-tauri/tests | wc -l   ->  0
+$ grep -rn 'Deviation 3' "$CRATE" | wc -l                        ->  2   (boundary.rs, tools/exec/access.rs)
+$ grep -rn 'Deviation 4' src-tauri/src src-tauri/tests | wc -l   ->  2   (commands/settings.rs, tests/worker_e2e.rs)
+$ grep -rn 'Deviation 4' "$CRATE" | wc -l                        ->  14
+```
+
+So: **`Deviation 3` is zero in this checkout and two in the crate** — the third file the sentence names,
+`policy_gate.rs`, carries `Deviation 2` and `Deviation 4`, not 3, so the original three-file list over-counted
+Deviation 3 even before the move. **`Deviation 4` is two here and fourteen in the crate**, against the five
+originally counted; the crate's fourteen sit in `harness/loop.rs` (8), `harness/loop/tests/policy_gate.rs`
+(2), `tools/types.rs`, `worker/client.rs`, `worker/protocol.rs` and `worker_types.rs` (one line each). The
+sentence's own caveat — *"a sweep scoped to `src-tauri/src` sees four of the five"* — is the shape of the
+defect in miniature: the scope was right for the tree that existed then, and the tree split. **Sweep both
+roots or the count means nothing**, which is the same lesson `docs/research/engine-side-symbol-anchors-the-classification.md`
+records for the anchor instrument. The **conclusion** of the bullet — that a numbered scheme was cited by
+source and defined nowhere durable — was true when written; §1 above is what has since changed about it.
+
+### 4. The census grep **as written matches nothing, in either tree** — and its "9" belongs to the crate, not the desktop
+
+The clause, quoted from the **2026-10-29 amendment** (*"The ADR's own census, re-run"*):
+
+> `grep -rn 'join(".pi/agent")|join(".agents")'` over `src-tauri/src` and `src-tauri/tests` returned **4**
+> hits at `fc7b635` (…) and returns **9** today
+
+**The instrument does not run as written, and that is the finding.** `grep`'s default is **BRE**, where `|`
+is a literal bar and `(` `)` are literals too, so that pattern is looking for the literal text
+`join(".pi/agent")|join(".agents")` — a string that occurs nowhere in either tree:
+
+```
+$ grep -rn 'join(".pi/agent")|join(".agents")' src-tauri/src src-tauri/tests | wc -l   ->  0
+$ grep -rn 'join(".pi/agent")|join(".agents")' "$CRATE" | wc -l                        ->  0
+```
+
+**Zero in the desktop scope the sentence names, and zero in the crate.** The alternation needs `-E`, and
+under `-E` the parentheses must be escaped or they become capture groups (an unescaped `join(...)` then
+matches nothing, which is how a "working" census silently reads 0):
+
+```
+$ grep -rnE 'join\("\.pi/agent"\)|join\("\.agents"\)' src-tauri/src src-tauri/tests | wc -l   ->  5
+      3  src-tauri/src/commands/skill_remotes.rs
+      2  src-tauri/src/commands/spaces.rs
+$ grep -rnE 'join\("\.pi/agent"\)|join\("\.agents"\)' "$CRATE" | wc -l                        ->  9
+      2  harness/loop/tests/policy_gate.rs
+      6  tools/exec/tests/policy.rs
+      1  worker/core.rs
+```
+
+Two things follow. First, **the "9" is a crate number wearing a desktop label**: the sentence says it grepped
+`src-tauri/src` and `src-tauri/tests`, and that scope returns **5**, all of them in `commands/` —
+`skill_remotes.rs` and `spaces.rs`, which are the agent-**definition discovery roots**, not this ADR's
+protected-write fixtures. The crate scope returns **9**, which is the figure the sentence reports. Second,
+**the per-file split the amendment attributed to the two new tests is now 6, not 2**: `tools/exec/tests/policy.rs`
+holds six of the crate's nine, because that file has grown since the pair landed. The amendment's *reason* —
+*"someone finally wrote the fixture"*, moving the census `+5` from the `fc7b635` baseline — is untouched and
+is still the best explanation of the crate-side growth; what is wrong is the tree it is measured in and the
+split quoted beside it.
+
+**Do not restate "9 today" beside the BRE form of the pattern.** The correct durable form is the `-E` command
+above with **both** scopes and the real split, and it is printed here rather than paraphrased, per §7's rule
+that a number quoted outside the scope that produced it has had its scope silently widened. The `fc7b635`
+baseline (4) is **not re-asserted** here: that commit is reachable from this HEAD, but re-deriving it means
+checking out a superseded tree state, and the point of this section needs only the current numbers.
+
+### 5. What this amendment does **not** touch, recorded so the next sweep leaves it alone
+
+- **The six "Hash (both sides)" tokens** in *The recorded residue*'s table — the `canon`, `push_roots`,
+  `read_roots`, `write_roots`, `executor_roots` and `unrestricted_floor` rows — are **function-body content
+  hashes, not commit citations**, and they are the false-positive class ADR 0125 §5 names. They are present as
+  described and **byte-identical to this task's base, at the same line numbers**; touching one would be a
+  defect, not a fix. **They are deliberately not re-transcribed here** — ADR 0125 §7's census counts hash tokens
+  by *occurrence*, so a correction that recopied them would move that census for no reason, and a correction
+  that mints a hash-shaped token invites a future sweep to try to resolve it as a commit.
+- **The quoted dead path in the follow-up table's first row** — the `sandbox.rs` token inside the *backticked,
+  italicised quotation of 0064's own sentence*, still carrying its old `agent/`-prefixed desktop spelling — is
+  left exactly as written **because it is a quotation of the evidence**, not this ADR's address for anything.
+  The instrument counts it as a gate site and that count is **expected and correct**: a table that names what a
+  document said cannot paraphrase it, and paraphrasing a quotation to improve a metric is the failure ADR 0125
+  §5 exists to prevent. 0064 has since been re-anchored at its source (its *"What is genuinely unaffected"*
+  paragraph now names the crate); this row still quotes the older wording, which is what a quotation is for.
+  This bullet deliberately does not reproduce that spelling in backticks, so the file's gate total stays at the
+  **one** site the quotation accounts for.
+- **`docs/reviews/2026-10-04-codebase-improvement.md`'s verified note** and the files it names as
+  still-present (`agent/harness/{mod,store,trust}.rs`, `agent/worker/mod.rs`, `agent/session/mod.rs`) are
+  outside this ADR and outside the sweep's scope.
+
+**Net:** one cross-reference repaired (the scheme has a home: ADR 0030's 2026-10-27 amendment), three
+present-tense measurements corrected from re-runs printed beside them, one broken instrument replaced by the
+command that actually runs, and the historical clauses kept verbatim. No decision in this ADR moved.

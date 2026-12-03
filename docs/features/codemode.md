@@ -71,8 +71,10 @@ so" is not evidence here. Every one was caught by reading the tree.
   for the check.
 - **Every MCP path in the spec was stale.** MCP lives at `src-tauri/src/agent/mcp/`, not
   `src-tauri/src/mcp/`. Likewise `harness/gate.rs` → `harness/loop/gate.rs`,
-  `harness/permission.rs` → `agent/permission.rs`,
-  `harness/normalize.rs` → `agent/normalize.rs`.
+  `harness/permission.rs` → `src/permission.rs`,
+  `harness/normalize.rs` → `src/normalize.rs` (both destinations are in the
+  `fulcrum-harness` crate, rooted at the crate's own `src/`; `src-tauri/Cargo.toml` names the
+  pinned version — the desktop tree holds neither file).
 - **The Worker runtime line anchor was wrong.** The spec cited `src-tauri/src/lib.rs:323`,
   which is a doc comment about webview key-focus. The multi-thread runtime is
   `run_worker()` at `lib.rs:442-449`.

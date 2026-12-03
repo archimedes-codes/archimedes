@@ -96,7 +96,7 @@ Two consequences follow from the deltas contract and both are features stated in
 - **A totals contract would be unrecoverable across a Worker re-incarnation or `Resume`.** A fresh `AgentLoop` emitting totals into a **summing** store either resets the figure or double-adds it. Because the frames are deltas and nothing had to survive, **`Resume` continues the figure while a page reload does not** — correct behaviour with an honest limit attached (Honest limits 1).
 - **The emission point is inside the `Usage` arm, not at a settle point**, and the shipped comment says why: *"An attempt that reported a `Usage` and then died was still billed, and its money must not be forfeited by a turn that never settles."* Pinned by `an_abandoned_attempt_that_delivered_a_usage_still_emits_its_cost`, which the implementer **mutation-proved** against the exact refactor that would break it (hold the cost, emit only when the stream settles): 1 frame instead of 2, RED. That is an **attributed measurement** — this ADR runs no `cargo`.
 
-**A frame is not an `RpcEvent`.** `agent/events.rs` has **zero diff** across all four commits (armed: the same command shape over `08f18d2~1..08f18d2` prints that file) — no variant, no `kind()` arm — because the frame rides the `interactive-event` channel, which the Client routes off the payload's `event` discriminant (`App.tsx`'s `INTERACTIVE_EVENTS.costUpdate` case, and `src/lib/ipc/events.ts`'s `costUpdate: "cost_update"` long predates the emitter). The plan's drafted assertion for this was a **tautology** (a variant's `kind()` name can never contain `costUsd`), so `a_cost_frame_is_not_an_rpc_event` serialises every drained `RpcEvent` and greps the **wire** instead — the same discipline 0079 and 0080 record for their own rejected tautologies.
+**A frame is not an `RpcEvent`.** `08f18d2:src-tauri/src/agent/events.rs` has **zero diff** across all four commits (armed: the same command shape over `08f18d2~1..08f18d2` prints that file) — no variant, no `kind()` arm — because the frame rides the `interactive-event` channel, which the Client routes off the payload's `event` discriminant (`App.tsx`'s `INTERACTIVE_EVENTS.costUpdate` case, and `src/lib/ipc/events.ts`'s `costUpdate: "cost_update"` long predates the emitter). The plan's drafted assertion for this was a **tautology** (a variant's `kind()` name can never contain `costUsd`), so `a_cost_frame_is_not_an_rpc_event` serialises every drained `RpcEvent` and greps the **wire** instead — the same discipline 0079 and 0080 record for their own rejected tautologies.
 
 ## Unknown is not zero, all the way down
 
@@ -227,9 +227,9 @@ The glossary's **Session cost** entry, held against the shipped tree, is right o
 | `CONTEXT.md`'s **Session cost** entry names the **`x-litellm-response-cost` header** — the rejected design — in a parenthetical | `CONTEXT.md` | **open**, one parenthetical, owned by a follow-up. Not done here: `CONTEXT.md` is not this ADR's file. The clause is superseded **by this ADR** |
 | `docs/features/subagent-sessions.md`'s "Metrics are real" paragraph said the child "self-emits a per-turn `cost_update` … from the model's `turn_end` usage" — a mechanism `subagent.rs` now records as never having existed. **D4 required this correction in the same PR and the four commits did not make it**: measured at `54ba649`, `git show HEAD:docs/features/subagent-sessions.md` still carries "self-emits a per-turn", and `git diff --name-only ada64f4~1..HEAD -- docs/features/` prints **nothing** (armed: the same shape over the last commit that touched that directory prints `docs/features/subagent-sessions.md`) | `docs/features/subagent-sessions.md` | **open work — #87's own unfinished half**, NOT performed here (this ADR creates one file). The orchestrator dispatched a separate docs task for it, and that correction was already landing in the working tree while this ADR was written — which this ADR neither claims nor touches |
 | The feature doc must state the **`include_cost_in_streaming_usage` deployment requirement** (operator-side, default off) or the absence of a number reads as a bug, and should carry the **web-search under-report** limit | `docs/features/` | **open**, documentation obligation; the limit itself is `accepted` |
-| **F1** — persistence: a `sessions.cost_usd` column, the store/persist frames, a `list_sessions` projection, and a hydration that **bypasses `applyCost`** | `src-tauri/src/storage/db.rs`, `src-tauri/src/agent/worker/store.rs`, `src-tauri/src/agent/persist.rs`, `src-tauri/src/commands/history.rs`, `src/lib/tauri/types.ts` (the `SessionInfo` projection), `src/store` | **open**, five unowned areas. Until it lands the copy must say *per-live-session*. **A pinned defect, not accepted behaviour** |
+| **F1** — persistence: a `sessions.cost_usd` column, the store/persist frames, a `list_sessions` projection, and a hydration that **bypasses `applyCost`** | `src-tauri/src/storage/db.rs`, `src-tauri/src/agent/worker/store.rs`, `fulcrum:src/persist.rs`, `src-tauri/src/commands/history.rs`, `src/lib/tauri/types.ts` (the `SessionInfo` projection), `src/store` | **open**, five unowned areas. Until it lands the copy must say *per-live-session*. **A pinned defect, not accepted behaviour** |
 | **F2** — the summariser's own call is uncosted (`compact.rs`'s `_ => {}` swallows `Usage`) | `harness/compact.rs` | **open**, excluded from #87 by design |
-| **F3** — `SubagentMetrics.cost` → `Option<f64>`, together with `src/lib/tauri/types.ts` and the card's read, in **one** change | `agent/subagent.rs`, `src/lib/tauri/types.ts`, `SubagentDelegatingCard.tsx` | **open**; meanwhile the collapse is documented in the shipped doc comment |
+| **F3** — `SubagentMetrics.cost` → `Option<f64>`, together with `src/lib/tauri/types.ts` and the card's read, in **one** change | `fulcrum:src/subagent_types.rs`, `src/lib/tauri/types.ts`, `SubagentDelegatingCard.tsx` | **open**; meanwhile the collapse is documented in the shipped doc comment |
 | **F4** — grandchildren roll up one level only | `worker/manager/subagent_flow.rs` | **open / accepted** |
 | **S4** — the card's `interactiveCost?.cost` repoint, and with it the alias's two expiries | `SubagentDelegatingCard.tsx`, `store/interactive.ts` | **open, sequential, strictly after this wave**; never a third member of a shared wave |
 | **Ledger arithmetic** — reconcile `usage.cost` against the proxy's spend log | the live deployment | **BLOCKED-PENDING-HUMAN** (needs a dedicated key). **Field-path-confirmed, ledger-not-confirmed — never to be recorded as verified** |
@@ -299,9 +299,71 @@ F3 is cited by symbol and by issue number, never by line number, because a line 
 
 **Stale claims left to a follow-up sweep, for ownership clarity only.** (The two deferred-decision clauses from the closed `harness-trust-and-cost-follow-ups.md` — the direct-provider no-figure consequence and the deferred Settings price field — are already recorded in the orphan fold above; they are not repeated here. What follows is only the comment-rot inventory that fold did not carry.) None of these files is in this change's owned set; each is a current-state assertion the wire change invalidated, recorded here so the ADR's "what refutes this" stays true rather than silently contracting. Each is identified by symbol or opening phrase, with a line number that is a hint as of this HEAD and decays on the next commit; each was re-measured against the tree here rather than inherited from any planning doc.
 
-- `src-tauri/src/agent/worker/manager/subagent_flow.rs:111` — the `SubagentCapture.cost` field doc, corrected in this branch's last commit to read "carried through the `SubagentMetrics.cost: Option<f64>` hand-off (issue #107) — no `unwrap_or(0.0)`, no named follow-up". Was the last surviving "the collapse is a named follow-up" claim in the tree; it is now false.
+- `fulcrum:src/worker/manager/subagent_flow.rs` — the `SubagentCapture.cost` field doc, corrected in this branch's last commit to read "carried through the `SubagentMetrics.cost: Option<f64>` hand-off (issue #107) — no `unwrap_or(0.0)`, no named follow-up". Was the last surviving "the collapse is a named follow-up" claim in the tree; it is now false.
 - `src-tauri/tests/ipc.rs:948` and `:1254` — the two `SubagentMetrics.cost is 0.0 and finish_subagent's > 0.0` doc comments, which narrate the retired `f64`-collapse hand-off and the retired `> 0.0` roll-up gate. Both assertions still pass (the wire is `null` for a never-priced child and the gate is the `Option` itself), so this is comment rot, not behaviour.
 - `src/lib/toolOutput.ts:183` ("the card also gates on `row.cost > 0`") and `src/store/interactive.ts:117` / `:349` (the alias's safety is the card's runtime gate `row.cost > 0`, and `null` fails it) — all three describe a card gate that is now `row.cost !== undefined && row.cost !== null`, with the chain's `null`-stop rule. The alias's two expiries are the recorded owner of `interactive.ts:117`'s span.
 - `docs/features/subagent-sessions.md`, the "The wire metrics shape is unchanged: `{ output, inputTokens, outputTokens, cost, durationMs }`" sentence — true of the KEY SET but it does not spell out that `cost` is now nullable; left as a one-clause amendment because the sentence is about the key set, which is true, and widening it would touch a non-cost file. (Cited by phrase rather than line: this one moved when the surrounding paragraph was rewritten on this branch.)
 
 These are owned by the next doc rot sweep; they are recorded here so the closed planning doc's deletion does not erase the ledger.
+
+## Amendment (2026-12-03) — the provider seam this ADR measured is **crate-side** now, and that turns its first falsifier into a blind one
+
+**AMENDED 2026-12-03 — one of this ADR's three named falsifiers can no longer fail, and the correction is below rather
+than in place.** What stands unchanged and is not touched by a word: the seam (cost rides the `Usage` **event**, never
+the `Usage` struct), **deltas not totals**, unknown-is-not-zero at every layer, the `$0.0000` cliff and its activation
+lesson, the one-level roll-up, the ZERO Anchor rule, the cross-task contract lesson, the rejection of the static price
+table, the rejection of the response header, and all three amendments above — whose reconciliation tables, orphan fold,
+and "what this discharges" ledgers are exactly as those amendments left them. `status` is unchanged, this ADR supersedes
+no ADR, and no figure anywhere above is re-numbered here.
+
+**The sentence this amendment exists to qualify, quoted:** the header rejection's **"This rejection is verifiable rather
+than rhetorical, three ways: zero header reads were added (`git grep -c '\.headers('` over `agent/harness/provider/`
+returns no files at all — the pattern is armed by the same command over `src-tauri/src`, which finds `mcp/http.rs`,
+`mcp/oauth.rs` and `web/net.rs`)"**. The **rejection stands** and its negative is still true — the four provider parsers
+read no HTTP header, and the shipped `cost_usd_from_usage` doc comment still names the header as the rejected design.
+What is no longer true is that the check **has teeth as written**. `agent/harness/provider/` is a desktop directory that
+does not exist: `test -d src-tauri/src/agent/harness/provider` fails, and `src-tauri/src/agent/harness/` now holds only
+`{mod,store,trust}.rs`. The parsers left for the `fulcrum-harness` crate this repository builds against (the pin is read
+from `src-tauri/Cargo.toml`, never quoted here, per ADR 0125's 2026-12-03 rule that an anchor names the crate and points
+at the pin for the number) — they are `fulcrum:src/harness/provider/{openai,responses,anthropic,transport}.rs`. So the
+first clause now inspects an absent directory, and a `grep` over an absent directory returns "no files at all" for a
+reason that has nothing to do with headers. **The second clause went with it:** the arming run over `src-tauri/src`
+returns **zero files** today, where it once found three, because the three files it was armed by moved too — all three
+exist in the crate (`mcp/http.rs`, `mcp/oauth.rs`, `web/net.rs` at the crate root's `mcp/` and `web/` trees). An armed
+instrument that has silently lost its arm is worse than an unarmed one, and this ADR's own standard — 0079's vacuous
+assertion, 0080's mutation proof — is the standard that requires saying so.
+
+**The re-armed pair, both re-run at this HEAD against the pinned crate, and both still discriminating.** The negative:
+`grep -rln '\.headers(' <pinned crate>/harness/provider/` returns **nothing** (exit 1) — no provider parser reads a
+header, exactly as decided. The arm: the same command over the pinned crate's whole `src/` returns **four files** —
+`mcp/http.rs` (2), `mcp/oauth.rs` (2), `source_lints.rs` (1) and `web/net.rs` (4) — so the pattern demonstrably fires
+where header reads do exist, and the negative is a finding rather than a silence. The third falsifier is untouched and
+still verifies as written: `fulcrum:src/harness/provider/transport.rs` exists at the pin and had zero diff across the four commits. The
+second falsifier's arming rev (`d0b0a9b`) is a hash in this repository's history and is left exactly as written.
+
+**Two paths in the follow-up table's F1 row are dead, and they are the ordinary kind.** The row's first path, the
+single-file `storage/db.rs` under `src-tauri/src`, was retired by the ADR 0113 split — the module is
+`src-tauri/src/storage/db/` now, and the `sessions.cost_usd` work that row anticipates lives in
+`src-tauri/src/storage/db/sessions.rs` — and the row's second path, the `agent/worker/store.rs` that sat under
+`src-tauri/src`, left for the crate, where it is `fulcrum:src/worker/store.rs`. Both are left standing in the table above
+for the reason this file gives for limit 1: the row is the record of what was open when the ADR shipped, and **F1's own
+status is unchanged by this amendment** — the persistence work it names is not what this paragraph is about, and no row's
+status is re-marked here. The row's third path, the Supervisor-side persister under `src-tauri/src/agent`, is likewise
+crate-side (`fulcrum:src/persist.rs`), and that one was a pure path-token swap and is the only F1 cell edited above,
+under ADR 0125's 2026-12-03 carve-out. **The retired spellings are deliberately not set in backticks anywhere in this
+amendment**: in this corpus a backticked source path is an anchor a reader is meant to be able to open, and a dead one
+reads as trustworthy precisely because it looks like one — which is the defect ADR 0125's 2026-12-03 amendment is whole
+about.
+
+**Three further pure path-token swaps, listed so the census reads the delta.** In "A frame is not an `RpcEvent`", the
+`agent/`-rooted `events.rs` token is spelled `08f18d2:src-tauri/src/agent/events.rs`: the sentence is a claim about a
+**diff at a rev**, the file existed at that rev and still resolves there
+(`git cat-file -e 08f18d2:src-tauri/src/agent/events.rs` succeeds), so the rev is what makes the address reachable now
+that the working-tree path does not. The F3 row's `agent/`-rooted `subagent.rs` token is `fulcrum:src/subagent_types.rs`,
+which is where `pub struct SubagentMetrics` and its `pub cost: Option<f64>` are actually declared at the pin — not
+`subagent.rs`, which only imports the type. And the comment-rot inventory's `subagent_flow.rs` entry, which carried a
+`:111` line number under a `src-tauri/src` spelling, is `fulcrum:src/worker/manager/subagent_flow.rs`, with that line
+number dropped: the crate is a separate repository whose line numbers move without this tree's history recording it,
+which is ADR 0125's 2026-12-03 rule for new prose and the reason the quoted `SubagentCapture.cost` doc sentence — which
+is reproduced verbatim above and still reads "no `unwrap_or(0.0)`, no named follow-up" at the pin — is what carries the
+claim rather than a number. No claim in any of those three sentences moved, and no figure either.

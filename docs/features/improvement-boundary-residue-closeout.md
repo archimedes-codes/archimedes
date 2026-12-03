@@ -171,8 +171,8 @@ they are recorded:
   desktop-side fact: `render.rs` did NOT move, and the crate's `worker/core.rs` carries the impl.
 - `agent/mod.rs` cited `crate::agent::fs_backend::canonicalize_lenient` and
   `crate::agent::codemode::engine::CODEMODE_MEMORY_LIMIT` as the reason its aliases exist. Neither
-  spelling exists in this checkout — they are `fulcrum/src/fs_backend.rs` and
-  `fulcrum/src/codemode/engine.rs`.
+  spelling exists in this checkout — they are the `fulcrum-harness` crate's `src/fs_backend.rs` and
+  `src/codemode/engine.rs`, rooted at the crate's own source root (`src-tauri/Cargo.toml` names the pin).
 
 Both are verifiable as corrected: `git diff --stat main...HEAD` over `src-tauri/src/agent/web.rs` and
 `src-tauri/src/agent/mod.rs` shows both files changed on this branch.
@@ -331,16 +331,20 @@ before re-proposing.
    single path, which also prints **nothing**. Locate the sites by content, not by line number —
    `types.ts` is a live file and its line numbers move:
 
-   | false path the doc cites | content anchor (search for this string) |
+   | where the thing lives now — the `fulcrum-harness` crate's own path, rooted at the crate's `src/` (`src-tauri/Cargo.toml` names the pin) | the FALSE desktop path `types.ts` still prints, quoted verbatim because it is what you search for |
    |---|---|
-   | `src-tauri/src/agent/worker/manager.rs` | `` `SubagentCapture` (`src-tauri/src/agent/worker/manager.rs`) reads the child's `` |
+   | `src/worker/manager/subagent_flow.rs` | `` `SubagentCapture` (`src-tauri/src/agent/worker/manager.rs`) reads the child's `` |
    | same path | `` Emitted by `dispatch_subagent` (`src-tauri/src/agent/worker/manager.rs`) on `` |
    | same path | `` (`src-tauri/src/agent/worker/manager.rs`), emits this event and nothing else. `` |
-   | `src-tauri/src/agent/subagent.rs` | `` The Rust `AgentNameResolution` (`src-tauri/src/agent/subagent.rs`) over the `` |
+   | `src/subagent_types.rs` (re-exported by `src/subagent.rs`) | `` The Rust `AgentNameResolution` (`src-tauri/src/agent/subagent.rs`) over the `` |
    | same path | `` (`src-tauri/src/agent/subagent.rs`) serialised by serde `` |
-   | `src-tauri/src/agent/definition_permission.rs` | `` // BYTE-FOR-BYTE mirror of `src-tauri/src/agent/definition_permission.rs`, and `` |
-   | `agent/provider_auth/litellm_oauth.rs` | `` declared in `agent/provider_auth/litellm_oauth.rs` and re-exported by `` |
+   | `src/definition_permission.rs` | `` // BYTE-FOR-BYTE mirror of `src-tauri/src/agent/definition_permission.rs`, and `` |
+   | `src/provider_auth/litellm_oauth.rs` | `` declared in `agent/provider_auth/litellm_oauth.rs` and re-exported by `` |
    | same file, short form | `` the Rust half (`cli_sso.rs` / `litellm_oauth.rs` parse the proxy's snake_case `` |
+
+   The right-hand column is deliberately left in the dead spelling: it is a SEARCH STRING, quoted exactly as
+   `types.ts` prints it, and rewriting it would make the row unsearchable. The left-hand column is the
+   destination a reader should write when they repair it.
 
    Two other paths the same header cites are **genuinely still desktop and must NOT be rewritten**:
    `src-tauri/src/agent/session/router.rs` and `src-tauri/src/agent/session/mod.rs` both exist at HEAD — so
