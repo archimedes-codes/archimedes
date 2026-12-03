@@ -106,20 +106,43 @@ workflow can do — is writing notes a person would read.
      --repo "<owner>/<repo>" \
      --out latest.json \
      --notes "<the new one-liner>" \
+     --arch darwin-universal \
      ${require_args[@]+"${require_args[@]}"}
    gh release upload vX.Y.Z latest.json --clobber
    ```
 
-   Five of those six flags are enforced by the script itself, which names the one
-   you forgot: `--sigs-dir` (where the `--dir sigs` download put the signatures —
+   **`--arch darwin-universal` is not optional on this path, and forgetting it is
+   destructive rather than merely wrong.** The macOS updater payload name carries no
+   arch (`tauri-bundler` tars `Archimedes.app` and adds `.tar.gz`), so the composer
+   refuses a `*.app.tar.gz.sig` it cannot assign a key to — and every refusal
+   removes `--out`. So the command above, with the flag omitted, exits 1 **and
+   deletes the `latest.json` that step 4 downloaded on purpose**. Measured on this
+   tree with a realistic universal asset set: exit 1, the previously-present
+   `latest.json` gone. Step 3 has already rewritten the release body by then, so the
+   release page shows the new notes, the app keeps showing the old ones, and the file
+   you would re-upload is no longer on disk. Pass the flag even on a release with no
+   macOS asset: it is a selector, not a requirement, and with no `*.app.tar.gz.sig`
+   present it claims no darwin slot and changes nothing.
+
+   A comment here would not be a fix, so both call sites of this composer — this
+   block and `release.yml`'s "Compose latest.json" step — are pinned to pass the
+   same `--arch` value by `scripts/compose-updater-manifest.test.sh` ("THE CALL
+   SITES"), which reads both files as text and strips comments before asserting.
+
+   The flags the script enforces by refusing to run without them are
+   `--sigs-dir` (where the `--dir sigs` download put the signatures —
    signatures only, never installers), `--version` (bare `X.Y.Z`, never
    `v`-prefixed), `--tag` (the `v` form; the URLs are pinned to it), `--repo`, and
    `--out` (where `latest.json` was just downloaded, which is what makes the
-   refusal behaviour below matter). `--notes` is the sixth, and the script DOES
+   refusal behaviour below matter). `--notes` is NOT one of them, and the script DOES
    accept its absence — which is exactly why the workflow passes
    `${NOTES_SUMMARY:-Archimedes $TAG}` rather than omitting it: an empty `notes` is
    legal JSON that passes self-validation, and the in-app panel renders it as the
    whole update description. Pass the one-line summary, never the markdown body.
+   `--arch` is enforced neither always nor never but **conditionally** — required
+   the moment a darwin signature is on disk, inert when none is — which is why it
+   belongs in this block unconditionally and why nothing in the script will remind
+   you if you drop it from a release that has no macOS asset yet.
    **The quotes around the two angle-bracket placeholders above are load-bearing, not
    punctuation:** an UNQUOTED `<owner>/<repo>` is two bash redirections, not an
    argument, so pasting the block never runs the command at all — `<owner` is an
