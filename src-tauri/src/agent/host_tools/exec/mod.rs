@@ -65,6 +65,7 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
+mod mail;
 mod search;
 mod session;
 
@@ -174,6 +175,12 @@ async fn exec(
         // the network, which is why it does not go through `spawn_host_call` — see
         // `search`'s header for the blocking-pool argument and the timeout budget.
         "specstream_search" => search::specstream_search(db, params).await,
+        "list_mailboxes" => mail::list_mailboxes(ctx, params).await,
+        "search_mail" => mail::search_mail(ctx, params).await,
+        "get_conversation" => mail::get_conversation(ctx, params).await,
+        "get_message_attachment" => mail::get_message_attachment(ctx, params).await,
+        "save_mail_draft" => mail::save_mail_draft(ctx, params).await,
+        "organize_mail" => mail::organize_mail(ctx, params).await,
         other => Err(HostToolError::Invalid {
             message: format!("`{other}` is not a host tool this Supervisor implements"),
         }),

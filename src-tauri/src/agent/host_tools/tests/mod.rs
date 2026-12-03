@@ -11,6 +11,7 @@
 //!   * [`search`] — the `specstream_search` cases, the mirror child of
 //!     `exec/search.rs` (ADR 0113), with the environment guard ADR 0121's "green on
 //!     CI, wrong on a developer's machine" ruling demands.
+mod mail;
 mod mapping;
 mod search;
 mod shape;

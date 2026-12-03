@@ -18,7 +18,7 @@ use crate::agent::host_tools::host_tool_specs;
 /// `host_tool_specs()` would make the assertion tautological — it could only fail by
 /// the two sides agreeing on the same wrong thing. A drop here is what ADR 0102's
 /// 26-name census catches crate-side, and this is the desktop-side half of that.
-const HOST_TOOL_NAMES: [&str; 9] = [
+const HOST_TOOL_NAMES: [&str; 15] = [
     "list_board",
     "get_task",
     "create_task",
@@ -28,6 +28,12 @@ const HOST_TOOL_NAMES: [&str; 9] = [
     "write_artifact",
     "mark_done",
     "specstream_search",
+    "list_mailboxes",
+    "search_mail",
+    "get_conversation",
+    "get_message_attachment",
+    "save_mail_draft",
+    "organize_mail",
 ];
 
 #[test]
@@ -108,19 +114,25 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
             "fetch_content",
             "find",
             "get_artifact",
+            "get_conversation",
+            "get_message_attachment",
             "get_search_content",
             "get_task",
             "grep",
             "list_agents",
             "list_board",
+            "list_mailboxes",
             "list_skills",
             "ls",
             "manage_todo_list",
             "mark_done",
             "mcp",
             "move_task",
+            "organize_mail",
             "read",
             "read_skill",
+            "save_mail_draft",
+            "search_mail",
             "specstream_search",
             "subagent",
             "sudo_exec",
@@ -132,7 +144,8 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
         .map(|s| s.to_string())
         .collect::<Vec<_>>(),
         "the composed set must be EXACTLY the 26 names a Session was advertised at \
-         0.7.0 PLUS the two verbs this repo wrote (`mark_done`, `specstream_search`). \
+         0.7.0 PLUS the eight verbs this repo wrote (`mark_done`, `specstream_search`, \
+         and the six draft-only Mail host tools). \
          Those 26 were MEASURED off `fulcrum-harness` 0.7.0's `tool_specs()` (26 \
          names), not copied from the parent doc — which enumerates a \
          `dispatch_subagent` that is not a production spec there and omits `ls`, which \
@@ -144,9 +157,9 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
     );
     assert_eq!(
         names.len(),
-        28,
-        "and 28 WITHOUT dedup — the 26 unchanged names plus the two this repo wrote \
-         (`mark_done`, `specstream_search`), and no name in both halves"
+        34,
+        "and 34 WITHOUT dedup — the 26 unchanged names plus the eight this repo wrote \
+         (`mark_done`, `specstream_search`, and the six draft-only Mail verbs), and no name in both halves"
     );
 }
 
@@ -224,6 +237,50 @@ fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
         // never leave this process. `query` is OUR public name; the vendor's field is
         // `q`, and the mapping lives in the executor, not on the wire the model sees.
         ("specstream_search", &["query", "num_results"], &["query"]),
+        ("list_mailboxes", &["account_id"], &[] as &[&str]),
+        (
+            "search_mail",
+            &[
+                "query",
+                "account_id",
+                "mailbox_id",
+                "unseen_only",
+                "remote",
+                "limit",
+            ],
+            &["query"],
+        ),
+        (
+            "get_conversation",
+            &["conversation_id", "account_id"],
+            &["conversation_id"],
+        ),
+        (
+            "get_message_attachment",
+            &["account_id", "blob_id", "name", "max_bytes"],
+            &["account_id", "blob_id", "name"],
+        ),
+        (
+            "save_mail_draft",
+            &[
+                "account_id",
+                "to",
+                "subject",
+                "text_body",
+                "cc",
+                "bcc",
+                "in_reply_to",
+                "conversation_id",
+                "draft_id",
+                "identity_id",
+            ],
+            &["account_id", "to", "subject", "text_body"],
+        ),
+        (
+            "organize_mail",
+            &["account_id", "message_ids", "action", "mailbox_id"],
+            &["account_id", "message_ids", "action"],
+        ),
     ];
     let specs = host_tool_specs();
     for (name, advertised, required) in cases {

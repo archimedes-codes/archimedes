@@ -94,7 +94,6 @@ pub fn host_tool_specs() -> Vec<crate::agent::harness::ToolSpec> {
 pub(crate) struct HostToolContext {
     pub db: std::sync::Arc<crate::storage::Db>,
     /// Wired from `SessionManager`; consumed by mail host tools.
-    #[allow(dead_code)]
     pub mail: Option<std::sync::Arc<crate::mail::MailService>>,
 }
 

@@ -246,5 +246,150 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "required": ["query"]
             }),
         },
+        ToolSpec {
+            name: "list_mailboxes".into(),
+            description: "List connected email accounts and their mailboxes with unseen and \
+                          total message counts."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "Optional account id to filter to one connected email account" }
+                },
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "search_mail".into(),
+            description: "Search locally indexed emails (and optionally query the remote mail \
+                          server) by text query. Returns matching conversation summaries \
+                          wrapped in untrusted-content delimiters."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Text to match across subjects, senders, and message bodies" },
+                    "account_id": { "type": "string", "description": "Optional account id to restrict the search to one account" },
+                    "mailbox_id": { "type": "string", "description": "Optional mailbox id to filter hits to one folder" },
+                    "unseen_only": { "type": "boolean", "description": "When true, include only conversations with unseen messages (default false)" },
+                    "remote": { "type": "boolean", "description": "When true, augment local index hits with a live server query (default false)" },
+                    "limit": { "type": "integer", "description": "Maximum conversation summaries to return, 1 to 50 (default 20)" }
+                },
+                "required": ["query"]
+            }),
+        },
+        ToolSpec {
+            name: "get_conversation".into(),
+            description: "Fetch all messages in one email conversation by conversation id, \
+                          including headers, authentication verdicts, attachment metadata, \
+                          and sanitized plain-text bodies wrapped in untrusted-content \
+                          delimiters."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "conversation_id": { "type": "string", "description": "The conversation id returned by search_mail" },
+                    "account_id": { "type": "string", "description": "Optional account id owning the conversation" }
+                },
+                "required": ["conversation_id"]
+            }),
+        },
+        ToolSpec {
+            name: "get_message_attachment".into(),
+            description: "Download an email attachment blob and extract text content for plain \
+                          text (.txt, .md, .csv, .json, .eml) or PDF (.pdf) files, wrapped in \
+                          untrusted-content delimiters. Binary files return a metadata refusal."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The account id that owns the attachment" },
+                    "blob_id": { "type": "string", "description": "The attachment blob id from get_conversation" },
+                    "name": { "type": "string", "description": "The attachment filename used to pick text or PDF extraction" },
+                    "max_bytes": { "type": "integer", "description": "Maximum extracted text bytes to return, up to 262144 (default 65536)" }
+                },
+                "required": ["account_id", "blob_id", "name"]
+            }),
+        },
+        ToolSpec {
+            name: "save_mail_draft".into(),
+            description: "Create or update a server-side email draft for a human to inspect \
+                          and send from the Mail Composer. Never sends email directly."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The connected email account id to save the draft under" },
+                    "to": {
+                        "type": "array",
+                        "description": "Primary recipients",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": { "type": "string", "description": "Recipient email address" },
+                                "name": { "type": "string", "description": "Optional recipient display name" }
+                            },
+                            "required": ["email"]
+                        }
+                    },
+                    "subject": { "type": "string", "description": "Email subject line" },
+                    "text_body": { "type": "string", "description": "Plain-text body of the draft" },
+                    "cc": {
+                        "type": "array",
+                        "description": "Optional carbon-copy recipients",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": { "type": "string", "description": "Recipient email address" },
+                                "name": { "type": "string", "description": "Optional recipient display name" }
+                            },
+                            "required": ["email"]
+                        }
+                    },
+                    "bcc": {
+                        "type": "array",
+                        "description": "Optional blind carbon-copy recipients",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": { "type": "string", "description": "Recipient email address" },
+                                "name": { "type": "string", "description": "Optional recipient display name" }
+                            },
+                            "required": ["email"]
+                        }
+                    },
+                    "in_reply_to": { "type": "string", "description": "Optional Message-ID or email id being replied to" },
+                    "conversation_id": { "type": "string", "description": "Optional conversation id to associate the draft with" },
+                    "draft_id": { "type": "string", "description": "Optional existing draft id to update in place" },
+                    "identity_id": { "type": "string", "description": "Optional sender identity id for the account" }
+                },
+                "required": ["account_id", "to", "subject", "text_body"]
+            }),
+        },
+        ToolSpec {
+            name: "organize_mail".into(),
+            description: "Apply a reversible organization action (archive, flag, unflag, \
+                          mark_seen, mark_unseen, or move) to one or more emails. Permanent \
+                          deletion is not supported."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The account id owning the target emails" },
+                    "message_ids": {
+                        "type": "array",
+                        "description": "Non-empty list of email message ids to organize",
+                        "items": { "type": "string" }
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["archive", "flag", "unflag", "mark_seen", "mark_unseen", "move"],
+                        "description": "The reversible organization action to apply"
+                    },
+                    "mailbox_id": { "type": "string", "description": "Destination mailbox id (required when action is move)" }
+                },
+                "required": ["account_id", "message_ids", "action"]
+            }),
+        },
     ]
 }
