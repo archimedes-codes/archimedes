@@ -69,6 +69,16 @@ pub struct MailService {
     http: reqwest::Client,
     pub(crate) last_blob_access_ms: AtomicI64,
     space_index: OnceLock<Arc<SpaceIndex>>,
+    /// The Archimedes `Db` handle, kept ALONGSIDE the [`SpaceIndex`] that wraps
+    /// it. The index answers Space questions; this answers "delete the Sessions
+    /// this mail account owns", which is not a Space operation and must not be
+    /// routed through one (`SpaceIndex::db` is private and stays private so the
+    /// index cannot become a general write door to `archimedes.db`).
+    ///
+    /// `pub(crate)` for the same reason `last_blob_access_ms` is: the verbs that
+    /// use it live in the sibling subject module [`crate::mail::archimedes_sessions`],
+    /// and a private field is not reachable from a sibling.
+    pub(crate) archimedes_db: OnceLock<Arc<Db>>,
     #[cfg(test)]
     pub(crate) blob_cache_cap_override: Option<u64>,
 }
@@ -125,14 +135,16 @@ impl MailService {
             http,
             last_blob_access_ms: AtomicI64::new(0),
             space_index: OnceLock::new(),
+            archimedes_db: OnceLock::new(),
             #[cfg(test)]
             blob_cache_cap_override: None,
         }
     }
 
-    /// Attaches the read-only Archimedes `Db` handle for Space matching and
-    /// Tier-2 Space context host tools.
+    /// Attaches the Archimedes `Db` handle for Space matching, Tier-2 Space
+    /// context host tools, and Mail Session cleanup on disconnect.
     pub fn with_archimedes_db(self, db: Arc<Db>) -> Self {
+        let _ = self.archimedes_db.set(db.clone());
         let _ = self.space_index.set(Arc::new(SpaceIndex::new(db)));
         self
     }
@@ -397,6 +409,16 @@ impl MailService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(account_id);
+        // ADR 0130: a Mail Session is a row in `archimedes.db` AND a
+        // `mail_sidecar` row here, and the two databases have no shared foreign
+        // key. `delete_account` cascades ONLY the `mail.db` side, so without this
+        // step the `archimedes.db` row survives with nothing left to mark it as a
+        // Mail Session — every reader that filters Mail Sessions by
+        // `mail_sidecar_session_ids()` then sees an ordinary-looking Session and
+        // the disconnected account's Mail Sessions leak into the sidebar and
+        // Settings → Detached. Runs BEFORE `delete_account` for exactly that
+        // reason: after the cascade the id list is gone.
+        self.delete_mail_sidecar_sessions(account_id);
         self.db.delete_account(account_id)?;
         let account_blob_dir = self.blobs_dir.join(sanitize_path_segment(account_id));
         let _ = tokio::fs::remove_dir_all(&account_blob_dir).await;
@@ -454,6 +476,12 @@ impl MailService {
 
     /// Searches local FTS5 first and optionally augments with remote JMAP
     /// search when `remote` is `true`, deduplicating results by `thread_id`.
+    ///
+    /// The local read runs on the blocking pool ([`Self::search_local`]) because
+    /// it takes `mail.db`'s `StdMutex<Connection>` — the same lock the sync worker
+    /// writes under — and this is `async`. Both callers (the `mail_search` IPC
+    /// command and the `search_mail` host tool) get that for free from here rather
+    /// than each wrapping it in their own dialect.
     pub async fn search(
         &self,
         account_id: &str,
@@ -463,9 +491,23 @@ impl MailService {
         remote: bool,
         limit: u32,
     ) -> Result<Vec<MailThreadSummary>, MailError> {
-        let mut results = self
-            .db
-            .search_fts(account_id, query, mailbox_id, unseen_only, limit)?;
+        let mut results = {
+            let account_id = account_id.to_string();
+            let query = query.to_string();
+            let mailbox_id = mailbox_id.map(str::to_string);
+            let db = self.db.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                db.search_fts(
+                    &account_id,
+                    &query,
+                    mailbox_id.as_deref(),
+                    unseen_only,
+                    limit,
+                )
+            })
+            .await
+            .map_err(|e| MailError::Io(e.to_string()))??
+        };
         if !remote || results.len() >= limit as usize {
             return Ok(results);
         }

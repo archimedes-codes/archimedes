@@ -877,3 +877,157 @@ async fn connect_api_token_rejects_empty_and_disconnect_cleans_up_account() {
     assert_eq!(events[0]["accountId"], "acc1");
     assert_eq!(events[0]["disconnected"], true);
 }
+
+/// ADR 0130's disconnect leak.
+///
+/// `MailDb::delete_account` cascades `mail_sessions`; `archimedes.db` has no
+/// foreign key to it, and EVERY reader that hides a Mail Session reads the
+/// `mail_sidecar` marker in `mail.db`. So without an explicit delete the
+/// Archimedes row survives UNMARKED — indistinguishable from an ordinary coding
+/// Session in the sidebar and in Settings -> Detached, and resumable with the
+/// full coding toolset.
+#[tokio::test]
+async fn disconnect_account_deletes_its_mail_sidecar_sessions_from_archimedes_db() {
+    use crate::storage::Db;
+    use crate::types::SessionInfo;
+
+    let dir = TempDir::new().unwrap();
+    let app_db = Arc::new(Db::open(&dir.path().join("archimedes.db")).unwrap());
+    let sink = Arc::new(RecordingSink::default());
+    let service = Arc::new(
+        MailService::with_components(
+            Arc::new(MailDb::open(&dir.path().join("mail.db")).unwrap()),
+            Arc::new(FileSecretStore::new(dir.path().join("email-auth.json"))),
+            dir.path().join("mail-blobs"),
+            dir.path().join("mail-workspace"),
+            sink,
+            reqwest::Client::new(),
+        )
+        .with_archimedes_db(app_db.clone()),
+    );
+
+    service
+        .db()
+        .upsert_account(&fixture_account("acc1"))
+        .unwrap();
+    service
+        .db()
+        .upsert_account(&fixture_account("acc2"))
+        .unwrap();
+
+    let record = |id: &str, cwd: &str| {
+        app_db
+            .record_session(&SessionInfo {
+                session_id: id.into(),
+                cwd: std::path::PathBuf::from(cwd),
+                capabilities: serde_json::json!({}),
+                config_options: None,
+                archived: false,
+                title: None,
+                context_usage: None,
+                cost_usd: None,
+                is_subagent: false,
+            })
+            .unwrap();
+    };
+    record("ses_sidecar", "/tmp/mail-workspace");
+    record("ses_handoff", "/tmp/mail-workspace");
+    record("ses_coding", "/tmp/some-space");
+    service
+        .db()
+        .record_mail_session("ses_sidecar", "acc1", "t1", "mail_sidecar")
+        .unwrap();
+    service
+        .db()
+        .record_mail_session("ses_handoff", "acc1", "t1", "space_handoff")
+        .unwrap();
+
+    service.disconnect_account("acc1").await.unwrap();
+
+    let survivors: Vec<String> = app_db
+        .list_sessions(true)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(
+        !survivors.contains(&"ses_sidecar".to_string()),
+        "a disconnected account's Mail Session must not survive in archimedes.db: {survivors:?}"
+    );
+    // A `space_handoff` row records a real CODING Session the user opened from an
+    // email. That Session outlives the mail account that seeded it, and deleting
+    // its transcript because an unrelated account was removed is data loss.
+    assert!(
+        survivors.contains(&"ses_handoff".to_string()),
+        "a space_handoff coding Session must survive its mail account's disconnect: {survivors:?}"
+    );
+    assert!(survivors.contains(&"ses_coding".to_string()));
+
+    // The marker rows themselves are gone with the account (the cascade), so the
+    // handoff row is now exactly the unmarked-but-legitimate shape the `cwd`
+    // backstop is built to leave alone: its cwd is not the mail workspace.
+    assert!(service
+        .db()
+        .list_mail_sessions(Some("acc1"), None)
+        .unwrap()
+        .is_empty());
+
+    // And a service with NO archimedes.db wired still disconnects cleanly — the
+    // cleanup is skipped, not an error, because there is nothing to clean.
+    let (bare_dir, bare, _bare_sink) = make_service(None);
+    bare.db().upsert_account(&fixture_account("acc9")).unwrap();
+    bare.disconnect_account("acc9").await.unwrap();
+    assert!(bare.list_accounts().unwrap().is_empty());
+    drop(bare_dir);
+}
+
+/// `MailService::search` now moves its local FTS read onto the blocking pool
+/// ITSELF rather than asking each caller to wrap it. Two things that placement
+/// must not break, and neither is visible from a caller-level test:
+///   * a LOCAL-only search still needs no registered provider — the early return
+///     happens before `provider_for`, so an unconnected account answers from the
+///     index alone; and
+///   * the offloaded read answers the same rows the inline `search_fts` answers,
+///     including `unseen_only`, which is applied PRE-`LIMIT` in SQL and must not
+///     degrade into a post-LIMIT retain on the other side of the thread hop.
+#[tokio::test]
+async fn search_offloads_local_fts_and_answers_without_any_registered_provider() {
+    let (_dir, service, _sink) = make_service(None);
+    service
+        .db()
+        .upsert_account(&fixture_account("acc1"))
+        .unwrap();
+
+    let mut seen_msg = fixture_raw_msg("e2", "t_seen", "bob@example.com", "Budget Archive");
+    seen_msg.is_seen = true;
+    let unseen_msg = fixture_raw_msg("e1", "t_unseen", "bob@example.com", "Budget Review");
+    service
+        .db()
+        .upsert_messages_and_rebuild_threads(
+            "acc1",
+            &[
+                crate::mail::sync::ingest_raw_message("acc1", unseen_msg),
+                crate::mail::sync::ingest_raw_message("acc1", seen_msg),
+            ],
+        )
+        .unwrap();
+
+    // No provider is registered on this service at all — a local search must
+    // still answer, and must still answer after the pool hop.
+    let all = service
+        .search("acc1", "Budget", None, false, false, 10)
+        .await
+        .expect("local search needs no provider");
+    assert_eq!(all.len(), 2, "both threads match the term: {all:?}");
+
+    let unseen = service
+        .search("acc1", "Budget", None, true, false, 10)
+        .await
+        .expect("unseen_only search needs no provider");
+    let ids: Vec<&str> = unseen.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["t_unseen"],
+        "the seen thread must be filtered in SQL"
+    );
+}

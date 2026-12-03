@@ -200,6 +200,21 @@ impl MailService {
     /// Proposes an Agent-authored `Suggested` Space Link for a mail thread,
     /// preserving any existing `Confirmed` or `Dismissed` link.
     /// Returns `(link, persisted_or_updated)`.
+    ///
+    /// **`space_path` must name a REGISTERED Space**, and what is persisted is the
+    /// registered Space's own stored path — not the caller's string. That is not
+    /// validation for its own sake. This verb is reachable by the Mail Session,
+    /// whose only input is a third-party email, so the string that arrives here is
+    /// the most attacker-controlled path in the Mail surface: a prompt-injected
+    /// body telling the Agent to "link this to `/home/daniel/.ssh`" would otherwise
+    /// write an arbitrary path into `mail_space_links`, which the Mail UI then
+    /// renders and which `mail_open_space_session` / `mail_create_task_in_space`
+    /// sit one click behind. Requiring membership in `SpaceIndex`'s own read of
+    /// `Db::list_spaces` means the link can only ever point at a folder the user
+    /// has already opened as a Space, and taking the path from the SPACE ROW rather
+    /// than from the argument also makes the stored key agree with the board's key
+    /// (`Db::upsert_space` stores the canonical form, and `list_links_for_space`
+    /// matches the stored string exactly).
     pub fn link_mail_to_space(
         &self,
         account_id: &str,
@@ -226,12 +241,13 @@ impl MailService {
                 "conversation `{thread_id}` not found in account `{account_id}`"
             )));
         }
+        let registered = self.require_registered_space(space_path)?;
 
         let link = MailSpaceLink {
             id: format!("lnk_{}", uuid::Uuid::new_v4().simple()),
             account_id: account_id.to_string(),
             thread_id: thread_id.to_string(),
-            space_path: space_path.to_string(),
+            space_path: registered,
             task_id: task_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -244,5 +260,48 @@ impl MailService {
         };
         let changed = self.db().upsert_suggested_link(&link)?;
         Ok((link, changed))
+    }
+
+    /// Resolve a caller-supplied path to a registered Space's STORED path.
+    ///
+    /// Reads `Db::list_spaces` through the index's own handle rather than
+    /// [`SpaceIndex::snapshot`]: the snapshot also parses git remotes and lists
+    /// every Space's Tasks, none of which this check needs, and a verification
+    /// gate should not be the most expensive read on the path it gates.
+    ///
+    /// Compares canonically on both sides — the caller may spell the path with a
+    /// symlink or a `..`, and a Space row written by an older build may carry a
+    /// non-canonical spelling — but returns the ROW's string, because that is the
+    /// key every other reader matches on.
+    fn require_registered_space(&self, space_path: &str) -> Result<String, MailError> {
+        let index = self.space_index().ok_or_else(|| {
+            MailError::InvalidInput(
+                "no Space index is configured, so a Space Link cannot be verified against \
+                 a registered Space"
+                    .into(),
+            )
+        })?;
+        let spaces = index
+            .db
+            .list_spaces()
+            .map_err(|e| MailError::Db(e.to_string()))?;
+        let wanted = std::fs::canonicalize(space_path).ok();
+        for space in spaces {
+            if space.path == space_path {
+                return Ok(space.path);
+            }
+            if let Some(wanted) = wanted.as_ref() {
+                let same = std::fs::canonicalize(&space.path)
+                    .ok()
+                    .is_some_and(|have| have == *wanted);
+                if same {
+                    return Ok(space.path);
+                }
+            }
+        }
+        Err(MailError::InvalidInput(format!(
+            "`space_path` `{space_path}` is not a registered Archimedes Space — a Mail \
+             Session may only link a conversation to a Space the user has already opened"
+        )))
     }
 }

@@ -52,6 +52,13 @@ pub(crate) fn mail_get_thread_inner(
     service.get_thread(account_id, thread_id)
 }
 
+/// `mail_search`'s testable core.
+///
+/// The blocking `mail.db` FTS read is off the async worker INSIDE
+/// [`MailService::search`] rather than in a wrapper here, so the `search_mail`
+/// host tool gets the same offload from the same place — the read is the
+/// service's, and a per-caller `spawn_blocking` would be two owners of one
+/// decision.
 pub(crate) async fn mail_search_inner(
     service: &MailService,
     account_id: &str,

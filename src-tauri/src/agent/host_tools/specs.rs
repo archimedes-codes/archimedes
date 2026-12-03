@@ -1,4 +1,4 @@
-//! The NINE host `ToolSpec`s, as the DESKTOP advertises them.
+//! The SEVENTEEN host `ToolSpec`s, as the DESKTOP advertises them.
 //!
 //! Seven of them were `fulcrum-harness` 0.7.0's `harness/tool_specs.rs` entries 20–26.
 //! F3 deleted them from the crate (`tool_specs()` 26 → 19) and ADR 0102 §2.3 moves the
@@ -11,6 +11,10 @@
 //! `specstream_search`, is the first whose SUBJECT IS NEITHER A CARD NOR THE CALLER:
 //! it is ADR 0121's Search provider, and like `mark_done` it has no 0.7.0 ancestor, so
 //! the byte-identity rule reaches neither of the last two and they APPEND.
+//!
+//! The remaining eight are Mail Mode: six draft-only Mail verbs (ADR 0129) and two
+//! Tier-2 Space context/link verbs (ADR 0130). None has a 0.7.0 ancestor either, so
+//! the byte-identity rule reaches none of them and all eight APPEND after the ninth.
 //!
 //! # The seven texts are carried over VERBATIM, and that is a correctness rule
 //!
@@ -54,12 +58,13 @@ use serde_json::json;
 
 use crate::agent::harness::ToolSpec;
 
-/// The seven board / artifact verbs IN 0.7.0's `tool_specs()` order, then the eighth.
+/// The seven board / artifact verbs IN 0.7.0's `tool_specs()` order, then the eighth,
+/// the ninth, and the eight Mail Mode verbs of ADR 0129 / ADR 0130.
 ///
 /// The ORDER is load-bearing for one thing only — it is the order the composed
 /// advertised set puts them in, after the 19 engine specs. Keep the first seven stable
 /// so a `<tools>` section diff between 0.7.0 and now is empty for those seven;
-/// `mark_done` is NEW, so it appends and moves nothing.
+/// everything this repo wrote is NEW, so it appends and moves nothing.
 pub(super) fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {

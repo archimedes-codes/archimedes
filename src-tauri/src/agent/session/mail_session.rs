@@ -100,12 +100,22 @@ pub(crate) fn build_mail_system_prompt(
     prompt
 }
 
-fn ensure_mail_workspace(mail: &MailService) -> Result<PathBuf, SessionError> {
-    let raw = mail.mail_workspace_dir();
-    std::fs::create_dir_all(raw)
-        .map_err(|e| SessionError::Io(format!("create mail workspace: {e}")))?;
-    std::fs::canonicalize(raw)
-        .map_err(|e| SessionError::Io(format!("canonicalize mail workspace: {e}")))
+/// Create (if needed) and canonicalize the isolated workspace, OFF the async
+/// worker.
+///
+/// Both are real filesystem syscalls on the Mail Session start/resume path, and
+/// `canonicalize` resolves every parent component, so on a slow or network-backed
+/// app-data directory this is not free. The house dialect for a blocking step in an
+/// `async fn` here is `tauri::async_runtime::spawn_blocking`
+/// (`commands/spaces.rs::space_for_path`).
+async fn ensure_mail_workspace(mail: &Arc<MailService>) -> Result<PathBuf, SessionError> {
+    let mail = mail.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        mail.canonical_mail_workspace()
+            .map_err(|e| SessionError::Io(e.to_string()))
+    })
+    .await
+    .map_err(|join| SessionError::Io(join.to_string()))?
 }
 
 impl SessionManager {
@@ -124,46 +134,61 @@ impl SessionManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let account = match requested_account {
-            Some(acc_id) => mail
-                .db()
-                .get_account(&acc_id)
-                .map_err(|e| SessionError::Io(format!("read mail account: {e}")))?
-                .ok_or_else(|| SessionError::Command {
-                    error: format!("mail account `{acc_id}` not found"),
-                })?,
-            None => mail
-                .list_accounts()
-                .map_err(|e| SessionError::Io(format!("list mail accounts: {e}")))?
-                .into_iter()
-                .next()
-                .ok_or_else(|| SessionError::Command {
-                    error: "no mail account connected — connect an account in Settings -> Email"
-                        .to_string(),
-                })?,
-        };
         let focused_thread = thread_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let thread_summary = match focused_thread.as_deref() {
-            Some(tid) => mail
-                .get_thread(&account.id, tid)
-                .map_err(|e| SessionError::Io(format!("load mail thread: {e}")))?
-                .map(|detail| {
-                    format!(
-                        "Thread ID: {}\nSubject: {}\nMessages: {}\nSnippet: {}",
-                        detail.summary.id,
-                        detail.summary.subject,
-                        detail.summary.message_count,
-                        detail.summary.snippet
-                    )
-                }),
-            None => None,
+        // Every step up to and including the thread read is a blocking SQLite
+        // read on `mail.db`'s `StdMutex<Connection>` — the same lock the sync
+        // worker writes under — so it runs on the blocking pool rather than
+        // inline on a tokio worker (the house dialect, `commands/spaces.rs::
+        // space_for_path`: `tauri::async_runtime::spawn_blocking`).
+        let (account, thread_summary) = {
+            let mail = mail.clone();
+            let account_lookup = requested_account.clone();
+            let thread_lookup = focused_thread.clone();
+            tauri::async_runtime::spawn_blocking(move || -> Result<_, SessionError> {
+                let account = match account_lookup {
+                    Some(acc_id) => mail
+                        .db()
+                        .get_account(&acc_id)
+                        .map_err(|e| SessionError::Io(format!("read mail account: {e}")))?
+                        .ok_or_else(|| SessionError::Command {
+                            error: format!("mail account `{acc_id}` not found"),
+                        })?,
+                    None => mail
+                        .list_accounts()
+                        .map_err(|e| SessionError::Io(format!("list mail accounts: {e}")))?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| SessionError::Command {
+                            error: "no mail account connected — connect an account in Settings -> Email"
+                                .to_string(),
+                        })?,
+                };
+                let thread_summary = match thread_lookup.as_deref() {
+                    Some(tid) => mail
+                        .get_thread(&account.id, tid)
+                        .map_err(|e| SessionError::Io(format!("load mail thread: {e}")))?
+                        .map(|detail| {
+                            format!(
+                                "Thread ID: {}\nSubject: {}\nMessages: {}\nSnippet: {}",
+                                detail.summary.id,
+                                detail.summary.subject,
+                                detail.summary.message_count,
+                                detail.summary.snippet
+                            )
+                        }),
+                    None => None,
+                };
+                Ok::<_, SessionError>((account, thread_summary))
+            })
+            .await
+            .map_err(|join| SessionError::Io(join.to_string()))??
         };
 
-        let workspace = ensure_mail_workspace(&mail)?;
+        let workspace = ensure_mail_workspace(&mail).await?;
         let settings = load_settings(&self.config_dir);
         let prompt = build_mail_system_prompt(Some(&account.email), thread_summary.as_deref());
         let overrides = SessionStartOverrides {
@@ -175,19 +200,34 @@ impl SessionManager {
         let info = self
             .establish_worker_session(workspace, None, overrides, sink)
             .await?;
-        mail.db()
-            .record_mail_session(
-                &info.session_id,
-                &account.id,
-                focused_thread.as_deref().unwrap_or(""),
-                "mail_sidecar",
-            )
-            .map_err(|e| SessionError::Io(format!("record mail session: {e}")))?;
+        // The marker write is the SECOND database and it is the isolation record:
+        // every reader that hides Mail Sessions reads it. It is also blocking
+        // SQLite on a tokio worker, so it takes the pool.
+        let recorded_account = account.id.clone();
+        let recorded_thread = focused_thread.clone();
+        let session_id = info.session_id.clone();
+        let mail_for_record = mail.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), SessionError> {
+            mail_for_record
+                .db()
+                .record_mail_session(
+                    &session_id,
+                    &recorded_account,
+                    recorded_thread.as_deref().unwrap_or(""),
+                    "mail_sidecar",
+                )
+                .map_err(|e| SessionError::Io(format!("record mail session: {e}")))
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))??;
         Ok(info)
     }
 
     /// Resumes an existing isolated Mail Session, re-applying the narrowed
     /// Mail tool allowlist and `skip_upsert_space` on `StartMode::Resume`.
+    ///
+    /// **Only a Mail Session may come through here** — see
+    /// [`Self::assert_is_mail_session`].
     pub async fn resume_mail_session(
         &self,
         session_id: &str,
@@ -196,7 +236,8 @@ impl SessionManager {
         let mail = self.mail_service().ok_or_else(|| SessionError::Command {
             error: "mail service is not available".to_string(),
         })?;
-        let workspace = ensure_mail_workspace(&mail)?;
+        self.assert_is_mail_session(&mail, session_id).await?;
+        let workspace = ensure_mail_workspace(&mail).await?;
         let settings = load_settings(&self.config_dir);
         let overrides = SessionStartOverrides {
             system_prompt: None,
@@ -206,6 +247,57 @@ impl SessionManager {
         };
         self.resume_worker_session(session_id, workspace, overrides, sink)
             .await
+    }
+
+    /// Refuse to resume a CODING Session through the Mail resume path (ADR 0130).
+    ///
+    /// This path passes `workspace` — `mail-workspace/` — as the resume cwd, and
+    /// `establish_worker_session` writes that cwd straight back through
+    /// `Db::record_session`, whose `ON CONFLICT` branch does
+    /// `cwd = excluded.cwd`. So without this guard, one id is enough to move a
+    /// user's real coding Session INTO `mail-workspace/` and narrow it to the mail
+    /// allowlist: the transcript survives, the working directory does not. The
+    /// mirror of [`Self::assert_not_mail_session`], and the reason neither one is
+    /// redundant.
+    ///
+    /// Accepts EITHER marker (the `mail_sidecar` id set, or a stored row whose
+    /// `cwd` is the workspace) for the same asymmetric-failure reason as its
+    /// mirror: a crash between `establish_worker_session` and
+    /// `record_mail_session` leaves a genuine Mail Session with no marker row, and
+    /// that Session must still be resumable as a Mail Session.
+    async fn assert_is_mail_session(
+        &self,
+        mail: &Arc<MailService>,
+        session_id: &str,
+    ) -> Result<(), SessionError> {
+        let db = self.driver.db.clone();
+        let mail = mail.clone();
+        let id = session_id.to_string();
+        let accepted = tauri::async_runtime::spawn_blocking(move || -> bool {
+            if mail
+                .mail_sidecar_session_ids()
+                .map(|ids| ids.contains(&id))
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            let Some(row) = db.as_ref().and_then(|db| db.session(&id).ok().flatten()) else {
+                return false;
+            };
+            mail.mail_workspace_cwd_keys()
+                .is_some_and(|keys| keys.matches(&row.cwd))
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))?;
+        if !accepted {
+            return Err(SessionError::Command {
+                error: format!(
+                    "session `{session_id}` is not an isolated Mail Session and cannot be \
+                     resumed in the mail workspace — resume it as a coding session"
+                ),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -543,5 +635,169 @@ mod tests {
 
         let _ = env.manager.close_session(&info.session_id).await;
         let _ = env.manager.close_session(&coding.session_id).await;
+    }
+
+    /// ADR 0130's cross-resume guard, both directions.
+    ///
+    /// The two paths apply OPPOSITE overrides, so each one resuming the other's
+    /// Session is a full inversion of Mail isolation: the coding path would give a
+    /// Mail Session `bash` plus the filesystem tools and register
+    /// `mail-workspace/` as a Space; the Mail path would rewrite a real coding
+    /// Session's `cwd` to `mail-workspace/` (`record_session`'s `ON CONFLICT`
+    /// branch is `cwd = excluded.cwd`) and narrow it to the mail allowlist.
+    #[tokio::test]
+    async fn coding_resume_refuses_a_mail_session_and_mail_resume_refuses_a_coding_session() {
+        let env = setup_mail_session_env();
+        let space_dir = TempDir::new().unwrap();
+
+        let mail_sess = env
+            .manager
+            .start_mail_session(Some("acc_1".into()), None, &env.sink)
+            .await
+            .expect("start_mail_session");
+        let coding = env
+            .manager
+            .start_session(space_dir.path().to_path_buf(), &env.sink)
+            .await
+            .expect("start_session");
+
+        env.manager
+            .close_session(&mail_sess.session_id)
+            .await
+            .unwrap();
+        env.manager.close_session(&coding.session_id).await.unwrap();
+
+        // Coding path ← Mail Session: refused, and refused BEFORE any Worker is
+        // spawned (the worker env for the id is still the Mail one).
+        let workspace = std::fs::canonicalize(env.mail.mail_workspace_dir()).unwrap();
+        let err = env
+            .manager
+            .resume_session(
+                &mail_sess.session_id,
+                space_dir.path().to_path_buf(),
+                &env.sink,
+            )
+            .await
+            .expect_err("a Mail Session must not resume with coding tools");
+        let msg = err.to_string().to_ascii_lowercase();
+        assert!(msg.contains("mail"), "unexpected refusal: {err}");
+        // The coding resume registers the Space it resumes INTO, so the assertion
+        // is specifically that `mail-workspace/` is NOT among them.
+        let spaces = env.db.list_spaces().unwrap();
+        assert!(
+            spaces
+                .iter()
+                .all(|s| std::path::Path::new(&s.path) != workspace.as_path()),
+            "the refused resume must not register mail-workspace as a Space: {spaces:?}"
+        );
+
+        // Mail path ← coding Session: refused, and the coding row's cwd survives.
+        let err = env
+            .manager
+            .resume_mail_session(&coding.session_id, &env.sink)
+            .await
+            .expect_err("a coding Session must not resume in the mail workspace");
+        assert!(err.to_string().contains(&coding.session_id));
+        let row = env
+            .db
+            .session(&coding.session_id)
+            .unwrap()
+            .expect("coding row survives");
+        assert_eq!(
+            std::path::Path::new(&row.cwd),
+            std::fs::canonicalize(space_dir.path()).unwrap().as_path(),
+            "a refused Mail resume must not clobber the coding Session's cwd"
+        );
+
+        // And the guard is not a blanket refusal: the real Mail resume still works
+        // for a real Mail Session.
+        let resumed = env
+            .manager
+            .resume_mail_session(&mail_sess.session_id, &env.sink)
+            .await
+            .expect("the legitimate Mail resume still succeeds");
+        assert_eq!(resumed.session_id, mail_sess.session_id);
+
+        let _ = env.manager.close_session(&mail_sess.session_id).await;
+        let _ = env.manager.close_session(&coding.session_id).await;
+    }
+
+    /// The defense-in-depth half of the isolation rule: a Session row whose `cwd`
+    /// IS the mail workspace stays out of `list_sessions` and `session_recency`
+    /// even when its `mail_sidecar` marker was never written. That is exactly the
+    /// state a crash between `establish_worker_session` and `record_mail_session`
+    /// leaves behind, and a visible Mail Session is a resumable Mail Session.
+    #[tokio::test]
+    async fn mail_workspace_cwd_hides_a_session_whose_sidecar_marker_was_never_written() {
+        let env = setup_mail_session_env();
+        // `canonicalize` needs the directory to exist, and no Mail Session has
+        // been started in this fixture — create it the way the start path would.
+        env.mail.canonical_mail_workspace().unwrap();
+        let workspace = std::fs::canonicalize(env.mail.mail_workspace_dir()).unwrap();
+
+        env.db
+            .record_session(&SessionInfo {
+                session_id: "orphaned_mail_row".into(),
+                cwd: workspace.clone(),
+                capabilities: serde_json::json!({}),
+                config_options: None,
+                archived: false,
+                title: None,
+                context_usage: None,
+                cost_usd: None,
+                is_subagent: false,
+            })
+            .unwrap();
+        env.db
+            .record_session(&SessionInfo {
+                session_id: "ordinary_coding_row".into(),
+                cwd: TempDir::new().unwrap().path().to_path_buf(),
+                capabilities: serde_json::json!({}),
+                config_options: None,
+                archived: false,
+                title: None,
+                context_usage: None,
+                cost_usd: None,
+                is_subagent: false,
+            })
+            .unwrap();
+
+        // The premise of the test: NO marker exists for the orphaned row, so the
+        // id-set filter alone would let it through.
+        assert!(
+            !env.mail
+                .mail_sidecar_session_ids()
+                .unwrap()
+                .contains("orphaned_mail_row"),
+            "the fixture must model the crash window, not the normal path"
+        );
+
+        let listed: Vec<String> = env
+            .manager
+            .list_sessions(true)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert!(
+            !listed.contains(&"orphaned_mail_row".to_string()),
+            "a mail-workspace row with no marker must still be hidden: {listed:?}"
+        );
+        assert!(listed.contains(&"ordinary_coding_row".to_string()));
+
+        // The matching `session_recency` assertion lives in
+        // `commands/history/tests` — the recency read is owned there, and naming
+        // `crate::commands::` from an `agent/` test would move the count
+        // `tests/agent_layering_census.rs` pins.
+
+        // And the coding resume path refuses it too — the `cwd` backstop covers
+        // the same crash window on the resume door.
+        let err = env
+            .manager
+            .resume_session("orphaned_mail_row", workspace.clone(), &env.sink)
+            .await
+            .expect_err("an unmarked mail-workspace row must not resume as coding");
+        assert!(err.to_string().to_ascii_lowercase().contains("mail"));
     }
 }

@@ -1,7 +1,9 @@
-//! The desktop's HOST TOOLS — the nine board / artifact / Session / Search verbs
-//! (ADR 0102 / issue #183 D1's seven, plus `mark_done`, plus `specstream_search`).
+//! The desktop's HOST TOOLS — the seventeen verbs the desktop owns: the nine
+//! board / artifact / Session / Search verbs (ADR 0102 / issue #183 D1's seven, plus
+//! `mark_done`, plus `specstream_search`), plus the eight Mail / Space-context verbs
+//! of ADR 0129 / ADR 0130.
 //!
-//! # What a host tool is, and why these nine are the ones
+//! # What a host tool is, and why these seventeen are the ones
 //!
 //! ADR 0102's rule: a tool whose substance acts on HOST state is a host tool; a tool
 //! whose substance the engine already confines (`bash` on the Space's files under the
@@ -15,6 +17,13 @@
 //! Search provider — and it is the second tenant that makes "the board verb is the
 //! only tenant" false, which is exactly what ADR 0121 predicted and what `CONTEXT.md`
 //! says to amend when it happens.
+//!
+//! The other eight are Mail Mode: six draft-only Mail verbs (ADR 0129 — their
+//! substance is `MailService`, the Supervisor's second SQLite store and its only
+//! network egress, so none of them can be engine-side) and two Tier-2 Space-context
+//! verbs (`list_spaces_context`, `link_mail_to_space`). They join the same dispatch
+//! and the same envelope hop; what they do NOT join is the byte-identity rule
+//! `specs.rs` records, since no 0.7.0 Session ever saw any of the eight.
 //!
 //! # The ownership move this module is
 //!
@@ -37,22 +46,24 @@
 //! process of the SAME binary — so no desktop type crosses the boundary and ADR
 //! 0091's "the desktop drives; the crate never pulls" holds verbatim.
 //!
-//! # The model's surface: the same 26 names, plus two
+//! # The model's surface: the same 26 names, plus ten
 //!
 //! The 26 names a Session was advertised at 0.7.0 are the SAME 26 and their owners
 //! moved underneath; that invariance is what makes "the crate forgets Tasks exist" a
 //! safe claim, and `tests/worker_e2e.rs` re-verifies it against the real rendered
-//! `<tools>` section. `mark_done` and `specstream_search` are the two ADDITIONS — names
-//! no 0.7.0 Session ever saw, appended after the seven, so the composed set is 28.
-//! Neither one can be spelled like an engine verb: `host_entries` DROPS a host spec
-//! whose name `tool_specs()` already carries, and `web_search` in particular is one of
-//! the crate's 19, which is why the desktop's Search verb is `specstream_search`.
+//! `<tools>` section. The ten verbs this repo wrote — `mark_done`,
+//! `specstream_search`, the six draft-only Mail verbs, and the two Tier-2 Space
+//! verbs — are the ADDITIONS: names no 0.7.0 Session ever saw, appended after the
+//! seven, so the composed set is 36. None of them can be spelled like an engine verb:
+//! `host_entries` DROPS a host spec whose name `tool_specs()` already carries, and
+//! `web_search` in particular is one of the crate's 19, which is why the desktop's
+//! Search verb is `specstream_search`.
 //!
 //! # Two things this module does NOT do
 //!
 //!   * **It does not decide a host tool's ENABLED-ness.**
-//!     `commands/settings.rs::list_tools` composes this module's nine specs onto the
-//!     crate's 19, so a host tool appears in the Settings checkbox list and can be
+//!     `commands/settings.rs::list_tools` composes this module's seventeen specs onto
+//!     the crate's 19, so a host tool appears in the Settings checkbox list and can be
 //!     disabled through `enabled_tools` — ADR 0102 §2.3's second read site, closed by
 //!     D2. What is still NOT this module's business is the FILTER itself: `narrow`
 //!     (the engine's agent-definition frontmatter path) still tests membership against
@@ -73,10 +84,12 @@ mod specs;
 #[cfg(test)]
 mod tests;
 
-/// The nine host `ToolSpec`s — the desktop's half of the advertised tool surface.
+/// The seventeen host `ToolSpec`s — the desktop's half of the advertised tool surface.
 ///
 /// This is what rides `StartEnv::host_tools` on every Session's envelope, and the
-/// engine composes it onto its own 19 built-ins.
+/// engine composes it onto its own 19 built-ins: nine core verbs (seven board /
+/// artifact, `mark_done`, `specstream_search`) plus the eight Mail / Space-context
+/// verbs of ADR 0129 / ADR 0130.
 ///
 /// `pub` rather than `pub(crate)` for ONE reason outside the crate: an integration
 /// test that drives a real Worker has to build the SAME envelope production builds,

@@ -1,6 +1,7 @@
 //! Provider-agnostic email domain types, error vocabulary, and provider seam.
 
 pub mod ai_actions;
+mod archimedes_sessions;
 pub mod auth;
 mod blobs;
 pub mod classify;
@@ -15,6 +16,7 @@ pub mod sync;
 #[cfg(test)]
 mod tests;
 pub mod types;
+pub mod workspace;
 
 pub use error::MailError;
 pub use provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};

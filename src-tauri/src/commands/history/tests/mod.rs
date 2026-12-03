@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use crate::agent::errors::HistoryError;
 use crate::commands::history::{
-    history_call, history_page, load_history_core, reorder_session_rows, session_recency_rows,
-    HistoryPage,
+    history_call, history_page, load_history_core, reorder_session_rows, session_recency_core,
+    session_recency_rows, HistoryPage,
 };
 use crate::storage::{Db, DbError};
 use crate::types::SessionInfo;
@@ -486,4 +486,133 @@ fn history_call_maps_a_dead_closure_to_a_history_error_and_keeps_the_db_kinds() 
     );
 }
 
+/// The behaviour pin for [`session_recency_core`]: the rows it answers are the
+/// rows [`session_recency_rows`] answers for the same database, even though the
+/// read (and the mail-sidecar read against `mail.db`) now run on a
+/// `spawn_blocking` worker instead of inline on the async worker. Moving the call
+/// changes WHERE the query runs and nothing else — the same discipline
+/// `load_history_core_answers_the_page_history_page_does` states.
+///
+/// `mail: None` is the case asserted here, and it is the case worth a pin: no
+/// `MailService` is wired in this fixture, so the exclusion must be EMPTY rather
+/// than an error, and every non-subagent row must still come back. A version that
+/// treated a missing mail service as "exclude everything" would return an empty
+/// recency map and the frontend would order every Space by nothing.
+#[tokio::test]
+async fn session_recency_core_answers_the_rows_session_recency_rows_does() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("history-recency-core-test-", "db");
+    let db = Arc::new(Db::open(&dir.join("t.db")).expect("db should open"));
+    for id in ["sess-a", "sess-b"] {
+        db.record_session(&SessionInfo {
+            session_id: id.to_string(),
+            cwd: std::path::PathBuf::from("/tmp"),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("record session");
+    }
+
+    let inline = session_recency_rows(&db).expect("inline recency read");
+    let offloaded = session_recency_core(db.clone(), None)
+        .await
+        .expect("the offloaded read answers");
+    let ids: Vec<String> = offloaded.iter().map(|r| r.session_id.clone()).collect();
+    assert_eq!(
+        ids,
+        inline
+            .iter()
+            .map(|r| r.session_id.clone())
+            .collect::<Vec<_>>(),
+        "the pool read must answer the same rows in the same order"
+    );
+    assert_eq!(ids.len(), 2, "a missing MailService excludes nothing");
+}
+
 mod triggers;
+
+/// The `session_recency` half of ADR 0130's crash-window backstop.
+///
+/// `mail_sidecar_session_ids()` is the primary marker, and it is written by
+/// `record_mail_session` — a SECOND database, after the Worker session has already
+/// been established and its `sessions` row written. A crash in that window leaves a
+/// Mail Session with no marker, so `session_recency_core` also drops any row whose
+/// `cwd` IS the mail workspace. This is the same assertion `agent/session/
+/// mail_session.rs` makes of `list_sessions`, and it lives HERE because the recency
+/// read is owned here: the two must agree, since the frontend keys the sidebar off
+/// one list and the ordering off the other.
+///
+/// It also pins the negative: a row in an ordinary folder survives, so the backstop
+/// is a mail-workspace test and not a "hide everything the marker missed".
+#[tokio::test]
+async fn session_recency_drops_a_mail_workspace_row_that_has_no_sidecar_marker() {
+    use crate::mail::auth::FileSecretStore;
+    use crate::mail::db::MailDb;
+    use crate::mail::MailService;
+
+    let dir = crate::test_support::ScratchDir::in_env_temp("history-recency-mail-", "db");
+    let db = Arc::new(Db::open(&dir.join("archimedes.db")).expect("db"));
+    let sink: Arc<dyn crate::agent::EventSink> = Arc::new(NoopSink);
+    let mail = Arc::new(MailService::with_components(
+        Arc::new(MailDb::open(&dir.join("mail.db")).expect("mail db")),
+        Arc::new(FileSecretStore::new(dir.join("auth.json"))),
+        dir.join("blobs"),
+        dir.join("mail-workspace"),
+        sink,
+        reqwest::Client::new(),
+    ));
+    let workspace = mail.canonical_mail_workspace().expect("workspace created");
+
+    let record = |id: &str, cwd: std::path::PathBuf| {
+        db.record_session(&SessionInfo {
+            session_id: id.to_string(),
+            cwd,
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("record session");
+    };
+    record("orphaned_mail_row", workspace.clone());
+    record(
+        "ordinary_coding_row",
+        std::fs::canonicalize(&dir).expect("dir canonical"),
+    );
+
+    // The premise: no marker, so the id-set filter alone would let it through.
+    assert!(
+        !mail
+            .mail_sidecar_session_ids()
+            .expect("marker set")
+            .contains("orphaned_mail_row"),
+        "the fixture must model the crash window, not the normal path"
+    );
+
+    let ids: Vec<String> = session_recency_core(db.clone(), Some(mail.clone()))
+        .await
+        .expect("recency core")
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    assert!(
+        !ids.contains(&"orphaned_mail_row".to_string()),
+        "a mail-workspace row with no marker must still be dropped: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"ordinary_coding_row".to_string()),
+        "the backstop is a mail-workspace test, not a blanket hide: {ids:?}"
+    );
+}
+
+struct NoopSink;
+impl crate::agent::EventSink for NoopSink {
+    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+}

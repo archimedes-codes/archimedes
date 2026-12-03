@@ -388,11 +388,12 @@ mod tests {
             .map(|s| s.session_id)
             .collect();
         let excluded = mail.mail_sidecar_session_ids().unwrap();
-        let recency_ids: HashSet<String> = session_recency_rows_filtered(&db, &excluded)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.session_id)
-            .collect();
+        let recency_ids: HashSet<String> =
+            session_recency_rows_filtered(&db, &excluded, Some(mail.as_ref()))
+                .unwrap()
+                .into_iter()
+                .map(|r| r.session_id)
+                .collect();
         assert_eq!(listed_ids, recency_ids);
         assert!(listed_ids.contains(&coding.session_id));
         assert!(!listed_ids.contains(&mail_sess.session_id));

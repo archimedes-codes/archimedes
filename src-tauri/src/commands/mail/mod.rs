@@ -10,3 +10,6 @@ pub mod accounts;
 pub mod ai;
 pub mod links;
 pub mod messages;
+
+#[cfg(test)]
+mod tests;

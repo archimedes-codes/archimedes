@@ -53,12 +53,26 @@ impl SessionManager {
     ) -> Result<(String, String), SessionError> {
         let catalog = self.effective_catalog(None, true).await;
         let settings = load_settings(&self.config_dir);
-        let model = match model_override.map(str::trim).filter(|k| !k.is_empty()) {
+        // LAZY fallback. The eager form of this line
+        // (`unwrap_or(resolve_native_model(…)?)`) EVALUATES its argument before
+        // choosing, and that argument carries a `?` — so a caller that named a
+        // perfectly good `model_override` still paid the default resolution, and
+        // failed with "no models available for the native session" whenever the
+        // catalog has no default and no selectable model. A Mail quick action that
+        // asked for an explicit model id is the case: the requested model EXISTS and
+        // the call died on an unrelated absence. `map_or_else` evaluates the
+        // fallback only when the override genuinely did not resolve, which keeps the
+        // documented fallback behaviour and drops the spurious failure.
+        let requested = model_override.map(str::trim).filter(|k| !k.is_empty());
+        let model = match requested {
             Some(key) => resolve_composed_model(&catalog, key)
                 .or_else(|| catalog.models.iter().find(|m| m.id == key).cloned())
-                .unwrap_or(resolve_native_model(&catalog, &settings.default_model)?),
-            None => resolve_native_model(&catalog, &settings.default_model)?,
-        };
+                .map_or_else(
+                    || resolve_native_model(&catalog, &settings.default_model),
+                    Ok,
+                ),
+            None => resolve_native_model(&catalog, &settings.default_model),
+        }?;
         let model_label = ModelKey::from(&model).to_string();
         if model.api_key.is_empty() {
             return Err(SessionError::Command {
@@ -96,30 +110,41 @@ impl SessionManager {
         };
 
         let provider = (self.provider_factory)(&model);
-        let mut stream = provider
-            .complete(&request)
-            .await
-            .map_err(|e| SessionError::Command {
-                error: e.to_string(),
-            })?;
-
-        let mut text = String::new();
-        let drained = tokio::time::timeout(timeout, async {
-            while let Some(event) = stream.next().await {
-                match event {
-                    ProviderEvent::TextDelta(delta) => text.push_str(&delta),
-                    ProviderEvent::Done(finish) => return Ok(finish),
-                    ProviderEvent::Error(e) => {
+        // The `timeout` bounds the WHOLE round trip, connection included. It used
+        // to start AFTER `provider.complete(&request).await` returned, so the one
+        // phase with a real network handshake in it — opening the stream — was the
+        // only phase with no deadline. A provider that accepts the TCP connection
+        // and then never sends response headers parked the caller indefinitely,
+        // and the documented `timeout` never applied to it. `text` lives inside the
+        // block because a caller that gets a deadline error gets no text back, and
+        // the successful path is the only one that needs it.
+        let (text, drained) = tokio::time::timeout(timeout, async {
+            let mut stream =
+                provider
+                    .complete(&request)
+                    .await
+                    .map_err(|e| SessionError::Command {
+                        error: e.to_string(),
+                    })?;
+            let mut text = String::new();
+            let finish = loop {
+                match stream.next().await {
+                    Some(ProviderEvent::TextDelta(delta)) => text.push_str(&delta),
+                    Some(ProviderEvent::Done(finish)) => break finish,
+                    Some(ProviderEvent::Error(e)) => {
                         return Err(SessionError::Command {
                             error: e.to_string(),
                         });
                     }
-                    _ => {}
+                    Some(_) => {}
+                    None => {
+                        return Err(SessionError::Command {
+                            error: "single-turn stream ended without a finish_reason".to_string(),
+                        })
+                    }
                 }
-            }
-            Err(SessionError::Command {
-                error: "single-turn stream ended without a finish_reason".to_string(),
-            })
+            };
+            Ok::<_, SessionError>((text, finish))
         })
         .await
         .map_err(|_| SessionError::Command {
@@ -129,6 +154,22 @@ impl SessionManager {
         if drained == FinishReason::Error {
             return Err(SessionError::Command {
                 error: "single-turn provider finished with error".to_string(),
+            });
+        }
+        // A `Length` finish means the assistant message was CUT OFF mid-reply, and
+        // every caller of this helper parses the text it gets back as a complete
+        // JSON object (a triage label, a translation, a draft body). Returning the
+        // clipped text would make the caller report a confidently wrong answer —
+        // a half-written JSON payload either fails to parse or, worse, parses as a
+        // truncated value. So truncation is an error, stated as truncation.
+        if drained == FinishReason::Length {
+            return Err(SessionError::Command {
+                error: format!(
+                    "single-turn response was truncated at the model's output limit after \
+                     {} bytes (model `{model_label}`) — the reply is incomplete and was \
+                     not returned; retry with a shorter prompt or a larger-output model",
+                    text.len()
+                ),
             });
         }
 
@@ -153,6 +194,9 @@ mod tests {
     struct ScriptedProvider {
         chunks: Vec<ProviderEvent>,
         delay: Option<Duration>,
+        /// Stalls BEFORE the stream is returned, which is the phase the timeout
+        /// used not to cover (opening the connection).
+        connect_delay: Option<Duration>,
         seen: Arc<Mutex<Vec<ModelRequest>>>,
     }
 
@@ -165,6 +209,9 @@ mod tests {
             self.seen.lock().unwrap().push(req.clone());
             let chunks = self.chunks.clone();
             let delay = self.delay;
+            if let Some(connect) = self.connect_delay {
+                tokio::time::sleep(connect).await;
+            }
             let s = stream::unfold(
                 (chunks.into_iter(), delay),
                 |(mut iter, delay)| async move {
@@ -175,6 +222,22 @@ mod tests {
                 },
             );
             Ok(Box::pin(s))
+        }
+    }
+
+    /// One-line constructor so adding a field to the fixture is a one-line edit
+    /// at the call sites.
+    fn scripted(
+        chunks: Vec<ProviderEvent>,
+        delay: Option<Duration>,
+        connect_delay: Option<Duration>,
+        seen: Arc<Mutex<Vec<ModelRequest>>>,
+    ) -> ScriptedProvider {
+        ScriptedProvider {
+            chunks,
+            delay,
+            connect_delay,
+            seen,
         }
     }
 
@@ -208,15 +271,16 @@ mod tests {
         let mut sm = SessionManager::new(dir.path().to_path_buf());
         sm.set_catalog(two_model_catalog());
         sm.set_provider_factory(move |_m: &Model| {
-            Box::new(ScriptedProvider {
-                chunks: vec![
+            Box::new(scripted(
+                vec![
                     ProviderEvent::TextDelta("{\"ok\":".into()),
                     ProviderEvent::TextDelta("true}".into()),
                     ProviderEvent::Done(FinishReason::Stop),
                 ],
-                delay: None,
-                seen: seen_clone.clone(),
-            })
+                None,
+                None,
+                seen_clone.clone(),
+            ))
         });
 
         let (text, model_used) = sm
@@ -253,11 +317,12 @@ mod tests {
         let mut sm = SessionManager::new(dir.path().to_path_buf());
         sm.set_catalog(two_model_catalog());
         sm.set_provider_factory(move |_m: &Model| {
-            Box::new(ScriptedProvider {
-                chunks: vec![ProviderEvent::Done(FinishReason::Stop)],
-                delay: Some(Duration::from_millis(250)),
-                seen: seen_clone.clone(),
-            })
+            Box::new(scripted(
+                vec![ProviderEvent::Done(FinishReason::Stop)],
+                Some(Duration::from_millis(250)),
+                None,
+                seen_clone.clone(),
+            ))
         });
 
         let err = sm
@@ -270,18 +335,132 @@ mod tests {
         let mut sm2 = SessionManager::new(dir.path().to_path_buf());
         sm2.set_catalog(two_model_catalog());
         sm2.set_provider_factory(move |_m: &Model| {
-            Box::new(ScriptedProvider {
-                chunks: vec![ProviderEvent::Error(ProviderError::Fatal(
+            Box::new(scripted(
+                vec![ProviderEvent::Error(ProviderError::Fatal(
                     "upstream 502".into(),
                 ))],
-                delay: None,
-                seen: seen2.clone(),
-            })
+                None,
+                None,
+                seen2.clone(),
+            ))
         });
         let err2 = sm2
             .run_single_turn("sys", "user", None, "err", Duration::from_secs(5))
             .await
             .expect_err("provider error must surface");
         assert!(err2.to_string().contains("502"));
+    }
+
+    /// A `Length` finish means the reply was CUT OFF, and every caller parses the
+    /// returned text as a complete JSON payload. Returning the clipped text would
+    /// surface a confidently wrong answer, so truncation is an error.
+    #[tokio::test]
+    async fn run_single_turn_rejects_a_length_finish_instead_of_returning_clipped_text() {
+        let dir = TempDir::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut sm = SessionManager::new(dir.path().to_path_buf());
+        sm.set_catalog(two_model_catalog());
+        sm.set_provider_factory(move |_m: &Model| {
+            Box::new(scripted(
+                vec![
+                    ProviderEvent::TextDelta("{\"label\":\"indu".into()),
+                    ProviderEvent::Done(FinishReason::Length),
+                ],
+                None,
+                None,
+                seen.clone(),
+            ))
+        });
+
+        let err = sm
+            .run_single_turn("sys", "user", None, "triage", Duration::from_secs(5))
+            .await
+            .expect_err("a truncated reply must not be returned as if complete");
+        let msg = err.to_string();
+        assert!(msg.contains("truncated"), "unexpected message: {msg}");
+        assert!(msg.contains("output limit"), "unexpected message: {msg}");
+    }
+
+    /// The `timeout` used to start AFTER `complete()` resolved, so the connect
+    /// phase — the one with a real handshake — had no deadline at all and a
+    /// provider that accepted a connection then went silent parked the caller.
+    #[tokio::test]
+    async fn run_single_turn_timeout_covers_the_provider_connect_phase() {
+        let dir = TempDir::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut sm = SessionManager::new(dir.path().to_path_buf());
+        sm.set_catalog(two_model_catalog());
+        sm.set_provider_factory(move |_m: &Model| {
+            Box::new(scripted(
+                vec![ProviderEvent::Done(FinishReason::Stop)],
+                None,
+                Some(Duration::from_millis(400)),
+                seen.clone(),
+            ))
+        });
+
+        let err = sm
+            .run_single_turn(
+                "sys",
+                "user",
+                None,
+                "slow-connect",
+                Duration::from_millis(40),
+            )
+            .await
+            .expect_err("a stalled connect must hit the timeout");
+        assert!(
+            err.to_string().to_lowercase().contains("timed out"),
+            "expected a timeout, got: {err}"
+        );
+    }
+
+    /// A `model_override` that DOES resolve must not depend on the default model
+    /// existing. The eager `unwrap_or(resolve_native_model(…)?)` evaluated the
+    /// fallback — a `?` — before choosing, so this call failed on an unrelated
+    /// absence of any selectable default.
+    #[tokio::test]
+    async fn run_single_turn_uses_a_resolved_override_when_no_default_model_exists() {
+        let dir = TempDir::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut catalog = two_model_catalog();
+        // No default, and nothing selectable: `resolve_native_model` fails here.
+        catalog.default_model = None;
+        for model in &mut catalog.models {
+            model.supports_tools = false;
+        }
+        let mut sm = SessionManager::new(dir.path().to_path_buf());
+        sm.set_catalog(catalog);
+        sm.set_provider_factory(move |_m: &Model| {
+            Box::new(scripted(
+                vec![
+                    ProviderEvent::TextDelta("translated".into()),
+                    ProviderEvent::Done(FinishReason::Stop),
+                ],
+                None,
+                None,
+                seen.clone(),
+            ))
+        });
+
+        let (text, model_used) = sm
+            .run_single_turn_with_model_id(
+                "",
+                "payload",
+                Some("fast-translate"),
+                "translate",
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("an explicitly named model must resolve without a default");
+        assert_eq!(text, "translated");
+        assert_eq!(model_used, "fake/fast-translate");
+
+        // And with NO override the same catalog still reports the real problem.
+        let err = sm
+            .run_single_turn("", "payload", None, "translate", Duration::from_secs(5))
+            .await
+            .expect_err("no override and no default is a genuine failure");
+        assert!(err.to_string().contains("no models"), "{err}");
     }
 }

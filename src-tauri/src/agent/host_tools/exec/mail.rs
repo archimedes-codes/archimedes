@@ -30,6 +30,17 @@ const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 50;
 const DEFAULT_ATTACHMENT_MAX_BYTES: u32 = 65_536;
 const MAX_ATTACHMENT_MAX_BYTES: u32 = 262_144;
+/// Hard ceiling on the formatted conversation a single `get_conversation` call
+/// may return. A thread is third-party content of UNBOUNDED size (a long
+/// signature chain, an inline-forwarded history, a base64-in-text body), and
+/// this text travels the Worker IPC frame AND the model's context window, so an
+/// oversized thread must not be able to bloat either. Chosen at 96 KiB: well
+/// above any real thread's readable content, well below the IPC frame the
+/// transcript writer is comfortable with.
+const MAX_CONVERSATION_BYTES: usize = 96 * 1024;
+/// How much of an attacker-supplied label (an attachment filename, a mailbox
+/// name, an extension) a one-line message may echo.
+const MAX_ECHOED_LABEL_BYTES: usize = 120;
 
 impl From<MailError> for HostToolError {
     fn from(e: MailError) -> Self {
@@ -207,6 +218,35 @@ fn wrap_untrusted(content: &str) -> String {
     format!("<untrusted_email_content>\n{escaped}\n</untrusted_email_content>")
 }
 
+/// Neutralize an attacker-chosen SHORT label (an attachment filename, a file
+/// extension, a mailbox name) so it can be echoed in a host-authored line.
+///
+/// Three removals, because three different attacks ride a filename:
+///   * **control characters** (newline, CR, tab, and the Unicode controls)
+///     become a space and runs are collapsed, so a label cannot end the host's
+///     line and start a new one that reads as host-authored;
+///   * **angle brackets are dropped**, so a label can neither open a tag nor
+///     spell a delimiter of its own;
+///   * the result is clipped at [`MAX_ECHOED_LABEL_BYTES`] at a `char` boundary,
+///     so one 4 KB filename cannot pad a tool result.
+///
+/// This helper deliberately does NOT call [`escape_untrusted_delimiter`]: that
+/// helper exists to keep a delimiter harmless INSIDE the wrapper, and dropping
+/// `<` here already makes the needle `</untrusted_email_content` unspellable, so
+/// escaping after it would be logic that cannot fire. Legitimate filenames
+/// survive unchanged: none of the three removals touches an ordinary name.
+fn sanitize_untrusted_label(raw: &str) -> String {
+    let (clipped, _) = truncate_utf8_bytes(raw, MAX_ECHOED_LABEL_BYTES);
+    let flat = clipped
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    flat.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['<', '>'], "")
+}
+
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
     if s.len() <= max_bytes {
         return (s, false);
@@ -308,13 +348,30 @@ pub(super) async fn list_mailboxes(
                     out.push_str("  (no mailboxes synced yet)\n");
                     continue;
                 }
-                for mb in mailboxes {
-                    let role = mb.role.as_deref().unwrap_or("custom");
-                    let _ = writeln!(
-                        out,
-                        "  - {} [id={}, role={}, unseen={}, total={}]",
-                        mb.name, mb.id, role, mb.unread_emails, mb.total_emails
-                    );
+                // A shared Fastmail folder's `name` is set by whoever shared it,
+                // so it is third-party text on the same footing as a subject or
+                // a body: every name is flattened for transport, and the whole
+                // listing is wrapped. Sanitizing alone would leave the wrapper
+                // unescaped for the aggregate, and wrapping alone would let a
+                // name carrying a newline mint a host-authored-looking line.
+                let listing = mailboxes
+                    .iter()
+                    .map(|mb| {
+                        let role = mb.role.as_deref().unwrap_or("custom");
+                        format!(
+                            "  - {} [id={}, role={}, unseen={}, total={}]",
+                            sanitize_untrusted_label(&mb.name),
+                            mb.id,
+                            role,
+                            mb.unread_emails,
+                            mb.total_emails
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                out.push_str("  Mailboxes (names are provider-supplied):\n");
+                for line in wrap_untrusted(&listing).lines() {
+                    let _ = writeln!(out, "  {line}");
                 }
             }
             Ok(out.trim_end().to_string())
@@ -478,7 +535,10 @@ pub(super) async fn get_conversation(
             if !msg.attachments.is_empty() {
                 body.push_str("Attachments:\n");
                 for att in &msg.attachments {
-                    let name = att.name.as_deref().unwrap_or("(unnamed)");
+                    // The name is provider/third-party text (a shared folder's
+                    // attachment carries the sender's filename), so it is
+                    // flattened like every other label here.
+                    let name = sanitize_untrusted_label(att.name.as_deref().unwrap_or("(unnamed)"));
                     let _ = writeln!(
                         body,
                         "  - blob_id={} | name={} | mime={} | size={}",
@@ -491,7 +551,23 @@ pub(super) async fn get_conversation(
             body.push('\n');
         }
 
-        let text = wrap_untrusted(body.trim_end());
+        // The whole formatted thread is third-party of unbounded size, and it
+        // rides the Worker IPC frame AND the model's context window, so the
+        // AGGREGATE gets a ceiling — a per-message cap would still let a
+        // hundred-message thread through. The note is host-authored and sits
+        // OUTSIDE the wrapper, so a truncated thread says so in the desktop's
+        // own voice rather than the sender's.
+        let (clipped, truncated) = truncate_utf8_bytes(body.trim_end(), MAX_CONVERSATION_BYTES);
+        let mut text = wrap_untrusted(clipped);
+        if truncated {
+            let _ = write!(
+                text,
+                "\n\n[truncated: conversation output exceeded the {MAX_CONVERSATION_BYTES} byte \
+                 cap; {}/{} bytes shown. Call `get_conversation` for a narrower conversation.]",
+                clipped.len(),
+                body.trim_end().len()
+            );
+        }
         Ok::<ToolResult, HostToolError>(ToolResult::ok_text(text, None))
     })
     .await
@@ -552,20 +628,36 @@ pub(super) async fn get_message_attachment(
             }
             _ => {
                 let kind_label = if ext.is_empty() { "unknown" } else { &ext };
+                // `name` and `kind_label` are both attacker-chosen (the filename
+                // arrives from the sender, and `ext` is a slice of it), and this
+                // message is a HOST-authored error the model trusts. Flatten both
+                // so a filename cannot inject an instruction line or break the
+                // backtick delimiter it is quoted with.
                 return Err(HostToolError::Invalid {
                     message: format!(
-                        "Binary attachment `{name}` ({total_bytes} bytes, type: {kind_label}) cannot be extracted as text. Supported formats: .txt, .md, .csv, .json, .eml, .pdf."
+                        "Binary attachment `{}` ({total_bytes} bytes, type: {}) cannot be extracted as text. Supported formats: .txt, .md, .csv, .json, .eml, .pdf.",
+                        sanitize_untrusted_label(&name),
+                        sanitize_untrusted_label(kind_label),
                     ),
                 });
             }
         };
 
         let (clipped, truncated) = truncate_utf8_bytes(&extracted, max_bytes);
-        let mut header = format!("Attachment `{name}` ({total_bytes} bytes)");
+        // The attachment's filename and byte size are provider-supplied (the
+        // sender names the file), so the metadata line rides INSIDE the
+        // untrusted wrapper with the bytes it describes rather than sitting
+        // above it as host-authored prose. A sender therefore cannot put text
+        // outside the delimiters, and the wrapper's own closing tag stays the
+        // only unescaped one.
+        let mut metadata = format!(
+            "Attachment `{}` ({total_bytes} bytes)",
+            sanitize_untrusted_label(&name)
+        );
         if truncated {
-            let _ = write!(header, " [truncated to {} bytes]", clipped.len());
+            let _ = write!(metadata, " [truncated to {} bytes]", clipped.len());
         }
-        let text = format!("{header}:\n{}", wrap_untrusted(clipped));
+        let text = wrap_untrusted(&format!("{metadata}:\n{clipped}"));
         Ok::<ToolResult, HostToolError>(ToolResult::ok_text(text, None))
     })
     .await

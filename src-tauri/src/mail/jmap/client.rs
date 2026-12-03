@@ -34,8 +34,82 @@ pub(super) fn reference(call_id: &str, name: &str, path: &str) -> Value {
     json!({ "resultOf": call_id, "name": name, "path": path })
 }
 
+/// The HOST-AUTHORED key [`annotate_method_errors`] stamps on an `error`
+/// response's arguments. Underscore-prefixed because it is not a JMAP property and
+/// must never be mistaken for one; [`response_args`] is its only reader.
+pub(super) const METHOD_KEY: &str = "_method";
+
+/// Stamp each `error` response with the name of the method that produced it.
+///
+/// WHY THIS IS HERE AND NOT IN `response_args`: RFC 8620 §3.6.2 shapes a
+/// method-level error as `["error", { "type": … }, callId]` — the METHOD NAME is
+/// absent from it and exists only in the matching request entry. This function is
+/// therefore the only point in the client where both halves are in scope. Without
+/// it a method failure can only be reported as its bare type, and every user of
+/// Mail Mode sees `mail protocol error: invalidArguments` — a string that names
+/// nothing, because one sync issues `Mailbox/get`, `Email/query`, `Email/get`,
+/// `Mailbox/changes`, `Thread/changes` and `Email/changes`, all of which produce
+/// that exact error for six different reasons.
+///
+/// Success responses are returned UNTOUCHED (they are handed to the parsers, which
+/// must see exactly what the server sent), and an error whose `callId` matches no
+/// request is left unstamped rather than guessed at.
+fn annotate_method_errors(calls: &[Value], mut responses: Vec<Value>) -> Vec<Value> {
+    for resp in &mut responses {
+        if resp[0] != "error" {
+            continue;
+        }
+        let Some(name) = calls
+            .iter()
+            .find(|c| c[2] == resp[2])
+            .and_then(|c| c[0].as_str())
+        else {
+            continue;
+        };
+        if let Some(args) = resp[1].as_object_mut() {
+            args.insert(METHOD_KEY.to_string(), json!(name));
+        }
+    }
+    responses
+}
+
+/// Write one line per method-level error to the debug log, WITH the arguments that
+/// produced it.
+///
+/// `ARCHIMEDES_DEBUG=1` is the only way to see a JMAP failure's arguments today:
+/// the `MailError` that reaches the UI carries the type and description, and
+/// `invalidArguments` with a description like "limit must be > 0" is only
+/// actionable if you know which arguments were sent. This is the seam that records
+/// them. A success response formats NOTHING — the `format!` sits inside the loop
+/// over error responses — so the normal path is one iterator scan; and when logging
+/// is disabled `debuglog::log` is a cached no-op that drops the line, a cost paid
+/// only on a call that has already failed.
+///
+/// The arguments are the REQUEST side, deliberately: they are ids, state strings,
+/// filters and limits — never message bodies — and they are what a fix needs.
+/// `truncate_line` inside `debuglog` bounds the line at 2 KB.
+fn log_method_errors(calls: &[Value], responses: &[Value]) {
+    for resp in responses.iter().filter(|r| r[0] == "error") {
+        let call = calls.iter().find(|c| c[2] == resp[2]);
+        let name = call
+            .and_then(|c| c[0].as_str())
+            .or_else(|| resp[1][METHOD_KEY].as_str())
+            .unwrap_or("<unknown method>");
+        let args = call.map(|c| c[1].clone()).unwrap_or(Value::Null);
+        crate::agent::debuglog::log(&format!(
+            "jmap method error: {name} -> {} | sent: {args}",
+            resp[1]["type"].as_str().unwrap_or("unknown")
+        ));
+    }
+}
+
 /// Arguments of the response to `call_id`; a JMAP `error` response becomes
 /// `MailError::Protocol`.
+///
+/// The message is `method: type description`, because all three parts are needed
+/// to act on the failure: the method says which request broke, the type is the
+/// machine-readable code, and the description is optional (RFC 8620 says it
+/// `MAY` be present), so it is appended only when the server bothered to send one.
 pub(super) fn response_args<'a>(resps: &'a [Value], call_id: &str) -> Result<&'a Value, MailError> {
     let r = resps
         .iter()
@@ -44,7 +118,15 @@ pub(super) fn response_args<'a>(resps: &'a [Value], call_id: &str) -> Result<&'a
     if r[0] == "error" {
         let t = r[1]["type"].as_str().unwrap_or("unknown");
         let d = r[1]["description"].as_str().unwrap_or("");
-        return Err(MailError::Protocol(format!("{t} {d}").trim().to_string()));
+        let m = r[1][METHOD_KEY].as_str().unwrap_or("");
+        let head = if m.is_empty() {
+            t.to_string()
+        } else {
+            format!("{m}: {t}")
+        };
+        return Err(MailError::Protocol(
+            format!("{head} {d}").trim().to_string(),
+        ));
     }
     Ok(&r[1])
 }
@@ -202,10 +284,13 @@ impl JmapClient {
             .send_authed(|c, t| c.post(&self.session.api_url).bearer_auth(t).json(&body))
             .await?;
         let v: Value = resp.json().await.map_err(net)?;
-        v["methodResponses"]
+        let responses = v["methodResponses"]
             .as_array()
             .cloned()
-            .ok_or_else(|| MailError::Protocol("response lacks methodResponses".into()))
+            .ok_or_else(|| MailError::Protocol("response lacks methodResponses".into()))?;
+        let responses = annotate_method_errors(&method_calls, responses);
+        log_method_errors(&method_calls, &responses);
+        Ok(responses)
     }
 
     /// `call_jmap` with the mail capability.
@@ -495,6 +580,167 @@ mod tests {
             .unwrap();
         assert_eq!(r[0][1]["a"], 1);
         assert_eq!(tokens.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    /// A method-level error must name THE METHOD, not just its type.
+    ///
+    /// A JMAP `error` response carries only a `type` and the CALL ID — the method
+    /// name exists solely in the request — so a client that formats the response
+    /// alone can only ever report the bare word `invalidArguments`. That is the
+    /// whole story a user sees in the UI ("mail protocol error: invalidArguments")
+    /// and it identifies nothing: this client issues `Email/get`, `Email/query`,
+    /// `Mailbox/changes`, `Thread/changes` and `Email/changes` in one sync, and all
+    /// five can produce that error for five different reasons.
+    ///
+    /// The name is recovered from the request in `call_jmap`, the only place both
+    /// halves are in scope, and asserted here through a real `mail_call` +
+    /// `response_args` round trip rather than a unit test of the formatter.
+    #[tokio::test]
+    async fn method_error_names_the_failing_method_and_its_description() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .respond_with(api_ok(json!([
+                ["Mailbox/get", {"state": "m1", "list": []}, "c0"],
+                ["error", {"type": "invalidArguments", "description": "bad limit"}, "c1"]
+            ])))
+            .mount(&server)
+            .await;
+        let r = c
+            .mail_call(vec![
+                method("Mailbox/get", json!({"accountId": "u1"}), "c0"),
+                method("Email/query", json!({"accountId": "u1", "limit": 0}), "c1"),
+            ])
+            .await
+            .unwrap();
+        let err = response_args(&r, "c1").expect_err("an error response is an error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Email/query"),
+            "the failing method must be named, got: {msg}"
+        );
+        assert!(msg.contains("invalidArguments"), "type lost: {msg}");
+        assert!(msg.contains("bad limit"), "description lost: {msg}");
+        assert_eq!(err.kind(), "protocol");
+    }
+
+    /// The description is optional (RFC 8620 §3.6.2 says `description` MAY be
+    /// present), and the method name must survive its absence — otherwise the
+    /// common case still reads as one bare word.
+    #[tokio::test]
+    async fn method_error_without_description_still_names_the_method() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .respond_with(api_ok(json!([
+                ["error", {"type": "invalidArguments"}, "c1"]
+            ])))
+            .mount(&server)
+            .await;
+        let r = c
+            .mail_call(vec![method("Email/get", json!({"accountId": "u1"}), "c1")])
+            .await
+            .unwrap();
+        let msg = response_args(&r, "c1").expect_err("error").to_string();
+        assert!(msg.contains("Email/get"), "method lost: {msg}");
+        assert!(msg.contains("invalidArguments"), "type lost: {msg}");
+        assert!(
+            !msg.ends_with(' '),
+            "a missing description must not leave trailing space: {msg:?}"
+        );
+    }
+
+    /// Annotating errors must not disturb the SUCCESS path or the tolerated
+    /// `cannotCalculateChanges` arm, which `sync_changes` detects by reading
+    /// `["type"]` off the raw response array.
+    #[tokio::test]
+    async fn error_annotation_leaves_success_responses_and_error_types_untouched() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .respond_with(api_ok(json!([
+                ["Mailbox/get", {"state": "m1", "list": []}, "c0"],
+                ["error", {"type": "cannotCalculateChanges"}, "c6"]
+            ])))
+            .mount(&server)
+            .await;
+        let r = c
+            .mail_call(vec![
+                method("Mailbox/get", json!({"accountId": "u1"}), "c0"),
+                method("Email/changes", json!({"accountId": "u1"}), "c6"),
+            ])
+            .await
+            .unwrap();
+        // Success payload is byte-for-byte what the server sent.
+        assert_eq!(response_args(&r, "c0").unwrap()["state"], "m1");
+        assert_eq!(response_args(&r, "c0").unwrap()["list"], json!([]));
+        // The tolerated arm still matches on `type`.
+        assert_eq!(r[1][0], "error");
+        assert_eq!(r[1][1]["type"], "cannotCalculateChanges");
+    }
+
+    /// The failing call's ARGUMENTS reach the debug log.
+    ///
+    /// `ARCHIMEDES_DEBUG=1` is the only way to see what was sent, and
+    /// `invalidArguments` is only actionable with that half — "limit must be > 0"
+    /// means nothing unless you can see the `limit` that was sent. Uses the
+    /// `debuglog::init` + own-scratch-dir + disable-on-exit shape
+    /// (`commands/sessions.rs`, `agent/provider_auth/refresh.rs`) so the assertion
+    /// never reads a sibling test's lines, and the global is restored even when an
+    /// assertion panics.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn method_error_logs_the_method_and_the_arguments_sent() {
+        use crate::agent::debuglog;
+
+        struct DisableDebuglogOnExit;
+        impl Drop for DisableDebuglogOnExit {
+            fn drop(&mut self) {
+                debuglog::init(false, None);
+            }
+        }
+
+        let _lock = crate::test_support::env_lock();
+        let log_dir = crate::test_support::ScratchDir::in_env_temp("jmap-log-test-", "log");
+        let _disable = DisableDebuglogOnExit;
+        debuglog::init(true, Some(log_dir.to_path_buf()));
+
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .respond_with(api_ok(json!([
+                ["error", {"type": "invalidArguments"}, "c1"]
+            ])))
+            .mount(&server)
+            .await;
+        let r = c
+            .mail_call(vec![method(
+                "Email/query",
+                json!({ "accountId": "u1", "limit": 0 }),
+                "c1",
+            )])
+            .await
+            .unwrap();
+        response_args(&r, "c1").expect_err("the fixture is an error");
+
+        let text = std::fs::read_to_string(log_dir.join("supervisor.log"))
+            .expect("the debug log must be written when enabled");
+        assert!(
+            text.contains("Email/query"),
+            "the method name must be greppable: {text}"
+        );
+        assert!(
+            text.contains("invalidArguments"),
+            "the error type must be logged: {text}"
+        );
+        assert!(
+            text.contains(r#""limit":0"#),
+            "the arguments that caused it must be logged: {text}"
+        );
     }
 
     #[tokio::test]
