@@ -3,6 +3,7 @@ import { render, fireEvent, screen } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { startSession } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useAppMode } from "../store/appMode";
 import {
   getNewSpaceDialogOpen,
   setNewSpaceDialogOpen,
@@ -87,6 +88,7 @@ beforeEach(() => {
   // The dialog flag is MODULE-scoped: it outlives every case. A leaked `true`
   // would make the next case's `getNewSpaceDialogOpen()` assertion pass for the
   // wrong reason.
+  useAppMode.setState(useAppMode.getInitialState(), true);
   setNewSpaceDialogOpen(false);
   vi.clearAllMocks();
 });
@@ -212,5 +214,34 @@ describe("useAppShortcuts (the ⌘N / ⌘O chord, app-wide)", () => {
       false,
     );
     expect(getNewSpaceDialogOpen()).toBe(true);
+  });
+
+  it("⌘N and ⌘O are ignored in mail mode", async () => {
+    useAppMode.getState().setMode("mail");
+    renderHost(createElement("textarea", { "data-testid": TARGET }));
+    const target = screen.getByTestId(TARGET);
+
+    expect(fireEvent.keyDown(target, { key: "n", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(target, { key: "o", ctrlKey: true })).toBe(true);
+    await vi.waitFor(() => expect(mockedStartSession).not.toHaveBeenCalled());
+    expect(getNewSpaceDialogOpen()).toBe(false);
+  });
+
+  it("⌘J toggles mailSidecarOpen in mail mode and is ignored in spaces mode", () => {
+    renderHost(createElement("textarea", { "data-testid": TARGET }));
+    const target = screen.getByTestId(TARGET);
+
+    // Ignored in spaces mode.
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(fireEvent.keyDown(target, { key: "j", metaKey: true })).toBe(true);
+    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
+
+    // Toggles in mail mode.
+    useAppMode.getState().setMode("mail");
+    expect(fireEvent.keyDown(target, { key: "j", metaKey: true })).toBe(false);
+    expect(useAppMode.getState().mailSidecarOpen).toBe(true);
+
+    expect(fireEvent.keyDown(target, { key: "j", ctrlKey: true })).toBe(false);
+    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
   });
 });

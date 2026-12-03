@@ -8,6 +8,7 @@ import { usePermissions } from "../store/permissions";
 import { useTasks } from "../store/tasks";
 import { useWorkflows } from "../store/workflows";
 import { useOnboarding } from "../store/onboarding";
+import { useAppMode } from "../store/appMode";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -81,6 +82,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useTasks,
   useWorkflows,
   useOnboarding,
+  useAppMode,
 ];
 
 /**

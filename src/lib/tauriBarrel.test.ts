@@ -1230,6 +1230,9 @@ describe("the scanner actually reads the tree", () => {
     // 80 -> 81 for `components/onboarding/OnboardingFlow.test.tsx`.
     // 81 -> 82 for `components/settings/SkillsSection.test.tsx`.
     // 82 -> 83 for `components/SubagentWorkspace.test.tsx`.
+    // 83 -> 83 (net 0): added `App.mail.test.tsx` (+1/+1) and dropped the unused
+    // barrel mock from `components/SpacesList.updateDot.test.tsx` (-1/-1) when the
+    // update dot moved onto `ModeSwitcher`.
     expect(mockers).toHaveLength(83);
     expect(
       mockers.filter((f) =>
