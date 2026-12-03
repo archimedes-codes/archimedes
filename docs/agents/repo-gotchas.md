@@ -260,8 +260,12 @@ These are properties of the repo, not of any branch:
   nothing, because the planner and the implementer already share one tree.
   Some files in the directory ARE tracked — `git ls-files docs/roadmap/` returned **2** at
   `11109433` (re-run 2026-12-03; the same 2 in the primary checkout and in this card's fresh worktree,
-  since `git ls-files` reads the index and both trees share it — it is the `--others` forms that differ,
-  see the durability bullet below; the count is a moving number) — so the directory is not uniformly
+  because both checkouts sit at the same commit with nothing staged — **not** because they share an
+  index: each linked worktree has its **own** index file, and `git rev-parse --path-format=absolute
+  --git-dir` names the directory it lives in, which differs per worktree, exactly as `AGENTS.md` says
+  ("share the object store, never the index"); two checkouts agreeing is two indexes built from one
+  commit, and it is the `--others` forms that differ between them — see the durability bullet below; the
+  count is a moving number) — so the directory is not uniformly
   disposable. **Those two are NOT residue and NOT a cleanup target: they are deliberate durable
   follow-ups that were written to outlive the plans that produced them.**
   `frontend-component-extraction-follow-ups.md` was added by `26d0282b`, whose title is literally
