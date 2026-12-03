@@ -1,0 +1,255 @@
+/**
+ * Wire DTOs and event payloads for Mail Mode, mirroring `src-tauri/src/mail/types.rs`
+ * and `src-tauri/src/mail/service.rs` (`#[serde(rename_all = "camelCase")]`).
+ *
+ * Kept in its own domain module beside `types.ts` so `types.ts` stays compact.
+ * Re-exported explicitly by name from `src/lib/tauri.ts` (never `export *`).
+ */
+
+export type ProviderKind = "fastmailJmap";
+
+export type AuthKind = "oauth" | "apiToken";
+
+export type AccountSyncStatus =
+  | "idle"
+  | "syncing"
+  | "error"
+  | "authRequired"
+  | "tempLocked";
+
+export interface MailAccount {
+  id: string;
+  provider: ProviderKind;
+  authKind: AuthKind;
+  email: string;
+  displayName: string | null;
+  jmapAccountId: string | null;
+  status: AccountSyncStatus;
+  lastError: string | null;
+  lastSyncedAt: number | null;
+  credentialBackend: string;
+}
+
+export interface EmailAddress {
+  name: string | null;
+  email: string;
+}
+
+export interface MailIdentity {
+  id: string;
+  accountId: string;
+  name: string;
+  email: string;
+  replyTo: EmailAddress[];
+  textSignature: string;
+  htmlSignature: string;
+  mayDelete: boolean;
+}
+
+export interface Mailbox {
+  id: string;
+  accountId: string;
+  name: string;
+  parentId: string | null;
+  role: string | null;
+  sortOrder: number;
+  totalEmails: number;
+  unreadEmails: number;
+  totalThreads: number;
+  unreadThreads: number;
+}
+
+export type SmartCategory =
+  | "people"
+  | "notifications"
+  | "newsletters"
+  | "invitations";
+
+export interface AuthHeaderResult {
+  spf: string | null;
+  dkim: string | null;
+  dmarc: string | null;
+  raw: string | null;
+}
+
+export interface MailAttachment {
+  blobId: string;
+  partId: string | null;
+  name: string | null;
+  mimeType: string;
+  size: number;
+  cid: string | null;
+  isInline: boolean;
+}
+
+export interface MailMessage {
+  id: string;
+  accountId: string;
+  threadId: string;
+  mailboxIds: string[];
+  from: EmailAddress[];
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  replyTo: EmailAddress[];
+  subject: string;
+  receivedAt: number;
+  sentAt: number | null;
+  preview: string;
+  textBody: string | null;
+  htmlBodySanitized: string | null;
+  hasRemoteImages: boolean;
+  isSeen: boolean;
+  isFlagged: boolean;
+  isDraft: boolean;
+  smartCategory: SmartCategory;
+  authResults: AuthHeaderResult | null;
+  listUnsubscribe: string | null;
+  attachments: MailAttachment[];
+}
+
+export type MailSpaceLinkState = "suggested" | "confirmed" | "dismissed";
+
+export type MailSpaceLinkSource = "rule" | "heuristic" | "agent" | "manual";
+
+export interface MailSpaceLink {
+  id: string;
+  accountId: string;
+  threadId: string;
+  spacePath: string;
+  taskId: string | null;
+  state: MailSpaceLinkState;
+  source: MailSpaceLinkSource;
+  reason: string;
+  confidence: number;
+  updatedAtMs: number;
+}
+
+export interface SpaceMailRule {
+  id: string;
+  spacePath: string;
+  patternType: string;
+  pattern: string;
+  createdAtMs: number;
+}
+
+export interface MailThreadSummary {
+  id: string;
+  accountId: string;
+  subject: string;
+  snippet: string;
+  participants: EmailAddress[];
+  lastReceivedAt: number;
+  messageCount: number;
+  unreadCount: number;
+  isFlagged: boolean;
+  hasAttachments: boolean;
+  smartCategory: SmartCategory;
+  mailboxIds: string[];
+  spaceLinks: MailSpaceLink[];
+}
+
+export interface MailThreadDetail {
+  summary: MailThreadSummary;
+  messages: MailMessage[];
+}
+
+export interface DraftInput {
+  draftId: string | null;
+  accountId: string;
+  identityId: string | null;
+  inReplyTo: string | null;
+  references: string[];
+  threadId: string | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  textBody: string;
+  htmlBody: string | null;
+  attachmentBlobIds: string[];
+}
+
+export interface SavedDraft {
+  draftEmailId: string;
+  threadId: string;
+}
+
+export type OutboxStatus =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "cancelled"
+  | "failed";
+
+export interface OutboxEntry {
+  id: string;
+  accountId: string;
+  draftEmailId: string;
+  identityId: string;
+  subject: string;
+  toSummary: string;
+  sendAtMs: number;
+  status: OutboxStatus;
+  attempts: number;
+  lastError: string | null;
+  createdAtMs: number;
+}
+
+export type MailMutation =
+  | { kind: "markSeen"; seen: boolean }
+  | { kind: "setFlagged"; flagged: boolean }
+  | { kind: "archive" }
+  | { kind: "moveToMailbox"; mailboxId: string }
+  | { kind: "trash" };
+
+export interface MailSettings {
+  undoSendSecs: number;
+  translationModel: string | null;
+  syncDays: number;
+  maxBootstrapThreads: number;
+  blobCacheMb: number;
+}
+
+export interface DownloadedAttachment {
+  filePath: string;
+  bytes: number[];
+}
+
+export interface MailSyncUpdatedPayload {
+  accountId: string;
+  syncedAt: number;
+  upsertedMessages?: number;
+  destroyedMessages?: number;
+  fullResync?: boolean;
+  mutatedIds?: string[];
+}
+
+export interface MailAccountStatusPayload {
+  accountId: string;
+  status?: AccountSyncStatus;
+  lastError?: string | null;
+  lastSyncedAt?: number | null;
+  account?: MailAccount;
+  disconnected?: boolean;
+}
+
+export interface MailOutboxUpdatedPayload {
+  accountId: string;
+  outboxId: string;
+  status: OutboxStatus;
+  entry: OutboxEntry;
+}
+
+export interface MailDraftReadyPayload {
+  accountId: string;
+  draftEmailId: string;
+  threadId: string;
+  subject: string;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  textBody: string;
+  htmlBody: string | null;
+  identityId: string | null;
+}

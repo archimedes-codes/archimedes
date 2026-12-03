@@ -27,6 +27,12 @@ import type {
   SubagentSessionStartedPayload,
   WindowFrameState,
 } from "./types";
+import type {
+  MailAccountStatusPayload,
+  MailDraftReadyPayload,
+  MailOutboxUpdatedPayload,
+  MailSyncUpdatedPayload,
+} from "./mailTypes";
 
 
 // ---------------------------------------------------------------------------
@@ -154,5 +160,39 @@ export async function listenAttentionAlertClicked(
   return listen<AttentionAlertClickedPayload>(
     IPC_EVENTS.attentionAlertClicked,
     (event) => callback(event.payload),
+  );
+}
+
+export function listenMailSyncUpdated(
+  callback: (payload: MailSyncUpdatedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<MailSyncUpdatedPayload>(IPC_EVENTS.mailSyncUpdated, (event) =>
+    callback(event.payload),
+  );
+}
+
+export function listenMailAccountStatus(
+  callback: (payload: MailAccountStatusPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<MailAccountStatusPayload>(
+    IPC_EVENTS.mailAccountStatus,
+    (event) => callback(event.payload),
+  );
+}
+
+export function listenMailOutboxUpdated(
+  callback: (payload: MailOutboxUpdatedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<MailOutboxUpdatedPayload>(
+    IPC_EVENTS.mailOutboxUpdated,
+    (event) => callback(event.payload),
+  );
+}
+
+export function listenMailDraftReady(
+  callback: (payload: MailDraftReadyPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<MailDraftReadyPayload>(IPC_EVENTS.mailDraftReady, (event) =>
+    callback(event.payload),
   );
 }

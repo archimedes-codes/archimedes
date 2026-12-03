@@ -217,6 +217,37 @@ export type {
   ChainStop,
 } from "./tauri/types";
 
+export type {
+  ProviderKind,
+  AuthKind,
+  AccountSyncStatus,
+  MailAccount,
+  EmailAddress,
+  MailIdentity,
+  Mailbox,
+  SmartCategory,
+  AuthHeaderResult,
+  MailAttachment,
+  MailMessage,
+  MailSpaceLinkState,
+  MailSpaceLinkSource,
+  MailSpaceLink,
+  SpaceMailRule,
+  MailThreadSummary,
+  MailThreadDetail,
+  DraftInput,
+  SavedDraft,
+  OutboxStatus,
+  OutboxEntry,
+  MailMutation,
+  MailSettings,
+  DownloadedAttachment,
+  MailSyncUpdatedPayload,
+  MailAccountStatusPayload,
+  MailOutboxUpdatedPayload,
+  MailDraftReadyPayload,
+} from "./tauri/mailTypes";
+
 export {
   startSession,
   sendPrompt,
@@ -410,6 +441,27 @@ export {
 } from "./tauri/commands/window";
 
 export {
+  mailListAccounts,
+  mailListIdentities,
+  mailConnectFastmailOauth,
+  mailConnectApiToken,
+  mailDisconnectAccount,
+  mailSyncNow,
+  mailGetSettings,
+  mailSaveSettings,
+  mailListMailboxes,
+  mailListThreads,
+  mailGetThread,
+  mailSearch,
+  mailMutateMessages,
+  mailSaveDraft,
+  mailQueueSend,
+  mailCancelSend,
+  mailListOutbox,
+  mailDownloadAttachment,
+} from "./tauri/commands/mail";
+
+export {
   listenSessionUpdate,
   listenSessionClosed,
   listenSessionStalled,
@@ -425,4 +477,8 @@ export {
   // wrapper in this file, and the reason `ipc/events.ts` now counts twelve
   // Tauri names from here rather than eleven.
   listenAttentionAlertClicked,
+  listenMailSyncUpdated,
+  listenMailAccountStatus,
+  listenMailOutboxUpdated,
+  listenMailDraftReady,
 } from "./tauri/events";

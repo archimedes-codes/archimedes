@@ -596,6 +596,58 @@ const TAURI_PUBLIC_API = [
   // Rust `Serialize` type it mirrors rather than as `WorkflowRunRowDto`, on the
   // `SpaceRow` rule the board block states.
   "WorkflowRunRow",
+  // Mail Mode Phase 1 wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  "ProviderKind",
+  "AuthKind",
+  "AccountSyncStatus",
+  "MailAccount",
+  "EmailAddress",
+  "MailIdentity",
+  "Mailbox",
+  "SmartCategory",
+  "AuthHeaderResult",
+  "MailAttachment",
+  "MailMessage",
+  "MailSpaceLinkState",
+  "MailSpaceLinkSource",
+  "MailSpaceLink",
+  "SpaceMailRule",
+  "MailThreadSummary",
+  "MailThreadDetail",
+  "DraftInput",
+  "SavedDraft",
+  "OutboxStatus",
+  "OutboxEntry",
+  "MailMutation",
+  "MailSettings",
+  "DownloadedAttachment",
+  "MailSyncUpdatedPayload",
+  "MailAccountStatusPayload",
+  "MailOutboxUpdatedPayload",
+  "MailDraftReadyPayload",
+  // Mail Mode Phase 1 command wrappers and event listeners (RUNTIME).
+  "mailListAccounts",
+  "mailListIdentities",
+  "mailConnectFastmailOauth",
+  "mailConnectApiToken",
+  "mailDisconnectAccount",
+  "mailSyncNow",
+  "mailGetSettings",
+  "mailSaveSettings",
+  "mailListMailboxes",
+  "mailListThreads",
+  "mailGetThread",
+  "mailSearch",
+  "mailMutateMessages",
+  "mailSaveDraft",
+  "mailQueueSend",
+  "mailCancelSend",
+  "mailListOutbox",
+  "mailDownloadAttachment",
+  "listenMailSyncUpdated",
+  "listenMailAccountStatus",
+  "listenMailOutboxUpdated",
+  "listenMailDraftReady",
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
@@ -786,6 +838,29 @@ const TAURI_RUNTIME_API = [
   // wrapper is a model-facing tool — D1 is the human surface (see
   // `commands::tasks::tests::artifacts::d1_ships_no_model_facing_artifact_verb`).
   "writeArtifact",
+  // Mail Mode Phase 1 command wrappers and event listeners (RUNTIME).
+  "mailListAccounts",
+  "mailListIdentities",
+  "mailConnectFastmailOauth",
+  "mailConnectApiToken",
+  "mailDisconnectAccount",
+  "mailSyncNow",
+  "mailGetSettings",
+  "mailSaveSettings",
+  "mailListMailboxes",
+  "mailListThreads",
+  "mailGetThread",
+  "mailSearch",
+  "mailMutateMessages",
+  "mailSaveDraft",
+  "mailQueueSend",
+  "mailCancelSend",
+  "mailListOutbox",
+  "mailDownloadAttachment",
+  "listenMailSyncUpdated",
+  "listenMailAccountStatus",
+  "listenMailOutboxUpdated",
+  "listenMailDraftReady",
 ];
 
 describe("the scanner actually reads the tree", () => {
@@ -1233,12 +1308,13 @@ describe("the scanner actually reads the tree", () => {
     // 83 -> 83 (net 0): added `App.mail.test.tsx` (+1/+1) and dropped the unused
     // barrel mock from `components/SpacesList.updateDot.test.tsx` (-1/-1) when the
     // update dot moved onto `ModeSwitcher`.
-    expect(mockers).toHaveLength(83);
+    // 83 -> 84 for `src/store/mail.test.ts` (+1/+1, spreads `vi.importActual`).
+    expect(mockers).toHaveLength(84);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(82);
+    ).toBe(83);
   });
 });
 
