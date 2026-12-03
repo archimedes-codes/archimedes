@@ -32,9 +32,10 @@ So **any window with a label the plugin has never seen is shown and focused**, w
 
 That is exactly the `fetch_content` render webview. `agent/web/render.rs` builds it with `.visible(false)` and
 labels it `web-fetch-<request_id>`, where `request_id` is `format!("render-{}", Uuid::new_v4())`
-(`agent/worker/core.rs`). The label is a fresh uuid on every call, so it *always* takes the no-saved-state
+(the `fulcrum-harness` crate's `worker/core.rs` — the version this tree pins is read from
+`src-tauri/Cargo.toml`). The label is a fresh uuid on every call, so it *always* takes the no-saved-state
 branch. The app builds a hidden window and the plugin reveals it mid-fetch, taking focus with it — issue #91.
-It is intermittent for the same reason the render path is: `tools.rs` only escalates to a render webview when
+It is intermittent for the same reason the render path is: the crate's `web/tools.rs` only escalates to a render webview when
 the plain HTTP fetch looks blocked (`extract::looks_blocked` — 403/429/503, or under 80 words).
 
 **Recipe, if you want to see it.** The target must be a real public page answering 403/429/503 or extracting

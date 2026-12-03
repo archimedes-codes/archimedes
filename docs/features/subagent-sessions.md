@@ -635,11 +635,11 @@ named):
 - **`source` is one value on today's transport: two `AskQuestionCard` branches
   are unreachable.** Every
   `interactive-request` the desktop builds carries `"native"`:
-  `ask_flow` (`src-tauri/src/agent/harness/ask.rs`) emits it
+  `ask_flow` (the `fulcrum-harness` crate's `harness/ask.rs`) emits it
   verbatim, and the `sudo_run_flow` core
   (`src-tauri/src/agent/interactive/mod.rs`) is handed it as its `source`
   argument by the `AgentLoop`'s tool dispatch
-  (`src-tauri/src/agent/harness/loop.rs`) — which passes the same literal to
+  (the crate's `harness/loop/tools.rs`, `dispatch_tool`) — which passes the same literal to
   `todo_apply` — for a MAIN session and a Subagent session alike. So the card's
   `source === "main"` anchoring path never fires: nothing anchors, a main `ask`
   included, since `ask_flow` sends `toolCallId: null` too — and that is why the
@@ -704,7 +704,7 @@ named):
   Permission card was unclosable by every emitter, including
   `cleanup_pending_modals`). `track_modal` / `cleanup_pending_modals` stay out of
   it: a child's `Exited` never reaches them. `SudoPromptCleanup`
-  (`src-tauri/src/agent/interactive/sudo_exec.rs`) still keys its own closes for
+  (the `fulcrum-harness` crate's `interactive/sudo_exec.rs`) still keys its own closes for
   a DROPPED sudo flow correctly.
 - **A tool deadlocked INSIDE a tool call is Active forever — a hung MCP tool
   call needs its own bound in the tool layer (ADR 0055 non-goal).** Such a child
