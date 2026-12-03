@@ -93,6 +93,9 @@ impl MailProvider for ResilienceProvider {
     async fn fetch_thread(&self, _tid: &str) -> Result<Vec<RawMailMessage>, MailError> {
         Ok(vec![])
     }
+    async fn fetch_emails(&self, _ids: &[String]) -> Result<Vec<RawMailMessage>, MailError> {
+        Ok(vec![])
+    }
     async fn search(
         &self,
         _q: &str,

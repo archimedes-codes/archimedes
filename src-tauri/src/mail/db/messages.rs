@@ -1,6 +1,6 @@
 //! Mailboxes and transactional message + FTS5 ingest/delete queries.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
@@ -281,6 +281,47 @@ impl MailDb {
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
+    }
+
+    /// Every message id already stored for `account_id`, grouped by thread, for
+    /// the threads named in `thread_ids`.
+    ///
+    /// A delta sync uses this to tell a changed thread's MISSING membership from
+    /// the messages it just delivered, without loading a single message body. A
+    /// thread with no stored rows is simply absent from the result.
+    pub fn stored_message_ids_for_threads(
+        &self,
+        account_id: &str,
+        thread_ids: &[String],
+    ) -> Result<HashMap<String, Vec<String>>, MailError> {
+        if thread_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.lock_conn();
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        // Bound the SQL variable list the way the JMAP layer bounds a /get.
+        for chunk in thread_ids.chunks(900) {
+            let marks = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT thread_id, id FROM mail_messages
+                 WHERE account_id = ?1 AND thread_id IN ({marks})
+                 ORDER BY thread_id ASC, id ASC"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+            let rows = stmt
+                .query_map(
+                    rusqlite::params_from_iter(
+                        std::iter::once(account_id).chain(chunk.iter().map(String::as_str)),
+                    ),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .map_err(db_err)?;
+            for row in rows {
+                let (thread_id, id) = row.map_err(db_err)?;
+                out.entry(thread_id).or_default().push(id);
+            }
+        }
+        Ok(out)
     }
 
     /// Clears cached messages, FTS rows, thread summaries, and sync state for

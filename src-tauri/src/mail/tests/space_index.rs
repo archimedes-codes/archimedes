@@ -78,6 +78,10 @@ impl MailProvider for StubSyncProvider {
         Ok(Vec::new())
     }
 
+    async fn fetch_emails(&self, _ids: &[String]) -> Result<Vec<RawMailMessage>, MailError> {
+        Ok(Vec::new())
+    }
+
     async fn search(
         &self,
         _query: &str,

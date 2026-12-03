@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::EventSink;
 use crate::mail::auth::FileSecretStore;
-use crate::mail::db::MailDb;
+use crate::mail::db::{MailDb, MailSyncState};
 use crate::mail::error::MailError;
 use crate::mail::provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};
 use crate::mail::service::{
@@ -59,6 +59,8 @@ struct FakeProviderState {
     changes_results: VecDeque<Result<SyncChangesOutcome, MailError>>,
     search_hits: Vec<SearchHit>,
     remote_threads: HashMap<String, Vec<RawMailMessage>>,
+    remote_emails: HashMap<String, RawMailMessage>,
+    fetch_emails_calls: Vec<Vec<String>>,
     blobs: HashMap<String, Vec<u8>>,
     downloaded_blobs: Vec<String>,
     mutations: Vec<(Vec<String>, MailMutation)>,
@@ -78,6 +80,11 @@ impl FakeMailProvider {
         Arc::new(Self {
             state: Mutex::new(state),
         })
+    }
+
+    /// The id lists `fetch_emails` was asked for, in order.
+    fn fetch_emails_calls(&self) -> Vec<Vec<String>> {
+        self.state.lock().unwrap().fetch_emails_calls.clone()
     }
 }
 
@@ -141,6 +148,17 @@ impl MailProvider for FakeMailProvider {
             .get(thread_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    /// Serves the ids the delta sync wants backfilled from `remote_emails`;
+    /// unknown ids are skipped, exactly as a server drops a destroyed email.
+    async fn fetch_emails(&self, ids: &[String]) -> Result<Vec<RawMailMessage>, MailError> {
+        let mut st = self.state.lock().unwrap();
+        st.fetch_emails_calls.push(ids.to_vec());
+        Ok(ids
+            .iter()
+            .filter_map(|id| st.remote_emails.get(id).cloned())
+            .collect())
     }
 
     async fn search(
@@ -373,6 +391,111 @@ async fn bootstrap_sync_classifies_sanitizes_indexes_fts_and_emits_event() {
     let acc = service.db().get_account("acc1").unwrap().unwrap();
     assert_eq!(acc.status, AccountSyncStatus::Idle);
     assert!(acc.last_synced_at.is_some());
+}
+
+/// A service holding sync state — so the next `sync_account_now` takes the delta
+/// path — wired to a provider that answers one queued delta and serves `e1..e3`
+/// of thread `t9` by id.
+async fn delta_service(
+    thread_email_map: Vec<(&str, Vec<String>)>,
+) -> (TempDir, Arc<MailService>, Arc<FakeMailProvider>) {
+    let (_dir, service, _sink) = make_service(None);
+    service
+        .db()
+        .upsert_account(&fixture_account("acc1"))
+        .unwrap();
+    service
+        .db()
+        .set_sync_state(&MailSyncState {
+            account_id: "acc1".into(),
+            mailbox_state: "ms1".into(),
+            thread_state: "ts1".into(),
+            email_state: "es1".into(),
+            updated_at_ms: 1,
+        })
+        .unwrap();
+    let delta = SyncDelta {
+        mailbox_state: "ms2".into(),
+        thread_state: "ts2".into(),
+        email_state: "es2".into(),
+        upserted_mailboxes: Vec::new(),
+        destroyed_mailbox_ids: Vec::new(),
+        upserted_messages: vec![fixture_raw_msg("e3", "t9", "bob@example.com", "Re: Old")],
+        destroyed_email_ids: Vec::new(),
+        thread_email_map: thread_email_map
+            .into_iter()
+            .map(|(t, ids)| (t.to_string(), ids))
+            .collect(),
+    };
+    let remote_emails = ["e1", "e2", "e3"]
+        .iter()
+        .map(|id| {
+            (
+                (*id).to_string(),
+                fixture_raw_msg(id, "t9", "bob@example.com", "Old"),
+            )
+        })
+        .collect();
+    let provider = FakeMailProvider::new(FakeProviderState {
+        changes_results: VecDeque::from([Ok(SyncChangesOutcome::Delta(delta))]),
+        remote_emails,
+        ..Default::default()
+    });
+    let handle = provider.clone();
+    service.register_provider("acc1", provider).await;
+    (_dir, service, handle)
+}
+
+/// A reply to a thread older than the local cache arrives with the provider's
+/// `thread_email_map` naming the WHOLE membership. Only the new message comes in
+/// `upserted_messages`, so without a backfill the local thread is created as a
+/// one-message stub and the older history is missing forever.
+#[tokio::test]
+async fn delta_sync_backfills_missing_thread_membership() {
+    let (_dir, service, _provider) =
+        delta_service(vec![("t9", vec!["e1".into(), "e2".into(), "e3".into()])]).await;
+    service.sync_account_now("acc1").await.unwrap();
+
+    let thread = service.get_thread("acc1", "t9").unwrap().unwrap();
+    let ids: Vec<String> = thread.messages.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(
+        ids,
+        vec!["e1".to_string(), "e2".to_string(), "e3".to_string()],
+        "the whole membership of a changed thread must be local, not just its reply"
+    );
+}
+
+/// Backfill is bounded: an over-large thread is skipped rather than allowed to
+/// stall the delta sync that carried a perfectly normal reply.
+#[tokio::test]
+async fn delta_sync_skips_backfill_for_oversized_threads() {
+    let huge: Vec<String> = (0..5_001).map(|i| format!("big{i}")).collect();
+    let (_dir, service, provider) = delta_service(vec![
+        ("huge", huge),
+        ("t9", vec!["e1".into(), "e2".into(), "e3".into()]),
+    ])
+    .await;
+    service.sync_account_now("acc1").await.unwrap();
+
+    // The oversized thread is neither fetched nor persisted; the normal one is.
+    assert!(service.db().get_thread("acc1", "huge").unwrap().is_none());
+    assert_eq!(
+        service
+            .get_thread("acc1", "t9")
+            .unwrap()
+            .unwrap()
+            .messages
+            .len(),
+        3
+    );
+    let asked: Vec<String> = provider
+        .fetch_emails_calls()
+        .concat()
+        .iter()
+        .filter(|id| id.starts_with("big"))
+        .cloned()
+        .collect();
+    assert!(asked.is_empty(), "the oversized thread must not be fetched");
 }
 
 #[tokio::test]

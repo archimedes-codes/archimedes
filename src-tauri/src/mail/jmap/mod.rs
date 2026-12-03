@@ -16,6 +16,8 @@ use crate::mail::types::{
 };
 
 pub mod client;
+#[cfg(test)]
+mod mock_server;
 mod mutate;
 mod parse;
 pub mod sse;
@@ -104,6 +106,10 @@ impl MailProvider for JmapProvider {
 
     async fn fetch_thread(&self, thread_id: &str) -> Result<Vec<RawMailMessage>, MailError> {
         self.client.fetch_thread(thread_id).await
+    }
+
+    async fn fetch_emails(&self, ids: &[String]) -> Result<Vec<RawMailMessage>, MailError> {
+        self.client.fetch_emails(ids).await
     }
 
     async fn search(

@@ -1,7 +1,7 @@
 //! Background sync workers (SSE push + 5-minute safety poll + outbox delivery),
 //! `MailService` sync/outbox execution, and raw-message ingest pipeline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::mail::classify::{classify_smart_category, parse_auth_results};
 use crate::mail::db::MailSyncState;
 use crate::mail::error::MailError;
-use crate::mail::provider::{ChangeSignal, SyncChangesOutcome};
+use crate::mail::provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};
 use crate::mail::sanitize::sanitize_email_html;
 use crate::mail::service::{MailService, EVENT_OUTBOX_UPDATED, EVENT_SYNC_UPDATED};
 use crate::mail::types::{
@@ -23,6 +23,10 @@ const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SAFETY_SYNC_INTERVAL: Duration = Duration::from_secs(300);
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_OUTBOX_ATTEMPTS: i64 = 3;
+/// A thread wider than this is not backfilled (see `backfill_thread_membership`).
+const MAX_BACKFILL_IDS_PER_THREAD: usize = 1_000;
+/// Hard ceiling on the ids one delta sync backfills, across every thread.
+const MAX_BACKFILL_IDS_PER_SYNC: usize = 2_000;
 const OUTBOX_BASE_BACKOFF_MS: i64 = 5_000;
 
 impl MailService {
@@ -74,13 +78,28 @@ impl MailService {
                 .map(|d| (d, true)),
         };
 
-        let (delta, full_resync) = match fetch_result {
+        let (mut delta, full_resync) = match fetch_result {
             Ok(pair) => pair,
             Err(err) => {
                 self.record_sync_failure(account_id, &err);
                 return Err(err);
             }
         };
+
+        // Delta path only: a bootstrap already fetched whole threads.
+        if !full_resync {
+            if let Err(err) = self
+                .backfill_thread_membership(account_id, &provider, &mut delta)
+                .await
+            {
+                // The reply in hand is still worth persisting, so a failed
+                // backfill degrades to the previous behaviour rather than
+                // discarding the delta that triggered it.
+                crate::agent::debuglog::log(&format!(
+                    "mail thread membership backfill failed: {err}"
+                ));
+            }
+        }
 
         let mut thread_list_ids: HashMap<String, Vec<String>> = HashMap::new();
         for raw in &delta.upserted_messages {
@@ -266,6 +285,71 @@ impl MailService {
         }
 
         Ok(sent_count)
+    }
+
+    /// Fetches membership a delta sync was told about but did not receive.
+    ///
+    /// `thread_email_map` names a changed thread's FULL membership, while
+    /// `upserted_messages` carries only what actually changed. For a thread
+    /// outside the local cache — older than `sync_days`, or past the bootstrap
+    /// cap — that leaves a thread holding nothing but the new reply, and remote
+    /// search will not repair it because it short-circuits on any locally
+    /// existing thread. So the ids the local DB has never seen are fetched and
+    /// appended to the ingest set.
+    ///
+    /// Bounded twice over: a thread larger than [`MAX_BACKFILL_IDS_PER_THREAD`]
+    /// is skipped and a sync fetches at most [`MAX_BACKFILL_IDS_PER_SYNC`], so
+    /// one 5,000-message thread cannot stall the sync that delivered a reply.
+    async fn backfill_thread_membership(
+        &self,
+        account_id: &str,
+        provider: &Arc<dyn MailProvider>,
+        delta: &mut SyncDelta,
+    ) -> Result<(), MailError> {
+        if delta.thread_email_map.is_empty() {
+            return Ok(());
+        }
+        let arriving: HashSet<&str> = delta
+            .upserted_messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        let thread_ids: Vec<String> = delta
+            .thread_email_map
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect();
+        let stored = self
+            .db()
+            .stored_message_ids_for_threads(account_id, &thread_ids)?;
+
+        let mut missing: Vec<String> = Vec::new();
+        let mut queued: HashSet<String> = HashSet::new();
+        for (thread_id, email_ids) in &delta.thread_email_map {
+            if email_ids.len() > MAX_BACKFILL_IDS_PER_THREAD {
+                continue;
+            }
+            let have = stored.get(thread_id);
+            for id in email_ids {
+                if missing.len() >= MAX_BACKFILL_IDS_PER_SYNC {
+                    break;
+                }
+                let local = arriving.contains(id.as_str())
+                    || have.is_some_and(|h| h.iter().any(|s| s == id));
+                if local || queued.contains(id) {
+                    continue;
+                }
+                queued.insert(id.clone());
+                missing.push(id.clone());
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        delta
+            .upserted_messages
+            .extend(provider.fetch_emails(&missing).await?);
+        Ok(())
     }
 
     fn set_and_emit_status(

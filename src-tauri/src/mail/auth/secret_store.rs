@@ -236,6 +236,23 @@ impl CompositeSecretStore {
     }
 }
 
+/// Picks the copy to hand back when both stores hold a credential: the one that
+/// expires later wins, an unknown expiry (`None`) sorts older than a known one,
+/// and two unknowns keep the primary so a working keyring is never silently
+/// overridden by a file it has never been reconciled with.
+fn prefer_newer(primary: StoredCredential, fallback: StoredCredential) -> StoredCredential {
+    let fallback_is_newer = match (fallback.expires_at_ms, primary.expires_at_ms) {
+        (Some(f), Some(p)) => f > p,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if fallback_is_newer {
+        fallback
+    } else {
+        primary
+    }
+}
+
 impl SecretStore for CompositeSecretStore {
     fn backend_name(&self) -> &'static str {
         if self.use_fallback.load(Ordering::SeqCst) {
@@ -246,21 +263,36 @@ impl SecretStore for CompositeSecretStore {
     }
 
     fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
-        if !self.use_fallback.load(Ordering::SeqCst) {
-            match self.primary.get(account_id) {
-                Ok(Some(cred)) => return Ok(Some(cred)),
-                Ok(None) => return self.fallback.get(account_id),
-                Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
-                    self.use_fallback.store(true, Ordering::SeqCst);
-                }
-                Err(err) => return Err(err),
-            }
+        if self.use_fallback.load(Ordering::SeqCst) {
+            return self.fallback.get(account_id);
         }
-        self.fallback.get(account_id)
+        match self.primary.get(account_id) {
+            Ok(Some(primary)) => {
+                // The keyring answers, but a write that failed while it was down
+                // may have left the NEWER credential in the file. Read both.
+                match self.fallback.get(account_id)? {
+                    Some(fallback) => Ok(Some(prefer_newer(primary, fallback))),
+                    None => Ok(Some(primary)),
+                }
+            }
+            Ok(None) => self.fallback.get(account_id),
+            Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
+                self.use_fallback.store(true, Ordering::SeqCst);
+                self.fallback.get(account_id)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
-        self.run(|s| s.set(account_id, cred))
+        let res = self.run(|s| s.set(account_id, cred));
+        // A write that went to the fallback left the keyring holding the copy we
+        // could not update. Nothing reconciles it later, so drop it: leaving it
+        // behind means a restart with a healthy keyring reads a revoked token.
+        if res.is_ok() && self.use_fallback.load(Ordering::SeqCst) {
+            let _ = self.primary.delete(account_id);
+        }
+        res
     }
 
     fn delete(&self, account_id: &str) -> Result<(), MailError> {
@@ -294,6 +326,53 @@ mod tests {
             token_endpoint: Some("https://t".into()),
             revocation_endpoint: None,
             resource: None,
+        }
+    }
+
+    fn cred_at(tok: &str, expires_at_ms: i64) -> StoredCredential {
+        StoredCredential {
+            expires_at_ms: Some(expires_at_ms),
+            ..cred(tok)
+        }
+    }
+
+    fn cred_no_expiry(tok: &str) -> StoredCredential {
+        StoredCredential {
+            expires_at_ms: None,
+            ..cred(tok)
+        }
+    }
+
+    /// A keyring that still ANSWERS reads with whatever it holds but refuses
+    /// writes because the service is unusable here — the shape a rotated refresh
+    /// token meets in the wild, leaving its entry one rotation behind.
+    struct StaleKeyring {
+        stale: StoredCredential,
+        deleted: AtomicBool,
+    }
+
+    impl StaleKeyring {
+        fn new(stale: StoredCredential) -> Self {
+            Self {
+                stale,
+                deleted: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl SecretStore for StaleKeyring {
+        fn backend_name(&self) -> &'static str {
+            "os-keyring"
+        }
+        fn get(&self, _: &str) -> Result<Option<StoredCredential>, MailError> {
+            Ok(Some(self.stale.clone()))
+        }
+        fn set(&self, _: &str, _: &StoredCredential) -> Result<(), MailError> {
+            Err(MailError::Storage(format!("{KEYRING_UNAVAILABLE}no dbus")))
+        }
+        fn delete(&self, _: &str) -> Result<(), MailError> {
+            self.deleted.store(true, Ordering::SeqCst);
+            Ok(())
         }
     }
 
@@ -415,5 +494,76 @@ mod tests {
 
         composite.delete("acc_fallback").unwrap();
         assert_eq!(fallback.get("acc_fallback").unwrap(), None);
+    }
+
+    /// A refresh token rotated while the keyring was down lands in the fallback
+    /// file; the keyring keeps the PRE-ROTATION entry. After a restart — a fresh
+    /// composite, `use_fallback` back at `false` — `get` must hand back the NEWER
+    /// copy, not the stale keyring one, or the app re-authenticates with a token
+    /// the server may already have revoked.
+    #[test]
+    fn composite_prefers_fallback_credential_written_while_keyring_was_down() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(FileSecretStore::new(dir.path().join("email-auth.json")));
+        let stale = Arc::new(StaleKeyring::new(cred_at("old-tok", 10)));
+
+        // Session 1: keyring refuses writes, the rotation lands in the file.
+        let first = CompositeSecretStore::new(stale.clone(), file.clone());
+        first.set("a", &cred_at("new-tok", 20)).unwrap();
+        assert_eq!(file.get("a").unwrap(), Some(cred_at("new-tok", 20)));
+        assert_eq!(
+            stale.get("a").unwrap().unwrap().access_token,
+            "old-tok",
+            "the keyring entry survives the failed write"
+        );
+
+        // Session 2 (restart): keyring reads answer again. The newer copy wins.
+        let restarted = CompositeSecretStore::new(stale.clone(), file.clone());
+        assert_eq!(
+            restarted.get("a").unwrap(),
+            Some(cred_at("new-tok", 20)),
+            "restart must not resurrect the pre-rotation credential"
+        );
+    }
+
+    /// The stale entry must not merely lose the read race — a successful fallback
+    /// write removes it, so it cannot outlive the fallback at all.
+    #[test]
+    fn composite_removes_stale_primary_entry_after_fallback_write() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(FileSecretStore::new(dir.path().join("email-auth.json")));
+        let stale = Arc::new(StaleKeyring::new(cred_at("old-tok", 10)));
+        let store = CompositeSecretStore::new(stale.clone(), file.clone());
+
+        store.set("a", &cred_at("new-tok", 20)).unwrap();
+
+        assert!(
+            stale.deleted.load(Ordering::SeqCst),
+            "a fallback write must clear the copy that can no longer be updated"
+        );
+    }
+
+    /// `expires_at_ms` of `None` sorts OLDER than `Some`, and two `None`s keep the
+    /// primary — the tie-break must not silently switch a working keyring over.
+    #[test]
+    fn composite_read_tie_breaks_expiry_by_none_is_older() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let primary = Arc::new(FileSecretStore::new(dir.path().join("primary.json")));
+        let fallback = Arc::new(FileSecretStore::new(dir.path().join("fallback.json")));
+
+        primary.set("both_none", &cred_no_expiry("prim")).unwrap();
+        fallback.set("both_none", &cred_no_expiry("fb")).unwrap();
+        primary.set("prim_none", &cred_no_expiry("prim")).unwrap();
+        fallback.set("prim_none", &cred_at("fb", 5)).unwrap();
+        primary.set("fb_none", &cred_at("prim", 5)).unwrap();
+        fallback.set("fb_none", &cred_no_expiry("fb")).unwrap();
+
+        let store = CompositeSecretStore::new(primary, fallback);
+        assert_eq!(
+            store.get("both_none").unwrap(),
+            Some(cred_no_expiry("prim"))
+        );
+        assert_eq!(store.get("prim_none").unwrap(), Some(cred_at("fb", 5)));
+        assert_eq!(store.get("fb_none").unwrap(), Some(cred_at("prim", 5)));
     }
 }

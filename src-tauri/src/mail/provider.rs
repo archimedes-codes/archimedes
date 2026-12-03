@@ -63,6 +63,14 @@ pub trait MailProvider: Send + Sync {
 
     async fn fetch_thread(&self, thread_id: &str) -> Result<Vec<RawMailMessage>, MailError>;
 
+    /// Fetches raw messages by id, chunked however the transport requires.
+    ///
+    /// This is on the trait rather than left as a transport-inherent helper
+    /// because the delta sync path calls it: `thread_email_map` names a changed
+    /// thread's full membership, and the older messages in it are exactly what a
+    /// local-first client does not have yet.
+    async fn fetch_emails(&self, ids: &[String]) -> Result<Vec<RawMailMessage>, MailError>;
+
     async fn search(
         &self,
         query: &str,

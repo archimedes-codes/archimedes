@@ -93,58 +93,116 @@ impl JmapClient {
         Ok(out)
     }
 
+    /// Pages `Email/query` with `collapseThreads` up to `max_threads` ids.
+    ///
+    /// `maxObjectsInGet` caps the ids in ONE `/get` call (RFC 8620 §2) — it never
+    /// capped a query total, and conflating the two is what made bootstrap
+    /// silently stop at one page. A server MAY clamp a `limit` it finds too large
+    /// and echo the smaller value back (§5.5), so the total is requested and then
+    /// walked by `position` until a page comes back empty.
+    async fn query_thread_ids(
+        &self,
+        acc: &str,
+        since_ms: i64,
+        max_threads: u32,
+    ) -> Result<Vec<String>, MailError> {
+        let want = (max_threads as usize).max(1);
+        let mut ids = Vec::new();
+        let mut position = 0usize;
+        // A non-empty page always advances `ids` by at least one, so `want`
+        // iterations is the worst case: the loop cannot spin on a server that
+        // ignores `position` and replays the same window.
+        for _ in 0..want {
+            if ids.len() >= want {
+                break;
+            }
+            let r = self
+                .mail_call(vec![method(
+                    "Email/query",
+                    json!({
+                        "accountId": acc,
+                        "filter": {"after": rfc3339(since_ms)},
+                        "sort": [{"property": "receivedAt", "isAscending": false}],
+                        "collapseThreads": true,
+                        "position": position,
+                        "limit": want - ids.len(),
+                    }),
+                    "c1",
+                )])
+                .await?;
+            let page = string_list(&response_args(&r, "c1")?["ids"]);
+            if page.is_empty() {
+                break;
+            }
+            position += page.len();
+            ids.extend(page);
+        }
+        ids.truncate(want);
+        Ok(ids)
+    }
+
     pub async fn bootstrap_sync(
         &self,
         since_ms: i64,
         max_threads: u32,
     ) -> Result<SyncDelta, MailError> {
         let acc = self.account_id()?;
-        let limit = (max_threads as usize).min(self.session.max_objects_in_get());
-        let calls = vec![
-            // Captured first so a concurrent change lands in the next delta.
-            method(
-                "Email/get",
-                json!({"accountId": acc, "ids": [], "properties": ["id"]}),
-                "c4",
-            ),
-            method("Mailbox/get", json!({"accountId": acc, "ids": null}), "c0"),
-            method(
-                "Email/query",
-                json!({
-                    "accountId": acc,
-                    "filter": {"after": rfc3339(since_ms)},
-                    "sort": [{"property": "receivedAt", "isAscending": false}],
-                    "collapseThreads": true,
-                    "limit": limit,
-                }),
-                "c1",
-            ),
-            method(
-                "Email/get",
-                json!({"accountId": acc, "#ids": reference("c1", "Email/query", "/ids"),
-                       "properties": ["threadId"]}),
-                "c2",
-            ),
-            method(
-                "Thread/get",
-                json!({"accountId": acc,
-                       "#ids": reference("c2", "Email/get", "/list/*/threadId")}),
-                "c3",
-            ),
-        ];
-        let r = self.mail_call(calls).await?;
-        let mbx = response_args(&r, "c0")?;
-        let threads = response_args(&r, "c3")?;
-        let thread_email_map = parse_threads(&threads["list"]);
+        // Captured BEFORE the query so a change that races it lands in the next delta.
+        let head = self
+            .mail_call(vec![
+                method(
+                    "Email/get",
+                    json!({"accountId": acc, "ids": [], "properties": ["id"]}),
+                    "c4",
+                ),
+                method("Mailbox/get", json!({"accountId": acc, "ids": null}), "c0"),
+            ])
+            .await?;
+        let mbx = response_args(&head, "c0")?;
+        let email_state = state(response_args(&head, "c4")?, "state")?;
+
+        let thread_ids = self.query_thread_ids(acc, since_ms, max_threads).await?;
+        // Thread/get is where maxObjectsInGet DOES apply, so the ids are chunked.
+        // The empty case keeps its single call: the state it returns is the
+        // `sinceState` of the next delta sync and must not be an empty string.
+        let chunks: Vec<Vec<String>> = if thread_ids.is_empty() {
+            vec![Vec::new()]
+        } else {
+            self.get_chunks(&thread_ids)
+                .map(<[String]>::to_vec)
+                .collect()
+        };
+        let mut thread_email_map = Vec::new();
+        let mut thread_state = String::new();
+        for chunk in chunks {
+            let r = self
+                .mail_call(vec![
+                    method(
+                        "Email/get",
+                        json!({"accountId": acc, "ids": chunk, "properties": ["threadId"]}),
+                        "c2",
+                    ),
+                    method(
+                        "Thread/get",
+                        json!({"accountId": acc,
+                               "#ids": reference("c2", "Email/get", "/list/*/threadId")}),
+                        "c3",
+                    ),
+                ])
+                .await?;
+            let threads = response_args(&r, "c3")?;
+            thread_state = state(threads, "state")?;
+            thread_email_map.extend(parse_threads(&threads["list"]));
+        }
+
         let ids: Vec<String> = thread_email_map
             .iter()
             .flat_map(|(_, e)| e.clone())
             .collect();
         let upserted_messages = self.fetch_emails(&ids).await?;
-        let email_state = state(response_args(&r, "c4")?, "state")?;
         Ok(SyncDelta {
             mailbox_state: state(mbx, "state")?,
-            thread_state: state(threads, "state")?,
+            thread_state,
             email_state,
             upserted_mailboxes: mailboxes_of(&mbx["list"], &self.local_account_id),
             destroyed_mailbox_ids: vec![],
@@ -363,6 +421,7 @@ impl JmapClient {
 #[cfg(test)]
 mod tests {
     use super::super::client::test_support::*;
+    use super::super::mock_server::{method_args, mount_paging, recorded_method_calls, MockJmap};
     use super::*;
     use wiremock::matchers::{body_string_contains, method as http_method, path};
     use wiremock::{Mock, MockServer};
@@ -378,21 +437,51 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_chains_result_references_and_respects_since_and_limit() {
         let server = MockServer::start().await;
+        // Harness session advertises maxObjectsInGet = 2; the request below asks
+        // for 500 threads, so `"limit":500` is the proof the capability no longer
+        // caps the query total.
         let c = client(&server, FakeTokens::new()).await;
-        // First request: mailbox + query + refs + thread (since_ms 1_700_000_000_000 = 2023-11-14T22:13:20Z)
+        // since_ms 1_700_000_000_000 = 2023-11-14T22:13:20Z
         Mock::given(http_method("POST"))
             .and(path("/api"))
-            .and(body_string_contains("2023-11-14T22:13:20Z"))
-            .and(body_string_contains("\"collapseThreads\":true"))
-            .and(body_string_contains("\"limit\":2"))
-            .and(body_string_contains("\"resultOf\":\"c2\""))
+            .and(body_string_contains("Mailbox/get"))
             .respond_with(api_ok(json!([
                 ["Email/get", {"state": "e-s1", "list": []}, "c4"],
-                ["Mailbox/get", {"state": "m1", "list": [{"id": "inbox", "name": "Inbox", "role": "inbox", "sortOrder": 1, "totalEmails": 3}]}, "c0"],
-                ["Email/query", {"ids": ["e1"]}, "c1"],
+                ["Mailbox/get", {"state": "m1", "list": [{"id": "inbox", "name": "Inbox", "role": "inbox", "sortOrder": 1, "totalEmails": 3}]}, "c0"]
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"position\":0"))
+            .and(body_string_contains("2023-11-14T22:13:20Z"))
+            .and(body_string_contains("\"collapseThreads\":true"))
+            .and(body_string_contains("\"limit\":500"))
+            .respond_with(api_ok(json!([
+                ["Email/query", {"queryState": "q1", "ids": ["e1"]}, "c1"]
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Second page is empty: the query is exhausted at one thread.
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"position\":1"))
+            .respond_with(api_ok(json!([
+                ["Email/query", {"queryState": "q1", "ids": []}, "c1"]
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("Thread/get"))
+            .and(body_string_contains("\"resultOf\":\"c2\""))
+            .respond_with(api_ok(json!([
                 ["Email/get", {"list": [{"id": "e1", "threadId": "t1"}]}, "c2"],
                 ["Thread/get", {"state": "t-s1", "list": [{"id": "t1", "emailIds": ["e1", "e2"]}]}, "c3"]
             ])))
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(http_method("POST"))
@@ -422,6 +511,88 @@ mod tests {
 
     fn empty_get(name: &str, id: &str) -> Value {
         json!([name, {"list": []}, id])
+    }
+
+    /// The paging shape: `maxObjectsInGet` (which caps one `/get` call) is 100
+    /// while the user asked for 500 threads. The two numbers are unrelated, and
+    /// conflating them is what silently truncated bootstrap to one page.
+    const QUERY_PAGE: usize = 100;
+    const BOOTSTRAP_TOTAL: usize = 500;
+
+    /// A server that clamps every `Email/query` `limit` to [`QUERY_PAGE`] ids, as
+    /// RFC 8620 §5.5 permits, and windows by the `position` argument.
+    #[tokio::test]
+    async fn bootstrap_requests_configured_total_and_pages_until_exhausted() {
+        let server = MockServer::start().await;
+        // maxObjectsInGet caps the ids in ONE /get call; it is not a ceiling on
+        // how many threads the user asked to bootstrap.
+        let c = mount_paging(
+            &server,
+            QUERY_PAGE,
+            MockJmap::new(BOOTSTRAP_TOTAL, QUERY_PAGE),
+        )
+        .await;
+
+        let d = c.bootstrap_sync(1_700_000_000_000, 500).await.unwrap();
+
+        // The whole configured total arrives, not one clamped page of it.
+        assert_eq!(d.thread_email_map.len(), BOOTSTRAP_TOTAL);
+        assert_eq!(d.upserted_messages.len(), BOOTSTRAP_TOTAL);
+        assert_eq!(
+            (d.email_state.as_str(), d.thread_state.as_str()),
+            ("e-s1", "t-s1")
+        );
+
+        let calls = recorded_method_calls(&server).await;
+        let queries: Vec<(u64, u64)> = method_args(&calls, "Email/query")
+            .iter()
+            .map(|a| {
+                (
+                    a["position"].as_u64().unwrap_or(u64::MAX),
+                    a["limit"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect();
+        // The FIRST page already asks for the configured 500, not the capability's
+        // 100, and every later page resumes where the previous one stopped.
+        assert_eq!(queries[0], (0, 500));
+        assert_eq!(queries.len(), BOOTSTRAP_TOTAL / QUERY_PAGE);
+        assert!(
+            queries
+                .windows(2)
+                .all(|w| w[1].0 == w[0].0 + QUERY_PAGE as u64),
+            "every page must resume at the previous page's end: {queries:?}"
+        );
+        // Thread/get IS governed by maxObjectsInGet, so it runs once per chunk and
+        // each chunk's literal id list stays inside the capability. (Thread/get
+        // itself carries a `#ids` reference, so the chunk size is read from the
+        // Email/get whose /list/*/threadId it consumes; the leading zero-id probe
+        // that captures email_state is not a chunk.)
+        let thread_gets = method_args(&calls, "Thread/get").len();
+        // The chunked lookup is the Email/get that asks for threadId WITHOUT
+        // fetching bodies; the state probe (empty ids) and the final full fetch
+        // (fetchAllBodyValues) are both something else.
+        let is_thread_id_chunk = |a: &Value| {
+            !a["fetchAllBodyValues"].is_boolean()
+                && a["properties"]
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|v| v == "threadId"))
+        };
+        let chunks: Vec<usize> = method_args(&calls, "Email/get")
+            .iter()
+            .filter(|a| is_thread_id_chunk(a))
+            .map(|a| a["ids"].as_array().map_or(0, Vec::len))
+            .collect();
+        assert_eq!(chunks.iter().sum::<usize>(), BOOTSTRAP_TOTAL);
+        assert!(
+            chunks.iter().all(|n| *n <= QUERY_PAGE),
+            "the threadId lookup must stay under maxObjectsInGet: {chunks:?}"
+        );
+        assert_eq!(
+            thread_gets,
+            chunks.len(),
+            "one Thread/get per chunk, each within the capability"
+        );
     }
 
     #[tokio::test]

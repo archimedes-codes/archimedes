@@ -133,6 +133,10 @@ impl MailProvider for FakeMailProvider {
             .unwrap_or_default())
     }
 
+    async fn fetch_emails(&self, _ids: &[String]) -> Result<Vec<RawMailMessage>, MailError> {
+        Ok(Vec::new())
+    }
+
     async fn search(
         &self,
         _query: &str,
