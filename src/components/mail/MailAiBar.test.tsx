@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { MailThreadDetail } from "../../lib/tauri";
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
-import { useMailAi } from "../../store/mailAi";
+import { cacheKey, useMailAi } from "../../store/mailAi";
 import { resetStores } from "../../test/resetStores";
 import MailAiBar from "./MailAiBar";
 
@@ -112,7 +112,7 @@ describe("MailAiBar", () => {
     useMailAi.setState({
       escalateToMailSession,
       summaryByThread: {
-        t1: {
+        [cacheKey("acc_1", "t1")]: {
           summary: "Carol wants to finalize Q4 deliverables.",
           keyPoints: ["Review roadmap by Friday", "Confirm hiring plan"],
           actionItems: ["Send Q4 estimate"],
@@ -151,7 +151,7 @@ describe("MailAiBar", () => {
     useMail.setState({ activeThread: THREAD_DETAIL });
     useMailAi.setState({
       translationByMessage: {
-        m1: {
+        [cacheKey("acc_1", "m1")]: {
           targetLanguage: "English",
           translatedText: "Let us review the Q4 milestones.",
           modelUsed: "claude-haiku",
@@ -172,7 +172,7 @@ describe("MailAiBar", () => {
     useMail.setState({ activeThread: THREAD_DETAIL });
     useMailAi.setState({
       phishingByMessage: {
-        m1: {
+        [cacheKey("acc_1", "m1")]: {
           riskLevel: "high",
           summary: "Suspicious domain mismatch detected.",
           signals: ["Reply-To domain differs from From", "Urgent credential ask"],
@@ -195,7 +195,7 @@ describe("MailAiBar", () => {
 
     useMailAi.setState({
       phishingByMessage: {
-        m1: {
+        [cacheKey("acc_1", "m1")]: {
           riskLevel: "medium",
           summary: "Verify sender.",
           signals: [],
@@ -212,7 +212,7 @@ describe("MailAiBar", () => {
 
     useMailAi.setState({
       phishingByMessage: {
-        m1: {
+        [cacheKey("acc_1", "m1")]: {
           riskLevel: "low",
           summary: "Looks authentic.",
           signals: [],

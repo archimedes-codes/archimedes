@@ -35,6 +35,7 @@ import { flushSubagentQueuedPrompts } from "./store/subagentFollowUp";
 import SpacesList, { LEFT_PANE_WIDTH } from "./components/SpacesList";
 import LeftSidebarShell from "./components/LeftSidebarShell";
 import MailSidebar from "./components/mail/MailSidebar";
+import MailEventBridge from "./components/mail/MailEventBridge";
 import MailWorkspace from "./components/mail/MailWorkspace";
 import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
@@ -678,6 +679,17 @@ function App() {
           row) so it spans the window instead of squeezing a pane, and it needs no
           `SpaceCwdProvider`: it reads one store field and opens nothing. */}
       <NewSessionErrorBanner />
+      {/* The four `mail:*` event listeners, mounted OUTSIDE the mode/view ternary
+          for the same reason `NewSessionErrorBanner` above, the ⌘N chord and
+          `SubagentModals` are: the surface that used to own them
+          (`MailWorkspace`) sits in the ternary's `mode === "mail"` arm, so a trip
+          to Spaces or Settings unlistened all four and returning to Mail never
+          re-subscribed — `loadedOnce` was already true, so nothing re-read either.
+          A missed `mail:draft-ready` is never replayed, so an agent's prepared
+          draft simply never opened. Renders `null`; needs no provider (it reads the
+          mail store through `getState()` inside the callbacks). See the component's
+          own header for why background delivery into those handlers is safe. */}
+      <MailEventBridge />
       <div className="flex min-h-0 flex-1" data-testid="content-row">
         {/* The active **Space**'s folder for every **External open** of a
             relative path (ADR 0051), provided HERE rather than inside

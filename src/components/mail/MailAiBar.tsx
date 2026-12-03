@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
-import { useMailAi } from "../../store/mailAi";
+import { cacheKey, useMailAi } from "../../store/mailAi";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
@@ -64,22 +64,32 @@ export default function MailAiBar() {
     messages.length > 0 ? messages[messages.length - 1] : null;
   const latestMessageId = latestMessage?.id ?? null;
 
-  const summaryResult = summaryByThread[threadId];
+  // EVERY read below goes through `cacheKey(accountId, …)`. JMAP ids are short
+  // opaque strings two accounts routinely mint for different objects, so a bare
+  // `threadId` / `messageId` read here is how one account's summary, translation
+  // or phishing verdict rendered on another account's message.
+  const summaryResult = summaryByThread[cacheKey(accountId, threadId)];
   const translationResult = latestMessageId
-    ? translationByMessage[latestMessageId]
+    ? translationByMessage[cacheKey(accountId, latestMessageId)]
     : undefined;
   const phishingResult = latestMessageId
-    ? phishingByMessage[latestMessageId]
+    ? phishingByMessage[cacheKey(accountId, latestMessageId)]
     : undefined;
 
-  const summarizing = Boolean(aiLoading[`summarize:${threadId}`]);
+  const summarizing = Boolean(
+    aiLoading[cacheKey(accountId, `summarize:${threadId}`)],
+  );
   const translating = Boolean(
-    latestMessageId && aiLoading[`translate:${latestMessageId}`],
+    latestMessageId &&
+      aiLoading[cacheKey(accountId, `translate:${latestMessageId}`)],
   );
   const checkingPhishing = Boolean(
-    latestMessageId && aiLoading[`phishing:${latestMessageId}`],
+    latestMessageId &&
+      aiLoading[cacheKey(accountId, `phishing:${latestMessageId}`)],
   );
-  const drafting = Boolean(aiLoading[`quickDraft:${threadId}`]);
+  const drafting = Boolean(
+    aiLoading[cacheKey(accountId, `quickDraft:${threadId}`)],
+  );
 
   const toggleActionItem = (key: string) => {
     setCheckedItems((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -265,7 +275,7 @@ export default function MailAiBar() {
                   variant="ghost"
                   size="icon-xs"
                   aria-label="Dismiss summary"
-                  onClick={() => clearSummary(threadId)}
+                  onClick={() => clearSummary(accountId, threadId)}
                 >
                   <X className="size-3" />
                 </Button>
@@ -284,7 +294,11 @@ export default function MailAiBar() {
                     <div className="flex flex-col gap-1">
                       <MutedCaption>Action items</MutedCaption>
                       {summaryResult.actionItems.map((item, idx) => {
-                        const key = `${threadId}:${idx}`;
+                        // Account-scoped for the same reason the caches are: the
+                        // bar stays mounted across an account switch, so a bare
+                        // `threadId` key would carry A's ticked checklist onto B's
+                        // colliding thread id.
+                        const key = cacheKey(accountId, `${threadId}:${idx}`);
                         const checked = Boolean(checkedItems[key]);
                         return (
                           <label
@@ -353,7 +367,7 @@ export default function MailAiBar() {
                   variant="ghost"
                   size="icon-xs"
                   aria-label="Dismiss translation"
-                  onClick={() => clearTranslation(latestMessageId)}
+                  onClick={() => clearTranslation(accountId, latestMessageId)}
                 >
                   <X className="size-3" />
                 </Button>
@@ -398,7 +412,7 @@ export default function MailAiBar() {
                   variant="ghost"
                   size="icon-xs"
                   aria-label="Dismiss phishing check"
-                  onClick={() => clearPhishing(latestMessageId)}
+                  onClick={() => clearPhishing(accountId, latestMessageId)}
                 >
                   <X className="size-3" />
                 </Button>

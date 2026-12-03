@@ -63,6 +63,19 @@ export default function MailSessionSidecar() {
     [historyMessages, liveMessages],
   );
 
+  // THE PICKER IS FILTERED, THE STORE IS NOT. `list_mail_sessions` returns both
+  // `mail_sidecar` and `space_handoff` records, but `resume_mail_session` refuses
+  // everything except an id in `mail_sidecar_session_ids()` or a row whose cwd is
+  // the mail workspace — and a `space_handoff` row's cwd is the user's Space
+  // directory. So every handoff row in this `<select>` was a guaranteed error
+  // toast. The store keeps both kinds on purpose (the handoff rows back the "open
+  // in Spaces" handoff, and `startMailSession`'s refresh deliberately lists all),
+  // so the filter belongs HERE, at the one surface that offers a resume.
+  const resumableSessions = useMemo(
+    () => mailSessions.filter((sess) => sess.kind === "mail_sidecar"),
+    [mailSessions],
+  );
+
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length]);
@@ -100,9 +113,9 @@ export default function MailSessionSidecar() {
           className="ml-auto h-6 max-w-36 truncate rounded-md border border-input-border bg-input px-1.5 text-ui-xs text-foreground outline-none"
         >
           <option value="">
-            {mailSessions.length === 0 ? "No sessions" : "Past sessions…"}
+            {resumableSessions.length === 0 ? "No sessions" : "Past sessions…"}
           </option>
-          {mailSessions.map((sess) => (
+          {resumableSessions.map((sess) => (
             <option key={sess.sessionId} value={sess.sessionId}>
               {sessionOptionLabel(sess.sessionId, sess.createdAtMs)}
             </option>

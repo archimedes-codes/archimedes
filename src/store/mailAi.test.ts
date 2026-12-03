@@ -42,7 +42,7 @@ import { resetStores } from "../test/resetStores";
 import { useAppMode } from "./appMode";
 import { useMail } from "./mail";
 import { useSessions } from "./sessions";
-import { mergeMailTranscript, useMailAi } from "./mailAi";
+import { cacheKey, mergeMailTranscript, useMailAi } from "./mailAi";
 
 const SESSION_INFO_1: SessionInfo = {
   sessionId: "mail_sess_1",
@@ -296,25 +296,118 @@ describe("useMailAi store", () => {
     expect(useMailAi.getState().aiError).toContain("worker disconnected");
   });
 
-  it("runSummarize, runTranslate, and runPhishingCheck store results and clear loading state", async () => {
+  it("runSummarize, runTranslate, and runPhishingCheck store results under an ACCOUNT-SCOPED key and clear loading state", async () => {
     const sum = await useMailAi.getState().runSummarize("acc_1", "t1");
     expect(sum).toEqual(SUMMARY_RESULT);
-    expect(useMailAi.getState().summaryByThread["t1"]).toEqual(SUMMARY_RESULT);
-    expect(useMailAi.getState().aiLoading["summarize:t1"]).toBeFalsy();
+    // JMAP ids are short opaque strings (`M7293`, `Q41`) that two Fastmail
+    // accounts routinely mint for DIFFERENT objects, so every cache key is
+    // `accountId + object id` — see `cacheKey`.
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_1", "t1")]).toEqual(
+      SUMMARY_RESULT,
+    );
+    expect(useMailAi.getState().summaryByThread["t1"]).toBeUndefined();
+    expect(
+      useMailAi.getState().aiLoading[cacheKey("acc_1", "summarize:t1")],
+    ).toBeFalsy();
 
     const tr = await useMailAi.getState().runTranslate("acc_1", "m1", "French");
     expect(tr).toEqual(TRANSLATION_RESULT);
     expect(mailTranslateMessage).toHaveBeenCalledWith("acc_1", "m1", "French");
-    expect(useMailAi.getState().translationByMessage["m1"]).toEqual(
-      TRANSLATION_RESULT,
-    );
-    expect(useMailAi.getState().aiLoading["translate:m1"]).toBeFalsy();
+    expect(
+      useMailAi.getState().translationByMessage[cacheKey("acc_1", "m1")],
+    ).toEqual(TRANSLATION_RESULT);
+    expect(
+      useMailAi.getState().aiLoading[cacheKey("acc_1", "translate:m1")],
+    ).toBeFalsy();
 
     const ph = await useMailAi.getState().runPhishingCheck("acc_1", "m1");
     expect(ph).toEqual(PHISHING_RESULT);
     expect(mailCheckPhishing).toHaveBeenCalledWith("acc_1", "m1");
-    expect(useMailAi.getState().phishingByMessage["m1"]).toEqual(PHISHING_RESULT);
-    expect(useMailAi.getState().aiLoading["phishing:m1"]).toBeFalsy();
+    expect(
+      useMailAi.getState().phishingByMessage[cacheKey("acc_1", "m1")],
+    ).toEqual(PHISHING_RESULT);
+    expect(
+      useMailAi.getState().aiLoading[cacheKey("acc_1", "phishing:m1")],
+    ).toBeFalsy();
+  });
+
+  it("does not show account A's summary for account B when both accounts mint the same thread id", async () => {
+    // The defect this pins: two different Fastmail accounts routinely produce the
+    // SAME short JMAP id, and the cache was keyed by the bare id. `runSummarize`
+    // for `acc_a`/`t1` must leave `acc_b`/`t1` with NOTHING — otherwise the AI bar
+    // for B's thread renders A's summary text.
+    await useMailAi.getState().runSummarize("acc_a", "t1");
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_a", "t1")]).toEqual(
+      SUMMARY_RESULT,
+    );
+
+    // Switch the active account. Nothing in the AI caches is account-tagged on the
+    // object id alone, so a bare-`t1` reader must find no entry for the new account.
+    useMail.setState({ activeAccountId: "acc_b", activeThreadId: "t1" });
+
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_b", "t1")]).toBeUndefined();
+    expect(useMailAi.getState().summaryByThread["t1"]).toBeUndefined();
+    // Only the ONE key the first account wrote is in the cache at all.
+    expect(Object.keys(useMailAi.getState().summaryByThread)).toEqual([
+      cacheKey("acc_a", "t1"),
+    ]);
+
+    // And the same for the per-message caches.
+    await useMailAi.getState().runTranslate("acc_a", "M1", "French");
+    await useMailAi.getState().runPhishingCheck("acc_a", "M1");
+    expect(
+      useMailAi.getState().translationByMessage[cacheKey("acc_b", "M1")],
+    ).toBeUndefined();
+    expect(
+      useMailAi.getState().phishingByMessage[cacheKey("acc_b", "M1")],
+    ).toBeUndefined();
+
+    // The loading keys are account-scoped too, so B's bar cannot render A's spinner.
+    expect(
+      Object.keys(useMailAi.getState().aiLoading).every(
+        (key) => !key.startsWith("summarize:") && !key.startsWith("translate:"),
+      ),
+    ).toBe(true);
+  });
+
+  it("clearing account A's AI results leaves account B's identical-id entries intact", async () => {
+    await useMailAi.getState().runSummarize("acc_a", "t1");
+    await useMailAi.getState().runTranslate("acc_a", "M1", "French");
+    await useMailAi.getState().runPhishingCheck("acc_a", "M1");
+    await useMailAi.getState().runSummarize("acc_b", "t1");
+    await useMailAi.getState().runTranslate("acc_b", "M1", "Spanish");
+    await useMailAi.getState().runPhishingCheck("acc_b", "M1");
+
+    // Sanity: both accounts really do hold the SAME bare ids.
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_a", "t1")]).toEqual(
+      SUMMARY_RESULT,
+    );
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_b", "t1")]).toEqual(
+      SUMMARY_RESULT,
+    );
+
+    useMailAi.getState().clearSummary("acc_a", "t1");
+    useMailAi.getState().clearTranslation("acc_a", "M1");
+    useMailAi.getState().clearPhishing("acc_a", "M1");
+
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_a", "t1")]).toBeUndefined();
+    expect(
+      useMailAi.getState().translationByMessage[cacheKey("acc_a", "M1")],
+    ).toBeUndefined();
+    expect(
+      useMailAi.getState().phishingByMessage[cacheKey("acc_a", "M1")],
+    ).toBeUndefined();
+
+    // Account B's rows survive — a dismiss on A's card must not blank B's.
+    expect(useMailAi.getState().summaryByThread[cacheKey("acc_b", "t1")]).toEqual(
+      SUMMARY_RESULT,
+    );
+    expect(
+      useMailAi.getState().translationByMessage[cacheKey("acc_b", "M1")],
+    ).toEqual(TRANSLATION_RESULT);
+    expect(
+      useMailAi.getState().phishingByMessage[cacheKey("acc_b", "M1")],
+    ).toEqual(PHISHING_RESULT);
   });
 
   it("runQuickDraft calls mailQuickDraftReply and opens MailComposer pre-filled with subject, body, and reply headers", async () => {

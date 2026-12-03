@@ -68,6 +68,53 @@ describe("MailSessionSidecar", () => {
     expect(useAppMode.getState().mailSidecarOpen).toBe(false);
   });
 
+  it("offers ONLY resumable mail_sidecar sessions in the picker, and keeps the space_handoff rows on the store", () => {
+    // `list_mail_sessions` returns BOTH kinds, but `resume_mail_session`'s
+    // `assert_is_mail_session` guard accepts only ids in
+    // `mail_sidecar_session_ids()` or rows whose cwd is the mail workspace — and a
+    // `space_handoff` row's cwd is the user's Space directory. So an option for a
+    // handoff row is an option that ALWAYS errors. The store keeps both, because
+    // the handoff rows back the "open in Spaces" handoff and
+    // `startMailSession`'s refresh deliberately lists all.
+    const loadMailSessions = vi.fn().mockResolvedValue(undefined);
+    const resumeMailSession = vi.fn().mockResolvedValue(undefined);
+
+    useMailAi.setState({
+      loadMailSessions,
+      resumeMailSession,
+      mailSessions: [
+        {
+          sessionId: "mail_sess_1",
+          accountId: "acc_1",
+          threadId: "t1",
+          kind: "mail_sidecar",
+          createdAtMs: 1_700_000_000_000,
+        },
+        {
+          sessionId: "handoff_sess_9",
+          accountId: "acc_1",
+          threadId: "t1",
+          kind: "space_handoff",
+          createdAtMs: 1_700_000_050_000,
+        },
+      ],
+    });
+
+    render(<MailSessionSidecar />);
+
+    const switcher = screen.getByLabelText(/Mail sessions/i) as HTMLSelectElement;
+    expect(
+      Array.from(switcher.querySelectorAll("option")).map((opt) => opt.value),
+    ).toEqual(["", "mail_sess_1"]);
+    expect(switcher.querySelector("option[value='handoff_sess_9']")).toBeNull();
+
+    // The store itself is NOT filtered — the picker is.
+    expect(useMailAi.getState().mailSessions.map((s) => s.sessionId)).toEqual([
+      "mail_sess_1",
+      "handoff_sess_9",
+    ]);
+  });
+
   it("merges resumedHistory and live useSessions messages (deduped) and renders via MessageBubble", () => {
     const loadMailSessions = vi.fn().mockResolvedValue(undefined);
     useMailAi.setState({

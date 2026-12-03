@@ -28,6 +28,21 @@ const DEFAULT_QUICK_DRAFT_INSTRUCTION =
   "Write a concise, helpful reply to this email thread.";
 
 /**
+ * THE ONE PLACE the AI caches join an account to an object id.
+ *
+ * JMAP ids are SHORT OPAQUE STRINGS (`M7293`, `Q41`) that the server mints per
+ * account, so two different Fastmail accounts routinely hand out the SAME id for
+ * DIFFERENT objects. Every cache in this store is keyed by such an id, so a bare
+ * `threadId` / `messageId` key is a cross-account leak: account A's summary,
+ * translation or phishing verdict renders on account B's message. The separator is
+ * NUL (`\u0000`) because no JMAP id, and no account id, can contain one — an
+ * account id is a UUID and a JMAP id is `[A-Za-z0-9_-]+`, so no pair of inputs can
+ * be arranged to make `("a", "b\u0000c")` and `("a\u0000b", "c")` collide.
+ */
+export const cacheKey = (accountId: string, id: string): string =>
+  `${accountId}\u0000${id}`;
+
+/**
  * Merge hydrated `loadHistory` rows for a resumed Mail Session with live
  * `useSessions.messages[sessionId]` updates without duplicating replayed rows.
  */
@@ -102,9 +117,16 @@ export interface MailAiState {
   activeMailSessionId: string | null;
   mailSessions: MailSessionRecord[];
   resumedHistory: Record<string, Message[]>;
+  /** Keyed by `cacheKey(accountId, threadId)` — see `cacheKey`. */
   summaryByThread: Record<string, ThreadSummaryResult>;
+  /** Keyed by `cacheKey(accountId, messageId)` — see `cacheKey`. */
   translationByMessage: Record<string, TranslationResult>;
+  /** Keyed by `cacheKey(accountId, messageId)` — see `cacheKey`. */
   phishingByMessage: Record<string, PhishingCheckResult>;
+  /** Keyed by `cacheKey(accountId, "<verb>:<objectId>")`, so one account's
+   *  in-flight request cannot render a spinner on another account's card. The
+   *  two `"session"` keys are the Mail Session start/resume spinner, which names
+   *  no account-scoped object and so stays bare. */
   aiLoading: Record<string, boolean>;
   aiError: string | null;
 
@@ -144,9 +166,9 @@ export interface MailAiState {
     threadId: string,
     contextText: string,
   ) => Promise<void>;
-  clearSummary: (threadId: string) => void;
-  clearTranslation: (messageId: string) => void;
-  clearPhishing: (messageId: string) => void;
+  clearSummary: (accountId: string, threadId: string) => void;
+  clearTranslation: (accountId: string, messageId: string) => void;
+  clearPhishing: (accountId: string, messageId: string) => void;
   clearError: () => void;
 }
 
@@ -251,7 +273,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
     },
 
     runSummarize: async (accountId, threadId) => {
-      const key = `summarize:${threadId}`;
+      const key = cacheKey(accountId, `summarize:${threadId}`);
       set({ aiError: null });
       setLoading(key, true);
       try {
@@ -259,7 +281,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
         set((state) => ({
           summaryByThread: {
             ...state.summaryByThread,
-            [threadId]: result,
+            [cacheKey(accountId, threadId)]: result,
           },
         }));
         return result;
@@ -272,7 +294,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
     },
 
     runTranslate: async (accountId, messageId, targetLang) => {
-      const key = `translate:${messageId}`;
+      const key = cacheKey(accountId, `translate:${messageId}`);
       set({ aiError: null });
       setLoading(key, true);
       try {
@@ -284,7 +306,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
         set((state) => ({
           translationByMessage: {
             ...state.translationByMessage,
-            [messageId]: result,
+            [cacheKey(accountId, messageId)]: result,
           },
         }));
         return result;
@@ -297,7 +319,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
     },
 
     runPhishingCheck: async (accountId, messageId) => {
-      const key = `phishing:${messageId}`;
+      const key = cacheKey(accountId, `phishing:${messageId}`);
       set({ aiError: null });
       setLoading(key, true);
       try {
@@ -305,7 +327,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
         set((state) => ({
           phishingByMessage: {
             ...state.phishingByMessage,
-            [messageId]: result,
+            [cacheKey(accountId, messageId)]: result,
           },
         }));
         return result;
@@ -318,7 +340,7 @@ export const useMailAi = create<MailAiState>((set, get) => {
     },
 
     runQuickDraft: async (accountId, threadId, instruction) => {
-      const key = `quickDraft:${threadId}`;
+      const key = cacheKey(accountId, `quickDraft:${threadId}`);
       set({ aiError: null });
       setLoading(key, true);
       try {
@@ -367,21 +389,27 @@ export const useMailAi = create<MailAiState>((set, get) => {
       await get().sendMailPrompt(contextText, { accountId, threadId });
     },
 
-    clearSummary: (threadId) =>
+    // Each clearer removes ONE account's entry. Dismissing account A's summary
+    // card must not blank account B's identical-id card — which is exactly what a
+    // bare-`threadId` delete did while two accounts held the same JMAP id.
+    clearSummary: (accountId, threadId) =>
       set((state) => {
-        const { [threadId]: _gone, ...rest } = state.summaryByThread;
+        const { [cacheKey(accountId, threadId)]: _gone, ...rest } =
+          state.summaryByThread;
         return { summaryByThread: rest };
       }),
 
-    clearTranslation: (messageId) =>
+    clearTranslation: (accountId, messageId) =>
       set((state) => {
-        const { [messageId]: _gone, ...rest } = state.translationByMessage;
+        const { [cacheKey(accountId, messageId)]: _gone, ...rest } =
+          state.translationByMessage;
         return { translationByMessage: rest };
       }),
 
-    clearPhishing: (messageId) =>
+    clearPhishing: (accountId, messageId) =>
       set((state) => {
-        const { [messageId]: _gone, ...rest } = state.phishingByMessage;
+        const { [cacheKey(accountId, messageId)]: _gone, ...rest } =
+          state.phishingByMessage;
         return { phishingByMessage: rest };
       }),
 

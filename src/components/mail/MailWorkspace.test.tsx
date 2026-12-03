@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import type {
   MailAccount,
   MailDraftReadyPayload,
@@ -91,6 +92,7 @@ import {
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
 import { resetStores } from "../../test/resetStores";
+import MailEventBridge from "./MailEventBridge";
 import MailSidebar from "./MailSidebar";
 import MailWorkspace from "./MailWorkspace";
 
@@ -253,6 +255,22 @@ const THREAD_DETAIL_1: MailThreadDetail = {
   ],
 };
 
+const THREAD_3: MailThreadSummary = {
+  id: "t3",
+  accountId: "acc_1",
+  subject: "Nightly index rebuild",
+  snippet: "Rebuilt 4,112 rows",
+  participants: [{ name: "CI Bot", email: "ci@example.com" }],
+  lastReceivedAt: Date.now() - 60_000,
+  messageCount: 1,
+  unreadCount: 1,
+  isFlagged: false,
+  hasAttachments: false,
+  smartCategory: "notifications",
+  mailboxIds: ["mb_inbox"],
+  spaceLinks: [],
+};
+
 const DEFAULT_SETTINGS: MailSettings = {
   undoSendSecs: 8,
   translationModel: null,
@@ -316,7 +334,7 @@ async function flushMicrotasks() {
 }
 
 describe("MailWorkspace + MailSidebar", () => {
-  it("loads initial mail state lazily on mount, subscribes to all 4 mail events, and cleans up on unmount", async () => {
+  it("loads initial mail state lazily on mount and leaves the event wiring to MailEventBridge", async () => {
     const { unmount } = render(
       <div className="flex">
         <MailSidebar />
@@ -326,10 +344,15 @@ describe("MailWorkspace + MailSidebar", () => {
     await flushMicrotasks();
 
     expect(mailListAccounts).toHaveBeenCalledTimes(1);
-    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
-    expect(listenMailAccountStatus).toHaveBeenCalledTimes(1);
-    expect(listenMailOutboxUpdated).toHaveBeenCalledTimes(1);
-    expect(listenMailDraftReady).toHaveBeenCalledTimes(1);
+    // The four listeners belong to `MailEventBridge`, mounted at the `App` root
+    // OUTSIDE the mode/view ternary. `MailWorkspace` sits INSIDE the
+    // `mode === "mail"` arm, so wiring them here meant a switch to Spaces or
+    // Settings unlistened all four and returning to Mail never re-subscribed —
+    // `loadedOnce` was already true, so `loadInitial()` was skipped too.
+    expect(listenMailSyncUpdated).not.toHaveBeenCalled();
+    expect(listenMailAccountStatus).not.toHaveBeenCalled();
+    expect(listenMailOutboxUpdated).not.toHaveBeenCalled();
+    expect(listenMailDraftReady).not.toHaveBeenCalled();
 
     expect(screen.getByText("Quarterly roadmap")).toBeTruthy();
     expect(screen.getByText("Deploy notification")).toBeTruthy();
@@ -338,10 +361,157 @@ describe("MailWorkspace + MailSidebar", () => {
     unmount();
     await flushMicrotasks();
 
+    expect(eventCapture.unlistenSync).not.toHaveBeenCalled();
+    expect(eventCapture.unlistenStatus).not.toHaveBeenCalled();
+    expect(eventCapture.unlistenOutbox).not.toHaveBeenCalled();
+    expect(eventCapture.unlistenDraft).not.toHaveBeenCalled();
+  });
+
+  it("MailEventBridge subscribes to all 4 mail events once and unlistens on unmount", async () => {
+    const { unmount } = render(<MailEventBridge />);
+    await flushMicrotasks();
+
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailAccountStatus).toHaveBeenCalledTimes(1);
+    expect(listenMailOutboxUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailDraftReady).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await flushMicrotasks();
+
     expect(eventCapture.unlistenSync).toHaveBeenCalledTimes(1);
     expect(eventCapture.unlistenStatus).toHaveBeenCalledTimes(1);
     expect(eventCapture.unlistenOutbox).toHaveBeenCalledTimes(1);
     expect(eventCapture.unlistenDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("MailEventBridge does not double-subscribe while Mail is mounted beside it", async () => {
+    // The bridge lives at the app root and `MailWorkspace` mounts inside the mode
+    // arm, so the pair is on screen together for the whole Mail session. If the
+    // workspace re-registered the same four events every test would still pass and
+    // every event would be applied twice.
+    render(
+      <>
+        <MailEventBridge />
+        <div className="flex">
+          <MailSidebar />
+          <MailWorkspace />
+        </div>
+      </>,
+    );
+    await flushMicrotasks();
+
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailAccountStatus).toHaveBeenCalledTimes(1);
+    expect(listenMailOutboxUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailDraftReady).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers mail:sync-updated while Mail is UNMOUNTED, so the store is current before Mail returns", async () => {
+    vi.mocked(mailListThreads).mockResolvedValue([THREAD_1, THREAD_2]);
+
+    function ModeHarness() {
+      const [mode, setMode] = useState<"mail" | "spaces">("mail");
+      return (
+        <>
+          <MailEventBridge />
+          <button
+            type="button"
+            onClick={() =>
+              setMode((current) => (current === "mail" ? "spaces" : "mail"))
+            }
+          >
+            toggle mode
+          </button>
+          {mode === "mail" ? (
+            <div className="flex">
+              <MailSidebar />
+              <MailWorkspace />
+            </div>
+          ) : (
+            <div>spaces view</div>
+          )}
+        </>
+      );
+    }
+
+    render(<ModeHarness />);
+    await flushMicrotasks();
+    expect(screen.getByText("Quarterly roadmap")).toBeTruthy();
+
+    // Leave Mail — the workspace unmounts, the bridge does not.
+    fireEvent.click(screen.getByRole("button", { name: /toggle mode/i }));
+    await flushMicrotasks();
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+
+    // New mail arrives while nothing mail-shaped is on screen.
+    vi.mocked(mailListThreads).mockResolvedValue([THREAD_3]);
+    act(() => {
+      eventCapture.sync?.({ accountId: "acc_1", syncedAt: Date.now() });
+    });
+    await flushMicrotasks();
+
+    // The store took the update even though Mail was away — the listeners survived.
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t3"]);
+    expect(eventCapture.unlistenSync).not.toHaveBeenCalled();
+
+    // Back to Mail: the refreshed thread is on screen.
+    fireEvent.click(screen.getByRole("button", { name: /toggle mode/i }));
+    await flushMicrotasks();
+    expect(screen.getByText("Nightly index rebuild")).toBeTruthy();
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads the mailbox on remount even when no event arrived while Mail was away", async () => {
+    // `loadedOnce` alone is not a valid reason to skip the read: the events the
+    // bridge now catches cover what the backend PUSHED, but a thread that changed
+    // while the Mail view was unmounted and produced no push for the active
+    // account (or a push dropped between the two `listen` promises resolving)
+    // would otherwise stay invisible until an app restart.
+    vi.mocked(mailListThreads).mockResolvedValue([THREAD_1, THREAD_2]);
+
+    function ModeHarness() {
+      const [mode, setMode] = useState<"mail" | "spaces">("mail");
+      return (
+        <>
+          <MailEventBridge />
+          <button
+            type="button"
+            onClick={() =>
+              setMode((current) => (current === "mail" ? "spaces" : "mail"))
+            }
+          >
+            toggle mode
+          </button>
+          {mode === "mail" ? (
+            <div className="flex">
+              <MailSidebar />
+              <MailWorkspace />
+            </div>
+          ) : (
+            <div>spaces view</div>
+          )}
+        </>
+      );
+    }
+
+    render(<ModeHarness />);
+    await flushMicrotasks();
+    const readsBefore = vi.mocked(mailListThreads).mock.calls.length;
+
+    fireEvent.click(screen.getByRole("button", { name: /toggle mode/i }));
+    await flushMicrotasks();
+
+    // NO event fired: the mailbox changed server-side and nothing pushed it.
+    vi.mocked(mailListThreads).mockResolvedValue([THREAD_3]);
+
+    fireEvent.click(screen.getByRole("button", { name: /toggle mode/i }));
+    await flushMicrotasks();
+
+    expect(vi.mocked(mailListThreads).mock.calls.length).toBeGreaterThan(
+      readsBefore,
+    );
+    expect(screen.getByText("Nightly index rebuild")).toBeTruthy();
   });
 
   it("renders empty state in MailSidebar when no account is connected and opens Email settings on click", async () => {
@@ -484,10 +654,13 @@ describe("MailWorkspace + MailSidebar", () => {
 
   it("opens composer with agent notice when mail:draft-ready event fires", async () => {
     render(
-      <div className="flex">
-        <MailSidebar />
-        <MailWorkspace />
-      </div>,
+      <>
+        <MailEventBridge />
+        <div className="flex">
+          <MailSidebar />
+          <MailWorkspace />
+        </div>
+      </>,
     );
     await flushMicrotasks();
 
@@ -508,5 +681,66 @@ describe("MailWorkspace + MailSidebar", () => {
 
     expect(screen.getByTestId("mail-composer")).toBeTruthy();
     expect(screen.getByText(/Draft prepared by agent/i)).toBeTruthy();
+  });
+
+  it("opens the agent's draft even when it arrives while Mail is UNMOUNTED (the push is never replayed)", async () => {
+    // The consequence the finding names: `mail:draft-ready` is a one-shot push
+    // with no pull behind it, so when the workspace owned the listener an agent's
+    // prepared draft vanished if the user had stepped over to Spaces. The composer
+    // is STORE state, so the bridge can land it with nothing mail-shaped mounted
+    // and the draft is on screen the moment Mail returns.
+    function ModeHarness() {
+      const [mode, setMode] = useState<"mail" | "spaces">("mail");
+      return (
+        <>
+          <MailEventBridge />
+          <button
+            type="button"
+            onClick={() =>
+              setMode((current) => (current === "mail" ? "spaces" : "mail"))
+            }
+          >
+            toggle mode
+          </button>
+          {mode === "mail" ? (
+            <div className="flex">
+              <MailSidebar />
+              <MailWorkspace />
+            </div>
+          ) : (
+            <div>spaces view</div>
+          )}
+        </>
+      );
+    }
+
+    render(<ModeHarness />);
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole("button", { name: /toggle mode/i }));
+    await flushMicrotasks();
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+
+    act(() => {
+      eventCapture.draftReady?.({
+        accountId: "acc_1",
+        draftEmailId: "draft_agent",
+        threadId: "t1",
+        subject: "Re: Quarterly roadmap",
+        to: [{ name: "Carol", email: "carol@example.com" }],
+        cc: [],
+        bcc: [],
+        textBody: "Suggested reply from agent",
+        htmlBody: null,
+        identityId: "id_1",
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /toggle mode/i }));
+    await flushMicrotasks();
+
+    expect(screen.getByTestId("mail-composer")).toBeTruthy();
+    expect(screen.getByText(/Draft prepared by agent/i)).toBeTruthy();
+    expect(screen.getByDisplayValue("Suggested reply from agent")).toBeTruthy();
   });
 });

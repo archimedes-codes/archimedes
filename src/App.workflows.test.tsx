@@ -118,6 +118,14 @@ vi.mock("./lib/tauri", async () => {
     listenAttentionAlertClicked: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
+    // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root outside
+    // the mode/view ternary). Required for the same reason as the boot trio above:
+    // this factory spreads `importActual`, so an un-mocked `listen*` reaches the
+    // REAL `listen()`, which rejects in jsdom — green-but-noisy, per test.
+    listenMailSyncUpdated: ok(() => {}),
+    listenMailAccountStatus: ok(() => {}),
+    listenMailOutboxUpdated: ok(() => {}),
+    listenMailDraftReady: ok(() => {}),
     attentionArm: ok(undefined),
     attentionDisarm: ok(undefined),
     externalOpen: ok(undefined),
