@@ -93,7 +93,7 @@ an older CLI exports the now-deprecated `STATIC_VCRUNTIME` (2.11.4 still does,
 2.12.2 no longer does) and a newer `tauri-build` turns that into a
 `cargo:warning=` (`tauri-build` 2.7.2 — that crate's own `tauri-build/src/lib.rs:939-941`, in
 your cargo registry, NOT a path inside this repo: this checkout's `src-tauri/src/lib.rs` has a
-line 939 and it is the closing brace of an unrelated key-focus test, and the pinned engine
+line 939 and it is the closing `);` of an unrelated magic-link test, and the pinned engine
 crate's `src/lib.rs` is far too short to have one at all). The skew is easy to miss because cargo replays a build
 script's stored warnings from before the fix, so check the two versions rather
 than trusting the warning.

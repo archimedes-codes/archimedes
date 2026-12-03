@@ -959,7 +959,9 @@ token `BOTH` and gates it **0**, and both of its reasons are accidental: `src-ta
 crate side fires too. The sentence's actual referent is in **neither** tree — it is `tauri-build`'s own
 `src/lib.rs:939-941`, in the cargo registry, where `should_static_link_vc_runtime` prints exactly that warning
 at 941 (verified at the pinned `tauri-build` 2.7.2). The two files that rescued the token are both wrong
-targets: `src-tauri/src/lib.rs:939` is the closing brace of a key-focus test (`the_magic_link_resolves_from_inside_a_running_process`),
+targets: `src-tauri/src/lib.rs:939` is the closing `);` of an unrelated magic-link test
+(`the_magic_link_resolves_from_inside_a_running_process`, which asserts `/proc/self/exe` resolves; the key-focus
+cluster in that file begins three lines later, at the `// ── The platform gate` rule),
 and the crate's `src/lib.rs` is 299 lines long and has no line 939 at all. So the shape to record is **a
 desktop-intended token can be rescued by a crate basename in a different directory — and the token can then be
 about a third tree entirely, which no two-root instrument can see.** The token is now spelled
