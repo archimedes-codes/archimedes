@@ -106,20 +106,43 @@ workflow can do — is writing notes a person would read.
      --repo "<owner>/<repo>" \
      --out latest.json \
      --notes "<the new one-liner>" \
+     --arch darwin-universal \
      ${require_args[@]+"${require_args[@]}"}
    gh release upload vX.Y.Z latest.json --clobber
    ```
 
-   Five of those six flags are enforced by the script itself, which names the one
-   you forgot: `--sigs-dir` (where the `--dir sigs` download put the signatures —
+   **`--arch darwin-universal` is not optional on this path, and forgetting it is
+   destructive rather than merely wrong.** The macOS updater payload name carries no
+   arch (`tauri-bundler` tars `Archimedes.app` and adds `.tar.gz`), so the composer
+   refuses a `*.app.tar.gz.sig` it cannot assign a key to — and every refusal
+   removes `--out`. So the command above, with the flag omitted, exits 1 **and
+   deletes the `latest.json` that step 4 downloaded on purpose**. Measured on this
+   tree with a realistic universal asset set: exit 1, the previously-present
+   `latest.json` gone. Step 3 has already rewritten the release body by then, so the
+   release page shows the new notes, the app keeps showing the old ones, and the file
+   you would re-upload is no longer on disk. Pass the flag even on a release with no
+   macOS asset: it is a selector, not a requirement, and with no `*.app.tar.gz.sig`
+   present it claims no darwin slot and changes nothing.
+
+   A comment here would not be a fix, so both call sites of this composer — this
+   block and `release.yml`'s "Compose latest.json" step — are pinned to pass the
+   same `--arch` value by `scripts/compose-updater-manifest.test.sh` ("THE CALL
+   SITES"), which reads both files as text and strips comments before asserting.
+
+   The flags the script enforces by refusing to run without them are
+   `--sigs-dir` (where the `--dir sigs` download put the signatures —
    signatures only, never installers), `--version` (bare `X.Y.Z`, never
    `v`-prefixed), `--tag` (the `v` form; the URLs are pinned to it), `--repo`, and
    `--out` (where `latest.json` was just downloaded, which is what makes the
-   refusal behaviour below matter). `--notes` is the sixth, and the script DOES
+   refusal behaviour below matter). `--notes` is NOT one of them, and the script DOES
    accept its absence — which is exactly why the workflow passes
    `${NOTES_SUMMARY:-Archimedes $TAG}` rather than omitting it: an empty `notes` is
    legal JSON that passes self-validation, and the in-app panel renders it as the
    whole update description. Pass the one-line summary, never the markdown body.
+   `--arch` is enforced neither always nor never but **conditionally** — required
+   the moment a darwin signature is on disk, inert when none is — which is why it
+   belongs in this block unconditionally and why nothing in the script will remind
+   you if you drop it from a release that has no macOS asset yet.
    **The quotes around the two angle-bracket placeholders above are load-bearing, not
    punctuation:** an UNQUOTED `<owner>/<repo>` is two bash redirections, not an
    argument, so pasting the block never runs the command at all — `<owner` is an
@@ -323,7 +346,37 @@ workflow can do — is writing notes a person would read.
   client reads as `release-not-found`. Hence `release.yml` publishes LAST,
   after the manifest is uploaded.
 
-- **macOS packaging is gated on the `APPLE_*` signing secrets** and is silently
-  skipped while they are absent — the matrix rows exist in `release.yml` but
-  the step gate refuses, so "no macOS asset" on a release means no secrets, not
-  a failed build.
+- **macOS packaging is gated on the five `APPLE_*` signing secrets** and is silently
+  skipped while any of them is absent — the `macos-latest` matrix row exists in
+  `release.yml` but the step gate refuses, so "no macOS asset" on a release means
+  no secrets, not a failed build. The gate prints which names are unset. The macOS
+  row builds `--target universal-apple-darwin`: **one** payload and **one**
+  signature, because the `.app.tar.gz` payload name cannot hold two archs (the
+  composer refuses two `*.app.tar.gz.sig` files with "two signatures claim the same
+  platform"), and `--arch darwin-universal` on the composer fans that one signature
+  out to `darwin-aarch64` **and** `darwin-x86_64`. A `darwin-universal` key is
+  never emitted — `tauri-plugin-updater`'s `updater_arch()` is `cfg!(target_arch)`,
+  so a fat binary asks for one of the two arch keys and a universal key would be
+  unreachable.
+- **`APPLE_API_KEY` is the 10-character KEY ID, not the key.** The private key is a
+  `.p8` file, and `tauri-bundler` reads it from `APPLE_API_KEY_PATH` — there is no
+  `APPLE_API_KEY_CONTENT` in Tauri. That name is this repo's, and the "Write the
+  App Store Connect API key" step is what turns it into a path. Without that step
+  the bundler searches `./private_keys`, `~/private_keys`, `~/.private_keys` and
+  `~/.appstoreconnect/private_keys`, finds nothing, and fails **after** a full
+  release compile with "could not find API key file".
+- **`bundle.macOS.entitlements` is unset and `hardened_runtime` defaults to `true`**
+  (`tauri-utils`'s `MacConfig::default()`; the CLI injects entitlements only for the
+  deep-link plugin, `interface/rust.rs`), so the signed binary gets the hardened
+  runtime with no extra entitlements. That is the standard Tauri default and is
+  probably right, but it is **unverified on real hardware here**. `ci.yml` DOES have a
+  `macos-latest` matrix leg, but it runs `cargo fmt`/`clippy`/`test` and
+  `pnpm test`/`build` only — it never runs `tauri build`, so it never bundles, never
+  invokes `codesign`, and never notarizes. Nothing between this config and a real
+  Mac is exercised by CI, and this repo runs a JS engine (`rquickjs`) plus WebKitGTK
+  semantics, so a JIT or unsigned-executable-memory entitlement may turn out to be
+  needed. The symptom is not a red build: it is a `.app` that launches and then dies
+  on the user's Mac, or a notarization rejection. **On the first macOS release,
+  install the shipped `.dmg` on a real Mac and confirm the app starts** before
+  publishing the release; if it does not, add
+  `src-tauri/entitlements.plist` and point `bundle.macOS.entitlements` at it.
