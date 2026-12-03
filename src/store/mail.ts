@@ -8,10 +8,8 @@ import {
   mailGetSettings,
   mailGetThread,
   mailListAccounts,
-  mailListIdentities,
   mailListMailboxes,
   mailListOutbox,
-  mailListThreads,
   mailMutateMessages,
   mailQueueSend,
   mailDeleteDraft,
@@ -24,7 +22,6 @@ import {
   type MailAccountStatusPayload,
   type MailDraftReadyPayload,
   type MailIdentity,
-  type MailMessage,
   type MailMutation,
   type MailOutboxUpdatedPayload,
   type MailSettings,
@@ -34,10 +31,28 @@ import {
   type Mailbox,
   type OutboxEntry,
   type SavedDraft,
-  type SmartCategory,
 } from "@/lib/tauri";
+import {
+  draftSeedFromMessage,
+  draftSeedFromOutboxEntry,
+} from "@/lib/mailDraftSeeds";
+import {
+  fetchAccountView,
+  fetchThreadPage,
+  threadPageState,
+  type MailSmartFilter,
+} from "@/lib/mailPaging";
 
-export type MailSmartFilter = SmartCategory | "all" | "linked";
+// The two draft-seed mappers live in `lib/mailDraftSeeds` and the paging helpers
+// in `lib/mailPaging`; both are re-exported here so `store/mail`'s public surface
+// is unchanged — the reading pane, the thread list, the outbox toast and the
+// store's own tests keep importing these names from this module.
+export { draftSeedFromMessage, draftSeedFromOutboxEntry };
+
+// The paging subject's filter type is defined in `lib/mailPaging` (the layer that
+// consumes it) and re-exported here so `store/mail`'s public surface is unchanged:
+// `MailSidebar` still imports `type MailSmartFilter` from this module.
+export type { MailSmartFilter };
 
 export interface QueueSendParams {
   draftEmailId: string;
@@ -163,190 +178,12 @@ export interface MailState {
   applyDraftReadyEvent: (payload: MailDraftReadyPayload) => void;
 }
 
-function defaultMailboxId(mailboxes: Mailbox[]): string | null {
-  const inbox = mailboxes.find(
-    (mb) => mb.role?.toLowerCase() === "inbox",
-  );
-  return inbox?.id ?? mailboxes[0]?.id ?? null;
-}
-
-function smartFilterQuery(filter: MailSmartFilter): {
-  smartCategory: SmartCategory | null;
-  linkedOnly: boolean;
-} {
-  if (filter === "all") {
-    return { smartCategory: null, linkedOnly: false };
-  }
-  if (filter === "linked") {
-    return { smartCategory: null, linkedOnly: true };
-  }
-  return { smartCategory: filter, linkedOnly: false };
-}
-
 function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
   const idx = list.findIndex((existing) => existing.id === item.id);
   if (idx === -1) return [...list, item];
   const next = list.slice();
   next[idx] = item;
   return next;
-}
-
-/**
- * The composer seed for a stored draft — the `MailMessage` → `DraftInput` mapping.
- *
- * Lives beside the store rather than in a component because three surfaces need
- * it (the reading pane's Reply-on-a-draft, the thread list's `r` shortcut, and the
- * outbox's Edit-draft recovery) and the field mapping is the part that must not
- * drift: a wrong name here does not fail loudly, it silently seeds an empty
- * composer.
- *
- * Four mappings are worth reading twice, because `MailMessage` and `DraftInput`
- * are shaped differently on purpose (one is a fetched record, the other is a write
- * payload):
- *
- *  - `draftId` ← `id`. `MailMessage.id` IS the JMAP `Email` id of the draft, and
- *    it is the whole point of this function: passing it makes the next save
- *    supersede this draft instead of minting a second one.
- *  - `htmlBody` ← `htmlBodySanitized`. There is no raw HTML column — the sanitizer
- *    runs at ingest and only its output is stored — so an edited draft re-saves the
- *    sanitized body. That is the right direction for a round trip (it cannot
- *    re-introduce what was stripped), and it is why this is a mapping and not a
- *    copy.
- *  - `inReplyTo` ← `inReplyTo[0]`. The record stores the header as a list (RFC 5322
- *    allows several); the write payload takes one, matching the JMAP
- *    `inReplyTo: [r]` the provider sends.
- *  - `textBody` ← `textBody ?? ""`. `DraftInput.textBody` is a plain `string` and
- *    the provider writes it straight into `bodyValues.t`, so a message with no text
- *    part has to arrive as the empty string.
- */
-export function draftSeedFromMessage(
-  message: MailMessage,
-): Partial<DraftInput> & { draftId: string } {
-  return {
-    draftId: message.id,
-    accountId: message.accountId,
-    threadId: message.threadId,
-    inReplyTo: message.inReplyTo[0] ?? null,
-    references: [...message.references],
-    to: [...message.to],
-    cc: [...message.cc],
-    bcc: [...message.bcc],
-    subject: message.subject,
-    textBody: message.textBody ?? "",
-    htmlBody: message.htmlBodySanitized,
-    attachmentBlobIds: message.attachments.map((att) => att.blobId),
-  };
-}
-
-/**
- * The composer seed for the draft behind an OUTBOX row — the recovery path for a
- * send that failed.
- *
- * An `OutboxEntry` is a queue row, not a message: it carries `subject`,
- * `toSummary`, `identityId` and `draftEmailId` and no body at all. That is enough
- * to recover the message, because the body was never lost — it is sitting in the
- * draft the entry names. `draftEmailId` is the id `save_draft` returned before the
- * send was queued, so `editDraft` re-opens exactly that draft and the user edits
- * and re-sends the real message.
- *
- * `toSummary` is the one lossy field. It is a display string (`MailComposer` builds
- * it by joining the addresses' emails with ", ", or writes the literal "recipients"
- * when there were none), so the split recovers the addresses but not the display
- * names. The "recipients" placeholder is filtered out rather than split: it is not
- * an address, and seeding the To field with it would hand the user an undeliverable
- * recipient on the retry they were just offered.
- */
-export function draftSeedFromOutboxEntry(
-  entry: OutboxEntry,
-): Partial<DraftInput> & { draftId: string } {
-  const to = entry.toSummary
-    .split(",")
-    .map((raw) => raw.trim())
-    .filter((raw) => raw.length > 0 && raw !== "recipients")
-    .map((email) => ({ name: null, email }));
-  return {
-    draftId: entry.draftEmailId,
-    accountId: entry.accountId,
-    identityId: entry.identityId,
-    subject: entry.subject,
-    to,
-  };
-}
-
-/**
- * The thread page size. `mailListThreads` defaults to `limit: 50, offset: 0` and
- * no caller used to pass either, so browsing stopped at 50 no matter how large
- * the mailbox. The page size stays at the wire default so a page costs the same
- * as the single fetch it replaced.
- */
-const THREAD_PAGE_SIZE = 50;
-
-function fetchThreadPage(
-  accountId: string,
-  mailboxId: string | null,
-  filter: MailSmartFilter,
-  offset: number,
-): Promise<MailThreadSummary[]> {
-  const { smartCategory, linkedOnly } = smartFilterQuery(filter);
-  return mailListThreads({
-    accountId,
-    mailboxId,
-    smartCategory,
-    linkedOnly,
-    limit: THREAD_PAGE_SIZE,
-    offset,
-  });
-}
-
-/**
- * The paging bookkeeping a fetched page implies. A short page is the end of the
- * mailbox — the backend clamps `limit` and returns fewer rows than asked for
- * once it runs out — so `threadsHasMore` gates the "Load more" affordance
- * without a second round trip to ask.
- */
-function threadPageState(
-  page: MailThreadSummary[],
-  offset: number,
-): { threadOffset: number; threadsHasMore: boolean } {
-  return {
-    threadOffset: offset + page.length,
-    threadsHasMore: page.length === THREAD_PAGE_SIZE,
-  };
-}
-
-async function fetchAccountView(
-  accountId: string,
-  preferredMailboxId: string | null,
-  filter: MailSmartFilter,
-): Promise<{
-  identities: MailIdentity[];
-  mailboxes: Mailbox[];
-  activeMailboxId: string | null;
-  threads: MailThreadSummary[];
-  threadOffset: number;
-  threadsHasMore: boolean;
-}> {
-  const [identities, mailboxes] = await Promise.all([
-    mailListIdentities(accountId),
-    mailListMailboxes(accountId),
-  ]);
-  const activeMailboxId =
-    preferredMailboxId && mailboxes.some((mb) => mb.id === preferredMailboxId)
-      ? preferredMailboxId
-      : defaultMailboxId(mailboxes);
-  const threads = await fetchThreadPage(
-    accountId,
-    activeMailboxId,
-    filter,
-    0,
-  );
-  return {
-    identities,
-    mailboxes,
-    activeMailboxId,
-    threads,
-    ...threadPageState(threads, 0),
-  };
 }
 
 export const useMail = create<MailState>((set, get) => ({
