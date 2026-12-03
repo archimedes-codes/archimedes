@@ -25,6 +25,7 @@ import { useMail } from "../../store/mail";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
+import MailAiBar from "./MailAiBar";
 import SafeEmailHtml from "./SafeEmailHtml";
 
 function formatAddress(addr: EmailAddress): string {
@@ -414,7 +415,9 @@ export default function MailReadingPane() {
       <div data-testid="mail-space-link-bar-slot" />
 
       {/* MailAiBar slot (Task 13) */}
-      <div data-testid="mail-ai-bar-slot" />
+      <div data-testid="mail-ai-bar-slot">
+        <MailAiBar />
+      </div>
 
       {error ? (
         <div className="border-b border-border bg-destructive/10 px-4 py-1.5 text-ui-sm text-destructive">

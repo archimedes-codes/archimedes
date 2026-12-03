@@ -5,14 +5,17 @@ import {
   listenMailOutboxUpdated,
   listenMailSyncUpdated,
 } from "../../lib/tauri";
+import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
 import MailComposer from "./MailComposer";
 import MailReadingPane from "./MailReadingPane";
+import MailSessionSidecar from "./MailSessionSidecar";
 import MailThreadList from "./MailThreadList";
 import UndoSendToast from "./UndoSendToast";
 
 export default function MailWorkspace() {
   const composerOpen = useMail((s) => s.composerDraft !== null);
+  const mailSidecarOpen = useAppMode((s) => s.mailSidecarOpen);
 
   useEffect(() => {
     if (!useMail.getState().loadedOnce) {
@@ -53,6 +56,7 @@ export default function MailWorkspace() {
         <MailReadingPane />
         {composerOpen ? <MailComposer /> : null}
       </div>
+      {mailSidecarOpen ? <MailSessionSidecar /> : null}
       <UndoSendToast />
     </div>
   );

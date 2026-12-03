@@ -10,6 +10,7 @@ import { useWorkflows } from "../store/workflows";
 import { useOnboarding } from "../store/onboarding";
 import { useAppMode } from "../store/appMode";
 import { useMail } from "../store/mail";
+import { useMailAi } from "../store/mailAi";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -85,6 +86,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useOnboarding,
   useAppMode,
   useMail,
+  useMailAi,
 ];
 
 /**
