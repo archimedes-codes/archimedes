@@ -525,3 +525,178 @@ nothing below contradicts them. This section records what *this* decision reject
   prints **`0086` and `0121`**, and this change adds no file, so it adds no new duplicate. The gate is
   *"no NEW duplicate"*, never *"empty output"* — a gate that can never pass is the failure `AGENTS.md`
   refuses in terms, and this ADR quoted it in §4 for exactly that reason.
+
+## Amendment (2026-12-03) — §7's own figures are stale, and a third block reports what the first two skip
+
+**Append-only, and it stayed that way.** Nothing above this heading was edited: `git show` of the commit
+that adds this paragraph deletes **zero** lines under `docs/decisions/`, and §7's fenced `sh` block is
+byte-for-byte what it was — same two fence lines, same two stanzas. **Read the next sentence carefully,
+because a naive run of block 2 over the tree that contains this amendment does NOT print its documented
+numbers, and that is expected rather than a regression.** Block 1 prints exactly its two documented lines
+— `src/lib/palettes/default.ts:61 25eeaa12` and `src/lib/palettes/default.ts:63 f23487a1` — because `src/`
+and `src-tauri/` were not touched. Block 2 prints its documented `70 O` / `252 R` when run against the tree
+as it stood before this amendment existed (verified at `11109433` on 2026-12-03 by extracting
+`git archive <pre-amendment> docs/decisions docs/features | tar -x -C "$SCRATCH"` and running the stanza
+over the extracted files with **both** git calls pointed back at a real repo — `git -C "$SRC" rev-parse`
+and `git -C "$SRC" merge-base`, which is what reproduces `70 O` / `252 R`), and
+prints **`82 O` / `259 R`** when run over the tree of the commit that introduced this amendment —
+for a reason stated in full below, "This file scans itself". **If block 1's two lines ever change, or block 2
+changes on a pre-amendment tree, then a fenced block was edited: revert and append only.**
+
+**And the recorded pair above is itself one line off, which is worth stating because it is this file's own
+defect reproduced on this file's own sentence.** Re-run over the tree of the commit that introduced this
+amendment it prints **82 O / 258 R**, not 259; over the merge commit that fans the two task branches
+together it prints **82 O / 268 R**; and over the tree that carries this paragraph it prints 268 again. The
+`O` figure is stable at 82 across all three, so the drift is entirely in `R` — reachable citations, which is
+what prose edits add. Two readings, both true: the number was transcribed one off, and the paragraph two
+paragraphs below correctly warns that this pair moves with the prose, so any single value recorded for it is
+already history. **Therefore: never quote a second stanza `O`/`R` pair as a standing fact. Run it, name the
+tree it ran on, and diff against a pre-amendment tree.** That is the instruction this file gives for every
+other number in it, and the paragraph above had not followed it about itself.
+
+**Two figures inside §7 are now stale, and they stay stale because append-only means exactly that.** The
+in-fence comment on §7's first stanza says *"this branch's HEAD: 28 lines"* and §6 says *"28 citations,
+17 distinct hashes"*. Both were true of the branch that wrote this ADR. The sweep §6 describes then landed,
+so the same stanza at `11109433` on 2026-12-03 prints **2** lines — **stale by 26** — and those two lines
+are the census coordinates the 2026-12-02 amendment deliberately left in place, not surviving rot. The
+comment still says 28 because editing it in place would silently rewrite the baseline that §6's table was
+written against; the current value is recorded here instead, and dated, which is what §7 itself preaches: a
+count is a claim about a moment, and the moment belongs to the sentence that made it.
+
+### Unresolvable, not absent: a third block, for the tokens the first two `continue` past
+
+Both stanzas above drop every token `git rev-parse` cannot resolve, and they drop it invisibly — `||
+continue` at each of the two `rev-parse` guards — so a reader who runs them sees a clean tree and cannot
+distinguish "no citation is broken" from "the instrument never looked at the unresolvable ones". The third
+block prints them instead of skipping them. **Its name carries the whole warning: UNRESOLVABLE IS NOT
+ABSENT**, and the expected members are named below, because the raw output is ~170 lines and a reader who
+meets it unbriefed sees a hundred fresh violations and waves the instrument off as noise — the exact
+failure §4 refuses a CI guard for.
+
+**Precondition, stated by PATH only: `../fulcrum` must exist and be a git repo.** Do not bake in a sibling
+HEAD. This plan's own draft quoted one and it had already moved twice within a single drafting session, and
+a fulcrum commit is precisely the `ENGINE` class this block classifies as correctly-unresolvable-here, so
+such a hash cannot serve as an anchor for the thing that detects it. The precondition is load-bearing, not
+decorative: measured at `11109433` on 2026-12-03 **against the tree as it stood before this amendment
+existed**, the block prints **NUM 73 / ENGINE 36 / CHECK 61** (170 lines). With `FULCRUM` pointed at a
+nonexistent path the same block prints **NUM 73 / ENGINE 0 / CHECK 97** — the 36 engine commits fall into
+`CHECK`, which is precisely where a false "dead citation" verdict comes from.
+
+```sh
+# ── 3. UNRESOLVABLE tokens: reported, never skipped ──────────────────────────
+# UNRESOLVABLE is NOT ABSENT. Only two classes are decided mechanically, because
+# only these two CAN be: an all-digit token is not a citation (NUM), and a token
+# that resolves in the ENGINE repo is a `fulcrum` commit, correctly unresolvable
+# HERE (ENGINE). Everything else prints as CHECK with its file:line for a human.
+# A path-based allowlist was tried for that third class and is WRONG: the walk
+# classifies per FILE while a token is shared across files, so one token came out
+# "expected noise" in src-tauri/Cargo.toml and "dead citation" in a docs/decisions
+# ADR. Do not re-introduce one.
+FULCRUM="${FULCRUM:-../fulcrum}"
+{ grep -rEno '\b[0-9a-f]{7,8}\b' src/ src-tauri/ docs/decisions docs/features \
+  | while IFS=: read -r f l h; do
+      git rev-parse --verify -q "${h}^{commit}" >/dev/null 2>&1 && continue
+      case "$h" in *[!0-9]*) ;; *) echo "NUM    $h $f:$l"; continue ;; esac
+      if [ -d "$FULCRUM" ] && git -C "$FULCRUM" rev-parse --verify -q "${h}^{commit}" >/dev/null 2>&1; then
+        echo "ENGINE $h $f:$l"; continue
+      fi
+      echo "CHECK  $h $f:$l"
+    done
+} | sort -k1,1 -k2,2
+```
+
+**This file scans itself, so the block's own counts move when this file is edited — and that is the one
+thing about these numbers you must not misread.** The counts above were taken against the tree as it stood
+*before* this amendment existed, and they are the ones to compare a future run against only if that run
+excludes this file. Run over the committed tree, the same block reported **CHECK 77 / ENGINE 36 / NUM 73**
+(186 lines) and §7's own second stanza reported **82 O / 259 R** rather than its documented 70 / 252 —
+**that pair is one measured instance, dated 2026-12-03, of what the effect looks like. It is an illustration
+of the mechanism, not a target, and it will not reproduce from any later state of this file.** Every one of
+those moves is this amendment's own
+prose: it is made of hash citations, and an amendment about hash citations cannot avoid being one. **So the
+invariant this file actually holds is narrower than "block 2 always prints 70 and 252", and the amendment
+says so instead of hiding it: the fenced block is byte-unchanged (its `sh` fences are still the only pair in
+§7, at the same two lines, and `git show` of this commit deletes zero lines from `docs/decisions/`), block
+1's output is byte-unchanged because `src/` and `src-tauri/` were not touched, and block 2's output returns
+to exactly 70 O and 252 R the moment you run it against a tree that predates this paragraph.** **Do not
+record the size of the delta either — it moves the same way.** Every mention of this branch's own short sha
+in prose is one more `R`, and every token named to explain the instrument is one more line in the
+instrument's output. The durable statement is the method: extract `git archive <pre-amendment> docs/decisions
+docs/features | tar -x -C "$SCRATCH"` to a scratch directory, run the stanza over the extracted files, and
+diff — **but keep a real repository behind the resolution: both `git rev-parse` and `git merge-base` in that
+stanza need `git -C <a real clone>` (or `--git-dir`).** `git archive` exports file contents with **no**
+`.git`, so a stanza run bare inside the scratch directory resolves nothing, every token dies at
+`|| continue`, and the run prints **nothing while exiting 0**. Measured 2026-12-03: the stanza verbatim in
+an archive-only scratch dir printed **zero lines, exit 0**; the same stanza with both git calls given
+`git -C <the source clone>` printed the documented **70 O / 252 R**. A vacuous green of exactly the shape
+§5 refuses to accept from `git fetch origin <sha>`. **A future reader whose run reports a
+raised `O`/`R` pair has not found new off-`main` citations; they have found this file. Diff against a
+pre-amendment tree before believing any delta, and treat an EMPTY run as a broken harness, not as a clean
+tree.**
+
+**Keep `{7,8}`; do not "simplify" it to `{7}`.** `git rev-parse --short` emits **8** characters on this
+machine (verify with `git rev-parse --short HEAD | wc -c` → 9, the ninth being the newline), and
+`\b[0-9a-f]{7}\b` cannot match an 8-hex token at all, because the trailing `\b` fails against the 8th hex
+character. **Do not overstate that fact: `{7}` does not match nothing.** Run over this block's own four
+directories at `11109433` on 2026-12-03 against the tree as it stood before this amendment, it matches
+**278 sites** — and 286 against the tree that contains this paragraph, because these eight characters are
+eight more seven-hex tokens (a plan draft recorded 272 at its own earlier HEAD; the figure moves with the
+prose, so re-run the method rather than trusting any of the three numbers), and among them are genuine seven-character citations, this ADR's own
+`a3f9c10` counter-example in §4's table among them. The true claim is that `{7}` matches the **wrong**
+things, and the corollary is the one that matters: **a `{7}`-only sweep is blind to every 8-hex citation**,
+which is exactly why all seven revs named as orphanable by a prune in `docs/agents/repo-gotchas.md`
+(`25eeaa12`, `f23487a1`, `bfc34f98`, `10829a68`, `6a173d70`, `f1b0cbdd`, `338cb051`) were invisible to it.
+
+**What `CHECK` actually contains — and what this amendment pointedly does not claim.** It is mixed, and it
+is mostly not rot.
+
+- **Colour values quoted in prose are indistinguishable from short SHAs by pattern.** `#rrggbb[aa]` is
+  eight hex characters, so a palette file and an orphaned commit look identical to this instrument. The
+  largest `CHECK` contributors are `fcf8ecbd` and `6e6a8633` with **12 sites each** measured against the
+  tree before this amendment, **13 each** once it lands — those two tokens are named in this very bullet,
+  which is the self-reference above at work again — and every one of those sites is a colour.
+- **`a3f9c10` is this ADR's own §4 deliberate counter-example** (the `"a3f9c10", // seven chars` literal
+  in `src-tauri/src/test_support.rs`, quoted in §4's table). It is supposed to be there.
+- **This ADR documents no table of ADR 0081's hashes, and nothing here should be read as endorsing them as
+  citations.** The sentence this bullet replaces asserted that a `grep -c` for `0081` on this file returned
+  **0**, and that assertion was false on the very tree that carried it: naming ADR 0081 in order to say its
+  rows are not findings puts the four characters in the file, so the count is whatever this section's own
+  prose makes it. **No number is given here for that count, on purpose** — the bullet that corrected the old
+  one had to name the file to correct it, and so moved the count by one more, which is the self-reference the
+  "This file scans itself" paragraph above is about, caught in a second instrument. A claim about a count
+  that the claiming sentence perturbs is unfalsifiable, so the durable claim is about what those rows **ARE**
+  — see the next bullet — and not about how many times this file is permitted to mention them.
+- **ADR 0081's six "Hash / Verdict" rows (`0081:146-151`: `ae015d29`, `2c9da05b`, `55f28c0e`, `16ab538d`,
+  `fc8295c8`, `5471f9c5`) are NOT discovered dead citations.** `0081:142` says in terms that they are
+  `sed`-extracted **function-body content hashes, not commits**. None of the six resolves here (re-checked
+  at `11109433`), and that is expected: a content hash of a Rust body was never a git object. They are a
+  false-positive class this instrument produces, not a finding.
+- **The four tokens an earlier pass called "genuinely dead" are OUT-OF-REPO coordinates, not rot**:
+  `38341e7`, `98b1609`, `c5c0e27`, `b1573f1`. Each is unresolvable here, unresolvable in `../fulcrum`, and
+  server-MISSING for this repository — because each names a commit in *another* repository (the
+  `~/.agents/skills` tree, `tauri-action`, the upstream harness). This instrument cannot resolve them **by
+  design**, since it only knows two clones. Record them as out-of-repo coordinates. **Four tokens, but
+  five sites** in the block's scope: `38341e7` appears at both `docs/decisions/0107-…:38` and
+  `docs/features/task-board-known-gaps.md:572`, and a third mention sits in
+  `docs/research/drop-seeded-discuss-stage.md`, which the four-directory walk does not cover. A child
+  diffing this against a four-line expectation will therefore see a phantom extra line; the expectation is
+  five `CHECK` lines for those four tokens.
+
+**The two `default.ts` sites are census coordinates, so they are the worst candidates for a hash-free
+anchor.** `src/lib/palettes/default.ts:61` and `:63` cite `25eeaa12` and `f23487a1` as *"read 47 / 31 / 20 /
+3 at `25eeaa12`"* — the numbers **are** the claim, and the commit is the only thing that makes them
+reproducible. If they are ever re-anchored it has to be **quote-then-strip**, never a PR number, because a
+PR number does not pin a tree and the whole point of the site is that a different tree gives different
+figures. Their own line numbers moved from `:52` and `:54` to `:61` and `:63` when `be2a128f` landed — a
+file's line numbers are not stable enough to anchor anything, which is §2's argument restated by events.
+
+### What would change this verdict
+
+The verdict recorded above is that the `CHECK` set is an unsorted pile of *unresolved* tokens and not a list
+of violations. It changes only on evidence, not on a run: a `CHECK` token that is shown to be a first-party
+commit of this repository **and** load-bearing in tracked prose (the shape of the seven prune-orphanable
+revs, not the shape of a colour) would be a real finding and would want its own dated entry here; a
+`CHECK` count that moves because a palette changed colour is not. Re-measure with the block above, name the
+HEAD and the date, and state whether `../fulcrum` was present when you ran it — without that last clause
+the three counts are not reproducible, and the `ENGINE`-to-`CHECK` collapse documented two sections up is
+exactly the misreading this amendment exists to prevent.

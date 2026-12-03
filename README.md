@@ -1,518 +1,281 @@
-# Archimedes Desktop
+<div align="center">
 
-A cross-platform (Windows / macOS / Linux) desktop app, built with
-[Tauri 2](https://tauri.app), that connects to coding agents over the
-[Agent Client Protocol (ACP)](https://agentclientprotocol.com). Pi is the
-first-class agent in v1; other ACP agents follow.
+<img src="public/app-icon-large.png" alt="Archimedes Desktop" width="96" height="96" />
 
-See [CONTEXT.md](CONTEXT.md) for the project's language and terminology.
+# Archimedes
 
-Licensed under the [MIT License](LICENSE).
+**Turn rough ideas into shipped code with structured AI workflows — a native desktop workspace with a built-in Task Board, visual agent pipelines, and parallel coding sessions.**
 
-## What it does
+[![Latest Release](https://img.shields.io/github/v/release/archimedes-codes/archimedes?style=flat-square&label=release)](https://github.com/archimedes-codes/archimedes/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-blue?style=flat-square)](#download--install)
+[![Built with Tauri 2 + Rust](https://img.shields.io/badge/built%20with-Tauri%202%20%2B%20Rust-orange?style=flat-square)](https://tauri.app)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
-- Spawns ACP-speaking agent processes as subprocesses and speaks stdio
-  JSON-RPC with them. The default agent is `pi` (via `pi-acp`); the
-  space's folder is the conversation's working directory.
-- Presents **spaces** — each space is a folder; your conversations live
-  inside spaces, and the agent's file access is sandboxed to the space's
-  folder.
-- Multiple conversations can be live at once — starting a conversation
-  in another space does not pause the current one (both keep running;
-  a closed conversation stays resumable).
-- Streams the conversation: agent text, tool calls, and file diffs.
-- Permission prompts: the agent asks before each tool call; you approve
-  or deny in the UI.
-- Conversations survive restarts — history is persisted in a local SQLite
-  database and can be resumed.
-- Auto-update: **Settings → Updates** checks GitHub Releases when you ask it
-  to (nothing checks on launch), and every update is minisign-verified before
-  it is installed.
+[Download](#download--install) · [Structured Workflows](#from-idea-to-shipped-code-not-just-another-chat-box) · [Providers & Tools](#bring-any-model-any-tool) · [Build from Source](#build-from-source)
 
-## Prerequisites
+</div>
 
-**Building:**
+---
 
-- Rust — the version is pinned in `src-tauri/rust-toolchain.toml`; rustup
-  installs it automatically when you run `cargo` from `src-tauri/`
-- Node.js ≥ 22.19 and [pnpm](https://pnpm.io)
-- Platform system dependencies:
-  - **Linux:** `libwebkit2gtk-4.1-dev` (webkit2gtk 4.1),
-    `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`
-    (Debian/Ubuntu names; on Fedora: `webkit2gtk4.1-devel`,
-    `gtk3-devel`, `librsvg2-devel`, `patchelf`, `xdg-utils`)
-  - **macOS:** Xcode command-line tools
-  - **Windows:** the [Windows prerequisites](https://tauri.app/start/prerequisites/)
-    (WebView2, MSVC build tools)
+Most AI coding tools drop you into a blank chat box and hope for the best. You paste a vague idea, watch the agent wander off into your codebase, lose the spec twenty messages up, and start over in another terminal tab.
 
-**Running (the app needs an ACP agent on PATH):**
+**Archimedes** gives you a **structured way to build with AI agents**. Instead of improvising every feature in an ephemeral chat thread, you guide ideas through a **Kanban Task Board** wired to a **Visual Workflow Pipeline** — moving work deliberately from rough thought, to research, to an approved spec, to implementation, to review, with the right agent, model, skill, and guardrails at every stage.
 
-- `pi` — the coding agent
-- `pi-acp` — the ACP adapter that wraps pi
+And under the hood, it's a fast, lightweight **native Rust + Tauri 2 desktop app** powered by our built-in agent engine ([Fulcrum](https://github.com/archimedes-codes/fulcrum)) — **zero external agent CLIs to install, no Electron bloat, and complete control over your models, keys, and local data.**
 
-## Getting started
+---
 
-```sh
-pnpm install
-pnpm tauri dev
+## From Idea to Shipped Code (Not Just Another Chat Box)
+
+```mermaid
+flowchart LR
+    A["Backlog\nCapture the idea"] --> B["Research\nExplore codebase & options"]
+    B --> C["Spec & Plan\nAttach durable spec to card"]
+    C --> D["Implement\nBuild & test in Space"]
+    D --> E["Review\nVerify diff & edge cases"]
+    E --> F["Done"]
 ```
 
-## Building installers
+### Visual Workflow Pipelines & Automation
+Design how you actually want software built — then let Archimedes run the playbook for you:
+- **Node-based Workflows Canvas**: Lay out your own stages and allowed transitions on a visual graph. Bind each stage to a specific specialist `@agent`, `$skill`, model, and prompt template.
+- **Automated stage handoffs**: Configure stages to auto-advance when an agent completes its work (`mark_done`), automatically handing the card off to the next stage's agent without babysitting every step.
+- **Guardrails you control**: Turn on **Strict Workflow** mode to prevent cards from skipping required stages (no jumping to code before a spec exists), and set **auto-chain step caps and USD spend ceilings** per Space so autonomous pipelines never run away.
+- **Reusable workflow library**: Save your best pipelines as presets, apply them to any repository in one click, or export and share them as JSON with your team.
+
+### A Kanban Task Board Built for Agents
+Your backlog, your specs, and your live agent runs live in one place — never scattered across sticky notes, chat scrollback, and browser tabs:
+- **Drag a card, launch the stage**: Move a task into *Research*, *Spec*, or *Implement* and Archimedes launches a dedicated session pre-loaded with the card's context, stage instructions, and previous stage outputs.
+- **Durable task artifacts**: Research findings, design specs, implementation plans, and review notes attach directly to the task card as structured artifacts — so every downstream agent starts from the approved truth, not a noisy 100-message transcript.
+- **Live status at a glance**: See directly on every card whether an agent is actively working, paused waiting for your input, or finished and ready for you to review and advance.
+
+---
+
+## Built to Back Up Your Workflow
+
+### First-Class Specialist Subagents
+Keep each stage's main context clean by delegating focused work to named specialists (`@explore`, `@reviewer`, or your own custom agent definitions) with dedicated prompts, model overrides, and tight per-agent tool allowlists:
+- **Live visibility without clutter**: Active subagents appear nested right beneath their parent session in the sidebar with working, waiting, and queue badges.
+- **Dedicated workspace**: Click any subagent to open its full-width view, inspect its stream, answer permission or clarifying-question prompts inline, queue follow-ups, or stop it cleanly.
+- **Clean results in context**: Finished subagents render their full formatted findings directly inside the parent thread — and follow-ups sent in a finished subagent seamlessly route back to the parent session.
+
+### Multi-Project Spaces & True Parallelism
+- **Sandboxed Spaces**: Open every repository as its own Space with its own Task Board, workflow rules, file-access sandbox, trust policy, and session history.
+- **Work in parallel across repos**: Run multiple live sessions simultaneously across different cards and projects. Switching tabs never pauses an in-flight agent — every live session runs in its own isolated Rust worker process.
+- **Persistent, resumable & compact**: Full transcripts, tool calls, inline unified diffs, token counts, and live session cost persist in local SQLite. Automatic context compaction keeps long tasks moving smoothly, and prompt queuing lets you stack follow-up instructions while an agent is still working.
+
+### Fast, Native & Safe by Default
+- **Everything built in**: File reading, editing with inline unified diffs, search, shell execution, sandboxed JavaScript codemode, and web fetch/search all run natively through `fulcrum-harness` — no external CLI wrappers to juggle.
+- **Granular permissions & sandboxing**: File writes stay confined to the Space folder, sensitive tool calls ask before running, elevated commands use an explicit sudo prompt, and trusted spaces can be toggled per project.
+- **Quiet until you're needed**: Native OS attention notifications pull you back only when an unfocused session finishes or needs your decision.
+- **Crafted to live in**: 7 curated light and dark palettes (**Default, Ayu, Catppuccin, Dracula, Everforest, Kanagawa, and Rosé Pine**), syntax-highlighted code blocks, unified diffs, and a guided 5-step onboarding flow on first launch.
+
+---
+
+## Bring Any Model, Any Tool
+
+Archimedes is model- and gateway-agnostic. Bring your own API keys, corporate gateways, or local models — and mix different models per session or per subagent, complete with per-model reasoning/thinking-effort controls.
+
+| Capability | Supported Out of the Box |
+| --- | --- |
+| **Model Providers** | OpenAI, Anthropic, xAI, OpenRouter, DeepSeek, Kimi, MiniMax, Z.ai, BigModel, Alibaba Cloud, Xiaomi MiMo, OpenCode Go/Zen, plus **any LiteLLM or custom OpenAI-/Anthropic-compatible endpoint** |
+| **Authentication** | API keys, OAuth / OIDC login, Google Cloud ADC, and custom shell credential helpers |
+| **Inline Mentions** | Type `$` for reusable skills, `@` for specialist agents, `#` for MCP servers, and `?` for Space files & directories |
+| **Skills & Agent Packs** | Install, update, and remove community or team skill/agent repositories straight from Git URLs in **Settings → Skills & Agents** |
+| **MCP Servers** | Connect local stdio or remote HTTP Model Context Protocol servers in **Settings → MCP** |
+| **Web Search & Fetch** | Built-in keyless web search (DuckDuckGo) plus optional API-backed search providers in **Settings → Web Search** |
+
+---
+
+## Download & Install
+
+Grab the latest installer from [**GitHub Releases**](https://github.com/archimedes-codes/archimedes/releases/latest):
+
+| Platform | Available Installers | Notes |
+| --- | --- | --- |
+| **Linux** | `.AppImage`, `.deb`, `.rpm` | Ready to run; see [Linux Rendering & Troubleshooting](#linux-rendering--troubleshooting) if you hit a WebKitGTK GPU issue |
+| **Windows** | `.exe` (NSIS installer) | Unsigned in current builds — click **More info → Run anyway** if SmartScreen prompts |
+| **macOS** | Build from source | Signed `.app` / `.dmg` release builds are wired in CI and will publish once Apple notarization secrets are configured |
+
+### First Launch
+On first start, Archimedes opens a **5-step guided onboarding flow** to pick your color palette, connect a model provider, open your first Space, and optionally add skills and workflows. You can re-run it anytime from **Settings → General**.
+
+### Signed In-App Updates
+Open **Settings → Updates** and click **Check for updates** whenever you want to check for a new release. Archimedes never checks or downloads updates silently on launch, and every update payload is cryptographically verified with **minisign** before installation.
+
+---
+
+## Build from Source
+
+### Prerequisites
+- **Rust** — version is automatically pinned by [`rust-toolchain.toml`](rust-toolchain.toml) at the repo root (`rustup` installs it automatically)
+- **Node.js ≥ 22.19** and **[pnpm](https://pnpm.io)**
+- **Platform dependencies**:
+  - **Linux (Debian/Ubuntu)**: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils`
+  - **Linux (Fedora)**: `webkit2gtk4.1-devel gtk3-devel librsvg2-devel patchelf xdg-utils`
+  - **macOS**: Xcode Command Line Tools
+  - **Windows**: [Tauri Windows prerequisites](https://tauri.app/start/prerequisites/) (WebView2, MSVC build tools)
+
+### Quick Commands
+
+Everything runs from the repository root (both `pnpm` and the Cargo workspace live at the root):
 
 ```sh
-pnpm tauri build
+# Install JS dependencies (and desktop icons/entry on Linux)
+make setup
+
+# Run the desktop app in dev mode (Vite HMR + Rust backend)
+make dev
+
+# Run the full validation bar (fmt, clippy, Rust tests, frontend build & tests)
+make check
+
+# Build an unsigned local installer bundle → target/release/bundle/
+pnpm tauri build --no-sign
+
+# Linux: build an unsigned AppImage and install it to ~/AppImages/archimedes.appimage
+make install
 ```
 
-Artifacts land in `src-tauri/target/release/bundle/`:
+> [!TIP]
+> On Linux, `make install` preserves any existing `~/.local/share/applications/archimedes.desktop` so custom launcher flags survive upgrades. Pass `make install FORCE_DESKTOP=1` to regenerate it.
 
-| Platform | Bundles |
-| -------- | ------- |
-| macOS    | `.app` + `.dmg` — **not shipped yet**: pipeline ready, gated on the `APPLE_*` signing secrets (the matrix rows and their gate are in `release.yml`, commented out; see Releasing) |
-| Windows  | `.exe` (NSIS; unsigned in v1 — expect SmartScreen warnings) |
-| Linux    | `.AppImage` + `.deb` + `.rpm` |
+> [!NOTE]
+> Looking for the project's architecture, terminology, or design decisions? See [`CONTEXT.md`](CONTEXT.md), [`AGENTS.md`](AGENTS.md), and [`docs/decisions/`](docs/decisions/).
 
-With `createUpdaterArtifacts` enabled (it is, in `tauri.conf.json`), each build
-also writes a `.sig` minisign signature beside every artifact — and on Windows
-and Linux **the installer itself is the updater payload**. There is no second
-file: `tauri-plugin-updater` decides the format by sniffing the downloaded bytes
-(`infer`), never by the URL's extension, so a raw `…_x64-setup.exe`, `.AppImage`,
-`.deb` or `.rpm` installs perfectly well from an update, and that is the shape
-`createUpdaterArtifacts: true` produces on purpose. Only **macOS** needs a
-distinct payload — `Archimedes.app.tar.gz`, which the bundler always writes
-alongside the `.app`; a `.dmg` gets no `.sig` at all and is never an updater
-payload. You may see `…_x64-setup.nsis.zip` and `…_amd64.AppImage.tar.gz` named
-in older notes here: those are the deprecated
-`createUpdaterArtifacts: "v1Compatible"` artifacts, which this project has never
-shipped — **their absence from a release is normal, not a broken build.** A
-local build without the signing key refuses to bundle for that reason; use
-`pnpm tauri build --no-sign` (see Releasing).
+---
 
-## Auto-update
+## Linux Rendering & Troubleshooting
 
-What exists today: **Settings → Updates** has a manual **Check for updates**
-button, and that button is the only thing that ever asks the update server —
-nothing checks on launch, nothing downloads without a click, and there is no
-menu item (this app defines no menu).
+### GPU / WebKitGTK DMABUF Workarounds
+If the window crashes on startup or stutters on Linux, WebKitGTK's DMABUF renderer is usually the culprit. Set **only one** variable matching your GPU:
 
-The whole flow is Rust-side (ADR 0053). `tauri-plugin-updater` is registered
-in `src-tauri/src/lib.rs` and driven by three of our own commands
-(`check_update` / `install_update` / `relaunch_app`) plus one event
-(`update://progress`) in `src-tauri/src/commands/update.rs`; the webview holds
-no updater or restart permission and `src-tauri/capabilities/default.json`
-carries no updater entry. That layer owns the three things a JS port would get
-wrong: a check has **three** outcomes (current / newer / could-not-ask — a 404
-on `latest.json` is the last one, never "up to date"), the plugin's per-TCP-chunk
-progress callback is rate-limited before it reaches the UI, and Windows'
-install never returns (the process exits when the installer starts), so the UI
-announces the closing window before awaiting.
-
-Updates are signed per artifact with minisign and verified against the public
-key in `tauri.conf.json` (`plugins.updater.pubkey`) before anything is
-installed; `requireSignedVersion` is on, so a manifest cannot announce a
-version newer than the one the signature binds. The client reads one manifest
-— `latest.json` at
-`https://github.com/danielcherubini/archimedes-desktop/releases/latest/download/latest.json`,
-the published release's own download path — and that file carries one key per
-installed form (`windows-x86_64`, `windows-x86_64-nsis`, `linux-x86_64`,
-`linux-x86_64-appimage`, `linux-x86_64-deb`, and `darwin-*` once macOS
-shipping happens), each pointing at the payload the installer on that device
-can actually consume. CI composes it in one writer (`release.yml`'s `publish`
-job + `scripts/compose-updater-manifest.sh`) and publishes it **last**, because
-`/releases/latest/download/` serves only a published, non-prerelease release —
-publish first and every installed client sees a version whose manifest is not
-there yet.
-
-## Releasing
-
-The version lives in **three** files (`package.json`, `src-tauri/Cargo.toml`,
-`src-tauri/tauri.conf.json`) and CI fails any PR where they disagree
-(`scripts/check-versions.sh`, run by the `scripts` job); AGENTS.md's
-`## Releasing` section is the skill-executable version of the same rule. The
-order a release actually takes:
-
-**skill version bump (all three files) → tag `vX.Y.Z` → `release.yml` creates
-the DRAFT → the Windows and Linux builds upload their bundles and `.sig`s →
-the `publish` job checks that every installer asset on the release has its
-`.sig` (`scripts/check-release-signatures.sh`), generates the release notes
-(`scripts/release-notes.sh`) and applies them to the still-draft release, then
-composes and uploads `latest.json`, and only then flips the draft to
-published.** A draft is not a shipped release — it 404s from the updater
-endpoint.
-
-That first publish-job step is a gate, not a log line: the job refuses to compose
-over a release where any installer lacks its `.sig`, because the composer derives
-its platform keys from the signatures it is handed and would otherwise emit a
-smaller manifest and exit 0 — leaving the platform that lost its signature frozen
-on the previous version with nothing anywhere red (issue #41(d)). Completeness is
-therefore asked of the **release's asset list**, never of the manifest, whose URLs
-are built from the very signatures being tested. `.dmg` and `latest.json` are on
-that check's allow-list for the reason given above — a `.dmg` gets no `.sig` and is
-never an updater payload, and `latest.json` is the manifest rather than a payload —
-so an unsigned `.dmg` on a release is normal, not a broken build.
-
-Notes are generated from GitHub's own generator, which is why the release page
-and the in-app "update available" line both say something: the app reads the
-`notes` field of `latest.json` (the plugin exposes it as `update.body`), so a
-release body alone would never reach a device. The workflow's notes step is
-`continue-on-error` on purpose — a release whose notes failed still ships, on
-the placeholder — so AGENTS.md's final step is the human pass: generate, rewrite
-into human-facing prose, apply, and refresh `latest.json`'s `notes` to match.
-
-Before the first tag, the signing key has to exist. This is the ceremony; the
-password-touching steps are run by a human in their own terminal.
-
-1. Generate the updater keypair:
-
-   ```sh
-   pnpm tauri signer generate -w ~/.archimedes/archimedes-updater.key
-   ```
-
-   The password you choose becomes `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Lose
-   either half and nothing you build afterwards can ever be updated by
-   anything already installed.
-
-2. Put the **entire** contents of `~/.archimedes/archimedes-updater.key.pub`
-   (one base64 string, newlines and all) into `plugins.updater.pubkey` in
-   `src-tauri/tauri.conf.json`. That file is committed — it is the public half,
-   and it is what every installed client verifies against.
-
-3. Set the two secrets, feeding the **whole private key file** so its newlines
-   survive:
-
-   ```sh
-   gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.archimedes/archimedes-updater.key
-   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD   # prompts
-   ```
-
-   Secrets, not `.env` files: CI reads them from the repository's secret store,
-   and nothing in this repo may contain a private key — `git grep` for the
-   private key file's own header string (excluding `docs/`) must come back
-   empty; the committed `.pub` is a different, public string.
-
-4. **Verify the pair before tagging**, because a keypair MISMATCH is
-   warn-only in CI — tauri-cli logs it and keeps bundling, so CI will happily
-   publish signatures nobody can verify:
-
-   ```sh
-   # the password really decrypts this key (a wrong one fails here):
-   TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.archimedes/archimedes-updater.key)" \
-   TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… \
-     pnpm tauri signer sign some-scratch-file
-   # and that key's PUBLIC half is the one the config commits — both lines
-   # below decode to `untrusted comment: minisign public key: <ID>` and the two
-   # ids must be identical:
-   base64 -d ~/.archimedes/archimedes-updater.key.pub | head -n1
-   jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d | head -n1
-   ```
-
-   The signature's own TEXT carries no key id — `signer sign`'s untrusted
-   comment says only `signature from tauri secret key` — but the base64
-   SIGNATURE LINE below it embeds it, so the full statement "this password,
-   this key, this committed pubkey are one set" is checkable end to end:
-
-   ```sh
-   # the key id inside the signature (bytes 2..9 of the decoded signature
-   # line, little-endian) must equal the pubkey id above, byte-reversed:
-   sed -n 2p some-scratch-file.sig | base64 -d | od -An -tx1 | head -n1
-   # e.g. pubkey id 2C0BB905F9BAB271 shows there as `71 b2 ba f9 05 b9 0b 2c`.
-   ```
-
-   (This is how the rotation was actually verified; a mismatch here means the
-   signatures CI publishes will never verify against the committed pubkey,
-   and CI's warn-only check will not stop it.)
-
-5. Tag `vX.Y.Z` on a green `main`. The workflow builds Windows and Linux;
-   **macOS is skipped silently while `APPLE_ID` / `APPLE_PASSWORD` /
-   `APPLE_TEAM_ID` are absent** — the matrix rows and the step gate are already
-   in `release.yml`, commented, with the re-enable checklist beside them, so a
-   missing macOS asset means "no Apple secrets", not "the build failed".
-
-6. Prove the release before believing it: install the built version, then bump
-   to a throwaway patch version, release that, and confirm the installed copy
-   offers and applies the upgrade in place through Settings → Updates. A
-   manifest that is wrong in some quiet way is indistinguishable to a user
-   from "no update available".
-
-**Local unsigned builds** use `pnpm tauri build --no-sign`: the flag
-short-circuits before the signing key is read, and the observable effect is
-that no `.sig` files are produced (which is what CI asserts in its
-build-only `workflow_dispatch` mode). The Makefile's `appimage` recipe keeps
-its `--config '{"bundle":{"createUpdaterArtifacts":false}}` overlay as the
-local-only path.
-
-## Linux rendering: the DMABUF environment variables
-
-WebKitGTK's DMABUF path is where Linux rendering goes wrong. It is not one
-switch and it is not the same fix per vendor, so pick the row that matches
-your GPU — and set **only one**.
-
-| GPU | What it does here | Variable |
-|---|---|---|
-| NVIDIA | Turns the DMABUF renderer off entirely — the failure on this driver is a crash, so it needs the blunt switch | `WEBKIT_DISABLE_DMABUF_RENDERER=1` |
-| AMD / Intel | Keeps the accelerated renderer and drops only the zero-copy hardware buffer import — the lighter fix, so try it first on Mesa | `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` |
-
-If neither is enough on Mesa, `WEBKIT_DISABLE_DMABUF_RENDERER=1` is the
-fallback — it subsumes `FORCE_SHM` (see below).
+| GPU | Variable | What it does |
+| --- | --- | --- |
+| **NVIDIA** | `WEBKIT_DISABLE_DMABUF_RENDERER=1` | Disables the DMABUF renderer entirely (fixes driver crashes) |
+| **AMD / Intel** | `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` | Keeps hardware acceleration while switching buffer transport to shared memory |
 
 ```sh
 # NVIDIA
-WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Archimedes_0.1.1_amd64.AppImage
+WEBKIT_DISABLE_DMABUF_RENDERER=1 ~/AppImages/archimedes.appimage
 
-# AMD / Intel
-WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 ./Archimedes_0.1.1_amd64.AppImage
+# AMD / Intel (fall back to WEBKIT_DISABLE_DMABUF_RENDERER=1 if needed)
+WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 ~/AppImages/archimedes.appimage
 ```
 
-(`make install-appimage` puts the bundle at `~/AppImages/archimedes.appimage`,
-which is the name the desktop entry runs — substitute whichever path you
-actually launch.)
-
-### Why two, and why never both
-
-WebKit decides the renderer's buffer transport once per process, in
-`AcceleratedBackingStore::rendererBufferTransportMode()`
-(`WebKit/WebKit`, `Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp`),
-and the two variables are a **hierarchy, not a choice of equals**:
-
-```cpp
-const char* disableDMABuf = getenv("WEBKIT_DISABLE_DMABUF_RENDERER");
-if (disableDMABuf && g_strcmp0(disableDMABuf, "0"))
-    return;                  // transport mode stays EMPTY: the DMABUF
-                             // renderer never runs at all
-...
-mode.add(RendererBufferTransportMode::SharedMemory);
-const char* forceSHM = getenv("WEBKIT_DMABUF_RENDERER_FORCE_SHM");
-if (forceSHM && g_strcmp0(forceSHM, "0"))
-    return;                  // SharedMemory only — no Hardware transport
-...
-mode.add(RendererBufferTransportMode::Hardware);
-```
-
-So `FORCE_SHM` is the surgical one: the accelerated renderer stays on and
-only the zero-copy *hardware* buffer import is dropped, buffers going over
-shared memory instead. `DISABLE` is the blunt one: it returns before
-`SharedMemory` is even added, turning the whole accelerated backing store
-off. It has to be that coarse on NVIDIA, where the failure is a crash
-rather than a stutter.
-
-And because `DISABLE` is read first and returns, **setting it silently
-makes `FORCE_SHM` dead code** — that is the one combination worth
-remembering when a workaround "doesn't take".
-
-Two details from those same lines, both easy to get wrong:
-
-* **Any value except the literal string `0` counts as set — including an
-  empty one.** `g_strcmp0("", "0")` is non-zero, so
-  `WEBKIT_DISABLE_DMABUF_RENDERER=` *enables* the workaround. To turn one
-  off, say so: `=0`.
-* The mode is resolved behind a `std::once_flag`, once per UI process, at
-  first use. Exporting the variable from a *running* session and then
-  launching the app works; changing it "live" does not.
-
-### Setting it for the desktop, not just a shell
-
-A `~/`-shell export reaches nothing: a double-clicked desktop entry, a
-launcher, or an autostart entry inherits the *session* environment, not your
-`.bashrc`. For a global setting use the systemd user session — this reaches
-AppImage, `.deb`, `.rpm` and a launcher start alike:
+To apply the variable to desktop-launched windows (not just terminal launches), persist it in systemd's user environment and log out/in:
 
 ```sh
 mkdir -p ~/.config/environment.d
 echo 'WEBKIT_DMABUF_RENDERER_FORCE_SHM=1' >> ~/.config/environment.d/archimedes.conf
-```
-
-`~/.config/environment.d/*.conf` is read by systemd's
-`30-systemd-environment-d-generator` and exported into the user manager, so
-everything the session starts afterwards — including `gnome-shell` itself —
-inherits it. It applies on the **next login**, not immediately, so a window
-that is already open keeps whatever environment it started with.
-
-Verify from a fresh terminal that a launcher-started app would actually see
-it, rather than assuming:
-
-```sh
-# Both names, because this file is where the desktop-environment variables that
-# matter to Archimedes are set — the debug switch (see Diagnostics) lives here too.
+# After re-login, verify the desktop session sees it:
 systemctl --user show-environment | grep -E 'WEBKIT|ARCHIMEDES_DEBUG'
 ```
 
-If that prints nothing after a re-login, the variable is only in your
-terminal's environment and a desktop-launch window will not have it.
+<details>
+<summary>Technical details: why never both variables, and Fedora 41+ AppImage builds</summary>
 
-### When you are debugging a rendering bug on Linux
+- **Hierarchy, not equals**: WebKit checks `WEBKIT_DISABLE_DMABUF_RENDERER` first and returns early before reading `WEBKIT_DMABUF_RENDERER_FORCE_SHM`, so setting `DISABLE` makes `FORCE_SHM` dead code.
+- **Any non-`"0"` value counts as enabled**: even an empty value (`WEBKIT_DISABLE_DMABUF_RENDERER=`) enables the switch. To disable explicitly, set `=0`.
+- **Resolved once per UI process**: export the variable before launching Archimedes; changing it while running has no effect.
+- **Filing a rendering bug**: reproduce with neither variable set first, then note whether setting the workaround or `=0` changes behavior.
+- **Building AppImages on Fedora 41+**: `linuxdeploy`'s bundled `strip` cannot parse newer `.relr.dyn` ELF sections. `make appimage` / `make install` auto-set `NO_STRIP=1` on Fedora; when invoking Tauri directly, run `NO_STRIP=1 pnpm tauri build --no-sign`.
 
-Reproduce with *neither* variable set before filing anything: the
-workarounds mask the class of bug the report is about. Then note which one
-you had set, and whether `=0` on it changes the behaviour — that answer
-locates the fault in the hardware-transport path or below it.
+</details>
 
-### Building AppImages on recent Fedora
-
-On recent Fedora releases (41+), the AppImage bundling step can fail with
-`failed to run linuxdeploy`: the old `strip` bundled inside the
-linuxdeploy AppImage cannot parse the newer `.relr.dyn` ELF sections in
-system libraries. Build with `NO_STRIP=1` to skip the (optimization-only)
-strip pass:
-
-```sh
-NO_STRIP=1 pnpm tauri build
-```
-
-This only affects the local AppImage; CI (Ubuntu) is unaffected.
-
-## Development
-
-- `pnpm dev` — Vite dev server
-- `pnpm tauri dev` — full app in dev mode
-- `pnpm test` — frontend tests (Vitest)
-- `cargo test` (in `src-tauri/`) — Rust tests
-- CI (`.github/workflows/ci.yml`) runs fmt, clippy (`--all-targets`), and
-  both test suites on every push/PR, on the toolchain pinned in
-  `src-tauri/rust-toolchain.toml`.
+---
 
 ## Diagnostics
 
-Everything the app writes for diagnosis — plus its database — lives in ONE
-directory: the platform data directory, plus `archimedes`.
+All application data and diagnostic files live in a single platform directory:
 
 | Platform | Directory |
-|---|---|
-| Windows | `%APPDATA%\archimedes` (i.e. `C:\Users\<you>\AppData\Roaming\archimedes`) |
-| Linux | `~/.local/share/archimedes` (or `$XDG_DATA_HOME/archimedes`) |
-| macOS | `~/Library/Application Support/archimedes` |
+| --- | --- |
+| **Linux** | `~/.local/share/archimedes` (or `$XDG_DATA_HOME/archimedes`; settings in `~/.config/archimedes`) |
+| **Windows** | `%APPDATA%\archimedes` (`C:\Users\<you>\AppData\Roaming\archimedes`) |
+| **macOS** | `~/Library/Application Support/archimedes` |
 
-On Windows the directory comes from the shell's Roaming app-data folder
-(`SHGetKnownFolderPath(FOLDERID_RoamingAppData)`), which **ignores the
-`%APPDATA%` variable** — so if you have redirected `APPDATA`, the path above is
-still where the files are, and the Roaming path is the only instruction worth
-giving a supporter (ADR 0025 records the same fact as the reason a test-side
-redirect cannot exist on Windows). On Windows and macOS this is also where
-`settings.json` lives, because `dirs` resolves the config dir to the same base as
-the data dir there; on Linux settings are separate (`~/.config/archimedes`).
-
-What is in there:
-
-- **`supervisor.log`** (+ **`supervisor.log.old`**) — the protocol log: Worker
-  lifecycle (spawn / ready / exit / crash), the raw Worker IPC lines, every
-  rejected session command as `ipc <name> FAILED: <sentence>`, and the Worker's
-  own stderr diagnostics, each line prefixed `worker-stderr:`. It rotates by
-  size: past **5 MB** the current file is renamed to `.old` (overwriting the old
-  one) and a fresh file starts. **This file only exists if you asked for it** —
-  see the switch below. (The `ipc … FAILED:` lines exist only from the build that
-  added them — a log from an older release has the lifecycle and protocol lines
-  and no record of a rejected command.) **It holds your conversation:** the raw
-  lines are the Worker's frames written verbatim, so an outbound (`→`) line
-  carries the prompt you sent and, on a resumed session, the whole transcript the
-  Supervisor handed the Worker. See the warning before sharing it below.
-- **`crash-<timestamp>-<tag>-<pid>.log`** — one file per **panic**, from the panic
-  hook, holding the panic message, its `file:line:column` and a backtrace, kept
-  for **30 days** and at most **50 files**. `<tag>` is `supervisor` (the app
-  process) or `worker` (one session's process); `<pid>` is the process that wrote
-  it. A panic on ANY thread of either process writes one, so the file proves a
-  panic happened — not that the app died or that a session's Worker died. In short:
-  `crash-*.log` is the crash trail, `supervisor.log` is the running story, and a
-  healthy session writes the second and none of the first.
-- **`archimedes.db`** — the SQLite database (sessions, messages, Spaces). Not a
-  log; do not send it as one, it contains your conversation text.
-
-### Turning the log on
-
-`ARCHIMEDES_DEBUG=1`. It is read **once, at startup** — set it **before starting
-the app**, then restart. Setting it while the app runs does nothing, and with the
-variable unset **no log file is created at all**: nothing is written during a
-normal run. Only the exact value `1` enables it.
+Inside that directory:
+- **`archimedes.db`** — local SQLite database (Spaces, sessions, messages, task board). Private — do not attach publicly.
+- **`diagnostics.log`** — lightweight always-on channel recording anomalies such as discarded tool calls or silent settlements (no conversation transcripts).
+- **`crash-<timestamp>-<supervisor|worker>-<pid>.log`** — automatic panic backtraces (retained 30 days / max 50 files).
+- **`supervisor.log`** (+ `.old`, rotated at 5 MB) — verbose Worker IPC and stderr protocol log, **only created when `ARCHIMEDES_DEBUG=1` is set before launch**.
 
 ```sh
-# Linux / macOS — launch it from a shell, so the variable is in its environment
-ARCHIMEDES_DEBUG=1 <the app binary or AppImage>
+# Linux / macOS
+ARCHIMEDES_DEBUG=1 ~/AppImages/archimedes.appimage
 ```
 
 ```powershell
-# Windows PowerShell — set it, then launch the app from this same session
+# Windows PowerShell
 $env:ARCHIMEDES_DEBUG = "1"
 Start-Process Archimedes
 ```
 
-What matters is only that the variable is already in the environment the app
-process inherits; the launch route does not. An icon launched from a desktop
-shell may not inherit a variable you exported in a terminal, so if the log stays
-missing, run the installed binary directly from a terminal where you have set it
-— that form always works.
+> [!CAUTION]
+> **`supervisor.log` contains your conversation prompts, file paths, and resumed transcripts verbatim.** Review and redact sensitive lines before attaching it to a public issue.
 
-On Linux the variable can go where the desktop reads it instead of a shell: the
-same `~/.config/environment.d/archimedes.conf` that *Setting it for the desktop,
-not just a shell* describes above carries this one just as well — add
-`ARCHIMEDES_DEBUG=1` to that file and **re-login**, because `environment.d`
-applies on the next login and a window that is already open keeps whatever
-environment it started with. (That section's verify command greps for both names
-now, so it answers "will a launcher-started window see the debug switch?" too.)
+<details>
+<summary>Platform notes for Windows, Linux systemd sessions, and macOS</summary>
 
-**On macOS this is documentation of intent, not a shipped path** — see Building
-installers: the `.app` is gated on the `APPLE_*` signing secrets and no Mac build
-has been distributed, so nothing in this paragraph has been run on a Mac by the
-box that wrote it. A double-clicked `.app` inherits the *launchd* session
-environment, not your shell's, so an `export` in `.zshrc` reaches nothing — the
-same fact the Linux section above states for a desktop entry. The route that
-always works is the terminal one: launch the executable itself from a shell that
-has the variable set (the bundle path below is the shape a Tauri `.app` has, not
-a path anyone has run on a Mac).
+- **Linux desktop launches**: add `ARCHIMEDES_DEBUG=1` to `~/.config/environment.d/archimedes.conf` and re-login so icon launches inherit it.
+- **Windows**: `FOLDERID_RoamingAppData` ignores a redirected `%APPDATA%` env var; release builds use the GUI subsystem (no console), so `crash-*-supervisor-*.log` is the panic trail.
+- **macOS**: launch the binary inside the bundle (`ARCHIMEDES_DEBUG=1 /Applications/Archimedes.app/Contents/MacOS/Archimedes`) so shell env vars are inherited.
+- **Older crash logs** (v0.3.0–v0.3.1) omitted `-<pid>` in their filename; search for `crash-*.log` to find all crash files.
 
-```sh
-# macOS — the executable inside the bundle, not the bundle
-ARCHIMEDES_DEBUG=1 /Applications/Archimedes.app/Contents/MacOS/Archimedes
-```
+</details>
 
-The durable routes are `launchctl setenv ARCHIMEDES_DEBUG 1` (this login session
-only) and an `LSEnvironment` key in the bundle's `Info.plist` (baked in, so a
-double-click inherits it). **Neither is verified on real macOS from the box that
-wrote this**, and the second does not exist today: `tauri.conf.json` has no
-`bundle.macOS` section and the repo carries no `Info.plist`, so `LSEnvironment`
-is a build-time option nobody has wired. Treat both as things to try and then
-confirm against `supervisor.log` itself, not as instructions.
+---
 
-Then reproduce the problem and read (or attach) `supervisor.log`. If you are
-reporting a failure you saw on screen, the log contains that same sentence,
-character for character — the app logs exactly what it prints.
+## Releasing
 
-This is also the only way to see the harness's own failure lines coming from a
-Worker — the ones that begin `harness:`, such as
-`harness: malformed tool-call arguments — using {}` or
-`harness: turn truncated by the provider's output cap`. A session's Worker prints
-those to **its own stderr** and the Supervisor's drain task copies each one into
-this file behind the `worker-stderr:` prefix; with the variable unset nothing
-reads the Worker's stderr, so a line that is written ONLY there still reaches
-nothing in a default run — both examples above are of that kind, and so is one
-per-item drop line in the `responses` parser, held off the always-on channel on a
-deliberate volume decision. **The lines that explain a silence are not: a tool
-call a parser discarded, or a turn that settled with a streamed call never
-dispatched, is written to both sinks, so a default run does leave a trace of
-those — in `diagnostics.log`, not here.** (`diagnostics.log`, beside this file,
-is the separate always-on channel — no env var, a curated handful of lines, and
-deliberately not a transcript; ADR 0110 records why the two are kept apart, and
-why some lines appear only there and never here.)
+> [!NOTE]
+> The automated/agent-executable release procedure lives in [`docs/agents/releasing.md`](docs/agents/releasing.md). This section covers the human-owned signing setup, updater architecture, and local unsigned builds.
 
-> **Read it before you send it — it holds your conversation.** The log records
-> the raw Worker frames, and they are written verbatim: an outbound (`→`) frame
-> is the prompt you sent, and a resumed session's `Start` frame carries the
-> whole transcript rehydrated from the database. The 2 KB-per-line cutoff only
-> cuts long frames, so a short prompt — the usual case in a bug report — lands
-> in the file whole. Paths, session ids and the model name are in it too. Before
-> posting it publicly, open it and delete the lines you would not want read (or
-> send only the window around the failure). The privacy warning above covers
-> `archimedes.db`; this one covers the log.
+The app version lives in **three** files — `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` — and CI rejects any PR where they disagree (`scripts/check-versions.sh`).
 
-Two things worth knowing when you are the person being handed these files:
+**Release pipeline order**:
+1. Bump all three version files and tag `vX.Y.Z` on a green `main`.
+2. `.github/workflows/release.yml` creates a **draft** release and builds Windows (`.exe`) and Linux (`.AppImage`, `.deb`, `.rpm`) bundles alongside their `.sig` minisign signatures.
+3. The `publish` job verifies every installer asset has a matching `.sig` (`scripts/check-release-signatures.sh`), generates release notes (`scripts/release-notes.sh`), composes and uploads `latest.json`, and publishes the release **last** (drafts 404 from `/releases/latest/download/latest.json`).
+4. Do a final human pass over the GitHub release notes and refresh `latest.json`'s `notes` field so **Settings → Updates** displays the same summary.
 
-- **On Windows the release build has no console** (it is a GUI-subsystem binary —
-  `windows_subsystem = "windows"`), so a panic prints nowhere and
-  `crash-*-supervisor-<pid>.log` is the only trace one leaves. A dev build has a
-  console on every platform, so there the panic text also appears in the terminal.
-- **Older crash logs have no pid in the name.** v0.3.0 and v0.3.1 wrote
-  `crash-<timestamp>-<tag>.log`; the pid suffix arrived in v0.3.2. Both shapes are
-  real crash logs, the retention rule matches both, and crash attribution still
-  recognises the pid-less one — so search the directory for `crash-*.log`, not for
-  the pid-stamped shape alone, or you will tell someone their own file does not
-  exist.
+<details>
+<summary>Updater keypair setup, GitHub secrets, and pre-tag verification</summary>
 
-The envelope a rejected command carries over IPC — and why the sentence in it is
-written in Rust, not in the UI — is ADR 0063.
+With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every Windows/Linux installer *is* its own updater payload (each ships with a sibling `.sig`; macOS uses `Archimedes.app.tar.gz`, while `.dmg` has no `.sig` and is never an updater payload).
 
+1. **Generate the minisign keypair**:
+   ```sh
+   pnpm tauri signer generate -w ~/.archimedes/archimedes-updater.key
+   ```
+   The password becomes `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep both halves safe — losing them breaks in-place updates for all installed copies.
+
+2. **Commit the public key**: copy the entire contents of `~/.archimedes/archimedes-updater.key.pub` into `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+
+3. **Upload the two repository secrets**:
+   ```sh
+   gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.archimedes/archimedes-updater.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   ```
+
+4. **Verify the keypair before tagging** (a mismatch is **warn-only** in CI and will publish unverifiable signatures):
+   ```sh
+   # Confirm the password decrypts the key:
+   TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.archimedes/archimedes-updater.key)" \
+   TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… \
+     pnpm tauri signer sign some-scratch-file
+
+   # Confirm the key id matches the committed pubkey:
+   base64 -d ~/.archimedes/archimedes-updater.key.pub | head -n1
+   jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d | head -n1
+
+   # Confirm the signature embeds the same key id (bytes 2..9, little-endian):
+   sed -n 2p some-scratch-file.sig | base64 -d | od -An -tx1 | head -n1
+   ```
+
+5. **Local unsigned builds**: run `pnpm tauri build --no-sign` (short-circuits before reading signing keys and emits no `.sig` files), or `make appimage` / `make install` on Linux.
+
+6. **macOS releases**: the macOS matrix rows and skip gate are already present (commented) in `.github/workflows/release.yml` and stay disabled until `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` secrets are configured.
+
+</details>
