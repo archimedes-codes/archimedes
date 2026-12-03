@@ -3,10 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { respondInteractiveRequest } from "../lib/tauri";
 import { SubagentModals } from "./SubagentModals";
 import SubagentDetailHost from "./SubagentDetailHost";
-import {
-  GATE_PANEL_DODGE_BREAKPOINT,
-  SUBAGENT_SHEET_WIDTH,
-} from "../lib/subagentSheetLayout";
+import { SUBAGENT_SHEET_WIDTH } from "../lib/subagentSheetLayout";
 import { useSubagents } from "../store/subagents";
 import { childGatesOf, isInlineChildGate } from "../hooks/useChildGates";
 import { useInteractive } from "../store/interactive";
@@ -378,58 +375,26 @@ describe("SubagentModals (the overlay keeps only what ChatStream cannot render)"
   // must re-read both.
   const classes = (el: HTMLElement): string[] => el.className.split(/\s+/);
 
-  it("class-level: with a sheet open the panel asks for BOTH geometries — corner as the base, the sheet dodge behind a min-width variant", () => {
-    // Both regions are right-anchored and `SUBAGENT_SHEET_WIDTH` wide, so the
-    // sheet fully COVERS a corner panel of the same width, and opening ANY
-    // child's
-    // transcript used to make every overlay card invisible — including the card
-    // the OS alert just told the user to answer. So while a sheet is open the
-    // panel asks for the sheet's LEFT edge instead … but ONLY from the
-    // breakpoint up (the next test), and the ask is an ADDITIONAL variant class
-    // rather than a swap: the corner geometry stays as the base.
+  it("class-level: with another child's main-view workspace open, the panel stays anchored at the bottom-right corner without dodging", () => {
+    // `SubagentDetailHost` now renders in-flow in the center column (replacing
+    // `ChatStream`) rather than as a fixed right-edge drawer, so `SubagentModals`
+    // stays pinned at `right-0` and never dodges sideways over empty space.
     active("other");
     useSubagents.getState().addSession(entry);
     useSubagents.getState().addSession(otherEntry);
     useInteractive.getState().addRequest("sub1", askRequest("r1", "Which color?"));
-    // The sheet belongs to a DIFFERENT child than the card's — it covers the
-    // panel either way, so it moves the panel either way.
+    // Another child (`sub2`) is open in the center workspace; `sub1`'s gate
+    // stays in the corner overlay.
     useSubagentSelection.getState().select("sub2");
     render(<SubagentModals />);
     const tokens = classes(screen.getByTestId("subagent-gate-overlay"));
-    // The dodge: offset to the sheet's left edge, and capped at the room left
-    // over (the default window is 800px, so an uncapped 480px panel would hang
-    // off the viewport's LEFT edge) — each gated on the breakpoint.
-    expect(tokens).toContain(
-      `min-[${GATE_PANEL_DODGE_BREAKPOINT}px]:right-[${SUBAGENT_SHEET_WIDTH}px]`,
-    );
-    expect(tokens).toContain(
-      `min-[${GATE_PANEL_DODGE_BREAKPOINT}px]:max-w-[calc(100vw-${SUBAGENT_SHEET_WIDTH}px)]`,
-    );
-    // And NEVER unconditional: a bare offset of the sheet's width, with no
-    // variant in front of it, is exactly what put a zero-width panel off-viewport
-    // on a narrow window (the next test).
-    expect(tokens).not.toContain(`right-[${SUBAGENT_SHEET_WIDTH}px]`);
-    expect(tokens).not.toContain(
-      `max-w-[calc(100vw-${SUBAGENT_SHEET_WIDTH}px)]`,
-    );
-    // Still the same panel: nothing about the card moved.
+    expect(tokens).toContain("right-0");
+    expect(tokens).toContain(`w-[${SUBAGENT_SHEET_WIDTH}px]`);
+    expect(tokens.filter((t) => /right-\[/.test(t))).toEqual([]);
     expect(screen.getByText("Which color?")).toBeTruthy();
   });
 
-  it("class-level: the corner geometry is the panel's UNCONDITIONAL base, so a window narrower than the dodge breakpoint gets a rendered card instead of an unreachable one", () => {
-    // THE NARROW-VIEWPORT FALLBACK PIN. The dodge's own math gives the panel
-    // `min(480, 100vw - 480)` — 320px at the 800px default, 120px at 600, a
-    // ~40px sliver at 520, and at ≤ 480 the dodge's own width cap clamps to
-    // 0 while its 480px offset moves the box OFF the viewport: mounted, zero
-    // width, UNREACHABLE, stranding the child INDEFINITELY (ADR 0055 — a
-    // gate-parked child is an Active Subagent and no clock bounds it). That
-    // trades the branch's worst failure for a worse one,
-    // so the dodge engages only from `GATE_PANEL_DODGE_BREAKPOINT` (760 = the
-    // sheet's 480 + the 280px floor a card needs) and below it the panel keeps
-    // the corner geometry — right edge, capped at 90% of the viewport: buried
-    // behind the sheet, degraded but fully
-    // RENDERED and answerable the moment the sheet closes — the geometry this
-    // branch shipped with before the dodge existed.
+  it("class-level: the corner geometry is the panel's UNCONDITIONAL base", () => {
     active("other");
     useSubagents.getState().addSession(entry);
     useSubagents.getState().addSession(otherEntry);
@@ -437,10 +402,6 @@ describe("SubagentModals (the overlay keeps only what ChatStream cannot render)"
     useSubagentSelection.getState().select("sub2");
     render(<SubagentModals />);
     const tokens = classes(screen.getByTestId("subagent-gate-overlay"));
-    // The fallback geometry carries NO variant prefix, so it is what the
-    // browser paints below the breakpoint (where the prefixed dodge does not
-    // apply) — and if the variant ever failed to compile, it is also what the
-    // browser paints everywhere, which fails safe (buried, not unreachable).
     expect(tokens).toContain("right-0");
     expect(tokens).toContain("max-w-[90vw]");
     expect(tokens).toContain(`w-[${SUBAGENT_SHEET_WIDTH}px]`);
@@ -504,13 +465,7 @@ describe("SubagentModals (the overlay keeps only what ChatStream cannot render)"
     expect(screen.getByRole("button", { name: "Red" })).toBeTruthy();
   });
 
-  it("class-level: the sheet's width and the panel's dodge offset are ONE number (`SUBAGENT_SHEET_WIDTH`)", () => {
-    // The dodge is only correct while it matches the sheet's width EXACTLY: too
-    // small and the panel slides under the sheet (the bug the dodge exists to
-    // fix), too large and it floats over the transcript with a gap. Tailwind
-    // cannot interpolate a constant into a class name, so the two literals live
-    // in two files and nothing but THIS test ties them — change one class
-    // without the other (or without the constant) and this goes red.
+  it("one-site-per-gate: when `sub1` is open in SubagentDetailHost, its gate renders inline there and NOT in the overlay", () => {
     active("other");
     useSubagents.getState().addSession(entry);
     useInteractive.getState().addRequest("sub1", askRequest("r1", "Which color?"));
@@ -521,22 +476,10 @@ describe("SubagentModals (the overlay keeps only what ChatStream cannot render)"
         <SubagentModals />
       </>,
     );
-    const sheet = screen.getByRole("dialog", { name: /transcript/ });
-    const panel = screen.getByTestId("subagent-gate-overlay");
-    // The sheet's width …
-    expect(classes(sheet)).toContain(`w-[${SUBAGENT_SHEET_WIDTH}px]`);
-    // … and the panel's offset, from the SAME constant.
-    expect(classes(panel)).toContain(
-      `min-[${GATE_PANEL_DODGE_BREAKPOINT}px]:right-[${SUBAGENT_SHEET_WIDTH}px]`,
-    );
-    // Pinned as a pair: the two literals in the DOM carry the same number, so
-    // a drift in one of them cannot hide behind a stale constant.
-    const sheetWidth = classes(sheet).find((t) => /^w-\[\d+px\]$/.test(t));
-    const panelOffset = classes(panel).find((t) => /:right-\[\d+px\]$/.test(t));
-    expect(sheetWidth).toBe(`w-[${SUBAGENT_SHEET_WIDTH}px]`);
-    expect(panelOffset).toBe(
-      `min-[${GATE_PANEL_DODGE_BREAKPOINT}px]:right-[${SUBAGENT_SHEET_WIDTH}px]`,
-    );
+    const workspace = screen.getByRole("dialog", { name: /transcript/ });
+    expect(workspace.textContent).toContain("Which color?");
+    expect(screen.getAllByText("Which color?")).toHaveLength(1);
+    expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
   });
 
   it("the panel is CLICK-TRANSPARENT outside its cards (pointer-events-none region, pointer-events-auto cards)", () => {

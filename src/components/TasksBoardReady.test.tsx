@@ -339,12 +339,7 @@ describe("the board wires the ready mark to its cards", () => {
     for (const card of cards()) expect(readyGlyphOf(card)).toBeNull();
   });
 
-  it("ONE mark per card: a running Session that marked its card ready shows the bell", async () => {
-    // THE PRECEDENCE, asserted where both inputs are real. This case used to assert
-    // the OPPOSITE — spinner and bell together — and that pairing is what the owner
-    // saw and rejected: two marks on one card, disagreeing about whether anyone was
-    // needed. `cardMarkOf` now answers one glyph, and `ready` outranks `running`
-    // because a finished card is IDLE work while a running one is progress.
+  it("ONE mark per card: a running Session on a ready card shows the spinner", async () => {
     seedBoard(cardWith("t1", 1, "doing", ["sess_1"]));
     useSessions.setState({
       sessions: [
@@ -360,13 +355,11 @@ describe("the board wires the ready mark to its cards", () => {
     const marks = card.querySelectorAll(
       '[data-testid="task-card-ready"], [data-testid="task-card-status"]',
     );
-    // THE LOAD-BEARING ASSERTION: at most one glyph, and the two-mark state is
-    // unreachable from the board, not merely discouraged by a comment.
     expect(marks).toHaveLength(1);
-    expect(readyGlyphOf(card)).not.toBeNull();
+    expect(readyGlyphOf(card)).toBeNull();
     expect(
       card.querySelector('[data-testid="task-card-status"]'),
-    ).toBeNull();
+    ).not.toBeNull();
   });
 
   it("the mark disappears when a later board read reports the column cleared", async () => {

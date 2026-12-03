@@ -170,11 +170,11 @@ function ShikiDiffView({ path, patch }: { path: string; patch: string }) {
         </div>
       ) : (
         <div
-          className="max-h-96 overflow-auto py-1 font-mono text-sm leading-5"
+          className="max-h-96 overflow-y-auto overflow-x-hidden py-1 font-mono text-sm leading-5"
           data-testid="diff-block-body"
           data-shiki-diff={highlighted ? "true" : "false"}
         >
-          <div className="w-max min-w-full">
+          <div className="min-w-0 w-full">
             {rows.map((row, idx) => (
               <DiffRowLine
                 key={idx}
@@ -201,7 +201,7 @@ function DiffRowLine({
 }) {
   if (row.kind === "hunk") {
     return (
-      <div className="border-l-2 border-transparent bg-surface/60 px-3 py-0.5 text-ui-xs text-icon-blue select-none">
+      <div className="border-l-2 border-transparent bg-surface/60 px-3 py-0.5 text-ui-xs text-icon-blue whitespace-pre-wrap break-words select-none">
         {row.content}
       </div>
     );
@@ -235,7 +235,7 @@ function DiffRowLine({
       : "text-foreground-subtle";
 
   return (
-    <div className={cn("flex border-l-2 pr-3", rowBg)}>
+    <div className={cn("flex min-w-0 border-l-2 pr-3", rowBg)}>
       {hasLineNumbers && (
         <span
           aria-hidden="true"
@@ -249,8 +249,9 @@ function DiffRowLine({
         </span>
       )}
       <div
+        data-testid="diff-line-code"
         className={cn(
-          "whitespace-pre",
+          "min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
           !hasLineNumbers && "pl-2.5",
           !tokens && fallbackTextCls,
         )}

@@ -171,6 +171,43 @@ export interface ActivityInfo {
   text: string;
   duration?: string;
   colorClass: string;
+  /** True when `text` is the subagent's final reply (rendered wrapped, not truncated mono). */
+  isFinalMessage?: boolean;
+}
+
+/**
+ * Extract plain display text from a `subagent` tool call's `rawOutput`
+ * (`string` or `{ content: [{ type: "text", text }] }`). Returns `undefined`
+ * when no non-empty text exists.
+ */
+export function extractFinalOutputText(rawOutput: unknown): string | undefined {
+  if (typeof rawOutput === "string") {
+    const trimmed = rawOutput.trim();
+    return trimmed === "" ? undefined : trimmed;
+  }
+  if (typeof rawOutput !== "object" || rawOutput === null) return undefined;
+  const content = (rawOutput as Record<string, unknown>).content;
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const item of content as Array<Record<string, unknown>>) {
+    if (item && item.type === "text" && typeof item.text === "string") {
+      const trimmed = item.text.trim();
+      if (trimmed !== "") parts.push(trimmed);
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+function lastAgentTextOf(sessionMessages: Message[] | undefined): string | undefined {
+  if (!sessionMessages) return undefined;
+  for (let i = sessionMessages.length - 1; i >= 0; i--) {
+    const m = sessionMessages[i];
+    if (m.kind === "agent-text") {
+      const trimmed = m.text.trim();
+      if (trimmed !== "") return trimmed;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -206,6 +243,8 @@ export interface ActivityRow {
   reason?: SubagentFailureReason;
   progress?: RawProgressItem;
   result?: RawResultItem;
+  /** Tool-level final text returned for a single-child dispatch (`rawOutput.content`). */
+  finalMessage?: string;
 }
 
 /**
@@ -245,6 +284,17 @@ export function getActivityDisplay(
     }
   }
   if (row.status === "completed") {
+    const finalText =
+      row.result?.finalOutput?.trim() ||
+      lastAgentTextOf(sessionMessages) ||
+      row.finalMessage?.trim();
+    if (finalText) {
+      return {
+        text: finalText,
+        colorClass: "text-foreground-subtle",
+        isFinalMessage: true,
+      };
+    }
     return { glyph: "✓", text: "Done", colorClass: "text-success" };
   }
   if (row.status === "failed") {

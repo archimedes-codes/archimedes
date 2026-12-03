@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useCallback, useState, type ReactElement } from "react";
 import { SearchIcon, TrashIcon } from "lucide-react";
 import type {
   AgentOverride,
@@ -7,7 +7,7 @@ import type {
   ModelDto,
 } from "@/lib/tauri";
 import { foldAscii, orphanedOverrides, withOverride } from "@/lib/agentOverrides";
-import { useAgentCatalog } from "@/hooks/useAgentCatalog";
+import { clearAgentCatalogCache, useAgentCatalog } from "@/hooks/useAgentCatalog";
 import { useAgentOverridesWrites } from "@/hooks/useAgentOverridesWrites";
 import { useSessions } from "@/store/sessions";
 import { MutedCaption } from "@/components/MutedCaption";
@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsDataRow, SettingsGroupCard } from "./primitives";
 import { AgentCard } from "./AgentCard";
+import GitRemotesCard from "./GitRemotesCard";
 
 interface AgentsSectionProps {
   settings: AppSettings | null;
@@ -23,27 +24,29 @@ interface AgentsSectionProps {
   thinkingLevelUnion: string[];
 }
 
+interface AgentsCatalogBodyProps {
+  settings: AppSettings;
+  models: ModelDto[];
+  tools: string[];
+  thinkingLevelUnion: string[];
+  activeSpacePath: string | null;
+}
+
 /**
- * The Settings → Agents section: displays every discovered Agent definition
- * (project + global for the active Space, or global-only when no Space is open)
- * as a clean, full-width card with Model, Thinking, and expandable Tool
- * overrides.
- *
- * Uses `useAgentCatalog(activeSpacePath)` inside this section so network-bound
- * catalog discovery runs only when the user actually visits the Agents section.
+ * Inner discovered-agents catalog — keyed by `catalogEpoch` in `AgentsSection`
+ * so installing, updating, or removing a Git remote clears the cache and
+ * immediately re-reads freshly synced agent definitions from `~/.agents/agents/`.
  */
-export default function AgentsSection({
+function AgentsCatalogBody({
   settings,
   models,
   tools,
   thinkingLevelUnion,
-}: AgentsSectionProps): ReactElement | null {
-  const activeSpacePath = useSessions((s) => s.activeSpacePath);
+  activeSpacePath,
+}: AgentsCatalogBodyProps): ReactElement {
   const rows = useAgentCatalog(activeSpacePath);
   const { patchAgentOverrides } = useAgentOverridesWrites();
   const [query, setQuery] = useState("");
-
-  if (settings === null) return null;
 
   const noSpaceOpen = activeSpacePath === null;
   const needle = query.trim().toLowerCase();
@@ -92,7 +95,7 @@ export default function AgentsSection({
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <>
       <SettingsGroupCard>
         <SettingsDataRow>
           <div className="flex flex-col gap-3">
@@ -210,6 +213,43 @@ export default function AgentsSection({
           </SettingsDataRow>
         </SettingsGroupCard>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * The Settings → Agents section: install/update agent packs from Git remotes,
+ * and override the Model, Thinking, and Tool list for every discovered Agent
+ * definition (project + global for the active Space, or global-only when no
+ * Space is open).
+ */
+export default function AgentsSection({
+  settings,
+  models,
+  tools,
+  thinkingLevelUnion,
+}: AgentsSectionProps): ReactElement | null {
+  const activeSpacePath = useSessions((s) => s.activeSpacePath);
+  const [catalogEpoch, setCatalogEpoch] = useState(0);
+
+  const handleRemotesMutated = useCallback(() => {
+    clearAgentCatalogCache();
+    setCatalogEpoch((epoch) => epoch + 1);
+  }, []);
+
+  if (settings === null) return null;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <GitRemotesCard mode="agents" onMutated={handleRemotesMutated} />
+      <AgentsCatalogBody
+        key={catalogEpoch}
+        settings={settings}
+        models={models}
+        tools={tools}
+        thinkingLevelUnion={thinkingLevelUnion}
+        activeSpacePath={activeSpacePath}
+      />
     </div>
   );
 }

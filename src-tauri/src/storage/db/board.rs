@@ -190,9 +190,20 @@ impl Db {
                         // one hop the optimistic clears lack, since they are handed a
                         // Session id and must not withdraw a mark that another
                         // Session is still carrying.
+                        // Scope readiness to the card's CURRENT stage: a `mark_done`
+                        // recorded by a Session in an earlier stage (e.g. `research`)
+                        // must not keep lighting the bell after the card moves on to the
+                        // next stage (e.g. `approved`/Specify). Links with `stage_slug:
+                        // None` (manual stage-less links) still apply on any stage.
                         let ready_sessions: Vec<String> = mine
                             .iter()
-                            .filter(|(_, _, claimed)| *claimed == Some(1))
+                            .filter(|(link, _, claimed)| {
+                                *claimed == Some(1)
+                                    && link
+                                        .stage_slug
+                                        .as_deref()
+                                        .is_none_or(|linked_stage| linked_stage == stage.slug)
+                            })
                             .map(|(link, _, _)| link.session_id.clone())
                             .collect();
                         // STEP 2 — the BELL, DERIVED from the list instead of folded

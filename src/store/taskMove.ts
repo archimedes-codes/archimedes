@@ -5,6 +5,7 @@ import {
   type StageWithTasks,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+import { useInteractive } from "./interactive";
 import { useSessions } from "./sessions";
 
 /**
@@ -347,6 +348,9 @@ export async function moveTaskVerb(
     // ones, and only this read tells the sidebar. See `refreshArchivedRows` for why it
     // is safe here and why it is not awaited.
     if (outcome.archived) refreshArchivedRows();
+    // Moving a card to a new stage invalidates any `mark_done` bell earned on
+    // the stage it just left (matching `Db::get_board`'s stage-scoped fold).
+    useInteractive.getState().clearCardReady(spacePath, taskId);
     return toStageSlug;
   } catch (err) {
     // Restore the slice this action replaced — do NOT refetch. `get_board` seeds
@@ -404,6 +408,9 @@ async function moveWithoutBoard(
     // stale sidebar — the half of the feature a person is most likely to notice — so
     // both arms call the one helper. See `refreshArchivedRows` for the safety argument.
     if (outcome.archived) refreshArchivedRows();
+    // Moving a card to a new stage invalidates any `mark_done` bell earned on
+    // the stage it just left (matching `Db::get_board`'s stage-scoped fold).
+    useInteractive.getState().clearCardReady(spacePath, taskId);
     return toStageSlug;
   } catch (err) {
     console.error(`Failed to move task ${taskId} to ${toStageSlug}:`, err);

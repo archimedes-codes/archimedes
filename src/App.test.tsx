@@ -1081,61 +1081,35 @@ describe("App (a child gate renders at EXACTLY ONE site: inline vs overlay)", ()
     expect(useInteractive.getState().requests["sub1"]).toHaveLength(1);
   });
 
-  it("opening Settings keeps the child sheet: the panel never dodges a sheet that is NOT mounted, and leaving Settings re-opens it", () => {
-    // The sheet and the overlay are mounted in DIFFERENT places:
-    // `SubagentDetailHost` is inside the `view === "settings"` ternary's
-    // else-branch and UNMOUNTS with the workspace, while `SubagentModals` is a
-    // sibling of the whole ternary and stays (that is what keeps its half of the
-    // gates answerable). So during the Settings round-trip the SELECTION outlives
-    // the sheet it names, and the panel's dodge must key on whether the sheet is
-    // MOUNTED — which `App` knows and the overlay cannot see — not on the
-    // selection alone. `App` therefore passes `sheetMounted` down. It must NOT
-    // pay for that by clearing the selection: the selection is the SHEET's state
-    // (which row's transcript the user opened, owned by
-    // `store/subagentSelection` / `SubagentDetailHost`), and clearing it on the
-    // way into Settings silently threw the sheet away, so leaving Settings left
-    // the user with a closed sheet they had to re-open by hand.
+  it("opening Settings keeps the subagent selection: the overlay adopts its gate in Settings, and leaving Settings re-opens the workspace", () => {
     seedActiveSession("other");
     seedChildAsk();
     render(<App />);
-    const panel = () => screen.getByTestId("subagent-gate-overlay");
-    // The overlay owns this card (its parent is not the active session) and
-    // starts in the viewport corner.
-    expect(panel().className).toContain("right-0");
-    // Open the child's sheet: the panel dodges to the sheet's left edge (from
-    // the breakpoint up — see the geometry pins in `SubagentModals.test.tsx`).
+    // Baseline: parent is not active, so the overlay hosts the gate.
+    expect(screen.getByTestId("subagent-gate-overlay").textContent).toContain(
+      "Which color?",
+    );
+    // Open the child's main-view workspace: gate moves inline inside it (1 site).
     act(() => {
       useSubagentSelection.getState().select("sub1");
     });
     expect(
       screen.getByRole("button", { name: "Close subagent transcript" }),
     ).toBeTruthy();
-    expect(panel().className).toContain("min-[760px]:right-[480px]");
-    // Open Settings: the workspace — sheet included — unmounts.
+    expect(screen.getAllByText("Which color?")).toHaveLength(1);
+    expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
+    // Open Settings: workspace unmounts, selection survives, overlay re-adopts.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText("General")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Close subagent transcript" }),
     ).toBeNull();
-    // THE FIRST HALF OF THE PIN: no sheet MOUNTED, so no dodge — the panel is
-    // back at the right edge, and does not float over the Settings page at the
-    // sheet's offset (squeezed per the geometry pins).
-    expect(panel().className).toContain("right-0");
-    expect(panel().className).not.toContain("min-[760px]:right-[480px]");
-    // THE SECOND HALF: the sheet's own state survived the round-trip. The
-    // selection still names the child whose transcript was open, and the entry
-    // is untouched (`SubagentDetailHost`'s semantics: closing is `select(null)`
-    // alone, and nothing here closes the ENTRY).
     expect(useSubagentSelection.getState().selectedSessionId).toBe("sub1");
     expect(useSubagents.getState().entries["sub1"]).toBeTruthy();
-    // The gate itself never moved: the overlay still holds it (the accepted
-    // Settings hole is only for an ACTIVE parent — this parent is not active).
-    expect(panel().textContent).toContain("Which color?");
-    // Back to the workspace: the sheet the user had open is open again — with NO
-    // further `select` call from the test, i.e. by `App`'s own doing. The exit is
-    // the pressed Settings door toggling its own view off (the page's `Back` is
-    // retired); which exit leaves Settings is not this case's subject, so the
-    // door — the exit this page actually owns — is the one to click.
+    expect(screen.getByTestId("subagent-gate-overlay").textContent).toContain(
+      "Which color?",
+    );
+    // Back to the workspace: subagent workspace re-opens and reclaims the gate.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
       screen.getByRole("button", { name: "Close subagent transcript" }),
@@ -1143,9 +1117,8 @@ describe("App (a child gate renders at EXACTLY ONE site: inline vs overlay)", ()
     expect(
       screen.getByRole("dialog", { name: /transcript/ }).textContent,
     ).toContain("reviewer");
-    // And the panel dodges again, because a sheet is mounted again: the dodge is
-    // `sheetMounted && the selection has an entry`, both halves live.
-    expect(panel().className).toContain("min-[760px]:right-[480px]");
+    expect(screen.getAllByText("Which color?")).toHaveLength(1);
+    expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
   });
 
   it("pins the SAME one-site rule for a Permission prompt (the second inline kind)", () => {
@@ -1178,78 +1151,43 @@ describe("App (a child gate renders at EXACTLY ONE site: inline vs overlay)", ()
     ).toContain("Bash (apt install ripgrep)");
   });
 
-  it("opening the gate-holding child's OWN sheet still renders the card EXACTLY ONCE (the sheet is not a third site)", () => {
-    // THE THIRD-SITE PIN. There are exactly two gate hosts in the app — the
-    // parent's transcript and the `SubagentModals` overlay — and a child's
-    // transcript SHEET is neither (`SubagentDetailHost` renders
-    // `SubagentTranscript`, which draws no prompt at all). The plausible
-    // regression is a follow-up that "restores the prompt to the sheet" (or a
-    // partial revert of the change that moved the gates out of
-    // `SubagentTranscript`, when the sheet DID host a child's cards): the gate
-    // would then render in the parent's transcript AND in the open sheet, which
-    // breaks the one-site-per-gate rule — two live `AskQuestionCard`s of one
-    // request, two divergent typed-but-unsubmitted drafts, and an answer that
-    // can land twice. No test opened a child's sheet while that child held a
-    // gate, so a mutation that added a third site here left the WHOLE suite
-    // green.
+  it("opening the gate-holding child's OWN workspace still renders the card EXACTLY ONCE (inline inside the subagent workspace)", () => {
     seedActiveSession("main1");
     seedChildAsk();
     render(<App />);
-    // Baseline: the parent is active, so the single copy is INLINE.
+    // Baseline: parent is active, so the single copy is INLINE in ChatStream.
     expect(screen.getAllByText("Which color?")).toHaveLength(1);
-    // Open `sub1`'s sheet the way the UI does — a row click sets the selection.
     act(() => {
       useSubagentSelection.getState().select("sub1");
     });
-    const sheet = screen.getByRole("dialog", { name: /transcript/ });
-    // The sheet really is open (its header mounted), so this test cannot pass
-    // by accident on a sheet that never appeared.
+    const workspace = screen.getByRole("dialog", { name: /transcript/ });
     expect(
       screen.getByRole("button", { name: "Close subagent transcript" }),
     ).toBeTruthy();
-    // STILL exactly one answerable card in the whole document — the sheet adds
-    // no second copy.
+    // STILL exactly one answerable card — now inside the subagent workspace.
     expect(screen.getAllByText("Which color?")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Red" })).toHaveLength(1);
-    // …and it is NOT the sheet's: the sheet contains NONE of the question's
-    // text (nor the attribution chip that labels the gate).
-    expect(sheet.textContent).not.toContain("Which color?");
-    expect(sheet.textContent).not.toContain("↳ reviewer");
-    // The one copy stays where it was — the parent's transcript.
-    expect(
-      document.querySelector('[data-testid="transcript-scroll"]')!.textContent,
-    ).toContain("Which color?");
-    // And the overlay still stands down for the active parent (three sites
-    // would need the overlay to re-adopt it too).
+    expect(workspace.textContent).toContain("Which color?");
     expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
-    // Nothing answered or dismissed the gate — it is pending exactly once.
     expect(useInteractive.getState().requests["sub1"]).toHaveLength(1);
   });
 
-  it("with a DIFFERENT session active AND the child's sheet open, the card is still the overlay's alone", () => {
-    // The other half of the same boundary: the sheet is not a site whatever the
-    // active session is. Here the OVERLAY owns the gate (`sub1`'s parent is not
-    // active, so `ChatStream` structurally cannot draw it) while the sheet is
-    // open — a sheet that rendered the prompt too would double it in exactly
-    // the state where the overlay cannot be blamed for it.
+  it("with a DIFFERENT session active AND the child's workspace open, the gate moves into the workspace and returns to the overlay on close", () => {
     seedActiveSession("other");
     seedChildAsk();
     render(<App />);
     act(() => {
       useSubagentSelection.getState().select("sub1");
     });
-    const sheet = screen.getByRole("dialog", { name: /transcript/ });
+    const workspace = screen.getByRole("dialog", { name: /transcript/ });
     expect(
       screen.getByRole("button", { name: "Close subagent transcript" }),
     ).toBeTruthy();
     expect(screen.getAllByText("Which color?")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Red" })).toHaveLength(1);
-    expect(sheet.textContent).not.toContain("Which color?");
-    expect(
-      screen.getByTestId("subagent-gate-overlay").textContent,
-    ).toContain("Which color?");
-    // Closing the sheet neither drops nor duplicates the gate (never zero,
-    // never two).
+    expect(workspace.textContent).toContain("Which color?");
+    expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
+    // Closing returns the gate cleanly to the overlay (never zero, never two).
     fireEvent.click(
       screen.getByRole("button", { name: "Close subagent transcript" }),
     );
@@ -2667,17 +2605,7 @@ describe("App (the Task board view)", () => {
     useInteractive.getState().dismissSession("sub1");
   });
 
-  it("the gate panel does NOT dodge a sheet the board view unmounted (sheetMounted is view === workspace)", async () => {
-    // THE GEOMETRY PIN, and the reason `sheetMounted` stays `view === "workspace"`.
-    // `SubagentDetailHost` — the sheet's ONLY render site — lives in the ternary's
-    // else-branch, so the board arm unmounts it just as Settings does. The prop's
-    // meaning is therefore "the SHEET is mounted", and for `"board"` that is FALSE.
-    //
-    // Writing `view !== "settings"` (the plan's item 3) would report `true` here
-    // while no sheet is painted, and `SubagentModals` would slide its panel 480px
-    // left and cap its width for a sheet that does not exist — the exact phantom
-    // dodge the prop was introduced to stop, reintroduced on a new view. So the
-    // widening changes NOTHING here, and this test is the measurement that says so.
+  it("the gate panel adopts the selected subagent's gate when the board view unmounts the workspace (sheetMounted is view === workspace)", async () => {
     useSubagents.getState().addSession({
       sessionId: "sub1",
       parentSessionId: "main1",
@@ -2695,26 +2623,18 @@ describe("App (the Task board view)", () => {
         ],
       },
     });
-    // A selection that HAS an entry: the one state where the dodge can fire at all,
-    // so the prop is the only thing left deciding.
     useSubagentSelection.getState().select("sub1");
     await bootedWithActiveSession();
-    const overlay = () => screen.getByTestId("subagent-gate-overlay");
-    const dodgeTokens = (el: HTMLElement) =>
-      [...el.classList].filter(
-        (c) => /right-\[/.test(c) || c.includes("calc(100vw-"),
-      );
 
-    // The workspace: the sheet IS mounted, so the panel dodges it.
-    expect(dodgeTokens(overlay())).not.toEqual([]);
+    // Workspace: subagent workspace is mounted and renders its own gate inline.
+    expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
+    expect(screen.getByText("Which color?")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
     expect(screen.getByTestId("tasks-board")).toBeTruthy();
-    // The board: the sheet is GONE, so the dodge must go with it.
-    expect(dodgeTokens(overlay())).toEqual([]);
-    expect([...overlay().classList]).toContain("right-0");
-    // And the gate is still on screen — the view change moved the PANEL, not the
-    // card, so no child is stranded by the board arm.
+    // Board view: workspace unmounted, so the overlay re-adopts the gate at right-0.
+    const overlay = screen.getByTestId("subagent-gate-overlay");
+    expect([...overlay.classList]).toContain("right-0");
     expect(screen.getByText("Which color?")).toBeTruthy();
 
     useSubagentSelection.getState().select(null);

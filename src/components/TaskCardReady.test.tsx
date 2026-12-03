@@ -157,7 +157,7 @@ describe("TaskCard — ONE mark per card (the precedence, as rendered)", () => {
   const cases: Array<[SessionStatusOfProp, boolean, string]> = [
     ["waiting", true, "waiting"],
     ["waiting", false, "waiting"],
-    ["running", true, "ready"],
+    ["running", true, "running"],
     ["running", false, "running"],
     [null, true, "ready"],
     [null, false, "none"],

@@ -125,14 +125,7 @@ export function cardMarkOf({
   ready: boolean;
 }): "waiting" | "ready" | "running" | null {
   if (sessionStatus === "waiting") return "waiting";
+  if (sessionStatus === "running") return "running";
   if (ready) return "ready";
-  // `running` is the ONLY remaining state worth a mark. Named rather than
-  // `return sessionStatus`, which the first version did and which `tsc` caught:
-  // the parameter is the full `SessionStatus | null`, so returning it verbatim
-  // would hand a caller `live` or `stored` and paint a RING on a card — the glyph
-  // set that means "blocked on you" two states away. The board never produces
-  // those (`sessionStatusRollupOf` answers only `waiting` / `running` / `null`),
-  // but this function's contract is about the CARD, so it refuses them itself
-  // rather than relying on its caller. Pinned by a test, not by the build.
-  return sessionStatus === "running" ? "running" : null;
+  return null;
 }

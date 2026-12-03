@@ -444,6 +444,12 @@ interface InteractiveState {
    * already makes rather than a foreign write into someone else's map.
    */
   clearReady: (sessionId: string) => void;
+  /**
+   * Withdraw a card's ready mark when the card moves to a new stage (a `mark_done`
+   * from an earlier stage does not belong on the next stage). Raises the ready
+   * fence so an in-flight pre-move board read cannot restore the stale bell.
+   */
+  clearCardReady: (spacePath: string, taskId: string) => void;
   /** A `state` push (`{ state }`) — store, don't render in v1. */
   applyState: (sessionId: string, payload: unknown) => void;
   /**
@@ -697,6 +703,17 @@ export const useInteractive = create<InteractiveState>((set) => ({
         if (rest.length === 0) delete ready[key];
         else ready[key] = rest;
       }
+      return { ready };
+    });
+  },
+
+  clearCardReady: (spacePath, taskId) => {
+    raiseReadyFence();
+    const key = readyCardKey(spacePath, taskId);
+    set((state) => {
+      if (!(key in state.ready)) return state;
+      const ready = { ...state.ready };
+      delete ready[key];
       return { ready };
     });
   },

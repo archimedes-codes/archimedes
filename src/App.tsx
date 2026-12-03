@@ -21,10 +21,14 @@ import { onSessionClosed } from "./store/sessionLifecycle";
 // for why it hangs off the batcher and not off a store action.
 import { consumeAdvanceAdvice } from "./store/taskLaunch";
 import { discardSessionMessages, useSessions } from "./store/sessions";
+import { useSettings } from "./store/settings";
+import { useOnboarding } from "./store/onboarding";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
-import { useSubagents } from "./store/subagents";
+import { evictableClosedIds, useSubagents } from "./store/subagents";
+import { useSubagentSelection } from "./store/subagentSelection";
+import { flushSubagentQueuedPrompts } from "./lib/subagentFollowUp";
 import SpacesList, { LEFT_PANE_WIDTH } from "./components/SpacesList";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
@@ -33,6 +37,7 @@ import WindowControls from "./components/WindowControls";
 import SubagentDetailHost from "./components/SubagentDetailHost";
 import { SubagentModals } from "./components/SubagentModals";
 import SettingsPage from "./components/settings/SettingsPage";
+import OnboardingFlow from "./components/onboarding/OnboardingFlow";
 import TasksBoard from "./components/TasksBoard";
 import WorkflowsCanvas from "./components/workflows/WorkflowsCanvas";
 import { SpaceCwdProvider } from "./components/SpaceCwd";
@@ -274,50 +279,35 @@ function App() {
     );
     unlistenPromises.push(
       listenSubagentClosed((p) => {
-        // Discard the transcript BEFORE `markClosed` (order matters):
-        // `markClosed` runs `evictOldestClosed`, which can evict this
-        // entry synchronously (the oldest of 21+ closed entries by
-        // insertion order) — a discard running AFTER would then no-op
-        // its `entries[sessionId]` guard. The entry exists from
-        // `subagent-session-started` (`dispatch_subagent` emits `started`
-        // before it spawns the drive task that reaches `finish_subagent`) and
-        // `running` entries are never evicted, so the discard-first order is
-        // deterministic (absent an explicit user `dismiss`).
-        //
-        // Why discard here AT ALL: this is the ONLY frame that ever names
-        // the end of a CHILD session, so it is the only thing that can free
-        // the transcript the `subagent-session-started` handler's stream
-        // filled in. Checked against the Rust (read only): `session-closed`
-        // has exactly ONE emitter, `on_session_exited_expected`
-        // (`src-tauri/src/agent/session/router.rs`), which returns without a
-        // `live` entry, and the only insert into `live` is
-        // `establish_worker_session` (`src-tauri/src/agent/session/mod.rs`)
-        // on the main-session start / resume paths — a child has no `live`
-        // entry, so no close frame ever carries its id (a crash would say
-        // `session-stalled`, not a close). A child's teardown is
-        // `finish_subagent` (`src-tauri/src/agent/worker/manager.rs`), which
-        // emits `subagent-closed` and NOTHING else. So the
-        // `listenSessionClosed` handler above cannot be the one that
-        // discards here, and nothing else is: `markClosed`'s
-        // `evictOldestClosed` drops the `SubagentEntry` alone and never
-        // touches `useSessions.messages`, so without this call every child's
-        // transcript would sit in the store for the life of the window.
-        discardSessionMessages(p.sessionId);
-        useSubagents
-          .getState()
-          .markClosed(p.sessionId, p.status, p.error, p.metrics, p.reason);
-        // The child's todo board goes too — same reasoning as the discard
-        // above: this is the only frame that ever names the end of a CHILD
-        // session, so nothing else would free the slice (`session-closed`
-        // never carries a child id, and `src-tauri/` emits no `todos_clear`
-        // frame at all).
-        //
-        // NARROW on purpose: `applyTodoClear`, NOT `dismissSession` — the
-        // latter would also wipe the child's pending gates, and that IS the
-        // state ADR 0040's amendment records (paraphrased here, not quoted): a
-        // closed child keeps its gate card on screen until its entry is
-        // evicted.
+        // Keep this child's transcript readable while its entry stays in
+        // `useSubagents` (so clicking a finished subagent in the sidebar shows
+        // its full history), and discard ONLY the oldest closed entries that
+        // `markClosed` is about to evict past `MAX_CLOSED_ENTRIES` — BEFORE
+        // `markClosed` removes them from `entries` (`discardSessionMessages`
+        // checks `entries[id]` as its main-session guard).
+        const subagentsState = useSubagents.getState();
+        const closingEntry = subagentsState.entries[p.sessionId];
+        for (const evictedId of evictableClosedIds(
+          subagentsState.entries,
+          p.sessionId,
+        )) {
+          discardSessionMessages(evictedId);
+        }
+        subagentsState.markClosed(
+          p.sessionId,
+          p.status,
+          p.error,
+          p.metrics,
+          p.reason,
+        );
         useInteractive.getState().applyTodoClear(p.sessionId);
+        if (closingEntry) {
+          void flushSubagentQueuedPrompts(
+            p.sessionId,
+            closingEntry.parentSessionId,
+            closingEntry.agentName,
+          );
+        }
       }),
     );
     return () => {
@@ -425,6 +415,16 @@ function App() {
   const autoUpdateCheck = useSyncExternalStore(subscribeUpdateStore, getAutoCheck);
   useEffect(() => (autoUpdateCheck ? startAutoUpdateCheck() : undefined), [autoUpdateCheck]);
   const isMaximized = useWindowMaximized();
+  const [bootSpacesLoaded, setBootSpacesLoaded] = useState(false);
+  const onboardingOpen = useOnboarding((s) => s.open);
+  const settings = useSettings((s) => s.settings);
+  const settingsLoaded = useSettings((s) => s.loaded);
+  const spacesCount = useSessions((s) => s.spaces.length);
+  const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
+  const hasSelectedSubagent = useSubagents((s) =>
+    selectedSubagentId ? Boolean(s.entries[selectedSubagentId]) : false,
+  );
+
   useEffect(() => {
     Promise.all([listSessions(true), listSpaces(), sessionRecency()])
       .then(([rows, spaces, recency]) => {
@@ -437,6 +437,7 @@ function App() {
         // payload precisely so boot costs no fourth IPC round-trip.
         useSessions.getState().setSessionRecency(recency);
         useSessions.getState().setSpaces(spaces);
+        setBootSpacesLoaded(true);
       })
       .catch((err) =>
         console.error("failed to load stored sessions/spaces/recency", err),
@@ -461,6 +462,23 @@ function App() {
     // remembering to attach a `.catch`.
     void useSessions.getState().refreshTaskNumbers();
   }, []);
+
+  // First-run onboarding trigger: once boot spaces AND settings have loaded
+  // (and `main.tsx` armed auto-open), auto-open onboarding on a fresh install
+  // (no spaces and no providers yet), and silently mark completed for existing
+  // installs so they aren't interrupted.
+  useEffect(() => {
+    if (!bootSpacesLoaded || !settingsLoaded || settings === null) return;
+    const onboarding = useOnboarding.getState();
+    if (!onboarding.autoOpenArmed || onboarding.completed || onboarding.open) {
+      return;
+    }
+    if (spacesCount === 0 && settings.providers.length === 0) {
+      onboarding.start(0);
+    } else {
+      onboarding.markCompleted();
+    }
+  }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount]);
 
   // The active **Session**'s `cwd` (= its **Space**'s folder), read through the
   // ONE module that owns that derivation — `ChatStream`'s `spacePath` (the
@@ -522,7 +540,7 @@ function App() {
         className="flex h-10 shrink-0 items-center bg-frame pr-2"
         data-testid="chrome-bar"
       >
-        {view === "settings" ? (
+        {view === "settings" || onboardingOpen ? (
           <div className="flex h-full flex-1 items-center pl-5">
             <img
               src="/app-icon-large.png"
@@ -582,7 +600,11 @@ function App() {
             `external_open` refuses a relative path — the safe direction, but a
             dead surface. */}
         <SpaceCwdProvider cwd={spaceCwd}>
-          {/* The Session list — PERMANENT (spec D2), hence mounted ABOVE the
+          {onboardingOpen ? (
+            <OnboardingFlow onFinish={() => setView("workspace")} />
+          ) : (
+            <>
+              {/* The Session list — PERMANENT (spec D2), hence mounted ABOVE the
               ternary rather than in its else-branch. It needs no provider of its
               own (`SpacesList` reads no `useSpaceCwd`; that hook's readers are
               `MessageBubble`, `OpenAnchor`, `ToolCallCard` and `SpaceCwd`), so
@@ -675,18 +697,16 @@ function App() {
             <WorkflowsCanvas />
           ) : (
             <>
-              {/* The center column: the chat (the Spaces are the chrome
-                  bar's TABS — the old top row is gone). */}
+              {/* The center column: either the main session's chat or the
+                  selected subagent's full workspace view, leaving `SidePane`
+                  and `SpacesList` uncovered. */}
               <div className="flex min-w-0 flex-1 flex-col">
-                <ChatStream />
+                {!hasSelectedSubagent && <ChatStream />}
+                <SubagentDetailHost />
               </div>
               <SidePane />
-              {/* The subagent transcript sheet: the `fixed` right-side panel
-                  holding the SELECTED subagent's transcript (a child gate is
-                  never rendered here — `SubagentModals` below and `MessageList`
-                  own every gate). A `fixed` overlay, so its position in the flex
-                  row does not affect layout. */}
-              <SubagentDetailHost />
+            </>
+          )}
             </>
           )}
           {/* The child-gate overlay host: the half of every child's gates that
@@ -723,7 +743,7 @@ function App() {
               reads as "not Settings" would be wrong for the canvas exactly as it is
               wrong for the board — the equality form needs no edit when a fifth view
               arrives, which is the property worth keeping. */}
-          <SubagentModals sheetMounted={view === "workspace"} />
+          <SubagentModals sheetMounted={view === "workspace" && !onboardingOpen} />
           {/* The Open Space dialog — the ONE render site in the app (the
               sidebar's copy is gone, and the tab strip never had one). A SIBLING
               of the whole settings ternary for exactly the reason

@@ -204,13 +204,13 @@ describe("TaskDetailProperties — Status (one mark, chosen by cardMarkOf)", () 
     expect(r.querySelector('[data-testid="property-status-mark"]')).toBeNull();
   });
 
-  it("PRECEDENCE: running + ready shows ONLY Ready", () => {
+  it("PRECEDENCE: running + ready shows ONLY Running", () => {
     renderProperties({ status: "running", ready: true });
     const r = row("status")!;
-    expect(r.textContent).toContain("Ready");
-    expect(r.textContent).not.toContain("Running");
-    expect(r.querySelector('[data-testid="property-status-mark"]')).toBeNull();
-    expect(r.querySelector('[data-testid="property-ready-glyph"]')).not.toBeNull();
+    expect(r.textContent).toContain("Running");
+    expect(r.textContent).not.toContain("Ready");
+    expect(r.querySelector('[data-testid="property-status-mark"]')).not.toBeNull();
+    expect(r.querySelector('[data-testid="property-ready-glyph"]')).toBeNull();
   });
 
   it("PRECEDENCE: waiting + ready shows ONLY Waiting for you", () => {

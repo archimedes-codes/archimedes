@@ -4,6 +4,7 @@ import App from "./App";
 import { loadAndApplySettings } from "./lib/settings";
 import { applyThemeToDocument } from "./lib/theme";
 import { DEFAULT_PALETTE_ID } from "./lib/palettes";
+import { useOnboarding } from "./store/onboarding";
 import "./index.css";
 
 // The app is dark by default (no flash — the CSS default is dark); the
@@ -13,6 +14,7 @@ import "./index.css";
 // the two axes the registry now takes (`palette`, `mode`) rather than the old
 // collapsed `"default-dark"` app-theme string.
 applyThemeToDocument(DEFAULT_PALETTE_ID, "dark");
+useOnboarding.getState().armAutoOpen();
 void loadAndApplySettings();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

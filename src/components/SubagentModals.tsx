@@ -8,11 +8,7 @@ import {
   childGatesOf,
   isInlineChildGate,
 } from "../hooks/useChildGates";
-import {
-  GATE_PANEL_DODGE_MAX_WIDTH_CLASS,
-  GATE_PANEL_DODGE_OFFSET_CLASS,
-  SHEET_WIDTH_CLASS,
-} from "../lib/subagentSheetLayout";
+import { SHEET_WIDTH_CLASS } from "../lib/subagentSheetLayout";
 import SudoConfirmModal from "./SudoConfirmModal";
 import SudoPasswordModal from "./SudoPasswordModal";
 import { InlineGateRow } from "./InlineGateRow";
@@ -196,22 +192,29 @@ export function SubagentModals({ sheetMounted = true }: { sheetMounted?: boolean
   // case; `App` — the only production caller, and the only place that knows which
   // view is mounted — passes the real value.
   const selectedSessionId = useSubagentSelection((s) => s.selectedSessionId);
+  const subagentViewOpen =
+    sheetMounted &&
+    selectedSessionId !== null &&
+    Object.values(entries).some((e) => e.sessionId === selectedSessionId);
   // `null` = every child's gates, whatever their parent — the sudo modals need
-  // all of them, and the cards filter the active parent out below.
+  // all of them, and the cards filter out whichever surface is mounted in the
+  // center column below.
   const gates = childGatesOf(entries, requests, prompts, null);
   const confirmGates = gates.filter((g) => g.kind === "confirm");
   const passwordGates = gates.filter((g) => g.kind === "password");
-  // The overlay's CARD half is `isInlineChildGate` MINUS the active parent: the
-  // kinds the transcript draws, for a parent whose transcript is not on screen.
-  // It is written as the predicate rather than a local `kind` check on purpose
-  // — `isInlineChildGate` is what the transcript filters with, so this filter is
-  // the OTHER HALF of that one definition and cannot disagree with it. A
-  // hand-written `ask || permission` copy here is how a fifth `ChildGateKind`
-  // added to the predicate ends up rendered in BOTH sites (the ONE-SITE-PER-GATE
-  // rule), because the copy would keep drawing the old two while the transcript
-  // drew the new one.
+  // ONE-SITE-PER-GATE partition:
+  // - When a subagent is open in the center workspace (`subagentViewOpen`),
+  //   `SubagentDetailHost` replaces `ChatStream` and renders ONLY that selected
+  //   child's inline gates — so this overlay hosts every OTHER child's inline
+  //   gates (including siblings of the same parent).
+  // - Otherwise, `ChatStream` renders inline gates for `activeSessionId`'s
+  //   children, so this overlay hosts every non-active parent's children.
   const cardGates = gates.filter(
-    (g) => isInlineChildGate(g) && g.parentSessionId !== activeSessionId,
+    (g) =>
+      isInlineChildGate(g) &&
+      (subagentViewOpen
+        ? g.childSessionId !== selectedSessionId
+        : g.parentSessionId !== activeSessionId),
   );
 
   // The children named in the region label (distinct, in arrival order).
@@ -219,45 +222,6 @@ export function SubagentModals({ sheetMounted = true }: { sheetMounted?: boolean
   for (const g of cardGates) {
     if (!childNames.includes(g.agentName)) childNames.push(g.agentName);
   }
-  // The panel's geometry. The sheet is a `fixed` panel pinned to the viewport's
-  // top-right at `SHEET_WIDTH_CLASS` (`SubagentDetailHost`), so its rect is a
-  // strict SUPERSET of a corner panel's: while a sheet is painted, a
-  // right-anchored panel is 100% hidden underneath it — including the very card
-  // the attention alert just told the user to answer. So at wide-enough viewports
-  // the panel slides to the sheet's LEFT edge and caps its width at the room left
-  // over.
-  //
-  // The dodge is a MEDIA VARIANT (the breakpoint variant of
-  // `GATE_PANEL_DODGE_BREAKPOINT`), not a swap, and the corner geometry stays as
-  // the unconditional base — which is the whole design:
-  //   • at ≥ 760px the leftover room is `100vw - 480 ≥ 280px`, which is the
-  //     narrowest card column worth squeezing in (`GATE_PANEL_MIN_WIDTH`,
-  //     `src/lib/subagentSheetLayout.ts`), so the dodge is a real gain;
-  //   • below it the variant stops applying and the panel is back in the
-  //     viewport corner, where a gate is at least RENDERED. The dodge's own math
-  //     there is `min(480, 100vw - 480)` — a 120px strip at 600px and, at
-  //     ≤ 480px, a ZERO-width box positioned off-viewport: a gate that is
-  //     mounted and UNREACHABLE — and since ADR 0055 nothing else rescues it
-  //     either, because a child parked on a gate is Active and no clock bounds
-  //     it.
-  //     Buried-but-rendered is the better failure: it is the geometry this
-  //     branch had before the dodge, and closing the sheet reveals a card you
-  //     can answer. Right-anchored as the base also means a variant that failed
-  //     to compile degrades to the old behaviour rather than to an unreachable
-  //     gate (the classes are verified present in the built CSS;
-  //     `SubagentModals.test.tsx` pins the class list, jsdom has no layout).
-  //
-  // Every number in that pair comes from `src/lib/subagentSheetLayout.ts`, and so
-  // do the class literals themselves: this file interpolates the module's
-  // constants (`SHEET_WIDTH_CLASS` for the width, the two dodge classes for the
-  // offset and the cap), so the sheet and this panel cannot be widened
-  // independently — the module's literal and its arithmetic are tied at compile
-  // time, and `SubagentModals.test.tsx` re-pins the rendered pair. Nothing here
-  // changes WHERE a gate renders: this is geometry only.
-  const sheetOpen =
-    sheetMounted &&
-    selectedSessionId !== null &&
-    Object.values(entries).some((e) => e.sessionId === selectedSessionId);
 
   return (
     <>
@@ -355,27 +319,9 @@ export function SubagentModals({ sheetMounted = true }: { sheetMounted?: boolean
             if (e.key === "Escape") e.stopPropagation();
           }}
           className={cn(
-            // The corner geometry is the BASE (see the geometry comment above):
-            // the dodge is layered on top of it, and only from the breakpoint
-            // up. `pointer-events-none` here, re-armed per card below. The width
-            // and the dodge pair are the layout module's own literals.
-            //
-            // Merged rather than concatenated (Task C8), and measured to be the
-            // same utility SET on both arms: the dodge pair carries a min-width
-            // variant prefix, which puts it in different tailwind-merge groups
-            // from the base's own right-offset and width-cap utilities, so
-            // nothing is dropped. The pair that `SubagentModals.test.tsx` pins as
-            // a set therefore survives the merge intact.
             "fixed bottom-0 z-40 flex max-h-[70vh] flex-col gap-3 overflow-y-auto p-3 pointer-events-none right-0",
             SHEET_WIDTH_CLASS,
             "max-w-[90vw]",
-            // ONE ternary, not two: the pair travels together (an offset with no
-            // width cap hangs the panel off the viewport's left edge on the
-            // default 800px window — see `subagentSheetLayout.ts`), and splitting
-            // them into two arms is how one gets deleted without the other.
-            sheetOpen
-              ? GATE_PANEL_DODGE_OFFSET_CLASS + " " + GATE_PANEL_DODGE_MAX_WIDTH_CLASS
-              : "",
           )}
         >
           {cardGates.map((g) => (

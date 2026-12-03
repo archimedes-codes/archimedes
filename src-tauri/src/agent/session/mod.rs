@@ -2314,26 +2314,21 @@ impl SessionManager {
         // The `WorkerManager` (the late-wire) + the per-session coordinator
         // state (the `cancel_requested` moved from the `NativeHandle` here).
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
-            SessionError::Io("the session's WorkerManager is not attached".to_string())
+            SessionError::Io("the session's WorkerManager is not attached".into())
         })?;
-        let cancel_requested = self
-            .with_session(session_id, |s| {
-                s.live.as_ref().map(|live| live.cancel_requested.clone())
-            })
-            .flatten()
-            .ok_or_else(|| SessionError::UnknownSession {
-                id: session_id.to_string(),
-            })?;
-        // The `cancel_requested` flag is set BEFORE the `abort` is sent so a fast
-        // settle maps to `Cancelled`, not `EndTurn`. Fire-and-forget on the Worker
-        // side: a no-op if there is no in-flight turn. BEHAVIOR (finding 8c): the
-        // `abort` cancels the Worker's current TURN token — the loop settles the
-        // turn `Cancelled` and STAYS ALIVE (a new prompt reuses the session; only a
-        // `close_session` tears the session down).
-        *cancel_requested.lock().unwrap_or_else(|p| p.into_inner()) = true;
-        if let Some(handle) = wm.handle_for(session_id) {
-            let _ = handle.send_abort();
+        let flag = self.with_session(session_id, |s| {
+            s.live.as_ref().map(|l| l.cancel_requested.clone())
+        });
+        let handle = wm.handle_for(session_id);
+        // Set `cancel_requested` BEFORE sending `abort` for live main sessions.
+        // Live subagents have no `sessions` row, only a `WorkerManager` handle.
+        if let Some(Some(f)) = flag {
+            *f.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        } else if handle.is_none() {
+            let id = session_id.into();
+            return Err(SessionError::UnknownSession { id });
         }
+        let _ = handle.map(|h| h.send_abort());
         Ok(())
     }
 

@@ -9,10 +9,12 @@ import { useSessions } from "@/store/sessions";
 import AgentsSection from "./AgentsSection";
 
 const mockUseAgentCatalog = vi.fn<() => AgentDefinitionReportDto[]>(() => []);
+const mockClearAgentCatalogCache = vi.fn();
 const mockPatchAgentOverrides = vi.fn(() => Promise.resolve());
 
 vi.mock("@/hooks/useAgentCatalog", () => ({
   useAgentCatalog: () => mockUseAgentCatalog(),
+  clearAgentCatalogCache: () => mockClearAgentCatalogCache(),
 }));
 
 vi.mock("@/hooks/useAgentOverridesWrites", () => ({

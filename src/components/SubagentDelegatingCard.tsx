@@ -14,6 +14,7 @@ import {
 } from "../lib/toolOutput";
 import {
   estimateTokensFromMessages,
+  extractFinalOutputText,
   extractTargetInfo,
   getActivityDisplay,
   unmatchedAgentTooltip,
@@ -23,6 +24,7 @@ type SubagentTargetInfo = ReturnType<typeof extractTargetInfo>;
 type SubagentProgress = SubagentTargetInfo["progressList"][number];
 type SubagentResult = SubagentTargetInfo["resultsList"][number];
 import { StatusIcon } from "./SubagentStatusIcon";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { MutedCaption } from "./MutedCaption";
 import { moneyOf } from "./SessionCostLine";
 import { cn } from "./lib/utils";
@@ -51,6 +53,7 @@ interface SubagentRowDescriptor {
   progress: SubagentProgress | undefined;
   result: SubagentResult | undefined;
   storeEntry: SubagentEntry | undefined;
+  finalMessage: string | undefined;
 }
 
 /**
@@ -166,6 +169,7 @@ function SubagentRow({
       reason: row.reason,
       progress,
       result,
+      finalMessage: row.finalMessage,
     },
     sessionMessages,
     now,
@@ -223,71 +227,83 @@ function SubagentRow({
   }
 
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="default"
-      onClick={() => row.sessionId && onSelect(row.sessionId)}
-      aria-label={`Open ${row.agentName} transcript`}
-      className={cn(
-        DIRECTORY_ROW_WALL,
-        "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-      )}
-    >
-      <span className="mt-0.5 shrink-0">
-        <StatusIcon status={row.status} />
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {/* Line 1: Agent name + task preview */}
-        <div className="flex min-w-0 items-center">
-          <span className="shrink-0 font-medium text-ui-base text-foreground">
-            {row.agentName}
-          </span>
-          {row.task && (
-            <>
-              <span className="mr-1.5 text-ui-base text-foreground-subtle">:</span>
-              <span className="min-w-0 truncate text-ui-base text-foreground-subtle">
-                {row.task}
-              </span>
-            </>
-          )}
-          {row.nameResolution === "unmatched" && (
+    <div className="flex w-full flex-col">
+      <Button
+        type="button"
+        variant="ghost"
+        size="default"
+        onClick={() => row.sessionId && onSelect(row.sessionId)}
+        aria-label={`Open ${row.agentName} transcript`}
+        className={cn(
+          DIRECTORY_ROW_WALL,
+          "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        )}
+      >
+        <span className="mt-0.5 shrink-0">
+          <StatusIcon status={row.status} />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {/* Line 1: Agent name + task preview */}
+          <div className="flex min-w-0 items-center">
+            <span className="shrink-0 font-medium text-ui-base text-foreground">
+              {row.agentName}
+            </span>
+            {row.task && (
+              <>
+                <span className="mr-1.5 text-ui-base text-foreground-subtle">:</span>
+                <span className="min-w-0 truncate text-ui-base text-foreground-subtle">
+                  {row.task}
+                </span>
+              </>
+            )}
+            {row.nameResolution === "unmatched" && (
+              <MutedCaption
+                className="ml-1.5 shrink-0 text-warning"
+                title={unmatchedAgentTooltip(row.agentName)}
+              >
+                no matching Agent
+              </MutedCaption>
+            )}
+          </div>
+
+          {/* Line 2: Model · Thinking · Context/Tokens · Stats */}
+          {metadataParts.length > 0 && (
             <MutedCaption
-              className="ml-1.5 shrink-0 text-warning"
-              title={unmatchedAgentTooltip(row.agentName)}
+              as="div"
+              className="flex min-w-0 items-center gap-1.5 truncate font-mono"
             >
-              no matching Agent
+              {metadataParts.map((part, i) => (
+                <span key={i} className="flex shrink-0 items-center gap-1.5">
+                  {i > 0 && <span className="opacity-50">·</span>}
+                  <span className={part.className}>{part.text}</span>
+                </span>
+              ))}
             </MutedCaption>
           )}
+
+          {/* Line 3: Live / failed / empty-done one-line activity */}
+          {activity && !activity.isFinalMessage && (
+            <p className={cn("truncate font-mono text-ui-xs", activity.colorClass)}>
+              {activity.glyph && <span className="mr-1">{activity.glyph}</span>}
+              <span>{activity.text}</span>
+              {activity.duration && (
+                <span className="opacity-75">{activity.duration}</span>
+              )}
+            </p>
+          )}
         </div>
-
-        {/* Line 2: Model · Thinking · Context/Tokens · Stats */}
-        {metadataParts.length > 0 && (
-          <MutedCaption
-            as="div"
-            className="flex min-w-0 items-center gap-1.5 truncate font-mono"
-          >
-            {metadataParts.map((part, i) => (
-              <span key={i} className="flex shrink-0 items-center gap-1.5">
-                {i > 0 && <span className="opacity-50">·</span>}
-                <span className={part.className}>{part.text}</span>
-              </span>
-            ))}
-          </MutedCaption>
-        )}
-
-        {/* Line 3: Activity / Current Action */}
-        {activity && (
-          <p className={cn("truncate font-mono text-ui-xs", activity.colorClass)}>
-            {activity.glyph && <span className="mr-1">{activity.glyph}</span>}
-            <span>{activity.text}</span>
-            {activity.duration && (
-              <span className="opacity-75">{activity.duration}</span>
-            )}
-          </p>
-        )}
-      </div>
-    </Button>
+      </Button>
+      {/* Full final markdown message, rendered outside the header Button so
+          links, copy buttons, and text selection work just like main chat. */}
+      {activity?.isFinalMessage && (
+        <div
+          data-testid="subagent-final-message"
+          className="border-t border-border/40 px-3 py-2.5 text-ui-base text-foreground"
+        >
+          <AgentMarkdown text={activity.text} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -295,11 +311,9 @@ function SubagentRow({
  * The `subagent` tool's card (the "Delegating" card): the standard
  * `ToolCallCardHeader` + the subagents delegated by THIS tool call.
  *
- * - Expanded automatically while any delegated subagent is running (or failed,
- *   so failures stay visible).
- * - Automatically collapses once all delegated subagents complete cleanly
- *   (and starts collapsed when loading historical completed sessions), while
- *   remaining expandable on click at any time.
+ * - Expanded by default (while running, failed, and once completed so the
+ *   subagent's final markdown reply is visible inline without an extra click),
+ *   and collapsible on click at any time.
  */
 export default function SubagentDelegatingCard({
   title,
@@ -316,7 +330,7 @@ export default function SubagentDelegatingCard({
 }) {
   const entries = useSubagents((s) => s.entries);
   const select = useSubagentSelection((s) => s.select);
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
+  const [open, setOpen] = useState(true);
   const [now, setNow] = useState(() => Date.now());
 
   const { targetTasks, targetSessionIds, inputItems, progressList, resultsList } =
@@ -384,6 +398,9 @@ export default function SubagentDelegatingCard({
     rowSources.push({ task: "", entry: e });
   }
 
+  const singleRowFinalMessage =
+    rowSources.length === 1 ? extractFinalOutputText(rawOutput) : undefined;
+
   const rows: SubagentRowDescriptor[] = rowSources.map((source, idx) => {
     const taskKey = source.task;
     const storeEntry = source.entry;
@@ -445,15 +462,12 @@ export default function SubagentDelegatingCard({
       progress,
       result,
       storeEntry,
+      finalMessage: singleRowFinalMessage,
     };
   });
 
   const hasRunning =
     status === "pending" || rows.some((r) => r.status === "running");
-  const hasFailed =
-    status === "failed" || rows.some((r) => r.status === "failed");
-  const defaultOpen = hasRunning || hasFailed;
-  const open = userToggled ?? defaultOpen;
 
   useEffect(() => {
     if (!hasRunning) return;
@@ -469,7 +483,7 @@ export default function SubagentDelegatingCard({
         rawInput={rawInput}
         rawOutput={rawOutput}
         open={open}
-        onToggle={() => setUserToggled((prev) => !(prev ?? defaultOpen))}
+        onToggle={() => setOpen((prev) => !prev)}
         files={[]}
         stat={undefined}
         range={undefined}

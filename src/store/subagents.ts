@@ -20,6 +20,24 @@ export type {
 export const MAX_CLOSED_ENTRIES = 20;
 
 /**
+ * Returns the oldest closed entry IDs that `markClosed(closingSessionId)` will
+ * evict to stay within `MAX_CLOSED_ENTRIES`. Callers invoke this BEFORE
+ * `markClosed` so ephemeral transcripts for evicted entries can be discarded
+ * while the entries still exist in `useSubagents`.
+ */
+export function evictableClosedIds(
+  entries: Record<string, SubagentEntry>,
+  closingSessionId: string,
+): string[] {
+  if (!entries[closingSessionId]) return [];
+  const closedIds = Object.keys(entries).filter(
+    (id) => id === closingSessionId || entries[id].status !== "running",
+  );
+  if (closedIds.length <= MAX_CLOSED_ENTRIES) return [];
+  return closedIds.slice(0, closedIds.length - MAX_CLOSED_ENTRIES);
+}
+
+/**
  * If the number of closed entries exceeds the cap, delete the OLDEST closed
  * entries (insertion order — `Object.keys` order; deletion preserves the
  * survivors' order). Running entries are never evicted.

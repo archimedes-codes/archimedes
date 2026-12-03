@@ -1,0 +1,93 @@
+import { SquareIcon } from "lucide-react";
+import { cancelSession } from "../../lib/tauri";
+import type { SubagentEntry } from "../../store/subagents";
+import { useInteractive } from "../../store/interactive";
+import { usePermissions } from "../../store/permissions";
+import { useQueuedPrompts } from "../../store/queuedPrompts";
+import { StatusIcon } from "../SubagentStatusIcon";
+import { SessionStatusMark } from "../SessionStatusMark";
+import { cn } from "../lib/utils";
+
+/**
+ * One nested subagent row displayed directly beneath its parent Session in the
+ * sidebar (`- Reviewer`, `- Researcher`). Clicking opens the subagent in the
+ * main center workspace so the user can follow its transcript, answer its
+ * prompts, stop it, or queue follow-up messages.
+ */
+export function SubagentSessionRow({
+  entry,
+  active,
+  onSelect,
+}: {
+  entry: SubagentEntry;
+  active: boolean;
+  onSelect: (entry: SubagentEntry) => void;
+}) {
+  const hasInteractiveGate = useInteractive(
+    (s) => (s.requests[entry.sessionId]?.length ?? 0) > 0,
+  );
+  const hasPermissionGate = usePermissions(
+    (s) => (s.prompts[entry.sessionId]?.length ?? 0) > 0,
+  );
+  const waiting = hasInteractiveGate || hasPermissionGate;
+  const queuedCount = useQueuedPrompts(
+    (s) =>
+      s.bySession[entry.sessionId]?.filter((p) => !p.leaving).length ?? 0,
+  );
+
+  return (
+    <div
+      data-testid="subagent-sidebar-row"
+      data-subagent-id={entry.sessionId}
+      className={cn(
+        "group relative flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-ui-sm transition-colors",
+        active
+          ? "bg-selected text-foreground"
+          : "text-foreground-subtle hover:bg-surface-hover hover:text-foreground",
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => onSelect(entry)}
+        title={entry.task || entry.agentName}
+        aria-current={active ? "page" : undefined}
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
+      >
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {waiting ? (
+            <SessionStatusMark status="waiting" active={active} size={14} />
+          ) : (
+            <StatusIcon status={entry.status} />
+          )}
+        </span>
+        <span className="min-w-0 flex-1 truncate capitalize">
+          {entry.agentName}
+        </span>
+      </button>
+      {queuedCount > 0 && (
+        <span
+          title={`${queuedCount} queued`}
+          className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 font-mono text-[10px] leading-none text-foreground-subtle"
+        >
+          {queuedCount}
+        </span>
+      )}
+      {entry.status === "running" && (
+        <button
+          type="button"
+          title={`Stop ${entry.agentName}`}
+          aria-label={`Stop ${entry.agentName}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void cancelSession(entry.sessionId).catch((err) => {
+              console.error("Failed to stop subagent:", err);
+            });
+          }}
+          className="hidden size-5 shrink-0 items-center justify-center rounded text-foreground-subtle hover:bg-surface hover:text-foreground group-hover:flex"
+        >
+          <SquareIcon className="size-3" />
+        </button>
+      )}
+    </div>
+  );
+}

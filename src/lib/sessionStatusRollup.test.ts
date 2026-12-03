@@ -112,11 +112,8 @@ describe("cardMarkOf — ONE mark per card, across three states", () => {
     expect(cardMarkOf({ sessionStatus: "waiting", ready: false })).toBe("waiting");
   });
 
-  it("ready beats running (idle work outranks progress)", () => {
-    // THE case the two-mark design got wrong: a card whose model declared itself
-    // ready and then started another turn. The hand-off is the actionable fact;
-    // the spinner is not.
-    expect(cardMarkOf({ sessionStatus: "running", ready: true })).toBe("ready");
+  it("running beats ready (actively working shows the spinner, not a stale bell)", () => {
+    expect(cardMarkOf({ sessionStatus: "running", ready: true })).toBe("running");
   });
 
   it("ready is reported when nothing is waiting or running", () => {

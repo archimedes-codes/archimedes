@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SettingsDataRow, SettingsGroupCard, SettingsRow } from "./primitives";
 
@@ -22,6 +23,8 @@ interface GeneralSectionProps {
   onSave: (patch: Partial<AppSettings>) => void;
   /** Toggle one tool in the enabled-tools list (immediate save). */
   onToggleTool: (name: string) => void;
+  /** Re-trigger the guided onboarding flow from Step 1. */
+  onRunOnboarding?: () => void;
 }
 
 /**
@@ -41,9 +44,11 @@ export default function GeneralSection({
   tools,
   onSave,
   onToggleTool,
+  onRunOnboarding,
 }: GeneralSectionProps): ReactElement | null {
   if (settings === null) return null;
   return (
+    <div className="space-y-3">
     <SettingsGroupCard>
       {/* The `#` MCP-mention trigger (ADR 0031's follow-up). OFF by default,
           and the copy says WHY: `#` is the one prefix that collides with the
@@ -214,5 +219,23 @@ export default function GeneralSection({
         )}
       </SettingsDataRow>
     </SettingsGroupCard>
+    {onRunOnboarding && (
+      <SettingsGroupCard>
+        <SettingsRow
+          label="Onboarding"
+          description="Re-run the guided setup flow to configure a provider, pick a theme, review the default workflow, install starter skills, and open a space."
+          control={
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onRunOnboarding}
+            >
+              Run onboarding
+            </Button>
+          }
+        />
+      </SettingsGroupCard>
+    )}
+    </div>
   );
 }

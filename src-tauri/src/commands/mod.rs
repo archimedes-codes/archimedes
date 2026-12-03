@@ -11,6 +11,7 @@ pub mod open;
 pub mod search_providers;
 pub mod sessions;
 pub mod settings;
+pub mod skill_remotes;
 pub mod skills;
 pub mod spaces;
 pub mod tasks;

@@ -10,6 +10,7 @@ import {
   ServerIcon,
   Settings2Icon,
   ShieldIcon,
+  WandSparklesIcon,
 } from "lucide-react";
 
 import { getAppInfo } from "@/lib/version";
@@ -21,25 +22,30 @@ import {
   listTools,
   shellSandboxAvailable,
   type AccessRule,
-  type AppSettings,
-  type AgentOverrides,
   type McpServerEntry,
   type ModelDto,
   type ProviderBudgetRowDto,
   type ProviderConfig,
-  type WireApi,
   type KnownProvider,
 } from "@/lib/tauri";
+import {
+  buildAddProviderPatch,
+  buildCommitProviderPatch,
+  resolveThinkingLevelOptions,
+  type AddProviderTemplate,
+} from "@/lib/providerSettings";
 import { MenuPanel } from "@/components/MenuPanel";
 import { SettingsSidebarButton } from "./primitives";
 import { getUpdatePending, subscribe as subscribeUpdateStore } from "@/lib/updateStore";
 import { useSettingsDocument } from "@/hooks/useSettingsDocument";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
+import { useOnboarding } from "@/store/onboarding";
 import GeneralSection from "./GeneralSection";
 import AppearanceSection from "./AppearanceSection";
 import ProviderSection from "./ProviderSection";
 import AgentsSection from "./AgentsSection";
+import SkillsSection from "./SkillsSection";
 import UpdateSection from "./UpdateSection";
 import McpSection, { type McpDraft } from "./McpSection";
 import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
@@ -59,64 +65,12 @@ type Section =
   | "appearance"
   | "models"
   | "agents"
+  | "skills"
   | "mcp"
   | "permissions"
   | "sessions"
   | "web-search"
   | "updates";
-
-/** A ZCode-style slug: lowercase alphanumeric + `-`. */
-function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-/** A slug de-duped against the taken ids (a `-2` / `-3` suffix). */
-function uniqueSlug(slug: string, taken: Set<string>): string {
-  let id = slug;
-  let n = 2;
-  while (taken.has(id)) {
-    id = `${slug}-${n}`;
-    n += 1;
-  }
-  return id;
-}
-
-/**
- * Remap a settings-level model reference (the `defaultModel` composed key —
- * `"<providerId>/<modelId>"`) from a provider's old id to its new one (a
- * name commit re-identifies the provider — the reference must not orphan).
- * A `null` / non-matching key is untouched.
- *
- * The parameter stays `string | null` (NOT `string | null | undefined`): the
- * `agentOverrides` walk below handles an ABSENT `.model` before calling this,
- * because absence is ADR 0067's "this override does not speak" — a third state
- * a model reference cannot hold, and folding it into this signature would let a
- * `null` reach the store, where `null` is forbidden.
- */
-function remapModelRef(
-  key: string | null,
-  oldId: string,
-  newId: string,
-): string | null {
-  if (key === null || !key.startsWith(`${oldId}/`)) return key;
-  return `${newId}${key.slice(oldId.length)}`;
-}
-
-/** Remap the `defaultThinkingLevels` keys (the same `"<providerId>/<modelId>"` composed keys). */
-function remapModelRefs(
-  refs: Record<string, string>,
-  oldId: string,
-  newId: string,
-): Record<string, string> {
-  const next: Record<string, string> = {};
-  for (const [key, value] of Object.entries(refs)) {
-    next[remapModelRef(key, oldId, newId) as string] = value;
-  }
-  return next;
-}
 
 /**
  * The settings page (the approved ZCode-parity design, spec §1/§4): a full
@@ -223,172 +177,26 @@ export default function SettingsPage({
       .catch(() => {});
   }, []);
 
-  /**
-   * The Default-thinking-level select's options (the union of the
-   * `thinkingLevels` arrays across the `listModels` results, deduped in
-   * FIRST-SEEN order — each model's advertised order, consistent with the
-   * in-session thinking-level picker; a `Set` preserves insertion order,
-   * so no `.sort()`): a model's live `thinkingLevels` is the source of
-   * truth — a level no model advertises is not offered.
-   */
-  const thinkingLevelUnion = useMemo(() => {
-    const levels = new Set<string>();
-    for (const model of models) {
-      for (const level of model.thinkingLevels) levels.add(level);
-    }
-    return [...levels];
-  }, [models]);
+  const { thinkingLevelUnion, storedLevelOutsideUnion } = useMemo(
+    () => resolveThinkingLevelOptions(models, settings?.defaultThinkingLevel),
+    [models, settings?.defaultThinkingLevel],
+  );
 
-  /**
-   * The stored `defaultThinkingLevel` when it is NON-NULL, NON-BLANK and NOT
-   * in the union (a provider removed it / the level sets changed): offered
-   * as its own raw option — otherwise Radix's `SelectValue` falls back to the
-   * placeholder and the UI DISPLAYS "Model default" while sessions still
-   * start with the stored level (a false representation of the saved state).
-   * A blank stored value (a hand-edited file — the frontend never SAVES
-   * `""`) is treated as absent: `""` is the `value` of the "Model default"
-   * option, so offering it again would give Radix two items with the same
-   * value.
-   */
-  const storedLevel = settings?.defaultThinkingLevel ?? null;
-  const storedLevelOutsideUnion =
-    storedLevel !== null &&
-    storedLevel !== "" &&
-    !thinkingLevelUnion.includes(storedLevel)
-      ? storedLevel
-      : null;
-
-  /**
-   * A provider field commit (immediate save): `update` (the document hook's
-   * `patch`) + re-run the changed
-   * provider's discovery (Task 2's `force_refresh` bypasses its cache).
-   * The id is derived from the name: a committed name (a non-blank slug)
-   * that differs from the current id re-identifies the provider — the
-   * settings-level model references (the `defaultModel` composed key + the
-   * `defaultThinkingLevels` keys, both `"<providerId>/<modelId>"`) are
-   * remapped old → new so they don't orphan (the in-memory discovery cache
-   * entries for the old id are simply unused — the new id gets a fresh
-   * discovery; a BLANK name keeps the current id).
-   */
   const commitProviderField = (index: number, patch: Partial<ProviderConfig>) => {
     if (settings === null) return;
-    const current = settings.providers[index];
-    const next = { ...current, ...patch };
-    const slug = slugify(next.name);
-    let id = next.id;
-    if (slug !== "") {
-      const taken = new Set(
-        settings.providers
-          .map((p, i) => (i === index ? null : p.id))
-          .filter((v): v is string => v !== null),
-      );
-      id = uniqueSlug(slug, taken);
-    }
-    const nextSettings: Partial<AppSettings> = {
-      providers: settings.providers.map((p, i) =>
-        i === index ? { ...next, id } : p,
-      ),
-    };
-    if (id !== current.id) {
-      nextSettings.defaultModel = remapModelRef(
-        settings.defaultModel,
-        current.id,
-        id,
-      );
-      nextSettings.defaultThinkingLevels = remapModelRefs(
-        settings.defaultThinkingLevels,
-        current.id,
-        id,
-      );
-      // (ADR 0066) `agentOverrides` is `agent name → override`: the model ref is
-      // the entry's `.model` VALUE (the agent names are the KEYS —
-      // `remapModelRefs` remaps map KEYS and would be a no-op here). A
-      // non-matching ref stays untouched, and an entry whose `.model` is ABSENT
-      // is copied VERBATIM: absence is ADR 0067's only meaning of "this override
-      // does not speak", so the rename must never turn it into `null` — NOR into
-      // `""` (the same violation in a different literal: a value that was not
-      // there before, which the resolver reads as "no opinion" at best).
-      const remappedOverrides: AgentOverrides = {};
-      for (const [name, override] of Object.entries(settings.agentOverrides)) {
-        if (override.model === undefined) {
-          // A silent entry gains NO `model` key at all — not even one holding
-          // `undefined`. Such a key does serialize away (`JSON.stringify` drops
-          // it, and that IS Tauri's IPC message serializer), but it still shows
-          // up in the in-memory document, where `"model" in entry` flips to
-          // true — so the key is simply never added.
-          remappedOverrides[name] = { ...override };
-          continue;
-        }
-        // A `null` can never come back from `remapModelRef` for a non-null key
-        // (it either renames or returns the key), so the fallback is the type's
-        // proof that absence never enters this branch; should it ever change,
-        // the entry keeps its own value instead of gaining a `null`.
-        remappedOverrides[name] = {
-          ...override,
-          model: remapModelRef(override.model, current.id, id) ?? override.model,
-        };
-      }
-      nextSettings.agentOverrides = remappedOverrides;
-    }
+    const { nextSettings, providerId } = buildCommitProviderPatch(
+      settings,
+      index,
+      patch,
+    );
     update(nextSettings);
-    // The STORE catalog is deliberately NOT refreshed here: `saveSettings` is
-    // fire-and-forget (`useSettingsDocument.patch` returns `void` and swallows
-    // rejection) and the backend's `list_models` re-reads `settings.json` from
-    // disk on every call, so a refresh fired from this commit can resolve the
-    // PRE-SAVE file — for a RENAME that means a catalog still carrying the OLD
-    // id, silently. The picker's provider cue updates reactively anyway (it reads
-    // `useSettings.settings`, which `patch` publishes synchronously), and the new
-    // id's catalog rows arrive on the next plain catalog re-read. This call stays
-    // PAGE-LOCAL (this page's own pickers).
-    void listModels(id).then(setModels).catch(() => {});
+    void listModels(providerId).then(setModels).catch(() => {});
   };
 
-  /**
-   * Add provider: append an editable row. No template → an empty row with
-   * a placeholder id (`provider-N` — a name commit derives the real id
-   * from the name, de-duped with a `-2` / `-3` suffix). A template (the
-   * known-providers picker, ADR 0024) → a pre-filled row (name / base URL
-   * / wire / key URL; the key is ALWAYS empty — the user pastes it; the id
-   * is the template name's slug, de-duped the same way).
-   */
-  const addProvider = (template?: {
-    name?: string;
-    baseUrl?: string;
-    api?: WireApi;
-    keyUrl?: string;
-  }) => {
+  const addProvider = (template?: AddProviderTemplate) => {
     if (settings === null) return;
-    const name = template?.name ?? "";
-    const slug = slugify(name);
-    const base = slug !== "" ? slug : `provider-${settings.providers.length + 1}`;
-    const existing = new Set(settings.providers.map((p) => p.id));
-    // The id the row is actually written under (de-duped) — captured so the
-    // catalog refresh below can NAME it (see the note after `update`).
-    const addedId = uniqueSlug(base, existing);
-    update({
-      providers: [
-        ...settings.providers,
-        {
-          id: addedId,
-          name,
-          baseUrl: template?.baseUrl ?? "",
-          apiKey: "",
-          api: template?.api ?? "openai-completions",
-          keyUrl: template?.keyUrl ?? null,
-        },
-      ],
-    });
-    // The session config block's Model picker reads the STORE catalog, not this
-    // page's local `models` — so an add must push the new provider's rows there,
-    // or they stay invisible in an already-open session until the next explicit
-    // Refresh or a restart (#154). It must be a FORCED read: a plain
-    // `loadModels()` early-returns the moment the store has loaded
-    // (`if (get().loadedOk && forceRefresh === undefined) return`) and `App.tsx`
-    // already ran a boot read, so an unforced call would be a NO-OP — exactly the
-    // bug this closes. Naming the new provider bypasses that guard and re-reads
-    // `settings.json` (which by then contains the new provider). The total
-    // `.catch` mirrors `refreshProvider`: a discovery failure never fails the
-    // add the user just performed.
+    const { nextSettings, addedId } = buildAddProviderPatch(settings, template);
+    update(nextSettings);
     useModelCatalog.getState().loadModels(addedId).catch(() => {});
   };
 
@@ -517,6 +325,10 @@ export default function SettingsPage({
       tools={tools}
       onSave={update}
       onToggleTool={toggleTool}
+      onRunOnboarding={() => {
+        onReturnToWorkspace();
+        useOnboarding.getState().start(0);
+      }}
     />
   );
 
@@ -548,6 +360,8 @@ export default function SettingsPage({
       thinkingLevelUnion={thinkingLevelUnion}
     />
   );
+
+  const skillsSection = <SkillsSection />;
 
   const mcpSection = (
     <McpSection
@@ -629,6 +443,12 @@ export default function SettingsPage({
                 onClick={() => setSection("agents")}
               />
               <SettingsSidebarButton
+                icon={WandSparklesIcon}
+                label="Skills"
+                active={section === "skills"}
+                onClick={() => setSection("skills")}
+              />
+              <SettingsSidebarButton
                 icon={ServerIcon}
                 label="MCP"
                 active={section === "mcp"}
@@ -687,7 +507,9 @@ export default function SettingsPage({
                   ? modelsSection
                   : section === "agents"
                     ? agentsSection
-                    : section === "mcp"
+                    : section === "skills"
+                      ? skillsSection
+                      : section === "mcp"
                     ? mcpSection
                     : section === "permissions"
                       ? permissionsSection

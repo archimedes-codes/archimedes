@@ -116,7 +116,7 @@ export function SubagentTranscript({ sessionId }: { sessionId: string }) {
               return <ChangesGroupCard key={i} messages={unit.messages} />;
             }
             const m = unit.message;
-            if (m.kind === "agent-text") {
+            if (m.kind === "user" || m.kind === "agent-text") {
               return <MessageBubble key={i} message={m} />;
             }
             if (m.kind === "agent-thought") {

@@ -205,6 +205,9 @@ fn init_dir_deps<R: tauri::Runtime>(
     // `Arc<Db>` is enough: sweep, VACUUM and the latch are all its methods).
     let retention_db = db.clone();
     app.manage(db);
+    app.manage(commands::skill_remotes::SkillRemotesState::new(
+        app_data_dir.join("skill-remotes"),
+    ));
     // The attention countdown (ADR 0038/0039): the renderer decides WHEN and
     // WHAT, Rust only counts down — a backgrounded webview is throttled
     // (tauri-apps/tauri#5250) and a hidden window is this feature's whole
@@ -521,6 +524,7 @@ pub fn run() {
             commands::spaces::space_for_path,
             commands::spaces::set_space_trusted,
             commands::spaces::reorder_spaces,
+            commands::spaces::ensure_agents_dir,
             // The per-Space Task board (spec §2, ADR 0090). This block states no
             // entry total, on purpose: a prose total here is true for exactly one
             // commit, and this comment spent its life chasing figures it had
@@ -645,6 +649,10 @@ pub fn run() {
             // SessionManager, no sink: it is one app-wide SELECT and nothing else.
             commands::tasks::task_numbers,
             commands::skills::list_skills,
+            commands::skill_remotes::list_skill_remotes,
+            commands::skill_remotes::install_skill_remote,
+            commands::skill_remotes::update_skill_remote,
+            commands::skill_remotes::remove_skill_remote,
             commands::clipboard::read_clipboard_image,
             commands::files::read_file_bytes,
             commands::files::list_space_listing,

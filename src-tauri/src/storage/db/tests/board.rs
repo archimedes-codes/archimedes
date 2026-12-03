@@ -902,6 +902,40 @@ fn the_board_attributes_the_ready_claim_to_the_session_that_made_it() {
     );
 }
 
+#[test]
+fn ready_claim_from_an_earlier_stage_does_not_carry_onto_the_next_stage() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-board-stage-ready-", "scratch");
+    let db = Db::open(&dir.path().join("archimedes.db")).expect("open");
+    let space = board_space("stage-ready");
+
+    let card = db
+        .create_task(&space, "ship feature", None, Some("research"))
+        .expect("create");
+    record_linkable_session(&db, "sess-research", "/tmp/proj", None);
+    mark_session_ready(&db, "sess-research", Some(true));
+    db.link_session(&card.id, "sess-research", Some("research"))
+        .expect("link research");
+
+    let before_move = board_cards(&db, &space);
+    assert!(before_move[0].ready);
+    assert_eq!(before_move[0].ready_sessions, vec!["sess-research"]);
+
+    db.move_task(&space, &card.id, "approved", MoveAuthor::Person)
+        .expect("move");
+    record_linkable_session(&db, "sess-specify", "/tmp/proj", None);
+    db.link_session(&card.id, "sess-specify", Some("approved"))
+        .expect("link specify");
+
+    let after_move = board_cards(&db, &space);
+    assert!(!after_move[0].ready);
+    assert!(after_move[0].ready_sessions.is_empty());
+
+    mark_session_ready(&db, "sess-specify", Some(true));
+    let after_specify_done = board_cards(&db, &space);
+    assert!(after_specify_done[0].ready);
+    assert_eq!(after_specify_done[0].ready_sessions, vec!["sess-specify"]);
+}
+
 /// (issue #174, the drift pin) `get_board`'s link statement and
 /// [`TASK_SESSION_COLUMNS`] select the SAME names in the SAME order.
 ///

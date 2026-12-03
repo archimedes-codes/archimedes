@@ -513,13 +513,44 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
 
-    // Completed subagents start minimized and reveal their rows on click.
-    expect(screen.queryByText("Done")).toBeNull();
-    fireEvent.click(screen.getByRole("button"));
+    // Completed subagents stay open by default so their status / final reply is immediately visible.
     expect(screen.getByText("Done")).toBeTruthy();
   });
 
-  it("auto-collapses when a running subagent finishes cleanly", () => {
+  it("displays the full subagent final message formatted as markdown without requiring a click", () => {
+    useSubagents.getState().addSession(
+      entry({
+        sessionId: "sub-msg",
+        agentName: "explore",
+        task: "count AGENTS.md lines",
+        status: "completed",
+      }),
+    );
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="completed"
+        rawInput={{ task: "count AGENTS.md lines", agent: "explore" }}
+        sessionId="main1"
+        rawOutput={{
+          content: [
+            {
+              type: "text",
+              text: "## Findings\n\n**AGENTS.md** has 414 lines (28,057 bytes).",
+            },
+          ],
+        }}
+      />,
+    );
+
+    const body = screen.getByTestId("subagent-final-message");
+    expect(body.querySelector("h2")?.textContent).toBe("Findings");
+    expect(body.querySelector("strong")?.textContent).toBe("AGENTS.md");
+    expect(body.textContent).toContain("has 414 lines (28,057 bytes).");
+    expect(screen.queryByText("Done")).toBeNull();
+  });
+
+  it("stays open when a running subagent finishes cleanly and collapses on click", () => {
     useSubagents.getState().addSession(
       entry({
         sessionId: "sub-live",
@@ -549,6 +580,10 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expect(screen.getByText("coder")).toBeTruthy();
+
+    // Still collapsible manually via the header toggle.
+    fireEvent.click(screen.getAllByRole("button")[0]);
     expect(screen.queryByText("coder")).toBeNull();
   });
 

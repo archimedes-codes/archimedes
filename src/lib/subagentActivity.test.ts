@@ -221,15 +221,43 @@ describe("getActivityDisplay (line 3 of a subagent row)", () => {
     expect(info).toEqual({ glyph: "✗", text: "Failed", colorClass: "text-destructive" });
   });
 
-  it("short-circuits a completed row to Done, even when a result is present", () => {
-    // `status === "completed"` is checked BEFORE the result arm, so the result
-    // never speaks for a completed row. Pinned because it is easy to "tidy" away.
-    const info = getActivityDisplay(
-      { status: "completed", result: { exitCode: 0, finalOutput: "ignored" } },
-      undefined,
-      0,
-    );
-    expect(info).toEqual({ glyph: "✓", text: "Done", colorClass: "text-success" });
+  it("displays the final message for a completed row (result.finalOutput → last agent-text → finalMessage → Done fallback)", () => {
+    expect(
+      getActivityDisplay(
+        { status: "completed", result: { exitCode: 0, finalOutput: "All 414 lines verified." } },
+        undefined,
+        0,
+      ),
+    ).toEqual({
+      text: "All 414 lines verified.",
+      colorClass: "text-foreground-subtle",
+      isFinalMessage: true,
+    });
+    expect(
+      getActivityDisplay(
+        { status: "completed" },
+        [agentText("Initial scan"), agentText("AGENTS.md has 414 lines.")],
+        0,
+      ),
+    ).toEqual({
+      text: "AGENTS.md has 414 lines.",
+      colorClass: "text-foreground-subtle",
+      isFinalMessage: true,
+    });
+    expect(
+      getActivityDisplay(
+        { status: "completed", finalMessage: "Only one AGENTS.md exists." },
+        undefined,
+        0,
+      ),
+    ).toEqual({
+      text: "Only one AGENTS.md exists.",
+      colorClass: "text-foreground-subtle",
+      isFinalMessage: true,
+    });
+    expect(
+      getActivityDisplay({ status: "completed" }, undefined, 0),
+    ).toEqual({ glyph: "✓", text: "Done", colorClass: "text-success" });
   });
 
   it("shows the IN-FLIGHT tool call from the live transcript, with its elapsed duration", () => {

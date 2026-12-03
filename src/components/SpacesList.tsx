@@ -11,6 +11,8 @@ import { groupSessionsByStage } from "../lib/sessionStageGroups";
 import { titleFor } from "../lib/sessionTitle";
 import type { AppView } from "../lib/appView";
 import { useSessions, spaceViewFor } from "../store/sessions";
+import { useSubagents, type SubagentEntry } from "../store/subagents";
+import { useSubagentSelection } from "../store/subagentSelection";
 import { useTasks } from "../store/tasks";
 import { useDragReorder } from "../hooks/useDragReorder";
 import { getUpdatePending, subscribe as subscribeUpdateStore } from "../lib/updateStore";
@@ -24,6 +26,7 @@ import { Button } from "./ui/button";
 // `sessionRowStyles` — see the note there on why those three values have more
 // than one owner and therefore need one.
 import { SessionRow } from "./spaces/SessionRow";
+import { SubagentSessionRow } from "./spaces/SubagentSessionRow";
 import { ArchivedSection } from "./spaces/ArchivedSection";
 import { spaceNameFor } from "./spaces/sessionRowStyles";
 
@@ -243,6 +246,20 @@ export default function SpacesList({
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
   const openSession = useSessions((s) => s.openSession);
   const deleteSession = useSessions((s) => s.deleteSession);
+  const subagentEntries = useSubagents((s) => s.entries);
+  const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
+  const hasSelectedSubagent =
+    selectedSubagentId !== null && Boolean(subagentEntries[selectedSubagentId]);
+  const subagentsByParent = useMemo(() => {
+    const map = new Map<string, SubagentEntry[]>();
+    for (const entry of Object.values(subagentEntries)) {
+      if (entry.status !== "running") continue;
+      const list = map.get(entry.parentSessionId);
+      if (list) list.push(entry);
+      else map.set(entry.parentSessionId, [entry]);
+    }
+    return map;
+  }, [subagentEntries]);
   // THE new-session command (Task 2's store action). This pane no longer decides
   // what "no Space selected" means — the command does, and it routes that case to
   // the Open Space dialog itself. That is why every new-session surface
@@ -414,9 +431,21 @@ export default function SpacesList({
   const openSessionAndReturn = useCallback(
     (sessionId: string) => {
       openSession(sessionId);
+      useSubagentSelection.getState().select(null);
       onReturnToWorkspace?.();
     },
     [openSession, onReturnToWorkspace],
+  );
+
+  const openSubagentAndReturn = useCallback(
+    (entry: SubagentEntry) => {
+      if (activeSessionId !== entry.parentSessionId) {
+        openSession(entry.parentSessionId);
+      }
+      useSubagentSelection.getState().select(entry.sessionId);
+      onReturnToWorkspace?.();
+    },
+    [activeSessionId, openSession, onReturnToWorkspace],
   );
 
 
@@ -620,25 +649,49 @@ export default function SpacesList({
                     <span className="h-px flex-1 bg-border" aria-hidden />
                   </div>
                 )}
-                {group.sessionIds.map((id) => (
-                  <SessionRow
-                    key={id}
-                    sessionId={id}
-                    spaceName={
-                      activeView.title !== ""
-                        ? activeView.title
-                        : activeView.path
-                    }
-                    active={
-                      currentView === "workspace" && activeSessionId === id
-                    }
-                    onOpen={openSessionAndReturn}
-                    drag={drag.dragProps(id)}
-                    dropEdge={drag.overId === id ? drag.overEdge : null}
-                    recencyMap={sessionRecency}
-                    badgeMap={taskNumbers}
-                  />
-                ))}
+                {group.sessionIds.map((id) => {
+                  const childSubagents = subagentsByParent.get(id);
+                  return (
+                    <div key={id} className="flex flex-col gap-0.5">
+                      <SessionRow
+                        sessionId={id}
+                        spaceName={
+                          activeView.title !== ""
+                            ? activeView.title
+                            : activeView.path
+                        }
+                        active={
+                          currentView === "workspace" &&
+                          activeSessionId === id &&
+                          !hasSelectedSubagent
+                        }
+                        onOpen={openSessionAndReturn}
+                        drag={drag.dragProps(id)}
+                        dropEdge={drag.overId === id ? drag.overEdge : null}
+                        recencyMap={sessionRecency}
+                        badgeMap={taskNumbers}
+                      />
+                      {childSubagents && childSubagents.length > 0 && (
+                        <div
+                          data-testid={`subagent-children-${id}`}
+                          className="flex flex-col gap-0.5 pl-5 py-0.5"
+                        >
+                          {childSubagents.map((child) => (
+                            <SubagentSessionRow
+                              key={child.sessionId}
+                              entry={child}
+                              active={
+                                currentView === "workspace" &&
+                                selectedSubagentId === child.sessionId
+                              }
+                              onSelect={openSubagentAndReturn}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             ))}
           </div>

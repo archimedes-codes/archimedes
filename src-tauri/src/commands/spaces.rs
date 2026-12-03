@@ -152,6 +152,30 @@ pub async fn set_space_trusted(
     }
 }
 
+/// Core logic for ensuring the user-level `.agents` directory exists under `home`.
+pub fn resolve_agents_dir_in(home: &std::path::Path) -> Result<String, SpacesError> {
+    let agents_dir = home.join(".agents");
+    std::fs::create_dir_all(&agents_dir).map_err(|e| {
+        SpacesError::Other(format!("Could not create {}: {e}", agents_dir.display()))
+    })?;
+    let canonical = std::fs::canonicalize(&agents_dir).unwrap_or(agents_dir);
+    Ok(canonical.display().to_string())
+}
+
+/// Ensure the user-level `~/.agents` directory exists and return its canonical path.
+/// Used by the onboarding skills walkthrough so its chat session starts directly
+/// inside the user-level skills/agents root.
+#[tauri::command]
+pub async fn ensure_agents_dir() -> Result<String, SpacesError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let home = crate::skills::home_dir()
+            .ok_or_else(|| SpacesError::Other("Could not determine home directory".to_string()))?;
+        resolve_agents_dir_in(&home)
+    })
+    .await
+    .map_err(|join| SpacesError::Other(join.to_string()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +272,26 @@ mod tests {
             vec![c, a, b],
             "the given slice order IS the stored order"
         );
+    }
+
+    #[test]
+    fn resolve_agents_dir_in_creates_and_returns_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = dir.path().join(".agents");
+        assert!(!expected.exists());
+
+        let resolved = resolve_agents_dir_in(dir.path()).expect("should create .agents");
+        assert!(expected.is_dir());
+        assert_eq!(
+            resolved,
+            std::fs::canonicalize(&expected)
+                .unwrap()
+                .display()
+                .to_string()
+        );
+
+        // Idempotent on a second call.
+        let again = resolve_agents_dir_in(dir.path()).expect("second call should succeed");
+        assert_eq!(again, resolved);
     }
 }

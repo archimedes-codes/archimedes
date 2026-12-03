@@ -46,3 +46,9 @@ export async function spaceForPath(path: string): Promise<SpaceCheck> {
 export async function reorderSpaces(paths: string[]): Promise<void> {
   return invoke("reorder_spaces", { paths });
 }
+
+
+/** Ensure the user-level `~/.agents` directory exists and return its canonical path (used by onboarding's skills walkthrough). */
+export async function ensureAgentsDir(): Promise<string> {
+  return invoke<string>("ensure_agents_dir");
+}

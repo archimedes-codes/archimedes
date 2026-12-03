@@ -92,5 +92,14 @@ describe("DiffBlock Shiki highlighting", () => {
     expect(bodyText).toContain("+const newVal = 2;");
     expect(bodyText).toContain("-const oldVal = 1;");
     expect(screen.queryAllByRole("link")).toHaveLength(0);
+
+    // Long lines wrap within the card instead of overflowing horizontally.
+    const codeLines = screen.getAllByTestId("diff-line-code");
+    expect(codeLines.length).toBeGreaterThan(0);
+    for (const line of codeLines) {
+      expect(line.className).toContain("whitespace-pre-wrap");
+      expect(line.className).toContain("min-w-0");
+      expect(line.className).toContain("[overflow-wrap:anywhere]");
+    }
   });
 });

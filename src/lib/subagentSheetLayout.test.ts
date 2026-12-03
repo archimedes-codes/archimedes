@@ -144,24 +144,18 @@ describe("the Subagent sheet geometry has one home", () => {
     const bareOffset = new RegExp(`right-\\[${SUBAGENT_SHEET_WIDTH}px\\]`);
 
     const sheet = readFileSync(SOURCES[1], "utf8");
-    expect(sheet, `${SOURCES[1]} no longer interpolates the sheet width`).toContain(
-      "SHEET_WIDTH_CLASS",
-    );
-    // The sheet's own width literal, spelled out instead of interpolated, is the
-    // second source of truth this file exists to forbid.
+    // `SubagentDetailHost` now renders in-flow in the center workspace column
+    // rather than as a fixed right-side drawer, so it must not carry any
+    // hard-coded 480px width or dodge offset literals either.
     expect(sheet, `${SOURCES[1]} writes the sheet's width as a literal`).not.toContain(
       SHEET_WIDTH_CLASS,
     );
     expect(sheet, `${SOURCES[1]} writes the dodge offset as a literal`).not.toMatch(bareOffset);
 
     const panel = readFileSync(SOURCES[2], "utf8");
-    expect(panel, `${SOURCES[2]} no longer interpolates the sheet width`).toContain(
+    expect(panel, `${SOURCES[2]} no longer interpolates the panel width`).toContain(
       "SHEET_WIDTH_CLASS",
     );
-    // The pair travels together: an offset with no width cap hangs the panel off
-    // the viewport's left edge on the default 800px window.
-    expect(panel).toContain("GATE_PANEL_DODGE_OFFSET_CLASS");
-    expect(panel).toContain("GATE_PANEL_DODGE_MAX_WIDTH_CLASS");
     expect(panel, `${SOURCES[2]} writes the sheet's width as a literal`).not.toContain(
       SHEET_WIDTH_CLASS,
     );

@@ -117,6 +117,7 @@ export type {
   ShadowedSkill,
   ShadowedAgent,
   SkillInfo,
+  SkillRemoteDto,
   ListingDto,
   CompletionEntryDto,
   CompletionDirDto,
@@ -280,6 +281,7 @@ export {
   setSpaceTrusted,
   spaceForPath,
   reorderSpaces,
+  ensureAgentsDir,
 } from "./tauri/commands/spaces";
 
 export {
@@ -377,6 +379,13 @@ export {
   listSpaceListing,
   listCompletionEntries,
 } from "./tauri/commands/catalogs";
+
+export {
+  listSkillRemotes,
+  installSkillRemote,
+  updateSkillRemote,
+  removeSkillRemote,
+} from "./tauri/commands/skillRemotes";
 
 export {
   respondPermission,

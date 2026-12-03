@@ -350,6 +350,7 @@ const TAURI_PUBLIC_API = [
   // cards, and the refusal sentence is the UI (see the wrapper's doc).
   "deleteStage",
   "editTask",
+  "ensureAgentsDir",
   "externalOpen",
   "FilePolicy",
   "FontSettings",
@@ -522,6 +523,11 @@ const TAURI_PUBLIC_API = [
   "ShadowedSkill",
   "shellSandboxAvailable",
   "SkillInfo",
+  "SkillRemoteDto",
+  "installSkillRemote",
+  "listSkillRemotes",
+  "removeSkillRemote",
+  "updateSkillRemote",
   "SpaceCheck",
   "spaceForPath",
   "SpaceRow",
@@ -622,6 +628,7 @@ const TAURI_RUNTIME_API = [
   "deleteSpace",
   "deleteStage",
   "editTask",
+  "ensureAgentsDir",
   "externalOpen",
   // (issue #180 D1, spec §1) The artifact READ wrapper (see `TAURI_PUBLIC_API`).
   "getArtifact",
@@ -733,6 +740,10 @@ const TAURI_RUNTIME_API = [
   "setStageSkill",
   "setSpaceTrusted",
   "shellSandboxAvailable",
+  "installSkillRemote",
+  "listSkillRemotes",
+  "removeSkillRemote",
+  "updateSkillRemote",
   "spaceForPath",
   "startSession",
   // (A4, spec §3) The Task board's Session starter — a RUNTIME wrapper (it
@@ -1216,12 +1227,14 @@ describe("the scanner actually reads the tree", () => {
     // moved from the sidebar modal into Settings → Agents, tested by
     // `AgentsSection.test.tsx` without mocking the barrel).
     // 79 -> 80 for `store/workflows.test.ts` (workflow preset library & apply).
-    expect(mockers).toHaveLength(80);
+    // 80 -> 81 for `components/onboarding/OnboardingFlow.test.tsx`.
+    // 81 -> 82 for `components/settings/SkillsSection.test.tsx`.
+    expect(mockers).toHaveLength(82);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(79);
+    ).toBe(81);
   });
 });
 

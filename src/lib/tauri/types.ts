@@ -1936,6 +1936,20 @@ export interface SkillInfo {
 }
 
 
+/** One installed Git skill remote (camelCase over IPC — the Rust `SkillRemoteDto`). */
+export interface SkillRemoteDto {
+  id: string;
+  name: string;
+  url: string;
+  branch: string | null;
+  commit: string | null;
+  installedSkills: string[];
+  installedAgents: string[];
+  installedAt: number;
+  updatedAt: number;
+}
+
+
 /** One Listing (the file completion's) — camelCase over IPC, the Rust `ListingDto`. */
 export interface ListingDto {
   /** Paths RELATIVE to the Space root, `/`-separated, sorted. */
