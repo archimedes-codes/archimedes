@@ -346,10 +346,13 @@ workflow can do — is writing notes a person would read.
   client reads as `release-not-found`. Hence `release.yml` publishes LAST,
   after the manifest is uploaded.
 
-- **macOS packaging is gated on the five `APPLE_*` signing secrets** and is silently
+- **macOS packaging is gated on the six `APPLE_*` signing secrets** and is silently
   skipped while any of them is absent — the `macos-latest` matrix row exists in
   `release.yml` but the step gate refuses, so "no macOS asset" on a release means
-  no secrets, not a failed build. The gate prints which names are unset. The macOS
+  no secrets, not a failed build. The gate prints which names are unset. (Six, not
+  five: `APPLE_SIGNING_IDENTITY` is optional to `tauri-bundler`, which infers the
+  identity from the certificate, but the gate tests it too, so omitting it skips
+  the whole row rather than falling back to inference.) The macOS
   row builds `--target universal-apple-darwin`: **one** payload and **one**
   signature, because the `.app.tar.gz` payload name cannot hold two archs (the
   composer refuses two `*.app.tar.gz.sig` files with "two signatures claim the same
@@ -358,6 +361,36 @@ workflow can do — is writing notes a person would read.
   never emitted — `tauri-plugin-updater`'s `updater_arch()` is `cfg!(target_arch)`,
   so a fat binary asks for one of the two arch keys and a universal key would be
   unreachable.
+- **`APPLE_CERTIFICATE` must be a PKCS#12 container `Security.framework` can parse,
+  and the error it gives when it is not one says the opposite of the truth.**
+  OpenSSL 3 and 4 default to `PBES2 / PBKDF2 / AES-256-CBC` with a **SHA-256 MAC**;
+  macOS cannot import that, and `security import` reports
+  `SecKeychainItemImport: MAC verification failed during PKCS12 import (wrong
+  password?)`. The diagnosis is wrong, and that is what makes this expensive: the
+  password IS correct, so `openssl pkcs12 -info -noout -passin …` verifies cleanly
+  on the machine that made the file, every local check passes, and the failure
+  lands **25 minutes into the macOS build** — after both arches have compiled, in
+  the one step no rehearsal exercises, because dispatch mode appends `--no-sign`
+  and never reaches the keychain. Hit live on the v0.16.1 tag run. Diagnose the
+  container, not the password:
+
+  ```bash
+  openssl pkcs12 -in Certificates.p12 -info -noout -passin pass:YOUR_PW 2>&1 | grep -i shrouded
+  ```
+
+  `pbeWithSHA1And3-KeyTripleDES-CBC` imports; `PBES2, PBKDF2, AES-256-CBC` does not.
+  Re-export in the shape the runner accepts (`-keypbe PBE-SHA1-3DES -certpbe
+  PBE-SHA1-3DES -macalg sha1`), or export from Keychain Access, which uses the
+  legacy shape. **If the password is lost, the file is not the only copy of the
+  identity**: with the leaf certificate and its private key as PEM the keystore can
+  be rebuilt without it, and the password is then verified by a negative control —
+  confirm a deliberately wrong password is REJECTED, because a `.p12` that opens
+  with any password is not a password check. Pair the rebuilt keystore before
+  uploading by comparing `openssl pkey -pubout` against `openssl x509 -pubkey`, and
+  give it `-name "Developer ID Application: <you> (TEAMID)"` so the friendlyName
+  also satisfies `sign.rs`'s `contains(APPLE_SIGNING_IDENTITY)` check. Add Apple's
+  intermediate to the chain — a single-certificate keystore works for `codesign` but
+  leaves verifiers to fetch it themselves.
 - **`APPLE_API_KEY` is the 10-character KEY ID, not the key.** The private key is a
   `.p8` file, and `tauri-bundler` reads it from `APPLE_API_KEY_PATH` — there is no
   `APPLE_API_KEY_CONTENT` in Tauri. That name is this repo's, and the "Write the
@@ -382,6 +415,17 @@ workflow can do — is writing notes a person would read.
   → `--draft=false` run as one automatic sequence and there is no pause in which a
   human could install anything. An earlier revision of this bullet said "before
   publishing", which described a gate that does not exist.
+  - **Status after v0.16.1, the first macOS release: signing, notarization and the
+    updater signature are PROVEN; the launch is not.** Proven on the published
+    artifacts — `codesign` ran on the binary, the `.app` and the `.dmg`; notarization
+    returned `status Accepted`; `Contents/MacOS/` holds the `archimedes` universal
+    binary and nothing else; and the published `.sig` verifies as an Ed25519
+    signature over the BLAKE2b-512 of `Archimedes_0.16.1_universal.app.tar.gz` under
+    the committed pubkey `2C0BB905F9BAB271`, so installed Macs will accept the
+    update. **Not proven: that the app launches.** Notarization does not execute the
+    app — it scans for malware and checks the signature — so an `Accepted` ticket is
+    not evidence about `allow-jit` or `allow-unsigned-executable-memory`. The
+    download-and-start check is still owed on a real Mac.
   - **Why accepting that is defensible for the FIRST macOS release specifically:**
     there is no installed macOS population to break, and a Mac that cannot launch
     the app was never going to reach the updater. The manifest's `darwin-*` keys

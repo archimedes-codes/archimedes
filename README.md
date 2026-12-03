@@ -276,13 +276,30 @@ With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every instal
 
 5. **Local unsigned builds**: run `pnpm tauri build --no-sign` (short-circuits before reading signing keys and emits no `.sig` files), or `make appimage` / `make install` on Linux.
 
-6. **macOS releases** — signed and notarized on the `macos-latest` matrix row, which builds `--target universal-apple-darwin`. Five secrets, and the names matter more than usual because two of them are not what they look like:
+6. **macOS releases** — signed and notarized on the `macos-latest` matrix row, which builds `--target universal-apple-darwin`. Six secrets, and the names matter more than usual because two of them are not what they look like:
 
    ```sh
    # The Developer ID certificate, base64'd. Export the .p12 WITH its private key
    # from Keychain Access ("My Certificates" → expand the entry → right-click the
    # KEY, not the certificate → Export), then:
    #   openssl base64 -A -in Certificates.p12
+   #
+   # ⚠ IF YOU EXPORT THE .P12 WITH OPENSSL INSTEAD OF KEYCHAIN ACCESS, ADD
+   #   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+   # OpenSSL 3 and 4 default to PBES2 / PBKDF2 / AES-256-CBC with a SHA-256 MAC,
+   # and macOS `Security.framework` cannot parse that container. `security import`
+   # reports it as `SecKeychainItemImport: MAC verification failed during PKCS12
+   # import (wrong password?)` — a WRONG DIAGNOSIS, and the reason this survives
+   # every local check: `openssl pkcs12 -info` reads the AES container happily, so
+   # the password verifies fine on the machine that made it. Hit live on the
+   # v0.16.1 tag run, 25 minutes into the macOS build, after both arches had
+   # compiled. Keychain Access exports the legacy shape, which is why the
+   # recipe above is the safe one. Check a file you already have with:
+   #   openssl pkcs12 -in Certificates.p12 -info -noout
+   # `Shrouded Keybag: PBES2, PBKDF2, AES-256-CBC` is the bad shape;
+   # `pbeWithSHA1And3-KeyTripleDES-CBC` is what the runner can import.
+   # If the password that encrypted it is lost, the key and certificate can be
+   # re-exported from the PEM pair without it — see docs/agents/releasing.md.
    gh secret set APPLE_CERTIFICATE < certificate.base64
    gh secret set APPLE_CERTIFICATE_PASSWORD   # the password you chose on export
 
@@ -290,6 +307,10 @@ With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every instal
    # Optional to the bundler (it infers it from APPLE_CERTIFICATE) but worth setting:
    # when present the bundler compares it against the imported identity and FAILS on
    # a mismatch, so a wrong certificate is a red build, not a mis-signed .app.
+   # "Optional" is the bundler's view only — release.yml's skip gate tests all six
+   # secrets and sets enabled=false if ANY is unset, so leaving this one out does
+   # not get you an inferred identity, it gets you a green macOS job that builds
+   # nothing and ships no Apple asset at all.
    gh secret set APPLE_SIGNING_IDENTITY
 
    # Notarization by App Store Connect API key. APPLE_API_KEY is the 10-character
