@@ -4,6 +4,7 @@ pub mod auth;
 pub mod classify;
 pub mod db;
 pub mod error;
+pub mod jmap;
 pub mod provider;
 pub mod sanitize;
 pub mod types;
