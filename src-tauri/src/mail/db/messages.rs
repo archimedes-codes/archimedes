@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
+use crate::mail::db::rows::{load_message_attachments, read_message_row};
 use crate::mail::db::threads::rebuild_thread_summary_tx;
 use crate::mail::db::{db_err, smart_category_to_str, MailDb};
 use crate::mail::error::MailError;
@@ -171,6 +172,74 @@ impl MailDb {
             rebuild_thread_summary_tx(&tx, account_id, thread_id)?;
         }
 
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Loads existing locally-persisted messages for `account_id` matching
+    /// `message_ids`, including their attachment metadata.
+    pub fn get_messages_by_ids(
+        &self,
+        account_id: &str,
+        message_ids: &[String],
+    ) -> Result<Vec<MailMessage>, MailError> {
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, account_id, thread_id, mailbox_ids_json,
+                        from_json, to_json, cc_json, bcc_json, reply_to_json,
+                        subject, received_at, sent_at, preview, text_body,
+                        html_body_sanitized, has_remote_images, is_seen, is_flagged,
+                        is_draft, smart_category, auth_results_json, list_unsubscribe
+                 FROM mail_messages
+                 WHERE account_id = ?1 AND id = ?2",
+            )
+            .map_err(db_err)?;
+
+        let mut messages = Vec::with_capacity(message_ids.len());
+        for id in message_ids {
+            let row = stmt
+                .query_row(params![account_id, id], read_message_row)
+                .optional()
+                .map_err(db_err)?;
+            if let Some(parsed) = row {
+                let mut msg = parsed?;
+                msg.attachments = load_message_attachments(&conn, account_id, &msg.id)?;
+                messages.push(msg);
+            }
+        }
+        Ok(messages)
+    }
+
+    /// Clears cached messages, FTS rows, thread summaries, and sync state for
+    /// `account_id` ahead of a clean full re-bootstrap (`NeedsFullResync`),
+    /// preserving the account row, identities, outbox, space links, and blobs.
+    pub fn clear_account_sync_cache(&self, account_id: &str) -> Result<(), MailError> {
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_messages_fts WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_messages WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_threads WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_sync_state WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
     }

@@ -48,6 +48,10 @@
 //!   does see it, not the thing that keeps HMR alive.
 //! * `about:blank` — the webview boots on it and that load passes through
 //!   `on_navigation`.
+//! * `about:srcdoc` — `<iframe sandbox="allow-same-origin" srcDoc>` (no
+//!   `allow-scripts`, used for sanitized HTML email rendering) triggers
+//!   `about:srcdoc` in platform webviews, and `about:srcdoc` cannot be targeted
+//!   by an external anchor click.
 //!
 //! Everything else — every real website, `file:`, `javascript:`, `data:`,
 //! `slack:` — is refused. (Real links reach the OS through `crate::open` /
@@ -125,8 +129,11 @@ pub fn is_app_url(url: &Url, dev_host: Option<&str>) -> bool {
         "ws" | "wss" => url
             .host_str()
             .is_some_and(|host| LOOPBACK_HOSTS.contains(&host) || is_dev_host(host, dev_host)),
-        // The page the webview boots on. Not the whole `about:` scheme.
-        "about" => url.path() == "blank",
+        // `about:blank` is the page the webview boots on; `about:srcdoc` is
+        // triggered in platform webviews by `<iframe sandbox="allow-same-origin"
+        // srcDoc>` (no `allow-scripts`) for sanitized email rendering and cannot
+        // be targeted by an external anchor click. Not the whole `about:` scheme.
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
         _ => false,
     }
 }
@@ -315,11 +322,12 @@ mod tests {
         ]);
     }
 
-    /// `about:` is not a blanket allow — only the blank page the webview
-    /// boots on.
+    /// `about:` is not a blanket allow — only `about:blank` (initial webview
+    /// boot) and `about:srcdoc` (sandboxed `<iframe srcDoc>` for sanitized
+    /// email rendering; cannot be targeted by an external anchor click).
     #[test]
     fn refuses_about_pages_that_are_not_blank() {
-        check(&[("about:config", false), ("about:srcdoc", false)]);
+        check(&[("about:config", false), ("about:srcdoc", true)]);
     }
 
     /// A ws/wss url to a real host is refused even though the http(s) rule

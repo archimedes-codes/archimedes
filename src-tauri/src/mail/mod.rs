@@ -7,8 +7,13 @@ pub mod error;
 pub mod jmap;
 pub mod provider;
 pub mod sanitize;
+pub mod service;
+pub mod sync;
+#[cfg(test)]
+mod tests;
 pub mod types;
 
 pub use error::MailError;
 pub use provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};
+pub use service::MailService;
 pub use types::*;
