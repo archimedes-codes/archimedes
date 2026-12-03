@@ -193,7 +193,12 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   dodge. Mirror naming per ADR 0113, test-class boundary per ADR 0112 (both in
   `docs/decisions/`, by filename). **Size is NOT a defect predictor** — fix density
   is non-monotonic (600–1000 worst at 2.61 fixes/kLOC, 1000+ better at 1.79),
-  size↔churn is r = 0.057, and 0 audit findings attribute a defect to length.
+  size↔churn is r = 0.057 (measured at `b19dfe2e`, PR #202's squash on `main` —
+  the census's own base `4c06b1de` is off-`main`, reachable only from
+  `refs/remotes/ghpull/202`; instrument: pre-`#[cfg(test)]` raw size against
+  pathspec-limited `git log --numstat` churn; a dated +0.040 follow-up at
+  `f343d98a` left that conclusion intact and strengthened it), and 0 audit
+  findings attribute a defect to length.
   **Split for navigability and read cost, never because you think long means buggy.**
   Bands, the raw-vs-code conversion, and the threshold history: `docs/agents/file-size.md`.
 - **Docs**: durable design decisions live in `docs/decisions/NNNN-slug.md`
@@ -292,8 +297,8 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   named reset.
 - **A red test whose subject the diff cannot reach is a known flake.** There is
   a registry of them, each with its evidence and its "re-run before
-  investigating": **`docs/agents/flake-registry.md`**. Five are load- or
-  timing-sensitive on CI across three OSes and have passed on re-run every time;
+  investigating": **`docs/agents/flake-registry.md`**. Several are load- or
+  timing-sensitive on CI across three OSes, and each entry names its own tell;
   none is a drive-by fix. **Re-run the job before investigating.**
 - **`npx vitest run src/components` does NOT run
   `src/lib/toolDetailsRegistry.test.ts`**, the repo's main guard on the
@@ -416,16 +421,24 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   which reads exactly like "the ignore rule is gone" — trust
   `git check-ignore --no-index -v` instead. Likewise **`docs/roadmap/`'s ignored
   files do not appear in `git ls-files --others --exclude-standard`**; use
-  `--others --ignored --exclude-standard` to see them. Two files in that
-  directory have no durable copy in git at all — check for a durable home before
-  deleting anything, because "it's gitignored" is not "it's disposable". All four
-  details, with the measurement that produced each, are in
-  `docs/agents/repo-gotchas.md`.
+  `--others --ignored --exclude-standard` to see them. Exactly **one** file there
+  has no durable copy in git — the second name this bullet printed was a file
+  that never existed — and the two TRACKED files are deliberate durable
+  follow-ups, cited from tracked prose *and* from source: **never delete either**.
+  **Name the tree before quoting a count** (re-measured 2026-12-03): primary
+  checkout `ls` **24** / tracked **2** / ignored-untracked **22**; a fresh
+  worktree **2 / 2 / 0**. "It's gitignored" is not "it's disposable" — check for
+  a durable home first. Evidence: `docs/agents/repo-gotchas.md`.
 - **A green suite proves nothing about a `docs/roadmap/` deletion** — no test
   reads that directory. The proof is the directory count and the presence of the
   files that must survive.
-- **The `docs/features/` front-matter does not parse as strict YAML** (the
-  multi-line `verified-by:` value is missing its block-scalar indicator).
-  Harmless today because nothing parses those fields programmatically; it becomes
-  real work the moment a docs linter or generated index reads them, and then it
-  should be one sweep across `docs/features/`, not a per-visit fix.
+- **The `docs/features/` front-matter did not parse as strict YAML — swept on
+  2026-12-02 in `9a83bdbf`** (37 keys across 30 files, `docs/features/` **and**
+  `docs/research/`; `docs/decisions/` was already clean), so do not "fix" it
+  again. The rule that survives the sweep: a bare ` #` inside a front-matter
+  VALUE silently truncates it, so **inside front-matter write `(#123)`, never a
+  bare `PR #123`** — and `docs/features/tool-call-output.md` and
+  `tool-card-zcode-style.md` deliberately carry no front-matter at all, so
+  authoring a `verified-by` for either would fabricate a claim of verification.
+  The three mechanisms, the `>-` fix shape and why the mandated awk check cannot
+  certify a fix: `docs/agents/repo-gotchas.md`.
