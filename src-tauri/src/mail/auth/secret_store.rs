@@ -220,20 +220,69 @@ impl CompositeSecretStore {
         ))
     }
 
+    /// Runs one operation and reports which store ACTUALLY served it.
+    ///
+    /// The stickiness of `use_fallback` is preserved (a machine with no keyring
+    /// should stop paying for a failing keyring call on every write), but the
+    /// ATTRIBUTION is per-call: the caller learns the path this call took rather
+    /// than reading a global flag afterwards and inferring a path from it. That
+    /// inference is the bug — a flag set by another account's failure made this
+    /// account's successful keyring write look like a file write.
     fn run<T>(
         &self,
         op: impl Fn(&dyn SecretStore) -> Result<T, MailError>,
-    ) -> Result<T, MailError> {
-        if !self.use_fallback.load(Ordering::SeqCst) {
-            match op(self.primary.as_ref()) {
-                Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
-                    self.use_fallback.store(true, Ordering::SeqCst);
-                }
-                other => return other,
-            }
+    ) -> Result<(ServedBy, T), MailError> {
+        if self.use_fallback.load(Ordering::SeqCst) {
+            return self.fallback_only(op);
         }
-        op(self.fallback.as_ref())
+        match op(self.primary.as_ref()) {
+            Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
+                self.use_fallback.store(true, Ordering::SeqCst);
+                self.fallback_only(op)
+            }
+            Ok(value) => Ok((ServedBy::Primary, value)),
+            Err(err) => Err(err),
+        }
     }
+
+    fn fallback_only<T>(
+        &self,
+        op: impl Fn(&dyn SecretStore) -> Result<T, MailError>,
+    ) -> Result<(ServedBy, T), MailError> {
+        op(self.fallback.as_ref()).map(|value| (ServedBy::Fallback, value))
+    }
+}
+
+/// Which store actually served ONE call.
+///
+/// This exists because the decision it feeds is per-account. The flag it replaces
+/// was a process-global `AtomicBool` on an `Arc`-shared store, and `set` read it
+/// AFTER the write to decide whether to delete the keyring copy — so a failure for
+/// account B talked the store out of account A's credential. Which backend served
+/// THIS call is the only thing that can justify touching THIS account's copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServedBy {
+    Primary,
+    Fallback,
+}
+
+/// Reports a credential-store failure that must NOT decide the caller's outcome.
+///
+/// `what` names the store AND the operation (`"fallback read"`, not `"read"`),
+/// because both kinds appear here: an unreadable optional copy, and a keyring
+/// entry we wanted to clean up and could not. A misleading label is worse than no
+/// log — the reader chases the wrong store.
+///
+/// The fallback is a convenience copy: a credential the primary can serve is a
+/// working login. When the file cannot be read — wrong permissions, a locked
+/// volume, a network home that will not answer, JSON a previous build wrote in a
+/// shape this one does not parse — the mundane result used to be that every
+/// keyring-backed account failed to load its credential and the user was told to
+/// reconnect. The problem is real and belongs on stderr (the repo's established
+/// channel for a storage diagnostic that must not change an operation's outcome,
+/// as in `agent/session/mod.rs`); it does not belong in the `Result`.
+fn report_nonfatal_store_problem(what: &str, account_id: &str, err: &MailError) {
+    eprintln!("mail credential store: {what} for `{account_id}` failed: {err}");
 }
 
 /// Picks the copy to hand back when both stores hold a credential: the one that
@@ -262,19 +311,32 @@ impl SecretStore for CompositeSecretStore {
         }
     }
 
+    /// Reads BOTH copies whenever the keyring answers, and never lets the optional
+    /// file decide the outcome.
+    ///
+    /// `use_fallback` deliberately does NOT gate this path. It is a machine-level
+    /// hint about where WRITES should go; a credential the keyring can still serve
+    /// is a working login whatever a previous write for a different account
+    /// discovered about the file store. When the keyring is genuinely unusable the
+    /// primary read fails with the availability marker and this falls through.
     fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
-        if self.use_fallback.load(Ordering::SeqCst) {
-            return self.fallback.get(account_id);
-        }
         match self.primary.get(account_id) {
             Ok(Some(primary)) => {
                 // The keyring answers, but a write that failed while it was down
                 // may have left the NEWER credential in the file. Read both.
-                match self.fallback.get(account_id)? {
-                    Some(fallback) => Ok(Some(prefer_newer(primary, fallback))),
-                    None => Ok(Some(primary)),
+                match self.fallback.get(account_id) {
+                    Ok(Some(fallback)) => Ok(Some(prefer_newer(primary, fallback))),
+                    Ok(None) => Ok(Some(primary)),
+                    // An unreadable copy of a credential we can already serve is a
+                    // diagnostic, not a reason to fail the login (FIX-4).
+                    Err(err) => {
+                        report_nonfatal_store_problem("fallback read", account_id, &err);
+                        Ok(Some(primary))
+                    }
                 }
             }
+            // Nothing in the keyring, so the file is the only candidate and its
+            // errors are the caller's to see.
             Ok(None) => self.fallback.get(account_id),
             Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
                 self.use_fallback.store(true, Ordering::SeqCst);
@@ -285,30 +347,43 @@ impl SecretStore for CompositeSecretStore {
     }
 
     fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
-        let res = self.run(|s| s.set(account_id, cred));
-        // A write that went to the fallback left the keyring holding the copy we
-        // could not update. Nothing reconciles it later, so drop it: leaving it
-        // behind means a restart with a healthy keyring reads a revoked token.
-        if res.is_ok() && self.use_fallback.load(Ordering::SeqCst) {
-            let _ = self.primary.delete(account_id);
+        // `run` answers WHICH store served this write. Reading the global flag
+        // afterwards — the shape this had — is what let one account's fallback
+        // failure delete another account's keyring credential while returning `Ok`.
+        let (served, ()) = self.run(|store| store.set(account_id, cred))?;
+        if served == ServedBy::Fallback {
+            // THIS account's write went to the file, so the keyring holds a copy
+            // this app could not update. Nothing reconciles it later, so drop it:
+            // leaving it behind means a restart with a healthy keyring reads a
+            // revoked token. Best-effort and reported, never fatal — the credential
+            // the caller just saved is safely in the file either way, and a
+            // half-cleaned keyring entry is not a reason to lose it.
+            if let Err(err) = self.primary.delete(account_id) {
+                report_nonfatal_store_problem("stale primary cleanup", account_id, &err);
+            }
         }
-        res
+        Ok(())
     }
 
     fn delete(&self, account_id: &str) -> Result<(), MailError> {
-        let primary_res = if !self.use_fallback.load(Ordering::SeqCst) {
-            match self.primary.delete(account_id) {
-                Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
-                    self.use_fallback.store(true, Ordering::SeqCst);
-                    Ok(())
-                }
-                other => other,
+        let primary_res = match self.primary.delete(account_id) {
+            Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
+                self.use_fallback.store(true, Ordering::SeqCst);
+                Ok(())
             }
-        } else {
-            Ok(())
+            other => other,
         };
-        let fallback_res = self.fallback.delete(account_id);
-        primary_res.and(fallback_res)
+        match self.fallback.delete(account_id) {
+            Err(err) => {
+                // The primary copy — the one that can actually be served back — is
+                // gone, and a file this store cannot even read cannot hand a
+                // credential to anyone. Failing here used to make an account
+                // UNDELETABLE because of a corrupt optional file.
+                report_nonfatal_store_problem("fallback delete", account_id, &err);
+                primary_res
+            }
+            Ok(()) => primary_res,
+        }
     }
 }
 
@@ -541,6 +616,235 @@ mod tests {
             stale.deleted.load(Ordering::SeqCst),
             "a fallback write must clear the copy that can no longer be updated"
         );
+    }
+
+    /// A keyring that works for every account EXCEPT the one named `broken_for`,
+    /// which it reports as unusable — the shape a per-entry keyring failure takes,
+    /// and the trigger for the interleaving in
+    /// [`composite_keeps_a_primary_credential_when_another_account_flips_fallback`].
+    struct SelectiveKeyring {
+        written: Mutex<BTreeMap<String, StoredCredential>>,
+        deleted: Mutex<Vec<String>>,
+        broken_for: &'static str,
+        /// Signalled once a write for `broken_for` has flipped the shared flag, so
+        /// the test can order the two writes instead of racing them.
+        on_broken_write: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        /// Hooked by the healthy account's write so the test can hold it open until
+        /// the other account's failure has landed.
+        on_healthy_write: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release_healthy: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl SelectiveKeyring {
+        fn new(broken_for: &'static str) -> Self {
+            Self {
+                written: Mutex::new(BTreeMap::new()),
+                deleted: Mutex::new(Vec::new()),
+                broken_for,
+                on_broken_write: Mutex::new(None),
+                on_healthy_write: Mutex::new(None),
+                release_healthy: Mutex::new(None),
+            }
+        }
+
+        fn holds(&self, account_id: &str) -> Option<StoredCredential> {
+            self.written.lock().unwrap().get(account_id).cloned()
+        }
+
+        fn deletes(&self) -> Vec<String> {
+            self.deleted.lock().unwrap().clone()
+        }
+    }
+
+    impl SecretStore for SelectiveKeyring {
+        fn backend_name(&self) -> &'static str {
+            "os-keyring"
+        }
+        fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
+            Ok(self.written.lock().unwrap().get(account_id).cloned())
+        }
+        fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
+            if account_id == self.broken_for {
+                if let Some(tx) = self.on_broken_write.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                return Err(MailError::Storage(format!("{KEYRING_UNAVAILABLE}no dbus")));
+            }
+            self.written
+                .lock()
+                .unwrap()
+                .insert(account_id.to_string(), cred.clone());
+            if let Some(tx) = self.on_healthy_write.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            // Hold this write open until the test releases it, so the other
+            // account's failure lands strictly BETWEEN this write succeeding and
+            // the caller getting its result — the window the bug lives in.
+            if let Some(rx) = self.release_healthy.lock().unwrap().as_ref() {
+                let _ = rx.recv();
+            }
+            Ok(())
+        }
+        fn delete(&self, account_id: &str) -> Result<(), MailError> {
+            self.written.lock().unwrap().remove(account_id);
+            self.deleted.lock().unwrap().push(account_id.to_string());
+            Ok(())
+        }
+    }
+
+    /// THE BUG THIS CLOSES (round 2, P1). `use_fallback` was a process-global flag
+    /// on an `Arc`-shared store, and `set` read it AFTER the write to decide whether
+    /// to delete the keyring copy. Account A's keyring write succeeds; account B's
+    /// write fails and flips the shared flag; A then reads the flag, believes its own
+    /// write went to the file, and deletes the credential it just saved in the
+    /// keyring — while returning `Ok`. The next login lookup finds nothing in either
+    /// store and the user has to reconnect.
+    ///
+    /// The fix is to make the backend choice PER-WRITE: `run` reports which store
+    /// actually served this call, and the primary copy is dropped only when THIS
+    /// account's write landed in the fallback.
+    #[test]
+    fn composite_keeps_a_primary_credential_when_another_account_flips_fallback() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(FileSecretStore::new(dir.path().join("email-auth.json")));
+        let keyring = Arc::new(SelectiveKeyring::new("acc_b"));
+
+        // Order the two writes deterministically instead of racing them: A's keyring
+        // write is held open until B's failure has been recorded.
+        let (in_flight_tx, in_flight_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *keyring.on_healthy_write.lock().unwrap() = Some(in_flight_tx);
+        *keyring.release_healthy.lock().unwrap() = Some(release_rx);
+
+        let store = Arc::new(CompositeSecretStore::new(keyring.clone(), file.clone()));
+
+        let writer = {
+            let store = store.clone();
+            let cred = cred_at("a-tok", 10);
+            std::thread::spawn(move || store.set("acc_a", &cred))
+        };
+
+        // A's keyring write has now SUCCEEDED and is parked before returning. B's
+        // write then fails and flips the shared flag inside that window, and only
+        // then is A released to read the flag back.
+        in_flight_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("account A's primary write is in flight");
+        store.set("acc_b", &cred_at("b-tok", 10)).unwrap();
+        release_tx.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+
+        assert_eq!(
+            keyring.holds("acc_a").as_ref(),
+            Some(&cred_at("a-tok", 10)),
+            "a healthy keyring credential must survive another account's fallback flip: \
+             it is the only copy the user has. Deletes recorded: {:?}",
+            keyring.deletes()
+        );
+        assert_eq!(
+            store.get("acc_a").unwrap().as_ref(),
+            Some(&cred_at("a-tok", 10)),
+            "and the credential must still be readable after the interleaving"
+        );
+        assert!(
+            !keyring.deletes().contains(&"acc_a".to_string()),
+            "the keyring copy must never be deleted: {:?}",
+            keyring.deletes()
+        );
+    }
+
+    /// The same interleaving must not lose the credential on the READ side either.
+    /// A sticky global flag once made `get` skip the keyring entirely for every
+    /// account, so a credential that lives only in the keyring went invisible the
+    /// moment any other account's write fell back.
+    #[test]
+    fn composite_reads_the_primary_after_another_account_flipped_fallback() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(FileSecretStore::new(dir.path().join("email-auth.json")));
+        let keyring = Arc::new(SelectiveKeyring::new("acc_b"));
+        // A's credential exists in the keyring only.
+        keyring
+            .set("acc_a", &cred_at("a-tok", 10))
+            .expect("healthy account writes");
+
+        let store = CompositeSecretStore::new(keyring.clone(), file);
+        // B's failure flips the shared flag.
+        store.set("acc_b", &cred_at("b-tok", 10)).unwrap();
+
+        assert_eq!(
+            store.get("acc_a").unwrap().as_ref(),
+            Some(&cred_at("a-tok", 10)),
+            "a fallback flip for one account must not hide another account's keyring credential"
+        );
+    }
+
+    /// A valid keyring credential must survive an UNREADABLE fallback file. One
+    /// corrupt `email-auth.json` — wrong permissions, a locked volume, a network
+    /// home that will not answer — used to propagate out of `get` as a fatal error
+    /// for every keyring-backed account, locking the user out of a login the
+    /// keyring can still serve. The file problem is real and gets reported; it is
+    /// simply not allowed to be fatal to a credential the primary holds.
+    #[test]
+    fn composite_serves_the_primary_credential_when_the_fallback_file_is_unreadable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let fallback_path = dir.path().join("email-auth.json");
+        std::fs::write(&fallback_path, b"{ this is not json").unwrap();
+        let primary = Arc::new(FileSecretStore::new(dir.path().join("primary.json")));
+        primary.set("acc_a", &cred_at("a-tok", 10)).unwrap();
+
+        let store =
+            CompositeSecretStore::new(primary, Arc::new(FileSecretStore::new(fallback_path)));
+
+        assert_eq!(
+            store.get("acc_a").unwrap().as_ref(),
+            Some(&cred_at("a-tok", 10)),
+            "an unreadable OPTIONAL fallback must not destroy a readable primary"
+        );
+    }
+
+    /// A fallback that cannot be read must also not block a WRITE to a healthy
+    /// primary: the credential is being saved, and refusing to save it because a
+    /// file nobody needed is the same lock-out through the other door.
+    #[test]
+    fn composite_writes_the_primary_when_the_fallback_file_is_unreadable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let fallback_path = dir.path().join("email-auth.json");
+        std::fs::write(&fallback_path, b"{ this is not json").unwrap();
+        let primary = Arc::new(FileSecretStore::new(dir.path().join("primary.json")));
+
+        let store = CompositeSecretStore::new(
+            primary.clone(),
+            Arc::new(FileSecretStore::new(fallback_path)),
+        );
+        store.set("acc_a", &cred_at("a-tok", 10)).unwrap();
+
+        assert_eq!(
+            primary.get("acc_a").unwrap().as_ref(),
+            Some(&cred_at("a-tok", 10))
+        );
+    }
+
+    /// And it must not block a DISCONNECT. `delete` cleared the keyring copy and
+    /// then failed on the unreadable file, so `disconnect_account` returned an error
+    /// and the account could not be removed at all — a corrupt optional file holding
+    /// the whole account hostage. The primary copy IS gone when this returns, and a
+    /// credential the fallback cannot even be read for cannot be served, so refusing
+    /// to report success protects nothing.
+    #[test]
+    fn composite_deletes_the_primary_when_the_fallback_file_is_unreadable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let fallback_path = dir.path().join("email-auth.json");
+        std::fs::write(&fallback_path, b"{ this is not json").unwrap();
+        let primary = Arc::new(FileSecretStore::new(dir.path().join("primary.json")));
+        primary.set("acc_a", &cred_at("a-tok", 10)).unwrap();
+
+        let store = CompositeSecretStore::new(
+            primary.clone(),
+            Arc::new(FileSecretStore::new(fallback_path)),
+        );
+        store.delete("acc_a").unwrap();
+
+        assert_eq!(primary.get("acc_a").unwrap(), None);
     }
 
     /// `expires_at_ms` of `None` sorts OLDER than `Some`, and two `None`s keep the
