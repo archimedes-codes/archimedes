@@ -195,6 +195,10 @@ impl MailProvider for FakeMailProvider {
         })
     }
 
+    async fn delete_draft(&self, _email_id: &str) -> Result<(), MailError> {
+        Ok(())
+    }
+
     async fn submit_draft(
         &self,
         draft_email_id: &str,

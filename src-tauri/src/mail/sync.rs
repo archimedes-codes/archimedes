@@ -474,6 +474,12 @@ pub(crate) fn ingest_raw_message(account_id: &str, raw: RawMailMessage) -> MailM
         smart_category,
         auth_results,
         list_unsubscribe: raw.list_unsubscribe,
+        // The three threading headers used to be dropped HERE: the provider parsed
+        // them, this struct had no fields for them, and so every reply the composer
+        // seeded fell back to `id` — the JMAP email id — for `In-Reply-To`.
+        message_id: raw.message_id,
+        in_reply_to: raw.in_reply_to,
+        references: raw.references,
         attachments: raw.attachments,
     }
 }
@@ -616,4 +622,63 @@ pub(crate) fn current_time_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::types::EmailAddress;
+
+    fn raw(id: &str) -> RawMailMessage {
+        RawMailMessage {
+            id: id.into(),
+            thread_id: "t1".into(),
+            mailbox_ids: vec!["mb_inbox".into()],
+            from: vec![EmailAddress {
+                name: None,
+                email: "a@example.com".into(),
+            }],
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            reply_to: vec![],
+            subject: "S".into(),
+            received_at: 1,
+            sent_at: None,
+            preview: "p".into(),
+            text_body: Some("b".into()),
+            html_body_raw: None,
+            is_seen: false,
+            is_flagged: false,
+            is_draft: false,
+            auth_results_header: None,
+            list_unsubscribe: None,
+            list_id: None,
+            precedence: None,
+            auto_submitted: None,
+            message_id: Some("<m1@fastmail.com>".into()),
+            in_reply_to: vec!["<m0@example.com>".into()],
+            references: vec!["<root@example.com>".into(), "<m0@example.com>".into()],
+            has_calendar_part: false,
+            attachments: vec![],
+        }
+    }
+
+    /// The ingest step used to DROP all three threading headers on the floor: the
+    /// provider parsed them, `MailMessage` had nowhere to put them, and every reply
+    /// was therefore seeded with the JMAP email id instead of the RFC 5322
+    /// Message-ID. `ingest_raw_message` is the only place they can survive.
+    #[test]
+    fn ingest_raw_message_carries_the_threading_headers() {
+        let msg = ingest_raw_message("acc1", raw("e1"));
+        assert_eq!(msg.message_id.as_deref(), Some("<m1@fastmail.com>"));
+        assert_eq!(msg.in_reply_to, vec!["<m0@example.com>".to_string()]);
+        assert_eq!(
+            msg.references,
+            vec![
+                "<root@example.com>".to_string(),
+                "<m0@example.com>".to_string()
+            ]
+        );
+    }
 }

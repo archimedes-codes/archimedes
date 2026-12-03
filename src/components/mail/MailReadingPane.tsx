@@ -22,6 +22,7 @@ import {
   type MailMessage,
 } from "../../lib/tauri";
 import { useMail } from "../../store/mail";
+import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
@@ -304,7 +305,7 @@ export default function MailReadingPane() {
     openComposer({
       accountId: latest.accountId,
       threadId: latest.threadId,
-      inReplyTo: latest.id,
+      ...replyThreadHeaders(latest),
       to,
       cc,
       subject: buildReplySubject(latest.subject),

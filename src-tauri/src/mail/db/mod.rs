@@ -116,6 +116,9 @@ CREATE TABLE IF NOT EXISTS mail_messages (
     auth_results_json TEXT,
     list_unsubscribe TEXT,
     headers_json TEXT NOT NULL,
+    message_id TEXT,
+    in_reply_to_json TEXT NOT NULL DEFAULT '[]',
+    references_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (account_id, id),
     FOREIGN KEY (account_id) REFERENCES mail_accounts(id) ON DELETE CASCADE
 );
@@ -275,6 +278,7 @@ fn init_schema(conn: &Connection) -> Result<(), MailError> {
     .map_err(db_err)?;
     conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
     ensure_session_url_column(conn)?;
+    ensure_message_threading_columns(conn)?;
     Ok(())
 }
 
@@ -293,6 +297,51 @@ fn ensure_session_url_column(conn: &Connection) -> Result<(), MailError> {
     if !has_col {
         conn.execute_batch("ALTER TABLE mail_accounts ADD COLUMN session_url TEXT;")
             .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Adds the three RFC 5322 threading columns to a `mail_messages` table written
+/// before they existed, following the `PRAGMA table_info`-then-`ALTER TABLE`
+/// pattern of [`ensure_session_url_column`].
+///
+/// `SCHEMA_SQL`'s `CREATE TABLE IF NOT EXISTS` cannot do this job: it is a no-op
+/// against the existing table, so without this every pre-existing mail database
+/// would answer `no such column: message_id` on the first read the composer does.
+/// The two `NOT NULL` columns carry a constant `DEFAULT`, which is what makes the
+/// add legal on a non-empty table and gives rows written by the old writer the
+/// empty-list default rather than an error.
+fn ensure_message_threading_columns(conn: &Connection) -> Result<(), MailError> {
+    let cols = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(mail_messages)")
+            .map_err(db_err)?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        names
+    };
+    let missing = |name: &str| !cols.iter().any(|c| c == name);
+    // One batch, so a database that is missing two of the three is upgraded by a
+    // single statement run; each guard is what keeps a re-run idempotent.
+    let mut ddl = String::new();
+    if missing("message_id") {
+        ddl.push_str("ALTER TABLE mail_messages ADD COLUMN message_id TEXT;");
+    }
+    if missing("in_reply_to_json") {
+        ddl.push_str(
+            "ALTER TABLE mail_messages ADD COLUMN in_reply_to_json TEXT NOT NULL DEFAULT '[]';",
+        );
+    }
+    if missing("references_json") {
+        ddl.push_str(
+            "ALTER TABLE mail_messages ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]';",
+        );
+    }
+    if !ddl.is_empty() {
+        conn.execute_batch(&ddl).map_err(db_err)?;
     }
     Ok(())
 }

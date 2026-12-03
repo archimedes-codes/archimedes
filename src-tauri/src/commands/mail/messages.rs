@@ -100,6 +100,14 @@ pub(crate) async fn mail_save_draft_inner(
     service.save_draft(draft, false).await
 }
 
+pub(crate) async fn mail_delete_draft_inner(
+    service: &MailService,
+    account_id: &str,
+    draft_email_id: &str,
+) -> Result<(), MailError> {
+    service.delete_draft(account_id, draft_email_id).await
+}
+
 pub(crate) fn mail_queue_send_inner(
     service: &MailService,
     account_id: &str,
@@ -223,6 +231,23 @@ pub async fn mail_save_draft(
     mail_save_draft_inner(service.inner(), &draft).await
 }
 
+/// Destroy a server draft — the DELETE behind the composer's "Discard".
+///
+/// No `spawn_blocking` here, matching `mail_save_draft` and
+/// `mail_mutate_messages` rather than `mail_queue_send`: this call is a JMAP
+/// round-trip and nothing else. It performs no blocking `mail.db` work, because a
+/// draft was never stored locally — wrapping it would move an `await` point onto
+/// the blocking pool for no benefit. The commands in this file that DO use
+/// `spawn_blocking` are the ones that read or write SQLite synchronously.
+#[tauri::command]
+pub async fn mail_delete_draft(
+    service: State<'_, Arc<MailService>>,
+    account_id: String,
+    draft_email_id: String,
+) -> Result<(), MailError> {
+    mail_delete_draft_inner(service.inner(), &account_id, &draft_email_id).await
+}
+
 #[tauri::command]
 pub async fn mail_queue_send(
     service: State<'_, Arc<MailService>>,
@@ -308,6 +333,7 @@ mod tests {
 
     struct StubProvider {
         mutations: Mutex<Vec<(Vec<String>, MailMutation)>>,
+        deleted: Mutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -370,6 +396,10 @@ mod tests {
                 draft_email_id: draft.draft_id.clone().unwrap_or_else(|| "draft_new".into()),
                 thread_id: draft.thread_id.clone().unwrap_or_else(|| "t_new".into()),
             })
+        }
+        async fn delete_draft(&self, email_id: &str) -> Result<(), MailError> {
+            self.deleted.lock().unwrap().push(email_id.to_string());
+            Ok(())
         }
         async fn submit_draft(&self, _d: &str, _i: &str) -> Result<String, MailError> {
             Ok("sub_1".into())
@@ -464,6 +494,9 @@ mod tests {
                     smart_category: SmartCategory::People,
                     auth_results: None,
                     list_unsubscribe: None,
+                    message_id: None,
+                    in_reply_to: vec![],
+                    references: vec![],
                     attachments: vec![],
                 }],
             )
@@ -471,6 +504,7 @@ mod tests {
 
         let provider = Arc::new(StubProvider {
             mutations: Mutex::new(vec![]),
+            deleted: Mutex::new(vec![]),
         });
         svc.register_provider("acc_1", provider.clone()).await;
         (dir, svc, provider)
@@ -573,5 +607,32 @@ mod tests {
             .unwrap();
         assert_eq!(downloaded.bytes, b"hello-attachment");
         assert!(downloaded.file_path.exists());
+    }
+
+    /// The Discard path, end to end below the `#[tauri::command]` wrapper: the
+    /// draft id the renderer holds is the one handed to the provider, and the
+    /// account is what selects WHICH provider gets it. Destroy is irreversible, so
+    /// a command that quietly deleted a different id — or an id for an account the
+    /// caller did not name — would be unrecoverable.
+    #[tokio::test]
+    async fn delete_draft_inner_destroys_the_named_draft_on_the_named_account() {
+        let (_dir, svc, provider) = seeded_service().await;
+
+        mail_delete_draft_inner(&svc, "acc_1", "draft_9")
+            .await
+            .unwrap();
+        assert_eq!(provider.deleted.lock().unwrap().as_slice(), ["draft_9"]);
+
+        // An account with no provider behind it is an error, not a silent success:
+        // "discarded" must never be reported for a draft nobody destroyed.
+        assert!(matches!(
+            mail_delete_draft_inner(&svc, "acc_missing", "draft_9").await,
+            Err(MailError::NotFound(_))
+        ));
+        assert_eq!(
+            provider.deleted.lock().unwrap().len(),
+            1,
+            "the failed call must not have destroyed anything"
+        );
     }
 }

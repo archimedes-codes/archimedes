@@ -109,6 +109,9 @@ pub(super) fn read_message_row(row: &Row<'_>) -> rusqlite::Result<Result<MailMes
     let smart_category_s: String = row.get(19)?;
     let auth_results_json: Option<String> = row.get(20)?;
     let list_unsubscribe: Option<String> = row.get(21)?;
+    let message_id: Option<String> = row.get(22)?;
+    let in_reply_to_json: String = row.get(23)?;
+    let references_json: String = row.get(24)?;
 
     Ok((|| {
         let auth_results: Option<AuthHeaderResult> = auth_results_json
@@ -139,6 +142,9 @@ pub(super) fn read_message_row(row: &Row<'_>) -> rusqlite::Result<Result<MailMes
             smart_category: smart_category_from_str(&smart_category_s)?,
             auth_results,
             list_unsubscribe,
+            message_id,
+            in_reply_to: serde_json::from_str(&in_reply_to_json).map_err(db_err)?,
+            references: serde_json::from_str(&references_json).map_err(db_err)?,
             attachments: Vec::new(),
         })
     })())

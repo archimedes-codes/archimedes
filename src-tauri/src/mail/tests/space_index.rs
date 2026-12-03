@@ -103,6 +103,10 @@ impl MailProvider for StubSyncProvider {
         Err(MailError::Protocol("unused".into()))
     }
 
+    async fn delete_draft(&self, _email_id: &str) -> Result<(), MailError> {
+        Err(MailError::Protocol("unused".into()))
+    }
+
     async fn submit_draft(
         &self,
         _draft_email_id: &str,
@@ -180,6 +184,9 @@ fn seed_mail_account_and_thread(
                 smart_category: SmartCategory::People,
                 auth_results: None,
                 list_unsubscribe: None,
+                message_id: None,
+                in_reply_to: vec![],
+                references: vec![],
                 attachments: vec![],
             }],
         )

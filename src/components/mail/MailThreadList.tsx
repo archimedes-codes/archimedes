@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Paperclip, Search, Star, X } from "lucide-react";
 import { basenameOfPath } from "../../lib/paths";
+import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
 import type { EmailAddress, MailThreadSummary } from "../../lib/tauri";
 import { useMail } from "../../store/mail";
 import { useMailLinks } from "../../store/mailLinks";
@@ -143,7 +144,7 @@ export default function MailThreadList() {
         state.openComposer({
           accountId: latest.accountId,
           threadId: latest.threadId,
-          inReplyTo: latest.id,
+          ...replyThreadHeaders(latest),
           to,
           subject: buildReplySubject(latest.subject),
         });

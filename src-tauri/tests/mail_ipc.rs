@@ -432,6 +432,9 @@ async fn mail_links_and_handoff_ipc_roundtrip() {
                 smart_category: SmartCategory::People,
                 auth_results: None,
                 list_unsubscribe: None,
+                message_id: None,
+                in_reply_to: vec![],
+                references: vec![],
                 attachments: vec![],
             }],
         )

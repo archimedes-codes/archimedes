@@ -132,6 +132,20 @@ export async function mailSaveDraft(draft: DraftInput): Promise<SavedDraft> {
   return invoke<SavedDraft>("mail_save_draft", { draft });
 }
 
+/**
+ * Destroy a draft on the server — the DELETE behind the composer's "Discard".
+ *
+ * `accountId` is required because a draft id is only unique within one account and
+ * the provider is chosen by account; nothing in `mail.db` maps an email id back to
+ * an account, so the caller (which knows what it is drafting on) names it.
+ */
+export async function mailDeleteDraft(
+  accountId: string,
+  draftEmailId: string,
+): Promise<void> {
+  return invoke("mail_delete_draft", { accountId, draftEmailId });
+}
+
 export async function mailQueueSend(params: {
   accountId: string;
   draftEmailId: string;

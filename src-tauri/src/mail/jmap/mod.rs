@@ -133,6 +133,10 @@ impl MailProvider for JmapProvider {
         self.client.save_draft(draft).await
     }
 
+    async fn delete_draft(&self, email_id: &str) -> Result<(), MailError> {
+        self.client.delete_draft(email_id).await
+    }
+
     async fn submit_draft(
         &self,
         draft_email_id: &str,

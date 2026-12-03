@@ -43,6 +43,7 @@ export default function MailComposer() {
   const composerSeed = useMail((s) => s.composerSeed);
   const identities = useMail((s) => s.identities);
   const closeComposer = useMail((s) => s.closeComposer);
+  const discardDraft = useMail((s) => s.discardDraft);
   const saveDraft = useMail((s) => s.saveDraft);
   const queueSend = useMail((s) => s.queueSend);
 
@@ -66,6 +67,11 @@ export default function MailComposer() {
   const [attachments, setAttachments] = useState<string[]>(
     composerDraft?.attachmentBlobIds ?? [],
   );
+  // The confirm step for the destructive button. `draftId` is set as soon as
+  // autosave runs, so "Discard" usually means "delete a real message from my
+  // Fastmail Drafts" — irreversible, and not something an unlabelled single click
+  // should do. Reset whenever a different composer is mounted.
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [sending, setSending] = useState(false);
 
@@ -100,6 +106,7 @@ export default function MailComposer() {
     setBody(composerDraft.textBody);
     setAttachments(composerDraft.attachmentBlobIds);
     setSaveState("idle");
+    setConfirmDiscard(false);
   }, [composerDraft, draftKey, identities]);
 
   const buildDraftPayload = (): DraftInput | null => {
@@ -142,6 +149,19 @@ export default function MailComposer() {
   const markDirty = () => {
     dirtyRef.current = true;
     setSaveState("idle");
+  };
+
+  const hasServerDraft = Boolean(composerDraft.draftId);
+
+  // Two-step for the destructive button. `closeComposer` (the X) is the keep path;
+  // this one deletes a real message from Fastmail, so the first press only arms it
+  // and the copy changes to name what is about to happen.
+  const handleDiscard = () => {
+    if (hasServerDraft && !confirmDiscard) {
+      setConfirmDiscard(true);
+      return;
+    }
+    void discardDraft();
   };
 
   const handleSend = async () => {
@@ -362,8 +382,21 @@ export default function MailComposer() {
       ) : null}
 
       <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={closeComposer}>
-          Discard
+        {/* Discard DELETES (the draft is on the server once autosave has run);
+            the X above only closes and keeps it. The label says which, and with a
+            saved draft behind it the first press asks before destroying. */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="mail-composer-discard"
+          onClick={handleDiscard}
+        >
+          {confirmDiscard
+            ? "Delete draft?"
+            : hasServerDraft
+              ? "Discard draft"
+              : "Discard"}
         </Button>
         <Button
           type="button"

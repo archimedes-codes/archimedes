@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { describeIpcError } from "../lib/ipcError";
+import { replyThreadHeaders } from "../lib/replyThreadHeaders";
 import type { Message } from "../lib/sessionTypes";
 import {
   loadHistory,
@@ -342,7 +343,11 @@ export const useMailAi = create<MailAiState>((set, get) => {
         useMail.getState().openComposer({
           accountId,
           threadId,
-          inReplyTo: latest?.id ?? null,
+          // The RFC 5322 threading pair, same helper as the reading pane's Reply
+          // and the list's `r` shortcut. With no `latest` (the active thread
+          // changed under us) there is nothing to thread off, so `inReplyTo`
+          // stays null exactly as before rather than inventing a header.
+          ...(latest ? replyThreadHeaders(latest) : { inReplyTo: null }),
           to,
           cc: [],
           subject: result.subject,

@@ -29,6 +29,7 @@ vi.mock("@/lib/tauri", async () => {
     mailSearch: vi.fn(),
     mailMutateMessages: vi.fn(),
     mailSaveDraft: vi.fn(),
+    mailDeleteDraft: vi.fn(),
     mailQueueSend: vi.fn(),
     mailCancelSend: vi.fn(),
     mailListOutbox: vi.fn(),
@@ -50,6 +51,7 @@ import {
   mailListThreads,
   mailMutateMessages,
   mailQueueSend,
+  mailDeleteDraft,
   mailSaveDraft,
   mailSaveSettings,
   mailSearch,
@@ -176,6 +178,9 @@ const THREAD_DETAIL_1: MailThreadDetail = {
       smartCategory: "people",
       authResults: null,
       listUnsubscribe: null,
+      messageId: null,
+      inReplyTo: [],
+      references: [],
       attachments: [],
     },
   ],
@@ -784,5 +789,90 @@ describe("useMail store", () => {
     expect(useMail.getState().error).toBe(
       "invalid input: API token must not be empty",
     );
+  });
+});
+
+/**
+ * REGRESSION: Discard did not discard anything.
+ *
+ * Composer autosave persists to Fastmail, so by the time the user reaches for
+ * "Discard" there is a real draft in their Drafts mailbox holding the recipients
+ * and the body. `closeComposer` only cleared local state, so the draft stayed
+ * there — unreachable from this app, and sendable. `discardDraft` is the delete
+ * half; `closeComposer` stays the "keep it" half that the X button uses.
+ */
+describe("useMail discardDraft", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+  });
+
+  it("deletes the server draft when the composer has a saved draftId", async () => {
+    // Two arguments, not one: a draft id is only unique within an account and the
+    // provider is selected BY account, so the delete has to name both.
+    vi.mocked(mailDeleteDraft).mockResolvedValue(undefined);
+    useMail.setState({
+      composerDraft: {
+        draftId: "draft_9",
+        accountId: "acc_1",
+        identityId: "id_1",
+        inReplyTo: null,
+        references: [],
+        threadId: "t1",
+        to: [{ email: "carol@example.com", name: null }],
+        cc: [],
+        bcc: [],
+        subject: "Gone",
+        textBody: "secret body",
+        htmlBody: null,
+        attachmentBlobIds: [],
+      },
+      draftAgentNotice: true,
+    });
+
+    await useMail.getState().discardDraft();
+
+    expect(mailDeleteDraft).toHaveBeenCalledWith("acc_1", "draft_9");
+    expect(useMail.getState().composerDraft).toBeNull();
+    expect(useMail.getState().draftAgentNotice).toBe(false);
+  });
+
+  it("does NOT call the delete wrapper for an unsaved composer", async () => {
+    useMail.getState().openComposer({ subject: "never saved" });
+    expect(useMail.getState().composerDraft?.draftId).toBeNull();
+
+    await useMail.getState().discardDraft();
+
+    expect(mailDeleteDraft).not.toHaveBeenCalled();
+    expect(useMail.getState().composerDraft).toBeNull();
+  });
+
+  it("keeps the composer and reports the error when the server refuses", async () => {
+    // A refusal means the draft is STILL in Fastmail. Clearing the composer then
+    // would strand it exactly the way the original bug did, silently — and this is
+    // the one mail action where a swallowed failure is unrecoverable, because the
+    // user has just been told a message is deleted when it is not.
+    vi.mocked(mailDeleteDraft).mockRejectedValueOnce(new Error("forbidden"));
+    useMail.setState({
+      composerDraft: {
+        draftId: "draft_9",
+        accountId: "acc_1",
+        identityId: "id_1",
+        inReplyTo: null,
+        references: [],
+        threadId: "t1",
+        to: [],
+        cc: [],
+        bcc: [],
+        subject: "Gone",
+        textBody: "body",
+        htmlBody: null,
+        attachmentBlobIds: [],
+      },
+    });
+
+    await expect(useMail.getState().discardDraft()).resolves.toBe(false);
+    expect(useMail.getState().composerDraft?.draftId).toBe("draft_9");
+    expect(useMail.getState().error).toContain("forbidden");
   });
 });

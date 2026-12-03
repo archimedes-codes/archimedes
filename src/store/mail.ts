@@ -14,6 +14,7 @@ import {
   mailListThreads,
   mailMutateMessages,
   mailQueueSend,
+  mailDeleteDraft,
   mailSaveDraft,
   mailSaveSettings,
   mailSearch,
@@ -97,6 +98,15 @@ export interface MailState {
   mutateSelected: (emailIds: string[], mutation: MailMutation) => Promise<void>;
   openComposer: (draft?: Partial<DraftInput>) => void;
   closeComposer: () => void;
+  /**
+   * Delete the server draft behind the open composer, then close it. Returns
+   * `false` (and KEEPS the composer open) when the provider refused.
+   *
+   * The counterpart of `closeComposer`, which is the KEEP half: autosave means a
+   * live composer usually has a real draft in Fastmail, and closing without
+   * deleting leaves a full, sendable draft in a folder this app never shows.
+   */
+  discardDraft: () => Promise<boolean>;
   saveDraft: (draft: DraftInput) => Promise<SavedDraft | null>;
   queueSend: (params: QueueSendParams) => Promise<OutboxEntry | null>;
   cancelSend: (outboxId: string) => Promise<boolean>;
@@ -537,6 +547,34 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   closeComposer: () => set({ composerDraft: null, draftAgentNotice: false }),
+
+  // Discard = delete. `closeComposer` above is the KEEP half, and the X button in
+  // the composer uses it; conflating the two is the bug this method exists to fix.
+  //
+  // Returns `false` rather than throwing, matching the `saveDraft`/`queueSend`
+  // dialect in this file (catch, `set({ error })`, return the negative). The
+  // difference is what a swallowed failure costs: on a refused delete the draft is
+  // STILL in Fastmail, so the composer is deliberately left open — closing it here
+  // would tell the user the message is gone while a full, sendable draft survives
+  // in a folder they cannot reach from this app.
+  discardDraft: async () => {
+    const draft = get().composerDraft;
+    if (!draft) return true;
+    const draftId = draft.draftId;
+    if (!draftId) {
+      // Never autosaved, so there is nothing on the server to destroy.
+      set({ composerDraft: null, draftAgentNotice: false });
+      return true;
+    }
+    try {
+      await mailDeleteDraft(draft.accountId, draftId);
+      set({ composerDraft: null, draftAgentNotice: false });
+      return true;
+    } catch (err) {
+      set({ error: describeIpcError(err) });
+      return false;
+    }
+  },
 
   saveDraft: async (draft) => {
     set({ error: null });

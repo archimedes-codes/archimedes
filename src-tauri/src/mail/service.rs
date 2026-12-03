@@ -625,6 +625,23 @@ impl MailService {
         Ok(saved)
     }
 
+    /// Destroy a server draft: the DELETE half of "Discard".
+    ///
+    /// Takes `account_id` for the same reason every other mutating mail service
+    /// method does — the provider is chosen by account, and a draft id is only
+    /// unique within one account. `mail.db` holds no draft table to resolve an
+    /// email id back to an account from, so the caller (the composer, which knows
+    /// the account it is drafting on) supplies it.
+    ///
+    /// Nothing is deleted locally, because nothing is stored locally: autosave
+    /// wrote the draft to Fastmail and only Fastmail.
+    pub async fn delete_draft(&self, account_id: &str, email_id: &str) -> Result<(), MailError> {
+        self.provider_for(account_id)
+            .await?
+            .delete_draft(email_id)
+            .await
+    }
+
     pub fn get_settings(&self) -> Result<MailSettings, MailError> {
         self.db.get_settings()
     }

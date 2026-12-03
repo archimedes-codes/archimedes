@@ -182,6 +182,14 @@ impl MailProvider for FakeMailProvider {
         panic!("agent host tools must never submit drafts directly");
     }
 
+    async fn delete_draft(&self, _email_id: &str) -> Result<(), MailError> {
+        // Destroy is irreversible, and no agent-facing mail tool exposes it — the
+        // capability exists for the renderer's Discard button only. A panic here
+        // is the same statement `submit_draft` makes: if a future tool ever wires
+        // this up, this fake says so loudly instead of quietly allowing it.
+        panic!("agent host tools must never delete drafts directly");
+    }
+
     async fn upload_blob(&self, _mime_type: &str, _bytes: Vec<u8>) -> Result<String, MailError> {
         Ok("blob_up".into())
     }
@@ -331,6 +339,9 @@ pub(super) fn sample_message(
             raw: Some("mx.fastmail.com; spf=pass; dkim=pass; dmarc=pass".into()),
         }),
         list_unsubscribe: None,
+        message_id: None,
+        in_reply_to: vec![],
+        references: vec![],
         attachments: vec![MailAttachment {
             blob_id: "blob_txt".into(),
             part_id: Some("1".into()),

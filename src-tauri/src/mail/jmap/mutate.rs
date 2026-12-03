@@ -122,6 +122,7 @@ impl JmapClient {
         &self,
         drafts: &str,
         draft_id: &str,
+        action: &str,
     ) -> Result<(), MailError> {
         let args = json!({"accountId": self.account_id()?, "ids": [draft_id],
                           "properties": ["mailboxIds", "keywords"]});
@@ -132,11 +133,16 @@ impl JmapClient {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        // `action` is the ONLY thing the two callers differ in. The verification
+        // itself — read the target, demand `$draft`, demand the Drafts mailbox and
+        // nothing else — is one implementation shared by the supersede path and the
+        // discard path, because a second copy of a destroy gate is a destroy gate
+        // with two chances to be wrong.
         let refusal = |why: String| {
             MailError::InvalidInput(format!(
-                "`draft_id` `{draft_id}` cannot be updated in place: {why}. Only a draft \
-                 previously returned by `save_mail_draft` may be replaced, and nothing was \
-                 created or destroyed."
+                "`draft_id` `{draft_id}` cannot be {action}: {why}. Only a draft \
+                 previously returned by `save_mail_draft` may be {action}, and nothing \
+                 was created or destroyed."
             ))
         };
         let Some(target) = found.first() else {
@@ -169,7 +175,8 @@ impl JmapClient {
         let acc = self.account_id()?;
         let drafts = Self::role_id(&self.roles().await?, "drafts")?;
         if let Some(old) = &draft.draft_id {
-            self.require_destroyable_draft(&drafts, old).await?;
+            self.require_destroyable_draft(&drafts, old, "replaced in place")
+                .await?;
         }
         let mut email = json!({
             "mailboxIds": {drafts: true},
@@ -262,6 +269,41 @@ impl JmapClient {
             }
         }
         Ok(saved)
+    }
+
+    /// Destroy a draft in the provider's Drafts mailbox: the DELETE half of
+    /// "Discard", which until now did not exist.
+    ///
+    /// The composer autosaves, so a draft the user wants gone is a real message in
+    /// their Fastmail Drafts folder holding the full recipients list and body.
+    /// Clearing local state left it there — unreachable through this app, and still
+    /// sendable.
+    ///
+    /// Destroy is irreversible and `email_id` arrives from the renderer, so this
+    /// runs the SAME verification the supersede path runs
+    /// ([`JmapClient::require_destroyable_draft`], shared rather than copied): the
+    /// target must exist, must carry `$draft`, and must live in the Drafts mailbox
+    /// and nowhere else. Anything else is refused with nothing destroyed. A
+    /// server-side refusal of the destroy is SURFACED as
+    /// [`MailError::Protocol`] rather than discarded, because a draft that survived
+    /// its own deletion is a sendable duplicate the user believes is gone.
+    pub async fn delete_draft(&self, email_id: &str) -> Result<(), MailError> {
+        let acc = self.account_id()?;
+        let drafts = Self::role_id(&self.roles().await?, "drafts")?;
+        self.require_destroyable_draft(&drafts, email_id, "discarded")
+            .await?;
+        let args = json!({"accountId": acc, "destroy": [email_id]});
+        let r = self
+            .mail_call(vec![method("Email/set", args, "c0")])
+            .await?;
+        let a = response_args(&r, "c0")?;
+        if a["notDestroyed"].as_object().is_some_and(|m| !m.is_empty()) {
+            return Err(MailError::Protocol(format!(
+                "the draft `{email_id}` was not destroyed: {}",
+                a["notDestroyed"]
+            )));
+        }
+        Ok(())
     }
 
     /// Submit a draft; returns the `EmailSubmission` id.
@@ -694,5 +736,120 @@ mod tests {
         };
         let saved = c.save_draft(&draft).await.unwrap();
         assert_eq!(saved.draft_email_id, "e6");
+    }
+
+    // --- delete_draft: the DISCARD path -------------------------------------
+    //
+    // "Discard" used to clear local state only, so a composer that had autosaved
+    // left a complete draft — recipients and body — sitting in the user's Fastmail
+    // Drafts folder, with no UI path to it and no way to remove it. The destroy is
+    // irreversible, so it goes through the SAME gate the supersede path uses.
+
+    /// A real draft in the Drafts mailbox is destroyed, and the destroy names the
+    /// id the caller asked for.
+    #[tokio::test]
+    async fn delete_draft_destroys_a_verified_draft() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "D77", "mailboxIds": {"mb-d": true},
+                                    "keywords": {"$draft": true, "$seen": true}}]),
+        )
+        .await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"destroy\":[\"D77\"]"))
+            .respond_with(api_ok(json!([["Email/set", {"destroyed": ["D77"]}, "c0"]])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        c.delete_draft("D77").await.unwrap();
+    }
+
+    /// THE DISCARD GATE. `email_id` reaches this from the renderer, so a payload
+    /// naming an ordinary inbox message must not be able to delete it. No destroy
+    /// request is sent at all — `destroy_forbidden_mock` fails the test at drop if
+    /// the server is asked to destroy anything.
+    #[tokio::test]
+    async fn delete_draft_refuses_a_target_that_is_not_a_draft() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "M9999", "mailboxIds": {"mb-i": true},
+                                    "keywords": {"$seen": true}}]),
+        )
+        .await;
+        destroy_forbidden_mock(&server).await;
+
+        let err = match c.delete_draft("M9999").await {
+            Err(e) => e,
+            Ok(()) => panic!("a non-draft must be refused"),
+        };
+        let MailError::InvalidInput(msg) = &err else {
+            panic!("expected InvalidInput, got {err:?}");
+        };
+        assert!(msg.contains("M9999"), "the refusal must name the id: {msg}");
+        assert!(
+            msg.contains("draft"),
+            "the refusal must say why: it is not a draft: {msg}"
+        );
+    }
+
+    /// A `$draft` filed somewhere other than the Drafts mailbox is a message the
+    /// user filed, not a draft this app wrote. Refused, nothing destroyed.
+    #[tokio::test]
+    async fn delete_draft_refuses_a_draft_outside_the_drafts_mailbox() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "M9999", "mailboxIds": {"mb-d": true, "mb-i": true},
+                                    "keywords": {"$draft": true}}]),
+        )
+        .await;
+        destroy_forbidden_mock(&server).await;
+        assert!(matches!(
+            c.delete_draft("M9999").await,
+            Err(MailError::InvalidInput(_))
+        ));
+    }
+
+    /// A server-side refusal of the destroy is SURFACED as a Protocol error. The
+    /// renderer is about to clear the composer out from under the user; if the
+    /// draft survived, that is a sendable duplicate and the user has to be told.
+    #[tokio::test]
+    async fn delete_draft_surfaces_a_server_refusal() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "D77", "mailboxIds": {"mb-d": true},
+                                    "keywords": {"$draft": true}}]),
+        )
+        .await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"destroy\""))
+            .respond_with(api_ok(
+                json!([["Email/set", {"notDestroyed": {"D77": {"type": "forbidden"}}}, "c0"]]),
+            ))
+            .mount(&server)
+            .await;
+
+        let err = match c.delete_draft("D77").await {
+            Err(e) => e,
+            Ok(()) => panic!("a refused destroy must surface"),
+        };
+        let MailError::Protocol(msg) = &err else {
+            panic!("expected Protocol, got {err:?}");
+        };
+        assert!(msg.contains("D77"), "the error must name the draft: {msg}");
+        assert!(msg.contains("forbidden"), "{msg}");
     }
 }

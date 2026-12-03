@@ -131,6 +131,9 @@ const THREAD_DETAIL: MailThreadDetail = {
       smartCategory: "people",
       authResults: null,
       listUnsubscribe: null,
+      messageId: "<m1-carol@example.com>",
+      inReplyTo: [],
+      references: ["<thread-root@example.com>"],
       attachments: [],
     },
   ],
@@ -345,7 +348,14 @@ describe("useMailAi store", () => {
     expect(draft).not.toBeNull();
     expect(draft?.accountId).toBe("acc_1");
     expect(draft?.threadId).toBe("t1");
-    expect(draft?.inReplyTo).toBe("m1");
+    // The RFC 5322 Message-ID, NOT the JMAP email id `m1` — see
+    // `lib/replyThreadHeaders.ts`. The quick-draft path is the third place a
+    // reply gets seeded and it had the same wrong value as the other two.
+    expect(draft?.inReplyTo).toBe("<m1-carol@example.com>");
+    expect(draft?.references).toEqual([
+      "<thread-root@example.com>",
+      "<m1-carol@example.com>",
+    ]);
     expect(draft?.to).toEqual([
       { name: "Carol Reply", email: "reply-carol@example.com" },
     ]);

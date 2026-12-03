@@ -110,6 +110,9 @@ impl MailProvider for ResilienceProvider {
     async fn save_draft(&self, _d: &DraftInput) -> Result<SavedDraft, MailError> {
         unimplemented!()
     }
+    async fn delete_draft(&self, _e: &str) -> Result<(), MailError> {
+        unimplemented!()
+    }
     async fn submit_draft(&self, _d: &str, _i: &str) -> Result<String, MailError> {
         self.state
             .lock()

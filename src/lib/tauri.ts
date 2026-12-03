@@ -461,6 +461,7 @@ export {
   mailSearch,
   mailMutateMessages,
   mailSaveDraft,
+  mailDeleteDraft,
   mailQueueSend,
   mailCancelSend,
   mailListOutbox,

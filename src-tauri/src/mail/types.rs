@@ -143,6 +143,19 @@ pub struct MailMessage {
     pub smart_category: SmartCategory,
     pub auth_results: Option<AuthHeaderResult>,
     pub list_unsubscribe: Option<String>,
+    /// The RFC 5322 `Message-ID` of this message, e.g. `<abc@fastmail.com>`.
+    ///
+    /// This is what a reply's `In-Reply-To` must name (RFC 5322 §3.6.4, RFC 5256
+    /// §3) — NOT [`MailMessage::id`], which is the provider's local handle for the
+    /// record (a JMAP `Email` id like `M1234`). Seeding a reply with the id is what
+    /// made every reply this app sends appear as a new conversation in the
+    /// recipient's client. `None` for a row ingested before this column existed.
+    pub message_id: Option<String>,
+    /// The `In-Reply-To` headers this message itself carries.
+    pub in_reply_to: Vec<String>,
+    /// The `References` chain this message itself carries; a reply appends
+    /// [`MailMessage::message_id`] to it.
+    pub references: Vec<String>,
     pub attachments: Vec<MailAttachment>,
 }
 

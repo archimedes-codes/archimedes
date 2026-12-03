@@ -70,6 +70,9 @@ fn sample_msg(
             raw: Some("spf=pass".into()),
         }),
         list_unsubscribe: None,
+        message_id: None,
+        in_reply_to: vec![],
+        references: vec![],
         attachments: vec![],
     }
 }
@@ -562,4 +565,160 @@ fn outbox_recovers_stuck_sending_rows_as_failed() {
         .as_deref()
         .unwrap()
         .contains("interrupted while sending"));
+}
+
+/// RFC 5322/5256 threading needs the ORIGINAL's `Message-ID` in `In-Reply-To`, so
+/// `mail.db` has to persist the three header fields a reply is built from. Two
+/// halves, and the second is the one that bites real users:
+///   * a message ingested with a Message-ID round-trips it back out of `get_thread`
+///     and `get_messages_by_ids` (the two readers the composer's reply seed uses);
+///   * a database written BEFORE these columns existed upgrades on `MailDb::open`
+///     and answers with sane defaults rather than an SQL error on every read.
+#[test]
+fn message_id_and_threading_headers_round_trip_and_legacy_db_upgrades() {
+    let dir = TempDir::new().unwrap();
+
+    // --- 1. A legacy database, shaped the way HEAD~ shaped mail_messages. -----
+    let legacy_path = dir.path().join("legacy-headers.db");
+    {
+        let conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE mail_messages (
+                id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                mailbox_ids_json TEXT NOT NULL,
+                from_json TEXT NOT NULL,
+                to_json TEXT NOT NULL,
+                cc_json TEXT NOT NULL,
+                bcc_json TEXT NOT NULL,
+                reply_to_json TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                received_at INTEGER NOT NULL,
+                sent_at INTEGER,
+                preview TEXT NOT NULL,
+                text_body TEXT,
+                html_body_sanitized TEXT,
+                has_remote_images INTEGER NOT NULL,
+                is_seen INTEGER NOT NULL,
+                is_flagged INTEGER NOT NULL,
+                is_draft INTEGER NOT NULL,
+                smart_category TEXT NOT NULL,
+                auth_results_json TEXT,
+                list_unsubscribe TEXT,
+                headers_json TEXT NOT NULL,
+                PRIMARY KEY (account_id, id)
+            );",
+        )
+        .unwrap();
+    }
+
+    let db = MailDb::open(&legacy_path).expect("migrates legacy mail_messages");
+    seed_account(&db, "acc_1");
+
+    // The upgrade defaults sanely: a row written by the OLD writer (which had no
+    // such fields) reads back as "no Message-ID known", not as an error and not as
+    // an empty string that would slip into an In-Reply-To header.
+    let mut legacy_row = sample_msg("m_legacy", "t_headers", 5000, "Pre-migration", "old body");
+    legacy_row.message_id = None;
+    legacy_row.in_reply_to = vec![];
+    legacy_row.references = vec![];
+    db.upsert_messages_and_rebuild_threads("acc_1", &[legacy_row])
+        .unwrap();
+    let loaded = db
+        .get_messages_by_ids("acc_1", &["m_legacy".to_string()])
+        .unwrap();
+    assert_eq!(loaded.len(), 1, "the pre-migration row still reads back");
+    assert_eq!(loaded[0].message_id, None);
+    assert_eq!(loaded[0].in_reply_to, Vec::<String>::new());
+    assert_eq!(loaded[0].references, Vec::<String>::new());
+
+    // --- 2. The round trip. ---------------------------------------------------
+    let mut msg = sample_msg("m_hdr", "t_headers", 6000, "Threading", "new body");
+    msg.message_id = Some("<abc123@fastmail.com>".into());
+    msg.in_reply_to = vec!["<parent0@example.com>".into()];
+    msg.references = vec!["<root@example.com>".into(), "<parent0@example.com>".into()];
+    db.upsert_messages_and_rebuild_threads("acc_1", &[msg])
+        .unwrap();
+
+    let by_ids = db
+        .get_messages_by_ids("acc_1", &["m_hdr".to_string()])
+        .unwrap();
+    assert_eq!(by_ids.len(), 1);
+    assert_eq!(
+        by_ids[0].message_id.as_deref(),
+        Some("<abc123@fastmail.com>"),
+        "get_messages_by_ids must hand back the stored Message-ID"
+    );
+    assert_eq!(
+        by_ids[0].in_reply_to,
+        vec!["<parent0@example.com>".to_string()]
+    );
+    assert_eq!(
+        by_ids[0].references,
+        vec![
+            "<root@example.com>".to_string(),
+            "<parent0@example.com>".to_string()
+        ]
+    );
+
+    let thread = db
+        .get_thread("acc_1", "t_headers")
+        .unwrap()
+        .expect("the thread is there");
+    let reply_target = thread
+        .messages
+        .iter()
+        .find(|m| m.id == "m_hdr")
+        .expect("the message is in its thread");
+    assert_eq!(
+        reply_target.message_id.as_deref(),
+        Some("<abc123@fastmail.com>"),
+        "get_thread is the reader the composer seeds a reply from"
+    );
+    assert_eq!(
+        reply_target.references,
+        vec![
+            "<root@example.com>".to_string(),
+            "<parent0@example.com>".to_string()
+        ]
+    );
+
+    // --- 3. The upsert must not freeze the values. ----------------------------
+    // A re-sync that learns the headers LATER (the first fetch asked for fewer
+    // properties) must be able to fill them in — an `ON CONFLICT DO UPDATE` set
+    // that omits them would strand the NULL forever, and every reply to that
+    // message would silently fall back to the JMAP id.
+    let mut refilled = sample_msg("m_hdr", "t_headers", 6000, "Threading", "new body");
+    refilled.message_id = Some("<abc123@fastmail.com>".into());
+    refilled.in_reply_to = vec!["<parent0@example.com>".into()];
+    refilled.references = vec!["<root@example.com>".into()];
+    db.upsert_messages_and_rebuild_threads("acc_1", &[refilled, late_with_no_headers()])
+        .unwrap();
+    let after = db
+        .get_messages_by_ids("acc_1", &["m_late".to_string()])
+        .unwrap();
+    assert_eq!(after[0].message_id, None, "still unknown, as written");
+    let mut late_filled = after[0].clone();
+    late_filled.message_id = Some("<late@fastmail.com>".into());
+    db.upsert_messages_and_rebuild_threads("acc_1", &[late_filled])
+        .unwrap();
+    let after2 = db
+        .get_messages_by_ids("acc_1", &["m_late".to_string()])
+        .unwrap();
+    assert_eq!(
+        after2[0].message_id.as_deref(),
+        Some("<late@fastmail.com>"),
+        "ON CONFLICT DO UPDATE must carry the new Message-ID, not keep the stale NULL"
+    );
+    drop(db);
+}
+
+/// A row whose threading headers are all unknown, for the "later write wins" leg.
+fn late_with_no_headers() -> MailMessage {
+    let mut late = sample_msg("m_late", "t_headers", 7000, "Late headers", "body");
+    late.message_id = None;
+    late.in_reply_to = vec![];
+    late.references = vec![];
+    late
 }

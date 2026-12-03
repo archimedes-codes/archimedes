@@ -107,6 +107,17 @@ export interface MailMessage {
   smartCategory: SmartCategory;
   authResults: AuthHeaderResult | null;
   listUnsubscribe: string | null;
+  /**
+   * The RFC 5322 `Message-ID` of this message, e.g. `<abc@fastmail.com>`. A
+   * reply's `In-Reply-To` must name THIS and not `id` (RFC 5322 §3.6.4, RFC 5256
+   * §3) — `id` is the provider's local handle (a JMAP `Email` id like `M1234`),
+   * and using it makes the reply show up as a new conversation in the recipient's
+   * client. `null` for a row ingested before the column existed, which is why
+   * every consumer keeps a `?? id` fallback.
+   */
+  messageId: string | null;
+  inReplyTo: string[];
+  references: string[];
   attachments: MailAttachment[];
 }
 

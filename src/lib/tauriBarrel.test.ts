@@ -647,6 +647,10 @@ const TAURI_PUBLIC_API = [
   "mailSearch",
   "mailMutateMessages",
   "mailSaveDraft",
+  // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
+  // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
+  // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
+  "mailDeleteDraft",
   "mailQueueSend",
   "mailCancelSend",
   "mailListOutbox",
@@ -876,6 +880,10 @@ const TAURI_RUNTIME_API = [
   "mailSearch",
   "mailMutateMessages",
   "mailSaveDraft",
+  // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
+  // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
+  // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
+  "mailDeleteDraft",
   "mailQueueSend",
   "mailCancelSend",
   "mailListOutbox",
@@ -1358,12 +1366,20 @@ describe("the scanner actually reads the tree", () => {
     // list to drive the paged `mailListThreads` fetch from a click. Neither adds
     // a barrel IPC wrapper or a wire type, so both pinned API lists below are
     // untouched. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(89);
+    // 89 -> 90 for `src/components/mail/MailReadingPane.test.tsx` (+1/+1, spreads
+    // `vi.importActual`): it mounts the reading pane to hold the Reply seed, which
+    // is an IPC-shaped payload assertion and cannot be made against the store
+    // alone. Unlike the two above, THIS commit does add a barrel IPC wrapper
+    // (`mailDeleteDraft`) and three wire types on `MailMessage`, so both pinned API
+    // lists below DO move — the wrapper is a RUNTIME value and enters both, and the
+    // three fields are members of an already-pinned interface rather than new names,
+    // so no TYPE name moves. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(90);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(88);
+    ).toBe(89);
   });
 });
 

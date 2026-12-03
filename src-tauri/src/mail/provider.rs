@@ -86,6 +86,12 @@ pub trait MailProvider: Send + Sync {
 
     async fn save_draft(&self, draft: &DraftInput) -> Result<SavedDraft, MailError>;
 
+    /// Destroy a draft on the provider. The DELETE half of "Discard": autosave
+    /// means a discarded composer left a full, sendable draft behind on the
+    /// server, so deleting one is a capability a provider must expose rather than
+    /// something the UI can paper over by forgetting about it.
+    async fn delete_draft(&self, email_id: &str) -> Result<(), MailError>;
+
     async fn submit_draft(
         &self,
         draft_email_id: &str,

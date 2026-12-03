@@ -202,6 +202,9 @@ const THREAD_DETAIL_1: MailThreadDetail = {
       smartCategory: "people",
       authResults: null,
       listUnsubscribe: null,
+      messageId: null,
+      inReplyTo: [],
+      references: [],
       attachments: [],
     },
     {
@@ -232,6 +235,9 @@ const THREAD_DETAIL_1: MailThreadDetail = {
         raw: "spf=pass dkim=pass dmarc=pass",
       },
       listUnsubscribe: null,
+      messageId: null,
+      inReplyTo: [],
+      references: [],
       attachments: [
         {
           blobId: "blob_1",

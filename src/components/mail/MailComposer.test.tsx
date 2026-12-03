@@ -16,6 +16,7 @@ vi.mock("@/lib/tauri", async () => {
     mailSearch: vi.fn(),
     mailMutateMessages: vi.fn(),
     mailSaveDraft: vi.fn(),
+    mailDeleteDraft: vi.fn(),
     mailQueueSend: vi.fn(),
     mailCancelSend: vi.fn(),
     mailListOutbox: vi.fn(),
@@ -24,7 +25,7 @@ vi.mock("@/lib/tauri", async () => {
   };
 });
 
-import { mailSaveDraft } from "@/lib/tauri";
+import { mailDeleteDraft, mailSaveDraft } from "@/lib/tauri";
 import { useMail } from "../../store/mail";
 import { resetStores } from "../../test/resetStores";
 import MailComposer from "./MailComposer";
@@ -205,5 +206,96 @@ describe("MailComposer autosave", () => {
     expect(fieldValue("Subject")).toBe("Re: Roadmap");
     expect(bodyValue()).toBe("Sounds good!");
     expect(screen.getByTestId("mail-composer-agent-notice")).toBeTruthy();
+  });
+});
+
+/**
+ * REGRESSION: "Discard" and the X were BOTH `closeComposer`, and `closeComposer`
+ * only clears local state. Because the composer autosaves, by the time a user
+ * pressed Discard a complete draft — recipients and body — already lived in their
+ * Fastmail Drafts folder, where this app would never show it again and where it
+ * stays sendable. Discard now deletes the server draft; the X keeps it.
+ *
+ * Deleting is irreversible, so the destructive path is not a single unlabelled
+ * click: with a saved draft behind it the button says "Discard draft", the first
+ * press asks, and only the second press destroys.
+ */
+describe("MailComposer discard", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      identities: [IDENTITY_1],
+    });
+    vi.mocked(mailDeleteDraft).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  function savedComposer() {
+    useMail.setState({
+      composerDraft: {
+        draftId: "M_saved",
+        accountId: "acc_1",
+        identityId: "id_1",
+        inReplyTo: null,
+        references: [],
+        threadId: "T_saved",
+        to: [{ name: null, email: "carol@example.com" }],
+        cc: [],
+        bcc: [],
+        subject: "Saved earlier",
+        textBody: "not sent",
+        htmlBody: null,
+        attachmentBlobIds: [],
+      },
+    });
+  }
+
+  it("deletes the server draft once the destructive step is confirmed", async () => {
+    savedComposer();
+    render(<MailComposer />);
+
+    fireEvent.click(screen.getByTestId("mail-composer-discard"));
+    // The confirm step: nothing is destroyed on the first press.
+    expect(mailDeleteDraft).not.toHaveBeenCalled();
+    expect(useMail.getState().composerDraft).not.toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("mail-composer-discard"));
+    });
+
+    expect(mailDeleteDraft).toHaveBeenCalledTimes(1);
+    expect(mailDeleteDraft).toHaveBeenCalledWith("acc_1", "M_saved");
+    expect(useMail.getState().composerDraft).toBeNull();
+  });
+
+  it("does not call the delete wrapper for a composer that was never saved", async () => {
+    useMail.getState().openComposer({ subject: "typed and abandoned" });
+    render(<MailComposer />);
+
+    // No server draft exists, so there is nothing to confirm away: one press,
+    // and the copy does not even claim a draft is being discarded.
+    expect(screen.getByTestId("mail-composer-discard").textContent).toBe("Discard");
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("mail-composer-discard"));
+    });
+
+    expect(mailDeleteDraft).not.toHaveBeenCalled();
+    expect(useMail.getState().composerDraft).toBeNull();
+  });
+
+  it("the X closes WITHOUT deleting the draft (close = keep)", () => {
+    savedComposer();
+    render(<MailComposer />);
+
+    fireEvent.click(screen.getByLabelText("Close composer"));
+
+    expect(mailDeleteDraft).not.toHaveBeenCalled();
+    expect(useMail.getState().composerDraft).toBeNull();
   });
 });
