@@ -165,7 +165,7 @@ are now stale and are corrected here rather than by editing them in place.
   an executor in `agent/host_tools/` and no protocol change at all — which is a stronger version of
   the same point.
 - **"D2's `impl TaskStore for Db` is the second door."** The second door is now
-  `agent/host_tools/exec.rs`, which calls the INHERENT `Db::write_artifact` / `Db::get_artifact`
+  `agent/host_tools/exec/board.rs`, which calls the INHERENT `Db::write_artifact` / `Db::get_artifact`
   directly. **The storage backstop this ADR mandates is therefore more load-bearing than before, not
   less**: with the trait gone, nothing at the type level stops the new door from skipping a rule, so
   `MAX_ARTIFACT_MARKDOWN_BYTES` and `artifact_key_is_well_formed` running BEFORE the lock is the only
