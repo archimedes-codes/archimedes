@@ -439,6 +439,63 @@ jobs:
           #   `releaseId` set the action never creates or edits the release, so
           #   these are ignored. Dead keys in YAML lie to the next reader.
 
+      # The belt-and-braces counterpart to `scripts/check-bundle-fixtures.sh`, and
+      # the reason that script's header can honestly say a bundle check exists: the
+      # guard reads the MANIFEST, so if a future Tauri changes how `get_binaries`
+      # derives its list the guard stays green while the artifact regresses. This
+      # step asks the question of the artifact itself, and it is nearly free here
+      # because the bundles are already on disk — which is exactly why it is not
+      # worth trying to make the manifest check do it.
+      #
+      # COVERAGE IS STATED, NOT ASSUMED, because a loose-file `find` alone would be
+      # VACUOUS on Linux and Windows: the binaries are inside the installer, so a
+      # `find -name 'fake_*'` over the bundle directory finds nothing on a tree that
+      # ships them — the exact permanently-green shape. So the deb is opened with
+      # `dpkg-deb -c` (part of dpkg, always present on an ubuntu runner) and the
+      # macOS `.app` is walked as the directory it is. NOT covered: the Windows
+      # `.exe` and the `.rpm`, whose contents need `7z`/`rpm2cpio`, neither of which
+      # is guaranteed on the runner. Those two platforms are covered by the manifest
+      # guard above, which is platform-independent; this step is the second net for
+      # the two platforms where it can be opened honestly.
+      #
+      # Runs on the TAG path too, not only dispatch, and so does its own
+      # discovery — `BUNDLE_DIR` is exported only by the dispatch assertion below.
+      - name: Assert no test double is in the bundle
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=""
+          for candidate in target/release/bundle target/*/release/bundle; do
+            if [ -d "$candidate" ]; then found="$found $candidate"; fi
+          done
+          if [ -z "$found" ]; then
+            echo "::error::no bundle directory to inspect for test doubles"
+            exit 1
+          fi
+          hits=""
+          for dir in $found; do
+            # Loose files: the macOS .app is a directory, so a bundled
+            # Contents/MacOS/fake_worker is visible to this find.
+            while IFS= read -r f; do
+              if [ -n "$f" ]; then hits="$hits  $f"$'\n'; fi
+            done < <(find "$dir" -type f \( -name 'fake_mcp_stdio*' -o -name 'fake_worker*' \) 2>/dev/null || true)
+            # Archives: open the deb rather than looking beside it.
+            for a in "$dir"/*.deb; do
+              if [ ! -e "$a" ]; then continue; fi
+              inner="$(dpkg-deb -c "$a" 2>/dev/null | grep -E '(^|/)fake_(mcp_stdio|worker)$' || true)"
+              if [ -n "$inner" ]; then
+                hits="$hits  $a -> $(printf '%s' "$inner" | awk '{print $6}' | tr '\n' ' ')"$'\n'
+              fi
+            done
+          done
+          if [ -n "$hits" ]; then
+            echo "::error::test doubles are present in the built bundle — they would be installed into the user's PATH (see the header of src-tauri/Cargo.toml)"
+            printf '%s' "$hits"
+            exit 1
+          fi
+          echo "no test doubles found in:$found"
+
       # Dispatch mode only. Without uploads, a run that produced zero bundles
       # still goes GREEN (nothing failed), so the rehearsal would prove nothing.
       # These two steps are what make build-only mode a real test.

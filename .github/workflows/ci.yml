@@ -456,6 +456,29 @@ jobs:
       - name: Test the release-notes generator
         run: bash scripts/release-notes.test.sh
 
+      # Test doubles in the shipping bundle. `tauri build` bundles EVERY Cargo bin
+      # target of the app package, and v0.16.0 demonstrably shipped two protocol
+      # test doubles into `/usr/bin` (`dpkg-deb -c` listed `fake_mcp_stdio` and
+      # `fake_worker` beside `archimedes`). The gate is `required-features` on an
+      # EXPLICIT `[[bin]]` entry, and the entry is the part that is easy to lose:
+      # a file dropped into `src/bin/` is auto-discovered and bundled whatever it
+      # looks like it needs, because `get_binaries` only skips a scanned file if
+      # the name also appears in the manifest's `[[bin]]` list. That is a
+      # manifest-shaped mistake no Rust test can see, and asking the real question
+      # ("did it get into the artifact?") costs a full release compile, so the
+      # invariant is read off the manifest here instead. See the header of
+      # `src-tauri/Cargo.toml` for the derivation.
+      - name: Check no test double would be bundled
+        run: bash scripts/check-bundle-fixtures.sh
+
+      # The premise mode, same reason every other guard here has one: a guard whose
+      # `[[bin]]` parser matched nothing would report "all gated" forever, and the
+      # parser has already been wrong once while this was being written — a `[[bin]]`
+      # header also matches the next-table rule, so only the LAST block was ever
+      # returned and the guard called a correct manifest a shipping bug.
+      - name: Prove the bundle-fixture guard can fail
+        run: bash scripts/check-bundle-fixtures.sh --self-test
+
       # The same check on the real checkout, so the guard runs even when the
       # test script above is what changed.
       - name: Check the three version fields agree
