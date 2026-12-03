@@ -113,7 +113,7 @@ the manual removal. It does not eliminate the hazard.
 
 ## 4. Two `tmp.*` files per run cannot be owned by anything
 
-`agent/tools/sandbox.rs`'s Landlock positive control runs `TMPDIR=/tmp mktemp` inside
+The `fulcrum-harness` crate's `tools/sandbox.rs` (its tests are the crate's `tools/sandbox/tests/mod.rs`; the version this tree pins is read from `src-tauri/Cargo.toml`) has a Landlock positive control that runs `TMPDIR=/tmp mktemp` inside
 a **confined shell**, to prove a confined command can still do ordinary things. Those
 two files are the residue. No `ScratchDir` can own a confined child's file, and
 redirecting `mktemp` would change what that control pins — so the census counts
@@ -315,3 +315,41 @@ Two things worth keeping from that:
   If someone picks it up, the constraint is that it must not turn a passing test into
   a failing one on the platform where removals legitimately race.
 
+
+## Amendment (2026-12-04) — one path in §8 moved engine-side; its figures are NOT re-run
+
+Section 8's second bullet ends: «`agent/launch.rs` mints **68**, not the 38 a site count implies.»
+That sentence is left standing above, byte-identical, and it is quoted here verbatim — backticks and
+all, because a quotation that has been tidied is no longer evidence. Everywhere else in this clause the
+old spelling is written **without** backticks on purpose: this amendment's subject *is* the dead string,
+and a fresh backticked anchor would mint a second pointer for a reader to chase into nothing, which is
+the defect this sweep exists to remove and not a way to hide one from the instrument.
+
+**The one thing that moved is the file, and only the file.** That path is dead in this checkout in
+both readings, and it was never spelled exactly that way here: the file this repo held at the two revs
+§8's front-matter names (measured at `6f501ab`, re-run at `02a6de9`) was the desktop's
+src-tauri/src/agent/harness/launch.rs, and the engine extraction later moved that launcher into the
+fulcrum-harness crate this tree pins, where it is the crate's harness/launch.rs and its tests — the
+ones that actually mint temp dirs, through test_support::ScratchDir — are the crate's
+harness/launch/tests/mod.rs. The crate's version is read from `src-tauri/Cargo.toml` and is
+deliberately not quoted in this record.
+
+**The figures stand as written and are NOT restated, corrected, or re-run here.** **68** and **38**
+are not greps — they are the temp-dir census's per-run delta, which needs a full `cargo test` under a
+snapshotted `TMPDIR` (`scripts/check-temp-dir-census.sh`), and that run was not performed for this
+amendment. No reader should take this clause as evidence that either number still reproduces, here or
+in the crate. What was checked, by reading the pinned crate's files rather than by running anything, is
+narrower and is all this clause claims: the crate's harness/launch.rs contains **no** `ScratchDir` at
+all, and the crate's harness/launch/tests/mod.rs holds **17** `ScratchDir::` mint expressions — so the
+bullet's site-count arithmetic does **not** transfer to the crate's file layout, and anyone re-running
+§8 must re-run it against the layout that exists and must say which tree and which file they measured.
+That is the same instruction §4 already gives about `104 entries` against `102 directories`. The
+bullet survives above because the measurement it records was true of the tree it names, and editing the
+path in place would silently move a figure's referent — which ADR 0125 §3's carve-out does not license.
+
+**Declared instrument residue.** This leaves the anchor instrument reading **two** gate sites in this
+file and neither is a blind spot: the one in §8, which is the shipped sentence this amendment refuses
+to rewrite, and the one in the quotation above, which exists because a quotation that has been tidied
+is no longer evidence. Both name the same dead string. A future sweep that wants this file at zero has
+to decide, deliberately and in its own change, whether the shipped figure or the record of it is the
+thing to keep — not discover it as an inconsistency.
