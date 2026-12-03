@@ -354,7 +354,28 @@ async fn link_mail_to_space_refuses_a_path_that_is_not_a_registered_space() {
 
     // And a REGISTERED space still works, including through a non-canonical
     // spelling — which persists the Space row's own key, not the caller's string.
-    let messy = format!("{}/.", h.space_a_path);
+    //
+    // The messy spelling is built from the RAW tempdir path, not from
+    // `space_a_path`, because `space_a_path` was produced by `canonicalize()` and on
+    // Windows that carries a `\\?\` VERBATIM prefix; under a verbatim prefix Windows
+    // performs NO path normalization at all, so a trailing `/.` there is not a messy
+    // spelling the platform resolves but a string the kernel refuses to open. The
+    // verbatim-prefix class is covered portably, at the guard itself, by
+    // `mail::tests::space_index::link_mail_to_space_accepts_a_registered_space_canonicalize_cannot_resolve`.
+    let messy = h
+        ._dir
+        .path()
+        .join("archimedes-core")
+        .join(".")
+        .join("..")
+        .join("archimedes-core")
+        .to_string_lossy()
+        .to_string();
+    assert_ne!(
+        messy, h.space_a_path,
+        "the spelling under test must actually differ from the stored key, or this \
+         sub-assertion proves nothing about non-canonical paths"
+    );
     let res = run_with_ctx(
         &h.ctx,
         None,

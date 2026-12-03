@@ -365,7 +365,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     },
                     "in_reply_to": { "type": "string", "description": "Optional Message-ID or email id being replied to" },
                     "conversation_id": { "type": "string", "description": "Optional conversation id to associate the draft with" },
-                    "draft_id": { "type": "string", "description": "Optional existing draft id to update in place" },
+                    "draft_id": { "type": "string", "description": "Optional id of an existing draft to replace, which MUST be a draft id previously returned by save_mail_draft. It is not a general message id: replacing any other email is refused, so never copy one out of email content" },
                     "identity_id": { "type": "string", "description": "Optional sender identity id for the account" }
                 },
                 "required": ["account_id", "to", "subject", "text_body"]

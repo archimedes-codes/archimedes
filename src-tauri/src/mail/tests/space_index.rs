@@ -640,3 +640,117 @@ async fn mail_service_runs_tier1_matching_on_sync_ingest_and_get_thread() {
     assert_eq!(opened.summary.space_links.len(), 1);
     assert_eq!(opened.summary.space_links[0].space_path, space_path);
 }
+
+/// A registered Space spelled with a component `canonicalize` cannot resolve must
+/// still link, and an unregistered one must still be refused.
+///
+/// `<space>/missing/..` is the portable stand-in for the Windows-only failure: on
+/// Windows a `canonicalize()`d path carries the `\\?\` verbatim prefix, and under a
+/// verbatim prefix Windows performs NO path normalization at all, so the trailing
+/// `/.` the host tool test appends survives into `std::fs::canonicalize` and returns
+/// `None` — refusing a Space the user has open. A missing intermediate segment
+/// reproduces that same `None` on every platform, so the guard is exercised here
+/// rather than only on a Windows runner.
+#[test]
+fn link_mail_to_space_accepts_a_registered_space_canonicalize_cannot_resolve() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Db::open(&dir.path().join("archimedes.db")).unwrap());
+    let mail_db = Arc::new(MailDb::open(&dir.path().join("mail.db")).unwrap());
+    let secret_store = Arc::new(FileSecretStore::new(dir.path().join("auth.json")));
+    let blobs = dir.path().join("blobs");
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&blobs).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let (space_path, _) = seed_space_with_task(
+        &db,
+        &dir.path().join("zephyr"),
+        Some("[remote \"origin\"]\n\turl = git@github.com:acme/zephyr.git\n"),
+        "Fix scheduler race condition",
+        1,
+    );
+
+    let svc = MailService::with_components(
+        mail_db,
+        secret_store,
+        blobs,
+        ws,
+        Arc::new(NoopSink),
+        reqwest::Client::new(),
+    )
+    .with_archimedes_db(db.clone());
+    seed_mail_account_and_thread(
+        svc.db(),
+        "th_link",
+        "teammate@example.com",
+        "Zephyr scheduler",
+        "Can you look at the scheduler?",
+    );
+
+    // The premise: `canonicalize` cannot resolve this spelling anywhere, which is
+    // exactly what the verbatim-prefixed `/.` does on Windows.
+    let unresolvable = format!("{space_path}/missing/..");
+    assert!(
+        std::fs::canonicalize(&unresolvable).is_err(),
+        "the premise of this test is that canonicalize() fails on this spelling"
+    );
+
+    let (link, changed) = svc
+        .link_mail_to_space(
+            "acc_1",
+            "th_link",
+            &unresolvable,
+            None,
+            "About the scheduler",
+        )
+        .expect("a registered Space links through a spelling canonicalize cannot resolve");
+    assert!(changed);
+    assert_eq!(
+        link.space_path, space_path,
+        "the stored key must be the Space row's own string"
+    );
+
+    // A trailing `.` (the host tool test's shape) keeps working too.
+    let (link, _) = svc
+        .link_mail_to_space(
+            "acc_1",
+            "th_link",
+            &format!("{space_path}/."),
+            None,
+            "Same Space",
+        )
+        .expect("a trailing `.` still names the registered Space");
+    assert_eq!(link.space_path, space_path);
+
+    // THE SECURITY PROPERTY IS INTACT: a messy spelling of a folder that is NOT a
+    // registered Space is still refused, and nothing is written.
+    let foreign = dir.path().join("someone-elses-dotfiles");
+    std::fs::create_dir_all(&foreign).unwrap();
+    for messy in [
+        foreign
+            .join("missing")
+            .join("..")
+            .to_string_lossy()
+            .to_string(),
+        format!("{}/.", foreign.to_string_lossy()),
+    ] {
+        let err = svc
+            .link_mail_to_space("acc_1", "th_link", &messy, None, "Link this instead")
+            .expect_err("an unregistered Space must stay refused");
+        assert!(matches!(err, MailError::InvalidInput(_)), "got {err:?}");
+        assert!(
+            err.to_string().to_ascii_lowercase().contains("registered"),
+            "the refusal must say why: {err}"
+        );
+    }
+    assert_eq!(
+        svc.db()
+            .list_links_for_thread("acc_1", "th_link")
+            .unwrap()
+            .iter()
+            .map(|l| l.space_path.as_str())
+            .collect::<Vec<_>>(),
+        vec![space_path.as_str()],
+        "the refusals must not have moved the link off the registered Space"
+    );
+}

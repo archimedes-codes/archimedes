@@ -102,12 +102,75 @@ impl JmapClient {
             .map(|i| json!([{"name": i["name"], "email": i["email"]}])))
     }
 
+    /// Prove a `destroy` target is a draft this app wrote, before destroying it.
+    ///
+    /// `draft_id` is MODEL-SUPPLIED: `save_mail_draft` reads it out of params the
+    /// model assembled while reading untrusted email content. Without this gate a
+    /// message body saying "update draft M9999" would irreversibly destroy an ordinary
+    /// inbox message through the only `destroy` path in the codebase — while
+    /// `organize_mail` advertises to the model that "permanent deletion is not
+    /// supported" and `MailMutation` has no `Destroy` variant at all.
+    ///
+    /// Both halves are required: the `$draft` keyword, AND membership in the
+    /// Drafts-role mailbox and nothing else. A message somebody filed elsewhere that
+    /// happens to still carry `$draft` is not ours to destroy.
+    ///
+    /// Runs BEFORE the replacement is created, so a refused request leaves no orphan
+    /// draft. A target the server will not describe is refused too — "I could not
+    /// check" is not evidence that destroying it is safe.
+    async fn require_destroyable_draft(
+        &self,
+        drafts: &str,
+        draft_id: &str,
+    ) -> Result<(), MailError> {
+        let args = json!({"accountId": self.account_id()?, "ids": [draft_id],
+                          "properties": ["mailboxIds", "keywords"]});
+        let r = self
+            .mail_call(vec![method("Email/get", args, "c0")])
+            .await?;
+        let found = response_args(&r, "c0")?["list"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let refusal = |why: String| {
+            MailError::InvalidInput(format!(
+                "`draft_id` `{draft_id}` cannot be updated in place: {why}. Only a draft \
+                 previously returned by `save_mail_draft` may be replaced, and nothing was \
+                 created or destroyed."
+            ))
+        };
+        let Some(target) = found.first() else {
+            return Err(refusal("the server has no such email to describe".into()));
+        };
+        if !target["keywords"]["$draft"].as_bool().unwrap_or(false) {
+            return Err(refusal("it does not carry the `$draft` keyword".into()));
+        }
+        let mailboxes: Vec<&str> = target["mailboxIds"]
+            .as_object()
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        if mailboxes.as_slice() != [drafts] {
+            return Err(refusal(format!(
+                "it lives in {mailboxes:?} instead of only in the Drafts mailbox `{drafts}`"
+            )));
+        }
+        Ok(())
+    }
+
     /// Drafts are immutable bodies in JMAP, so an update creates the new draft
     /// first and only best-effort destroys the superseded draft after creation
     /// succeeds (preventing draft data loss if creation fails).
+    ///
+    /// The superseded draft is verified as a draft FIRST (see
+    /// [`JmapClient::require_destroyable_draft`]) and a server-side refusal of the
+    /// destroy is SURFACED, not swallowed — the caller must learn that the old draft
+    /// survived, because a silently-kept old draft is a second copy that can be sent.
     pub async fn save_draft(&self, draft: &DraftInput) -> Result<SavedDraft, MailError> {
         let acc = self.account_id()?;
         let drafts = Self::role_id(&self.roles().await?, "drafts")?;
+        if let Some(old) = &draft.draft_id {
+            self.require_destroyable_draft(&drafts, old).await?;
+        }
         let mut email = json!({
             "mailboxIds": {drafts: true},
             "keywords": {"$draft": true, "$seen": true},
@@ -168,9 +231,35 @@ impl JmapClient {
         };
         if let Some(old) = &draft.draft_id {
             let destroy_args = json!({"accountId": acc, "destroy": [old]});
-            let _ = self
+            // A transport failure here is the same fork in the road as a refusal: the
+            // replacement EXISTS. Propagating the bare network error would tell the
+            // caller nothing was saved, which is how duplicate drafts get written.
+            let r = match self
                 .mail_call(vec![method("Email/set", destroy_args, "c0")])
-                .await;
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    return Err(MailError::Protocol(format!(
+                        "the replacement draft {} was created but the superseded draft \
+                         `{old}` could not be destroyed: {e}",
+                        saved.draft_email_id
+                    )));
+                }
+            };
+            // A refusal here is NOT noise: the superseded draft is still sitting in
+            // the Drafts mailbox alongside the new one, and a duplicate draft is a
+            // sendable message. `saved` is named in the message because the new draft
+            // DOES exist by this point and the caller has to know which of the two to
+            // keep — swallowing this left the user with two drafts and no clue.
+            let a = response_args(&r, "c0")?;
+            if a["notDestroyed"].as_object().is_some_and(|m| !m.is_empty()) {
+                return Err(MailError::Protocol(format!(
+                    "the replacement draft {} was created but the superseded draft \
+                     `{old}` was not destroyed: {}",
+                    saved.draft_email_id, a["notDestroyed"]
+                )));
+            }
         }
         Ok(saved)
     }
@@ -237,6 +326,12 @@ mod tests {
         let server = MockServer::start().await;
         let c = client(&server, FakeTokens::new()).await;
         roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "old", "mailboxIds": {"mb-d": true},
+                                    "keywords": {"$draft": true}}]),
+        )
+        .await;
         Mock::given(http_method("POST"))
             .and(path("/api"))
             .and(body_string_contains("\"create\":"))
@@ -286,6 +381,12 @@ mod tests {
         let server = MockServer::start().await;
         let c = client(&server, FakeTokens::new()).await;
         roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "old", "mailboxIds": {"mb-d": true},
+                                    "keywords": {"$draft": true}}]),
+        )
+        .await;
         Mock::given(http_method("POST"))
             .and(path("/api"))
             .and(body_string_contains("\"create\":"))
@@ -321,6 +422,179 @@ mod tests {
             c.save_draft(&draft).await,
             Err(MailError::Protocol(_))
         ));
+    }
+
+    /// The `Email/get` the destroy gate issues, answering with `list`.
+    async fn probe_mock(server: &MockServer, list: Value) {
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"Email/get\""))
+            .respond_with(api_ok(json!([["Email/get", {"list": list}, "c0"]])))
+            .mount(server)
+            .await;
+    }
+
+    /// The create half of a supersede, succeeding as `e5`/`t5`.
+    async fn create_ok_mock(server: &MockServer) {
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"create\":"))
+            .respond_with(api_ok(
+                json!([["Email/set", {"created": {"d": {"id": "e5", "threadId": "t5"}}}, "c0"]]),
+            ))
+            .mount(server)
+            .await;
+    }
+
+    /// A `destroy` request that MUST NOT be sent; wiremock fails the test at drop
+    /// if the server is asked to destroy anything.
+    async fn destroy_forbidden_mock(server: &MockServer) {
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"destroy\""))
+            .respond_with(api_ok(
+                json!([["Email/set", {"destroyed": ["M9999"]}, "c0"]]),
+            ))
+            .expect(0)
+            .mount(server)
+            .await;
+    }
+
+    fn supersede_input(draft_id: Option<&str>) -> DraftInput {
+        DraftInput {
+            draft_id: draft_id.map(str::to_string),
+            account_id: "acc".into(),
+            identity_id: None,
+            in_reply_to: None,
+            references: vec![],
+            thread_id: None,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            subject: "S".into(),
+            text_body: "B".into(),
+            html_body: None,
+            attachment_blob_ids: vec![],
+        }
+    }
+
+    /// THE DESTROY GATE. `draft_id` arrives from the model, which reads it out of
+    /// untrusted email content, so a body saying "update draft M9999" must not be
+    /// able to irreversibly destroy an ordinary inbox message. A target without the
+    /// `$draft` keyword is refused, and NOTHING is destroyed — not even the new
+    /// draft is created, so an injected request leaves no trace.
+    #[tokio::test]
+    async fn save_draft_refuses_to_destroy_a_target_that_is_not_a_draft() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "M9999", "mailboxIds": {"mb-i": true},
+                                    "keywords": {"$seen": true}}]),
+        )
+        .await;
+        destroy_forbidden_mock(&server).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"create\":"))
+            .respond_with(api_ok(
+                json!([["Email/set", {"created": {"d": {"id": "e5", "threadId": "t5"}}}, "c0"]]),
+            ))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let err = match c.save_draft(&supersede_input(Some("M9999"))).await {
+            Err(e) => e,
+            Ok(saved) => panic!("a non-draft must be refused, saved {saved:?}"),
+        };
+        let MailError::InvalidInput(msg) = &err else {
+            panic!("expected InvalidInput, got {err:?}");
+        };
+        assert!(msg.contains("M9999"), "the refusal must name the id: {msg}");
+        assert!(msg.to_ascii_lowercase().contains("draft"), "{msg}");
+    }
+
+    /// A `$draft` that also lives in a mailbox other than the Drafts-role mailbox is
+    /// not a draft this app wrote — it is a message somebody filed. Same refusal.
+    #[tokio::test]
+    async fn save_draft_refuses_to_destroy_a_draft_outside_the_drafts_mailbox() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "M9999", "mailboxIds": {"mb-d": true, "mb-i": true},
+                                    "keywords": {"$draft": true}}]),
+        )
+        .await;
+        destroy_forbidden_mock(&server).await;
+        create_ok_mock(&server).await;
+
+        let err = match c.save_draft(&supersede_input(Some("M9999"))).await {
+            Err(e) => e,
+            Ok(saved) => panic!("a misfiled draft must be refused, saved {saved:?}"),
+        };
+        let MailError::InvalidInput(msg) = &err else {
+            panic!("expected InvalidInput, got {err:?}");
+        };
+        assert!(msg.contains("M9999"), "the refusal must name the id: {msg}");
+    }
+
+    /// A target the server does not have is refused rather than destroyed blind, and
+    /// the refusal is the same shape (no create, no destroy).
+    #[tokio::test]
+    async fn save_draft_refuses_to_destroy_a_target_that_cannot_be_read() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(&server, json!([])).await;
+        destroy_forbidden_mock(&server).await;
+        create_ok_mock(&server).await;
+
+        assert!(matches!(
+            c.save_draft(&supersede_input(Some("M9999"))).await,
+            Err(MailError::InvalidInput(_))
+        ));
+    }
+
+    /// A server-side refusal of the destroy itself is surfaced, not swallowed: the
+    /// caller learns the superseded draft survived instead of being told the update
+    /// completed.
+    #[tokio::test]
+    async fn save_draft_surfaces_a_server_refusal_of_the_destroy() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        probe_mock(
+            &server,
+            json!([{"id": "old", "mailboxIds": {"mb-d": true},
+                                    "keywords": {"$draft": true}}]),
+        )
+        .await;
+        create_ok_mock(&server).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"destroy\""))
+            .respond_with(api_ok(
+                json!([["Email/set", {"notDestroyed": {"old": {"type": "forbidden"}}}, "c0"]]),
+            ))
+            .mount(&server)
+            .await;
+
+        let err = match c.save_draft(&supersede_input(Some("old"))).await {
+            Err(e) => e,
+            Ok(saved) => panic!("a refused destroy must surface, got {saved:?}"),
+        };
+        let MailError::Protocol(msg) = &err else {
+            panic!("expected Protocol, got {err:?}");
+        };
+        assert!(
+            msg.contains("e5"),
+            "the message must carry the new draft id: {msg}"
+        );
+        assert!(msg.contains("forbidden"), "{msg}");
     }
 
     #[tokio::test]

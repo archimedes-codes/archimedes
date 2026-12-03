@@ -176,7 +176,15 @@ async fn mail_open_space_session_starts_coding_session_records_handoff_and_escap
     assert!(matches!(open("missing").await, Err(MailError::NotFound(_))));
 
     let res = open("t1").await.unwrap();
-    assert_eq!(res.session.cwd, space_dir.path());
+    // Production canonicalizes (`resolve_space_dir`, then `SessionManager`), so the
+    // expected side must be canonicalized too. Comparing against the raw tempdir
+    // passes on Linux and fails on macOS (`/var -> /private/var`) and on Windows
+    // (`\\?\` verbatim prefix plus 8.3 short-name expansion). Same pattern as the
+    // two canonical-path assertions further down this file.
+    assert_eq!(
+        res.session.cwd,
+        std::fs::canonicalize(space_dir.path()).unwrap()
+    );
     for needle in [
         "t1",
         "Fix parser bug",

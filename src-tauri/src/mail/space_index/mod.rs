@@ -19,7 +19,7 @@ mod matcher;
 pub use git::{parse_git_config_remotes, GitRemote};
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -262,6 +262,37 @@ impl MailService {
         Ok((link, changed))
     }
 
+    /// Lexically resolves `.` and `..` in a path WITHOUT touching the filesystem.
+    ///
+    /// `std::fs::canonicalize` normally does this itself — but only where the
+    /// platform is willing to. On Windows a path carrying the `\\?\` verbatim prefix
+    /// (which is exactly what `canonicalize` returns there, so any caller who builds
+    /// on a stored Space path inherits it) is handed to the kernel UNNORMALIZED:
+    /// `\\?\C:\Users\runner\space\.` and `…\space\missing\..` both fail to resolve,
+    /// and an already-opened Space is then reported as "not a registered Archimedes
+    /// Space". Collapsing the components here makes the check depend on the string
+    /// rather than on which normalization a given platform happens to apply.
+    ///
+    /// A `..` that would climb past the root is kept rather than dropped: the result
+    /// is only ever compared against registered Space paths, so an unresolvable
+    /// spelling simply fails to match and is refused — the safe direction for a check
+    /// whose argument arrives from inside an email body.
+    fn collapse_relative_components(raw: &str) -> PathBuf {
+        let mut out = PathBuf::new();
+        for component in Path::new(raw).components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !out.pop() {
+                        out.push(component.as_os_str());
+                    }
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
     /// Resolve a caller-supplied path to a registered Space's STORED path.
     ///
     /// Reads `Db::list_spaces` through the index's own handle rather than
@@ -285,18 +316,26 @@ impl MailService {
             .db
             .list_spaces()
             .map_err(|e| MailError::Db(e.to_string()))?;
-        let wanted = std::fs::canonicalize(space_path).ok();
+        // Canonicalize the COLLAPSED spelling, so a `.`/`..` under a verbatim prefix
+        // (see `collapse_relative_components`) does not hide an open Space, and keep
+        // the raw spelling as a second candidate for a row stored non-canonically.
+        let wanted = [
+            Self::collapse_relative_components(space_path),
+            PathBuf::from(space_path),
+        ];
+        let wanted: Vec<PathBuf> = wanted
+            .iter()
+            .filter_map(|candidate| std::fs::canonicalize(candidate).ok())
+            .collect();
         for space in spaces {
             if space.path == space_path {
                 return Ok(space.path);
             }
-            if let Some(wanted) = wanted.as_ref() {
-                let same = std::fs::canonicalize(&space.path)
-                    .ok()
-                    .is_some_and(|have| have == *wanted);
-                if same {
-                    return Ok(space.path);
-                }
+            let same = std::fs::canonicalize(&space.path)
+                .ok()
+                .is_some_and(|have| wanted.contains(&have));
+            if same {
+                return Ok(space.path);
             }
         }
         Err(MailError::InvalidInput(format!(
