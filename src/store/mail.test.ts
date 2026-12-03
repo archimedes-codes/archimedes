@@ -58,7 +58,7 @@ import {
   mailSyncNow,
 } from "@/lib/tauri";
 import { resetStores } from "../test/resetStores";
-import { useMail } from "./mail";
+import { draftSeedFromMessage, draftSeedFromOutboxEntry, useMail } from "./mail";
 
 const ACCOUNT_1: MailAccount = {
   id: "acc_1",
@@ -206,6 +206,14 @@ const OUTBOX_1: OutboxEntry = {
   attempts: 0,
   lastError: null,
   createdAtMs: 1_700_000_000_000,
+};
+
+/** A send the backend gave up on: `mark_outbox_failed` wrote this row and emitted. */
+const OUTBOX_FAILED: OutboxEntry = {
+  ...OUTBOX_1,
+  status: "failed",
+  attempts: 3,
+  lastError: "provider rejected the submission: from address mismatch",
 };
 
 function makeThread(id: string, subject: string): MailThreadSummary {
@@ -874,5 +882,303 @@ describe("useMail discardDraft", () => {
     await expect(useMail.getState().discardDraft()).resolves.toBe(false);
     expect(useMail.getState().composerDraft?.draftId).toBe("draft_9");
     expect(useMail.getState().error).toContain("forbidden");
+  });
+});
+
+/**
+ * REGRESSION: a saved draft could never be continued.
+ *
+ * `openComposer` accepts a `draftId` and `handleSend` uses it, but NO call site
+ * in the frontend ever passed one — so pressing Reply on a draft in the Drafts
+ * mailbox composed a NEW message whose `save_draft` minted a SECOND draft and
+ * orphaned the original. A user who closed the composer, or restarted the app,
+ * had no way at all to edit or send the draft they had saved.
+ *
+ * `editDraft` is the missing switch: it installs the stored draft's own contents
+ * with the stored draft's own id, so the next save supersedes that draft in place
+ * (`jmap/mutate.rs` destroys `draft_id` once the replacement is created) instead
+ * of writing a second copy.
+ */
+describe("useMail editDraft", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    vi.mocked(mailListAccounts).mockResolvedValue([ACCOUNT_1]);
+    vi.mocked(mailGetSettings).mockResolvedValue(DEFAULT_SETTINGS);
+    vi.mocked(mailListOutbox).mockResolvedValue([]);
+    vi.mocked(mailListIdentities).mockResolvedValue([IDENTITY_1]);
+    vi.mocked(mailListMailboxes).mockResolvedValue([ARCHIVE, INBOX]);
+    vi.mocked(mailListThreads).mockResolvedValue([THREAD_1]);
+    vi.mocked(mailSaveDraft).mockResolvedValue({
+      draftEmailId: "draft_1",
+      threadId: "t1",
+    } satisfies SavedDraft);
+  });
+
+  /** A Drafts-mailbox row: `isDraft`, with a body, recipients and an attachment. */
+  function makeDraftMessage() {
+    return {
+      ...THREAD_DETAIL_1.messages[0]!,
+      id: "draft_77",
+      threadId: "t1",
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+      htmlBodySanitized: "<p>still writing this</p>",
+      isDraft: true,
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [{ name: "Dan", email: "dan@example.com" }],
+      bcc: [{ name: "Eve", email: "eve@example.com" }],
+      inReplyTo: ["<root@example.com>"],
+      references: ["<root@example.com>"],
+      attachments: [
+        {
+          blobId: "blob_1",
+          partId: "a1",
+          name: "roadmap.pdf",
+          mimeType: "application/pdf",
+          size: 1200,
+          cid: null,
+          isInline: false,
+        },
+      ],
+    };
+  }
+
+  it("seeds the composer with the draft's contents and its own draftId", () => {
+    useMail.setState({ activeAccountId: "acc_1", identities: [IDENTITY_1] });
+
+    useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
+
+    expect(useMail.getState().composerDraft).toEqual({
+      draftId: "draft_77",
+      accountId: "acc_1",
+      identityId: "id_1",
+      // The draft's OWN threading survives a re-save: dropping it would detach
+      // the finished message from the conversation it was drafted inside.
+      inReplyTo: "<root@example.com>",
+      references: ["<root@example.com>"],
+      threadId: "t1",
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [{ name: "Dan", email: "dan@example.com" }],
+      bcc: [{ name: "Eve", email: "eve@example.com" }],
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+      htmlBody: "<p>still writing this</p>",
+      attachmentBlobIds: ["blob_1"],
+    });
+    expect(useMail.getState().composerDraft?.draftId).not.toBeNull();
+  });
+
+  it("bumps composerSeed, so the composer re-seeds its local fields", () => {
+    // Wave 3 made `composerSeed` the ONLY thing the composer's re-sync effect
+    // keys a draft switch on. An `editDraft` that set `composerDraft` directly
+    // would show the PREVIOUS draft's text in the boxes while the store held
+    // this one — the composer would look like it had ignored the click.
+    useMail.setState({ activeAccountId: "acc_1", identities: [IDENTITY_1] });
+    useMail.getState().openComposer({ subject: "something else entirely" });
+    const before = useMail.getState().composerSeed;
+
+    useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
+
+    expect(useMail.getState().composerSeed).toBe(before + 1);
+  });
+
+  it("does NOT bump composerSeed when a save merely mints an id", async () => {
+    // The other half of the wave 3 invariant, guarded here because `editDraft`
+    // now routes THROUGH `openComposer`: an autosave that turns a new draft into
+    // a real JMAP id must still not re-seed the fields the user is typing into.
+    await useMail.getState().loadInitial();
+    useMail.getState().openComposer({ subject: "typing" });
+    const before = useMail.getState().composerSeed;
+
+    await useMail.getState().saveDraft(useMail.getState().composerDraft!);
+
+    expect(useMail.getState().composerDraft?.draftId).toBe("draft_1");
+    expect(useMail.getState().composerSeed).toBe(before);
+  });
+
+  it("leaves the agent notice off for a draft the user is continuing", () => {
+    useMail.setState({ activeAccountId: "acc_1", identities: [IDENTITY_1] });
+    useMail.setState({ draftAgentNotice: true });
+
+    useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
+
+    // The notice means "an agent wrote this, review it before sending". A draft
+    // the user is editing themselves is not that, and leaving it on would train
+    // them to ignore the one signal that says a message was auto-composed.
+    expect(useMail.getState().draftAgentNotice).toBe(false);
+  });
+
+  it("maps a draft row's fields onto the composer seed", () => {
+    const seed = draftSeedFromMessage(makeDraftMessage());
+    expect(seed).toMatchObject({
+      draftId: "draft_77",
+      accountId: "acc_1",
+      threadId: "t1",
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+      htmlBody: "<p>still writing this</p>",
+      attachmentBlobIds: ["blob_1"],
+    });
+  });
+
+  it("falls back to an empty textBody for a draft with no text part", () => {
+    // `DraftInput.textBody` is a plain `string` and the Rust side writes it
+    // straight into `bodyValues.t`, so a `null` text part has to arrive as ""
+    // rather than as the word "null" or a crash.
+    const seed = draftSeedFromMessage({ ...makeDraftMessage(), textBody: null });
+    expect(seed.textBody).toBe("");
+  });
+});
+
+/**
+ * REGRESSION: a failed send looked exactly like a successful one.
+ *
+ * The outbox row survives failure (`applyOutboxEvent` removes only sent/cancelled,
+ * and `list_active_outbox` selects `status IN ('queued','sending','failed')`), but
+ * `UndoSendToast` — the ONLY outbox consumer in the frontend — filtered to
+ * `status === "queued"`. A `failed` row therefore vanished the moment it appeared,
+ * indistinguishable from a delivered message, and `lastError`, plumbed all the way
+ * into `OutboxEntry`, was displayed nowhere. Crash recovery
+ * (`recover_stuck_sending_outbox`) produces the same silent disappearance.
+ */
+describe("draftSeedFromOutboxEntry", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    vi.mocked(mailQueueSend).mockResolvedValue(OUTBOX_1);
+  });
+
+  it("maps the entry's own fields onto a composer seed keyed by its draft id", () => {
+    const seed = draftSeedFromOutboxEntry(OUTBOX_FAILED);
+
+    expect(seed).toEqual({
+      draftId: "draft_1",
+      accountId: "acc_1",
+      identityId: "id_1",
+      subject: "Hello",
+      to: [{ name: null, email: "carol@example.com" }],
+    });
+    // The draft id is the point: it is what makes the composer continue the draft
+    // that already exists instead of writing a second one.
+    expect(seed.draftId).toBe(OUTBOX_FAILED.draftEmailId);
+  });
+
+  it("splits a multi-recipient toSummary back into addresses", () => {
+    const seed = draftSeedFromOutboxEntry({
+      ...OUTBOX_FAILED,
+      toSummary: "carol@example.com, dan@example.com",
+    });
+
+    expect(seed.to).toEqual([
+      { name: null, email: "carol@example.com" },
+      { name: null, email: "dan@example.com" },
+    ]);
+  });
+
+  it("yields no recipients for an empty or placeholder toSummary", () => {
+    // `handleSend` writes the literal "recipients" when a message had no `to`, and
+    // that string is not an email address. Seeding the To box with it would put an
+    // undeliverable address in the field the user is about to send to.
+    expect(
+      draftSeedFromOutboxEntry({ ...OUTBOX_FAILED, toSummary: "" }).to,
+    ).toEqual([]);
+    expect(
+      draftSeedFromOutboxEntry({ ...OUTBOX_FAILED, toSummary: "recipients" }).to,
+    ).toEqual([]);
+  });
+
+  it("re-queues a failed row on the account the ROW belongs to", async () => {
+    // `loadInitial`/`mailListOutbox(null)` returns rows for EVERY account, so a
+    // failed row can belong to an account the user has since switched away from.
+    // Retrying it through the composer's account would look up the draft in the
+    // wrong Fastmail account and fail with a not-found nobody would understand.
+    useMail.setState({ activeAccountId: "acc_2", composerDraft: null });
+
+    await useMail
+      .getState()
+      .queueSend({
+        accountId: OUTBOX_FAILED.accountId,
+        draftEmailId: OUTBOX_FAILED.draftEmailId,
+        identityId: OUTBOX_FAILED.identityId,
+        subject: OUTBOX_FAILED.subject,
+        toSummary: OUTBOX_FAILED.toSummary,
+      });
+
+    expect(mailQueueSend).toHaveBeenCalledWith({
+      accountId: "acc_1",
+      draftEmailId: "draft_1",
+      identityId: "id_1",
+      subject: "Hello",
+      toSummary: "carol@example.com",
+    });
+  });
+
+  it("leaves an open composer alone when the send did not come from it", async () => {
+    // `queueSend` has always closed the composer, which is right for the composer's
+    // own Send — the message it was writing is now queued. The Retry button is a
+    // second caller and that assumption does not hold for it: a user with an unsaved
+    // draft open who clicks Retry on an old failure would watch their draft vanish
+    // without asking, and autosave has a 1.2s debounce, so it is often not saved yet.
+    useMail.setState({
+      activeAccountId: "acc_1",
+      composerDraft: {
+        draftId: null,
+        accountId: "acc_1",
+        identityId: "id_1",
+        inReplyTo: null,
+        references: [],
+        threadId: null,
+        to: [],
+        cc: [],
+        bcc: [],
+        subject: "work in progress",
+        textBody: "do not lose this",
+        htmlBody: null,
+        attachmentBlobIds: [],
+      },
+    });
+
+    await useMail.getState().queueSend({
+      accountId: "acc_1",
+      draftEmailId: "draft_1",
+      identityId: "id_1",
+      subject: "Hello",
+      toSummary: "carol@example.com",
+      keepComposerOpen: true,
+    });
+
+    expect(useMail.getState().composerDraft?.subject).toBe("work in progress");
+  });
+
+  it("still closes the composer for the composer's own Send", async () => {
+    // The other half: without `keepComposerOpen` the long-standing behaviour stands.
+    useMail.setState({
+      activeAccountId: "acc_1",
+      composerDraft: {
+        draftId: "draft_1",
+        accountId: "acc_1",
+        identityId: "id_1",
+        inReplyTo: null,
+        references: [],
+        threadId: "t1",
+        to: [],
+        cc: [],
+        bcc: [],
+        subject: "Hello",
+        textBody: "body",
+        htmlBody: null,
+        attachmentBlobIds: [],
+      },
+    });
+
+    await useMail.getState().queueSend({
+      draftEmailId: "draft_1",
+      identityId: "id_1",
+      subject: "Hello",
+      toSummary: "carol@example.com",
+    });
+
+    expect(useMail.getState().composerDraft).toBeNull();
   });
 });

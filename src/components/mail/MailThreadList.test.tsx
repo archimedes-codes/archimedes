@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { MailAccount, MailThreadSummary } from "../../lib/tauri";
+import type {
+  MailAccount,
+  MailMessage,
+  MailThreadDetail,
+  MailThreadSummary,
+} from "../../lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual =
@@ -129,5 +134,104 @@ describe("MailThreadList paging", () => {
     });
     expect(screen.getByTestId("mail-thread-row-t51")).toBeTruthy();
     expect(useMail.getState().threads).toHaveLength(52);
+  });
+});
+
+/**
+ * The `r` shortcut is the SECOND reply path in the app (the reading pane's buttons
+ * are the first) and it had the same draft bug: it called `openComposer` with no
+ * `draftId`, so pressing `r` on a draft in the Drafts mailbox composed a duplicate
+ * instead of continuing it. Fixing only the buttons would have left the keyboard
+ * path minting a second draft, which is the path the Drafts mailbox is navigated by.
+ */
+describe("MailThreadList r shortcut on a draft", () => {
+  function makeMessage(over: Partial<MailMessage> = {}): MailMessage {
+    return {
+      id: "M_DRAFT",
+      accountId: "acc_1",
+      threadId: "t1",
+      mailboxIds: ["mb_drafts"],
+      from: [{ name: "Alice", email: "alice@fastmail.com" }],
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [],
+      bcc: [],
+      replyTo: [],
+      subject: "Quarterly roadmap (unfinished)",
+      receivedAt: 1_700_000_000_000,
+      sentAt: 1_700_000_000_000,
+      preview: "still writing this",
+      textBody: "still writing this",
+      htmlBodySanitized: null,
+      hasRemoteImages: false,
+      isSeen: true,
+      isFlagged: false,
+      isDraft: true,
+      smartCategory: "people",
+      authResults: null,
+      listUnsubscribe: null,
+      messageId: null,
+      inReplyTo: [],
+      references: [],
+      attachments: [],
+      ...over,
+    };
+  }
+
+  function makeDetail(messages: MailMessage[]): MailThreadDetail {
+    return { summary: makeThread("t1"), messages };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_drafts",
+      threads: [makeThread("t1")],
+      activeThreadId: "t1",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("edits the draft instead of composing a duplicate", () => {
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeDetail([makeMessage()]),
+    });
+    render(<MailThreadList />);
+
+    fireEvent.keyDown(window, { key: "r" });
+
+    expect(editDraft).toHaveBeenCalledTimes(1);
+    expect(editDraft.mock.calls[0]![0]).toMatchObject({
+      draftId: "M_DRAFT",
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+    });
+    expect(openComposer).not.toHaveBeenCalled();
+  });
+
+  it("still composes a normal reply for a received message (regression guard)", () => {
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeDetail([makeMessage({ isDraft: false })]),
+    });
+    render(<MailThreadList />);
+
+    fireEvent.keyDown(window, { key: "r" });
+
+    expect(openComposer).toHaveBeenCalledTimes(1);
+    expect(editDraft).not.toHaveBeenCalled();
+    expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
   });
 });

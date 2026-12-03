@@ -1374,12 +1374,23 @@ describe("the scanner actually reads the tree", () => {
     // lists below DO move — the wrapper is a RUNTIME value and enters both, and the
     // three fields are members of an already-pinned interface rather than new names,
     // so no TYPE name moves. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(90);
+    // 90 -> 91 for `src/components/mail/UndoSendToast.test.tsx` (+1/+1, spreads
+    // `vi.importActual`): the outbox toast had no test file at all — it was covered
+    // only through `MailWorkspace.test.tsx`, which is exactly why its
+    // `status === "queued"` filter could swallow a `failed` row unnoticed, since the
+    // workspace test only ever queues. It mounts the toast to render a `failed` and
+    // a `sending` entry, and it mocks the barrel because the toast's Retry reaches
+    // the wire through the store's `mailQueueSend`. It adds NO barrel IPC wrapper
+    // and NO wire type (`editDraft`, `draftSeedFromMessage` and
+    // `draftSeedFromOutboxEntry` are `store/mail` exports, not barrel ones, and
+    // `QueueSendParams` lives in the store too), so BOTH pinned API lists below are
+    // untouched. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(91);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(89);
+    ).toBe(90);
   });
 });
 

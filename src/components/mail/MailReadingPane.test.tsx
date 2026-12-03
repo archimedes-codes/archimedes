@@ -197,3 +197,179 @@ describe("MailReadingPane reply threading", () => {
     expect(seed.references).toEqual(["<root@example.com>", "<last@example.com>"]);
   });
 });
+
+/**
+ * REGRESSION: a saved draft could not be continued.
+ *
+ * `MailMessage.isDraft` existed on the wire and was referenced NOWHERE in `src/`,
+ * so the Drafts mailbox rendered exactly like the Inbox and the reading pane had no
+ * idea the message under the cursor was a draft the user had written. Pressing
+ * Reply on it took the ordinary reply path: `inReplyTo: draft.id`, no `draftId`. The
+ * composer then autosaved a BRAND-NEW draft — a second message in Drafts, with the
+ * original still sitting there. Close the composer or restart the app and the draft
+ * was unreachable: no surface in the app could open an existing draft.
+ *
+ * A draft row is now recognised, offered as "Edit draft", and Reply delegates to
+ * `editDraft` so the existing draft is re-opened under its own id and the next save
+ * supersedes it in place.
+ */
+describe("MailReadingPane drafts are editable", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    useMail.setState({
+      accounts: [
+        {
+          id: "acc_1",
+          provider: "fastmailJmap",
+          authKind: "oauth",
+          email: "alice@fastmail.com",
+          displayName: "Alice",
+          jmapAccountId: "u1",
+          status: "idle",
+          lastError: null,
+          lastSyncedAt: 1_700_000_000_000,
+          credentialBackend: "keyring",
+        },
+      ],
+      activeAccountId: "acc_1",
+      identities: [
+        {
+          id: "id_1",
+          accountId: "acc_1",
+          name: "Alice",
+          email: "alice@fastmail.com",
+          replyTo: [],
+          textSignature: "",
+          htmlSignature: "",
+          mayDelete: false,
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  /** A Drafts-mailbox row: the user's own unfinished message. */
+  function makeDraft(over: Partial<MailMessage> = {}): MailMessage {
+    return makeMessage({
+      id: "M_DRAFT",
+      isDraft: true,
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+      htmlBodySanitized: "<p>still writing this</p>",
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [{ name: "Dan", email: "dan@example.com" }],
+      bcc: [],
+      references: [],
+      inReplyTo: ["<root@example.com>"],
+      attachments: [
+        {
+          blobId: "blob_1",
+          partId: "a1",
+          name: "roadmap.pdf",
+          mimeType: "application/pdf",
+          size: 1200,
+          cid: null,
+          isInline: false,
+        },
+      ],
+      ...over,
+    });
+  }
+
+  it("offers an Edit draft action for a draft", () => {
+    useMail.setState({ activeThread: makeThread([makeDraft()]) });
+
+    render(<MailReadingPane />);
+
+    expect(screen.getByRole("button", { name: /Edit draft/ })).toBeTruthy();
+  });
+
+  it("does NOT offer Edit draft for an ordinary received message", () => {
+    useMail.setState({ activeThread: makeThread([makeMessage()]) });
+
+    render(<MailReadingPane />);
+
+    expect(screen.queryByRole("button", { name: /Edit draft/ })).toBeNull();
+  });
+
+  it("clicking Edit draft re-opens the stored draft under its own id", () => {
+    const editDraft = vi.fn();
+    useMail.setState({ editDraft, activeThread: makeThread([makeDraft()]) });
+
+    render(<MailReadingPane />);
+    fireEvent.click(screen.getByRole("button", { name: /Edit draft/ }));
+
+    expect(editDraft).toHaveBeenCalledTimes(1);
+    expect(editDraft.mock.calls[0]![0]).toMatchObject({
+      draftId: "M_DRAFT",
+      accountId: "acc_1",
+      threadId: "t_1",
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+      htmlBody: "<p>still writing this</p>",
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [{ name: "Dan", email: "dan@example.com" }],
+      attachmentBlobIds: ["blob_1"],
+    });
+  });
+
+  it("Reply on a draft EDITS it instead of composing a duplicate", () => {
+    // The heart of the finding. `openComposer` with no `draftId` is a NEW message:
+    // autosave mints a second draft and the original is orphaned in Drafts.
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeThread([makeDraft()]),
+    });
+
+    render(<MailReadingPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^Reply$/ }));
+
+    expect(editDraft).toHaveBeenCalledTimes(1);
+    expect(editDraft.mock.calls[0]![0]).toMatchObject({ draftId: "M_DRAFT" });
+    expect(openComposer).not.toHaveBeenCalled();
+  });
+
+  it("Reply All on a draft edits it too", () => {
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeThread([makeDraft()]),
+    });
+
+    render(<MailReadingPane />);
+    fireEvent.click(screen.getByRole("button", { name: /Reply All/ }));
+
+    expect(editDraft).toHaveBeenCalledTimes(1);
+    expect(openComposer).not.toHaveBeenCalled();
+  });
+
+  it("Reply on a NON-draft still composes a fresh reply (regression guard)", () => {
+    // The other half of the fix: `isDraft` must not become a blanket switch that
+    // breaks replying to real incoming mail. A received message has no draft to
+    // edit, and routing it through `editDraft` would need a `draftId` that does
+    // not exist.
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeThread([makeMessage({ isDraft: false })]),
+    });
+
+    render(<MailReadingPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^Reply$/ }));
+
+    expect(openComposer).toHaveBeenCalledTimes(1);
+    expect(editDraft).not.toHaveBeenCalled();
+    expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
+  });
+});

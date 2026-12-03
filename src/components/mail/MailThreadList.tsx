@@ -3,7 +3,7 @@ import { Cloud, Paperclip, Search, Star, X } from "lucide-react";
 import { basenameOfPath } from "../../lib/paths";
 import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
 import type { EmailAddress, MailThreadSummary } from "../../lib/tauri";
-import { useMail } from "../../store/mail";
+import { useMail, draftSeedFromMessage } from "../../store/mail";
 import { useMailLinks } from "../../store/mailLinks";
 import { cn } from "../lib/utils";
 import { MenuPanel } from "../MenuPanel";
@@ -139,6 +139,13 @@ export default function MailThreadList() {
         const latest = active.messages[active.messages.length - 1];
         if (!latest) return;
         event.preventDefault();
+        // Same fork as the reading pane's Reply: a draft is continued, not answered.
+        // Without this the keyboard path — the normal way to move through a Drafts
+        // mailbox — kept minting a second draft per press.
+        if (latest.isDraft) {
+          state.editDraft(draftSeedFromMessage(latest));
+          return;
+        }
         const to =
           latest.replyTo.length > 0 ? latest.replyTo : latest.from;
         state.openComposer({

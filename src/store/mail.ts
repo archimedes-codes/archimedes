@@ -24,6 +24,7 @@ import {
   type MailAccountStatusPayload,
   type MailDraftReadyPayload,
   type MailIdentity,
+  type MailMessage,
   type MailMutation,
   type MailOutboxUpdatedPayload,
   type MailSettings,
@@ -43,6 +44,23 @@ export interface QueueSendParams {
   identityId: string;
   subject: string;
   toSummary: string;
+  /**
+   * Which account owns the draft. Optional and defaulted, because the composer
+   * already knows the account it is drafting on — but the outbox is NOT scoped that
+   * way: `mailListOutbox(null)` returns rows for every account, so a failed row can
+   * belong to an account the user has switched away from. Retrying such a row
+   * through the ACTIVE account would look the draft up in the wrong Fastmail
+   * account, so the retry names the row's own.
+   */
+  accountId?: string;
+  /**
+   * Leave an open composer alone. `queueSend` closes the composer because for the
+   * composer's own Send the message it was writing is now queued — but the outbox's
+   * Retry button is a second caller with a different situation: the user may have an
+   * UNRELATED draft open, and autosave is debounced by 1.2s, so closing the composer
+   * would discard unsaved work.
+   */
+  keepComposerOpen?: boolean;
 }
 
 export interface MailState {
@@ -97,6 +115,27 @@ export interface MailState {
   runSearch: (query: string, remote?: boolean) => Promise<void>;
   mutateSelected: (emailIds: string[], mutation: MailMutation) => Promise<void>;
   openComposer: (draft?: Partial<DraftInput>) => void;
+  /**
+   * Continue a draft that already exists on the server, in place.
+   *
+   * THE BUG THIS CLOSES. `openComposer` accepts a `draftId` and `handleSend`
+   * honours it, but no call site in the frontend ever passed one, so a draft found
+   * in the Drafts mailbox — or the draft behind a failed send — could not be
+   * resumed at all. Pressing Reply on it composed a NEW message, whose autosave
+   * minted a SECOND draft and orphaned the first: a user who closed the composer
+   * or restarted the app could never edit or send what they had saved.
+   *
+   * Passing the stored draft's own id is what makes this an EDIT rather than a
+   * duplicate: `jmap/mutate.rs` destroys `draft.draft_id` once the replacement is
+   * created, and it verifies the id really is a draft before destroying it.
+   *
+   * Routes THROUGH `openComposer` rather than setting `composerDraft` itself, so
+   * `composerSeed` bumps. Wave 3 made that counter the only thing the composer's
+   * re-sync effect treats as a draft switch, and this IS one: without the bump the
+   * boxes would keep showing whatever draft was open before while the store held
+   * this one.
+   */
+  editDraft: (seed: Partial<DraftInput> & { draftId: string }) => void;
   closeComposer: () => void;
   /**
    * Delete the server draft behind the open composer, then close it. Returns
@@ -150,6 +189,88 @@ function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
   const next = list.slice();
   next[idx] = item;
   return next;
+}
+
+/**
+ * The composer seed for a stored draft — the `MailMessage` → `DraftInput` mapping.
+ *
+ * Lives beside the store rather than in a component because three surfaces need
+ * it (the reading pane's Reply-on-a-draft, the thread list's `r` shortcut, and the
+ * outbox's Edit-draft recovery) and the field mapping is the part that must not
+ * drift: a wrong name here does not fail loudly, it silently seeds an empty
+ * composer.
+ *
+ * Four mappings are worth reading twice, because `MailMessage` and `DraftInput`
+ * are shaped differently on purpose (one is a fetched record, the other is a write
+ * payload):
+ *
+ *  - `draftId` ← `id`. `MailMessage.id` IS the JMAP `Email` id of the draft, and
+ *    it is the whole point of this function: passing it makes the next save
+ *    supersede this draft instead of minting a second one.
+ *  - `htmlBody` ← `htmlBodySanitized`. There is no raw HTML column — the sanitizer
+ *    runs at ingest and only its output is stored — so an edited draft re-saves the
+ *    sanitized body. That is the right direction for a round trip (it cannot
+ *    re-introduce what was stripped), and it is why this is a mapping and not a
+ *    copy.
+ *  - `inReplyTo` ← `inReplyTo[0]`. The record stores the header as a list (RFC 5322
+ *    allows several); the write payload takes one, matching the JMAP
+ *    `inReplyTo: [r]` the provider sends.
+ *  - `textBody` ← `textBody ?? ""`. `DraftInput.textBody` is a plain `string` and
+ *    the provider writes it straight into `bodyValues.t`, so a message with no text
+ *    part has to arrive as the empty string.
+ */
+export function draftSeedFromMessage(
+  message: MailMessage,
+): Partial<DraftInput> & { draftId: string } {
+  return {
+    draftId: message.id,
+    accountId: message.accountId,
+    threadId: message.threadId,
+    inReplyTo: message.inReplyTo[0] ?? null,
+    references: [...message.references],
+    to: [...message.to],
+    cc: [...message.cc],
+    bcc: [...message.bcc],
+    subject: message.subject,
+    textBody: message.textBody ?? "",
+    htmlBody: message.htmlBodySanitized,
+    attachmentBlobIds: message.attachments.map((att) => att.blobId),
+  };
+}
+
+/**
+ * The composer seed for the draft behind an OUTBOX row — the recovery path for a
+ * send that failed.
+ *
+ * An `OutboxEntry` is a queue row, not a message: it carries `subject`,
+ * `toSummary`, `identityId` and `draftEmailId` and no body at all. That is enough
+ * to recover the message, because the body was never lost — it is sitting in the
+ * draft the entry names. `draftEmailId` is the id `save_draft` returned before the
+ * send was queued, so `editDraft` re-opens exactly that draft and the user edits
+ * and re-sends the real message.
+ *
+ * `toSummary` is the one lossy field. It is a display string (`MailComposer` builds
+ * it by joining the addresses' emails with ", ", or writes the literal "recipients"
+ * when there were none), so the split recovers the addresses but not the display
+ * names. The "recipients" placeholder is filtered out rather than split: it is not
+ * an address, and seeding the To field with it would hand the user an undeliverable
+ * recipient on the retry they were just offered.
+ */
+export function draftSeedFromOutboxEntry(
+  entry: OutboxEntry,
+): Partial<DraftInput> & { draftId: string } {
+  const to = entry.toSummary
+    .split(",")
+    .map((raw) => raw.trim())
+    .filter((raw) => raw.length > 0 && raw !== "recipients")
+    .map((email) => ({ name: null, email }));
+  return {
+    draftId: entry.draftEmailId,
+    accountId: entry.accountId,
+    identityId: entry.identityId,
+    subject: entry.subject,
+    to,
+  };
 }
 
 /**
@@ -548,6 +669,15 @@ export const useMail = create<MailState>((set, get) => ({
 
   closeComposer: () => set({ composerDraft: null, draftAgentNotice: false }),
 
+  // A one-line delegation, deliberately. Every field rule — the identity default,
+  // the `draftAgentNotice: false`, and above all the `composerSeed` bump that makes
+  // this read to the composer as a new draft instead of an edit of the open one — is
+  // `openComposer`'s, and duplicating the `set` here would put a second copy of that
+  // contract in the file to drift.
+  editDraft: (seed) => {
+    get().openComposer(seed);
+  },
+
   // Discard = delete. `closeComposer` above is the KEEP half, and the X button in
   // the composer uses it; conflating the two is the bug this method exists to fix.
   //
@@ -598,16 +728,25 @@ export const useMail = create<MailState>((set, get) => ({
     }
   },
 
-  queueSend: async (params) => {
-    const accountId = get().composerDraft?.accountId || get().activeAccountId;
+  queueSend: async ({ keepComposerOpen = false, ...params }) => {
+    // The row's own account wins when it names one (see `QueueSendParams.accountId`);
+    // the composer/active account is the fallback the composer's own Send path uses,
+    // unchanged. Spread order matters: `accountId` is applied AFTER `params` so a
+    // caller that passed the key as `undefined` cannot overwrite the resolved value.
+    // `keepComposerOpen` is destructured off above so it never reaches the wire.
+    const accountId =
+      params.accountId ||
+      get().composerDraft?.accountId ||
+      get().activeAccountId;
     if (!accountId) return null;
     set({ error: null });
     try {
-      const entry = await mailQueueSend({ accountId, ...params });
+      const entry = await mailQueueSend({ ...params, accountId });
       set((state) => ({
         outbox: upsertById(state.outbox, entry),
-        composerDraft: null,
-        draftAgentNotice: false,
+        ...(keepComposerOpen
+          ? {}
+          : { composerDraft: null, draftAgentNotice: false }),
       }));
       return entry;
     } catch (err) {

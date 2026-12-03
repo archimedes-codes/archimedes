@@ -7,6 +7,7 @@ import {
   Forward,
   Mail,
   MailOpen,
+  Pencil,
   Reply,
   ReplyAll,
   ShieldCheck,
@@ -21,7 +22,7 @@ import {
   type MailAttachment,
   type MailMessage,
 } from "../../lib/tauri";
-import { useMail } from "../../store/mail";
+import { useMail, draftSeedFromMessage } from "../../store/mail";
 import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
@@ -244,6 +245,7 @@ export default function MailReadingPane() {
   const error = useMail((s) => s.error);
   const mutateSelected = useMail((s) => s.mutateSelected);
   const openComposer = useMail((s) => s.openComposer);
+  const editDraft = useMail((s) => s.editDraft);
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
@@ -293,9 +295,22 @@ export default function MailReadingPane() {
   const allMessageIds = messages.map((m) => m.id);
   const allSeen = messages.every((m) => m.isSeen);
   const latest = messages[messages.length - 1];
+  // A thread whose newest message is a draft IS a draft the user wrote, not a
+  // message they received. `MailMessage.isDraft` has been on the wire since the
+  // first commit and was read by nothing, which is why the Drafts mailbox looked
+  // exactly like the Inbox and offered Reply — the wrong verb for a message that
+  // already exists and just needs finishing.
+  const isDraftThread = Boolean(latest?.isDraft);
 
   const handleReply = (all: boolean) => {
     if (!latest) return;
+    // Reply on a draft means "keep writing it", not "answer it". Answering your own
+    // draft composed a SECOND message (`inReplyTo: draft.id`, no `draftId`), whose
+    // autosave minted a second draft and orphaned the first.
+    if (latest.isDraft) {
+      editDraft(draftSeedFromMessage(latest));
+      return;
+    }
     const to = latest.replyTo.length > 0 ? latest.replyTo : latest.from;
     const cc = all
       ? [...latest.to, ...latest.cc].filter(
@@ -383,6 +398,22 @@ export default function MailReadingPane() {
         </Button>
 
         <div className="mx-1 h-4 w-px bg-border" />
+
+        {isDraftThread ? (
+          // The draft is already on the server, so the affordance that matters is
+          // CONTINUING it. The Reply buttons below stay and delegate to the same
+          // action, so the shortcut a user reaches for by habit cannot duplicate.
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="mail-edit-draft"
+            onClick={() => latest && editDraft(draftSeedFromMessage(latest))}
+          >
+            <Pencil className="size-3.5" />
+            Edit draft
+          </Button>
+        ) : null}
 
         <Button
           type="button"
