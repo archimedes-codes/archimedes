@@ -19,6 +19,7 @@ pub mod commands;
 // place the crate's seams are named.
 pub use commands::key_focus::ProductionWorkerFactory;
 pub mod config;
+pub mod mail;
 pub mod navigation_guard;
 pub mod open;
 pub use agent::skills;

@@ -1,0 +1,492 @@
+//! Provider-agnostic Mail domain DTOs and settings.
+
+use serde::{Deserialize, Serialize};
+
+/// Supported mail provider backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderKind {
+    FastmailJmap,
+}
+
+/// Authentication mechanism for a connected mail account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthKind {
+    #[serde(rename = "oauth")]
+    OAuth,
+    ApiToken,
+}
+
+/// Current sync/health state of a connected mail account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountSyncStatus {
+    Idle,
+    Syncing,
+    Error,
+    AuthRequired,
+    TempLocked,
+}
+
+/// Write-only account status DTO returned over IPC — carries zero token or
+/// secret fields so credentials never cross to the WebView or Workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAccount {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub auth_kind: AuthKind,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub jmap_account_id: Option<String>,
+    pub status: AccountSyncStatus,
+    pub last_error: Option<String>,
+    pub last_synced_at: Option<i64>,
+    pub credential_backend: String,
+}
+
+/// Sender identity/alias belonging to a mail account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailIdentity {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub email: String,
+    pub reply_to: Vec<EmailAddress>,
+    pub text_signature: String,
+    pub html_signature: String,
+    pub may_delete: bool,
+}
+
+/// Provider-agnostic mailbox/folder descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mailbox {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub role: Option<String>,
+    pub sort_order: i64,
+    pub total_emails: u64,
+    pub unread_emails: u64,
+    pub total_threads: u64,
+    pub unread_threads: u64,
+}
+
+/// Deterministic header-based Smart Inbox bucket assigned on ingest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SmartCategory {
+    People,
+    Notifications,
+    Newsletters,
+    Invitations,
+}
+
+/// Parsed `Authentication-Results` verdicts for phishing inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthHeaderResult {
+    pub spf: Option<String>,
+    pub dkim: Option<String>,
+    pub dmarc: Option<String>,
+    pub raw: Option<String>,
+}
+
+/// RFC 5322 mailbox name + address pair.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailAddress {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+/// Attachment metadata for an email part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAttachment {
+    pub blob_id: String,
+    pub part_id: Option<String>,
+    pub name: Option<String>,
+    pub mime_type: String,
+    pub size: u64,
+    pub cid: Option<String>,
+    pub is_inline: bool,
+}
+
+/// Sanitized, locally persisted email message ready for UI rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailMessage {
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub mailbox_ids: Vec<String>,
+    pub from: Vec<EmailAddress>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub reply_to: Vec<EmailAddress>,
+    pub subject: String,
+    pub received_at: i64,
+    pub sent_at: Option<i64>,
+    pub preview: String,
+    pub text_body: Option<String>,
+    pub html_body_sanitized: Option<String>,
+    pub has_remote_images: bool,
+    pub is_seen: bool,
+    pub is_flagged: bool,
+    pub is_draft: bool,
+    pub smart_category: SmartCategory,
+    pub auth_results: Option<AuthHeaderResult>,
+    pub list_unsubscribe: Option<String>,
+    pub attachments: Vec<MailAttachment>,
+}
+
+/// Thread list row summary for the Mail thread list pane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailThreadSummary {
+    pub id: String,
+    pub account_id: String,
+    pub subject: String,
+    pub snippet: String,
+    pub participants: Vec<EmailAddress>,
+    pub last_received_at: i64,
+    pub message_count: u32,
+    pub unread_count: u32,
+    pub is_flagged: bool,
+    pub has_attachments: bool,
+    pub smart_category: SmartCategory,
+    pub mailbox_ids: Vec<String>,
+    pub space_links: Vec<MailSpaceLink>,
+}
+
+/// Full thread detail returned when opening a conversation in the reading pane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailThreadDetail {
+    pub summary: MailThreadSummary,
+    pub messages: Vec<MailMessage>,
+}
+
+/// Input payload for creating or updating a server draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInput {
+    pub draft_id: Option<String>,
+    pub account_id: String,
+    pub identity_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    pub thread_id: Option<String>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub subject: String,
+    pub text_body: String,
+    pub html_body: Option<String>,
+    pub attachment_blob_ids: Vec<String>,
+}
+
+/// State of a crash-safe SQLite Outbox entry (Undo Send / submission queue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutboxStatus {
+    Queued,
+    Sending,
+    Sent,
+    Cancelled,
+    Failed,
+}
+
+/// Persistent outbox item powering crash-safe Undo Send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxEntry {
+    pub id: String,
+    pub account_id: String,
+    pub draft_email_id: String,
+    pub identity_id: String,
+    pub subject: String,
+    pub to_summary: String,
+    pub send_at_ms: i64,
+    pub status: OutboxStatus,
+    pub attempts: i64,
+    pub last_error: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// Reversible mutation applied to one or more emails.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MailMutation {
+    MarkSeen {
+        seen: bool,
+    },
+    SetFlagged {
+        flagged: bool,
+    },
+    Archive,
+    MoveToMailbox {
+        #[serde(rename = "mailboxId")]
+        mailbox_id: String,
+    },
+    Trash,
+}
+
+/// Lifecycle state of a Space Link tying a Mail thread to a Space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MailSpaceLinkState {
+    Suggested,
+    Confirmed,
+    Dismissed,
+}
+
+/// Provenance of a Space Link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MailSpaceLinkSource {
+    Rule,
+    Heuristic,
+    Agent,
+    Manual,
+}
+
+/// Association between a Mail thread and a coding Space (and optional Task).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailSpaceLink {
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub space_path: String,
+    pub task_id: Option<String>,
+    pub state: MailSpaceLinkState,
+    pub source: MailSpaceLinkSource,
+    pub reason: String,
+    pub confidence: f32,
+    pub updated_at_ms: i64,
+}
+
+/// User-defined matching rule that maps incoming mail to a Space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceMailRule {
+    pub id: String,
+    pub space_path: String,
+    pub pattern_type: String,
+    pub pattern: String,
+    pub created_at_ms: i64,
+}
+
+const DEFAULT_UNDO_SEND_SECS: u32 = 8;
+const DEFAULT_SYNC_DAYS: u32 = 90;
+const DEFAULT_MAX_BOOTSTRAP_THREADS: u32 = 500;
+const DEFAULT_BLOB_CACHE_MB: u32 = 256;
+
+fn default_undo_send_secs() -> u32 {
+    DEFAULT_UNDO_SEND_SECS
+}
+
+fn default_sync_days() -> u32 {
+    DEFAULT_SYNC_DAYS
+}
+
+fn default_max_bootstrap_threads() -> u32 {
+    DEFAULT_MAX_BOOTSTRAP_THREADS
+}
+
+fn default_blob_cache_mb() -> u32 {
+    DEFAULT_BLOB_CACHE_MB
+}
+
+/// User-configurable mail behavior and local cache bounds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailSettings {
+    #[serde(default = "default_undo_send_secs")]
+    pub undo_send_secs: u32,
+    #[serde(default)]
+    pub translation_model: Option<String>,
+    #[serde(default = "default_sync_days")]
+    pub sync_days: u32,
+    #[serde(default = "default_max_bootstrap_threads")]
+    pub max_bootstrap_threads: u32,
+    #[serde(default = "default_blob_cache_mb")]
+    pub blob_cache_mb: u32,
+}
+
+impl Default for MailSettings {
+    fn default() -> Self {
+        Self {
+            undo_send_secs: DEFAULT_UNDO_SEND_SECS,
+            translation_model: None,
+            sync_days: DEFAULT_SYNC_DAYS,
+            max_bootstrap_threads: DEFAULT_MAX_BOOTSTRAP_THREADS,
+            blob_cache_mb: DEFAULT_BLOB_CACHE_MB,
+        }
+    }
+}
+
+/// Feature capability flags advertised by a [`crate::mail::provider::MailProvider`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCapabilities {
+    pub server_threads: bool,
+    pub delta_sync: bool,
+    pub push_events: bool,
+    pub search_snippets: bool,
+    pub identities: bool,
+    pub can_submit: bool,
+    pub batch_mutations: bool,
+}
+
+/// Account metadata discovered during initial provider handshake.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredAccount {
+    pub jmap_account_id: String,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub identities: Vec<MailIdentity>,
+    pub capabilities: ProviderCapabilities,
+}
+
+/// Unsanitized message payload returned by a `MailProvider` prior to local
+/// HTML sanitization, Smart Inbox classification, and `mail.db` persistence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawMailMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub mailbox_ids: Vec<String>,
+    pub from: Vec<EmailAddress>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub reply_to: Vec<EmailAddress>,
+    pub subject: String,
+    pub received_at: i64,
+    pub sent_at: Option<i64>,
+    pub preview: String,
+    pub text_body: Option<String>,
+    pub html_body_raw: Option<String>,
+    pub is_seen: bool,
+    pub is_flagged: bool,
+    pub is_draft: bool,
+    pub auth_results_header: Option<String>,
+    pub list_unsubscribe: Option<String>,
+    pub list_id: Option<String>,
+    pub precedence: Option<String>,
+    pub auto_submitted: Option<String>,
+    pub message_id: Option<String>,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    pub has_calendar_part: bool,
+    pub attachments: Vec<MailAttachment>,
+}
+
+/// Single remote search hit returned by a provider's search endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub email_id: String,
+    pub thread_id: String,
+    pub subject_snippet: Option<String>,
+    pub preview_snippet: Option<String>,
+}
+
+/// Identifier pair returned after saving a draft on the provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDraft {
+    pub draft_email_id: String,
+    pub thread_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mail_settings_default_matches_plan_bounds() {
+        let defaults = MailSettings::default();
+        assert_eq!(defaults.undo_send_secs, 8);
+        assert_eq!(defaults.translation_model, None);
+        assert_eq!(defaults.sync_days, 90);
+        assert_eq!(defaults.max_bootstrap_threads, 500);
+        assert_eq!(defaults.blob_cache_mb, 256);
+
+        let value = serde_json::to_value(&defaults).expect("serialize MailSettings");
+        assert_eq!(value["undoSendSecs"], 8);
+        assert!(value["translationModel"].is_null());
+        assert_eq!(value["syncDays"], 90);
+        assert_eq!(value["maxBootstrapThreads"], 500);
+        assert_eq!(value["blobCacheMb"], 256);
+
+        let from_empty: MailSettings =
+            serde_json::from_str("{}").expect("empty object deserializes with defaults");
+        assert_eq!(from_empty, defaults);
+    }
+
+    #[test]
+    fn mail_account_dto_uses_camel_case_and_exposes_zero_secret_fields() {
+        let account = MailAccount {
+            id: "acc_1".into(),
+            provider: ProviderKind::FastmailJmap,
+            auth_kind: AuthKind::OAuth,
+            email: "alice@fastmail.com".into(),
+            display_name: Some("Alice".into()),
+            jmap_account_id: Some("u1234".into()),
+            status: AccountSyncStatus::Idle,
+            last_error: None,
+            last_synced_at: Some(1_700_000_000_000),
+            credential_backend: "keyring".into(),
+        };
+
+        let value = serde_json::to_value(&account).expect("serialize MailAccount");
+        let obj = value.as_object().expect("MailAccount must be JSON object");
+
+        assert_eq!(value["provider"], "fastmailJmap");
+        assert_eq!(value["authKind"], "oauth");
+        assert_eq!(value["displayName"], "Alice");
+        assert_eq!(value["jmapAccountId"], "u1234");
+        assert_eq!(value["status"], "idle");
+        assert_eq!(value["lastSyncedAt"], 1_700_000_000_000i64);
+        assert_eq!(value["credentialBackend"], "keyring");
+
+        for forbidden in [
+            "token",
+            "accessToken",
+            "refreshToken",
+            "apiToken",
+            "secret",
+            "password",
+            "credential",
+        ] {
+            assert!(
+                !obj.contains_key(forbidden),
+                "MailAccount must never expose secret key `{forbidden}`"
+            );
+        }
+    }
+
+    #[test]
+    fn mail_mutation_serializes_with_camel_case_tag_and_fields() {
+        let mv = MailMutation::MoveToMailbox {
+            mailbox_id: "mb_archive".into(),
+        };
+        let value = serde_json::to_value(&mv).expect("serialize MailMutation");
+        assert_eq!(value["kind"], "moveToMailbox");
+        assert_eq!(value["mailboxId"], "mb_archive");
+
+        let roundtrip: MailMutation =
+            serde_json::from_value(value).expect("deserialize MailMutation");
+        assert_eq!(roundtrip, mv);
+    }
+}
