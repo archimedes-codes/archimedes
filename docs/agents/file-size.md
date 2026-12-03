@@ -18,7 +18,10 @@ one.
 | **raw LOC** | `wc -l`, everything | what a human eyeballs in an editor |
 
 Code lines run **~62–71 %** of raw LOC on this repo's large files, so the two
-disagree by a third or more:
+disagree by a third or more (all three rows below are `94af00d1`'s, stamped
+2026-12-03 — they reproduce exactly there with the two commands named under
+`## The bands, measured at `94af00d1``; at `11109433` the first row reads
+raw 2330 / code 1307):
 
 ```
 src-tauri/src/agent/session/router.rs     raw 2384   code 1471   (62 %)
@@ -29,7 +32,23 @@ src/store/sessions.test.ts                raw 7451   code 5543   (74 %)
 So **"800 lines" is ambiguous by ~350 lines.** Every threshold in this repo is
 **code lines**. When a human states a size in raw LOC, convert before acting.
 
-## The bands, measured at this commit
+## The bands, measured at `94af00d1`
+
+**Stamped 2026-12-03, not re-measured.** Every figure in this section — the 584
+files, all eight band cells, and the three raw-LOC counts below — reproduces at
+`94af00d1` (PR #215's squash on `main`, whose head was `2fb9a2a7`), and it is
+that commit, not this one, that they describe. The instrument is
+`scripts/check-file-size.sh`'s `code_lines` classifier run over
+`git ls-files -z -- src-tauri/src src-tauri/tests src` (extension-filtered to
+`.rs`/`.ts`/`.tsx`, classified by `classify_file`); raw `wc -l` on these same files
+runs **a median 44 % larger** — measured 2026-12-03 across the 62 files at or above
+600 code lines at `94af00d1`, where the spread is wide (6 % to 122 %), so treat
+"raw is 40–60 % bigger" as a rule of thumb and the ~62–71 % code-division ratio
+recorded in `## Two instruments, and they are not interchangeable` as the figure to
+convert with. The same stamp lives in
+the script today at `scripts/check-file-size.sh:89`, which names the PR head
+`2fb9a2a7`; `94af00d1` is the `main`-reachable squash, and a branch-local hash is
+not a citation anchor (ADR 0125 §2), so this file cites the squash.
 
 584 source files (`src`, `src-tauri/src`, `src-tauri/tests`; `.rs`, `.ts`,
 `.tsx`), split by whether the path is a test source:
@@ -42,7 +61,8 @@ So **"800 lines" is ambiguous by ~350 lines.** Every threshold in this repo is
 | ≥ 1000 | 8 | 19 |
 
 In **raw** LOC the same tree reads ≥ 600: 117 files, ≥ 800: 75 files,
-≥ 1000: 54 files. The production/test skew is the point: **the long tail is
+≥ 1000: 54 files (also `94af00d1`'s; the same instrument at `11109433` reads 154 / 98 /
+76). The production/test skew is the point: **the long tail is
 overwhelmingly test sources**, which is why the test class is governed where it
 lives rather than excluded (ADR 0112).
 
@@ -82,9 +102,31 @@ Fix density by size band is **non-monotonic**: the 600–1000 band is the worst 
 and relative churn is **r = 0.057**. **0** defects in the `docs/features/*-known-gaps.md`
 set and **0** audit findings attribute a defect to file length.
 
+**Stamped 2026-12-03 — the base of that `r` and of the two fix-density figures above.**
+They come from `docs/research/production-godfile-census-and-the-size-metric.md`, whose
+own base is `4c06b1de` — **and `4c06b1de` is off-`main`**: it is reachable only via
+`refs/remotes/ghpull/202`, whose tip is `18347688` and whose parent is `4c06b1de`. The
+durable `main`-reachable anchor for that tree is **`b19dfe2e`** (PR #202's squash), so
+cite `b19dfe2e` and name `4c06b1de` only as the census's own base, off-`main`. Four
+definitions are required before the figure reproduces, and the census states none of them:
+
+- **file set** — the census's two walks, minus `/tests?/` and `.test.`;
+- **n = 111** — files at **pre-`#[cfg(test)]` raw** ≥ 200 lines (full raw ≥ 200 gives 117,
+  which is the wrong set);
+- **size variable** — **pre-`#[cfg(test)]` raw**, *not* code lines;
+- **churn** — Σ(added+removed) from a **pathspec-limited** `git log --numstat <rev> -- <path>`.
+
+A later pass measured **+0.040** with the same instrument at `f343d98a` (2026-12-02, that
+pass's own measurement, dated); **the conclusion — relative churn is noise — survives and
+strengthens**. **This pass did not re-derive the r series at all**: the census ships no
+re-runnable churn command, so there is nothing here to re-run, and that gap is stated
+rather than papered over. `r = 0.820` (size ~ *absolute* churn) is a table row of the
+census at its `:505` and is deliberately **not** restated here.
+
 This is why the split trigger is still a **subject boundary**, never a line
 count, and why `errors.rs` (1,135 code lines whole-file, of which **497 are
-production** and the rest its inline test module) was deliberately **not** split:
+production** and the rest its inline test module — both figures `94af00d1`'s,
+stamped 2026-12-03; at `11109433` it is 1,086 whole-file with 448 production) was deliberately **not** split:
 a coordinated move bought nothing measurable. Splitting for size alone, with no
 subject to separate, trades a real cost for a hypothetical one.
 
@@ -98,7 +140,13 @@ threshold and ledger:
 | production | 800 | 700 | `scripts/file-size-baseline.txt` |
 | test | 1,000 | 1,000 | `scripts/file-size-baseline-test.txt` |
 
-Ledger contents at this commit: **10** production entries, **19** test entries. A
+Ledger contents as measured at `94af00d1`: **10** production entries, **19** test
+entries (`grep -cE '^[0-9]+' scripts/file-size-baseline.txt` → 10 and the same
+over `scripts/file-size-baseline-test.txt` → 19 at that commit; they reproduce
+there digit-for-digit). **The ledger's authoritative current contents are
+whatever `bash scripts/check-file-size.sh --update` produces, and this file
+deliberately does not restate them** — a restated count is stale within days,
+which is the whole defect this section documents. A
 baselined file may not grow by even **one** code line — a rise is a `--update`
 diff a reviewer sees, never a threshold someone edits. Run it and it prints one
 positive line **per class**; check both.
@@ -106,20 +154,42 @@ positive line **per class**; check both.
 Two deliberate asymmetries, both recorded in the script's own comments:
 
 - The test class is seeded at **1,000, not 700**, so 19 test files are ledgered
-  at once instead of 36. The test-class *gate* is what closes the relocation
+  at once instead of 36 (both figures are `94af00d1`'s, stamped 2026-12-03: the
+  test ledger holds 19 entries there and 36 test-class files sit at or above 700
+  code lines; at `11109433` that second figure is 47). The test-class *gate* is what closes the relocation
   dodge — a file cannot shed lines into its own inline test module to shrink.
-- Four production files sit in the 700–1,000 band (`provider_auth/refresh.rs`
-  866, `commands/update.rs` 734, `scene.ts` 729, `palettes/everforest.ts` 707)
-  and are **not exempt** — ordinary logic is what a ratchet is for. Under the
-  800 gate, `refresh.rs` is the one of those four that crosses, and it stands on
-  its ledger entry rather than an exemption.
+- **Five production files sit in the 700–1,000 band and are not exempt** —
+  `provider_auth/refresh.rs` 866, `commands/skill_remotes.rs` 797,
+  `chat/MessageList.tsx` 771, `commands/tasks.rs` 735, `storage/db/mod.rs` 730 —
+  measured at `11109433` (2026-12-03) with the predicate stated here: production
+  files with **700 ≤ code_lines ≤ 999** under the guard's own classifier,
+  **minus** the members of `exemption_table()`
+  (`scripts/check-file-size.sh:344-350`). Ordinary logic is what a ratchet is for.
+  **Separately, two exempt files also sit in that range** — `scene.ts` 729 and
+  `palettes/everforest.ts` 707 — and they **are** exempt, each for its own
+  documented reason (no automated check can see a broken split in `scene.ts`; the
+  published-hex tables in `everforest.ts` cannot be edited down without changing a
+  shipped colour). An earlier version of this bullet called all four of the then-listed
+  files "not exempt", which asserted the opposite of the script, and it listed
+  `commands/update.rs` at 734 — that file is **633** code lines at `11109433`, left the band
+  entirely (it crossed below the 700 seed at `4fa1a9f3`) and its ledger row was since
+  dropped in `92822352`. Under the 800 gate, `refresh.rs` is the only one of those five
+  that crosses, and it stands on its ledger entry rather than an exemption.
 
 ## The in-repo worked example of a good split
 
 `src-tauri/src/storage/db/` — one file into a directory, shipped as **PR #215**.
-Re-measured at this HEAD with the ratchet's own classifier (these figures were
-stale here — see `## What reopens a declined file` for why a stale figure in a
-governance doc is the failure mode, not just a typo):
+This snapshot was written at `6ca62433` and **it is that commit's snapshot** — it
+reproduces exactly there under the ratchet's own classifier, and it must **not** be
+attributed to `94af00d1`, which is the *split* commit whose figures differ by up to
+261 lines (`mod.rs` is 479 there). Two of the nine have since moved underneath it:
+re-measured at `11109433` (2026-12-03) **`mod.rs` is 730** — the ledger row agrees
+(`grep -n 'storage/db/mod.rs' scripts/file-size-baseline.txt` → `19:730`), so that
+lag is closed — and **`board.rs` is 231**, having drifted 226 → 231 in `2f69f4d2`.
+The other seven (`stages.rs` 336, `rows.rs` 297, `tasks.rs` 221, `sessions.rs` 201,
+`messages.rs` 155, `artifacts.rs` 117, `seams.rs` 92) are still exact. Both numbers
+are named rather than silently rewritten, because a governance figure that changes
+without a trace is the failure mode this file keeps documenting:
 
 ```
 mod.rs 740   stages.rs 336   rows.rs 297   board.rs 226   tasks.rs 221
@@ -167,7 +237,19 @@ what distinguishes a ratchet from a hard limit.
 dodge it closes, not by a size opinion: at 2,000, moving a 1,680-line inline
 `#[cfg(test)]` region into `agent/session/tests/` would drop the file under one
 gate and put the region under a gate it could never reach — a free pass on both
-sides. At 1,000 relocation is a wash, so the only way down is to split by
+sides. The file that region lives in is **`agent/session/naming.rs`**, not
+`agent/session/mod.rs`, which an earlier version of this sentence implied:
+measured at `11109433` (2026-12-03) and again at `94af00d1`, `mod.rs` carries only
+a **2-code-line** `mod tests;` shell — its `#[cfg(test)]` sits at line **3328 of
+3329** at `11109433` (3242 of 3243 at `94af00d1`) — because its test children
+were already split out per ADR 0113. Walking every `#[cfg(test)]` in the governed
+pathspec, the **unique** inline region of 1,680 code lines is
+`agent/session/naming.rs:560` (2,007 code lines total = 327 production + 1,680
+inline, matching ADR 0112 `:36`); the next largest is `config.rs` at 1,024.
+`scripts/check-file-size.sh:237-241` already names `naming.rs` and its 327
+correctly. **The argument is sound and only the file name was wrong; why the
+sentence named `mod.rs` is unresolved and no cause is invented for it.** At 1,000
+relocation is a wash, so the only way down is to split by
 subject. The two classes having **different** gates is now itself load-bearing,
 and the harness's test-class fixtures are what pin it: they still plant 1,001-line
 test files and assert the refusal names `gate 1000`.
@@ -195,10 +277,27 @@ the kind that come back:**
    a no-op on disk, so this is a manual step.
 
 **Teeth were proven, not assumed** (AGENTS.md: a pin that passes on the broken
-thing is worse than no pin). With `HARD_GATE` reverted to 1,000, the harness
-fails **6** assertions — the over-gate case, its gate-number and re-measure
-hints, the no-inline-region message, and both exemption halves. With 800 in
-place: all pass, and the real-tree run is green.
+thing is worse than no pin). Re-measured 2026-12-03 at `11109433` in a throwaway
+tree (`git archive HEAD`, `git init`, then `sed 's/^HARD_GATE=800 /HARD_GATE=1000 /'
+scripts/check-file-size.sh` with `TEST_HARD_GATE=1000` left untouched), the revert
+fails **exactly 7** assertions, not the 6 this file used to claim:
+
+1. `a file over 800 code lines with no baseline entry exits 1` — the over-gate case;
+2. `and the gate it crossed` — the gate-number hint;
+3. `and the command to re-measure the file` — the re-measure hint;
+4. `an inline #[cfg(test)] mod tests counts toward the file` — **case 13**, the
+   discriminator described in trap 2 above, which is the assertion the old list
+   omitted entirely;
+5. `a production file with no inline #[cfg(test)] region is refused`;
+6. `and its message is the original sentence, unchanged` — case 13d's half;
+7. `an exempt file still cannot cross the hard 800 gate` — case 14's over-gate half.
+
+**"Both exemption halves" was the other error in the old list**: with the gate back at
+1,000, the exempt-file case's *other* assertions still pass — 750 is legal under either
+gate, and "over 700 is not seeded" is a seed-threshold claim, not a gate claim — so
+exactly **one** exemption assertion falls, not two. **With 800 in place the run is
+green** (same throwaway tree, no `sed`: exit 0, `all checks passed`), so this clause,
+unlike the count above it, is now true rather than merely intended.
 
 ## What reopens a declined file
 
@@ -207,16 +306,47 @@ a *re-look*, none of them ever gates a split. `docs/decisions/0123-user-supplied
 owns this shape, and it is the shape this section copies.
 
 State the premise precisely, because a reader who checks it will otherwise
-conclude it is wrong. The keyword grep is **not** empty: over `docs/decisions/`
-`grep -rn -iE 'revisit|re-?open|exit condition|review trigger'` returns **51 hits
-across 35 files**, almost all unrelated prose. The narrow claim is the true one —
+conclude it is wrong. The keyword grep is **not** empty: scoped to `docs/decisions/`,
+`grep -rn -iE 'revisit|re-?open|exit condition|review trigger' docs/decisions` returns
+**54 hits across 36 files** (measured 2026-12-03 at `11109433`, before this pass's own
+append to ADR 0113), almost all unrelated prose. **The scope is load-bearing**: the
+whole-tree form of the same grep over tracked files returned **342 hits across 135
+files** at the same commit, and that figure moves with any prose edit anywhere in the
+repo — which is exactly why an unstated scope makes a number like this unfalsifiable
+and why only the `docs/decisions/` pair is stamped here. The narrow claim is the true one —
 the *heading* `## What would reopen` occurs **exactly once** repo-wide, at
-ADR 0123 — this section is the repo's second reopen heading and the first in a
-size-governance doc — and reopen language appears **zero** times in the
-size-governance set this file belongs to
+ADR 0123 (`git grep -n '^## What would reopen'` → `0123:89`; re-verified 2026-12-03) —
+this section is the repo's second reopen heading and the first in a
+size-governance doc.
+
+**The claim that reopen language appears zero times in the size-governance set is
+retired, not repaired** (2026-12-03). It used to read "the same grep exits **1**,
+measured before this section was added", over the set
 (`docs/agents/file-size.md`, `census.md`, `test-counts-and-splits.md`,
-`repo-gotchas.md`, `AGENTS.md`, `scripts/check-file-size.sh` and both ledgers:
-the same grep exits **1**, measured before this section was added). What size governance has instead runs the other way:
+`repo-gotchas.md`, `AGENTS.md`, `scripts/check-file-size.sh` and both ledgers). Three
+spellings of it were run at `11109433`, and every exit code below is one that was
+observed, not inferred:
+
+- **as printed, with no path operand** — exits **0**. Without paths the grep recurses
+  `.git/`, `node_modules/` and `target/`, so it is a property of whatever happens to be
+  on disk; no hit count is recorded for this spelling because none is reproducible.
+- **with the prose list spliced in as bare names** — exits **2**, because three of the
+  named paths (`census.md`, `test-counts-and-splits.md`, `repo-gotchas.md`) do not
+  resolve as bare names from the repo root.
+- **with every path corrected** — exits **0**, with **11** hits: **9** in
+  `docs/agents/file-size.md` itself, **1** at `docs/agents/repo-gotchas.md:32`, **1** in
+  `docs/research/production-godfile-census-and-the-size-metric.md`.
+
+So correcting the paths makes the claim worse, not true, and it has therefore been
+withdrawn rather than fixed. Two traps in the prose are worth naming: `census.md` there
+means the **research** census, while `docs/agents/census.md` is a different file that
+contributes **0** hits — a reader who "fixes" the path to the `docs/agents/` sibling
+counts 10, not 11. And the clause was honestly true on the day it was written: at
+`6ca62433^`, the commit before the section that added it, the corrected-paths grep
+exits **1** with **zero** hits — but only under the `docs/agents/census.md` reading;
+reading it as the research census gives exit 0 with one hit at that commit too, from a
+file name containing the token. It is recorded here as dated history with its base, not
+as a present-tense guarantee. What size governance has instead runs the other way:
 a ledger entry is *"grandfathered, may not grow"* (`## The gate moved to 800 —
 and what that cost`) and is never revisited. The repo already knows the section
 shape it wants — `## What refutes this` occurs four times (`0079:72`, `0080:188`,
@@ -267,7 +397,15 @@ shape it wants — `## What refutes this` occurs four times (`0079:72`, `0080:18
    larger than the ratchet's classifier: on `commands/tasks.rs` it is **1,973 raw
    against 721 code lines** — code is **37 %** of raw here, below the ~62–71 %
    band this file records in
-   `## Two instruments, and they are not interchangeable`. A decline argued from
+   `## Two instruments, and they are not interchangeable`. **Stamped 2026-12-03:
+   that triple is `6ca62433`'s** (721 code, ledger `18:721` — both reproduce there
+   exactly). Re-read at `11109433` with the same two commands the file names —
+   `grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/commands/tasks.rs` →
+   **735** code, `wc -l < src-tauri/src/commands/tasks.rs` → **2048** raw, so code
+   is **35.9 %** of raw — and its ledger row is now **`18:735`**
+   (`grep -n 'commands/tasks.rs' scripts/file-size-baseline.txt`), the row number
+   having moved only because rows were inserted above it. The point of the example
+   is the instrument, not the number, and the number is now dated. A decline argued from
    a raw number ("the biggest raw number in the tree") is a claim made in an
    instrument the gate does not use, and it is refuted by switching instruments,
    which is not a finding about the file.
@@ -303,8 +441,52 @@ corrected; the correction of the rest is a separate sweep, and a reader should n
 mistake a partial fix for a finished one. Still wrong above, with the measured
 value beside each as a head start:
 
+**Stamped 2026-12-03: every figure in the three bullets below is `6ca62433`'s**, and
+all of them reproduce exactly at that commit — the 698 files, the 375/323 split, all
+eight band cells, and the 13/18 ledger counts. They are quoted as that commit's
+measurement, not as this tree's, which is the same rule this section argues for.
+Re-measured at `11109433` (2026-12-03) with the guard's **own** class rule — a file
+is test only if its path matches `(^|/)tests/` (plural) or `\.test\.` — the tree is
+**748 files = 407 production + 341 test**, and the bands read **≥600: 20/64**,
+**≥700: 15/47**, **≥800: 9/41**, **≥1000: 8/18**; the ledger is **13** production /
+**18** test, so that one pair has since become true again. Two measurement traps,
+both measured: `src/test/` is **production** to the guard, so a `tests?/` regex
+(with the `s` optional) misreads eight small `src/test/` files as test and reports
+**399/349** instead; and `grep -c` prints `0` *and exits 1* on a no-match file, a
+status the guard absorbs (`code_lines`) — a mirror that does not absorbs it loses one
+production file and reports 406.
+
 - `:34` — *"584 source files"*; measured **698** (375 production + 323 test).
 - `:39-42` — the bands table; measured **≥600: 17 prod / 64 test**, **≥700:
   13 / 47**, **≥800: 9 / 40**, **≥1000: 8 / 18**.
 - `:101` — *"10 production entries, 19 test entries"*; measured **13** production
   and **18** test ledger entries.
+
+## Two questions this closes so they are not re-raised
+
+Recorded 2026-12-03, each with the commit that closed it, so nobody spends a card on
+either. Neither is a standing condition to watch; both are settled.
+
+1. **The `--update` ledger-drift "human decision" no longer has a subject.** The
+   question was whether a rise in a declined file's ledger number owed a reviewer's
+   written decision. It does not, because the files it was about have left the ledger
+   on their own: `commands/update.rs` is **633** code lines and `src/store/tasks.ts`
+   is **654**, both **under** the 700 seed, and `git show 92822352 --
+   scripts/file-size-baseline.txt` shows both rows being dropped in that commit's own
+   diff (`-734  src-tauri/src/commands/update.rs`, `-710  src/store/tasks.ts`).
+   Verified at `11109433`: neither path has a ledger row today
+   (`grep -n 'commands/update.rs\|store/tasks.ts' scripts/file-size-baseline.txt`
+   exits 1). **What would change this verdict:** either file crossing 700 code lines
+   again, which would put it back in the ledger and revive the question with a real
+   subject attached.
+2. **The census correlation reproducibility question is closed: it reproduces.** The
+   report that it did not compared the census's **absolute-churn** row (`0.820`)
+   against a **commit-count** correlation (`0.486`) — different quantities, so the
+   disagreement was the comparison, not the census. `0.486` is not absolute churn at
+   all. Measured at the census's own base, `0.820` and `0.057` both reproduce to three
+   decimal places; see
+   `docs/research/docs-hygiene-consolidation-seven-cards-re-measured-at-head.md`,
+   whose four-definition table is what `## The defect data — do not re-litigate it`
+   now carries. **What would change this verdict:** a re-derivation that names those
+   four definitions and lands elsewhere — which is why they are written out there
+   rather than assumed.

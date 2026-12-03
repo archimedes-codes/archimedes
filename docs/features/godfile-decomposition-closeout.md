@@ -196,8 +196,18 @@ mechanical reason, not a deferral for lack of time.
   evidence: `docs/research/taskdetaildialog-artifact-guard-ownership.md`. The entry is KEPT, not deleted —
   the useful fact is that this decline reason was wrong), **`storage/batching.rs`** (57% of it is the
   prose arguing a lock ordering — the comment-only share, re-measured 57.3%; see below).
-  `ChatStream.tsx` and `SpaceTabs.tsx` were already DONE by issue #135 — see
-  `docs/features/chatstream-decomposition-closeout.md`, the precedent this work copied.
+  `ChatStream.tsx` was already DONE by issue #135 — see
+  `docs/features/chatstream-decomposition-closeout.md`, the precedent this work copied
+  (`git show dd7ed4fb --numstat` prints `198  1041` for `ChatStream.tsx`, plus two new
+  test children at 709 and 1,845 lines). **`SpaceTabs.tsx` was not, and an earlier
+  version of this sentence claimed it was.** Measured in that same commit,
+  `dd7ed4fb` prints `2  2` for `src/components/SpaceTabs.tsx` and `1  1` for its test —
+  a two-line touch, not a split — and
+  `docs/features/chatstream-decomposition-closeout.md` mentions `SpaceTabs` **zero
+  times** (`grep -c SpaceTabs` → 0). `SpaceTabs.tsx` is **700 raw / 209 code lines** at
+  `73b0bdd4` (680 raw / 189 code at `dd7ed4fb`), so there is **no governance
+  consequence**: 209 is far under the 700 seed and the file was never a candidate. The
+  claim is deleted so nobody re-claims it.
 - **Exempt from the ratchet, by allowlist:** `archimedes-film/scene.ts` and `palettes/everforest.ts`
   only. The recorded reason for `scene.ts` matters — its inherited excuse ("it is a data table") is
   **false**, it is 729 lines of graphics engine; the true reason is that the only check that would
