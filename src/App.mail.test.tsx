@@ -49,6 +49,30 @@ vi.mock("./lib/tauri", async () => {
     attentionArm: ok(undefined),
     attentionDisarm: ok(undefined),
     externalOpen: ok(undefined),
+    mailListAccounts: ok([]),
+    mailListIdentities: ok([]),
+    mailGetSettings: ok({
+      undoSendSecs: 8,
+      translationModel: null,
+      syncDays: 90,
+      maxBootstrapThreads: 500,
+      blobCacheMb: 256,
+    }),
+    mailListMailboxes: ok([]),
+    mailListThreads: ok([]),
+    mailGetThread: ok(null),
+    mailSearch: ok([]),
+    mailMutateMessages: ok(undefined),
+    mailSaveDraft: ok({ draftEmailId: "d1", threadId: "t1" }),
+    mailQueueSend: ok(null),
+    mailCancelSend: ok(true),
+    mailListOutbox: ok([]),
+    mailSyncNow: ok(undefined),
+    mailDownloadAttachment: ok({ filePath: "/tmp/a", bytes: [] }),
+    listenMailSyncUpdated: ok(() => {}),
+    listenMailAccountStatus: ok(() => {}),
+    listenMailOutboxUpdated: ok(() => {}),
+    listenMailDraftReady: ok(() => {}),
     getWindowState: ok({
       isTiled: false,
       isMaximized: false,
@@ -73,7 +97,16 @@ vi.mock("@tauri-apps/api/window", () => ({
   currentMonitor: vi.fn().mockResolvedValue(null),
 }));
 
+import {
+  listenMailAccountStatus,
+  listenMailDraftReady,
+  listenMailOutboxUpdated,
+  listenMailSyncUpdated,
+  mailListAccounts,
+} from "./lib/tauri";
+
 beforeEach(() => {
+  vi.clearAllMocks();
   resetStores();
   resetModuleFlags();
   setAttentionFocusRequest(null);
@@ -111,17 +144,28 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
       });
     });
 
-    // Starts in Spaces mode.
+    // Starts in Spaces mode — Mail IPC/listeners must NOT run on boot.
     expect(screen.getByTestId("space-tabs")).toBeTruthy();
     expect(screen.getByText("Sessions")).toBeTruthy();
-    expect(screen.queryByTestId("mail-sidebar-placeholder")).toBeNull();
-    expect(screen.queryByTestId("mail-workspace-placeholder")).toBeNull();
+    expect(screen.queryByTestId("mail-sidebar")).toBeNull();
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+    expect(mailListAccounts).not.toHaveBeenCalled();
+    expect(listenMailSyncUpdated).not.toHaveBeenCalled();
 
-    // Switch to Mail mode.
+    // Switch to Mail mode — real MailSidebar & MailWorkspace mount lazily.
     fireEvent.click(screen.getByRole("button", { name: "Mail" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(useAppMode.getState().mode).toBe("mail");
-    expect(screen.getByTestId("mail-sidebar-placeholder")).toBeTruthy();
-    expect(screen.getByTestId("mail-workspace-placeholder")).toBeTruthy();
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("mail-workspace")).toBeTruthy();
+    expect(screen.getByTestId("mail-chrome-header")).toBeTruthy();
+    expect(mailListAccounts).toHaveBeenCalledTimes(1);
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailAccountStatus).toHaveBeenCalledTimes(1);
+    expect(listenMailOutboxUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailDraftReady).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("space-tabs")).toBeNull();
     expect(screen.queryByText("Sessions")).toBeNull();
     // Chrome bar stays a single element and shows the Mail header strip.
@@ -141,8 +185,11 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
 
     // Enter Mail mode first.
     fireEvent.click(screen.getByRole("button", { name: "Mail" }));
-    expect(screen.getByTestId("mail-workspace-placeholder")).toBeTruthy();
-    expect(screen.getByTestId("mail-sidebar-placeholder")).toBeTruthy();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("mail-workspace")).toBeTruthy();
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
 
     // Open Settings from Mail mode: SettingsPage MUST render (not mail workspace),
     // while Mail sidebar stays preserved in the permanent left sidebar.
@@ -150,8 +197,8 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
     expect(
       screen.getByRole("navigation", { name: "Settings sections" }),
     ).toBeTruthy();
-    expect(screen.queryByTestId("mail-workspace-placeholder")).toBeNull();
-    expect(screen.getByTestId("mail-sidebar-placeholder")).toBeTruthy();
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("false");
 
@@ -160,7 +207,7 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
     expect(
       screen.queryByRole("navigation", { name: "Settings sections" }),
     ).toBeNull();
-    expect(screen.getByTestId("mail-workspace-placeholder")).toBeTruthy();
+    expect(screen.getByTestId("mail-workspace")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("true");
   });
 

@@ -1309,12 +1309,13 @@ describe("the scanner actually reads the tree", () => {
     // barrel mock from `components/SpacesList.updateDot.test.tsx` (-1/-1) when the
     // update dot moved onto `ModeSwitcher`.
     // 83 -> 84 for `src/store/mail.test.ts` (+1/+1, spreads `vi.importActual`).
-    expect(mockers).toHaveLength(84);
+    // 84 -> 85 for `src/components/mail/MailWorkspace.test.tsx` (+1/+1, spreads `vi.importActual`).
+    expect(mockers).toHaveLength(85);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(83);
+    ).toBe(84);
   });
 });
 

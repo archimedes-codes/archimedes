@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { PenSquare, RefreshCw, Search } from "lucide-react";
 import {
   listenInteractiveEvent,
   listenInteractiveRequest,
@@ -24,6 +25,7 @@ import { discardSessionMessages, useSessions } from "./store/sessions";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
 import { useAppMode } from "./store/appMode";
+import { useMail } from "./store/mail";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -32,6 +34,9 @@ import { useSubagentSelection } from "./store/subagentSelection";
 import { flushSubagentQueuedPrompts } from "./store/subagentFollowUp";
 import SpacesList, { LEFT_PANE_WIDTH } from "./components/SpacesList";
 import LeftSidebarShell from "./components/LeftSidebarShell";
+import MailSidebar from "./components/mail/MailSidebar";
+import MailWorkspace from "./components/mail/MailWorkspace";
+import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
 import SidePane from "./components/SidePane";
@@ -423,6 +428,17 @@ function App() {
   const setMode = useAppMode((s) => s.setMode);
   const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
   const returnToWorkspaceNonce = useAppMode((s) => s.returnToWorkspaceNonce);
+  const mailAccountCount = useMail((s) => s.accounts.length);
+  const activeMailAccountId = useMail((s) => s.activeAccountId);
+  const unreadMailCount = useMail((s) =>
+    s.mailboxes.reduce(
+      (sum, mb) =>
+        mb.role?.toLowerCase() === "inbox"
+          ? sum + (mb.unreadThreads || mb.unreadEmails)
+          : sum,
+      0,
+    ),
+  );
   const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
   const spacesCount = useSessions((s) => s.spaces.length);
@@ -582,11 +598,48 @@ function App() {
             </div>
             <div
               data-testid="mail-chrome-header"
-              className="flex h-full min-w-0 flex-1 items-center pl-2"
+              className="flex h-full min-w-0 flex-1 items-center justify-between gap-2 px-2"
             >
               <span className="text-ui-sm font-medium text-foreground">
                 Mail
               </span>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Focus mail search"
+                  onClick={() => {
+                    const input = document.querySelector<HTMLInputElement>(
+                      '[data-testid="mail-search-input"]',
+                    );
+                    input?.focus();
+                  }}
+                >
+                  <Search className="size-3.5" />
+                  Search
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={mailAccountCount === 0}
+                  onClick={() => useMail.getState().openComposer()}
+                >
+                  <PenSquare className="size-3.5" />
+                  Compose
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={!activeMailAccountId}
+                  onClick={() => void useMail.getState().syncNow()}
+                >
+                  <RefreshCw className="size-3.5" />
+                  Sync
+                </Button>
+              </div>
             </div>
           </>
         ) : (
@@ -676,6 +729,7 @@ function App() {
           <LeftSidebarShell
             mode={mode}
             currentView={view}
+            unreadMailCount={unreadMailCount}
             onSelectSpaces={() => {
               setMode("spaces");
               if (view === "settings") setView("workspace");
@@ -691,7 +745,7 @@ function App() {
             }
           >
             {mode === "mail" ? (
-              <div data-testid="mail-sidebar-placeholder" className="flex-1" />
+              <MailSidebar />
             ) : (
               <SpacesList
                 embedded
@@ -708,10 +762,7 @@ function App() {
             // column (spec D3: two adjacent navs on this page is accepted).
             <SettingsPage onReturnToWorkspace={() => setView("workspace")} />
           ) : mode === "mail" ? (
-            <div
-              data-testid="mail-workspace-placeholder"
-              className="m-1 flex-1 rounded-xl bg-chat"
-            />
+            <MailWorkspace />
           ) : view === "board" ? (
             // The Task board, in place of the chat column AND the Side pane (spec
             // §3: the board replaces the right pane). It unmounts NEITHER pane:
