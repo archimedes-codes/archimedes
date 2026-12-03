@@ -377,6 +377,29 @@ workflow can do — is writing notes a person would read.
   semantics, so a JIT or unsigned-executable-memory entitlement may turn out to be
   needed. The symptom is not a red build: it is a `.app` that launches and then dies
   on the user's Mac, or a notarization rejection. **On the first macOS release,
-  install the shipped `.dmg` on a real Mac and confirm the app starts** before
-  publishing the release; if it does not, add
-  `src-tauri/entitlements.plist` and point `bundle.macOS.entitlements` at it.
+  download the published `.dmg` and confirm the app starts.** This is an AFTER
+  step, not a gate: `publish` has no `environment:` approval, so compose → upload
+  → `--draft=false` run as one automatic sequence and there is no pause in which a
+  human could install anything. An earlier revision of this bullet said "before
+  publishing", which described a gate that does not exist.
+  - **Why accepting that is defensible for the FIRST macOS release specifically:**
+    there is no installed macOS population to break, and a Mac that cannot launch
+    the app was never going to reach the updater. The manifest's `darwin-*` keys
+    are independent of the `windows-*` and `linux-*` keys, so existing installs on
+    the shipped platforms are unaffected by a bad darwin payload. A notarization
+    rejection is strictly better still — the OS refuses the download and nothing
+    ships broken.
+  - **The fix-forward is a patch release:** add `src-tauri/entitlements.plist` and
+    point `bundle.macOS.entitlements` at it. `interface/rust.rs` only builds and
+    merges its own entitlements when `plugins.deep-link.desktop` is configured with
+    domains; this repo configures only `plugins.updater`, so the `else` arm applies
+    and whatever plist you name is passed to `codesign` **verbatim**. Today's
+    default for that arm is `None`, so supplying one is purely additive — but
+    nothing is merged in to rescue you either, so the file must carry every
+    entitlement the app needs.
+  - **This does NOT extend to a macOS release that already has users.** Once
+    `darwin-*` keys are serving installs, a bad entitlements change is an
+    in-place update to a non-launching app, and the automatic publish above stops
+    being a reasonable default. Adding `environment:` with required reviewers to
+    the `publish` job is the correct response at that point, and it is a change to
+    every platform's ceremony, so make it deliberately rather than mid-release.
