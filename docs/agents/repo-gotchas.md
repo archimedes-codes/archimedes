@@ -89,6 +89,35 @@ re-runnable check.
   way reported "all 11 commits present on GitHub" for 11 commits that were all absent. Branch on
   exit status (`gh api … >/dev/null 2>&1 && …`), never on captured output. Hit live while
   measuring the bullet above; the wrong answer was confident and well-formed.
+- **`git remote prune origin` deletes the remote-tracking ref that is the SOLE LOCAL HOLDER of commits
+  tracked files cite.** A cited rev can be held by exactly one `refs/remotes/origin/*` and by nothing on
+  `main`; prune deletes that ref the moment GitHub stops advertising the branch, and the citation is
+  orphaned in every clone that shares the remote's config. Measured at `11109433` on 2026-12-03 —
+  `git remote prune origin --dry-run` (the **dry-run** form; the destructive form must never be run to
+  answer this question) lists **9** doomed refs, and **7** revs cited by tracked files are orphanable by
+  it: `25eeaa12`, `f23487a1`, `bfc34f98`, `10829a68`, `6a173d70`, `f1b0cbdd` — each held by **exactly
+  one** ref, `origin/feature/ready-mark-siblings` — and `338cb051`, held only by
+  `origin/bugfix/orphan-hash-citations-in-docs-sweep`, the ref card #67 missed when it counted six.
+  **All 7 verified server-OK** at `11109433` with
+  `gh api repos/archimedes-codes/archimedes/commits/<sha>`, branched on exit status per the bullet
+  above. Note the two claims the immediately preceding bullet makes about this same instrument,
+  because both need qualifying in exactly this situation: a 422 there means "gone from GitHub and
+  unrecoverable anywhere" — **over-strong as
+  written**, since the server can still serve an object that no advertised ref reaches — and
+  `git for-each-ref --contains <h>` **over-counts dead** for the *same* reason, the `refs/pull/N/head`
+  retention this file names above; that retention mechanism is precisely what makes a prune survivable
+  rather than terminal. **The honest recovery claim: recoverable, but only by fetching into a throwaway
+  `git init` repo that holds nothing.** Never `git fetch origin <sha>` in a clone that already holds the
+  object — that is VACUOUS (ADR 0125 §5), it never contacts the server, and it reports the unreachable
+  as reachable. **And state the timing honestly: prune does not break `git rev-parse` in this clone
+  immediately** — the objects stay in a pack until `gc` collects them — so a probe run minutes later
+  says nothing and the hazard looks theoretical. The deterministic failure is the **fresh
+  `git clone --single-branch --branch main`**, which never had the ref and never fetched the pack.
+  **Do not write that these refs have no reflog** — all 9 do (1-3 entries each at `11109433`; `bfc34f98`
+  is itself a reflog entry of `origin/feature/ready-mark-siblings`). The handle goes for a different
+  reason: **prune deletes the reflog along with the ref**, so the reflog is a witness, not a rescue.
+  Card #67's option 1 — re-anchor the 7 revs — was **rejected** by the owner, who chose options 2 and 3
+  only, so **these 7 are deliberately still un-re-anchored**; the bullet is the record, not an oversight.
 - **`gh api … /issues/comments` without an issue number returns the REPO-WIDE latest comment, and a
   PATCH against it destroys an unrelated human comment.** Hit live: to fix a typo in a comment just
   posted on #155, the id was fetched with `--jq '.[-1]'` on the repo-wide list rather than from
@@ -229,11 +258,24 @@ These are properties of the repo, not of any branch:
   `git worktree add`** — measured: the copy reads PRESENT to the child, does not appear in
   `git status` there, and does not propagate back to the primary tree. Serial (width-1) waves need
   nothing, because the planner and the implementer already share one tree.
-  Some files in the directory ARE tracked — `git ls-files docs/roadmap/` returns a small legacy
-  residue from runs that force-added them — so the directory is not uniformly disposable and the
-  count is a moving number. That residue is what to clean up, never the pattern to copy. Untracked
-  files here are unrecoverable — no `git checkout`, no stash, no dangling blob, because git never
-  held them — so delete a shipped plan family by explicit pathspec, print the match list before the
+  Some files in the directory ARE tracked — `git ls-files docs/roadmap/` returned **2** at
+  `11109433` (re-run 2026-12-03; the same 2 in the primary checkout and in this card's fresh worktree,
+  since `git ls-files` reads the index and both trees share it — it is the `--others` forms that differ,
+  see the durability bullet below; the count is a moving number) — so the directory is not uniformly
+  disposable. **Those two are NOT residue and NOT a cleanup target: they are deliberate durable
+  follow-ups that were written to outlive the plans that produced them.**
+  `frontend-component-extraction-follow-ups.md` was added by `26d0282b`, whose title is literally
+  *"docs: write the follow-ups file that survives the plan's deletion on ship"* and whose body names
+  `compaction-recovery-hardening-follow-ups.md` as the explicit precedent; both carry `status: approved`
+  at line 2 of each; neither contains a single `{7,8}`-hex token. And **14 distinct tracked files cite
+  them by name at `11109433`** (re-measured 2026-12-03 with `git grep -l` on the two file names → **9**
+  and **8**, combined distinct **14**): `CONTEXT.md`; ADRs `0049`, `0050`, `0074`, `0086`, `0093`; two
+  `docs/features/` files; two `docs/research/` files; three `docs/reviews/`; and
+  `src/lib/tauriBoundary.test.ts:47`, a **source file** whose comment points at follow-up item 10.
+  Deleting either one orphans a test's comment, so the reason they stay is citation from tracked prose
+  *and from source*, not neglect. **Never delete either file.** What IS disposable is everything
+  untracked, and the untracked half is the genuinely unrecoverable half — git never held it, so there is
+  no `git checkout`, no stash, no dangling blob. Delete a shipped plan family by explicit pathspec, print the match list before the
   `rm`, reconcile the count, and **fold anything durable into `docs/features/` or an ADR FIRST**.
   The `finish` skill's cleanup loop names `${FEATURE_NAME}`-prefixed files only, which is the right
   shape — the failure mode is deviating from it, or force-adding so there is more to lose.
@@ -242,7 +284,17 @@ These are properties of the repo, not of any branch:
   `docs/roadmap/` ran it, got exit 1, and reported "docs/roadmap/ is NOT gitignored" —
   while `git check-ignore --no-index -v` prints `.gitignore:36:docs/roadmap/` and exits
   0. The legacy tracked leftovers in that directory are in the index, so the naive form
-  reports nothing for exactly those paths. The wrong conclusion is
+  reports nothing for exactly those paths. **The trap is TRACKED-PATH-SPECIFIC, not general,
+  and a reader who over-generalises it will distrust a form that is actually fine.** Re-measured
+  at `11109433` on 2026-12-03 in the primary checkout, three calls, same directory, same rule:
+  bare `git check-ignore -v docs/roadmap/compaction-recovery-hardening-follow-ups.md` (tracked) →
+  **no output, exit 1**; `git check-ignore --no-index -v` on that same path → prints
+  `.gitignore:36:docs/roadmap/`, **exit 0**; and the **bare** form on an *untracked* file in the
+  same directory, `git check-ignore -v docs/roadmap/durable-sessions.md` → prints the rule and
+  **exits 0**. So the naive form is broken for the paths sitting in the index and correct for
+  everything else in there — which is precisely the split that makes the wrong answer so
+  convincing, since the files an agent thinks to check are the ones it can see listed by
+  `git ls-files`. The wrong conclusion is
   expensive here specifically: it makes the bullet above sound stale and the unrecoverable
   files look recoverable. Trust the `--no-index` form.
 - **`docs/roadmap/`'s ignored files do not appear in
@@ -250,27 +302,69 @@ These are properties of the repo, not of any branch:
   to see them.** A count built with `--exclude-standard` reports 0 untracked in a directory
   whose every untracked file is ignored by construction, which is the same false "nothing
   to lose" reading as the bullet above, reached from the other direction. Measured at the
-  #139/#138 ship: `--exclude-standard` said 0, `--ignored` named
+  #139/#138 ship — **that sentence is dated history, stamped here on 2026-12-03 and deliberately not
+  "corrected" to today's numbers; it was true of the tree it was measured on, and the sentence landed
+  in `9d89b4dc` / `eb5f7645` on 2026-11-17**: `--exclude-standard` said 0, `--ignored` named
   `issue-91-fetch-hidden-window-follow-ups.md`, and `git log --all` on that path is empty —
-  git has never held it.
-- **The `docs/features/` front-matter does not parse as strict YAML** — the multi-line
-  `verified-by:` value is missing its `|`/`>` block-scalar indicator, so PyYAML raises a
-  `ParserError`. Two agents on unrelated files hit it independently and both confirmed it
-  fails identically *before* their edit: it is pre-existing across these docs, not
-  something a branch introduced. Harmless today because nothing parses those fields
-  programmatically — the one test that reads `docs/features/` is
-  `src/lib/subagentSheetLayout.test.ts`, and it reads the body, not the front-matter. It
-  becomes real work the moment a docs linter, staleness bot, or generated index reads
-  `status:` / `last-verified:` / `verified-by:` with a parser, and then it should be one
-  sweep across `docs/features/`, not a per-visit fix.
-- **Two files in `docs/roadmap/` have no durable copy in git** (measured, not
-  assumed): `permissions-section.md` is issue #112's approved spec and its only
-  in-repo copy — recover it from #112's issue comments, which mirror it — and
-  `issue-91-fetch-hidden-window-follow-ups.md` records the human sign-off that
-  closes #91 (its durable content is in the tracked
+  git has never held it. That last clause still holds at `11109433` (re-run 2026-12-03:
+  `git log --all -- docs/roadmap/issue-91-fetch-hidden-window-follow-ups.md` is empty).
+- **The `docs/features/` front-matter did not parse as strict YAML — swept on 2026-12-02 in
+  `9a83bdbf`.** The historical defect (measured before the sweep, two agents on unrelated files
+  hitting it independently and both confirming it failed identically *before* their edit) was a
+  multi-line `verified-by:` value missing its `|`/`>` block-scalar indicator, so PyYAML raised a
+  `ParserError`. **There are three mechanisms, not one, and the defect is per-key, not per-file** —
+  `re-verified:` was hit as often as `verified-by:` (29 and 8 keys respectively):
+  **(1)** a multi-line value with no `|`/`>` indicator, which *raises*; **(2)** a bare ` #` inside a
+  plain scalar, which *silently truncates* (the next bullet); and **(3)** a `: ` inside a single-line
+  plain scalar, which raises `ScannerError: mapping values are not allowed here`. The sweep fixed
+  **37 keys across 30 files** (dated 2026-12-02, verified at `11109433` on 2026-12-03 from
+  `git show --numstat 9a83bdbf`), split **`docs/features/` 25 keys across 22 files** and
+  **`docs/research/` 12 keys across 8 files**; `docs/decisions/` was already clean and was untouched.
+  Re-verified at `11109433` with PyYAML `safe_load`: **0 broken keys** by the sweep's detector and, by
+  an independent pass, 73 front-matter files across the two directories, 0 parse failures and 0
+  truncated keys. It was harmless *while it lasted* because nothing parses those fields
+  programmatically — **re-verified at `11109433` that this is still true: the one test that reads
+  `docs/features/` is `src/lib/subagentSheetLayout.test.ts`, and it reads the body, not the
+  front-matter** — which is exactly why a green suite never proved anything about this class of fix.
+- **One file in `docs/roadmap/` has no durable copy in git** (re-measured at `11109433` on
+  2026-12-03, not assumed): `issue-91-fetch-hidden-window-follow-ups.md` records the human sign-off
+  that closes #91 (its durable content is in the tracked
   `docs/features/window-state-render-webviews.md`, so that one is a
   reconstruction, not a loss). Check for a durable home before deleting anything
   in there; "it's gitignored" is not "it's disposable".
+  **This bullet used to name a second file, and that name never existed** — a singular
+  `docs/roadmap/` spec-name for the family below has been printed here since `c26191f9` (2026-10-28,
+  *"docs/roadmap is gitignored but not disposable"*), and
+  `git log --all -- <that path>` is empty, re-run 2026-12-03. What existed was
+  a **15-file** `permissions-section-*` family (`git ls-tree -r --name-only a7c2850f^ -- docs/roadmap/ |
+  grep -c permissions-section` → 15), it **was tracked**, and it was deleted wholesale in `a7c2850f`
+  (2026-10-29, *"docs: correct the last two falsified glossary entries; drop the in-flight plan set"*).
+  **And the family was never on `main` at all** — all 12 commits that ever touched
+  `docs/roadmap/permissions-section*` (`git log --all --oneline -- 'docs/roadmap/permissions-section*'`)
+  fail `git merge-base --is-ancestor <sha> main`, so the tracked copy existed only inside a PR branch.
+  Its durable successors are in the repo today: `docs/features/permissions-model.md` and ADR `0083`.
+  **The phantom name is deliberately not republished here**: a name that never existed is exactly the
+  thing a later reader goes looking for, and finding nothing they conclude the bullet was fixed rather
+  than that it was wrong.
+  ⚠️ **If you re-state a recovery claim for that family, qualify it by the ref precondition:**
+  `a7c2850f` is **not an ancestor of `main`** (`git merge-base --is-ancestor a7c2850f HEAD` → exit 1;
+  `git for-each-ref --contains a7c2850f` yields only `refs/remotes/ghpull/119` and `refs/remotes/pr/119`),
+  so "recoverable from `a7c2850f^`" is true **only in a clone that fetched the PR refs** — the exact
+  asymmetry this file states for `refs/pull/N/head` in the orphan-hash bullet above ("but only if you
+  have fetched those refs … unresolvable in a normal clone, which is what a reader has"). A reader in a
+  fresh clone cannot recover it.
+  **And the directory is FAR from empty of untracked files — the figures depend entirely on which tree
+  you stand in, so name the tree and the command every time you quote one.** Measured 2026-12-03 at
+  `11109433`: in the **primary checkout** `ls docs/roadmap/ | wc -l` → **24**,
+  `git ls-files docs/roadmap/ | wc -l` → **2**, `git ls-files --others --ignored --exclude-standard
+  docs/roadmap/ | wc -l` → **22**, `git ls-files --others --exclude-standard docs/roadmap/ | wc -l` →
+  **0**; in a **fresh worktree** (this card's own, and the sibling wave's) the same four commands →
+  **2 / 2 / 0 / 0**. `ls` versus `git ls-files --others --ignored` is the pair that tells the two trees
+  apart. A sentence claiming "the directory holds zero untracked files" is false in the primary tree and
+  true only in a fresh worktree — which is the very worktree-vs-disk defect this file documents above
+  ("an ignored, untracked file does not exist in another worktree"). So "check for a durable home before
+  deleting anything in there" is **more** true than this bullet ever said: in the tree where work
+  actually happens, 22 of the 24 files are ignored and git has never held them.
 - **A green suite proves nothing about a `docs/roadmap/` deletion** — no test
   reads that directory. The proof is the directory count and the presence of the
   files that must survive. (The one doc-scanning test is
@@ -282,9 +376,13 @@ These are properties of the repo, not of any branch:
   success. Measured in a throwaway file under `/tmp` (not by editing repo front-matter): a
   105-char `verified-by` reading `Human review of PR #123 plus a full local suite run …` parses
   to the 18 chars `Human review of PR`, and the same line with the corpus's parenthesised
-  `(#123)` form parses at its full 96. **The rule: inside front-matter use `(#123)`; put a bare
+  `(#123)` form parses at its full 96. **The avoidance: inside front-matter use `(#123)`; put a bare
   `PR #123` in the BODY, never in a front-matter value** — which is already the corpus's habit
-  (27 `(#NNN)` forms inside `docs/features/` front-matter as measured on this tree). And when a
+  (27 `(#NNN)` forms inside `docs/features/` front-matter, re-measured at `11109433` on 2026-12-03: 27
+  forms across 11 files). **The fix shape is the block scalar, not the parenthesis** — what actually
+  shipped in `9a83bdbf` was `key: >-` with the value's own text on the next line at two spaces, because
+  that survives `#` *and* `: ` and does not require the writer to remember which characters are unsafe;
+  `(#123)` avoids this one mechanism, `>-` removes the whole class. And when a
   docs edit touches front-matter, **compare the field's length before and after**; a value that
   got shorter than the text you typed is the bug.
   **During this sweep three files lost their `verified-by` value this way and the run caught it
@@ -294,20 +392,36 @@ These are properties of the repo, not of any branch:
   survives is the run's detection method and the mechanism, which is reproducible and is stated
   above. Do not go looking in `git log` for those two figures.
   **Do not read every short `verified-by` as your doing: diff against HEAD.** Measured at `HEAD`
-  on this tree, **11 of the 34 files in `docs/features/` carry a `verified-by` that parses CLEANLY
-  and is ALREADY truncated** — the worst are `image-attachments.md`, `model-selection.md` and
-  `thinking-display.md`, whose 117-, 1,899- and 92-char values all parse to the **2 chars `PR`**,
-  because their baseline text opens `verified-by: PR #4 (squash-merged to main as …)`. Those are
-  pre-existing, present at `main` at the same lengths, and none of them is yours. Note the
+  on this tree **on 2026-12-02, before the sweep** — this sentence is HISTORY, it does not describe
+  the tree today — **11 of the 34 files in `docs/features/` carried a `verified-by` that parses CLEANLY
+  and was ALREADY truncated** — the worst were `image-attachments.md`, `model-selection.md` and
+  `thinking-display.md`, whose 117-, 1,899- and 92-char values all parsed to the **2 chars `PR`**,
+  because their baseline text opens `verified-by: PR #4 (squash-merged to main as …)`. Those were
+  pre-existing, present at `main` at the same lengths, and none of them was the sweep's doing.
+  **That class is now 0**, re-verified at `11109433` on 2026-12-03 two independent ways: the sweep's
+  detector reports 0 broken keys, and a separate `yaml.safe_load` pass reports 0 parse failures and 0
+  truncated keys, with the three named files now parsing at their full 117 / 1,899 / 92 chars. Note the
   interaction with the bullet above, because the two are one trap with two faces: a file whose
   multi-line value is missing its `|`/`>` indicator CANNOT truncate silently — it raises the
   `ParserError` and fails loudly — so the silent class is precisely the files that parse clean,
-  and the 11 above are all in that class.
+  and the 11 above were all in that class.
   The re-runnable check (prints both lengths, so a drop is visible without a YAML parser):
   `for f in docs/features/*.md; do awk '/^---$/{n++; next} n==1 && /^verified-by:/ {
   sub(/^verified-by:[ \t]*/,""); v=$0; p=index(v," #"); printf "%-58s raw=%-6d yaml=%d\n",
   FILENAME, length(v), (p?p-1:length(v)) }' "$f"; done | sort -t= -k2 -rn` — run it at `HEAD`
   first and keep that output, then run it in the worktree and diff the two.
+  **But this awk check CANNOT certify the fix, and it must not be used as a pass/fail gate.** It
+  reads only the first physical line of the value, so after a key is converted to the `>-` block
+  scalar that shipped in `9a83bdbf` the fixed files print `raw=2 yaml=2` — the value's first line is
+  now empty — which is the **success** signature and is indistinguishable from the already-healthy
+  files that always printed `raw=2 yaml=2`. Measured at `11109433` on the three files the paragraph
+  above names: `image-attachments.md`, `model-selection.md` and `thinking-display.md` all print
+  `raw=2 yaml=2` under this awk, while `safe_load` returns their full 117 / 1,899 / 92-char values.
+  The instrument also errs in both directions: it flags files whose value *grew* rather than
+  truncated, and it understates every multi-line value by construction. It remains right as exactly
+  one thing — a HEAD-vs-worktree **regression diff**, where an unchanged output means nothing moved —
+  and nothing else. **Pass/fail on this class needs a parser** (`yaml.safe_load`, then compare the
+  parsed string against the text you intended), never a line-counting awk.
 
 ## ADR numbers collide on disk
 
@@ -316,16 +430,27 @@ TWO numbers are each used by two files. `0086`:
 `0086-two-stage-async-session-titling-with-wire-isolation.md`. `0121`:
 `0121-periodic-update-checks-and-github-release-notes.md` and
 `0121-a-search-provider-is-host-tool-territory-and-the-search-providers-seam-is-rejected.md`.
-Measured on 2026-11-02: `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` prints `0086`, and
-the directory held 81 files under 80 distinct numbers. Re-measured on 2026-12-01: the same command prints
-`0086` **and** `0121`, and the directory holds 117 files under 115 distinct numbers. `0121` reached `main`
+Measured on 2026-11-02 (at `4124bde8`): `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d`
+prints `0086`, and the directory held 81 files under 80 distinct numbers. Re-measured on 2026-12-01 (at
+`6ca62433`): the same command prints `0086` **and** `0121`, and the directory holds 117 files under 115
+distinct numbers — and that single date moved the figure again the same day, to 118/116 at `ac48f121`
+and 119/117 at `92822352`, which is why each snapshot below carries its commit and not just its date.
+Re-measured at `11109433` on 2026-12-03 (identical in this card's fresh worktree and in the primary
+checkout): the same command still prints exactly `0086` and `0121`, and the directory holds **120 files
+under 118 distinct numbers**. `0121` reached `main`
 twice over, on two branches (`ec5f4f37`, `4fa1a9f3`), so a `git log --oneline` glance names neither as the
 commit that landed it. But the instrument is what matters, because **a plan that names the next number is
-wrong more often than it is right.**
+wrong more often than it is right.** The gate's expected output is therefore `0086` and `0121`, and the
+rule is **"no NEW duplicate"**, never "empty output" — `AGENTS.md`'s ADR-numbering rule already says this
+correctly and needs no correction here.
 
 The `codemode` spec said `0088`, then "corrected" itself to `0087`, and BOTH were already taken — so the
 shipped ADR is `0089`. Do not derive the number from a plan, and do not trust `max+1` on its own: the
-directory has gaps (0001–0089 held 80 distinct numbers, so 9 are missing), so `max+1` avoids collisions
+directory has gaps (as measured on 2026-11-02 at `4124bde8`, 0001–0089 held 80 distinct numbers, so 9
+are missing; re-measured at `11109433` on 2026-12-03 the same nine gaps are still exactly
+`0001-0005, 0009, 0012, 0058, 0059` and the arithmetic still holds — 127 slots from `0001` to the
+directory's current maximum `0127`, minus 118 distinct numbers, is 9 — what that older sentence states
+as a *range* is now stale in its framing only, because the maximum is no longer `0089`), so `max+1` avoids collisions
 but a gap-filler will not. The check that matters is `uniq -d` run AFTER you pick, not before.
 
 **Verify against the DIRECTORY, not against `git ls-files`.** At `e0f3811e` a plan checked `0101` free
@@ -333,6 +458,13 @@ against the tracked set and was right at that moment, while two UNTRACKED neighb
 from a concurrent in-flight design) already held those numbers on disk. The collision lives on disk, so
 a tracked-only check cannot see it; the shipped ADR became `0103`. `ls docs/decisions/` reads both sets,
 `git ls-files docs/decisions/` reads one.
+**At `11109433` (measured 2026-12-03) the two sets are currently identical in `docs/decisions/` —
+`ls docs/decisions/ | wc -l` = 120, `git ls-files docs/decisions/ | wc -l` = 120,
+`git ls-files --others --exclude-standard docs/decisions/ | wc -l` = 0, and the same command with
+`--others --ignored --exclude-standard` = 0 — measured identically in this card's fresh worktree and in
+the primary checkout, so the directory-vs-index hazard above is **currently unobservable** there.** Say
+that rather than weakening the rule: a concurrent wave at width ≥2 is what re-introduces it, and
+`e0f3811e` is what it costs.
 
 ## Moving a file between the two packages
 
