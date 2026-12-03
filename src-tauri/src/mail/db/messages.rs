@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
+use crate::mail::db::accounts::MailSyncState;
 use crate::mail::db::rows::{load_message_attachments, read_message_row};
 use crate::mail::db::threads::rebuild_thread_summary_tx;
 use crate::mail::db::{db_err, smart_category_to_str, MailDb};
@@ -214,6 +215,74 @@ impl MailDb {
         Ok(messages)
     }
 
+    /// Atomically clears cached mailboxes, messages, FTS rows, thread summaries,
+    /// and sync state for `account_id` and repopulates them from a fresh
+    /// bootstrap inside a single SQLite transaction.
+    pub fn replace_account_sync_cache(
+        &self,
+        account_id: &str,
+        mailboxes: &[Mailbox],
+        messages: &[MailMessage],
+        sync_state: &MailSyncState,
+    ) -> Result<(), MailError> {
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_messages_fts WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_messages WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_threads WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM mail_mailboxes WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(db_err)?;
+
+        for mb in mailboxes {
+            upsert_mailbox_tx(&tx, account_id, mb)?;
+        }
+
+        let mut affected_threads = BTreeSet::new();
+        for msg in messages {
+            affected_threads.insert(msg.thread_id.clone());
+            upsert_message_tx(&tx, account_id, msg)?;
+        }
+        for thread_id in &affected_threads {
+            rebuild_thread_summary_tx(&tx, account_id, thread_id)?;
+        }
+
+        tx.execute(
+            "INSERT INTO mail_sync_state (
+                account_id, mailbox_state, thread_state, email_state, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(account_id) DO UPDATE SET
+                mailbox_state = excluded.mailbox_state,
+                thread_state = excluded.thread_state,
+                email_state = excluded.email_state,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                sync_state.account_id,
+                sync_state.mailbox_state,
+                sync_state.thread_state,
+                sync_state.email_state,
+                sync_state.updated_at_ms,
+            ],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
     /// Clears cached messages, FTS rows, thread summaries, and sync state for
     /// `account_id` ahead of a clean full re-bootstrap (`NeedsFullResync`),
     /// preserving the account row, identities, outbox, space links, and blobs.
@@ -365,7 +434,7 @@ fn upsert_message_tx(
     .map_err(db_err)?;
     for att in &msg.attachments {
         tx.execute(
-            "INSERT INTO mail_attachments (
+            "INSERT OR REPLACE INTO mail_attachments (
                 account_id, message_id, blob_id, part_id, name, mime_type, size, cid, is_inline
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
@@ -397,7 +466,23 @@ fn upsert_message_tx(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let body_text = msg.text_body.as_deref().unwrap_or(msg.preview.as_str());
+    let extracted_html: Option<String> =
+        if msg.text_body.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            msg.html_body_sanitized
+                .as_deref()
+                .filter(|h| !h.trim().is_empty())
+                .map(|html| dom_query::Document::fragment(html).text().to_string())
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        } else {
+            None
+        };
+    let body_text = msg
+        .text_body
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .or(extracted_html.as_deref())
+        .unwrap_or(msg.preview.as_str());
     tx.execute(
         "INSERT INTO mail_messages_fts (
             account_id, message_id, thread_id, subject, sender, text_body

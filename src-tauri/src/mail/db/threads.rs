@@ -125,11 +125,14 @@ impl MailDb {
     }
 
     /// Searches `mail_messages_fts` locally and returns matching deduplicated
-    /// `MailThreadSummary` rows ordered by FTS5 relevance and recency.
+    /// `MailThreadSummary` rows ordered by FTS5 relevance and recency,
+    /// applying optional `mailbox_id` and `unseen_only` predicates BEFORE `LIMIT`.
     pub fn search_fts(
         &self,
         account_id: &str,
         query: &str,
+        mailbox_id: Option<&str>,
+        unseen_only: bool,
         limit: u32,
     ) -> Result<Vec<MailThreadSummary>, MailError> {
         let Some(fts_query) = build_fts_query(query) else {
@@ -154,14 +157,24 @@ impl MailDb {
                  FROM mail_threads t
                  JOIN hits ON hits.thread_id = t.id
                  WHERE t.account_id = ?1
+                   AND (?3 IS NULL OR EXISTS (
+                       SELECT 1 FROM json_each(t.mailbox_ids_json) WHERE value = ?3
+                   ))
+                   AND (?4 = 0 OR t.unread_count > 0)
                  ORDER BY hits.best_rank ASC, t.last_received_at DESC
-                 LIMIT ?3",
+                 LIMIT ?5",
             )
             .map_err(db_err)?;
 
         let raw_rows = stmt
             .query_map(
-                params![account_id, fts_query, i64::from(limit)],
+                params![
+                    account_id,
+                    fts_query,
+                    mailbox_id,
+                    i64::from(unseen_only),
+                    i64::from(limit),
+                ],
                 read_thread_row,
             )
             .map_err(db_err)?
@@ -318,7 +331,10 @@ fn build_fts_query(raw: &str) -> Option<String> {
     let terms: Vec<String> = raw
         .split_whitespace()
         .filter_map(|word| {
-            let cleaned = word.replace('"', "");
+            let cleaned: String = word
+                .chars()
+                .filter(|c| *c != '"' && !c.is_control())
+                .collect();
             let trimmed = cleaned.trim();
             if trimmed.is_empty() {
                 None

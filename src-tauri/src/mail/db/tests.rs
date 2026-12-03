@@ -327,11 +327,14 @@ fn mailbox_crud_and_thread_aggregation_and_fts5_search() {
     assert_eq!(detail.messages[0].attachments.len(), 1);
 
     let hits = db
-        .search_fts("acc_1", "invoice-42 carol@example.com", 20)
+        .search_fts("acc_1", "invoice-42 carol@example.com", None, false, 20)
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, "t1");
-    assert!(db.search_fts("acc_1", "   ", 20).unwrap().is_empty());
+    assert!(db
+        .search_fts("acc_1", "   ", None, false, 20)
+        .unwrap()
+        .is_empty());
 
     db.destroy_messages("acc_1", &["m2".into()]).unwrap();
     let after_one = db.get_thread("acc_1", "t1").unwrap().unwrap();
@@ -341,7 +344,10 @@ fn mailbox_crud_and_thread_aggregation_and_fts5_search() {
 
     db.destroy_messages("acc_1", &["m1".into()]).unwrap();
     assert!(db.get_thread("acc_1", "t1").unwrap().is_none());
-    assert!(db.search_fts("acc_1", "invoice", 20).unwrap().is_empty());
+    assert!(db
+        .search_fts("acc_1", "invoice", None, false, 20)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -460,4 +466,100 @@ fn suggested_links_never_overwrite_confirmed_or_dismissed_and_rules_crud() {
     assert_eq!(db.list_space_rules(Some("/repo/a")).unwrap(), vec![rule]);
     assert!(db.delete_space_rule("r1").unwrap());
     assert!(!db.delete_space_rule("r1").unwrap());
+}
+
+#[test]
+fn html_only_fts_duplicate_attachments_fts_filters_and_session_url_migration() {
+    // 1. Legacy DB without session_url column migrates cleanly on MailDb::open.
+    let dir = TempDir::new().unwrap();
+    let legacy_path = dir.path().join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE mail_accounts (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                auth_kind TEXT NOT NULL,
+                email TEXT NOT NULL,
+                display_name TEXT,
+                jmap_account_id TEXT,
+                status TEXT NOT NULL,
+                last_error TEXT,
+                last_synced_at INTEGER,
+                credential_backend TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+    }
+    let db = MailDb::open(&legacy_path).expect("migrates legacy mail_accounts");
+    seed_account(&db, "acc_1");
+    db.set_account_session_url("acc_1", "https://custom.jmap.example/.well-known/jmap")
+        .unwrap();
+    assert_eq!(
+        db.get_account_session_url("acc_1").unwrap().as_deref(),
+        Some("https://custom.jmap.example/.well-known/jmap")
+    );
+
+    // 2. HTML-only message (text_body = None) + duplicate attachment key upserts & indexes FTS5.
+    let mut html_only = sample_msg("m_html", "t_html", 3000, "Receipts", "preview");
+    html_only.text_body = None;
+    html_only.html_body_sanitized =
+        Some("<div><p>Unique <b>quasar-token</b> inside HTML</p></div>".into());
+    html_only.mailbox_ids = vec!["mb_archive".into()];
+    html_only.is_seen = false;
+    let dup_att = MailAttachment {
+        blob_id: "b_dup".into(),
+        part_id: Some("p1".into()),
+        name: Some("a.pdf".into()),
+        mime_type: "application/pdf".into(),
+        size: 10,
+        cid: None,
+        is_inline: false,
+    };
+    html_only.attachments = vec![dup_att.clone(), dup_att];
+
+    let mut seen_inbox = sample_msg("m_seen", "t_seen", 4000, "Receipts", "quasar-token seen");
+    seen_inbox.mailbox_ids = vec!["mb_inbox".into()];
+    seen_inbox.is_seen = true;
+
+    db.upsert_messages_and_rebuild_threads("acc_1", &[html_only, seen_inbox])
+        .unwrap();
+
+    // Control chars (\0) are stripped safely; unseen_only + mailbox_id filter BEFORE LIMIT=1.
+    let hits = db
+        .search_fts("acc_1", "quasar\0-token", Some("mb_archive"), true, 1)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "t_html");
+}
+
+#[test]
+fn outbox_recovers_stuck_sending_rows_as_failed() {
+    let db = MailDb::open_in_memory().unwrap();
+    seed_account(&db, "acc_1");
+    let entry = OutboxEntry {
+        id: "o_stuck".into(),
+        account_id: "acc_1".into(),
+        draft_email_id: "d1".into(),
+        identity_id: "id1".into(),
+        subject: "Crash".into(),
+        to_summary: "bob@example.com".into(),
+        send_at_ms: 100,
+        status: OutboxStatus::Queued,
+        attempts: 0,
+        last_error: None,
+        created_at_ms: 50,
+    };
+    db.enqueue_outbox(&entry).unwrap();
+    assert!(db.mark_outbox_sending("o_stuck").unwrap());
+
+    let recovered = db.recover_stuck_sending_outbox().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].status, OutboxStatus::Failed);
+    assert!(recovered[0]
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("interrupted while sending"));
 }

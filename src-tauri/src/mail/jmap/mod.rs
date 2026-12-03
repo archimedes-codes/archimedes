@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::mail::auth::fastmail::sse_client;
 use crate::mail::auth::TokenSource;
 use crate::mail::error::MailError;
 use crate::mail::provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};
@@ -47,19 +48,24 @@ impl JmapProvider {
 #[async_trait]
 impl MailProvider for JmapProvider {
     fn capabilities(&self) -> ProviderCapabilities {
+        let has_submission = self.client.session.supports_submission();
         ProviderCapabilities {
             server_threads: true,
             delta_sync: true,
             push_events: true,
             search_snippets: true,
-            identities: true,
-            can_submit: true,
+            identities: has_submission,
+            can_submit: has_submission,
             batch_mutations: true,
         }
     }
 
     async fn discover(&self) -> Result<DiscoveredAccount, MailError> {
-        let identities = self.client.identities().await?;
+        let identities = if self.client.session.supports_submission() {
+            self.client.identities().await?
+        } else {
+            Vec::new()
+        };
         let display_name = identities
             .first()
             .map(|i| i.name.clone())
@@ -146,7 +152,7 @@ impl MailProvider for JmapProvider {
             c.session.event_source_url.clone(),
             c.local_account_id.clone(),
             c.tokens.clone(),
-            c.http.clone(),
+            sse_client()?,
             cancel,
         )))
     }
@@ -210,5 +216,42 @@ mod tests {
         assert_eq!(state, "m1");
         assert_eq!(mailboxes.len(), 1);
         assert_eq!(mailboxes[0].role.as_deref(), Some("inbox"));
+    }
+
+    #[tokio::test]
+    async fn jmap_provider_without_submission_capability_disables_submit_and_identities() {
+        let server = MockServer::start().await;
+        let mut ro_session = session_json(&server.uri());
+        ro_session["capabilities"]
+            .as_object_mut()
+            .unwrap()
+            .remove(client::SUBMISSION);
+        ro_session["primaryAccounts"]
+            .as_object_mut()
+            .unwrap()
+            .remove(client::SUBMISSION);
+        Mock::given(method("GET"))
+            .and(path("/ro-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ro_session))
+            .mount(&server)
+            .await;
+
+        let provider = JmapProvider::connect(
+            "acc",
+            no_redirect_client().unwrap(),
+            FakeTokens::new(),
+            &format!("{}/ro-session", server.uri()),
+        )
+        .await
+        .unwrap();
+        let caps = provider.capabilities();
+        assert!(!caps.can_submit);
+        assert!(!caps.identities);
+        let discovered = provider.discover().await.unwrap();
+        assert!(discovered.identities.is_empty());
+        assert!(matches!(
+            provider.submit_draft("d1", "id1").await,
+            Err(MailError::Protocol(_))
+        ));
     }
 }

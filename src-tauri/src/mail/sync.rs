@@ -22,12 +22,17 @@ use crate::mail::types::{
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SAFETY_SYNC_INTERVAL: Duration = Duration::from_secs(300);
 const MS_PER_DAY: i64 = 86_400_000;
+const MAX_OUTBOX_ATTEMPTS: i64 = 3;
+const OUTBOX_BASE_BACKOFF_MS: i64 = 5_000;
 
 impl MailService {
     /// Runs a bootstrap or incremental delta sync for `account_id`, classifying
     /// and sanitizing every message, persisting transactionally, and emitting
     /// `mail:sync-updated` and `mail:account-status`.
     pub async fn sync_account_now(&self, account_id: &str) -> Result<(), MailError> {
+        let sync_lock = self.sync_lock_for(account_id);
+        let _sync_guard = sync_lock.lock().await;
+
         let _ = self
             .db()
             .get_account(account_id)?
@@ -57,13 +62,10 @@ impl MailService {
                 .await
             {
                 Ok(SyncChangesOutcome::Delta(delta)) => Ok((delta, false)),
-                Ok(SyncChangesOutcome::NeedsFullResync) => {
-                    self.db().clear_account_sync_cache(account_id)?;
-                    provider
-                        .bootstrap_sync(since_ms, settings.max_bootstrap_threads)
-                        .await
-                        .map(|d| (d, true))
-                }
+                Ok(SyncChangesOutcome::NeedsFullResync) => provider
+                    .bootstrap_sync(since_ms, settings.max_bootstrap_threads)
+                    .await
+                    .map(|d| (d, true)),
                 Err(err) => Err(err),
             },
             None => provider
@@ -80,20 +82,6 @@ impl MailService {
             }
         };
 
-        if full_resync {
-            self.db()
-                .replace_mailboxes(account_id, &delta.upserted_mailboxes)?;
-        } else {
-            if !delta.upserted_mailboxes.is_empty() {
-                self.db()
-                    .upsert_mailboxes(account_id, &delta.upserted_mailboxes)?;
-            }
-            if !delta.destroyed_mailbox_ids.is_empty() {
-                self.db()
-                    .delete_mailboxes(account_id, &delta.destroyed_mailbox_ids)?;
-            }
-        }
-
         let mut thread_list_ids: HashMap<String, Vec<String>> = HashMap::new();
         for raw in &delta.upserted_messages {
             let entry = thread_list_ids.entry(raw.thread_id.clone()).or_default();
@@ -109,25 +97,45 @@ impl MailService {
             .collect();
         let upserted_count = ingested.len();
         let destroyed_count = delta.destroyed_email_ids.len();
-
-        if !ingested.is_empty() {
-            self.db()
-                .upsert_messages_and_rebuild_threads(account_id, &ingested)?;
-            self.run_tier1_matching_for_threads(account_id, &thread_list_ids)?;
-        }
-        if !delta.destroyed_email_ids.is_empty() {
-            self.db()
-                .destroy_messages(account_id, &delta.destroyed_email_ids)?;
-        }
-
         let synced_at = current_time_ms();
-        self.db().set_sync_state(&MailSyncState {
+        let new_sync_state = MailSyncState {
             account_id: account_id.to_string(),
             mailbox_state: delta.mailbox_state,
             thread_state: delta.thread_state,
             email_state: delta.email_state,
             updated_at_ms: synced_at,
-        })?;
+        };
+
+        if full_resync {
+            self.db().replace_account_sync_cache(
+                account_id,
+                &delta.upserted_mailboxes,
+                &ingested,
+                &new_sync_state,
+            )?;
+        } else {
+            if !delta.upserted_mailboxes.is_empty() {
+                self.db()
+                    .upsert_mailboxes(account_id, &delta.upserted_mailboxes)?;
+            }
+            if !delta.destroyed_mailbox_ids.is_empty() {
+                self.db()
+                    .delete_mailboxes(account_id, &delta.destroyed_mailbox_ids)?;
+            }
+            if !ingested.is_empty() {
+                self.db()
+                    .upsert_messages_and_rebuild_threads(account_id, &ingested)?;
+            }
+            if !delta.destroyed_email_ids.is_empty() {
+                self.db()
+                    .destroy_messages(account_id, &delta.destroyed_email_ids)?;
+            }
+            self.db().set_sync_state(&new_sync_state)?;
+        }
+
+        if !ingested.is_empty() {
+            self.run_tier1_matching_for_threads(account_id, &thread_list_ids)?;
+        }
 
         self.set_and_emit_status(account_id, AccountSyncStatus::Idle, None, Some(synced_at))?;
         self.sink().emit(
@@ -197,7 +205,19 @@ impl MailService {
         self.db().list_active_outbox(account_id)
     }
 
+    /// Marks any outbox rows left in `sending` across an abrupt restart as
+    /// `failed` and emits `mail:outbox-updated` for each recovered row.
+    pub fn recover_stuck_sending_outbox(&self) -> Result<usize, MailError> {
+        let recovered = self.db().recover_stuck_sending_outbox()?;
+        for entry in &recovered {
+            self.emit_outbox_updated(entry);
+        }
+        Ok(recovered.len())
+    }
+
     /// Submits every `Queued` outbox entry whose `send_at_ms <= now_ms`.
+    /// Transient `Network`/`TemporaryAuthLocked` failures re-queue with
+    /// exponential backoff (`5s * 2^attempts`, max 3 attempts).
     /// Returns the number of entries successfully submitted.
     pub async fn flush_due_outbox_once(&self, now_ms: i64) -> Result<usize, MailError> {
         let due = self.db().due_outbox_entries(now_ms)?;
@@ -221,7 +241,23 @@ impl MailService {
                     sent_count += 1;
                 }
                 Err(err) => {
-                    self.db().mark_outbox_failed(&entry.id, &err.to_string())?;
+                    let next_attempts = entry.attempts.saturating_add(1);
+                    let is_transient = matches!(
+                        err,
+                        MailError::Network(_) | MailError::TemporaryAuthLocked(_)
+                    );
+                    if is_transient && next_attempts < MAX_OUTBOX_ATTEMPTS {
+                        let shift = entry.attempts.clamp(0, 10) as u32;
+                        let backoff_ms = OUTBOX_BASE_BACKOFF_MS.saturating_mul(1i64 << shift);
+                        let retry_at = now_ms.saturating_add(backoff_ms);
+                        self.db().requeue_outbox_with_backoff(
+                            &entry.id,
+                            retry_at,
+                            &err.to_string(),
+                        )?;
+                    } else {
+                        self.db().mark_outbox_failed(&entry.id, &err.to_string())?;
+                    }
                 }
             }
             if let Some(updated) = self.db().get_outbox_entry(&entry.id)? {
@@ -277,10 +313,21 @@ impl MailService {
         let Some(index) = self.space_index() else {
             return Ok(());
         };
+        if thread_list_ids.is_empty() {
+            return Ok(());
+        }
+        let rules = self.db().list_space_rules(None)?;
+        let entries = index.snapshot(false)?;
         for (thread_id, list_ids) in thread_list_ids {
             if let Some(detail) = self.db().get_thread(account_id, thread_id)? {
                 let refs: Vec<&str> = list_ids.iter().map(String::as_str).collect();
-                let _ = index.match_thread_tier1_with_list_ids(self.db(), &detail, &refs)?;
+                let _ = index.match_thread_tier1_with_snapshot(
+                    self.db(),
+                    &detail,
+                    &refs,
+                    &rules,
+                    &entries,
+                )?;
             }
         }
         Ok(())
@@ -375,7 +422,7 @@ pub fn spawn_account_sync_worker(
     account_id: String,
     handle: &tokio::runtime::Handle,
 ) {
-    let cancel = service.sync_cancel();
+    let cancel = service.account_sync_token(&account_id);
     let worker_service = service.clone();
     let jh = handle.spawn(async move {
         run_account_sync_loop(worker_service, account_id, cancel).await;
@@ -384,6 +431,7 @@ pub fn spawn_account_sync_worker(
 }
 
 async fn run_outbox_loop(service: Arc<MailService>, cancel: CancellationToken) {
+    let _ = service.recover_stuck_sending_outbox();
     let notify = service.outbox_notify();
     let mut tick = tokio::time::interval(OUTBOX_POLL_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -410,18 +458,24 @@ async fn run_account_sync_loop(
     if cancel.is_cancelled() {
         return;
     }
-    let _ = service.sync_account_now(&account_id).await;
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        _ = service.sync_account_now(&account_id) => {}
+    }
 
     let mut safety_interval = tokio::time::interval(SAFETY_SYNC_INTERVAL);
     safety_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Consume the immediate first tick so the safety poll runs 5 minutes after startup sync.
     safety_interval.tick().await;
 
-    let mut sse_stream = service
-        .subscribe_account_changes(&account_id, cancel.child_token())
-        .await
-        .ok()
-        .flatten();
+    let mut sse_stream = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        res = service.subscribe_account_changes(&account_id, cancel.child_token()) => {
+            res.ok().flatten()
+        }
+    };
 
     loop {
         tokio::select! {
@@ -430,7 +484,11 @@ async fn run_account_sync_loop(
             maybe_signal = next_signal(&mut sse_stream), if sse_stream.is_some() => {
                 match maybe_signal {
                     Some(_signal) => {
-                        let _ = service.sync_account_now(&account_id).await;
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => break,
+                            _ = service.sync_account_now(&account_id) => {}
+                        }
                     }
                     None => {
                         sse_stream = None;
@@ -441,13 +499,19 @@ async fn run_account_sync_loop(
                 if !matches!(service.db().get_account(&account_id), Ok(Some(_))) {
                     break;
                 }
-                let _ = service.sync_account_now(&account_id).await;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = service.sync_account_now(&account_id) => {}
+                }
                 if sse_stream.is_none() && !cancel.is_cancelled() {
-                    sse_stream = service
-                        .subscribe_account_changes(&account_id, cancel.child_token())
-                        .await
-                        .ok()
-                        .flatten();
+                    sse_stream = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        res = service.subscribe_account_changes(&account_id, cancel.child_token()) => {
+                            res.ok().flatten()
+                        }
+                    };
                 }
             }
         }

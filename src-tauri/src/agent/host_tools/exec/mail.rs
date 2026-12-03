@@ -371,12 +371,16 @@ pub(super) async fn search_mail(
 
         let mut results: Vec<MailThreadSummary> = Vec::new();
         for acc_id in account_ids {
-            let mut hits = mail
-                .search(&acc_id, &query, mailbox_id.as_deref(), remote, limit)
+            let hits = mail
+                .search(
+                    &acc_id,
+                    &query,
+                    mailbox_id.as_deref(),
+                    unseen_only,
+                    remote,
+                    limit,
+                )
                 .await?;
-            if unseen_only {
-                hits.retain(|t| t.unread_count > 0);
-            }
             results.extend(hits);
         }
 
@@ -600,7 +604,7 @@ pub(super) async fn save_mail_draft(
     };
 
     with_board_deadline("save_mail_draft", async move {
-        let saved = mail.save_draft(&draft).await?;
+        let saved = mail.save_draft(&draft, true).await?;
         let text = format!(
             "Saved draft (draft_id: {}, conversation_id: {}). A human must inspect and send this draft from the Mail Composer.",
             saved.draft_email_id, saved.thread_id

@@ -2,6 +2,7 @@
 
 pub mod ai_actions;
 pub mod auth;
+mod blobs;
 pub mod classify;
 pub mod db;
 pub mod error;

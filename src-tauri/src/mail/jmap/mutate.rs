@@ -86,7 +86,10 @@ impl JmapClient {
     }
 
     async fn identity_email(&self, identity_id: &str) -> Result<Option<Value>, MailError> {
-        let args = json!({"accountId": self.account_id()?, "ids": [identity_id],
+        if !self.session.supports_submission() {
+            return Ok(None);
+        }
+        let args = json!({"accountId": self.session.submission_account_id()?, "ids": [identity_id],
                           "properties": ["name", "email"]});
         let r = self
             .call_jmap(
@@ -99,8 +102,9 @@ impl JmapClient {
             .map(|i| json!([{"name": i["name"], "email": i["email"]}])))
     }
 
-    /// Drafts are immutable bodies in JMAP, so an update is create-new +
-    /// destroy-old in one `Email/set`.
+    /// Drafts are immutable bodies in JMAP, so an update creates the new draft
+    /// first and only best-effort destroys the superseded draft after creation
+    /// succeeds (preventing draft data loss if creation fails).
     pub async fn save_draft(&self, draft: &DraftInput) -> Result<SavedDraft, MailError> {
         let acc = self.account_id()?;
         let drafts = Self::role_id(&self.roles().await?, "drafts")?;
@@ -144,25 +148,31 @@ impl JmapClient {
                                 "disposition": "attachment", "name": "attachment"}))
                 .collect::<Vec<_>>());
         }
-        let mut args = json!({"accountId": acc, "create": {"d": email}});
-        if let Some(old) = &draft.draft_id {
-            args["destroy"] = json!([old]);
-        }
+        let args = json!({"accountId": acc, "create": {"d": email}});
         let r = self
             .mail_call(vec![method("Email/set", args, "c0")])
             .await?;
         let a = response_args(&r, "c0")?;
         let created = &a["created"]["d"];
-        match (created["id"].as_str(), created["threadId"].as_str()) {
-            (Some(id), Some(t)) => Ok(SavedDraft {
+        let saved = match (created["id"].as_str(), created["threadId"].as_str()) {
+            (Some(id), Some(t)) => SavedDraft {
                 draft_email_id: id.into(),
                 thread_id: t.into(),
-            }),
-            _ => Err(MailError::Protocol(format!(
-                "draft not created: {}",
-                a["notCreated"]
-            ))),
+            },
+            _ => {
+                return Err(MailError::Protocol(format!(
+                    "draft not created: {}",
+                    a["notCreated"]
+                )));
+            }
+        };
+        if let Some(old) = &draft.draft_id {
+            let destroy_args = json!({"accountId": acc, "destroy": [old]});
+            let _ = self
+                .mail_call(vec![method("Email/set", destroy_args, "c0")])
+                .await;
         }
+        Ok(saved)
     }
 
     /// Submit a draft; returns the `EmailSubmission` id.
@@ -171,7 +181,7 @@ impl JmapClient {
         draft_email_id: &str,
         identity_id: &str,
     ) -> Result<String, MailError> {
-        let acc = self.account_id()?;
+        let acc = self.session.submission_account_id()?;
         let roles = self.roles().await?;
         let (drafts, sent) = (
             Self::role_id(&roles, "drafts")?,
@@ -223,19 +233,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn save_draft_creates_in_drafts_with_draft_and_seen_keywords() {
+    async fn save_draft_creates_first_then_destroys_old_draft() {
         let server = MockServer::start().await;
         let c = client(&server, FakeTokens::new()).await;
         roles_mock(&server).await;
         Mock::given(http_method("POST"))
             .and(path("/api"))
+            .and(body_string_contains("\"create\":"))
             .and(body_string_contains("\"mb-d\":true"))
             .and(body_string_contains("\"$draft\":true"))
             .and(body_string_contains("\"$seen\":true"))
-            .and(body_string_contains("\"destroy\":[\"old\"]"))
             .respond_with(api_ok(
                 json!([["Email/set", {"created": {"d": {"id": "e5", "threadId": "t5"}}}, "c0"]]),
             ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"destroy\":[\"old\"]"))
+            .respond_with(api_ok(json!([["Email/set", {"destroyed": ["old"]}, "c0"]])))
+            .expect(1)
             .mount(&server)
             .await;
         let draft = DraftInput {
@@ -261,6 +279,48 @@ mod tests {
             (saved.draft_email_id.as_str(), saved.thread_id.as_str()),
             ("e5", "t5")
         );
+    }
+
+    #[tokio::test]
+    async fn save_draft_never_destroys_old_draft_when_create_fails() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        roles_mock(&server).await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"create\":"))
+            .respond_with(api_ok(
+                json!([["Email/set", {"notCreated": {"d": {"type": "overQuota"}}}, "c0"]]),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"destroy\""))
+            .respond_with(api_ok(json!([["Email/set", {}, "c0"]])))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let draft = DraftInput {
+            draft_id: Some("old".into()),
+            account_id: "acc".into(),
+            identity_id: None,
+            in_reply_to: None,
+            references: vec![],
+            thread_id: None,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            subject: "S".into(),
+            text_body: "B".into(),
+            html_body: None,
+            attachment_blob_ids: vec![],
+        };
+        assert!(matches!(
+            c.save_draft(&draft).await,
+            Err(MailError::Protocol(_))
+        ));
     }
 
     #[tokio::test]

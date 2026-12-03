@@ -12,6 +12,8 @@ use crate::mail::error::MailError;
 use crate::mail::provider::{SyncChangesOutcome, SyncDelta};
 use crate::mail::types::{MailIdentity, Mailbox, RawMailMessage, SearchHit};
 
+const MAX_SYNC_CHANGE_PAGES: usize = 5;
+
 fn rfc3339(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)
         .unwrap_or_default()
@@ -49,7 +51,10 @@ impl JmapClient {
     }
 
     pub async fn identities(&self) -> Result<Vec<MailIdentity>, MailError> {
-        let acc = self.account_id()?;
+        if !self.session.supports_submission() {
+            return Ok(Vec::new());
+        }
+        let acc = self.session.submission_account_id()?;
         let r = self
             .call_jmap(
                 &[CORE, SUBMISSION],
@@ -156,95 +161,126 @@ impl JmapClient {
         email_state: &str,
     ) -> Result<SyncChangesOutcome, MailError> {
         let acc = self.account_id()?;
-        let get = |name: &str, src: &str, kind: &str, path: &str, props: Option<Value>| {
-            let mut a = json!({"accountId": acc, "#ids": reference(src, kind, path)});
-            if let Some(p) = props {
-                a["properties"] = p;
-            }
-            method(name, a, "")
-        };
         let max_changes = self.session.max_objects_in_get().max(1);
-        let ch = |name: &str, since: &str| {
-            method(
-                name,
-                json!({"accountId": acc, "sinceState": since, "maxChanges": max_changes}),
-                "",
-            )
-        };
-        let mut calls = vec![
-            ("c0", ch("Mailbox/changes", mailbox_state)),
-            (
-                "c1",
-                get("Mailbox/get", "c0", "Mailbox/changes", "/created", None),
-            ),
-            (
-                "c2",
-                get("Mailbox/get", "c0", "Mailbox/changes", "/updated", None),
-            ),
-            ("c3", ch("Thread/changes", thread_state)),
-            (
-                "c4",
-                get("Thread/get", "c3", "Thread/changes", "/created", None),
-            ),
-            (
-                "c5",
-                get("Thread/get", "c3", "Thread/changes", "/updated", None),
-            ),
-            ("c6", ch("Email/changes", email_state)),
-        ];
-        let props = Some(email_properties());
-        for (id, p) in [("c7", "/created"), ("c8", "/updated")] {
-            let mut c = get("Email/get", "c6", "Email/changes", p, props.clone());
-            c[1]["fetchAllBodyValues"] = json!(true);
-            calls.push((id, c));
+        let mut cur_mb = mailbox_state.to_string();
+        let mut cur_th = thread_state.to_string();
+        let mut cur_em = email_state.to_string();
+
+        let mut upserted_mailboxes = Vec::new();
+        let mut destroyed_mailbox_ids = Vec::new();
+        let mut upserted_messages = Vec::new();
+        let mut destroyed_email_ids = Vec::new();
+        let mut thread_email_map = Vec::new();
+
+        for page in 0..MAX_SYNC_CHANGE_PAGES {
+            let get = |name: &str, src: &str, kind: &str, path: &str, props: Option<Value>| {
+                let mut a = json!({"accountId": acc, "#ids": reference(src, kind, path)});
+                if let Some(p) = props {
+                    a["properties"] = p;
+                }
+                method(name, a, "")
+            };
+            let ch = |name: &str, since: &str| {
+                method(
+                    name,
+                    json!({"accountId": acc, "sinceState": since, "maxChanges": max_changes}),
+                    "",
+                )
+            };
+            let mut calls = vec![
+                ("c0", ch("Mailbox/changes", &cur_mb)),
+                (
+                    "c1",
+                    get("Mailbox/get", "c0", "Mailbox/changes", "/created", None),
+                ),
+                (
+                    "c2",
+                    get("Mailbox/get", "c0", "Mailbox/changes", "/updated", None),
+                ),
+                ("c3", ch("Thread/changes", &cur_th)),
+                (
+                    "c4",
+                    get("Thread/get", "c3", "Thread/changes", "/created", None),
+                ),
+                (
+                    "c5",
+                    get("Thread/get", "c3", "Thread/changes", "/updated", None),
+                ),
+                ("c6", ch("Email/changes", &cur_em)),
+            ];
+            let props = Some(email_properties());
+            for (id, p) in [("c7", "/created"), ("c8", "/updated")] {
+                let mut c = get("Email/get", "c6", "Email/changes", p, props.clone());
+                c[1]["fetchAllBodyValues"] = json!(true);
+                calls.push((id, c));
+            }
+            let calls = calls
+                .into_iter()
+                .map(|(id, mut c)| {
+                    c[2] = json!(id);
+                    c
+                })
+                .collect();
+            let r = self.mail_call(calls).await?;
+            let cannot = r
+                .iter()
+                .any(|x| x[0] == "error" && x[1]["type"] == "cannotCalculateChanges");
+            if cannot {
+                return Ok(SyncChangesOutcome::NeedsFullResync);
+            }
+            let (mc, tc, ec) = (
+                response_args(&r, "c0")?,
+                response_args(&r, "c3")?,
+                response_args(&r, "c6")?,
+            );
+            let changed = ["created", "updated"]
+                .iter()
+                .map(|k| ec[*k].as_array().map_or(0, Vec::len))
+                .sum::<usize>();
+            if changed > max_changes {
+                return Ok(SyncChangesOutcome::NeedsFullResync);
+            }
+            upserted_mailboxes.extend(mailboxes_of(
+                &response_args(&r, "c1")?["list"],
+                &self.local_account_id,
+            ));
+            upserted_mailboxes.extend(mailboxes_of(
+                &response_args(&r, "c2")?["list"],
+                &self.local_account_id,
+            ));
+            destroyed_mailbox_ids.extend(string_list(&mc["destroyed"]));
+            upserted_messages.extend(parse_emails(&response_args(&r, "c7")?["list"])?);
+            upserted_messages.extend(parse_emails(&response_args(&r, "c8")?["list"])?);
+            destroyed_email_ids.extend(string_list(&ec["destroyed"]));
+            thread_email_map.extend(parse_threads(&response_args(&r, "c4")?["list"]));
+            thread_email_map.extend(parse_threads(&response_args(&r, "c5")?["list"]));
+
+            let next_mb = state(mc, "newState")?;
+            let next_th = state(tc, "newState")?;
+            let next_em = state(ec, "newState")?;
+            let has_more = [mc, tc, ec].iter().any(|c| c["hasMoreChanges"] == true);
+            let stalled = next_mb == cur_mb && next_th == cur_th && next_em == cur_em;
+            cur_mb = next_mb;
+            cur_th = next_th;
+            cur_em = next_em;
+
+            if !has_more {
+                return Ok(SyncChangesOutcome::Delta(SyncDelta {
+                    mailbox_state: cur_mb,
+                    thread_state: cur_th,
+                    email_state: cur_em,
+                    upserted_mailboxes,
+                    destroyed_mailbox_ids,
+                    upserted_messages,
+                    destroyed_email_ids,
+                    thread_email_map,
+                }));
+            }
+            if stalled || page + 1 == MAX_SYNC_CHANGE_PAGES {
+                return Ok(SyncChangesOutcome::NeedsFullResync);
+            }
         }
-        let calls = calls
-            .into_iter()
-            .map(|(id, mut c)| {
-                c[2] = json!(id);
-                c
-            })
-            .collect();
-        let r = self.mail_call(calls).await?;
-        let cannot = r
-            .iter()
-            .any(|x| x[0] == "error" && x[1]["type"] == "cannotCalculateChanges");
-        if cannot {
-            return Ok(SyncChangesOutcome::NeedsFullResync);
-        }
-        let (mc, tc, ec) = (
-            response_args(&r, "c0")?,
-            response_args(&r, "c3")?,
-            response_args(&r, "c6")?,
-        );
-        let big = [mc, tc, ec].iter().any(|c| c["hasMoreChanges"] == true);
-        let changed = ["created", "updated"]
-            .iter()
-            .map(|k| ec[*k].as_array().map_or(0, Vec::len))
-            .sum::<usize>();
-        if big || changed > self.session.max_objects_in_get() {
-            return Ok(SyncChangesOutcome::NeedsFullResync);
-        }
-        let mut upserted_mailboxes =
-            mailboxes_of(&response_args(&r, "c1")?["list"], &self.local_account_id);
-        upserted_mailboxes.extend(mailboxes_of(
-            &response_args(&r, "c2")?["list"],
-            &self.local_account_id,
-        ));
-        let mut upserted_messages = parse_emails(&response_args(&r, "c7")?["list"])?;
-        upserted_messages.extend(parse_emails(&response_args(&r, "c8")?["list"])?);
-        let mut thread_email_map = parse_threads(&response_args(&r, "c4")?["list"]);
-        thread_email_map.extend(parse_threads(&response_args(&r, "c5")?["list"]));
-        Ok(SyncChangesOutcome::Delta(SyncDelta {
-            mailbox_state: state(mc, "newState")?,
-            thread_state: state(tc, "newState")?,
-            email_state: state(ec, "newState")?,
-            upserted_mailboxes,
-            destroyed_mailbox_ids: string_list(&mc["destroyed"]),
-            upserted_messages,
-            destroyed_email_ids: string_list(&ec["destroyed"]),
-            thread_email_map,
-        }))
+        Ok(SyncChangesOutcome::NeedsFullResync)
     }
 
     pub async fn fetch_thread(&self, thread_id: &str) -> Result<Vec<RawMailMessage>, MailError> {
@@ -272,6 +308,7 @@ impl JmapClient {
         limit: u32,
     ) -> Result<Vec<SearchHit>, MailError> {
         let acc = self.account_id()?;
+        let clamped_limit = (limit as usize).clamp(1, self.session.max_objects_in_get().max(1));
         let mut filter = json!({"text": query});
         if let Some(m) = mailbox_id {
             filter["inMailbox"] = json!(m);
@@ -279,7 +316,7 @@ impl JmapClient {
         let calls = vec![
             method(
                 "Email/query",
-                json!({"accountId": acc, "filter": filter, "limit": limit, "collapseThreads": true,
+                json!({"accountId": acc, "filter": filter, "limit": clamped_limit, "collapseThreads": true,
                        "sort": [{"property": "receivedAt", "isAscending": false}]}),
                 "c0",
             ),
@@ -526,5 +563,86 @@ mod tests {
         let msgs = c.fetch_thread("t1").await.unwrap();
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[2].id, "e3");
+    }
+
+    #[tokio::test]
+    async fn sync_changes_paginates_has_more_changes_and_search_clamps_limit() {
+        let server = MockServer::start().await;
+        let c = client(&server, FakeTokens::new()).await;
+        // Page 1: hasMoreChanges = true
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"sinceState\":\"e1\""))
+            .respond_with(api_ok(json!([
+                ["Mailbox/changes", {"newState": "m2", "hasMoreChanges": false}, "c0"],
+                empty_get("Mailbox/get", "c1"), empty_get("Mailbox/get", "c2"),
+                ["Thread/changes", {"newState": "t2", "hasMoreChanges": false}, "c3"],
+                empty_get("Thread/get", "c4"), empty_get("Thread/get", "c5"),
+                ["Email/changes", {"newState": "e2", "hasMoreChanges": true}, "c6"],
+                ["Email/get", {"list": [email("e10", "t10")]}, "c7"],
+                empty_get("Email/get", "c8")
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Page 2: hasMoreChanges = false
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"sinceState\":\"e2\""))
+            .respond_with(api_ok(json!([
+                ["Mailbox/changes", {"newState": "m2", "hasMoreChanges": false}, "c0"],
+                empty_get("Mailbox/get", "c1"), empty_get("Mailbox/get", "c2"),
+                ["Thread/changes", {"newState": "t3", "hasMoreChanges": false}, "c3"],
+                empty_get("Thread/get", "c4"), empty_get("Thread/get", "c5"),
+                ["Email/changes", {"newState": "e3", "hasMoreChanges": false}, "c6"],
+                ["Email/get", {"list": [email("e11", "t11")]}, "c7"],
+                empty_get("Email/get", "c8")
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let SyncChangesOutcome::Delta(d) = c.sync_changes("m1", "t1", "e1").await.unwrap() else {
+            panic!("expected paginated delta");
+        };
+        assert_eq!(d.email_state, "e3");
+        assert_eq!(d.upserted_messages.len(), 2);
+
+        // Search clamps limit=999 to maxObjectsInGet=2.
+        Mock::given(http_method("POST"))
+            .and(path("/api"))
+            .and(body_string_contains("\"limit\":2"))
+            .and(body_string_contains("SearchSnippet/get"))
+            .respond_with(api_ok(json!([
+                ["Email/query", {"ids": []}, "c0"],
+                ["SearchSnippet/get", {"list": []}, "c1"],
+                ["Email/get", {"list": []}, "c2"]
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(c.search("clamp", None, 999).await.unwrap().is_empty());
+
+        // > 5 pages of hasMoreChanges falls back to NeedsFullResync.
+        let overflow_server = MockServer::start().await;
+        let c2 = client(&overflow_server, FakeTokens::new()).await;
+        for i in 1..=6 {
+            Mock::given(http_method("POST"))
+                .and(path("/api"))
+                .and(body_string_contains(format!("\"sinceState\":\"e{i}\"")))
+                .respond_with(api_ok(json!([
+                    ["Mailbox/changes", {"newState": "m1", "hasMoreChanges": false}, "c0"],
+                    empty_get("Mailbox/get", "c1"), empty_get("Mailbox/get", "c2"),
+                    ["Thread/changes", {"newState": "t1", "hasMoreChanges": false}, "c3"],
+                    empty_get("Thread/get", "c4"), empty_get("Thread/get", "c5"),
+                    ["Email/changes", {"newState": format!("e{}", i + 1), "hasMoreChanges": true}, "c6"],
+                    empty_get("Email/get", "c7"), empty_get("Email/get", "c8")
+                ])))
+                .mount(&overflow_server)
+                .await;
+        }
+        assert_eq!(
+            c2.sync_changes("m1", "t1", "e1").await.unwrap(),
+            SyncChangesOutcome::NeedsFullResync
+        );
     }
 }

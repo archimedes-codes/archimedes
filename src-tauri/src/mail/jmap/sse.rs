@@ -8,10 +8,13 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::mail::auth::TokenSource;
+use crate::mail::error::MailError;
 use crate::mail::provider::ChangeSignal;
 
 const BASE_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF_EXP: u32 = 4; // 5s * 2^4 = 80s cap
+const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(150);
+const MAX_SSE_FRAME_BYTES: usize = 256 * 1024;
 
 /// `base * 2^min(failures, 4)` — 5s, 10s, 20s, 40s, 80s, 80s…
 pub(super) fn backoff(base: Duration, failures: u32) -> Duration {
@@ -52,14 +55,33 @@ pub(super) fn spawn_with_backoff(
     tokio::spawn(async move {
         let mut failures = 0u32;
         let mut refreshed_since_ok = false;
-        let mut token = tokio::select! {
-            _ = cancel.cancelled() => return,
-            t = tokens.access_token() => match t {
-                Ok(t) => t,
-                Err(_) => return,
-            },
-        };
+        let mut override_token: Option<String> = None;
         loop {
+            let token = match override_token.take() {
+                Some(t) => t,
+                None => {
+                    let res = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return,
+                        _ = tx.closed() => return,
+                        t = tokens.access_token() => t,
+                    };
+                    match res {
+                        Ok(t) => t,
+                        Err(MailError::AuthRequired(_)) => return,
+                        Err(_) => {
+                            let wait = backoff(base, failures);
+                            failures = failures.saturating_add(1);
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => return,
+                                _ = tx.closed() => return,
+                                _ = tokio::time::sleep(wait) => continue,
+                            }
+                        }
+                    }
+                }
+            };
             let attempt = connect_and_read(
                 &client,
                 &url,
@@ -68,9 +90,12 @@ pub(super) fn spawn_with_backoff(
                 &tx,
                 &mut failures,
                 &mut refreshed_since_ok,
+                SSE_IDLE_TIMEOUT,
             );
             let outcome = tokio::select! {
+                biased;
                 _ = cancel.cancelled() => return,
+                _ = tx.closed() => return,
                 o = attempt => o,
             };
             match outcome {
@@ -80,21 +105,29 @@ pub(super) fn spawn_with_backoff(
                         return;
                     }
                     refreshed_since_ok = true;
-                    token = tokio::select! {
+                    let refreshed = tokio::select! {
+                        biased;
                         _ = cancel.cancelled() => return,
-                        r = tokens.force_refresh() => match r {
-                            Ok(t) => t,
-                            Err(_) => return,
-                        },
+                        _ = tx.closed() => return,
+                        r = tokens.force_refresh(&token) => r,
                     };
-                    continue;
+                    match refreshed {
+                        Ok(t) => {
+                            override_token = Some(t);
+                            continue;
+                        }
+                        Err(MailError::AuthRequired(_)) => return,
+                        Err(_) => {}
+                    }
                 }
                 Outcome::Disconnected => {}
             }
             let wait = backoff(base, failures);
             failures = failures.saturating_add(1);
             tokio::select! {
+                biased;
                 _ = cancel.cancelled() => return,
+                _ = tx.closed() => return,
                 _ = tokio::time::sleep(wait) => {}
             }
         }
@@ -122,6 +155,7 @@ fn find_frame_end(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_and_read(
     client: &reqwest::Client,
     url: &str,
@@ -130,6 +164,7 @@ async fn connect_and_read(
     tx: &tokio::sync::mpsc::Sender<ChangeSignal>,
     failures: &mut u32,
     refreshed_since_ok: &mut bool,
+    idle_timeout: Duration,
 ) -> Outcome {
     let resp = match client
         .get(url)
@@ -151,8 +186,15 @@ async fn connect_and_read(
     *refreshed_since_ok = false;
     let mut raw: Vec<u8> = Vec::new();
     let mut bytes = resp.bytes_stream();
-    while let Some(Ok(chunk)) = bytes.next().await {
-        raw.extend_from_slice(&chunk);
+    loop {
+        let next_chunk = match tokio::time::timeout(idle_timeout, bytes.next()).await {
+            Ok(Some(Ok(chunk))) => chunk,
+            _ => return Outcome::Disconnected,
+        };
+        if raw.len().saturating_add(next_chunk.len()) > MAX_SSE_FRAME_BYTES {
+            return Outcome::Disconnected;
+        }
+        raw.extend_from_slice(&next_chunk);
         while let Some((end, next)) = find_frame_end(&raw) {
             let frame = String::from_utf8_lossy(&raw[..end]).replace("\r\n", "\n");
             raw.drain(..next);
@@ -167,7 +209,6 @@ async fn connect_and_read(
             }
         }
     }
-    Outcome::Disconnected
 }
 
 /// Changed type names of an `event: state` frame (sorted, deduplicated).
@@ -326,5 +367,77 @@ mod tests {
             tokens.refreshes.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn retries_after_transient_token_error_and_drops_oversized_frame() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct FlakyTokens {
+            calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl TokenSource for FlakyTokens {
+            async fn access_token(&self) -> Result<String, MailError> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(MailError::Network("temp offline".into()))
+                } else {
+                    Ok("recovered".into())
+                }
+            }
+            async fn force_refresh(&self, _rejected: &str) -> Result<String, MailError> {
+                Ok("recovered".into())
+            }
+            async fn revoke(&self) -> Result<(), MailError> {
+                Ok(())
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("Authorization", "Bearer recovered"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(FRAME, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let cancel = CancellationToken::new();
+        let tokens = Arc::new(FlakyTokens {
+            calls: AtomicUsize::new(0),
+        });
+        let mut s = spawn_with_backoff(
+            format!("{}/events", server.uri()),
+            "acc".into(),
+            tokens,
+            reqwest::Client::new(),
+            cancel.clone(),
+            Duration::from_millis(10),
+        );
+        let sig = tokio::time::timeout(Duration::from_secs(3), s.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sig.account_id, "acc");
+        drop(s);
+
+        // Oversized unterminated frame (> 256 KiB) disconnects instead of growing unboundedly.
+        let big_server = MockServer::start().await;
+        let huge = vec![b'a'; MAX_SSE_FRAME_BYTES + 1024];
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(huge, "text/event-stream"))
+            .mount(&big_server)
+            .await;
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let (mut f, mut r) = (0, false);
+        let outcome = connect_and_read(
+            &reqwest::Client::new(),
+            &format!("{}/events", big_server.uri()),
+            "tok",
+            "acc",
+            &tx,
+            &mut f,
+            &mut r,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Disconnected));
+        cancel.cancel();
     }
 }

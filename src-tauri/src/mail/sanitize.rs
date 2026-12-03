@@ -1,7 +1,7 @@
 //! Rust-side HTML email sanitization (`ammonia`) and remote/CID image rewriting.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ammonia::Builder;
 use dom_query::Document;
@@ -14,7 +14,6 @@ pub struct SanitizedHtml {
 }
 
 const SAFE_CSS_PROPERTIES: &[&str] = &[
-    "background",
     "background-color",
     "border",
     "border-bottom",
@@ -51,7 +50,6 @@ const SAFE_CSS_PROPERTIES: &[&str] = &[
     "height",
     "letter-spacing",
     "line-height",
-    "list-style",
     "list-style-type",
     "margin",
     "margin-bottom",
@@ -125,7 +123,7 @@ pub fn sanitize_email_html(raw_html: &str) -> SanitizedHtml {
         .add_tag_attributes("tr", ["align", "valign", "bgcolor"])
         .add_tag_attributes("div", ["align"])
         .add_tag_attributes("p", ["align"])
-        .add_url_schemes(["cid", "data"])
+        .url_schemes(HashSet::from(["http", "https", "mailto", "cid", "data"]))
         .link_rel(Some("noopener noreferrer"))
         .strip_comments(true)
         .attribute_filter(filter_email_attribute);
@@ -152,14 +150,16 @@ pub fn rewrite_cid_images(html: &str, cid_data_uris: &HashMap<String, String>) -
         let Some(src) = node.attr("src") else {
             continue;
         };
-        let trimmed = src.trim();
-        let Some(cid_part) = strip_prefix_ignore_ascii_case(trimmed, "cid:") else {
+        let trimmed = normalize_url_for_scheme_check(&src);
+        let Some(cid_part) = strip_prefix_ignore_ascii_case(&trimmed, "cid:") else {
             continue;
         };
         let key = normalize_cid(cid_part);
         if let Some(data_uri) = normalized.get(&key) {
-            node.set_attr("src", data_uri);
-            changed = true;
+            if is_allowed_raster_data_uri(data_uri) {
+                node.set_attr("src", data_uri);
+                changed = true;
+            }
         }
     }
 
@@ -179,25 +179,61 @@ fn filter_email_attribute<'u>(
         return sanitize_inline_style(value).map(Cow::Owned);
     }
 
-    let trimmed = value.trim();
-    if attribute.eq_ignore_ascii_case("src") || attribute.eq_ignore_ascii_case("href") {
-        let lower = trimmed.to_ascii_lowercase();
+    if attribute.eq_ignore_ascii_case("src")
+        || attribute.eq_ignore_ascii_case("href")
+        || attribute.eq_ignore_ascii_case("cite")
+    {
+        let normalized = normalize_url_for_scheme_check(value);
+        let lower = normalized.to_ascii_lowercase();
         if lower.starts_with("data:") {
             let allowed_inline_image = element.eq_ignore_ascii_case("img")
                 && attribute.eq_ignore_ascii_case("src")
-                && lower.starts_with("data:image/")
-                && !lower.starts_with("data:image/svg");
+                && is_allowed_raster_data_uri(&lower);
             if !allowed_inline_image {
                 return None;
             }
-        } else if lower.starts_with("cid:")
-            && !(element.eq_ignore_ascii_case("img") && attribute.eq_ignore_ascii_case("src"))
-        {
-            return None;
+            return Some(Cow::Owned(normalized));
+        } else if lower.starts_with("cid:") {
+            if !(element.eq_ignore_ascii_case("img") && attribute.eq_ignore_ascii_case("src")) {
+                return None;
+            }
+            return Some(Cow::Owned(normalized));
+        } else if normalized != value {
+            return Some(Cow::Owned(normalized));
         }
     }
 
     Some(Cow::Borrowed(value))
+}
+
+/// Strips leading/trailing C0 controls & ASCII space (`<= 0x20`) and internal
+/// ASCII tab/CR/LF bytes per WHATWG URL parsing, defeating entity-smuggled
+/// schemes like `da&#x09;ta:` and `ht&#x09;tps:`.
+fn normalize_url_for_scheme_check(raw: &str) -> String {
+    raw.trim_matches(|c: char| (c as u32) <= 0x20)
+        .chars()
+        .filter(|c| !matches!(*c, '\t' | '\r' | '\n'))
+        .collect()
+}
+
+fn is_allowed_raster_data_uri(raw: &str) -> bool {
+    let normalized = normalize_url_for_scheme_check(raw).to_ascii_lowercase();
+    const ALLOWED_PREFIXES: &[&str] = &[
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/jpg",
+        "data:image/gif",
+        "data:image/webp",
+        "data:image/bmp",
+        "data:image/avif",
+        "data:image/x-icon",
+        "data:image/vnd.microsoft.icon",
+    ];
+    ALLOWED_PREFIXES.iter().any(|prefix| {
+        normalized
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(';') || rest.starts_with(','))
+    })
 }
 
 fn sanitize_inline_style(raw: &str) -> Option<String> {
@@ -247,16 +283,23 @@ fn strip_css_comments(input: &str) -> String {
 }
 
 fn contains_dangerous_css_value(value: &str) -> bool {
+    if value.contains('\\') || value.contains('\0') {
+        return true;
+    }
     let compact: String = value
         .chars()
-        .filter(|c| !c.is_ascii_whitespace() && *c != '\\' && *c != '\0')
+        .filter(|c| !c.is_ascii_whitespace())
         .map(|c| c.to_ascii_lowercase())
         .collect();
     [
         "url(",
+        "image-set",
         "expression(",
         "javascript:",
         "vbscript:",
+        "http:",
+        "https:",
+        "//",
         "@import",
         "behavior:",
         "-moz-binding",
@@ -281,12 +324,12 @@ fn rewrite_remote_images(cleaned_html: &str) -> SanitizedHtml {
         let Some(src) = node.attr("src") else {
             continue;
         };
-        let trimmed = src.trim();
-        let lower = trimmed.to_ascii_lowercase();
+        let normalized = normalize_url_for_scheme_check(&src);
+        let lower = normalized.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
         {
             has_remote_images = true;
-            node.set_attr("data-remote-src", trimmed);
+            node.set_attr("data-remote-src", &normalized);
             node.remove_attr("src");
         }
     }
@@ -439,5 +482,47 @@ mod tests {
         assert!(rewritten.contains(r#"src="data:image/png;base64,AAAA""#));
         assert!(rewritten.contains(r#"src="cid:missing@fastmail""#));
         assert!(!rewritten.contains("<html"));
+    }
+
+    #[test]
+    fn blocks_tab_smuggled_schemes_cite_data_css_escapes_and_svg_cid() {
+        let raw = r#"
+            <a href="da&#x09;ta:text/html,<script>alert(1)</script>">Smuggled data</a>
+            <img src="ht&#x09;tps://track.evil.test/p.gif">
+            <blockquote cite="data:text/html,evil">Quote</blockquote>
+            <a href="ftp://files.example.com/a">FTP</a>
+            <div style="color: \75 rl(https://evil.test/x); background: red; background-color: #fff; list-style: url(x); list-style-type: disc; border-color: image-set('https://evil.test/i.png' 1x)">Styled</div>
+        "#;
+        let out = sanitize_email_html(raw);
+        let lower = out.html.to_ascii_lowercase();
+        assert!(out.has_remote_images);
+        assert!(out
+            .html
+            .contains(r#"data-remote-src="https://track.evil.test/p.gif""#));
+        assert!(!out.html.contains(r#" src="https://track.evil.test/p.gif""#));
+        assert!(!lower.contains("data:text/html"));
+        assert!(!lower.contains("ftp://"));
+        assert!(!lower.contains("image-set"));
+        assert!(!lower.contains("background: red"));
+        assert!(lower.contains("background-color: #fff"));
+        assert!(lower.contains("list-style-type: disc"));
+        assert!(!lower.contains("list-style:"));
+
+        let cid_html =
+            r#"<img src="cid:svg@test"><img src="cid:html@test"><img src="cid:ok@test">"#;
+        let mut map = HashMap::new();
+        map.insert(
+            "svg@test".into(),
+            "data:image/svg+xml,<svg onload=alert(1)>".into(),
+        );
+        map.insert(
+            "html@test".into(),
+            "data:text/html,<script>x</script>".into(),
+        );
+        map.insert("ok@test".into(), "data:image/png;base64,AAAA".into());
+        let rewritten = rewrite_cid_images(cid_html, &map);
+        assert!(!rewritten.contains("data:image/svg"));
+        assert!(!rewritten.contains("data:text/html"));
+        assert!(rewritten.contains("data:image/png;base64,AAAA"));
     }
 }

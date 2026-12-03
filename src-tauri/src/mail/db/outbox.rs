@@ -102,6 +102,70 @@ impl MailDb {
         Ok(())
     }
 
+    /// Re-queues a `Sending` entry after a transient failure with a deferred
+    /// `send_at_ms` backoff deadline.
+    pub fn requeue_outbox_with_backoff(
+        &self,
+        id: &str,
+        next_send_at_ms: i64,
+        error: &str,
+    ) -> Result<(), MailError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE mail_outbox
+             SET status = 'queued', send_at_ms = ?2, last_error = ?3
+             WHERE id = ?1 AND status = 'sending'",
+            params![id, next_send_at_ms, error],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Recovers outbox rows stranded in `sending` across a crash/restart by
+    /// marking them `failed` (never auto-resubmitting ambiguous sends).
+    pub fn recover_stuck_sending_outbox(&self) -> Result<Vec<OutboxEntry>, MailError> {
+        const MSG: &str = "interrupted while sending; check Sent before retrying";
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_err)?;
+        let stuck_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM mail_outbox WHERE status = 'sending'")
+                .map_err(db_err)?;
+            let mapped = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            mapped
+        };
+        if stuck_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        tx.execute(
+            "UPDATE mail_outbox SET status = 'failed', last_error = ?1 WHERE status = 'sending'",
+            params![MSG],
+        )
+        .map_err(db_err)?;
+        let mut recovered = Vec::with_capacity(stuck_ids.len());
+        for id in &stuck_ids {
+            let row = tx
+                .query_row(
+                    "SELECT id, account_id, draft_email_id, identity_id, subject, to_summary,
+                            send_at_ms, status, attempts, last_error, created_at_ms
+                     FROM mail_outbox WHERE id = ?1",
+                    params![id],
+                    read_outbox_row,
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some(entry) = row.transpose()? {
+                recovered.push(entry);
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(recovered)
+    }
+
     pub fn list_active_outbox(
         &self,
         account_id: Option<&str>,

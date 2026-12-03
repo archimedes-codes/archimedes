@@ -60,13 +60,26 @@ impl SpaceIndex {
     ) -> Result<Vec<MailSpaceLink>, MailError> {
         let rules = mail_db.list_space_rules(None)?;
         let entries = self.snapshot(false)?;
+        self.match_thread_tier1_with_snapshot(mail_db, thread, extra_list_ids, &rules, &entries)
+    }
+
+    /// Runs Tier-1 matching using a pre-fetched rules + SpaceIndex snapshot so
+    /// batch sync avoids repeating disk/DB snapshot work per thread.
+    pub fn match_thread_tier1_with_snapshot(
+        &self,
+        mail_db: &MailDb,
+        thread: &MailThreadDetail,
+        extra_list_ids: &[&str],
+        rules: &[SpaceMailRule],
+        entries: &[SpaceContextEntry],
+    ) -> Result<Vec<MailSpaceLink>, MailError> {
         let corpus = ThreadCorpus::from_thread(thread, extra_list_ids);
         let now_ms = current_time_ms();
 
         let mut candidates: HashMap<String, MailSpaceLink> = HashMap::new();
 
         // 1. Explicit space_mail_rules (highest priority, confidence 1.0).
-        for rule in &rules {
+        for rule in rules {
             if rule_matches(rule, &corpus) {
                 candidates
                     .entry(rule.space_path.clone())
@@ -89,7 +102,7 @@ impl SpaceIndex {
         }
 
         // 2. Exact org/repo / [org/repo] / List-Id + #task-number (confidence 0.9).
-        for entry in &entries {
+        for entry in entries {
             if candidates.contains_key(&entry.space_path) {
                 continue;
             }
@@ -122,7 +135,7 @@ impl SpaceIndex {
 
         // 3. Stop-word-filtered token overlap against Space basename (>=4 chars)
         //    and active Task titles (>=2 distinct token hits) (confidence 0.6).
-        for entry in &entries {
+        for entry in entries {
             if candidates.contains_key(&entry.space_path) {
                 continue;
             }
@@ -299,7 +312,7 @@ fn contains_bounded(haystack: &str, needle: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = idx + 1;
+        start = idx + haystack[idx..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -416,4 +429,19 @@ fn tokenize(text: &str, min_len: usize) -> HashSet<String> {
 
 fn is_stop_word(token: &str) -> bool {
     stop_words().contains(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contains_bounded_handles_multibyte_utf8_without_panicking() {
+        // Multi-byte needle after an ASCII identifier char fails boundary check
+        // on the first occurrence and must advance by UTF-8 char length, not 1 byte.
+        assert!(contains_bounded("xcafé and café", "café"));
+        assert!(!contains_bounded("xcaféy", "café"));
+        assert!(contains_bounded("a日本語と 日本語", "日本語"));
+        assert!(!contains_bounded("a日本語b", "日本語"));
+    }
 }

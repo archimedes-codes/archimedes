@@ -14,7 +14,7 @@ const KEYRING_SERVICE: &str = "codes.archimedes.mail";
 /// Prefix marking "the keyring itself is unusable here" (vs a per-entry error).
 const KEYRING_UNAVAILABLE: &str = "keyring unavailable: ";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredCredential {
     pub auth_kind: AuthKind,
     pub access_token: String,
@@ -23,6 +23,26 @@ pub struct StoredCredential {
     pub client_id: Option<String>,
     pub token_endpoint: Option<String>,
     pub revocation_endpoint: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+}
+
+impl std::fmt::Debug for StoredCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCredential")
+            .field("auth_kind", &self.auth_kind)
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("client_id", &self.client_id)
+            .field("token_endpoint", &self.token_endpoint)
+            .field("revocation_endpoint", &self.revocation_endpoint)
+            .field("resource", &self.resource)
+            .finish()
+    }
 }
 
 pub trait SecretStore: Send + Sync {
@@ -117,7 +137,7 @@ impl FileSecretStore {
     fn write_map(&self, map: &BTreeMap<String, StoredCredential>) -> Result<(), MailError> {
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(dir).map_err(|e| MailError::Io(e.to_string()))?;
-        let tmp = dir.join(format!(".email-auth.{}.tmp", std::process::id()));
+        let tmp = dir.join(format!(".email-auth.{}.tmp", uuid::Uuid::new_v4()));
         let json = serde_json::to_vec_pretty(map).map_err(storage)?;
         write_private(&tmp, &json).map_err(|e| MailError::Io(e.to_string()))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
@@ -130,11 +150,11 @@ impl FileSecretStore {
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut f = opts.open(path)?;
     #[cfg(unix)]
@@ -226,7 +246,17 @@ impl SecretStore for CompositeSecretStore {
     }
 
     fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
-        self.run(|s| s.get(account_id))
+        if !self.use_fallback.load(Ordering::SeqCst) {
+            match self.primary.get(account_id) {
+                Ok(Some(cred)) => return Ok(Some(cred)),
+                Ok(None) => return self.fallback.get(account_id),
+                Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
+                    self.use_fallback.store(true, Ordering::SeqCst);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.fallback.get(account_id)
     }
 
     fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
@@ -234,7 +264,19 @@ impl SecretStore for CompositeSecretStore {
     }
 
     fn delete(&self, account_id: &str) -> Result<(), MailError> {
-        self.run(|s| s.delete(account_id))
+        let primary_res = if !self.use_fallback.load(Ordering::SeqCst) {
+            match self.primary.delete(account_id) {
+                Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
+                    self.use_fallback.store(true, Ordering::SeqCst);
+                    Ok(())
+                }
+                other => other,
+            }
+        } else {
+            Ok(())
+        };
+        let fallback_res = self.fallback.delete(account_id);
+        primary_res.and(fallback_res)
     }
 }
 
@@ -251,6 +293,7 @@ mod tests {
             client_id: Some("cid".into()),
             token_endpoint: Some("https://t".into()),
             revocation_endpoint: None,
+            resource: None,
         }
     }
 
@@ -333,5 +376,44 @@ mod tests {
         let store = CompositeSecretStore::new(Arc::new(Failing), file);
         assert!(store.get("a").is_err());
         assert_eq!(store.backend_name(), "os-keyring");
+    }
+
+    #[test]
+    fn stored_credential_debug_redacts_tokens() {
+        let c = StoredCredential {
+            auth_kind: AuthKind::OAuth,
+            access_token: "super-secret-access".into(),
+            refresh_token: Some("super-secret-refresh".into()),
+            expires_at_ms: Some(99),
+            client_id: Some("cid".into()),
+            token_endpoint: Some("https://t".into()),
+            revocation_endpoint: None,
+            resource: Some("https://api.fastmail.com/jmap/session".into()),
+        };
+        let dbg = format!("{c:?}");
+        assert!(!dbg.contains("super-secret-access"));
+        assert!(!dbg.contains("super-secret-refresh"));
+        assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn composite_get_falls_back_on_primary_none_and_delete_clears_both() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let primary = Arc::new(FileSecretStore::new(dir.path().join("primary.json")));
+        let fallback = Arc::new(FileSecretStore::new(dir.path().join("fallback.json")));
+        fallback.set("acc_fallback", &cred("fb-tok")).unwrap();
+        primary.set("acc_both", &cred("prim-tok")).unwrap();
+        fallback.set("acc_both", &cred("stale-fb-tok")).unwrap();
+
+        let composite = CompositeSecretStore::new(primary.clone(), fallback.clone());
+        assert_eq!(composite.get("acc_fallback").unwrap(), Some(cred("fb-tok")));
+        assert_eq!(composite.get("acc_both").unwrap(), Some(cred("prim-tok")));
+
+        composite.delete("acc_both").unwrap();
+        assert_eq!(primary.get("acc_both").unwrap(), None);
+        assert_eq!(fallback.get("acc_both").unwrap(), None);
+
+        composite.delete("acc_fallback").unwrap();
+        assert_eq!(fallback.get("acc_fallback").unwrap(), None);
     }
 }

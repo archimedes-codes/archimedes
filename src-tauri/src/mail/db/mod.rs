@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS mail_accounts (
     last_error TEXT,
     last_synced_at INTEGER,
     credential_backend TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    session_url TEXT
 );
 
 CREATE TABLE IF NOT EXISTS mail_identities (
@@ -273,6 +274,26 @@ fn init_schema(conn: &Connection) -> Result<(), MailError> {
     )
     .map_err(db_err)?;
     conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
+    ensure_session_url_column(conn)?;
+    Ok(())
+}
+
+fn ensure_session_url_column(conn: &Connection) -> Result<(), MailError> {
+    let has_col = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(mail_accounts)")
+            .map_err(db_err)?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        cols.iter().any(|name| name == "session_url")
+    };
+    if !has_col {
+        conn.execute_batch("ALTER TABLE mail_accounts ADD COLUMN session_url TEXT;")
+            .map_err(db_err)?;
+    }
     Ok(())
 }
 

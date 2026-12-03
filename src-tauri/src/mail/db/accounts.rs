@@ -74,6 +74,33 @@ impl MailDb {
         row.transpose()
     }
 
+    pub fn set_account_session_url(
+        &self,
+        account_id: &str,
+        session_url: &str,
+    ) -> Result<(), MailError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE mail_accounts SET session_url = ?2 WHERE id = ?1",
+            params![account_id, session_url],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_account_session_url(&self, account_id: &str) -> Result<Option<String>, MailError> {
+        let conn = self.lock_conn();
+        let raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT session_url FROM mail_accounts WHERE id = ?1",
+                params![account_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(raw.flatten().filter(|u| !u.trim().is_empty()))
+    }
+
     pub fn list_accounts(&self) -> Result<Vec<MailAccount>, MailError> {
         let conn = self.lock_conn();
         let mut stmt = conn

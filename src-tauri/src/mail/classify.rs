@@ -52,26 +52,37 @@ pub fn parse_auth_results(header_value: Option<&str>) -> AuthHeaderResult {
     let mut dkim: Option<String> = None;
     let mut dmarc: Option<String> = None;
 
-    let stripped = strip_rfc_comments(raw_str);
-    for segment in stripped.split(';') {
-        for token in segment.split_whitespace() {
-            let Some((key, val)) = token.split_once('=') else {
-                continue;
-            };
-            let key_lower = key.trim().to_ascii_lowercase();
-            let verdict = val
-                .trim()
-                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-                .to_ascii_lowercase();
-            if verdict.is_empty() {
-                continue;
-            }
-            match key_lower.as_str() {
-                "spf" => merge_verdict(&mut spf, verdict),
-                "dkim" => merge_verdict(&mut dkim, verdict),
-                "dmarc" => merge_verdict(&mut dmarc, verdict),
-                _ => {}
-            }
+    let stripped = strip_rfc_comments_and_quotes(raw_str);
+    // RFC 8601: the first `;`-delimited segment is `authserv-id`; every
+    // subsequent `resinfo` segment begins with `<method>=<verdict>`.
+    for segment in stripped.split(';').skip(1) {
+        let trimmed = segment.trim();
+        let Some((lhs, rhs)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let method_part = lhs.trim();
+        if method_part.is_empty() || method_part.chars().any(char::is_whitespace) {
+            continue;
+        }
+        let method_lower = method_part
+            .split('/')
+            .next()
+            .unwrap_or(method_part)
+            .to_ascii_lowercase();
+        let Some(first_val) = rhs.split_whitespace().next() else {
+            continue;
+        };
+        let verdict = first_val
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .to_ascii_lowercase();
+        if verdict.is_empty() {
+            continue;
+        }
+        match method_lower.as_str() {
+            "spf" => merge_verdict(&mut spf, verdict),
+            "dkim" => merge_verdict(&mut dkim, verdict),
+            "dmarc" => merge_verdict(&mut dmarc, verdict),
+            _ => {}
         }
     }
 
@@ -138,34 +149,55 @@ fn is_automated_sender(from_email: &str) -> bool {
     })
 }
 
-/// Removes balanced RFC 5322 / RFC 8601 `(...)` comments, replacing them with spaces.
-fn strip_rfc_comments(input: &str) -> String {
+/// Removes balanced RFC 5322 / RFC 8601 `(...)` comments and `"..."` quoted
+/// strings, replacing them with spaces so quoted reasons (e.g.
+/// `reason="check dmarc=pass; spf=pass"`) cannot spoof verdicts or split segments.
+fn strip_rfc_comments_and_quotes(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut depth: u32 = 0;
+    let mut in_quote = false;
     let mut escaped = false;
 
     for ch in input.chars() {
         if escaped {
             escaped = false;
-            if depth == 0 {
-                out.push(ch);
+            continue;
+        }
+        if depth > 0 {
+            match ch {
+                '\\' => escaped = true,
+                '(' => depth = depth.saturating_add(1),
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        out.push(' ');
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if in_quote {
+            match ch {
+                '\\' => escaped = true,
+                '"' => {
+                    in_quote = false;
+                    out.push(' ');
+                }
+                _ => {}
             }
             continue;
         }
         match ch {
-            '\\' if depth > 0 => {
-                escaped = true;
-            }
             '(' => {
-                depth = depth.saturating_add(1);
+                depth = 1;
                 out.push(' ');
             }
-            ')' => {
-                depth = depth.saturating_sub(1);
+            '"' => {
+                in_quote = true;
                 out.push(' ');
             }
-            _ if depth == 0 => out.push(ch),
-            _ => {}
+            _ => out.push(ch),
         }
     }
     out
@@ -323,5 +355,14 @@ mod tests {
                 raw: None,
             }
         );
+    }
+
+    #[test]
+    fn parse_auth_results_ignores_authserv_id_quotes_and_trailing_tokens() {
+        let spoofed = r#"dmarc=pass; dmarc=fail reason="check dmarc=pass; spf=pass" header.from=evil.example; spf=fail smtp.mailfrom=evil.example dkim=pass"#;
+        let parsed = parse_auth_results(Some(spoofed));
+        assert_eq!(parsed.dmarc.as_deref(), Some("fail"));
+        assert_eq!(parsed.spf.as_deref(), Some("fail"));
+        assert_eq!(parsed.dkim, None);
     }
 }

@@ -133,7 +133,7 @@ pub fn is_app_url(url: &Url, dev_host: Option<&str>) -> bool {
         // triggered in platform webviews by `<iframe sandbox="allow-same-origin"
         // srcDoc>` (no `allow-scripts`) for sanitized email rendering and cannot
         // be targeted by an external anchor click. Not the whole `about:` scheme.
-        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        "about" => matches!(url.path(), "blank" | "srcdoc") && url.query().is_none(),
         _ => false,
     }
 }
@@ -327,7 +327,12 @@ mod tests {
     /// email rendering; cannot be targeted by an external anchor click).
     #[test]
     fn refuses_about_pages_that_are_not_blank() {
-        check(&[("about:config", false), ("about:srcdoc", true)]);
+        check(&[
+            ("about:config", false),
+            ("about:srcdoc", true),
+            ("about:blank?x=1", false),
+            ("about:srcdoc?x=1", false),
+        ]);
     }
 
     /// A ws/wss url to a real host is refused even though the http(s) rule

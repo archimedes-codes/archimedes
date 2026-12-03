@@ -4,15 +4,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::mail::auth::fastmail::require_https;
 use crate::mail::auth::TokenSource;
 use crate::mail::error::MailError;
 
 pub const CORE: &str = "urn:ietf:params:jmap:core";
 pub const MAIL: &str = "urn:ietf:params:jmap:mail";
 pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+pub const MAX_ATTACHMENT_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
 const DEFAULT_LIMIT: usize = 500;
 const DEFAULT_MAX_SIZE_UPLOAD: usize = 50 * 1024 * 1024;
 const MAX_REDIRECTS: u8 = 5;
@@ -68,6 +71,30 @@ impl JmapSession {
             .get(MAIL)
             .map(String::as_str)
             .ok_or_else(|| MailError::Protocol("session has no primary mail account".into()))
+    }
+
+    pub fn supports_submission(&self) -> bool {
+        self.capabilities.contains_key(SUBMISSION) && self.primary_accounts.contains_key(SUBMISSION)
+    }
+
+    pub fn submission_account_id(&self) -> Result<&str, MailError> {
+        if !self.capabilities.contains_key(SUBMISSION) {
+            return Err(MailError::Protocol(
+                "session does not advertise JMAP submission capability".into(),
+            ));
+        }
+        self.primary_accounts
+            .get(SUBMISSION)
+            .map(String::as_str)
+            .ok_or_else(|| MailError::Protocol("session has no primary submission account".into()))
+    }
+
+    fn validate_endpoints(&self) -> Result<(), MailError> {
+        require_https(&self.api_url)?;
+        require_https(&self.download_url)?;
+        require_https(&self.upload_url)?;
+        require_https(&self.event_source_url)?;
+        Ok(())
     }
 
     fn core_limit(&self, key: &str, default: usize) -> usize {
@@ -154,7 +181,7 @@ impl JmapClient {
                     return Err(MailError::AuthRequired("server rejected token".into()));
                 }
                 retried = true;
-                token = self.tokens.force_refresh().await?;
+                token = self.tokens.force_refresh(&token).await?;
                 continue;
             }
             if !status.is_success() {
@@ -234,7 +261,25 @@ impl JmapClient {
             ],
         )?;
         let resp = self.send_authed(|c, t| c.get(&url).bearer_auth(t)).await?;
-        Ok(resp.bytes().await.map_err(net)?.to_vec())
+        if let Some(len) = resp.content_length() {
+            if len > MAX_ATTACHMENT_DOWNLOAD_BYTES as u64 {
+                return Err(MailError::InvalidInput(
+                    "attachment exceeds 50 MiB download limit".into(),
+                ));
+            }
+        }
+        let mut out = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(net)?;
+            if out.len().saturating_add(chunk.len()) > MAX_ATTACHMENT_DOWNLOAD_BYTES {
+                return Err(MailError::InvalidInput(
+                    "attachment exceeds 50 MiB download limit".into(),
+                ));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
     }
 }
 
@@ -243,6 +288,7 @@ async fn fetch_session(
     tokens: &dyn TokenSource,
     session_url: &str,
 ) -> Result<JmapSession, MailError> {
+    require_https(session_url)?;
     let origin =
         url::Url::parse(session_url).map_err(|e| MailError::InvalidInput(e.to_string()))?;
     let mut url = origin.clone();
@@ -279,16 +325,18 @@ async fn fetch_session(
                 return Err(MailError::AuthRequired("server rejected token".into()));
             }
             refreshed = true;
-            token = tokens.force_refresh().await?;
+            token = tokens.force_refresh(&token).await?;
             continue;
         }
         if !status.is_success() {
             return Err(MailError::Network(format!("session HTTP {status}")));
         }
-        return resp
+        let session: JmapSession = resp
             .json()
             .await
-            .map_err(|e| MailError::Protocol(e.to_string()));
+            .map_err(|e| MailError::Protocol(e.to_string()))?;
+        session.validate_endpoints()?;
+        return Ok(session);
     }
 }
 
@@ -320,7 +368,7 @@ pub(super) mod test_support {
         async fn access_token(&self) -> Result<String, MailError> {
             Ok(self.token.lock().unwrap().clone())
         }
-        async fn force_refresh(&self) -> Result<String, MailError> {
+        async fn force_refresh(&self, _rejected_token: &str) -> Result<String, MailError> {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
             *self.token.lock().unwrap() = "new".into();
             Ok("new".into())
@@ -337,8 +385,12 @@ pub(super) mod test_support {
             "uploadUrl": format!("{base}/up/{{accountId}}/"),
             "eventSourceUrl": format!("{base}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
             "username": "me@example.com",
-            "primaryAccounts": { MAIL: "u1" },
-            "capabilities": { CORE: { "maxObjectsInGet": 2, "maxObjectsInSet": 2 } }
+            "primaryAccounts": { MAIL: "u1", SUBMISSION: "u1" },
+            "capabilities": {
+                CORE: { "maxObjectsInGet": 2, "maxObjectsInSet": 2 },
+                MAIL: {},
+                SUBMISSION: {}
+            }
         })
     }
 
@@ -505,5 +557,34 @@ mod tests {
             .upload_blob("application/octet-stream", vec![0u8; 5])
             .await;
         assert!(matches!(err, Err(MailError::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn session_rejects_non_https_session_url_and_discovered_endpoints() {
+        let err = JmapClient::connect(
+            "acc",
+            crate::mail::auth::fastmail::no_redirect_client().unwrap(),
+            FakeTokens::new(),
+            "http://example.com/.well-known/jmap",
+        )
+        .await;
+        assert!(matches!(err, Err(MailError::InvalidInput(_))));
+
+        let server = MockServer::start().await;
+        let mut bad = session_json(&server.uri());
+        bad["apiUrl"] = json!("http://evil.example/api");
+        Mock::given(http_method("GET"))
+            .and(path("/bad-session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(bad))
+            .mount(&server)
+            .await;
+        let err2 = JmapClient::connect(
+            "acc",
+            crate::mail::auth::fastmail::no_redirect_client().unwrap(),
+            FakeTokens::new(),
+            &format!("{}/bad-session", server.uri()),
+        )
+        .await;
+        assert!(matches!(err2, Err(MailError::InvalidInput(_))));
     }
 }

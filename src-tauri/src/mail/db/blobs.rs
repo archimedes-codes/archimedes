@@ -158,6 +158,17 @@ impl MailDb {
     /// Evicts least-recently-used blob entries until total tracked bytes are
     /// `<= max_bytes`, returning the evicted file paths for caller cleanup.
     pub fn evict_blobs_to_cap(&self, max_bytes: u64) -> Result<Vec<PathBuf>, MailError> {
+        self.evict_blobs_to_cap_excluding(max_bytes, None)
+    }
+
+    /// Evicts least-recently-used blob entries until total tracked bytes are
+    /// `<= max_bytes`, optionally exempting one `(account_id, blob_id)` entry
+    /// (e.g. a freshly written blob) from immediate eviction.
+    pub fn evict_blobs_to_cap_excluding(
+        &self,
+        max_bytes: u64,
+        keep: Option<(&str, &str)>,
+    ) -> Result<Vec<PathBuf>, MailError> {
         let mut conn = self.lock_conn();
         let tx = conn.transaction().map_err(db_err)?;
         let rows: Vec<(String, String, String, u64)> = {
@@ -189,6 +200,9 @@ impl MailDb {
         for (account_id, blob_id, file_path, size_bytes) in rows {
             if total <= max_bytes {
                 break;
+            }
+            if keep == Some((account_id.as_str(), blob_id.as_str())) {
+                continue;
             }
             tx.execute(
                 "DELETE FROM mail_blobs WHERE account_id = ?1 AND blob_id = ?2",

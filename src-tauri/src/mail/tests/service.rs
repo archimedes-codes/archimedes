@@ -359,7 +359,7 @@ async fn bootstrap_sync_classifies_sanitizes_indexes_fts_and_emits_event() {
     assert_eq!(t2.summary.smart_category, SmartCategory::Invitations);
 
     let hits = service
-        .search("acc1", "kernel", None, false, 10)
+        .search("acc1", "kernel", None, false, false, 10)
         .await
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -599,14 +599,20 @@ async fn save_draft_persists_via_provider_and_emits_draft_ready() {
         attachment_blob_ids: Vec::new(),
     };
 
-    let saved = service.save_draft(&draft).await.unwrap();
-    assert_eq!(saved.draft_email_id, "draft_1");
+    // UI auto-save (emit_ready = false) must NOT emit mail:draft-ready.
+    let ui_saved = service.save_draft(&draft, false).await.unwrap();
+    assert_eq!(ui_saved.draft_email_id, "draft_1");
+    assert!(sink.events_named(EVENT_DRAFT_READY).is_empty());
+
+    // Agent save (emit_ready = true) emits mail:draft-ready.
+    let saved = service.save_draft(&draft, true).await.unwrap();
+    assert_eq!(saved.draft_email_id, "draft_2");
     assert_eq!(saved.thread_id, "t9");
 
     let events = sink.events_named(EVENT_DRAFT_READY);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["accountId"], "acc1");
-    assert_eq!(events[0]["draftEmailId"], "draft_1");
+    assert_eq!(events[0]["draftEmailId"], "draft_2");
     assert_eq!(events[0]["threadId"], "t9");
     assert_eq!(events[0]["subject"], "Re: Proposal");
 }
@@ -719,7 +725,7 @@ async fn search_deduplicates_local_fts_and_remote_hits() {
     service.sync_account_now("acc1").await.unwrap();
 
     let hits = service
-        .search("acc1", "Invoice", None, true, 10)
+        .search("acc1", "Invoice", None, false, true, 10)
         .await
         .unwrap();
     let ids: Vec<&str> = hits.iter().map(|t| t.id.as_str()).collect();

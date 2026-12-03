@@ -68,6 +68,7 @@ pub(crate) async fn mail_search_inner(
             account_id,
             query,
             mailbox_id,
+            false,
             remote.unwrap_or(false),
             clamped_limit,
         )
@@ -89,7 +90,7 @@ pub(crate) async fn mail_save_draft_inner(
     service: &MailService,
     draft: &DraftInput,
 ) -> Result<SavedDraft, MailError> {
-    service.save_draft(draft).await
+    service.save_draft(draft, false).await
 }
 
 pub(crate) fn mail_queue_send_inner(

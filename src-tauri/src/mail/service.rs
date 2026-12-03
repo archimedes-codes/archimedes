@@ -7,12 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::stream::BoxStream;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +24,8 @@ use crate::mail::auth::{
     CompositeSecretStore, FastmailOAuthTokenSource, FileSecretStore, KeyringSecretStore,
     SecretStore, StaticBearerToken, StoredCredential, TokenSource,
 };
+use crate::mail::blobs::sanitize_path_segment;
+pub use crate::mail::blobs::DownloadedAttachment;
 use crate::mail::db::MailDb;
 use crate::mail::error::MailError;
 use crate::mail::jmap::{JmapProvider, FASTMAIL_SESSION_URL};
@@ -44,15 +45,9 @@ pub const EVENT_OUTBOX_UPDATED: &str = "mail:outbox-updated";
 pub const EVENT_DRAFT_READY: &str = "mail:draft-ready";
 
 const OAUTH_FLOW_TIMEOUT: Duration = Duration::from_secs(300);
-const BYTES_PER_MIB: u64 = 1024 * 1024;
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
 
-/// Locally cached attachment returned by [`MailService::download_attachment`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DownloadedAttachment {
-    pub file_path: PathBuf,
-    pub bytes: Vec<u8>,
-}
+type AccountLockMap = std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
 
 /// Core orchestrator owning `mail.db`, credential storage, attachment blob LRU
 /// cache, the isolated `mail-workspace/` directory, active providers, and
@@ -64,14 +59,18 @@ pub struct MailService {
     mail_workspace_dir: PathBuf,
     sink: Arc<dyn EventSink>,
     providers: tokio::sync::RwLock<HashMap<String, Arc<dyn MailProvider>>>,
+    token_sources: tokio::sync::RwLock<HashMap<String, Arc<dyn TokenSource>>>,
+    provider_locks: AccountLockMap,
+    sync_locks: AccountLockMap,
     sync_cancel: CancellationToken,
+    account_cancels: std::sync::Mutex<HashMap<String, CancellationToken>>,
     sync_tasks: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
     outbox_notify: Arc<tokio::sync::Notify>,
     http: reqwest::Client,
-    last_blob_access_ms: AtomicI64,
+    pub(crate) last_blob_access_ms: AtomicI64,
     space_index: OnceLock<Arc<SpaceIndex>>,
     #[cfg(test)]
-    blob_cache_cap_override: Option<u64>,
+    pub(crate) blob_cache_cap_override: Option<u64>,
 }
 
 impl MailService {
@@ -116,7 +115,11 @@ impl MailService {
             mail_workspace_dir,
             sink,
             providers: tokio::sync::RwLock::new(HashMap::new()),
+            token_sources: tokio::sync::RwLock::new(HashMap::new()),
+            provider_locks: std::sync::Mutex::new(HashMap::new()),
+            sync_locks: std::sync::Mutex::new(HashMap::new()),
             sync_cancel: CancellationToken::new(),
+            account_cancels: std::sync::Mutex::new(HashMap::new()),
             sync_tasks: tokio::sync::Mutex::new(Vec::new()),
             outbox_notify: Arc::new(tokio::sync::Notify::new()),
             http,
@@ -160,6 +163,10 @@ impl MailService {
         &self.db
     }
 
+    pub(crate) fn blobs_dir(&self) -> &Path {
+        &self.blobs_dir
+    }
+
     pub fn mail_workspace_dir(&self) -> &Path {
         &self.mail_workspace_dir
     }
@@ -172,6 +179,23 @@ impl MailService {
         self.sync_cancel.clone()
     }
 
+    pub(crate) fn account_sync_token(&self, account_id: &str) -> CancellationToken {
+        let mut cancels = self
+            .account_cancels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = cancels.remove(account_id) {
+            prev.cancel();
+        }
+        let child = self.sync_cancel.child_token();
+        cancels.insert(account_id.to_string(), child.clone());
+        child
+    }
+
+    pub(crate) fn sync_lock_for(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock_for_account(&self.sync_locks, account_id)
+    }
+
     pub(crate) fn outbox_notify(&self) -> Arc<tokio::sync::Notify> {
         self.outbox_notify.clone()
     }
@@ -182,11 +206,14 @@ impl MailService {
         task: JoinHandle<()>,
     ) {
         if let Ok(mut guard) = self.sync_tasks.try_lock() {
+            guard.retain(|h| !h.is_finished());
             guard.push(task);
         } else {
             let svc = self.clone();
             handle.spawn(async move {
-                svc.sync_tasks.lock().await.push(task);
+                let mut guard = svc.sync_tasks.lock().await;
+                guard.retain(|h| !h.is_finished());
+                guard.push(task);
             });
         }
     }
@@ -255,6 +282,7 @@ impl MailService {
                 client_id: None,
                 token_endpoint: None,
                 revocation_endpoint: None,
+                resource: None,
             },
         )?;
 
@@ -277,16 +305,20 @@ impl MailService {
         tokens: Arc<dyn TokenSource>,
         session_url: &str,
     ) -> Result<MailAccount, MailError> {
-        let provider =
-            match JmapProvider::connect(account_id.clone(), self.http.clone(), tokens, session_url)
-                .await
-            {
-                Ok(p) => Arc::new(p),
-                Err(err) => {
-                    let _ = self.secret_store.delete(&account_id);
-                    return Err(err);
-                }
-            };
+        let provider = match JmapProvider::connect(
+            account_id.clone(),
+            self.http.clone(),
+            tokens.clone(),
+            session_url,
+        )
+        .await
+        {
+            Ok(p) => Arc::new(p),
+            Err(err) => {
+                let _ = self.secret_store.delete(&account_id);
+                return Err(err);
+            }
+        };
 
         let discovered = match provider.discover().await {
             Ok(d) => d,
@@ -309,8 +341,13 @@ impl MailService {
             credential_backend: self.secret_store.backend_name().to_string(),
         };
         self.db.upsert_account(&account)?;
+        self.db.set_account_session_url(&account.id, session_url)?;
         self.db
             .replace_identities(&account.id, &discovered.identities)?;
+        self.token_sources
+            .write()
+            .await
+            .insert(account.id.clone(), tokens);
         self.providers
             .write()
             .await
@@ -319,26 +356,50 @@ impl MailService {
         Ok(account)
     }
 
-    /// Best-effort revokes tokens, drops the cached provider, deletes the
-    /// account from `mail.db`, and emits `mail:account-status`.
+    /// Cancels the account's sync worker, best-effort revokes tokens via the
+    /// live `TokenSource`, drops the cached provider, deletes DB rows and
+    /// cached blobs on disk, and emits `mail:account-status`.
     pub async fn disconnect_account(&self, account_id: &str) -> Result<(), MailError> {
-        match self.db.get_account(account_id)?.map(|a| a.auth_kind) {
-            Some(AuthKind::OAuth) => {
-                let src = FastmailOAuthTokenSource::new(
-                    account_id,
-                    self.secret_store.clone(),
-                    self.http.clone(),
-                );
-                let _ = src.revoke().await;
-            }
-            _ => {
-                let src = StaticBearerToken::new(account_id, self.secret_store.clone());
-                let _ = src.revoke().await;
+        if let Some(tok) = self
+            .account_cancels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(account_id)
+        {
+            tok.cancel();
+        }
+        let live_tokens = self.token_sources.write().await.remove(account_id);
+        if let Some(src) = live_tokens {
+            let _ = src.revoke().await;
+        } else {
+            match self.db.get_account(account_id)?.map(|a| a.auth_kind) {
+                Some(AuthKind::OAuth) => {
+                    let src = FastmailOAuthTokenSource::new(
+                        account_id,
+                        self.secret_store.clone(),
+                        self.http.clone(),
+                    );
+                    let _ = src.revoke().await;
+                }
+                _ => {
+                    let src = StaticBearerToken::new(account_id, self.secret_store.clone());
+                    let _ = src.revoke().await;
+                }
             }
         }
         let _ = self.secret_store.delete(account_id);
         self.providers.write().await.remove(account_id);
+        self.provider_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(account_id);
+        self.sync_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(account_id);
         self.db.delete_account(account_id)?;
+        let account_blob_dir = self.blobs_dir.join(sanitize_path_segment(account_id));
+        let _ = tokio::fs::remove_dir_all(&account_blob_dir).await;
         self.sink.emit(
             EVENT_ACCOUNT_STATUS,
             json!({ "accountId": account_id, "disconnected": true }),
@@ -398,13 +459,13 @@ impl MailService {
         account_id: &str,
         query: &str,
         mailbox_id: Option<&str>,
+        unseen_only: bool,
         remote: bool,
         limit: u32,
     ) -> Result<Vec<MailThreadSummary>, MailError> {
-        let mut results = self.db.search_fts(account_id, query, limit)?;
-        if let Some(mb_id) = mailbox_id {
-            results.retain(|t| t.mailbox_ids.iter().any(|id| id == mb_id));
-        }
+        let mut results = self
+            .db
+            .search_fts(account_id, query, mailbox_id, unseen_only, limit)?;
         if !remote || results.len() >= limit as usize {
             return Ok(results);
         }
@@ -419,7 +480,9 @@ impl MailService {
                 continue;
             }
             if let Some(detail) = self.db.get_thread(account_id, &hit.thread_id)? {
-                results.push(detail.summary);
+                if !unseen_only || detail.summary.unread_count > 0 {
+                    results.push(detail.summary);
+                }
                 continue;
             }
             let raw_msgs = provider.fetch_thread(&hit.thread_id).await?;
@@ -443,7 +506,9 @@ impl MailService {
                             &list_id_refs,
                         )?;
                     }
-                    results.push(detail.summary);
+                    if !unseen_only || detail.summary.unread_count > 0 {
+                        results.push(detail.summary);
+                    }
                 }
             }
         }
@@ -486,77 +551,36 @@ impl MailService {
         Ok(())
     }
 
-    /// Saves a draft on the provider and emits `mail:draft-ready`.
-    pub async fn save_draft(&self, draft: &DraftInput) -> Result<SavedDraft, MailError> {
+    /// Saves a draft on the provider and emits `mail:draft-ready` only when
+    /// `emit_ready` is `true` (agent-created drafts, never UI auto-saves).
+    pub async fn save_draft(
+        &self,
+        draft: &DraftInput,
+        emit_ready: bool,
+    ) -> Result<SavedDraft, MailError> {
         let saved = self
             .provider_for(&draft.account_id)
             .await?
             .save_draft(draft)
             .await?;
-        self.sink.emit(
-            EVENT_DRAFT_READY,
-            json!({
-                "accountId": draft.account_id,
-                "draftEmailId": saved.draft_email_id,
-                "threadId": saved.thread_id,
-                "subject": draft.subject,
-                "to": draft.to,
-                "cc": draft.cc,
-                "bcc": draft.bcc,
-                "textBody": draft.text_body,
-                "htmlBody": draft.html_body,
-                "identityId": draft.identity_id,
-            }),
-        );
+        if emit_ready {
+            self.sink.emit(
+                EVENT_DRAFT_READY,
+                json!({
+                    "accountId": draft.account_id,
+                    "draftEmailId": saved.draft_email_id,
+                    "threadId": saved.thread_id,
+                    "subject": draft.subject,
+                    "to": draft.to,
+                    "cc": draft.cc,
+                    "bcc": draft.bcc,
+                    "textBody": draft.text_body,
+                    "htmlBody": draft.html_body,
+                    "identityId": draft.identity_id,
+                }),
+            );
+        }
         Ok(saved)
-    }
-
-    /// Serves an attachment from the `mail-blobs/` LRU cache or downloads it,
-    /// persisting to disk and evicting least-recently-used files above cap.
-    pub async fn download_attachment(
-        &self,
-        account_id: &str,
-        blob_id: &str,
-        name: &str,
-    ) -> Result<DownloadedAttachment, MailError> {
-        if let Some(record) = self.db.get_blob(account_id, blob_id)? {
-            if let Ok(bytes) = tokio::fs::read(&record.file_path).await {
-                let ts = self.next_blob_access_ms();
-                self.db.touch_blob(
-                    account_id,
-                    blob_id,
-                    &record.file_path,
-                    bytes.len() as u64,
-                    ts,
-                )?;
-                return Ok(DownloadedAttachment {
-                    file_path: record.file_path,
-                    bytes,
-                });
-            }
-        }
-
-        let bytes = self
-            .provider_for(account_id)
-            .await?
-            .download_blob(blob_id, name)
-            .await?;
-        let account_dir = self.blobs_dir.join(sanitize_path_segment(account_id));
-        tokio::fs::create_dir_all(&account_dir)
-            .await
-            .map_err(|e| MailError::Io(e.to_string()))?;
-        let file_path = account_dir.join(format!("{}.blob", sanitize_path_segment(blob_id)));
-        tokio::fs::write(&file_path, &bytes)
-            .await
-            .map_err(|e| MailError::Io(e.to_string()))?;
-
-        let ts = self.next_blob_access_ms();
-        self.db
-            .touch_blob(account_id, blob_id, &file_path, bytes.len() as u64, ts)?;
-        for evicted in self.db.evict_blobs_to_cap(self.blob_cache_cap_bytes()?)? {
-            let _ = tokio::fs::remove_file(&evicted).await;
-        }
-        Ok(DownloadedAttachment { file_path, bytes })
     }
 
     pub fn get_settings(&self) -> Result<MailSettings, MailError> {
@@ -571,13 +595,38 @@ impl MailService {
         self.db.mail_sidecar_session_ids()
     }
 
-    /// Cancels all background sync/outbox workers and awaits their clean exit.
+    /// Cancels all background sync/outbox workers, awaits their exit up to a
+    /// 2.5s deadline, and aborts any remaining tasks so shutdown never hangs.
     pub async fn shutdown(&self) {
         self.sync_cancel.cancel();
+        let cancels = std::mem::take(
+            &mut *self
+                .account_cancels
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        for (_, tok) in cancels {
+            tok.cancel();
+        }
         self.outbox_notify.notify_waiters();
-        let tasks = std::mem::take(&mut *self.sync_tasks.lock().await);
-        for task in tasks {
-            let _ = task.await;
+        let mut tasks = std::mem::take(&mut *self.sync_tasks.lock().await);
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
+        let mut idx = 0;
+        while idx < tasks.len() {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            if tokio::time::timeout(deadline - now, &mut tasks[idx])
+                .await
+                .is_err()
+            {
+                break;
+            }
+            idx += 1;
+        }
+        for handle in tasks.into_iter().skip(idx) {
+            handle.abort();
         }
     }
 
@@ -588,10 +637,19 @@ impl MailService {
         if let Some(existing) = self.providers.read().await.get(account_id).cloned() {
             return Ok(existing);
         }
+        let acct_lock = lock_for_account(&self.provider_locks, account_id);
+        let _guard = acct_lock.lock().await;
+        if let Some(existing) = self.providers.read().await.get(account_id).cloned() {
+            return Ok(existing);
+        }
         let account = self
             .db
             .get_account(account_id)?
             .ok_or_else(|| MailError::NotFound(format!("mail account `{account_id}` not found")))?;
+        let session_url = self
+            .db
+            .get_account_session_url(&account.id)?
+            .unwrap_or_else(|| FASTMAIL_SESSION_URL.to_string());
 
         let tokens: Arc<dyn TokenSource> = match account.auth_kind {
             AuthKind::OAuth => Arc::new(FastmailOAuthTokenSource::new(
@@ -608,11 +666,21 @@ impl MailService {
             JmapProvider::connect(
                 account.id.clone(),
                 self.http.clone(),
-                tokens,
-                FASTMAIL_SESSION_URL,
+                tokens.clone(),
+                &session_url,
             )
             .await?,
         );
+        // Re-verify the account was not disconnected while connecting.
+        if self.db.get_account(account_id)?.is_none() {
+            return Err(MailError::NotFound(format!(
+                "mail account `{account_id}` was disconnected"
+            )));
+        }
+        self.token_sources
+            .write()
+            .await
+            .insert(account.id.clone(), tokens);
         self.providers
             .write()
             .await
@@ -631,24 +699,6 @@ impl MailService {
                 "account": account,
             }),
         );
-    }
-
-    fn blob_cache_cap_bytes(&self) -> Result<u64, MailError> {
-        #[cfg(test)]
-        if let Some(cap) = self.blob_cache_cap_override {
-            return Ok(cap);
-        }
-        Ok(u64::from(self.db.get_settings()?.blob_cache_mb) * BYTES_PER_MIB)
-    }
-
-    fn next_blob_access_ms(&self) -> i64 {
-        let now = current_time_ms();
-        self.last_blob_access_ms
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                Some(now.max(prev.saturating_add(1)))
-            })
-            .map(|prev| now.max(prev.saturating_add(1)))
-            .unwrap_or(now)
     }
 }
 
@@ -680,20 +730,10 @@ fn apply_mutation_locally(msg: &mut MailMessage, mutation: &MailMutation, mailbo
     }
 }
 
-fn sanitize_path_segment(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "_".to_string()
-    } else {
-        cleaned
-    }
+fn lock_for_account(map: &AccountLockMap, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(account_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }

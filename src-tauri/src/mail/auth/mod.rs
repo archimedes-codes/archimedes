@@ -7,9 +7,11 @@ use async_trait::async_trait;
 
 use super::error::MailError;
 
+pub mod callback;
 pub mod fastmail;
 pub mod secret_store;
 
+pub use callback::{OAuthCallbackResult, OAuthCallbackServer};
 pub use fastmail::FastmailOAuthTokenSource;
 pub use secret_store::{
     CompositeSecretStore, FileSecretStore, KeyringSecretStore, SecretStore, StoredCredential,
@@ -20,8 +22,9 @@ pub use secret_store::{
 pub trait TokenSource: Send + Sync {
     /// A currently-valid access token (refreshing proactively when needed).
     async fn access_token(&self) -> Result<String, MailError>;
-    /// Force a refresh (called after a 401) and return the new access token.
-    async fn force_refresh(&self) -> Result<String, MailError>;
+    /// Force a refresh (called after a 401) given the token that was rejected,
+    /// returning the new access token without double-rotating staggered 401s.
+    async fn force_refresh(&self, rejected_token: &str) -> Result<String, MailError>;
     /// Revoke (best effort) and delete the stored credential.
     async fn revoke(&self) -> Result<(), MailError>;
 }
@@ -50,7 +53,7 @@ impl TokenSource for StaticBearerToken {
             .ok_or_else(|| MailError::AuthRequired("no stored API token".into()))
     }
 
-    async fn force_refresh(&self) -> Result<String, MailError> {
+    async fn force_refresh(&self, _rejected_token: &str) -> Result<String, MailError> {
         Err(MailError::AuthRequired(
             "API token rejected; enter a new token".into(),
         ))
@@ -82,13 +85,14 @@ mod tests {
                     client_id: None,
                     token_endpoint: None,
                     revocation_endpoint: None,
+                    resource: None,
                 },
             )
             .unwrap();
         let src = StaticBearerToken::new("acc", store.clone());
         assert_eq!(src.access_token().await.unwrap(), "fmu1-abc");
         assert!(matches!(
-            src.force_refresh().await,
+            src.force_refresh("fmu1-abc").await,
             Err(MailError::AuthRequired(_))
         ));
         src.revoke().await.unwrap();
