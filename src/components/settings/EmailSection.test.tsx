@@ -3,8 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import EmailSection from "./EmailSection";
 import { resetStores } from "@/test/resetStores";
 import { useMail } from "@/store/mail";
+import { useMailLinks } from "@/store/mailLinks";
 import { useModelCatalog } from "@/store/modelCatalog";
-import type { MailAccount, MailSettings, ModelDto } from "@/lib/tauri";
+import { useSessions } from "@/store/sessions";
+import type {
+  MailAccount,
+  MailSettings,
+  ModelDto,
+  SpaceMailRule,
+  SpaceRow,
+} from "@/lib/tauri";
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn();
@@ -50,6 +58,7 @@ function makeModel(provider: string, id: string): ModelDto {
 beforeEach(() => {
   resetStores();
   useModelCatalog.setState({ models: [], loadStarted: true, loadedOk: true });
+  vi.spyOn(useMailLinks.getState(), "loadRules").mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -267,5 +276,85 @@ describe("EmailSection", () => {
       ...customSettings,
       translationModel: null,
     });
+  });
+
+  it("loads per-Space mail rules on mount, renders existing rules, and supports adding and deleting rules", async () => {
+    const spaces: SpaceRow[] = [
+      {
+        path: "/spaces/alpha",
+        createdAt: 1_700_000_000_000,
+        lastOpenedAt: 1_700_000_000_000,
+        trusted: true,
+      },
+      {
+        path: "/spaces/beta",
+        createdAt: 1_700_000_000_000,
+        lastOpenedAt: 1_700_000_000_000,
+        trusted: false,
+      },
+    ];
+    const existingRule: SpaceMailRule = {
+      id: "smr_1",
+      spacePath: "/spaces/alpha",
+      patternType: "sender_domain",
+      pattern: "alpha.dev",
+      createdAtMs: 1_700_000_000_000,
+    };
+    const savedRule: SpaceMailRule = {
+      id: "smr_2",
+      spacePath: "/spaces/beta",
+      patternType: "subject_contains",
+      pattern: "release",
+      createdAtMs: 1_700_000_000_000,
+    };
+
+    useMail.setState({
+      loadedOnce: true,
+      accounts: [],
+      settings: DEFAULT_MAIL_SETTINGS,
+    });
+    useSessions.setState({ spaces });
+    useMailLinks.setState({ rules: [existingRule] });
+
+    const loadRules = vi
+      .spyOn(useMailLinks.getState(), "loadRules")
+      .mockResolvedValue([existingRule]);
+    const saveRule = vi
+      .spyOn(useMailLinks.getState(), "saveRule")
+      .mockResolvedValue(savedRule);
+    const deleteRule = vi
+      .spyOn(useMailLinks.getState(), "deleteRule")
+      .mockResolvedValue(true);
+
+    render(<EmailSection />);
+
+    expect(loadRules).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("alpha.dev")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Rule Space" }));
+    fireEvent.click(await screen.findByRole("option", { name: "beta" }));
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Rule type" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Subject contains" }),
+    );
+
+    const patternInput = screen.getByLabelText(
+      /Rule pattern/i,
+    ) as HTMLInputElement;
+    fireEvent.change(patternInput, { target: { value: "release" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add rule/i }));
+
+    await waitFor(() => {
+      expect(saveRule).toHaveBeenCalledWith(
+        "/spaces/beta",
+        "subject_contains",
+        "release",
+      );
+    });
+    expect(patternInput.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: /Delete rule alpha\.dev/i }));
+    expect(deleteRule).toHaveBeenCalledWith("smr_1");
   });
 });

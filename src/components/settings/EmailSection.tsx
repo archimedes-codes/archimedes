@@ -7,9 +7,12 @@ import {
   Trash2Icon,
 } from "lucide-react";
 
+import { basenameOfPath } from "@/lib/paths";
 import type { AccountSyncStatus, MailAccount, MailSettings } from "@/lib/tauri";
 import { useMail } from "@/store/mail";
+import { useMailLinks } from "@/store/mailLinks";
 import { useModelCatalog } from "@/store/modelCatalog";
+import { useSessions } from "@/store/sessions";
 import { cn } from "@/components/lib/utils";
 import { MutedCaption } from "@/components/MutedCaption";
 import { Button } from "@/components/ui/button";
@@ -46,6 +49,30 @@ const UNDO_SEND_OPTIONS: readonly { value: string; label: string }[] = [
 ];
 
 const DEFAULT_TRANSLATION_MODEL = "__default__";
+
+const RULE_TYPE_OPTIONS: readonly { value: string; label: string }[] = [
+  { value: "sender_domain", label: "Sender domain" },
+  { value: "sender_email", label: "Sender email" },
+  { value: "subject_contains", label: "Subject contains" },
+];
+
+function formatRuleType(patternType: string): string {
+  return (
+    RULE_TYPE_OPTIONS.find((opt) => opt.value === patternType)?.label ??
+    patternType
+  );
+}
+
+function rulePatternPlaceholder(patternType: string): string {
+  switch (patternType) {
+    case "sender_email":
+      return "alice@example.com";
+    case "subject_contains":
+      return "release";
+    default:
+      return "example.com";
+  }
+}
 
 function formatProvider(provider: MailAccount["provider"]): string {
   return provider === "fastmailJmap" ? "Fastmail" : provider;
@@ -98,18 +125,34 @@ export default function EmailSection(): ReactElement {
   const saveSettings = useMail((s) => s.saveSettings);
 
   const catalogModels = useModelCatalog((s) => s.models);
+  const spaces = useSessions((s) => s.spaces);
+  const rules = useMailLinks((s) => s.rules);
+  const linksLoading = useMailLinks((s) => s.loading);
+  const linksError = useMailLinks((s) => s.error);
 
   const [showTokenForm, setShowTokenForm] = useState(false);
   const [apiToken, setApiToken] = useState("");
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(
     null,
   );
+  const [ruleSpacePath, setRuleSpacePath] = useState("");
+  const [ruleType, setRuleType] = useState<string>("sender_domain");
+  const [rulePattern, setRulePattern] = useState("");
 
   useEffect(() => {
     if (!loadedOnce) {
       void loadInitial();
     }
   }, [loadedOnce, loadInitial]);
+
+  useEffect(() => {
+    void useMailLinks.getState().loadRules();
+  }, []);
+
+  const selectedRuleSpacePath =
+    ruleSpacePath && spaces.some((s) => s.path === ruleSpacePath)
+      ? ruleSpacePath
+      : (spaces[0]?.path ?? "");
 
   const effectiveSettings = settings ?? DEFAULT_SETTINGS;
 
@@ -169,6 +212,20 @@ export default function EmailSection(): ReactElement {
       ...effectiveSettings,
       translationModel: val === DEFAULT_TRANSLATION_MODEL ? null : val,
     });
+  };
+
+  const handleAddRule = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = rulePattern.trim();
+    if (!selectedRuleSpacePath || !trimmed) return;
+    void useMailLinks
+      .getState()
+      .saveRule(selectedRuleSpacePath, ruleType, trimmed)
+      .then((saved) => {
+        if (saved !== null) {
+          setRulePattern("");
+        }
+      });
   };
 
   const bootstrapSummary = `${effectiveSettings.syncDays} days / ${effectiveSettings.maxBootstrapThreads} threads · ${effectiveSettings.blobCacheMb} MB attachment cache`;
@@ -447,6 +504,133 @@ export default function EmailSection(): ReactElement {
             </MutedCaption>
           }
         />
+      </SettingsGroupCard>
+
+      <SettingsGroupCard>
+        <div className="border-b border-border px-4 py-3">
+          <div className="text-ui-base font-medium text-foreground">
+            Space Mail Rules
+          </div>
+          <div className="mt-1 text-ui-base leading-6 text-foreground-subtle">
+            Automatically link incoming email threads to a Space by sender
+            domain, sender email, or subject keyword.
+          </div>
+        </div>
+
+        {linksError ? (
+          <SettingsDataRow>
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-destructive"
+            >
+              {linksError}
+            </div>
+          </SettingsDataRow>
+        ) : null}
+
+        <SettingsDataRow className="bg-surface/40">
+          {spaces.length === 0 ? (
+            <MutedCaption as="p">
+              Open a Space first to create per-Space mail rules.
+            </MutedCaption>
+          ) : (
+            <form
+              onSubmit={handleAddRule}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <Select
+                value={selectedRuleSpacePath}
+                onValueChange={setRuleSpacePath}
+              >
+                <SelectTrigger aria-label="Rule Space" className="w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {spaces.map((space) => (
+                    <SelectItem key={space.path} value={space.path}>
+                      {basenameOfPath(space.path) || space.path}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={ruleType} onValueChange={setRuleType}>
+                <SelectTrigger aria-label="Rule type" className="w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {RULE_TYPE_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Input
+                value={rulePattern}
+                onChange={(event) => setRulePattern(event.currentTarget.value)}
+                placeholder={rulePatternPlaceholder(ruleType)}
+                aria-label="Rule pattern"
+                className="min-w-0 flex-1 sm:max-w-xs"
+              />
+
+              <Button
+                type="submit"
+                size="sm"
+                disabled={
+                  linksLoading ||
+                  !selectedRuleSpacePath ||
+                  rulePattern.trim().length === 0
+                }
+              >
+                Add rule
+              </Button>
+            </form>
+          )}
+        </SettingsDataRow>
+
+        {rules.length === 0 ? (
+          <SettingsDataRow>
+            <MutedCaption as="p">
+              No Space mail rules configured yet.
+            </MutedCaption>
+          </SettingsDataRow>
+        ) : (
+          rules.map((rule) => (
+            <SettingsDataRow key={rule.id}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span
+                    title={rule.spacePath}
+                    className="truncate text-ui-sm font-medium text-foreground"
+                  >
+                    {basenameOfPath(rule.spacePath) || rule.spacePath}
+                  </span>
+                  <SettingsBadge>
+                    {formatRuleType(rule.patternType)}
+                  </SettingsBadge>
+                  <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground">
+                    {rule.pattern}
+                  </code>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Delete rule ${rule.pattern}`}
+                  disabled={linksLoading}
+                  onClick={() =>
+                    void useMailLinks.getState().deleteRule(rule.id)
+                  }
+                >
+                  <Trash2Icon className="size-3.5" />
+                  Delete
+                </Button>
+              </div>
+            </SettingsDataRow>
+          ))
+        )}
       </SettingsGroupCard>
     </div>
   );

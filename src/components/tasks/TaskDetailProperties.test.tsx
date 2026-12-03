@@ -5,7 +5,7 @@ import { TaskDetailProperties, type TaskDetailPropertiesProps } from "./TaskDeta
 import { absoluteTimeFromInstant, relativeTimeFromInstant } from "../../lib/sessionTime";
 import { COPY_RESET_MS } from "../../hooks/useCopyButton";
 import type { SessionStatus } from "../../hooks/useSessionStatus";
-import type { StageWithTasks, TaskRow } from "../../lib/tauri";
+import type { MailSpaceLink, StageWithTasks, TaskRow } from "../../lib/tauri";
 
 /**
  * `TaskDetailProperties` is props-only. It imports the pure `moneyOf` and `cardMarkOf`
@@ -490,6 +490,42 @@ describe("TaskDetailProperties — Updated, Created and the id", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("TaskDetailProperties — Linked mail", () => {
+  const LINK_1: MailSpaceLink = {
+    id: "lnk_1",
+    accountId: "acc_1",
+    threadId: "thr_99",
+    spacePath: SPACE,
+    taskId: "tsk_abc123",
+    state: "confirmed",
+    source: "manual",
+    reason: "Created from email: Parser crash",
+    confidence: 1,
+    updatedAtMs: CREATED,
+  };
+
+  it("omits the Linked mail row when linkedMail is absent or empty", () => {
+    renderProperties();
+    expect(row("linked-mail")).toBeNull();
+  });
+
+  it("renders clickable Linked mail chips and invokes onOpenMailThread with accountId and threadId", () => {
+    const onOpenMailThread = vi.fn();
+    renderProperties({
+      linkedMail: [LINK_1],
+      onOpenMailThread,
+    });
+
+    const mailRow = row("linked-mail");
+    expect(mailRow).not.toBeNull();
+    expect(mailRow!.textContent).toContain("Linked mail");
+
+    const chip = screen.getByTestId("linked-mail-chip");
+    fireEvent.click(chip);
+    expect(onOpenMailThread).toHaveBeenCalledWith("acc_1", "thr_99");
   });
 });
 

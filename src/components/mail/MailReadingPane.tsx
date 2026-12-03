@@ -27,6 +27,7 @@ import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
 import MailAiBar from "./MailAiBar";
 import SafeEmailHtml from "./SafeEmailHtml";
+import SpaceLinkBar from "./SpaceLinkBar";
 
 function formatAddress(addr: EmailAddress): string {
   return addr.name?.trim() ? `${addr.name.trim()} <${addr.email}>` : addr.email;
@@ -412,7 +413,9 @@ export default function MailReadingPane() {
       </div>
 
       {/* SpaceLinkBar slot (Task 16) */}
-      <div data-testid="mail-space-link-bar-slot" />
+      <div data-testid="mail-space-link-bar-slot">
+        <SpaceLinkBar />
+      </div>
 
       {/* MailAiBar slot (Task 13) */}
       <div data-testid="mail-ai-bar-slot">

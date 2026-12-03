@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Paperclip, Search, Star, X } from "lucide-react";
+import { basenameOfPath } from "../../lib/paths";
 import type { EmailAddress, MailThreadSummary } from "../../lib/tauri";
 import { useMail } from "../../store/mail";
+import { useMailLinks } from "../../store/mailLinks";
 import { cn } from "../lib/utils";
 import { MenuPanel } from "../MenuPanel";
 import { MutedCaption } from "../MutedCaption";
@@ -54,6 +56,7 @@ export default function MailThreadList() {
   const accounts = useMail((s) => s.accounts);
   const selectThread = useMail((s) => s.selectThread);
   const runSearch = useMail((s) => s.runSearch);
+  const linksByThread = useMailLinks((s) => s.linksByThread);
 
   const [inputValue, setInputValue] = useState(searchQuery);
   const [remoteSearch, setRemoteSearch] = useState(false);
@@ -314,19 +317,26 @@ export default function MailThreadList() {
                     {thread.snippet}
                   </MutedCaption>
 
-                  {/* Space Link pill slot (populated further in Task 16) */}
+                  {/* Space Link pill slot (Task 16) */}
                   <div
                     data-testid={`thread-space-links-slot-${thread.id}`}
                     className="flex flex-wrap gap-1"
                   >
-                    {thread.spaceLinks
+                    {(linksByThread[thread.id] ?? thread.spaceLinks)
                       .filter((link) => link.state !== "dismissed")
                       .map((link) => (
                         <span
                           key={link.id}
-                          className="inline-flex items-center rounded bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle"
+                          title={link.reason}
+                          data-link-state={link.state}
+                          className={cn(
+                            "inline-flex items-center rounded px-1.5 py-0.5 text-ui-xs",
+                            link.state === "confirmed"
+                              ? "bg-selected font-medium text-foreground"
+                              : "bg-surface text-foreground-subtle",
+                          )}
                         >
-                          {link.spacePath.split(/[\\/]/).pop() || link.spacePath}
+                          {basenameOfPath(link.spacePath) || link.spacePath}
                         </span>
                       ))}
                   </div>

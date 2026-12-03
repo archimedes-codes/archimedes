@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRightIcon } from "lucide-react";
 import { Button } from "./ui/button";
 import { IpcErrorLine } from "./IpcErrorLine";
@@ -17,6 +17,7 @@ import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
 import { useSessionStatuses } from "../hooks/useSessionStatus";
 import { useArtifactReader } from "../hooks/useArtifactReader";
 import { launchTaskSession } from "../store/taskLaunch";
+import { useMailLinks } from "../store/mailLinks";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { describeIpcError } from "../lib/ipcError";
@@ -27,7 +28,12 @@ import {
   DialogContent,
   DialogFooter,
 } from "./ui/dialog";
-import type { TaskRow, TaskSessionRow } from "../lib/tauri";
+import {
+  mailLinksForTask,
+  type MailSpaceLink,
+  type TaskRow,
+  type TaskSessionRow,
+} from "../lib/tauri";
 
 /**
  * The **Task detail** modal: what a card opens when it is clicked.
@@ -134,6 +140,32 @@ export default function TaskDetailDialog({
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [specError, setSpecError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [linkedMail, setLinkedMail] = useState<MailSpaceLink[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void mailLinksForTask(task.id)
+      .then((links) => {
+        if (cancelled) return;
+        const next = Array.isArray(links) ? links : [];
+        setLinkedMail((prev) =>
+          prev.length === 0 && next.length === 0 ? prev : next,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLinkedMail((prev) => (prev.length === 0 ? prev : []));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [task.id]);
+
+  const handleOpenMailThread = (accountId: string, threadId: string): void => {
+    void useMailLinks.getState().openThreadFromDeepLink(accountId, threadId);
+    onClose();
+  };
   // THE BOOST'S FAILURE, CAPTURED LOCALLY — and NOT read from the store like
   // `boostNote` is below. `boostErrors` is keyed PER SPACE and survives across moves,
   // so a store read here would show card A's transport failure inside card B's
@@ -545,6 +577,8 @@ export default function TaskDetailDialog({
               moveError={moveError ?? moveBoostError}
               moveNote={boostNote}
               specError={specError}
+              linkedMail={linkedMail}
+              onOpenMailThread={handleOpenMailThread}
             />
           </div>
         </div>
