@@ -23,6 +23,7 @@ import { consumeAdvanceAdvice } from "./store/taskLaunch";
 import { discardSessionMessages, useSessions } from "./store/sessions";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
+import { useAppMode } from "./store/appMode";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -30,6 +31,7 @@ import { evictableClosedIds, useSubagents } from "./store/subagents";
 import { useSubagentSelection } from "./store/subagentSelection";
 import { flushSubagentQueuedPrompts } from "./store/subagentFollowUp";
 import SpacesList, { LEFT_PANE_WIDTH } from "./components/SpacesList";
+import LeftSidebarShell from "./components/LeftSidebarShell";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
 import SidePane from "./components/SidePane";
@@ -417,6 +419,10 @@ function App() {
   const isMaximized = useWindowMaximized();
   const [bootSpacesLoaded, setBootSpacesLoaded] = useState(false);
   const onboardingOpen = useOnboarding((s) => s.open);
+  const mode = useAppMode((s) => s.mode);
+  const setMode = useAppMode((s) => s.setMode);
+  const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
+  const returnToWorkspaceNonce = useAppMode((s) => s.returnToWorkspaceNonce);
   const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
   const spacesCount = useSessions((s) => s.spaces.length);
@@ -497,6 +503,18 @@ function App() {
   // This value is the TRANSCRIPT's folder. It is deliberately NOT the Task board's
   // Space: the board reads the Selected Space from the sessions store, since a board
   // is per-Space and survives a frame in which no Session is active (issue #185).
+  useEffect(() => {
+    if (pendingSettingsSection !== null) {
+      setView("settings");
+    }
+  }, [pendingSettingsSection]);
+
+  useEffect(() => {
+    if (returnToWorkspaceNonce > 0) {
+      setView("workspace");
+    }
+  }, [returnToWorkspaceNonce]);
+
   const spaceCwd = useActiveSpaceCwd();
 
   return (
@@ -549,6 +567,28 @@ function App() {
               draggable={false}
             />
           </div>
+        ) : mode === "mail" ? (
+          <>
+            <div
+              style={{ width: LEFT_PANE_WIDTH }}
+              className="flex h-full shrink-0 items-center pl-5"
+            >
+              <img
+                src="/app-icon-large.png"
+                alt="Archimedes"
+                className="h-4 w-4 rounded-sm object-contain select-none pointer-events-none"
+                draggable={false}
+              />
+            </div>
+            <div
+              data-testid="mail-chrome-header"
+              className="flex h-full min-w-0 flex-1 items-center pl-2"
+            >
+              <span className="text-ui-sm font-medium text-foreground">
+                Mail
+              </span>
+            </div>
+          </>
         ) : (
           <>
             <div
@@ -564,7 +604,7 @@ function App() {
             </div>
             {/* No app control is here at all: the bar's only children are the logo
                 segment, the tabs and `WindowControls`. The Settings door lives in the
-                Session list's command strip, and the pane collapse toggles are
+                bottom-left mode switcher pill, and the pane collapse toggles are
                 retired entirely. */}
             <SpaceTabs />
           </>
@@ -633,18 +673,45 @@ function App() {
               its **Settings**, **Tasks** and **Workflows** doors render pressed and
               toggle off, and it is handed the exit a **Session** row click takes. All
               four callbacks are the same `setView` the rest of this file already calls. */}
-          <SpacesList
-            onOpenBoard={() => setView("board")}
-            onOpenWorkflows={() => setView("workflows")}
-            onOpenSettings={() => setView("settings")}
-            onReturnToWorkspace={() => setView("workspace")}
+          <LeftSidebarShell
+            mode={mode}
             currentView={view}
-          />
+            onSelectSpaces={() => {
+              setMode("spaces");
+              if (view === "settings") setView("workspace");
+            }}
+            onSelectMail={() => {
+              setMode("mail");
+              if (view === "settings") setView("workspace");
+            }}
+            onToggleSettings={() =>
+              setView((current) =>
+                current === "settings" ? "workspace" : "settings",
+              )
+            }
+          >
+            {mode === "mail" ? (
+              <div data-testid="mail-sidebar-placeholder" className="flex-1" />
+            ) : (
+              <SpacesList
+                embedded
+                onOpenBoard={() => setView("board")}
+                onOpenWorkflows={() => setView("workflows")}
+                onReturnToWorkspace={() => setView("workspace")}
+                currentView={view}
+              />
+            )}
+          </LeftSidebarShell>
           {view === "settings" ? (
-            // Full width BESIDE the permanent Session list above — the
+            // Full width BESIDE the permanent left sidebar above — the
             // `SettingsPage`'s own 268px section sidebar is the second nav
             // column (spec D3: two adjacent navs on this page is accepted).
             <SettingsPage onReturnToWorkspace={() => setView("workspace")} />
+          ) : mode === "mail" ? (
+            <div
+              data-testid="mail-workspace-placeholder"
+              className="m-1 flex-1 rounded-xl bg-chat"
+            />
           ) : view === "board" ? (
             // The Task board, in place of the chat column AND the Side pane (spec
             // §3: the board replaces the right pane). It unmounts NEITHER pane:
@@ -743,7 +810,9 @@ function App() {
               reads as "not Settings" would be wrong for the canvas exactly as it is
               wrong for the board — the equality form needs no edit when a fifth view
               arrives, which is the property worth keeping. */}
-          <SubagentModals sheetMounted={view === "workspace" && !onboardingOpen} />
+          <SubagentModals
+            sheetMounted={mode === "spaces" && view === "workspace" && !onboardingOpen}
+          />
           {/* The Open Space dialog — the ONE render site in the app (the
               sidebar's copy is gone, and the tab strip never had one). A SIBLING
               of the whole settings ternary for exactly the reason

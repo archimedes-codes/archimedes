@@ -11,11 +11,11 @@ afterEach(() => {
   cleanup();
 });
 
-describe("SpacesList — Agents & Skills moved out of the sidebar", () => {
-  it("does not render Skills or Agents buttons in the sidebar footer", () => {
+describe("SpacesList — Agents, Skills & Settings moved out of the SpacesList footer", () => {
+  it("does not render Skills, Agents, or Settings buttons in standalone SpacesList", () => {
     render(<SpacesList />);
     expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
   });
 });

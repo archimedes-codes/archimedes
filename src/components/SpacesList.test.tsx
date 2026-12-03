@@ -1526,41 +1526,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
   // -- (a `for` over expanded/collapsed); the collapsed state is retired with the
   // -- pane's collapse flag, so it is pinned once, for the one state the pane has. --
 
-  it("the command row above the list is Workflows then Tasks and the band below it reads Skills, Agents, Settings", () => {
-    // The strip used to be ONE four-command row at the top of the pane. It is now
-    // TWO surfaces, and this case pins the split rather than the old order:
-    //
-    //  - **Workflows** then **Tasks** sit above the `Sessions` header (D2) — the
-    //    pane reads the workflow, then the tasks, then the sessions;
-    //  - **Skills / Agents / Settings** form the COMMAND BAND pinned below the
-    //    list's scroller (D1), where a long Session list cannot push them off.
-    //
-    // The resolution idiom is unchanged and deliberate: reach the container
-    // THROUGH a button's `parentElement` rather than by a class or a positional
-    // `children[i]` walk, so the assertion is about "the box that holds this
-    // command" and survives any restyling of the box itself.
-    //
-    // The order-within-the-band fact this replaces (`Tasks, Skills, Agents,
-    // Settings`, one row) had a rationale — the two MODAL commands adjacent, the
-    // two VIEW doors adjacent — that Tasks leading already broke, and the move
-    // breaks further: Settings is now the pane's LAST element-bearing command and
-    // Tasks its FIRST, with the whole list between them. Nothing reads neighbours;
-    // the `aria-pressed` behaviour is per-button and order-independent (pinned in
-    // `App.test.tsx`), and the two modal buttons still carry no `aria-pressed` at
-    // all (pinned below).
-    //
-    // THE ROW IS NO LONGER "TASKS ALONE", and this line is the assertion that had
-    // to change to say so. The **Workflows** door joined it ABOVE Tasks on the
-    // owner's placement ("a new button above tasks in the sidebar"), so the row
-    // reads two VIEW doors now. The variable keeps its `tasksRow` name because it
-    // is still resolved THROUGH the Tasks door — that is the idiom being pinned,
-    // not the count. The door's own behaviour (`aria-pressed`, both halves of the
-    // gesture, the bare-call-site no-op) lives in
-    // `SpacesList.workflows.test.tsx`: THIS file is BASELINED at its exact
-    // code-line count and the size ratchet refuses a baselined file growing by one
-    // code line, so a new door's cases go in a NEW file (the
-    // `SpacesList.agents.test.tsx` / `SpacesList.workflows.test.tsx` precedent)
-    // and only the assertion this change makes STALE is edited here, in place.
+  it("the command row above the list is Workflows then Tasks", () => {
     render(<SpacesList />);
     const tasksRow = screen.getByRole("button", { name: "Tasks" }).parentElement!;
     expect(
@@ -1568,88 +1534,16 @@ describe("SpacesList (archive, ADR 0016)", () => {
         (b) => b.textContent?.trim() ?? "",
       ),
     ).toEqual(["Workflows", "Tasks"]);
-    const band = screen.getByRole("button", { name: "Settings" }).parentElement!;
-    expect(
-      [...band.querySelectorAll("button")].map(
-        (b) => b.textContent?.trim() ?? "",
-      ),
-    ).toEqual(["Settings"]);
-    // And they are genuinely two different boxes — a band merged back into the
-    // top row would satisfy one of the two assertions above by accident.
-    expect(band).not.toBe(tasksRow);
   });
 
-  it("the command band is NOT inside the list scroller (D1: the doors never scroll away)", () => {
-    // THE D1 PROOF, and the one this whole move exists for. ADR 0095 was written
-    // about the Settings gear sitting in the chrome bar's `view === "settings"`
-    // ELSE-arm — a control absent on the very view it opened. Scrolling it off the
-    // bottom of a long Session list is the SAME failure in a different costume, so
-    // the band is a sibling of the scroller, not a descendant. A `className`
-    // assertion on the band would pass while the band sat inside the scroller;
-    // containment is the fact.
+  it("the Tasks command sits outside the list scroller (D2: the door never scrolls away)", () => {
     const { container } = render(<SpacesList />);
     const scroller = container.querySelector(".overflow-y-auto");
     expect(scroller).toBeTruthy();
-    // The rows are inside it (so the query found the real scroller and this case
-    // cannot pass on a `null` scroller). The `Sessions` header is NOT — it sits
-    // above the scroller, which is why the row is the sanity probe here.
     expect(scroller!.contains(screen.getByText("Refactor the parser"))).toBe(true);
-    for (const name of ["Settings"]) {
-      const door = screen.getByRole("button", { name });
-      expect(
-        scroller!.contains(door),
-        `the ${name} door is inside the scrolling list`,
-      ).toBe(false);
-    }
-    // Tasks is above the list, so it is outside the scroller too (D2).
     expect(scroller!.contains(screen.getByRole("button", { name: "Tasks" }))).toBe(
       false,
     );
-    const band = screen.getByRole("button", { name: "Settings" }).parentElement!;
-    expect(
-      scroller!.compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING,
-      "the command band sits above the list instead of below it",
-    ).toBeTruthy();
-    const contentRegion = (container.firstChild as HTMLElement).firstElementChild!;
-    expect(contentRegion.contains(screen.getByRole("button", { name: "Settings" }))).toBe(
-      true,
-    );
-    // The band keeps a 1px top border for its LAYOUT and paints it transparent, so
-    // the separator is invisible without moving the band 1px up. Asserted with
-    // `classList.contains`, which matches whole tokens: `className.includes("border-t")`
-    // is blind here, because `"border-transparent"` contains the substring `border-t`
-    // and would satisfy it even with no border width at all.
-    expect(band.classList.contains("border-t")).toBe(true);
-    expect(band.classList.contains("border-transparent")).toBe(true);
-    // The hairline's colour must not come back on its own.
-    expect(band.classList.contains("border-border")).toBe(false);
-    // The band's doors and the Tasks door must start at the SAME x. All four share
-    // `PANE_COMMAND_ROW` (`px-2`), so the only variable is the wrapper's horizontal
-    // padding — and it drifted: the band was built with `p-2` (8px) while the Tasks
-    // row is `p-3` (12px), putting the three doors 4px LEFT of Tasks.
-    //
-    // Resolve each box's inset to a NUMBER and compare numbers, not class tokens:
-    // the two boxes may legally spell the same inset differently (`p-3` and
-    // `px-3 py-2` are both 12px), so a token comparison would redden a correct fix.
-    // `px-*` overrides `p-*` because tailwind emits the more specific axis rule.
-    // Tailwind's numeric scale is 0.25rem per step = 4px at the default root size.
-    const insetPx = (el: HTMLElement, label: string) => {
-      const tokens = [...el.classList];
-      const axis = tokens.find((t) => /^px-\d+(\.\d+)?$/.test(t));
-      const all = tokens.find((t) => /^p-\d+(\.\d+)?$/.test(t));
-      const token = axis ?? all;
-      expect(token, `${label} carries no numeric padding token`).toBeTruthy();
-      return Number(token!.slice(token!.lastIndexOf("-") + 1)) * 4;
-    };
-    const tasksRow = screen
-      .getByRole("button", { name: "Tasks" })
-      .parentElement!;
-    expect(insetPx(band, "the command band")).toBe(
-      insetPx(tasksRow, "the Tasks row"),
-    );
-    // Horizontal only: the band's vertical inset is what it was before this fix, so
-    // the pane's bottom edge does not change height.
-    expect(band.classList.contains("py-2")).toBe(true);
   });
 
   it("every pane row shares ONE left rail and ONE glyph inset (the whole sidebar aligns)", () => {
@@ -1700,11 +1594,8 @@ describe("SpacesList (archive, ADR 0016)", () => {
     const scroller = document.querySelector(".overflow-y-auto") as HTMLElement;
     expect(railUpTo(scroller), "the list scroller's rail").toBe(12);
 
-    // (b) THE GLYPH = 20px, across all four row kinds.
+    // (b) THE GLYPH = 20px, across all row kinds.
     expect(glyphPx(tasksBox.firstElementChild as HTMLElement, "Tasks")).toBe(20);
-    for (const door of ["Settings"]) {
-      expect(glyphPx(screen.getByRole("button", { name: door }), door)).toBe(20);
-    }
     expect(glyphPx(rowEl("Refactor the parser"), "a live Session row")).toBe(20);
 
     // (c) THE ARCHIVED CHAIN — the one subject a scroller rail can silently break.
@@ -1745,59 +1636,17 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(railUpTo(line), "the sentence's left inset").toBe(12);
   });
 
-  it("a pressed view door wears the active row's bg-selected, and neither modal button ever does", () => {
-    // "Pressed" is ONE idiom in the pane: the same `bg-selected` fill the active
-    // Session row wears. On the workspace neither door wears it.
+  it("a pressed Tasks door wears the active row's bg-selected", () => {
     const { rerender } = render(<SpacesList currentView="workspace" />);
     const fillOf = (name: string) =>
       screen.getByRole("button", { name }).className;
-    expect(fillOf("Settings")).not.toContain("bg-selected");
     expect(fillOf("Tasks")).not.toContain("bg-selected");
 
     rerender(<SpacesList currentView="settings" />);
-    expect(fillOf("Settings")).toContain("bg-selected");
     expect(fillOf("Tasks")).not.toContain("bg-selected");
 
     rerender(<SpacesList currentView="board" />);
     expect(fillOf("Tasks")).toContain("bg-selected");
-    expect(fillOf("Settings")).not.toContain("bg-selected");
-  });
-
-  it("clicking the pressed Settings door leaves the view instead of re-opening it", () => {
-    // The toggle-off half. `onOpenSettings` must NOT fire when the view is
-    // already showing — clicking where you already are is a way OUT, and it goes
-    // through `onReturnToWorkspace`.
-    const onOpenSettings = vi.fn();
-    const onReturnToWorkspace = vi.fn();
-    render(
-      <SpacesList
-        currentView="settings"
-        onOpenSettings={onOpenSettings}
-        onReturnToWorkspace={onReturnToWorkspace}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
-    expect(onOpenSettings).not.toHaveBeenCalled();
-  });
-
-  it("clicking the Settings door while the board is up goes to Settings, not back to the workspace", () => {
-    // The two doors are peers: from a pressed `Tasks`, the `Settings` door OPENS
-    // Settings. Only a door that is itself pressed toggles off, so a
-    // `currentView === "settings" ? …` guard on the Settings button is what keeps
-    // board → Settings a one-click move rather than a trip through the workspace.
-    const onOpenSettings = vi.fn();
-    const onReturnToWorkspace = vi.fn();
-    render(
-      <SpacesList
-        currentView="board"
-        onOpenSettings={onOpenSettings}
-        onReturnToWorkspace={onReturnToWorkspace}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
-    expect(onReturnToWorkspace).not.toHaveBeenCalled();
   });
 
   it("clicking the pressed Tasks door leaves the board, and the open half still opens it", () => {
@@ -1850,19 +1699,8 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(useSessions.getState().activeSessionId).toBe("a1");
   });
 
-  it("holds the Settings door and NO collapse toggle (the gear moved in, the toggles are retired)", () => {
+  it("holds NO collapse toggle (the toggles are retired)", () => {
     const { container } = render(<SpacesList />);
-    // The door is here now, and EXACTLY once — one door, no second copy (the
-    // chrome-bar gear it replaced is gone, which is also what keeps `App.test.tsx`'s
-    // twelve bare `getByRole` click sites resolving 1:1).
-    expect(
-      screen.getAllByRole("button", { name: "Settings" }),
-    ).toHaveLength(1);
-    // Every label the toggle has ever carried, so a rename cannot quietly re-add
-    // one of these controls here and leave this test vacuous. The pane's OWN
-    // commands (the `New Session` `+`, `Skills`, `Agents`, `Settings`, `Tasks`)
-    // are NOT in this list — they are the pane's business, and other cases in
-    // this file assert they are present.
     for (const label of [
       "Collapse session list",
       "Expand session list",
@@ -1871,13 +1709,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
     ]) {
       expect(screen.queryByRole("button", { name: label }), label).toBeNull();
     }
-    // The STABLE hook, not the label: the old toggle's label flipped with the
-    // state, so a name-only query could pass on one side of it by accident.
     expect(container.querySelector('[data-testid="left-pane-toggle"]')).toBeNull();
-    // The footer ROW is gone, not merely emptied. The pane's last child is the
-    // content region, which DOES hold buttons, so the check is which surface
-    // ends the pane, not whether it holds any. A footer control strip would
-    // come last.
     const last = (container.firstChild as HTMLElement).lastElementChild!;
     const isContentRegion = last.contains(screen.getByText("Sessions"));
     expect(
