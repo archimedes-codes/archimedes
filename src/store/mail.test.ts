@@ -121,6 +121,19 @@ const ARCHIVE: Mailbox = {
   unreadThreads: 0,
 };
 
+const SENT: Mailbox = {
+  id: "mb_sent",
+  accountId: "acc_2",
+  name: "Sent",
+  parentId: null,
+  role: "sent",
+  sortOrder: 0,
+  totalEmails: 3,
+  unreadEmails: 0,
+  totalThreads: 3,
+  unreadThreads: 0,
+};
+
 const THREAD_1: MailThreadSummary = {
   id: "t1",
   accountId: "acc_1",
@@ -190,6 +203,58 @@ const OUTBOX_1: OutboxEntry = {
   createdAtMs: 1_700_000_000_000,
 };
 
+function makeThread(id: string, subject: string): MailThreadSummary {
+  return {
+    id,
+    accountId: "acc_1",
+    subject,
+    snippet: `${subject} snippet`,
+    participants: [{ name: "Carol", email: "carol@example.com" }],
+    lastReceivedAt: 1_700_000_000_000,
+    messageCount: 1,
+    unreadCount: 0,
+    isFlagged: false,
+    hasAttachments: false,
+    smartCategory: "people",
+    mailboxIds: ["mb_inbox"],
+    spaceLinks: [],
+  };
+}
+
+const THREAD_2: MailThreadSummary = makeThread("t2", "Deploy notification");
+
+const THREAD_DETAIL_2: MailThreadDetail = {
+  summary: THREAD_2,
+  messages: [
+    {
+      ...THREAD_DETAIL_1.messages[0]!,
+      id: "m2",
+      threadId: "t2",
+      subject: "Deploy notification",
+    },
+  ],
+};
+
+/**
+ * A promise plus a handle to settle it from the test, so a case can hold an IPC
+ * call open while it changes the view underneath it — which is the whole shape
+ * of the staleness bugs the guards below pin.
+ *
+ * The obvious `let resolve: ((v: T) => void) | null = null` assigned inside the
+ * Promise executor does NOT compile: an assignment in a callback contributes
+ * nothing to control-flow narrowing, so at the call site the variable is still
+ * `null`-typed and `resolve?.(v)` is reported as "This expression is not
+ * callable / Type 'never' has no call signatures" by `tsc` (which `pnpm build`
+ * runs). A mutable handle object sidesteps the narrowing question entirely.
+ */
+function deferred<T>() {
+  const handle = { resolve: (_value: T): void => {} };
+  const promise = new Promise<T>((resolve) => {
+    handle.resolve = resolve;
+  });
+  return { promise, handle };
+}
+
 describe("useMail store", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -231,11 +296,16 @@ describe("useMail store", () => {
     expect(state.threads).toEqual([THREAD_1]);
     expect(state.settings).toEqual(DEFAULT_SETTINGS);
 
+    // Page 0 of a THREAD_PAGE_SIZE-sized page: the fetchers now pass limit and
+    // offset explicitly instead of relying on the command's defaults, which is
+    // what makes anything past thread 50 reachable at all.
     expect(mailListThreads).toHaveBeenCalledWith({
       accountId: "acc_1",
       mailboxId: "mb_inbox",
       smartCategory: null,
       linkedOnly: false,
+      limit: 50,
+      offset: 0,
     });
   });
 
@@ -263,6 +333,8 @@ describe("useMail store", () => {
       mailboxId: "mb_inbox",
       smartCategory: "people",
       linkedOnly: false,
+      limit: 50,
+      offset: 0,
     });
 
     await useMail.getState().setSmartFilter("linked");
@@ -271,6 +343,8 @@ describe("useMail store", () => {
       mailboxId: "mb_inbox",
       smartCategory: null,
       linkedOnly: true,
+      limit: 50,
+      offset: 0,
     });
 
     await useMail.getState().setSmartFilter("all");
@@ -279,6 +353,8 @@ describe("useMail store", () => {
       mailboxId: "mb_inbox",
       smartCategory: null,
       linkedOnly: false,
+      limit: 50,
+      offset: 0,
     });
   });
 
@@ -426,6 +502,275 @@ describe("useMail store", () => {
     });
     expect(useMail.getState().accounts).toEqual([]);
     expect(useMail.getState().activeAccountId).toBeNull();
+  });
+
+  describe("stale-view guards (PR #245 review)", () => {
+    /**
+     * REGRESSION: sync restored the previously-selected conversation.
+     *
+     * applySyncEvent snapshots activeThreadId, awaits three IPC calls, then
+     * re-checked ONLY activeAccountId before writing activeThread back. Clicking
+     * another thread mid-flight means selectThread had already moved to B, and
+     * this write stomped A's detail back over it — the reading pane showed A
+     * while the list highlighted B, and Archive/Star/Reply then acted on A's
+     * messageIds.
+     */
+    it("applySyncEvent discards its activeThread when the thread changed mid-flight", async () => {
+      await useMail.getState().loadInitial();
+      await useMail.getState().selectThread("t1");
+      expect(useMail.getState().activeThread?.summary.id).toBe("t1");
+
+      // The sync's own mailGetThread("t1") stays pending so only ITS write can
+      // be the one that lands last; the user's click on t2 resolves normally.
+      const staleThread = deferred<MailThreadDetail>();
+      vi.mocked(mailGetThread).mockImplementation((_accountId, threadId) =>
+        threadId === "t1"
+          ? staleThread.promise
+          : Promise.resolve(THREAD_DETAIL_2),
+      );
+
+      const inFlight = useMail.getState().applySyncEvent({
+        accountId: "acc_1",
+        syncedAt: 1_700_000_010_000,
+      });
+
+      await useMail.getState().selectThread("t2");
+      expect(useMail.getState().activeThreadId).toBe("t2");
+      expect(useMail.getState().activeThread?.summary.id).toBe("t2");
+
+      staleThread.handle.resolve(THREAD_DETAIL_1);
+      await inFlight;
+
+      expect(useMail.getState().activeThread?.summary.id).toBe("t2");
+    });
+
+    it("applySyncEvent discards its whole refresh when the mailbox changed mid-flight", async () => {
+      await useMail.getState().loadInitial();
+      const inboxPage = Array.from({ length: 50 }, (_, i) =>
+        makeThread(`t_inbox_${i}`, `Inbox thread ${i}`),
+      );
+      const archivePage = [makeThread("t_archive_only", "Archive only")];
+      vi.mocked(mailListThreads).mockImplementation((params) =>
+        Promise.resolve(params.mailboxId === "mb_inbox" ? inboxPage : archivePage),
+      );
+
+      const mailboxesPending = deferred<Mailbox[]>();
+      vi.mocked(mailListMailboxes).mockImplementation(
+        () => mailboxesPending.promise,
+      );
+
+      const inFlight = useMail.getState().applySyncEvent({
+        accountId: "acc_1",
+        syncedAt: 1_700_000_010_000,
+      });
+
+      await useMail.getState().selectMailbox("mb_archive");
+      expect(useMail.getState().activeMailboxId).toBe("mb_archive");
+
+      mailboxesPending.handle.resolve([ARCHIVE, INBOX]);
+      await inFlight;
+
+      expect(useMail.getState().threads).toBe(archivePage);
+    });
+
+    /**
+     * REGRESSION: mutateSelected had NO post-await guard at all — not even the
+     * account check applySyncEvent did have — so switching accounts
+     * mid-mutation wrote the old account's mailboxes/threads/thread into the new
+     * account's view.
+     */
+    it("mutateSelected discards its refresh when the account changed mid-flight", async () => {
+      vi.mocked(mailListMailboxes).mockImplementation((accountId) =>
+        Promise.resolve(accountId === "acc_2" ? [SENT] : [ARCHIVE, INBOX]),
+      );
+      vi.mocked(mailListThreads).mockImplementation((params) =>
+        Promise.resolve(
+          params.accountId === "acc_2"
+            ? [makeThread("t_acc2", "Account two thread")]
+            : [THREAD_1],
+        ),
+      );
+      vi.mocked(mailGetThread).mockImplementation((accountId, threadId) =>
+        Promise.resolve(accountId === "acc_2" ? THREAD_DETAIL_2 : {
+          ...THREAD_DETAIL_1,
+          summary: { ...THREAD_DETAIL_1.summary, id: threadId },
+        }),
+      );
+
+      await useMail.getState().loadInitial();
+      await useMail.getState().selectThread("t1");
+
+      const mutationPending = deferred<void>();
+      vi.mocked(mailMutateMessages).mockImplementation(
+        () => mutationPending.promise,
+      );
+
+      const inFlight = useMail.getState().mutateSelected(["m1"], {
+        kind: "archive",
+      });
+
+      // Switch accounts while the mutation is still in flight.
+      await useMail.getState().selectAccount("acc_2");
+      expect(useMail.getState().activeAccountId).toBe("acc_2");
+      expect(useMail.getState().mailboxes).toEqual([SENT]);
+
+      mutationPending.handle.resolve();
+      await inFlight;
+
+      const state = useMail.getState();
+      expect(state.mailboxes).toEqual([SENT]);
+      expect(state.threads.map((t) => t.id)).toEqual(["t_acc2"]);
+      expect(state.activeThread).toBeNull();
+      expect(state.error).toBeNull();
+    });
+  });
+
+  describe("thread paging (PR #245 review)", () => {
+    function makePage(prefix: string, count: number, startAt = 0) {
+      return Array.from({ length: count }, (_, i) =>
+        makeThread(`${prefix}_${startAt + i}`, `Thread ${startAt + i}`),
+      );
+    }
+
+    it("page-0 fetchers ask for a 50-thread page and record a full page as more", async () => {
+      const pageOne = makePage("t", 50);
+      vi.mocked(mailListThreads).mockResolvedValue(pageOne);
+
+      await useMail.getState().loadInitial();
+
+      expect(mailListThreads).toHaveBeenCalledWith({
+        accountId: "acc_1",
+        mailboxId: "mb_inbox",
+        smartCategory: null,
+        linkedOnly: false,
+        limit: 50,
+        offset: 0,
+      });
+      expect(useMail.getState().threadsHasMore).toBe(true);
+      expect(useMail.getState().threadOffset).toBe(50);
+    });
+
+    it("a short page means there is nothing more to load", async () => {
+      await useMail.getState().loadInitial();
+      expect(useMail.getState().threadsHasMore).toBe(false);
+      expect(useMail.getState().threadOffset).toBe(1);
+    });
+
+    it("loadMoreThreads appends the next page and advances the offset", async () => {
+      const pageOne = makePage("t", 50);
+      const pageTwo = makePage("t", 50, 50);
+      vi.mocked(mailListThreads).mockImplementation((params) =>
+        Promise.resolve((params.offset ?? 0) === 0 ? pageOne : pageTwo),
+      );
+
+      await useMail.getState().loadInitial();
+      expect(useMail.getState().threads).toHaveLength(50);
+
+      await useMail.getState().loadMoreThreads();
+
+      expect(mailListThreads).toHaveBeenLastCalledWith({
+        accountId: "acc_1",
+        mailboxId: "mb_inbox",
+        smartCategory: null,
+        linkedOnly: false,
+        limit: 50,
+        offset: 50,
+      });
+      expect(useMail.getState().threads).toHaveLength(100);
+      expect(useMail.getState().threads[50]?.id).toBe("t_50");
+      expect(useMail.getState().threadOffset).toBe(100);
+      expect(useMail.getState().threadsHasMore).toBe(true);
+      expect(useMail.getState().loading).toBe(false);
+    });
+
+    it("a final short page ends paging and a further load asks for nothing", async () => {
+      const pageOne = makePage("t", 50);
+      const pageTwo = makePage("t", 1, 50);
+      vi.mocked(mailListThreads).mockImplementation((params) =>
+        Promise.resolve((params.offset ?? 0) === 0 ? pageOne : pageTwo),
+      );
+
+      await useMail.getState().loadInitial();
+      await useMail.getState().loadMoreThreads();
+
+      expect(useMail.getState().threads).toHaveLength(51);
+      expect(useMail.getState().threadsHasMore).toBe(false);
+
+      vi.mocked(mailListThreads).mockClear();
+      await useMail.getState().loadMoreThreads();
+      expect(mailListThreads).not.toHaveBeenCalled();
+    });
+
+    it("loadMoreThreads discards a page whose account changed mid-flight", async () => {
+      vi.mocked(mailListThreads).mockResolvedValue(makePage("t", 50));
+      await useMail.getState().loadInitial();
+      expect(useMail.getState().threadsHasMore).toBe(true);
+
+      const pagePending = deferred<MailThreadSummary[]>();
+      vi.mocked(mailListThreads).mockImplementation((params) =>
+        (params.offset ?? 0) > 0
+          ? pagePending.promise
+          : Promise.resolve([makeThread("t_acc2", "Account two thread")]),
+      );
+
+      const inFlight = useMail.getState().loadMoreThreads();
+      await useMail.getState().selectAccount("acc_2");
+      const afterSwitch = useMail.getState().threads;
+
+      pagePending.handle.resolve(makePage("t_stale", 50));
+      await inFlight;
+
+      expect(useMail.getState().threads).toBe(afterSwitch);
+      expect(
+        useMail.getState().threads.some((t) => t.id.startsWith("t_stale_")),
+      ).toBe(false);
+    });
+
+    it("loadMoreThreads discards a page whose mailbox changed mid-flight", async () => {
+      vi.mocked(mailListThreads).mockResolvedValue(makePage("t", 50));
+      await useMail.getState().loadInitial();
+
+      const pagePending = deferred<MailThreadSummary[]>();
+      vi.mocked(mailListThreads).mockImplementation((params) =>
+        (params.offset ?? 0) > 0
+          ? pagePending.promise
+          : Promise.resolve([makeThread("t_archive", "Archive thread")]),
+      );
+
+      const inFlight = useMail.getState().loadMoreThreads();
+      await useMail.getState().selectMailbox("mb_archive");
+      const afterSwitch = useMail.getState().threads;
+
+      pagePending.handle.resolve(makePage("t_stale", 50));
+      await inFlight;
+
+      expect(useMail.getState().threads).toBe(afterSwitch);
+      expect(
+        useMail.getState().threads.some((t) => t.id.startsWith("t_stale_")),
+      ).toBe(false);
+    });
+
+    it("selectMailbox and setSmartFilter reset paging to page 0", async () => {
+      vi.mocked(mailListThreads).mockResolvedValue(makePage("t", 50));
+      await useMail.getState().loadInitial();
+      await useMail.getState().loadMoreThreads();
+      expect(useMail.getState().threads).toHaveLength(100);
+
+      await useMail.getState().selectMailbox("mb_archive");
+      expect(useMail.getState().threads).toHaveLength(50);
+      expect(useMail.getState().threadOffset).toBe(50);
+
+      await useMail.getState().setSmartFilter("people");
+      expect(useMail.getState().threads).toHaveLength(50);
+      expect(mailListThreads).toHaveBeenLastCalledWith({
+        accountId: "acc_1",
+        mailboxId: "mb_archive",
+        smartCategory: "people",
+        linkedOnly: false,
+        limit: 50,
+        offset: 0,
+      });
+    });
   });
 
   it("surfaces ADR 0063 structured IPC errors in error state", async () => {

@@ -53,6 +53,8 @@ export default function MailThreadList() {
   const searchQuery = useMail((s) => s.searchQuery);
   const activeThreadId = useMail((s) => s.activeThreadId);
   const loading = useMail((s) => s.loading);
+  const threadsHasMore = useMail((s) => s.threadsHasMore);
+  const loadMoreThreads = useMail((s) => s.loadMoreThreads);
   const accounts = useMail((s) => s.accounts);
   const selectThread = useMail((s) => s.selectThread);
   const runSearch = useMail((s) => s.runSearch);
@@ -344,6 +346,26 @@ export default function MailThreadList() {
               );
             })
           )}
+
+          {/*
+            Paging affordance. mailListThreads returns one 50-thread page, so
+            without this an 800-thread mailbox was unreachable except by guessing
+            search terms. Hidden while a page is in flight (loading) so the button
+            cannot be double-clicked into two appends, and hidden in search mode
+            because a search result set is not a paged mailbox view.
+          */}
+          {searchResults === null && threadsHasMore && !loading ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="mail-load-more"
+              onClick={() => void loadMoreThreads()}
+              className="m-2 self-center"
+            >
+              Load more
+            </Button>
+          ) : null}
         </div>
       </div>
     </MenuPanel>

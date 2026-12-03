@@ -1351,12 +1351,19 @@ describe("the scanner actually reads the tree", () => {
     // 84 -> 85 for `src/components/mail/MailWorkspace.test.tsx` (+1/+1, spreads `vi.importActual`).
     // 85 -> 86 for `src/store/mailAi.test.ts` (+1/+1, spreads `vi.importActual`).
     // 86 -> 87 for `src/store/mailLinks.test.ts` (+1/+1, spreads `vi.importActual`).
-    expect(mockers).toHaveLength(87);
+    // 87 -> 89 for `src/components/mail/MailComposer.test.tsx` and
+    // `src/components/mail/MailThreadList.test.tsx` (+2/+2, both spread
+    // `vi.importActual`). Both mount a real mail component over the real stores:
+    // the composer to hold a debounced `mailSaveDraft` open past its timer, the
+    // list to drive the paged `mailListThreads` fetch from a click. Neither adds
+    // a barrel IPC wrapper or a wire type, so both pinned API lists below are
+    // untouched. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(89);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(86);
+    ).toBe(88);
   });
 });
 

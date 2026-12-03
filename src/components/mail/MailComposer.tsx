@@ -40,6 +40,7 @@ function parseAddressInput(raw: string): EmailAddress[] {
 export default function MailComposer() {
   const composerDraft = useMail((s) => s.composerDraft);
   const draftAgentNotice = useMail((s) => s.draftAgentNotice);
+  const composerSeed = useMail((s) => s.composerSeed);
   const identities = useMail((s) => s.identities);
   const closeComposer = useMail((s) => s.closeComposer);
   const saveDraft = useMail((s) => s.saveDraft);
@@ -72,8 +73,17 @@ export default function MailComposer() {
   const syncedKeyRef = useRef<string>("");
 
   // Re-sync local fields when a distinct draft is opened (e.g., new compose or agent draft-ready).
+  //
+  // Deliberately NOT keyed on composerDraft.draftId (nor threadId): the first
+  // autosave of a new draft mints a real JMAP id, and a key that embedded it
+  // would flip `new:` → `M_123` ~1.2s after the first keystroke, firing this
+  // effect and overwriting the To/Subject/body the user is mid-way through
+  // typing. `composerSeed` is bumped only where a genuinely different draft is
+  // installed — openComposer (new compose, reply, and wave 6's editDraft) and
+  // applyDraftReadyEvent — and `draftAgentNotice` stays in the key as the
+  // agent-draft discriminator, so a real draft switch still re-seeds.
   const draftKey = composerDraft
-    ? `${composerDraft.draftId ?? "new"}:${composerDraft.threadId ?? ""}:${composerDraft.inReplyTo ?? ""}:${draftAgentNotice ? "agent" : "user"}`
+    ? `${composerSeed}:${composerDraft.inReplyTo ?? ""}:${draftAgentNotice ? "agent" : "user"}`
     : "";
 
   useEffect(() => {

@@ -52,6 +52,15 @@ export interface MailState {
   activeMailboxId: string | null;
   smartFilter: MailSmartFilter;
   threads: MailThreadSummary[];
+  /**
+   * How many threads of the current page-0 view have been fetched so far.
+   * `mailListThreads` defaults to `limit: 50, offset: 0` and no caller used to
+   * pass either, so an 800-thread mailbox was unreachable except by guessing
+   * search terms. `threadOffset` is the offset the NEXT page will ask for.
+   */
+  threadOffset: number;
+  /** Whether the last fetched page looked full, i.e. a newer page may exist. */
+  threadsHasMore: boolean;
   activeThreadId: string | null;
   activeThread: MailThreadDetail | null;
   searchQuery: string;
@@ -62,12 +71,27 @@ export interface MailState {
   error: string | null;
   composerDraft: DraftInput | null;
   draftAgentNotice: boolean;
+  /**
+   * A per-open token for the composer, bumped ONLY where a genuinely different
+   * draft is installed (`openComposer`, `applyDraftReadyEvent`) and never by
+   * `saveDraft`.
+   *
+   * `MailComposer` derives its re-seed key from store state. Deriving it from
+   * `composerDraft.draftId` was the bug: the first autosave of a NEW draft mints
+   * a real JMAP id, the key flips `new:` → `M_123`, and the re-sync effect
+   * overwrites whatever the user is typing with the store copy. `composerSeed`
+   * changes exactly when a different draft arrives, so an id mint cannot re-seed
+   * the fields while a real draft switch (a reply, an agent draft-ready, wave 6's
+   * `editDraft`) still can.
+   */
+  composerSeed: number;
   loadedOnce: boolean;
 
   loadInitial: () => Promise<void>;
   selectAccount: (accountId: string) => Promise<void>;
   selectMailbox: (mailboxId: string | null) => Promise<void>;
   setSmartFilter: (filter: MailSmartFilter) => Promise<void>;
+  loadMoreThreads: () => Promise<void>;
   selectThread: (threadId: string | null) => Promise<void>;
   runSearch: (query: string, remote?: boolean) => Promise<void>;
   mutateSelected: (emailIds: string[], mutation: MailMutation) => Promise<void>;
@@ -118,6 +142,47 @@ function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
   return next;
 }
 
+/**
+ * The thread page size. `mailListThreads` defaults to `limit: 50, offset: 0` and
+ * no caller used to pass either, so browsing stopped at 50 no matter how large
+ * the mailbox. The page size stays at the wire default so a page costs the same
+ * as the single fetch it replaced.
+ */
+const THREAD_PAGE_SIZE = 50;
+
+function fetchThreadPage(
+  accountId: string,
+  mailboxId: string | null,
+  filter: MailSmartFilter,
+  offset: number,
+): Promise<MailThreadSummary[]> {
+  const { smartCategory, linkedOnly } = smartFilterQuery(filter);
+  return mailListThreads({
+    accountId,
+    mailboxId,
+    smartCategory,
+    linkedOnly,
+    limit: THREAD_PAGE_SIZE,
+    offset,
+  });
+}
+
+/**
+ * The paging bookkeeping a fetched page implies. A short page is the end of the
+ * mailbox — the backend clamps `limit` and returns fewer rows than asked for
+ * once it runs out — so `threadsHasMore` gates the "Load more" affordance
+ * without a second round trip to ask.
+ */
+function threadPageState(
+  page: MailThreadSummary[],
+  offset: number,
+): { threadOffset: number; threadsHasMore: boolean } {
+  return {
+    threadOffset: offset + page.length,
+    threadsHasMore: page.length === THREAD_PAGE_SIZE,
+  };
+}
+
 async function fetchAccountView(
   accountId: string,
   preferredMailboxId: string | null,
@@ -127,6 +192,8 @@ async function fetchAccountView(
   mailboxes: Mailbox[];
   activeMailboxId: string | null;
   threads: MailThreadSummary[];
+  threadOffset: number;
+  threadsHasMore: boolean;
 }> {
   const [identities, mailboxes] = await Promise.all([
     mailListIdentities(accountId),
@@ -136,14 +203,19 @@ async function fetchAccountView(
     preferredMailboxId && mailboxes.some((mb) => mb.id === preferredMailboxId)
       ? preferredMailboxId
       : defaultMailboxId(mailboxes);
-  const { smartCategory, linkedOnly } = smartFilterQuery(filter);
-  const threads = await mailListThreads({
+  const threads = await fetchThreadPage(
     accountId,
-    mailboxId: activeMailboxId,
-    smartCategory,
-    linkedOnly,
-  });
-  return { identities, mailboxes, activeMailboxId, threads };
+    activeMailboxId,
+    filter,
+    0,
+  );
+  return {
+    identities,
+    mailboxes,
+    activeMailboxId,
+    threads,
+    ...threadPageState(threads, 0),
+  };
 }
 
 export const useMail = create<MailState>((set, get) => ({
@@ -154,6 +226,8 @@ export const useMail = create<MailState>((set, get) => ({
   activeMailboxId: null,
   smartFilter: "all",
   threads: [],
+  threadOffset: 0,
+  threadsHasMore: false,
   activeThreadId: null,
   activeThread: null,
   searchQuery: "",
@@ -164,6 +238,7 @@ export const useMail = create<MailState>((set, get) => ({
   error: null,
   composerDraft: null,
   draftAgentNotice: false,
+  composerSeed: 0,
   loadedOnce: false,
 
   loadInitial: async () => {
@@ -191,6 +266,8 @@ export const useMail = create<MailState>((set, get) => ({
           mailboxes: [],
           activeMailboxId: null,
           threads: [],
+          threadOffset: 0,
+          threadsHasMore: false,
           activeThreadId: null,
           activeThread: null,
           loading: false,
@@ -262,20 +339,19 @@ export const useMail = create<MailState>((set, get) => ({
     });
     if (!activeAccountId) return;
     try {
-      const { smartCategory, linkedOnly } = smartFilterQuery(smartFilter);
-      const threads = await mailListThreads({
-        accountId: activeAccountId,
+      const threads = await fetchThreadPage(
+        activeAccountId,
         mailboxId,
-        smartCategory,
-        linkedOnly,
-      });
+        smartFilter,
+        0,
+      );
       if (
         get().activeAccountId !== activeAccountId ||
         get().activeMailboxId !== mailboxId
       ) {
         return;
       }
-      set({ threads, loading: false });
+      set({ threads, ...threadPageState(threads, 0), loading: false });
     } catch (err) {
       set({ error: describeIpcError(err), loading: false });
     }
@@ -290,15 +366,57 @@ export const useMail = create<MailState>((set, get) => ({
     });
     if (!activeAccountId) return;
     try {
-      const { smartCategory, linkedOnly } = smartFilterQuery(filter);
-      const threads = await mailListThreads({
-        accountId: activeAccountId,
-        mailboxId: activeMailboxId,
-        smartCategory,
-        linkedOnly,
-      });
+      const threads = await fetchThreadPage(
+        activeAccountId,
+        activeMailboxId,
+        filter,
+        0,
+      );
       if (get().smartFilter !== filter) return;
-      set({ threads, loading: false });
+      set({ threads, ...threadPageState(threads, 0), loading: false });
+    } catch (err) {
+      set({ error: describeIpcError(err), loading: false });
+    }
+  },
+
+  /**
+   * Fetch the next 50-thread page and APPEND it to what is already shown.
+   *
+   * Carries the same staleness guards as the other mid-flight refreshers: a page
+   * that comes back after the user moved to another account or mailbox belongs to
+   * a view nobody is looking at, and appending it would interleave two mailboxes
+   * into one list. A page is only ever appended, never a replacement — the
+   * page-0 fetchers own replacing.
+   */
+  loadMoreThreads: async () => {
+    const {
+      activeAccountId,
+      activeMailboxId,
+      smartFilter,
+      threadOffset,
+      threadsHasMore,
+      loading,
+    } = get();
+    if (!activeAccountId || !threadsHasMore || loading) return;
+    set({ loading: true, error: null });
+    try {
+      const page = await fetchThreadPage(
+        activeAccountId,
+        activeMailboxId,
+        smartFilter,
+        threadOffset,
+      );
+      if (
+        get().activeAccountId !== activeAccountId ||
+        get().activeMailboxId !== activeMailboxId
+      ) {
+        return;
+      }
+      set((state) => ({
+        threads: [...state.threads, ...page],
+        ...threadPageState(page, threadOffset),
+        loading: false,
+      }));
     } catch (err) {
       set({ error: describeIpcError(err), loading: false });
     }
@@ -352,22 +470,35 @@ export const useMail = create<MailState>((set, get) => ({
     set({ error: null });
     try {
       await mailMutateMessages(activeAccountId, emailIds, mutation);
-      const { smartCategory, linkedOnly } = smartFilterQuery(smartFilter);
       const [mailboxes, threads, activeThread] = await Promise.all([
         mailListMailboxes(activeAccountId),
-        mailListThreads({
-          accountId: activeAccountId,
-          mailboxId: activeMailboxId,
-          smartCategory,
-          linkedOnly,
-        }),
+        fetchThreadPage(
+          activeAccountId,
+          activeMailboxId,
+          smartFilter,
+          0,
+        ),
         activeThreadId
           ? mailGetThread(activeAccountId, activeThreadId)
           : Promise.resolve(null),
       ]);
+      // A mutation's refresh is three IPC round trips long, and until now it had
+      // NO post-await guard at all — not even the account check applySyncEvent
+      // had — so switching accounts (or threads/mailboxes) mid-mutation wrote the
+      // OLD account's mailboxes/threads/thread into the view the user had just
+      // moved to. Same staleness pattern as selectAccount / selectMailbox /
+      // applySyncEvent: re-check all three coordinates before writing.
+      if (
+        get().activeAccountId !== activeAccountId ||
+        get().activeMailboxId !== activeMailboxId ||
+        get().activeThreadId !== activeThreadId
+      ) {
+        return;
+      }
       set({
         mailboxes,
         threads,
+        ...threadPageState(threads, 0),
         ...(activeThreadId ? { activeThread } : {}),
       });
     } catch (err) {
@@ -399,6 +530,9 @@ export const useMail = create<MailState>((set, get) => ({
         attachmentBlobIds: draft?.attachmentBlobIds ?? [],
       },
       draftAgentNotice: false,
+      // A new composer is a new seed: this is what lets MailComposer re-seed its
+      // local fields without keying off composerDraft.draftId (see composerSeed).
+      composerSeed: get().composerSeed + 1,
     });
   },
 
@@ -409,12 +543,14 @@ export const useMail = create<MailState>((set, get) => ({
     try {
       const saved = await mailSaveDraft(draft);
       set((state) => ({
+        // Persist the FULL draft argument, not just the minted ids. Writing only
+        // { draftId, threadId } left the store copy holding the pre-edit
+        // to/subject/textBody from openComposer, so anything that re-seeded from
+        // it (the composer's re-sync effect) replaced what the user had typed
+        // with the values from before they typed. The store copy is now never
+        // staler than what was just sent, which makes that re-sync a no-op.
         composerDraft: state.composerDraft
-          ? {
-              ...state.composerDraft,
-              draftId: saved.draftEmailId,
-              threadId: saved.threadId,
-            }
+          ? { ...draft, draftId: saved.draftEmailId, threadId: saved.threadId }
           : null,
       }));
       return saved;
@@ -508,6 +644,8 @@ export const useMail = create<MailState>((set, get) => ({
             mailboxes: [],
             activeMailboxId: null,
             threads: [],
+            threadOffset: 0,
+            threadsHasMore: false,
             activeThreadId: null,
             activeThread: null,
             outbox: [],
@@ -548,23 +686,30 @@ export const useMail = create<MailState>((set, get) => ({
       get();
     if (!activeAccountId || payload.accountId !== activeAccountId) return;
     try {
-      const { smartCategory, linkedOnly } = smartFilterQuery(smartFilter);
       const [mailboxes, threads, activeThread] = await Promise.all([
         mailListMailboxes(activeAccountId),
-        mailListThreads({
-          accountId: activeAccountId,
-          mailboxId: activeMailboxId,
-          smartCategory,
-          linkedOnly,
-        }),
+        fetchThreadPage(activeAccountId, activeMailboxId, smartFilter, 0),
         activeThreadId
           ? mailGetThread(activeAccountId, activeThreadId)
           : Promise.resolve(null),
       ]);
-      if (get().activeAccountId !== activeAccountId) return;
+      // A background sync refreshes the view the user may have left while these
+      // three calls were in flight. Re-checking only the account (as this did)
+      // meant a sync that started while thread A was open wrote A's detail back
+      // over selectThread("B"): the reading pane showed A while the list
+      // highlighted B, and Archive/Star/Reply then acted on A's messageIds.
+      // Account, mailbox AND thread must all still match before writing.
+      if (
+        get().activeAccountId !== activeAccountId ||
+        get().activeMailboxId !== activeMailboxId ||
+        get().activeThreadId !== activeThreadId
+      ) {
+        return;
+      }
       set({
         mailboxes,
         threads,
+        ...threadPageState(threads, 0),
         ...(activeThreadId ? { activeThread } : {}),
       });
     } catch {
@@ -588,6 +733,8 @@ export const useMail = create<MailState>((set, get) => ({
                 mailboxes: [],
                 activeMailboxId: null,
                 threads: [],
+                threadOffset: 0,
+                threadsHasMore: false,
                 activeThreadId: null,
                 activeThread: null,
               }
@@ -649,6 +796,9 @@ export const useMail = create<MailState>((set, get) => ({
         attachmentBlobIds: [],
       },
       draftAgentNotice: true,
+      // A draft the agent prepared IS a different draft, so it must re-seed the
+      // composer's local fields — the counterpart of openComposer's bump.
+      composerSeed: get().composerSeed + 1,
     });
   },
 }));
