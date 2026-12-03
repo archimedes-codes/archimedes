@@ -9,7 +9,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -203,7 +202,7 @@ fn is_safe_entry_name(name: &str) -> bool {
 }
 
 fn run_git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::agent::childproc::command_std("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -760,7 +759,7 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::agent::childproc::command_std("git")
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "Tester")
             .env("GIT_AUTHOR_EMAIL", "tester@example.com")
@@ -779,11 +778,8 @@ mod tests {
 
     fn init_skill_repo(dir: &Path) {
         fs::create_dir_all(dir.join("skills/alpha")).unwrap();
-        fs::write(
-            dir.join("skills/alpha/SKILL.md"),
-            "---\nname: alpha\ndescription: Alpha v1\n---\nAlpha body v1\n",
-        )
-        .unwrap();
+        let alpha = "---\nname: alpha\ndescription: Alpha v1\n---\nAlpha body v1\n";
+        fs::write(dir.join("skills/alpha/SKILL.md"), alpha).unwrap();
         fs::create_dir_all(dir.join("agents")).unwrap();
         fs::write(
             dir.join("agents/scout.md"),
@@ -797,18 +793,16 @@ mod tests {
 
     #[test]
     fn normalizes_shorthand_and_rejects_flag_injection() {
+        let gh = "https://github.com/archimedes-codes/skills";
         assert_eq!(
             normalize_remote_url("archimedes-codes/skills").unwrap(),
-            "https://github.com/archimedes-codes/skills.git"
+            format!("{gh}.git")
         );
-        assert_eq!(
-            normalize_remote_url("https://github.com/archimedes-codes/skills").unwrap(),
-            "https://github.com/archimedes-codes/skills"
-        );
+        assert_eq!(normalize_remote_url(gh).unwrap(), gh);
         assert!(normalize_remote_url("--upload-pack=evil").is_err());
         assert!(normalize_remote_url("   ").is_err());
         assert_eq!(
-            derive_remote_name("https://github.com/archimedes-codes/skills.git"),
+            derive_remote_name(&format!("{gh}.git")),
             "archimedes-codes/skills"
         );
         assert_eq!(

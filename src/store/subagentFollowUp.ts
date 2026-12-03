@@ -1,7 +1,7 @@
-import { sendPrompt, type StopReason } from "./tauri";
-import { useSessions } from "../store/sessions";
-import { useInteractive } from "../store/interactive";
-import { useQueuedPrompts } from "../store/queuedPrompts";
+import { sendPrompt, type StopReason } from "../lib/tauri";
+import { useSessions } from "./sessions";
+import { useInteractive } from "./interactive";
+import { useQueuedPrompts } from "./queuedPrompts";
 
 /**
  * Prefix a user follow-up with `@<agentName>` unless the text already opens

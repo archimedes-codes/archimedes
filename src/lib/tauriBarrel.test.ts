@@ -1229,12 +1229,13 @@ describe("the scanner actually reads the tree", () => {
     // 79 -> 80 for `store/workflows.test.ts` (workflow preset library & apply).
     // 80 -> 81 for `components/onboarding/OnboardingFlow.test.tsx`.
     // 81 -> 82 for `components/settings/SkillsSection.test.tsx`.
-    expect(mockers).toHaveLength(82);
+    // 82 -> 83 for `components/SubagentWorkspace.test.tsx`.
+    expect(mockers).toHaveLength(83);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(81);
+    ).toBe(82);
   });
 });
 

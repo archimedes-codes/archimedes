@@ -702,15 +702,12 @@ async fn context_threshold_triggers_compaction() {
         k.contains(&"agent_settled".into()),
         "the turn still settles, got {k:?}"
     );
-    // The transcript is rewritten: the summary (a `system` message)
-    // replaces the older messages.
+    // The transcript is rewritten: the summary (a `user` message, so the
+    // post-compaction provider request starts on a user turn) replaces the
+    // older messages.
     let msgs = h.store.load_messages("ns1").unwrap();
     let first = &msgs[0];
-    assert_eq!(
-        first.role,
-        ChatRole::System,
-        "the summary is a system message"
-    );
+    assert_eq!(first.role, ChatRole::User, "the summary is a user message");
     let text = match &first.content {
         MessageContent::Text(t) => t.clone(),
         other => panic!("the summary is text, got {other:?}"),

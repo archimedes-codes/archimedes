@@ -13,6 +13,7 @@ import DiffBlock from "./DiffBlock";
 import { ToolCallCardHeader } from "./ToolCallCardHeader";
 import { linkifyText } from "../lib/linkify";
 import { useSpaceCwd } from "./SpaceCwd";
+import { cn } from "./lib/utils";
 import { externalOpen } from "../lib/tauri";
 
 const SHELL_TOOLS = new Set(["bash", "powershell", "sudo_exec"]);
@@ -94,11 +95,10 @@ export default function ToolCallCard({
       />
       {open && (
         <div
-          className={
-            resolvedDiff
-              ? "mt-1 rounded-xl bg-panel p-2"
-              : "mt-1 rounded-xl bg-panel px-4 py-3"
-          }
+          className={cn(
+            "mt-1 rounded-xl bg-panel",
+            resolvedDiff ? "p-2" : "px-4 py-3",
+          )}
         >
           {resolvedDiff ? (
             <DiffBlock path={resolvedDiff.path} patch={resolvedDiff.patch} />

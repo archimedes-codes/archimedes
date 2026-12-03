@@ -28,7 +28,7 @@ import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
 import { evictableClosedIds, useSubagents } from "./store/subagents";
 import { useSubagentSelection } from "./store/subagentSelection";
-import { flushSubagentQueuedPrompts } from "./lib/subagentFollowUp";
+import { flushSubagentQueuedPrompts } from "./store/subagentFollowUp";
 import SpacesList, { LEFT_PANE_WIDTH } from "./components/SpacesList";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { ArrowUp, SquareIcon } from "lucide-react";
 import { cancelSession } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
-import { dispatchSubagentFollowUp } from "../lib/subagentFollowUp";
+import { dispatchSubagentFollowUp } from "../store/subagentFollowUp";
 import type { SubagentEntry } from "../store/subagents";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
@@ -12,6 +12,7 @@ import { useSpinnerStyle } from "../hooks/useSpinnerStyle";
 import { useAutoGrowComposer } from "../hooks/useAutoGrowComposer";
 import { WorkingIndicator } from "./chat/WorkingIndicator";
 import { IpcErrorLine } from "./IpcErrorLine";
+import { MutedCaption } from "./MutedCaption";
 import { Button } from "./ui/button";
 
 /**
@@ -132,9 +133,9 @@ export function SubagentComposer({
             quip={quip}
           />
         ) : (
-          <span className="min-w-0 flex-1 truncate text-ui-xs text-foreground-subtlest">
+          <MutedCaption className="min-w-0 flex-1 truncate">
             Follow-ups route through the parent session
-          </span>
+          </MutedCaption>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {isRunning && (

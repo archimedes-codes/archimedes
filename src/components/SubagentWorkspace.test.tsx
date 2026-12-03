@@ -5,7 +5,7 @@ import {
   dispatchSubagentFollowUp,
   flushSubagentQueuedPrompts,
   formatSubagentFollowUp,
-} from "../lib/subagentFollowUp";
+} from "../store/subagentFollowUp";
 import SpacesList from "./SpacesList";
 import SubagentDetailHost from "./SubagentDetailHost";
 import { useSessions } from "../store/sessions";

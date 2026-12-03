@@ -908,7 +908,8 @@ export type StopReason =
   | "max_tokens"
   | "refusal"
   | "max_turn_requests"
-  | "cancelled";
+  | "cancelled"
+  | "error";
 
 
 /**

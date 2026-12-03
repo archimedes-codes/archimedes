@@ -9,6 +9,7 @@ import { useTasks } from "../../store/tasks";
 import { useWorkflows } from "../../store/workflows";
 import { Button } from "../ui/button";
 import { MutedCaption } from "../MutedCaption";
+import { cn } from "../lib/utils";
 import { PANEL_SECTION } from "./settingsStyles";
 import { WorkflowConfirmApplyDialog } from "./WorkflowConfirmApplyDialog";
 
@@ -37,7 +38,7 @@ export function WorkflowLibrarySection({
 
   return (
     <section
-      className={`${PANEL_SECTION} border-t border-border pt-4`}
+      className={cn(PANEL_SECTION, "border-t border-border pt-4")}
       data-testid="workflow-library-section"
       aria-label="Saved workflows"
     >

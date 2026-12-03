@@ -379,11 +379,9 @@ describe("App (the Workflows view)", () => {
     expect(getBoard).toHaveBeenCalledWith(SPACE);
   });
 
-  it("the three view doors carry aria-pressed, and the Skills / Agents modal buttons still do not", async () => {
-    // N2 with a third door: the doors that NAME a view say which one is showing; the
-    // two that raise a MODAL carry no `aria-pressed` at all, because a modal is not a
-    // location. Asserted for all five so a future editor who adds the attribute to a
-    // modal button reddens this rather than shipping the ambiguity.
+  it("the three view doors carry aria-pressed, and Skills / Agents live inside Settings", async () => {
+    // N2 with a third door: the doors that NAME a view say which one is showing;
+    // Skills and Agents moved out of the permanent sidebar into Settings.
     render(<App />);
     await act(async () => {
       await Promise.resolve();
@@ -391,12 +389,12 @@ describe("App (the Workflows view)", () => {
     const pressed = (name: string): string | null =>
       screen.getByRole("button", { name }).getAttribute("aria-pressed");
 
-    // The workspace: no view door is pressed, and neither modal button carries it.
+    // The workspace: no view door is pressed, and Skills / Agents are no longer sidebar doors.
     expect(pressed("Settings")).toBe("false");
     expect(pressed("Tasks")).toBe("false");
     expect(pressed("Workflows")).toBe("false");
-    expect(pressed("Skills")).toBeNull();
-    expect(pressed("Agents")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
 
     // Workflows up: exactly one door is pressed, and its peers stay unpressed.
     fireEvent.click(screen.getByRole("button", { name: "Workflows" }));

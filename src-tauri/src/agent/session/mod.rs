@@ -139,6 +139,8 @@ pub enum StopReason {
     MaxTurnRequests,
     /// The user (or the app) cancelled the turn.
     Cancelled,
+    /// The turn ended via an engine/provider error rather than a clean finish.
+    Error,
 }
 
 /// One image attachment over IPC. The frontend sends CAMEL CASE
@@ -318,6 +320,8 @@ pub(crate) enum TurnDisposition {
     /// producer, the per-prompt round bound being deleted with ADR 0116). The turn
     /// did not finish and nothing about the provider is at fault.
     Capped,
+    /// The turn settled via an error path (`turn_failed` frame).
+    Failed,
 }
 
 /// A live, Worker-backed session (the Supervisor-side coordinator state —
@@ -2316,13 +2320,12 @@ impl SessionManager {
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".into())
         })?;
-        let flag = self.with_session(session_id, |s| {
-            s.live.as_ref().map(|l| l.cancel_requested.clone())
-        });
         let handle = wm.handle_for(session_id);
         // Set `cancel_requested` BEFORE sending `abort` for live main sessions.
         // Live subagents have no `sessions` row, only a `WorkerManager` handle.
-        if let Some(Some(f)) = flag {
+        if let Some(Some(f)) = self.with_session(session_id, |s| {
+            s.live.as_ref().map(|l| l.cancel_requested.clone())
+        }) {
             *f.lock().unwrap_or_else(|p| p.into_inner()) = true;
         } else if handle.is_none() {
             let id = session_id.into();

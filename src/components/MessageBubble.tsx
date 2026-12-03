@@ -374,7 +374,7 @@ export default memo(
               </div>
             )}
             {taskBlock && (
-              <div className={text === "" ? "" : "mt-2"}>
+              <div className={cn(text !== "" && "mt-2")}>
                 <TaskPromptCard task={taskBlock} />
               </div>
             )}

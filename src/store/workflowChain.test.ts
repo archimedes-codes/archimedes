@@ -607,7 +607,7 @@ describe("the auto-advance chain — it does NOT await the next launch", () => {
 });
 
 describe("the auto-advance chain — what does not count as settling", () => {
-  it.each(["cancelled", "max_tokens", "refusal", "max_turn_requests"] as StopReason[])(
+  it.each(["cancelled", "max_tokens", "refusal", "max_turn_requests", "error"] as StopReason[])(
     "a %s settle closes the run and does not advance",
     async (reason) => {
       // A WHITELIST (`reason === "end_turn"`), never `!== "cancelled"`: `max_tokens` is

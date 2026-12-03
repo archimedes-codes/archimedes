@@ -172,6 +172,7 @@ impl SessionManager {
                     let stashed = match e {
                         RpcEvent::turn_truncated => Some(TurnDisposition::Truncated),
                         RpcEvent::turn_capped => Some(TurnDisposition::Capped),
+                        RpcEvent::turn_failed => Some(TurnDisposition::Failed),
                         _ => None,
                     };
                     if let Some(disposition) = stashed {
@@ -646,23 +647,15 @@ impl SessionManager {
         let Some((cancel_requested, disposition, pending_turn)) = slots else {
             return;
         };
-        let cancelled_guard = cancel_requested.lock().unwrap_or_else(|p| p.into_inner());
-        let cancelled = *cancelled_guard;
-        drop(cancelled_guard);
+        let cancelled = *cancel_requested.lock().unwrap_or_else(|p| p.into_inner());
         // (issues #190 + #193) `Cancelled` > the engine's disposition > `EndTurn`.
-        // A user who pressed Stop on a turn whose reply was ALSO cut off (or
-        // stopped by the bound) cancelled it — the more specific fact about what
-        // happened (ADR 0108's amendment), which is why `(true, _)` is the FIRST
-        // arm and not a check after the disposition. Both guards are dropped
-        // BEFORE the `pending_turn` lock, as the `cancel_requested` guard always
-        // was: never hold two of these at once.
-        let disposition_guard = disposition.lock().unwrap_or_else(|p| p.into_inner());
-        let stashed = *disposition_guard;
-        drop(disposition_guard);
+        // Both guards drop at their semicolons BEFORE `pending_turn` is locked.
+        let stashed = *disposition.lock().unwrap_or_else(|p| p.into_inner());
         let reason = match (cancelled, stashed) {
             (true, _) => StopReason::Cancelled,
             (false, Some(TurnDisposition::Truncated)) => StopReason::MaxTokens,
             (false, Some(TurnDisposition::Capped)) => StopReason::MaxTurnRequests,
+            (false, Some(TurnDisposition::Failed)) => StopReason::Error,
             (false, None) => StopReason::EndTurn,
         };
         let mut pending_guard = pending_turn.lock().unwrap_or_else(|p| p.into_inner());

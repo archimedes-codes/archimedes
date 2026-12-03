@@ -69,6 +69,11 @@ APPIMAGE      ?= $(HOME)/AppImages/archimedes.appimage
 # DESKTOP_EXEC=archimedes`.
 DESKTOP_EXEC ?=
 
+# `install-desktop` preserves an existing `~/.local/share/applications/archimedes.desktop`
+# so custom edits (e.g. env vars or flags) survive `make install`. Set
+# `FORCE_DESKTOP=1` to overwrite it.
+FORCE_DESKTOP ?=
+
 # The 512x512 PNG `install-desktop` installs, spelled RELATIVE to $HOME so both
 # consumers below resolve the identical absolute path from the shell's own
 # `$HOME` at recipe time — the entry then belongs to whoever ran the install, not
@@ -175,24 +180,29 @@ HICOLOR_ICON_REL := .local/share/icons/hicolor/512x512/apps/archimedes.png
 # The hicolor sizes stay installed regardless: the themed name is a public
 # surface (that banner, GNOME's own lookups, anything scanning the tree).
 .PHONY: install-desktop
-install-desktop: ## Install desktop entry and icons to ~/.local/share (Linux only)
+install-desktop: ## Install icons and desktop entry to ~/.local/share if absent (Linux only; FORCE_DESKTOP=1 to overwrite)
 	@if [ "$$(uname -s)" = "Linux" ]; then \
-		exec="$(DESKTOP_EXEC)"; \
-		if [ -z "$$exec" ]; then \
-			if [ -x "$(APPIMAGE)" ]; then exec="$(APPIMAGE) %U"; else exec="archimedes %U"; fi; \
+		mkdir -p "$$HOME/.local/share/icons/hicolor/32x32/apps" "$$HOME/.local/share/icons/hicolor/64x64/apps" "$$HOME/.local/share/icons/hicolor/128x128/apps" "$$HOME/.local/share/icons/hicolor/256x256/apps" "$$HOME/.local/share/icons/hicolor/512x512/apps" "$$HOME/.local/share/applications"; \
+		cp $(RUST_DIR)/icons/32x32.png "$$HOME/.local/share/icons/hicolor/32x32/apps/archimedes.png" 2>/dev/null || true; \
+		cp $(RUST_DIR)/icons/64x64.png "$$HOME/.local/share/icons/hicolor/64x64/apps/archimedes.png" 2>/dev/null || true; \
+		cp $(RUST_DIR)/icons/128x128.png "$$HOME/.local/share/icons/hicolor/128x128/apps/archimedes.png" 2>/dev/null || true; \
+		cp $(RUST_DIR)/icons/128x128@2x.png "$$HOME/.local/share/icons/hicolor/256x256/apps/archimedes.png" 2>/dev/null || true; \
+		cp $(RUST_DIR)/icons/icon.png "$$HOME/.local/share/icons/hicolor/512x512/apps/archimedes.png" 2>/dev/null || true; \
+		rm -f "$$HOME/.local/share/icons/hicolor/icon-theme.cache"; \
+		desktop="$$HOME/.local/share/applications/archimedes.desktop"; \
+		if [ -e "$$desktop" ] && [ -z "$(FORCE_DESKTOP)" ]; then \
+			echo "  desktop entry exists, keeping $$desktop (pass FORCE_DESKTOP=1 to overwrite)"; \
+		else \
+			exec="$(DESKTOP_EXEC)"; \
+			if [ -z "$$exec" ]; then \
+				if [ -x "$(APPIMAGE)" ]; then exec="$(APPIMAGE) %U"; else exec="archimedes %U"; fi; \
+			fi; \
+			icon="$$HOME/$(HICOLOR_ICON_REL)"; \
+			echo "  desktop Exec= $$exec"; \
+			echo "  desktop Icon= $$icon"; \
+			printf '[Desktop Entry]\nName=Archimedes\nComment=Archimedes Desktop Coding Agent\nExec=%s\nTerminal=false\nType=Application\nIcon=%s\nCategories=Development;\nStartupWMClass=archimedes\n' "$$exec" "$$icon" > "$$desktop"; \
+			update-desktop-database "$$HOME/.local/share/applications" 2>/dev/null || true; \
 		fi; \
-		echo "  desktop Exec= $$exec"; \
-		mkdir -p ~/.local/share/icons/hicolor/32x32/apps ~/.local/share/icons/hicolor/64x64/apps ~/.local/share/icons/hicolor/128x128/apps ~/.local/share/icons/hicolor/256x256/apps ~/.local/share/icons/hicolor/512x512/apps ~/.local/share/applications; \
-		cp $(RUST_DIR)/icons/32x32.png ~/.local/share/icons/hicolor/32x32/apps/archimedes.png 2>/dev/null || true; \
-		cp $(RUST_DIR)/icons/64x64.png ~/.local/share/icons/hicolor/64x64/apps/archimedes.png 2>/dev/null || true; \
-		cp $(RUST_DIR)/icons/128x128.png ~/.local/share/icons/hicolor/128x128/apps/archimedes.png 2>/dev/null || true; \
-		cp $(RUST_DIR)/icons/128x128@2x.png ~/.local/share/icons/hicolor/256x256/apps/archimedes.png 2>/dev/null || true; \
-		cp $(RUST_DIR)/icons/icon.png ~/.local/share/icons/hicolor/512x512/apps/archimedes.png 2>/dev/null || true; \
-		icon="$$HOME/$(HICOLOR_ICON_REL)"; \
-		echo "  desktop Icon=  $$icon"; \
-		printf '[Desktop Entry]\nName=Archimedes\nComment=Archimedes Desktop Coding Agent\nExec=%s\nTerminal=false\nType=Application\nIcon=%s\nCategories=Development;\nStartupWMClass=archimedes\n' "$$exec" "$$icon" > ~/.local/share/applications/archimedes.desktop; \
-		update-desktop-database ~/.local/share/applications 2>/dev/null || true; \
-		rm -f ~/.local/share/icons/hicolor/icon-theme.cache; \
 	fi
 
 .PHONY: setup
