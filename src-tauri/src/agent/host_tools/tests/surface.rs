@@ -18,7 +18,7 @@ use crate::agent::host_tools::host_tool_specs;
 /// `host_tool_specs()` would make the assertion tautological — it could only fail by
 /// the two sides agreeing on the same wrong thing. A drop here is what ADR 0102's
 /// 26-name census catches crate-side, and this is the desktop-side half of that.
-const HOST_TOOL_NAMES: [&str; 15] = [
+const HOST_TOOL_NAMES: [&str; 17] = [
     "list_board",
     "get_task",
     "create_task",
@@ -34,6 +34,8 @@ const HOST_TOOL_NAMES: [&str; 15] = [
     "get_message_attachment",
     "save_mail_draft",
     "organize_mail",
+    "list_spaces_context",
+    "link_mail_to_space",
 ];
 
 #[test]
@@ -119,10 +121,12 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
             "get_search_content",
             "get_task",
             "grep",
+            "link_mail_to_space",
             "list_agents",
             "list_board",
             "list_mailboxes",
             "list_skills",
+            "list_spaces_context",
             "ls",
             "manage_todo_list",
             "mark_done",
@@ -157,9 +161,10 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
     );
     assert_eq!(
         names.len(),
-        34,
-        "and 34 WITHOUT dedup — the 26 unchanged names plus the eight this repo wrote \
-         (`mark_done`, `specstream_search`, and the six draft-only Mail verbs), and no name in both halves"
+        36,
+        "and 36 WITHOUT dedup — the 26 unchanged names plus the ten this repo wrote \
+         (`mark_done`, `specstream_search`, the six draft-only Mail verbs, and the two \
+         Tier-2 Space context/link verbs), and no name in both halves"
     );
 }
 
@@ -280,6 +285,18 @@ fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
             "organize_mail",
             &["account_id", "message_ids", "action", "mailbox_id"],
             &["account_id", "message_ids", "action"],
+        ),
+        ("list_spaces_context", &["space_path"], &[] as &[&str]),
+        (
+            "link_mail_to_space",
+            &[
+                "account_id",
+                "conversation_id",
+                "space_path",
+                "reason",
+                "task_id",
+            ],
+            &["account_id", "conversation_id", "space_path", "reason"],
         ),
     ];
     let specs = host_tool_specs();

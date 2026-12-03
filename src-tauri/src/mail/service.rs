@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::stream::BoxStream;
@@ -29,12 +29,14 @@ use crate::mail::db::MailDb;
 use crate::mail::error::MailError;
 use crate::mail::jmap::{JmapProvider, FASTMAIL_SESSION_URL};
 use crate::mail::provider::{ChangeSignal, MailProvider};
+use crate::mail::space_index::SpaceIndex;
 use crate::mail::sync::{current_time_ms, ingest_raw_message};
 use crate::mail::types::{
     AccountSyncStatus, AuthKind, DraftInput, MailAccount, MailIdentity, MailMessage, MailMutation,
     MailSettings, MailThreadDetail, MailThreadSummary, Mailbox, ProviderKind, SavedDraft,
     SmartCategory,
 };
+use crate::storage::Db;
 
 pub const EVENT_SYNC_UPDATED: &str = "mail:sync-updated";
 pub const EVENT_ACCOUNT_STATUS: &str = "mail:account-status";
@@ -67,6 +69,7 @@ pub struct MailService {
     outbox_notify: Arc<tokio::sync::Notify>,
     http: reqwest::Client,
     last_blob_access_ms: AtomicI64,
+    space_index: OnceLock<Arc<SpaceIndex>>,
     #[cfg(test)]
     blob_cache_cap_override: Option<u64>,
 }
@@ -118,9 +121,21 @@ impl MailService {
             outbox_notify: Arc::new(tokio::sync::Notify::new()),
             http,
             last_blob_access_ms: AtomicI64::new(0),
+            space_index: OnceLock::new(),
             #[cfg(test)]
             blob_cache_cap_override: None,
         }
+    }
+
+    /// Attaches the read-only Archimedes `Db` handle for Space matching and
+    /// Tier-2 Space context host tools.
+    pub fn with_archimedes_db(self, db: Arc<Db>) -> Self {
+        let _ = self.space_index.set(Arc::new(SpaceIndex::new(db)));
+        self
+    }
+
+    pub fn space_index(&self) -> Option<&Arc<SpaceIndex>> {
+        self.space_index.get()
     }
 
     #[cfg(test)]
@@ -367,7 +382,13 @@ impl MailService {
         account_id: &str,
         thread_id: &str,
     ) -> Result<Option<MailThreadDetail>, MailError> {
-        self.db.get_thread(account_id, thread_id)
+        let Some(mut detail) = self.db.get_thread(account_id, thread_id)? else {
+            return Ok(None);
+        };
+        if let Some(index) = self.space_index.get() {
+            detail.summary.space_links = index.match_thread_tier1(&self.db, &detail)?;
+        }
+        Ok(Some(detail))
     }
 
     /// Searches local FTS5 first and optionally augments with remote JMAP
@@ -401,16 +422,27 @@ impl MailService {
                 results.push(detail.summary);
                 continue;
             }
-            let ingested: Vec<MailMessage> = provider
-                .fetch_thread(&hit.thread_id)
-                .await?
+            let raw_msgs = provider.fetch_thread(&hit.thread_id).await?;
+            let list_ids: Vec<String> = raw_msgs
+                .iter()
+                .filter_map(|raw| raw.list_id.clone())
+                .collect();
+            let ingested: Vec<MailMessage> = raw_msgs
                 .into_iter()
                 .map(|raw| ingest_raw_message(account_id, raw))
                 .collect();
             if !ingested.is_empty() {
                 self.db
                     .upsert_messages_and_rebuild_threads(account_id, &ingested)?;
-                if let Some(detail) = self.db.get_thread(account_id, &hit.thread_id)? {
+                if let Some(mut detail) = self.db.get_thread(account_id, &hit.thread_id)? {
+                    if let Some(index) = self.space_index.get() {
+                        let list_id_refs: Vec<&str> = list_ids.iter().map(String::as_str).collect();
+                        detail.summary.space_links = index.match_thread_tier1_with_list_ids(
+                            &self.db,
+                            &detail,
+                            &list_id_refs,
+                        )?;
+                    }
                     results.push(detail.summary);
                 }
             }

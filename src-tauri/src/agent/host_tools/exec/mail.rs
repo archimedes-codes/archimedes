@@ -52,14 +52,14 @@ impl From<MailError> for HostToolError {
     }
 }
 
-fn require_mail(ctx: &HostToolContext) -> Result<Arc<MailService>, HostToolError> {
+pub(super) fn require_mail(ctx: &HostToolContext) -> Result<Arc<MailService>, HostToolError> {
     ctx.mail.clone().ok_or_else(|| HostToolError::Invalid {
         message: "mail service is not available — connect a mail account in Settings -> Email"
             .to_string(),
     })
 }
 
-fn req_non_empty_str(params: &Value, key: &str) -> Result<String, HostToolError> {
+pub(super) fn req_non_empty_str(params: &Value, key: &str) -> Result<String, HostToolError> {
     let value = req_str(params, key)?.trim().to_string();
     if value.is_empty() {
         return Err(missing(key));

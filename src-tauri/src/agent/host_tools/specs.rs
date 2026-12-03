@@ -391,5 +391,37 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "required": ["account_id", "message_ids", "action"]
             }),
         },
+        ToolSpec {
+            name: "list_spaces_context".into(),
+            description: "List local coding Spaces with their git remotes, active board tasks, \
+                          recent session titles, and short project overview excerpts so you can \
+                          identify which Space or task an email belongs to."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "space_path": { "type": "string", "description": "Optional Space path to inspect a single coding Space" }
+                },
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "link_mail_to_space".into(),
+            description: "Propose a suggested link associating an email conversation with a \
+                          coding Space (and optional task) along with a brief reason. Existing \
+                          confirmed or dismissed links are preserved."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The connected email account id owning the conversation" },
+                    "conversation_id": { "type": "string", "description": "The conversation id to associate with the Space" },
+                    "space_path": { "type": "string", "description": "The target coding Space path from list_spaces_context" },
+                    "reason": { "type": "string", "description": "Short explanation of why this email conversation relates to the Space" },
+                    "task_id": { "type": "string", "description": "Optional active task id within the Space" }
+                },
+                "required": ["account_id", "conversation_id", "space_path", "reason"]
+            }),
+        },
     ]
 }

@@ -174,7 +174,8 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
 
     let mail_service = Arc::new(
         mail::MailService::open(&app_data_dir, sink.clone())
-            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?
+            .with_archimedes_db(db.clone()),
     );
     app.manage(mail_service.clone());
 

@@ -954,7 +954,8 @@ mod tests {
         for name in concat!(
             "list_board get_task create_task edit_task move_task get_artifact write_artifact ",
             "mark_done specstream_search list_mailboxes search_mail get_conversation ",
-            "get_message_attachment save_mail_draft organize_mail"
+            "get_message_attachment save_mail_draft organize_mail list_spaces_context ",
+            "link_mail_to_space"
         )
         .split_whitespace()
         {

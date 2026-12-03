@@ -66,6 +66,7 @@
 
 mod board;
 mod mail;
+mod mail_spaces;
 mod search;
 mod session;
 
@@ -181,6 +182,8 @@ async fn exec(
         "get_message_attachment" => mail::get_message_attachment(ctx, params).await,
         "save_mail_draft" => mail::save_mail_draft(ctx, params).await,
         "organize_mail" => mail::organize_mail(ctx, params).await,
+        "list_spaces_context" => mail_spaces::list_spaces_context(ctx, params).await,
+        "link_mail_to_space" => mail_spaces::link_mail_to_space(ctx, params).await,
         other => Err(HostToolError::Invalid {
             message: format!("`{other}` is not a host tool this Supervisor implements"),
         }),

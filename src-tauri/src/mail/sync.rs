@@ -1,6 +1,7 @@
 //! Background sync workers (SSE push + 5-minute safety poll + outbox delivery),
 //! `MailService` sync/outbox execution, and raw-message ingest pipeline.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -93,6 +94,14 @@ impl MailService {
             }
         }
 
+        let mut thread_list_ids: HashMap<String, Vec<String>> = HashMap::new();
+        for raw in &delta.upserted_messages {
+            let entry = thread_list_ids.entry(raw.thread_id.clone()).or_default();
+            if let Some(list_id) = raw.list_id.as_ref().filter(|s| !s.trim().is_empty()) {
+                entry.push(list_id.clone());
+            }
+        }
+
         let ingested: Vec<MailMessage> = delta
             .upserted_messages
             .into_iter()
@@ -104,6 +113,7 @@ impl MailService {
         if !ingested.is_empty() {
             self.db()
                 .upsert_messages_and_rebuild_threads(account_id, &ingested)?;
+            self.run_tier1_matching_for_threads(account_id, &thread_list_ids)?;
         }
         if !delta.destroyed_email_ids.is_empty() {
             self.db()
@@ -257,6 +267,23 @@ impl MailService {
                 "entry": entry,
             }),
         );
+    }
+
+    fn run_tier1_matching_for_threads(
+        &self,
+        account_id: &str,
+        thread_list_ids: &HashMap<String, Vec<String>>,
+    ) -> Result<(), MailError> {
+        let Some(index) = self.space_index() else {
+            return Ok(());
+        };
+        for (thread_id, list_ids) in thread_list_ids {
+            if let Some(detail) = self.db().get_thread(account_id, thread_id)? {
+                let refs: Vec<&str> = list_ids.iter().map(String::as_str).collect();
+                let _ = index.match_thread_tier1_with_list_ids(self.db(), &detail, &refs)?;
+            }
+        }
+        Ok(())
     }
 }
 

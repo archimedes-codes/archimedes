@@ -36,6 +36,8 @@ pub const MAIL_SESSION_TOOLS: &[&str] = &[
     "get_message_attachment",
     "save_mail_draft",
     "organize_mail",
+    "list_spaces_context",
+    "link_mail_to_space",
     "list_board",
     "get_task",
     "create_task",
