@@ -1007,6 +1007,116 @@ lonely_status=0
 assert_eq "a broken checkout leaves the downloaded manifest alone (cleanup is for refusals, not for a tool that never started)" \
   "intact-previous" "$(previous_manifest_state "$lonely_out")"
 
+# ---------------------------------------------------------------------------
+# 18. DARWIN UNIVERSAL — one signed payload must serve BOTH Apple arch keys.
+#
+# The macOS release asset name is the one updater payload name that does not
+# carry a version or an arch on disk (`tauri-bundler`'s `bundle_update_macos`
+# tars `bundle/macos/{product_name}.app` and adds `.tar.gz`), which is why the
+# per-arch `--arch` selector exists at all: nothing in the bare name says which
+# Mac it runs on. `tauri-action` renames the uploaded asset with the arch it
+# built for (`getAssetName` appends `_{arch}` for `.app.tar.gz`), so a
+# `--target universal-apple-darwin` build lands as
+# `Archimedes_0.2.0_universal.app.tar.gz{,.sig}` — ONE file, ONE signature,
+# runnable on both archs.
+#
+# The manifest still needs TWO keys, because the client never asks for
+# `darwin-universal`: `tauri-plugin-updater`'s `updater_arch()` reports
+# `aarch64` or `x86_64` (it is `cfg!(target_arch)`, the compile-time arch of the
+# running process, and a universal binary runs as one or the other), so a
+# `darwin-universal` key would be dead weight no installed client can look up.
+# Hence one payload claimed by both keys, and `--arch darwin-universal` is the
+# caller saying "this payload is fat".
+#
+# The two refusals below are the hazard that makes the flag worth guarding
+# rather than free-form: a universal payload composed with `--arch darwin-arm64`
+# produces a manifest with NO `darwin-x86_64` key, so every Intel install is
+# silently frozen on its current version — the exact failure the existing
+# "guessing would silently serve one Apple silicon build to every Mac" message
+# names, arriving from the opposite direction. And a single-arch payload
+# composed as `darwin-universal` publishes an arm64-only binary to Intel Macs,
+# which is worse than a missing update: it downloads, verifies, and crashes at
+# launch. The asset name is the only evidence in a signatures-only `--sigs-dir`
+# about what the payload actually is, so it is what both guards read.
+# ---------------------------------------------------------------------------
+universal_sig="Archimedes_0.2.0_universal.app.tar.gz.sig"
+universal_payload="Archimedes_0.2.0_universal.app.tar.gz"
+
+dir="$tmp_root/darwin-universal"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+assert_eq "--arch darwin-universal exits 0" "0" "$status"
+assert_manifest_eq "darwin-universal emits the darwin-aarch64 key" \
+  '.platforms | has("darwin-aarch64")' "true"
+assert_manifest_eq "and the darwin-x86_64 key" \
+  '.platforms | has("darwin-x86_64")' "true"
+assert_manifest_eq "one universal payload yields exactly two keys" \
+  '.platforms | keys | sort | join(" ")' "darwin-aarch64 darwin-x86_64"
+assert_manifest_eq "darwin-aarch64 serves the universal payload" \
+  ".platforms[\"darwin-aarch64\"].url" "$base_url/$universal_payload"
+assert_manifest_eq "darwin-x86_64 serves the SAME universal payload" \
+  ".platforms[\"darwin-x86_64\"].url" "$base_url/$universal_payload"
+# Both keys must carry the one signature byte-for-byte: two archs claiming two
+# DIFFERENT signatures would mean two payloads under one name, and the second
+# key would be pointing at bytes the first key's signature does not cover.
+assert_manifest_eq "both keys carry the single signature verbatim" \
+  "[.platforms[\"darwin-aarch64\"].signature, .platforms[\"darwin-x86_64\"].signature] | unique | length" "1"
+
+# The universal pair composes with the other platforms rather than replacing them.
+dir="$tmp_root/darwin-universal-with-others"
+make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+assert_eq "a universal darwin sig composes alongside Windows and Linux" "0" "$status"
+assert_manifest_eq "eight keys: the five per-installer ones, the rpm, and both darwin archs" \
+  '.platforms | keys | sort | join(" ")' \
+  "darwin-aarch64 darwin-x86_64 linux-x86_64 linux-x86_64-appimage linux-x86_64-deb linux-x86_64-rpm windows-x86_64 windows-x86_64-nsis"
+
+# `--require-payload` must accept the universal payload name, because release.yml
+# feeds it every installer the release-side gate accepted and that list now
+# includes the universal `.app.tar.gz`.
+dir="$tmp_root/darwin-universal-required"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+  --arch darwin-universal --require-payload "$universal_payload"
+assert_eq "--require-payload accepts the universal payload name" "0" "$status"
+
+# A universal payload without `--arch` still refuses — the pre-existing rule is
+# unchanged, and this pins that adding the new selector did not make the flag
+# optional.
+dir="$tmp_root/darwin-universal-without-arch"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+assert_fails "a universal payload with no --arch still exits 1"
+
+# The two refusals.
+dir="$tmp_root/universal-payload-narrow-arch"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-arm64
+assert_fails "a universal payload composed as --arch darwin-arm64 exits 1"
+assert_contains "and the refusal names the fix" "--arch darwin-universal" "$output"
+assert_contains "and says which key would be MISSING" "darwin-x86_64" "$output"
+assert_eq "no manifest survives the universal payload narrowed to one arch" \
+  "no" "$(path_exists "$out_file")"
+
+dir="$tmp_root/single-arch-payload-universal-arch"
+make_sigs_dir "$dir/sigs" "Archimedes_0.2.0_aarch64.app.tar.gz.sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+assert_fails "a single-arch payload composed as --arch darwin-universal exits 1"
+assert_contains "and the refusal names the offending payload" "aarch64" "$output"
+assert_eq "no manifest survives a single-arch payload dressed as universal" \
+  "no" "$(path_exists "$out_file")"
+
+# The pre-existing per-arch path is untouched by any of the above: a bare
+# `Archimedes.app.tar.gz.sig` (the name the CLI puts ON DISK, which carries no
+# arch spelling at all) with `--arch darwin-arm64` remains a legitimate
+# composition — see case 7.
+
 if ((failures > 0)); then
   echo
   echo "$failures check(s) failed" >&2
