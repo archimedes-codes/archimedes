@@ -181,3 +181,48 @@ than letting the name list die with `EXCLUDED_FROM_SCRIPT`: the seven entries ca
 `ScriptAccess::Allowed` and the codemode bridge resolves nested calls through the registry, so
 `tools.create_task(…)` still reaches the board. ADR 0092 chose `execute_tool` arms *specifically* to
 buy that reach; the mechanism is gone and the property is not.
+
+## Amendment (2026-12-03) — the "verified, so the forward-looking citation still has a destination" sentence loses "still": the destination was real at `0.1.0` and is not the pin
+
+**AMENDED 2026-12-03 — one sentence above is overtaken, and it is corrected below rather than edited, in the idiom this
+file already uses for its own two earlier amendments.** What stands unchanged and is not touched by a word: the native-
+tools-over-a-seam ruling, the MCP-server rejection and its per-Space/second-child-process argument, the "`impl TaskStore
+for Db` ran Supervisor-side because the Worker has no `Db`" finding, "codemode must be able to reach them", the publish-
+not-tag sequence correction, the `cargo test -p fulcrum-harness` exit-101 finding, and the whole of the 2026-11-25
+amendment above — including its own statement that ADR 0102's F3 deleted the trait. `status` is unchanged and
+`superseded-by:` still names ADR 0102.
+
+**The sentence, quoted:** **"− `trait TaskStore` still goes in the crate's seams module.** `:11` cites
+`fulcrum-core/src/seams.rs`; the file is now `fulcrum/src/seams.rs` in `archimedes-codes/fulcrum`, published inside
+`fulcrum-harness`, and `fulcrum/src/seams.rs` exists in the published `0.1.0` artifact — **verified, so the
+forward-looking citation still has a destination**."** Two halves of that sentence were true and one is not. The **file**
+half is true and stays true: `fulcrum:src/seams.rs` is at the crate root of the pinned `fulcrum-harness` this repository builds
+against (the pin is read from `src-tauri/Cargo.toml`, never quoted here, per ADR 0125's 2026-12-03 rule that an anchor
+names the crate and points at the pin for the number), and it still holds live seams — `StoreError`, `FulcrumPersistence`
+and `Dispatcher` are all declared in it at the pin. The **trait** half is not: **`TaskStore` is not in that file.**
+`grep -n 'TaskStore'` over the pin's `fulcrum:src/seams.rs` returns **zero** lines, and the only four occurrences of the string
+anywhere in the pin's `src/` are all *elegies* — `tools/exec/tests/registry.rs` twice, naming the pin's own deleted
+`seams::task_store_is_object_safe_and_shareable`, plus `worker/host_tools.rs` and `worker/protocol.rs`, each recording
+that "F3 deleted" the task half. `docs/features/task-board-known-gaps.md` records which published release the deletion
+landed in, and the amendment above names it; neither number is restated here, because an anchor names the crate and reads
+the number from `src-tauri/Cargo.toml` rather than carrying one.
+
+**So the word that goes is "still", and the word that goes with it is "verified".** The verification was real — at the
+`0.1.0` artifact the sentence names, which is the *earliest* published release the local registry holds and many releases
+behind the pin this tree consumes (the count is not restated here: the registry lists only the versions this machine has
+ever fetched, so it is not a census of the published series, and a number read off it would be exactly the kind of figure
+this ADR's own follow-up rows exist to warn about). That is not a sloppy check, it is a check whose subject moved: the
+sentence checked *the file* and concluded *the destination*, and a file is not a destination for a trait the file no
+longer declares. ADR 0125 §3's corollary —
+*"if you cannot quote the evidence, the sentence must lose the claim too"* — is what this paragraph executes, and it is
+why the correction is an amendment rather than the token swap the 0125 carve-out permits: what is wrong is a **claim
+about where a symbol lives**, not a path token. The forward-looking citation this sentence granted is withdrawn: a reader
+who goes to the pin's `fulcrum:src/seams.rs` looking for `trait TaskStore` finds nothing, and the seam that decision actually
+required now lives in this repository, in `agent/host_tools/`, as the 2026-11-25 amendment above already says.
+
+**What is NOT corrected, named so nobody over-corrects it.** `StoreError` **is** in the pin's `fulcrum:src/seams.rs` — declared at
+its own `pub enum StoreError` and discussed across that file's own doc comments — so the sibling claim ADR 0091 makes
+about that file's error type stands, and only the `TaskStore` half of the line above is wrong. `FulcrumPersistence` and
+`Dispatcher` likewise stand. And the sentence's `crates/fulcrum-core/...` addressing ruling — *"where code lived at
+decision time and are left as written, per ADR 0091's amendment"* — is untouched by anything here; this amendment
+disagrees with that addressing ruling only in the sense that it does not restate it, and it changes no address.

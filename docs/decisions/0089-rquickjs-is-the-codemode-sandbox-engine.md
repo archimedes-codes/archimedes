@@ -8,10 +8,10 @@ superseded-by:
 
 **Decision.** The `codemode` tool's JavaScript runs in an embedded **QuickJS**, reached through
 `rquickjs = { version = "0.14.0", features = ["futures", "parallel"] }`, in
-`src-tauri/src/agent/codemode/engine.rs`. `CodemodeEngine` is one `AsyncRuntime` + one
+`fulcrum:src/codemode/engine.rs`. `CodemodeEngine` is one `AsyncRuntime` + one
 `AsyncContext`, constructed per codemode call by the bridge with the turn's `CancellationToken`
 and an `EngineLimits` budget, and it is `Send + Sync` — so it can live inside
-`tokio::spawn(loop_.run())` (`src-tauri/src/agent/worker/core.rs:412,890`) across `.await`
+`tokio::spawn(loop_.run())` (`fulcrum:src/worker/core.rs`) across `.await`
 points. Nothing about the engine is wired into the session loop yet; that is the bridge task's
 (C2) job.
 
@@ -141,7 +141,7 @@ human is a stall wearing a costume" the `interactive` names are excluded for, an
 have looped it over every configured server in one turn.
 
 The refusal is deliberately narrow, and both narrowings are load-bearing. It lives in the BRIDGE,
-not in `agent/mcp/tool.rs`: the model's own direct `mcp({action:'auth'})` still works, because a
+not in `fulcrum:src/mcp/tool.rs`: the model's own direct `mcp({action:'auth'})` still works, because a
 human watching a turn ask for authorization is the flow's designed use, and only the unattended
 script route is the problem. And `connect` is NOT refused — `call_tool`, `list_tools` and
 `describe` each run `ensure_connected`, so any nested MCP call spawns a stdio child whether or not
@@ -170,7 +170,7 @@ the `rust-alloc` or `allocator` features", and those features are **transitive**
 the cap decorative while every test that measures the cap's *behaviour* keeps passing. Three
 things hold it today, and they hold different halves. The dependency-line comment in
 `src-tauri/Cargo.toml` states the rule for a human reader. The engine now carries a runtime pin,
-`memory_cap_is_installed_not_merely_requested` (`agent/codemode/engine.rs`), which reads the limit
+`memory_cap_is_installed_not_merely_requested` (`fulcrum:src/codemode/engine.rs`), which reads the limit
 back out of the C runtime through `memory_usage` → `JS_ComputeMemoryUsage` and asserts it equals
 what `CodemodeEngine::new` asked for, with a control asserting an untouched runtime reports `0`
 so the equality is discriminating and not tautological — that detects a cap never *installed*, and
