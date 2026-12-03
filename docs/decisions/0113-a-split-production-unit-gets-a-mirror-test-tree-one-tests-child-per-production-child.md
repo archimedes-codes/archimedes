@@ -215,3 +215,41 @@ reversal and its pricing, the “mirror binds the *naming*, not the count” per
 corrected and the naming rule is reaffirmed against a mischaracterisation of it. The companion correction to the
 *decline* of this same file is **ADR 0114**'s amendment of the same date, which strikes the
 `include_str!`/banner blocker that file named and lets the decline stand on the benefit evidence instead.
+
+## Amendment (2026-12-03) — the *correction* of 2026-12-01 has itself gone stale
+
+**AMENDED 2026-12-03.** `## Amendment (2026-12-01)` above is the passage that needs
+correcting now, and that is the finding worth recording: the text written to fix a stale
+figure has aged out in two days, while the figure it was fixing (`540` at `:23`) still
+reproduces exactly at `94af00d1` and is therefore left alone. That amendment asserts four
+things about `commands/tasks.rs` — **721** code lines, ledgered `18:721`, raw **1973**, and
+**zero headroom**. All four reproduce exactly at `6ca62433`, the commit that wrote it, and
+all four are stale at `11109433` (2026-12-03), where the same commands give:
+
+```
+grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/commands/tasks.rs   # → 735
+grep -n 'commands/tasks.rs' scripts/file-size-baseline.txt                # → 18:735
+wc -l < src-tauri/src/commands/tasks.rs                                   # → 2048
+```
+
+so the file is **735** code lines with **65 lines of headroom** to ADR 0112's 800 gate, and
+raw `wc -l` reads **2048**. The `18` row number is unchanged in shape — rows were inserted
+above it and its own figure moved from 721 to 735.
+
+**This is the third figure in this file to age out** (`540` → `721` → `735`), and that is
+the argument for the stamping rule, not an embarrassment to hide: an unstamped
+present-tense measurement in a governance doc is false within days, which is why every
+number above carries the commit it was measured at and the command that produces it.
+
+**“Zero headroom” survives, in one reading only.** It is true as the **ratchet** statement
+— a baselined file may not grow by even one code line without a `--update` diff a reviewer
+sees, and at 721 or at 735 that binds identically. It is misleading next to the **gate**,
+which sits 65 lines above the current figure at `11109433`. Read “no headroom” as “may not
+grow”, never as “cannot”.
+
+Nothing else changes: `:23`'s `540` stands (it reproduces at `94af00d1`), the 2026-12-01
+amendment above stands as the dated record of what was measured at `6ca62433`, and the
+mirror ruling, its `status:`, its date, its numbering, the `mod.rs` parent reversal and its
+pricing, the “mirror binds the *naming*, not the count” permission and its withdrawal for
+`seams.rs`, and the ADR 0112 self-defending consequence are untouched. **No new decision is
+made here.**
