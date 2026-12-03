@@ -525,3 +525,194 @@ nothing below contradicts them. This section records what *this* decision reject
   prints **`0086` and `0121`**, and this change adds no file, so it adds no new duplicate. The gate is
   *"no NEW duplicate"*, never *"empty output"* — a gate that can never pass is the failure `AGENTS.md`
   refuses in terms, and this ADR quoted it in §4 for exactly that reason.
+
+## Amendment (2026-12-03) — rank 1 is **conditional on the tree the symbol lives in**, and a pure path-token swap is carved out of the append-only rule
+
+**AMENDED 2026-12-03, appended below everything above.** What stands unchanged and is not touched by a
+word: §1's ruling that a shipped `.ts`/`.tsx`/`.rs` comment is durable prose, §2's four ranks and **a
+branch-local hash never the citation**, §3's ordering and its corollary, §4's refusal of a CI guard with its
+revisit condition, §5's three instrument warnings, §6's 28 sites and the meaning of its **Hash** column, §7's
+scope warning, all three rejections in `## Considered options`, and the whole of the 2026-12-02 amendment
+including its 35-coordinate exemption and its `## Considered Options (amendment)`. `status` stays `accepted`,
+`date` stays `2026-12-01`, `superseded-by:` stays empty. Nothing below reverses a decision; it narrows the
+conditions under which one applies.
+
+**Why an amendment and not a new number:** the mechanism being narrowed is §2's, and it is narrowed by the
+instrument §2's rank 1 assumed would always be available and no longer is. The alternative was a second ADR
+contradicting this one's ranking; `## Considered Options (amendment)` refuses that shape for the reason the
+2026-12-02 amendment gave for the same rejection.
+
+### Rank 1 is conditional: *which* tree the file lives in
+
+§2 rank 1, quoted:
+
+> **The file + symbol + test name.** … This cannot be orphaned, because it is not a pointer into the object
+> store — it is a pointer into the tree the reader already has.
+
+The second half of that sentence is the load-bearing half and the first amendment did not test it. **It is
+true of a pointer into the object store and it is not true of every pointer into a tree.** The engine
+extraction moved much of what was `src-tauri/src/agent/` into the `fulcrum-harness` crate, which is consumed
+here as a registry version pin — so a doc that cites a moved file by its old desktop path points at **a tree
+the reader does not have**, at a path that does not exist in the tree the reader *does* have. Rank 1 survives
+that; its premise does not. **Rank 1 is therefore conditional on the file named by the anchor existing in the
+tree the anchor claims.** Where it does not, rank 1 is not unavailable — it is being *misused*, and the
+sentence has to say which tree it means.
+
+The distinction is why this class is worse than the one this ADR was written about. A dead hash is visibly
+dead. A plausible-looking symbol reads as trustworthy, and nothing in the validation bar reads `docs/` — no
+test and no CI step can catch it, which is by design per §4.
+
+**The two permitted spellings for an engine-side file.** Both name the crate in a form a reader can follow;
+both are measured as resolving against the pinned crate at the rev this amendment was written:
+
+1. **A crate-relative path** — the path as it exists under the crate's own `src/`, e.g. `harness/loop.rs`, or
+   `src/provider_types.rs` rooted at the crate. Permitted because the desktop's own `src/` holds **zero**
+   `.rs` files, so a bare `src/`-rooted token cannot be a desktop claim; it is the crate's source root.
+2. **An explicitly engine-repo-prefixed path** — a token that names the engine repo on its face, e.g.
+   `fulcrum:src/harness/loop.rs`. Permitted for the same reason: the prefix is the reader's instruction about
+   which tree to look in.
+
+A token spelled as a **desktop** path (`src-tauri/…`, `agent/…`, `crates/…`) whose file is absent here is a
+**defect, with no exemption** — that is the shape of the bug, and the canonical instance is the desktop-shaped
+`agent/harness/loop.rs`, which resolves nowhere in this checkout. **`origin/main:`-prefixed tokens are not
+rescued by their prefix either**: that prefix names a rev of *this* repository, and the one such anchor in the
+corpus points at a file deleted when the engine moved, so it is dead today although it was honest when
+written. Honesty at authoring time is not reachability at reading time — the whole subject of this file.
+
+### A pure path-token swap is carved out of the append-only rule — and the rule it narrows is **not a clause of this ADR**
+
+**Stated plainly, because the honest thing is to name what is being narrowed and where it lives.** The rule
+this carve-out narrows is **not** §2, §3, or any other clause of this file. It is the repo-wide convention
+whose canonical sentence is `0093-the-per-session-todo-surface-is-renamed-to-checklist-and-the-tool-keeps-its-name.md`'s
+Consequences clause **"`docs/decisions/` is append-only — never edit a merged decision's body"**, and that
+convention is restated — in each file's own words, not as a quotation of 0093 — in `0025`'s *Considered
+options* clause rejecting an in-place edit, `0036`'s clause on a superseded ADR's empty `superseded-by:`,
+`0049`'s clause on amending 0048's id names, `0057`'s clause on the pushed-to-`main` ADR it supersedes,
+`0062`'s clause on 0027's untouched body, `0079`'s clause on why there was no host to append to, `0081`'s
+*Considered Options* and *Consequences* clauses, `0082`'s clause on 0046, and `0083`'s clause on the same
+0046 bullet. Ten files, one convention. **This amendment does not amend any of them and edits none of them.**
+It declares an exception to a convention they collectively restate, in the open, here, where the instrument
+that makes the exception necessary is described.
+
+**The carve-out, defined narrowly.** A **pure path-token swap** is permitted inside a merged decision's body:
+replacing one backticked source-path token that resolves in no tree a reader has with one that resolves in a
+tree they can reach, **and nothing else**. It licenses **that substitution alone**. It does **not** license a
+changed figure, a changed count, a changed percentage, a changed conclusion, a changed decision, a changed
+test name, a changed symbol, a reworded clause, or a deleted sentence. If the correct fix requires any of
+those, it is **not** a pure path-token swap and it goes **below the shipped text as an amendment**, which is
+the rule this repo already has and which stays exactly as strict as it was. The test a fixer applies is
+mechanical: `git diff` on the file must show the change confined to the path tokens, with every figure and
+every claim byte-identical.
+
+**The precedent, named honestly, including the part that does not support this.** PR **#241** — landed as
+`f64f9628` — carried a commit (`2336502e`, and its companion `2cb914f3` at the branch head) that edited
+merged ADR bodies in place: **13 files, +63 insertions / −39 deletions**, of which
+`0034-the-file-listing-is-decided-by-the-repo.md` was **8/8** and
+`0081-a-lenient-deny-list-entry-needs-a-lenient-compare-one-half-alone-is-a-silent-no-op.md` was **2/2**. The
+pure-subset precedent is real: 0034's 8/8 and 0081's 2/2 are equal-line-count edits, the shape a token swap
+produces. **But the commit as a whole is not a pure-swap commit and cannot be cited as one.** 39 deleted lines
+inside merged ADRs is not a token swap; several files there are +12/−3 and +10/−3, which is prose being
+rewritten. So the precedent establishes that in-place edits of merged decisions have happened with human
+approval and a documented census; it does **not** establish that the carve-out below has already been granted.
+That is precisely why the carve-out is **written down here** rather than inferred from a diff.
+
+**What this amendment's own tokens are.** It adds **no** hash citation used as evidence. `f64f9628` is the
+`main`-reachable squash of #241 and is a **compliant rank-4 citation**, not an exempt one. The two short
+hashes naming the commits inside that branch, `2336502e` and `2cb914f3`, are **objects under discussion, not
+evidence** — they are branch-local and unreachable from `main`, which is exactly why the durable citation for
+the act is the PR number and its squash — and they are named in the same sanctioned shape §6's **Hash** column
+establishes and the 2026-12-02 amendment reused for its own tokens. Recorded here so §7's census reads the
+delta rather than discovering it, counted the way that amendment counted it (token occurrences, §7's
+instrument): this file moves from **35 off-`main` + 4 reachable** to **40 off-`main` + 7 reachable**. The
+whole delta is the five occurrences of the two branch-local objects and the three occurrences of `f64f9628`,
+and nothing else — 2 + 3 + 3, re-measured at this HEAD on both sides of the append.
+
+### Prose **this amendment** writes names the crate and never its version, and cites no crate-internal line number
+
+**The rule for new prose.** An anchor written from now on names the **crate** and points at the pin
+(`src-tauri/Cargo.toml`) for the number; it does not hard-code the number, and it does not cite a line inside
+the crate. The reason is measured rather than stylistic: PR **#241**'s follow-up commit `2cb914f3` exists for
+no other purpose — its entire diff was **one line** in
+`docs/reviews/2026-10-04-codebase-improvement.md`, replacing a hard-coded crate version in prose that rotted
+the moment `main` bumped the pin, with a pointer to the pin itself. A version in an anchor is a countdown
+timer. Crate-internal line numbers are the same defect at a shorter fuse: the crate is a separate repo and its
+line numbers move without this tree's history recording it.
+
+**This rule does not license rewriting inherited prose that already names a version honestly.** It governs
+what is written from here, not what was true when something else was written. A sentence naming the crate
+version it actually read — the coordinate in `0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md`
+is the best-formed anchor in the corpus, crate named, version dated, path and line range valid **in that dated
+version** — is a record, and a record is not a stale field. Fixing it would replace a true statement with a
+vague one and destroy the only evidence of what was read. The carve-out above is the instrument that keeps
+those two apart: it licenses a **path token** and nothing else, so it cannot reach the version, the line
+range, or the claim.
+
+### The dated crate-version coordinate is exempt — a **second narrow exception to §2**, alongside the 35-coordinate one
+
+§2 rank 4 permits only a `main`-reachable hash; the 2026-12-02 amendment exempts **35** sites that are not,
+on the ground that they are **re-run addresses** rather than citations. **The same argument applies, unaltered,
+to a dated crate-version coordinate.** `~/.cargo/registry/src/…/fulcrum-harness-0.7.0/src/web/tools.rs` is a
+re-run address into an **immutable published artefact**: a published crate version is a tree state that
+cannot move, so the anchor cannot rot, and rewriting the number to today's pin would convert a true statement
+about the tree the author read into a false statement about a tree they did not. **Declared exempt, and
+declared here rather than enforced by a filter**, for the reason the 2026-12-02 amendment gives for its own
+exemption: a filter makes an exemption invisible, and an invisible exemption is indistinguishable from a blind
+spot.
+
+The two exceptions are **separate and disjoint** — one is hash coordinates on two server-present merge
+commits in one feature file, the other is crate-version coordinates across **12 files / 19 sites** — and the
+enumeration with every site named is `docs/research/engine-side-symbol-anchors-the-classification.md`, §5 of
+that file. A reader who merges the two lists will either salvage objects that were decided to stay or delete
+addresses that were decided to stay, which is the same failure the 2026-12-02 amendment warned about when it
+warned not to conflate its own two 35s.
+
+### The instrument, and what it does **not** claim
+
+`docs/research/engine-side-symbol-anchors-the-classification.md` holds the instrument verbatim, its six
+proofs, the classification, the per-file table, the exemption list, and its own limitations stated as
+limitations. Two of those limitations bind any use of §2 rank 1 and are repeated here because they are easy to
+lose in a summary: **the gate does not judge whether a symbol named beside a live path still exists there**,
+so a file at zero gate sites is not a file whose anchors are all correct; and **the classifier is conservative
+where a token's basename resolves in both trees**, declining to guess which tree the author meant and
+therefore leaving a bounded set of engine-side tokens unflagged — 6 occurrences in the narrow case, 37 in the
+wide, both enumerated there. It errs toward "leave it" on purpose. **Do not widen that gate to make a
+sweep's number look better**: widening it changes every in-flight task's acceptance criterion after the
+fixers have started, which is the one thing a shared instrument must never do.
+
+## Considered Options (amendment)
+
+**The 2026-12-02 amendment's `## Considered Options (amendment)` is not edited** and none of its three
+rejections is disturbed; §6's original `## Considered options` is likewise untouched. This section records
+what *this* decision rejected, in the same house idiom those two sections established.
+
+- **A new ADR number (rejected).** The mechanism being narrowed is §2's rank 1, and an ADR cannot narrow a
+  clause of another ADR in place — it can only contradict it, because numbers here are append-only and
+  immutable. That is the identical ground on which the 2026-12-02 amendment rejected a new ADR for its own
+  scope change, and it holds harder here, since a rival ADR would leave two documents each stating the rank-1
+  rule differently with no order of precedence. Availability was checked and is not the reason: the collision
+  probe `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` still prints exactly **`0086`** and
+  **`0121`** — the same pair the 2026-12-02 amendment recorded — this change adds **no file**, so it adds no
+  new duplicate, and the gate is *"no NEW duplicate"*, never *"empty output"*, for the reason §4 quotes
+  `AGENTS.md` refusing to accept a gate that can never pass.
+- **Treating every crate-side path as a defect (rejected).** Measured, and it would have manufactured
+  hundreds of false defects: **1,001** anchors in the corpus resolve in **both** trees, because the extraction
+  was partial and the desktop genuinely kept `agent/harness/{mod.rs, store.rs, trust.rs}` and the whole of
+  `agent/session/`; and **27** more are crate-relative tokens a reader can open right now. A rule that flags
+  those tells the next agent the anchor check is broken noise — §4's refusal, in a new costume — and it
+  destroys the best-formed anchor in the corpus as collateral.
+- **The module-reachability exemption (rejected, and it must not come back).** "The Rust module still resolves
+  here, so the file path is close enough." It fails mechanically — the module's real name is `harness::r#loop`,
+  `loop` being a keyword, and its children are declared **privately** with no `pub use`, so the compiler
+  cannot reach through the re-export shell to the thing the prose named — and it fails measured: a draft
+  granted on basename reachability **kept 91 anchors pointing at files that do not exist** while **flagging 38
+  resolvable ones as defects**. It did not resolve the ambiguity; it re-labelled it, in the direction that
+  hides the bug. This is the same error `## Considered options` already refused for being "an exception list",
+  and the same error §5 exists to prevent: a check that reads as conclusive and is not.
+- **A CI guard (rejected).** §4, unchanged, and its grounds transfer verbatim because they were never about
+  hashes: the verdict here would be **checkout-dependent** in exactly §4's clone-dependent way — the crate
+  index comes from a registry directory that exists only after a fetch, so the same doc would pass on one
+  machine and fail on another — and a gate that reddens on anchors nobody can fix from a fresh tree does not
+  fix anchors, it trains the next agent to wave the check off. §4's revisit condition governs: build a guard
+  only if a second sweep finds new dead anchors **after** this amendment has been in the tree long enough to
+  be the rule a writer actually reads. Until then the enforcement mechanism is this file, the classification
+  record, and the instrument a person runs.

@@ -1,0 +1,768 @@
+---
+status: current
+last-verified: 2026-12-03
+verified-by: >-
+  One session, at the worktree
+  /home/daniel/Coding/Archimedes/archimedes-adr-symbol-anchors on branch
+  feature/adr-symbol-anchor-sweep, HEAD 11109433ab61718bc505287d728e34a46b55bb12,
+  against the pinned crate fulcrum-harness 0.12.1 read from src-tauri/Cargo.toml and
+  the repo-root Cargo.lock and resolved to the single registry directory named by
+  that pin. Every figure below was re-measured here by running the instrument in the
+  section beneath it; no figure is carried from the plan, the task text, or an
+  earlier rev. The six instrument proofs, the seven-token cross-check, the
+  blind-spot scopes and the exempt-corpus exposure were all executed, not asserted.
+  No web research.
+task: tsk_45c753f4-aea0-4f49-9727-289ff8fc7b5e
+---
+
+# Engine-side symbol anchors in durable docs, classified: 2,633 anchors read, 652 of them point into the crate, and 139 of those are desktop-shaped defects
+
+**The settled question.** ADR 0125 §2 ranks *the file + symbol + test name* first because "it is a
+pointer into the tree the reader already has". The engine extraction broke that premise silently: the
+pinned `fulcrum-harness` crate owns much of what used to live under `src-tauri/src/agent/`, so a durable
+doc that cites `agent/harness/loop.rs` sends a reader to a file that is **not in this repository**. A dead
+commit hash is visibly dead. A plausible-looking symbol reads as trustworthy, and nothing in the
+validation bar reads `docs/` — no test and no CI step can catch it. The question this file settles is
+therefore not "how many anchors are wrong" but **which anchors can a reader actually open**, and that is a
+question two roots have to answer: this checkout, and the pinned crate.
+
+**The answer, in one line each.** Of **2,633** path anchors read across the durable corpus, **652** name a
+file that lives in the crate rather than here, and **139** of those 652 are spelled as a *desktop* path a
+reader would try to open in this checkout and could not. Those 139, in 41 files, are the defect population.
+The remaining 513 engine-side anchors are spelled as crate-relative references a reader can follow, or they
+sit in a file whose basename exists in both trees and the classifier declines to guess — see
+*The `BOTH` class* and *Known limitations*.
+
+**Authority read before classifying.** `docs/decisions/0125-*.md` in full — §2's four ranks, §3's
+quote-then-strip rule and its corollary *"if you cannot quote the evidence, the sentence must lose the claim
+too"*, §4's refusal of a CI guard with its revisit condition, §5's three instrument warnings, §7's warning
+that *"a percentage quoted outside the directory pair that produced it is a number whose scope has been
+silently widened"*, and its `## Amendment (2026-12-02)` with the 35-coordinate exemption this file's second
+exception is modelled on. `docs/reviews/2026-10-04-codebase-improvement.md` line 3 as amended — the verified
+**moved / mixed / still-present** split, which is the only prose in the repo that states where each engine
+file went; it covers **that report's files only** and was not treated as a general map.
+`docs/research/off-main-hash-citations-in-docs-the-classification.md` — PR #241's per-directory treatment,
+its coordinate-exemption argument and its in-place-edit precedent, which this file's exemption list and the
+ADR amendment's carve-out both follow.
+
+---
+
+## 1. The instrument, and the six proofs
+
+The instrument answers one question per backticked source-path anchor: does it resolve **here**, in the
+**pinned crate**, in **both**, or in **neither**? It is read-only, it writes no repo file, and it lives
+**outside the repository** at `/home/daniel/.cache/agent-plans/adr-symbol-anchor-sweep/anchors.sh` — it is a
+measuring device, not a deliverable, and it is deliberately not committed. Invoke it from the worktree root:
+
+```sh
+cd /home/daniel/Coding/Archimedes/archimedes-adr-symbol-anchors \
+  && bash /home/daniel/.cache/agent-plans/adr-symbol-anchor-sweep/anchors.sh [paths…]
+```
+
+Five defects were found by reviewers and fixed in that file. The six proofs below were **run**, at HEAD
+`11109433`, and their output is what is recorded here — not a claim that they would pass.
+
+| # | Proof | Result |
+|---|---|---|
+| 1 | **Determinism** — 6 runs over the default corpus | **PASS.** All six outputs `diff`-identical, not merely equal on the headline numbers. One engine-side value across the six runs: **652**. One gate total: **139**. |
+| 2 | **Repo correctness, measured on the number** — a sentinel anchor moves the counters by exactly one | **PASS.** A scratch file `docs/agents/task1-sentinel-scratch.md` holding exactly one anchor, `` `agent/harness/loop.rs` ``: `anchors read` **2,633 → 2,634** (+1), gate **139 → 140** (+1), engine-side **652 → 653** (+1), and the scratch file appears in the gate listing with a count of 1. The report's `toplevel=` line named this worktree. The scratch file was deleted and a seventh run was byte-identical to run 1. |
+| 3 | **Refusal** — a subdirectory is a different tree | **PASS.** Run from `docs/decisions/`: **exit 1**, `error: PWD (…) is not the worktree toplevel (…)`, plus the line *"measuring a different tree than you are editing makes every number here worthless"*. |
+| 4 | **Per-file invocation** — the shape a fixer uses | **PASS.** `docs/decisions/0030-file-access-policy.md` alone: `anchors read` **21**, gate **5**, engine-side 19, class split 11 `CRATE` / 8 `CRATE_BASENAME` / 1 `DESKTOP` / 1 `BOTH`. A single-file operand reads non-zero anchors, which is what `-H` buys. |
+| 5 | **Zero-anchor refusal** — a blind instrument is not a clean corpus | **PASS.** A file with backticked content but no source-path anchor (a directory token, a token containing a space, a glob): **exit 1**, `error: the walk read ZERO anchors. That is a blind instrument, not a clean corpus`. |
+| 6 | **Cross-check against verified prose** — file tokens only | **PASS**, all seven. See the table below. |
+
+**Proof 6, the seven file tokens.** Each token was written alone into a scratch file and measured, so the
+class block named exactly one class per run. The classes come from
+`docs/reviews/2026-10-04-codebase-improvement.md`'s amended caveat, and the filesystem facts were read
+directly from the pinned crate before the instrument was consulted, so a disagreement would have been the
+instrument's error and not the prose's.
+
+| Token | Expected | Instrument said | Gate |
+|---|---|---|---|
+| `agent/harness/store.rs` | `BOTH` — desktop keeps it | `BOTH` | 0 |
+| `agent/harness/mod.rs` | `BOTH` — the re-export shell stays | `BOTH` | 0 |
+| `agent/session/mod.rs` | `BOTH` — never left | `BOTH` | 0 |
+| `agent/harness/loop.rs` | crate-side, `DESKTOP-SHAPED` | `CRATE_BASENAME` | **1** |
+| `agent/subagent.rs` | crate-side, `DESKTOP-SHAPED` | `CRATE_BASENAME` | **1** |
+| `agent/permission.rs` | crate-side, `DESKTOP-SHAPED` | `CRATE_BASENAME` | **1** |
+| `agent/worker/manager.rs` | crate-side, `DESKTOP-SHAPED` | `CRATE_BASENAME` | **1** |
+
+**No directory token was asserted.** The extractor requires a trailing `.rs` / `.ts` / `.tsx`, so
+`harness/provider/`, `interactive/` and `worker/manager/` — all three named in the caveat as the crate-side
+re-homing targets — are **not classified at all**. That is limitation (b) below, not a bug to be hunted.
+
+**A seventh, supplementary proof: the end-anchored suffix strip is load-bearing.** Defect 5 was that the
+suffix strip was `${tok%%:*}`, which truncates a **rev-prefixed** path at its *first* colon. Reintroducing
+that one expression in a throwaway copy of the script (the canonical file untouched) moves engine-side
+**652 → 649**, gate **139 → 138**, and `NOWHERE` **222 → 225** — exactly the three tokens the header records,
+all of them the single `origin/main:`-prefixed anchor in `docs/agents/flake-registry.md`, which the broken
+strip collapses to `origin/main`, matches against neither tree, and files as Tier C `NOWHERE` instead of the
+gate site it is.
+
+**How the blind-spot figures in §6 were measured without touching the instrument.** Four throwaway variants
+were written to `/tmp` and the canonical script was never edited. Variants A, C and D changed only the
+report stage — A copied the classification rows to a path given by `$DUMP`, C added a column recording
+whether the token resolves at its **full** path under the crate root, D added one recording the desktop
+resolution mode (`exact` / `basename`) — and each was **verified semantically identical** by diffing its
+report against the canonical run before any number was taken from it. Variant B deleted the desktop
+basename fallback. Variant E reintroduced defect 5. Every figure attributed to a variant in this file was
+cross-checked against the canonical run's own totals (the class block sums to `anchors read`, 2,633).
+
+### The instrument, verbatim
+
+**A note on the block below: it is code, not prose.** It is reproduced here verbatim as the durable copy and
+the source of truth for every figure in this file — but it is a shell program, and its comments and rule
+branches quote real path tokens (`agent/harness/loop.rs` in the header, `src/agent/worker/manager.rs`,
+`src/provider_types.rs`, `fulcrum:src/harness/loop.rs`, the `origin/main:` transport path) because those
+strings *are* the logic being pinned down. Any run that includes `docs/research/` therefore reads a handful of
+extra anchors out of this block — measured at **7 read, 4 of them desktop-shaped**, including one dead path in
+the header's own comment — and **those anchors are excluded** under *Out-of-scope*'s `docs/reviews/` +
+`docs/research/` exclusion, on the same ground as the dated artefacts there. To re-run it, copy from
+`/home/daniel/.cache/agent-plans/adr-symbol-anchor-sweep/anchors.sh` rather than de-fencing this page: the
+canonical file is the one the six proofs above were run against, and its SHA-256 at the time this block was
+pasted is `824c026242b4edd72a45d4586bedd9557481d24a9463c2fc6514776d7e139993`.
+
+---
+
+```bash
+#!/usr/bin/env bash
+# Durable-doc PATH-ANCHOR resolution instrument. READ-ONLY: writes no repo file.
+# Answers one question per backticked source-path anchor: does it resolve in this
+# checkout, in the PINNED fulcrum-harness crate, in both, or in neither?
+#
+# Why two roots: the engine extraction was PARTIAL, so a desktop-shaped path can be
+# dead while a sibling in the same directory is live (agent/harness/loop.rs moved to
+# the crate; agent/harness/store.rs never left). One root prints ~200 false positives.
+#
+# Why the version is read and never globbed: the registry holds many superseded
+# versions, so `fulcrum-harness-*/` silently counts a version this build does not
+# compile.
+#
+# THREE DEFECTS THIS SCRIPT FIXED AFTER A REVIEWER MEASURED THEM. Do not reintroduce:
+#  1. It used to `cd` to a HARD-CODED repo path, so a child running it from its own
+#     worktree measured `main` instead of its edits. Now it resolves the toplevel from
+#     $PWD and REFUSES if that is not where the caller started.
+#  2. It used `printf '%s\n' "$INDEX" | grep -q …` under `set -o pipefail`. `grep -q`
+#     exits at the first match and SIGPIPEs printf; pipefail then returns 141 and the
+#     test reads FALSE even when the line matched. Measured: 51 matched / 149 missed in
+#     200 iterations of the identical construct — the same class scripts/check-file-size.sh
+#     documents at :525-533. Now every lookup greps a FILE, never a pipe from printf.
+#  3. `grep -rno` prints no filename prefix for a single file operand, so a per-file
+#     invocation read ZERO anchors and reported the corpus clean. Now -H is explicit.
+#
+# Usage: bash anchors.sh [doc-dir-or-file ...]      # default: the durable corpus
+set -uo pipefail
+
+TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$TOP" ]; then echo "error: not inside a git worktree (PWD=$PWD)." >&2; exit 1; fi
+if [ "$(pwd -P)" != "$(cd "$TOP" && pwd -P)" ]; then
+  echo "error: PWD ($(pwd -P)) is not the worktree toplevel ($TOP)." >&2
+  echo "       cd to the worktree root first — measuring a different tree than you" >&2
+  echo "       are editing makes every number here worthless." >&2
+  exit 1
+fi
+cd "$TOP" || exit 1
+
+DOCSET=("$@")
+if [ ${#DOCSET[@]} -eq 0 ]; then
+  DOCSET=(docs/decisions docs/features docs/agents AGENTS.md CONTEXT.md README.md)
+fi
+
+PIN="$(awk -F'"' '/^fulcrum-harness = /{print $2; exit}' src-tauri/Cargo.toml)"
+CRATE="$(ls -d "$HOME"/.cargo/registry/src/*/fulcrum-harness-"${PIN}"/src 2>/dev/null | head -1)"
+if [ -z "$CRATE" ] || [ ! -d "$CRATE" ]; then
+  echo "error: pinned crate src not found (pin reads '$PIN')." >&2
+  echo "       Run \`cargo fetch\`, or export CRATE=/path/to/fulcrum-harness-<pin>/src" >&2
+  exit 1
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+RAW="$WORK/raw"; OUT="$WORK/out"; IDX_D="$WORK/idx_desktop"; IDX_C="$WORK/idx_crate"
+
+# Indexes built ONCE, grepped as FILES (never through a pipe from printf — see above).
+find "$TOP/src-tauri/src" "$TOP/src" "$TOP/src-tauri/tests" -type f \
+  \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' \) 2>/dev/null | sed "s#^$TOP/##" | sort > "$IDX_D"
+find "$CRATE" -type f -name '*.rs' 2>/dev/null | sed "s#^$CRATE/##" | sort > "$IDX_C"
+
+# --- extract candidates -------------------------------------------------------
+# Backticked, names a .rs/.ts/.tsx, optional :NN / :NN-NN suffix, no shell/glob/brace
+# noise. The line-suffixed class is a SEPARATE population: matching only
+# `\.(rs|ts|tsx)`$`` drops every `path.rs:96-98` anchor, which is where the drifted
+# line numbers live. -H is mandatory (see header note 3).
+grep -rnoHE '`[^`]+`' "${DOCSET[@]}" 2>/dev/null \
+  | sed -E 's/^([^:]+):([0-9]+):`(.*)`$/\1\t\2\t\3/' \
+  | grep -E $'\t[^\t]*\.(rs|ts|tsx)(:[0-9][0-9-]*)?$' \
+  | grep -v ' ' \
+  | grep -v '['"'"'()<>|*%{}$]' > "$RAW"
+
+if [ ! -s "$RAW" ]; then
+  echo "error: the walk read ZERO anchors. That is a blind instrument, not a clean" >&2
+  echo "       corpus — check the paths you passed and your CWD before believing it." >&2
+  exit 1
+fi
+
+# --- classify -----------------------------------------------------------------
+while IFS=$'\t' read -r file line tok; do
+  # Strip ONLY a trailing `:NN` / `:NN-NN` line suffix. The obvious `${tok%%:*}` is
+  # WRONG here: it also truncates a REV-PREFIXED path at its first colon, so
+  # `origin/main:src-tauri/src/agent/harness/provider/transport.rs` collapses to
+  # `origin/main`, matches neither tree, and is silently filed as Tier C `NOWHERE`
+  # instead of the gate site it is. Measured: 3 such tokens in the corpus.
+  path="$(printf '%s' "$tok" | sed -E 's/:[0-9]+(-[0-9]+)?$//')"
+  base="$(basename "$path")"
+  rel="${path#src-tauri/src/}"
+  rel="${rel#origin/main:src-tauri/src/}"; rel="${rel#origin/main:}"
+  rel="${rel#fulcrum:src/}"; rel="${rel#fulcrum/src/}"; rel="${rel#fulcrum/}"
+  rel="${rel#crates/fulcrum-core/}"; rel="${rel#fulcrum-core/}"
+  rel="${rel#src/}"
+
+  d=none; c=none
+  # exact: the path itself, or the stripped path under a known root.
+  for cand in "$path" "src-tauri/src/$rel" "src/$rel" "src-tauri/$rel"; do
+    [ -f "$cand" ] && { d=exact; break; }
+  done
+  # basename relocation in the desktop index (grep the FILE, -q on a file is safe)
+  [ "$d" = none ] && grep -qE "(^|/)$base\$" "$IDX_D" && d=basename
+  if [ -f "$CRATE/$rel" ]; then c=exact; fi
+  if [ "$c" = none ]; then
+    grep -qE "(^|/)$base\$" "$IDX_C" && c=basename
+  fi
+
+  case "$d:$c" in
+    exact:none)     cls=DESKTOP ;;
+    none:exact)     cls=CRATE ;;
+    none:basename)  cls=CRATE_BASENAME ;;
+    none:none)      cls=NOWHERE ;;
+    *)              cls=BOTH ;;
+  esac
+
+  # THE GATE. A desktop-shaped FILE-PATH anchor whose file is absent from this checkout
+  # is a defect, full stop. The Rust re-export shims (agent/mod.rs, agent/harness/mod.rs,
+  # agent/worker/mod.rs) rescue *module paths* written with `::`, NOT file paths written
+  # with `/` and `.rs`: a reader who opens `agent/harness/loop.rs` finds nothing, and the
+  # module spelling is `harness::r#loop` (a keyword), whose children `gate`/`turn` are
+  # declared `mod gate;` PRIVATE in the crate — so even the compiler-side rescue does not
+  # reach them. Do not re-add a basename-in-reexport exemption: it was measured to keep
+  # 91 rows pointing at files that do not exist, and to mark 38 resolvable ones as defects.
+  # A `src/`-rooted token is a CRATE-relative spelling, not a desktop claim: the
+  # desktop's own `src/` holds ZERO .rs files (measured), while `src/` IS the crate's
+  # source root. So `src/provider_types.rs` is a reader-openable path into the crate and
+  # must NOT be counted as a defect. Consult that fact rather than the bare prefix — this
+  # is not the rejected basename-in-reexport exemption: the token must resolve at its FULL
+  # path under the crate root, and `src/agent/worker/manager.rs` (absent from both trees)
+  # still lands in the gate.
+  sub=craterelative
+  case "$path" in
+    src/*)
+      if [ -f "$path" ]; then sub=DESKTOP-SHAPED
+      elif [ -f "$CRATE/${path#src/}" ]; then sub=craterelative
+      else sub=DESKTOP-SHAPED; fi ;;
+    # A `fulcrum:`-prefixed token NAMES the engine repo, so it is a cross-repo reference
+    # the reader can follow — the same class as a bare `src/`-rooted token, for the same
+    # reason. `fulcrum:src/harness/loop.rs` resolves (measured at the pin) and is left.
+    # `origin/main:` is DIFFERENT: it names a rev of THIS repo, so if the path is absent
+    # at that rev the reference is genuinely dead and belongs in the gate (measured:
+    # `origin/main:src-tauri/src/agent/harness/provider/transport.rs` is absent there).
+    fulcrum:src/*)
+      if [ -f "$CRATE/${path#fulcrum:src/}" ]; then sub=craterelative
+      else sub=DESKTOP-SHAPED; fi ;;
+    src-tauri/*|agent/*|crates/*|fulcrum*|origin/*) sub=DESKTOP-SHAPED ;;
+  esac
+
+  printf '%s\t%s\t%s\t%s\t%s\n' "$cls" "$sub" "$file" "$line" "$path" >> "$OUT"
+done < "$RAW"
+
+# --- report -------------------------------------------------------------------
+echo "toplevel=$TOP"
+echo "pin=$PIN"
+echo "crate=$CRATE"
+echo "corpus=${DOCSET[*]}"
+echo "anchors read: $(wc -l < "$RAW")"
+echo
+echo "== class =="
+cut -f1 "$OUT" | sort | uniq -c | sort -rn
+echo
+echo "== ENGINE-SIDE (CRATE + CRATE_BASENAME) =="
+awk -F'\t' '$1=="CRATE"||$1=="CRATE_BASENAME"' "$OUT" | wc -l
+echo "  distinct: $(awk -F'\t' '$1=="CRATE"||$1=="CRATE_BASENAME"{print $5}' "$OUT" | sort -u | wc -l)"
+echo "  files:    $(awk -F'\t' '$1=="CRATE"||$1=="CRATE_BASENAME"{print $3}' "$OUT" | sort -u | wc -l)"
+echo
+echo "== THE GATE: desktop-shaped engine anchors (file absent here), per file =="
+awk -F'\t' '($1=="CRATE"||$1=="CRATE_BASENAME") && $2=="DESKTOP-SHAPED"{print $3}' "$OUT" \
+  | sort | uniq -c | sort -rn
+echo "  total: $(awk -F'\t' '($1=="CRATE"||$1=="CRATE_BASENAME") && $2=="DESKTOP-SHAPED"' "$OUT" | wc -l)"
+echo
+echo "== per-file engine-side load (drives the task split) =="
+awk -F'\t' '$1=="CRATE"||$1=="CRATE_BASENAME"{t[$3]++; if($2=="DESKTOP-SHAPED")g[$3]++}
+     END{for(f in t) printf "%4d %4d %s\n", t[f], g[f]+0, f}' "$OUT" | sort -k3
+```
+
+---
+
+## 2. The spelling rule
+
+A token's **spelling** says which tree the author was pointing at. The rule reads the spelling, and it is
+the whole discriminator — no module graph, no re-export chase, no basename guessing about *intent*.
+
+**A token whose spelling claims the desktop (`src-tauri/…`, `agent/…`, `crates/…`, `origin/main:…`) whose
+file is absent from this checkout is a defect — full stop, no exemption.**
+
+Three apparent rescues were tested and two of them were rejected. Recording the measurements is the point;
+an implementer who has not seen the numbers will reintroduce the first one.
+
+**The module-reachability exemption: rejected, and it must not come back.** The tempting rescue is "the Rust
+module still resolves here, so the anchor is fine" — `src-tauri/src/agent/harness/mod.rs` is a shell that
+re-exports the crate's `harness`. It fails twice over. First, mechanically: the module's real name is
+`harness::r#loop` — `loop` is a **keyword** — and its children are declared `mod gate; mod turn; mod emit;`
+**privately**, with no `pub use`, so even the compiler cannot reach through the shim to the thing the prose
+named. Second, measured: a first draft that granted a basename exemption for re-exported modules **kept 91
+anchors pointing at files that do not exist** and **flagged 38 resolvable ones as defects**. It did not
+resolve the ambiguity, it re-labelled it, in the direction that hides the bug. Rejected.
+
+**A bare `src/`-rooted token is a crate-relative spelling, not a desktop claim — kept.** Measured: the
+desktop's own `src/` holds **zero** `.rs` files, while `src/` **is** the crate's source root. So
+`src/provider_types.rs` is a path a reader can open now, by pointing at the crate, and counting it as a
+defect would be inventing one. The same holds for a **`fulcrum:`-prefixed** token, which names the engine
+repo out loud. Crucially this is **not** the rejected exemption wearing a different hat: the token must
+resolve at its **full path under the crate root**, with no basename matching involved, so a `src/`-rooted
+token that resolves nowhere — `src/agent/worker/manager.rs` in `docs/decisions/0055-*.md` — still lands in
+the gate, and the instrument confirms it (`CRATE_BASENAME` / `DESKTOP-SHAPED`). Applying this rule spared
+**27** anchors — 25 spelled `src/…`, 2 spelled `fulcrum:…`, across 22 distinct tokens in 8 files, every one of
+them resolving at its full path under the crate root — among them the coordinate in `docs/decisions/0123-*.md`
+that names the crate, dates the version it was read at, and gives a path and line range that are valid **in
+that dated version**: the best-formed anchor in the corpus, and the one a naive rule would have deleted.
+(The plan carried this figure as 26 at its own base rev; re-measured here it is 27. Recorded as a deviation,
+not silently reconciled.)
+
+**`origin/main:` is different and stays in the gate.** It names a rev of *this* repository, not the crate.
+The corpus holds one such anchor, in `docs/agents/flake-registry.md`, at
+`src-tauri/src/agent/harness/provider/transport.rs` — and that file is absent at the current `origin/main`,
+because it was deleted when the engine moved. The reference was honest the day it was written and is dead
+today; honesty at authoring time is not reachability at reading time, which is the distinction ADR 0125 was
+whole-file about.
+
+**Name the crate, never the crate's version, in an anchor you write — and cite no crate-internal line
+number.** This is the standing lesson of PR #241's follow-up commit `2cb914f3` (*"the 2026-10-04 caveat
+over-claimed the engine extraction"*), whose entire content was removing a hard-coded crate version from
+prose that rotted the moment `main` bumped the pin, and pointing the reader at `src-tauri/Cargo.toml`
+instead so the number is read rather than remembered. **This rule governs new prose, not inherited text.**
+It does not license rewriting a sentence that already names a version honestly — see the exemption list, and
+see §3's carve-out, which licenses a path token and nothing else.
+
+**The `BOTH` class is not a defect.** 1,001 occurrences have a same-named file in **both** trees —
+`mod.rs`, `store.rs`, `errors.rs` — and resolve here, so they are left alone. See §4.
+
+---
+
+## 3. The measurement, at this HEAD
+
+Re-measured at `11109433` on `feature/adr-symbol-anchor-sweep`, pin `fulcrum-harness` **0.12.1** (read from
+`src-tauri/Cargo.toml`, confirmed against the repo-root `Cargo.lock`, resolved to the one registry directory
+that pin names — the registry holds superseded versions and a glob would count a build this tree does not
+compile).
+
+**Corpus: three directories and three files** — `docs/decisions`, `docs/features`, `docs/agents`,
+`AGENTS.md`, `CONTEXT.md`, `README.md`.
+
+| Measure | Value |
+|---|---:|
+| Anchors read | **2,633** |
+| `BOTH` — same-named file in both trees, resolves here | **1,001** |
+| `DESKTOP` — resolves here, not in the crate | **758** |
+| `CRATE_BASENAME` — in the crate by basename, not by path | **368** |
+| `CRATE` — resolves at its full path in the crate | **284** |
+| `NOWHERE` — resolves in neither tree | **222** |
+| **Engine-side** (`CRATE` + `CRATE_BASENAME`) | **652** |
+| Engine-side distinct tokens | **213** (87 `CRATE` + 126 `CRATE_BASENAME`) |
+| Files holding at least one engine-side anchor | **78** |
+| **The gate** — engine-side **and** desktop-shaped | **139** |
+| Files with engine-side anchors but **gate 0** | **37** (the other 41 hold all 139) |
+
+The class block sums to `anchors read` exactly (1,001 + 758 + 368 + 284 + 222 = 2,633), which is the check
+that no anchor was dropped between extraction and classification.
+
+**These are the figures with this task's own ADR 0125 append not yet in the tree** — they are the baseline
+Tasks 2–5 were handed and the numbers every fixer's acceptance criterion is written against. The append is
+this task's own contribution and it is measured separately, in §8: corpus-wide it moves these three totals to
+**2,642 / 657 / 140**. The §3 table and the §8 delta are the same instrument run twice at two revs, and both
+say so.
+
+**Per-directory totals**, measured — and read them as the pair that produced them, because ADR 0125 §7 is
+right that a number quoted outside the directory set that produced it has had its scope silently widened:
+
+| Directory | Files with engine-side anchors | Engine-side | Gate sites |
+|---|---:|---:|---:|
+| `docs/features/` | 23 | 328 | **76** |
+| `docs/decisions/` | 51 | 311 | **61** |
+| `docs/agents/` | 3 | 10 | **1** |
+| `CONTEXT.md` (repo root) | 1 | 3 | **1** |
+| `AGENTS.md` | 0 | 0 | 0 |
+| `README.md` | 0 | 0 | 0 |
+| **Total** | **78** | **652** | **139** |
+
+`README.md` reads **2** anchors (1 `BOTH`, 1 `DESKTOP`), and is a no-op. `AGENTS.md` reads **20** — 11 `BOTH`,
+8 `DESKTOP`, 1 `NOWHERE` — and holds **0** gate sites. Both stay in the corpus anyway — a no-op that has been
+*measured* is a different thing from a directory nobody looked at, which is the ambiguity ADR 0125's amendment
+refuses to leave behind.
+
+### The per-file table
+
+Sorted by gate sites, then engine-side load. **78 rows. The engine-side column sums to 652 and the gate
+column sums to 139** — the same two totals as the block above, and the check that the table is complete.
+
+| File | Engine-side anchors | Gate sites |
+|---|---:|---:|
+| `docs/features/backlog-empty-content-and-permission-notes-known-gaps.md` | 34 | 20 |
+| `docs/features/permissions-model.md` | 25 | 17 |
+| `docs/decisions/0064-the-verbatim-windows-path-is-load-bearing-and-cannot-be-stripped-on-one-side.md` | 12 | 9 |
+| `docs/features/codemode-transcript-contract.md` | 29 | 6 |
+| `docs/decisions/0091-fulcrum-core-boundary-seams-with-the-desktop-owning-the-disk.md` | 9 | 6 |
+| `docs/features/improvement-correctness-seams-closeout.md` | 27 | 5 |
+| `docs/decisions/0030-file-access-policy.md` | 19 | 5 |
+| `docs/features/improvement-boundary-residue-closeout.md` | 9 | 5 |
+| `docs/decisions/0082-the-sessions-money-is-the-providers-per-call-figure-read-from-the-response-body.md` | 31 | 4 |
+| `docs/decisions/0079-an-unknown-top-level-tool-parameter-rejects-the-call.md` | 24 | 4 |
+| `docs/features/subagent-sessions.md` | 13 | 4 |
+| `docs/features/task-board-known-gaps.md` | 8 | 4 |
+| `docs/decisions/0024-multi-wire-providers.md` | 6 | 4 |
+| `docs/decisions/0081-a-lenient-deny-list-entry-needs-a-lenient-compare-one-half-alone-is-a-silent-no-op.md` | 43 | 3 |
+| `docs/features/mcp-known-gaps.md` | 41 | 3 |
+| `docs/decisions/0089-rquickjs-is-the-codemode-sandbox-engine.md` | 5 | 3 |
+| `docs/decisions/0040-one-attention-alert-at-a-time-with-an-oldest-question-first-ladder.md` | 3 | 3 |
+| `docs/decisions/0046-input-tokens-is-cache-inclusive-at-the-parser-seam.md` | 3 | 3 |
+| `docs/features/thinking-display.md` | 3 | 3 |
+| `docs/decisions/0060-child-console-policy-owned-by-a-constructor.md` | 8 | 2 |
+| `docs/features/codemode.md` | 7 | 2 |
+| `docs/decisions/0088-session-titling-is-level-triggered-from-undroppable-supervisor-calls.md` | 6 | 2 |
+| `docs/decisions/0063-ipc-errors-carry-a-kind-and-a-message.md` | 3 | 2 |
+| `docs/features/issue-96-temp-dir-known-gaps.md` | 2 | 2 |
+| `docs/features/transcript-diff-channel.md` | 2 | 2 |
+| `docs/features/codemode-known-gaps.md` | 11 | 1 |
+| `docs/decisions/0055-subagent-liveness-is-tool-boundaries-not-duration.md` | 9 | 1 |
+| `CONTEXT.md` | 3 | 1 |
+| `docs/agents/flake-registry.md` | 3 | 1 |
+| `docs/decisions/0122-the-client-is-the-supervisor-the-engine-is-a-pure-core.md` | 3 | 1 |
+| `docs/decisions/0037-supervisor-side-session-naming.md` | 2 | 1 |
+| `docs/decisions/0066-agent-overrides-live-in-the-store-not-the-database.md` | 2 | 1 |
+| `docs/decisions/0067-an-agent-override-never-speaks-by-being-empty.md` | 2 | 1 |
+| `docs/features/window-state-render-webviews.md` | 2 | 1 |
+| `docs/decisions/0025-sessions-in-worker-processes.md` | 1 | 1 |
+| `docs/decisions/0034-the-file-listing-is-decided-by-the-repo.md` | 1 | 1 |
+| `docs/decisions/0041-todo-boards-are-keyed-by-session-not-by-source.md` | 1 | 1 |
+| `docs/decisions/0068-the-agents-modal-effective-config-is-resolved-by-the-dispatch-path-not-the-renderer.md` | 1 | 1 |
+| `docs/decisions/0073-the-store-holds-a-history-window-and-session-state-is-not-derived-from-it.md` | 1 | 1 |
+| `docs/decisions/0100-task-artifacts-are-rows-in-their-own-table-not-files-and-not-a-json-column.md` | 1 | 1 |
+| `docs/features/image-attachments.md` | 1 | 1 |
+| `docs/features/keenable-search-known-gaps.md` | 42 | 0 |
+| `docs/decisions/0080-a-pipe-held-exit-0-bash-run-is-a-completion-latched-before-the-kill.md` | 20 | 0 |
+| `docs/features/specstream-search-known-gaps.md` | 19 | 0 |
+| `docs/features/litellm-provider-connections.md` | 17 | 0 |
+| `docs/features/supervisor-log-diagnostics.md` | 14 | 0 |
+| `docs/decisions/0121-a-search-provider-is-host-tool-territory-and-the-search-providers-seam-is-rejected.md` | 12 | 0 |
+| `docs/decisions/0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md` | 12 | 0 |
+| `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md` | 10 | 0 |
+| `docs/decisions/0087-per-provider-request-headers-are-resolved-at-provider-construction-time.md` | 7 | 0 |
+| `docs/agents/repo-gotchas.md` | 6 | 0 |
+| `docs/decisions/0117-a-frames-delivery-address-is-a-ui-scope-key-and-never-a-reply-address.md` | 6 | 0 |
+| `docs/features/anthropic-output-ceiling-known-gaps.md` | 6 | 0 |
+| `docs/features/honest-turn-outcome-surfaces-known-gaps.md` | 6 | 0 |
+| `docs/decisions/0084-a-definition-permission-block-is-consulted-only-at-the-tail-of-row-4-and-can-only-narrow.md` | 5 | 0 |
+| `docs/decisions/0102-the-tool-registry-is-the-engines-sole-dispatch-authority-and-host-tools-arrive-as-data.md` | 5 | 0 |
+| `docs/features/malformed-tool-call-arguments.md` | 5 | 0 |
+| `docs/features/provider-disposition-durability.md` | 5 | 0 |
+| `docs/decisions/0083-the-self-modification-guard-is-an-ask-when-no-rule-matches.md` | 4 | 0 |
+| `docs/decisions/0116-the-per-prompt-round-bound-is-deleted-and-the-refusal-run-is-the-only-turn-bound.md` | 4 | 0 |
+| `docs/decisions/0108-a-length-stop-is-terminal-and-never-retried.md` | 3 | 0 |
+| `docs/decisions/0022-native-harness-only.md` | 2 | 0 |
+| `docs/decisions/0026-litellm-api-mode.md` | 2 | 0 |
+| `docs/decisions/0036-model-hidden-skills.md` | 2 | 0 |
+| `docs/decisions/0045-context-overflow-is-a-tier-recovered-in-the-turn.md` | 2 | 0 |
+| `docs/decisions/0049-every-id-the-harness-mints-is-stamped-with-its-incarnation.md` | 2 | 0 |
+| `docs/decisions/0054-the-system-message-fold-belongs-to-the-wire-not-the-transcript.md` | 2 | 0 |
+| `docs/decisions/0069-the-prompt-queue-is-renderer-state-and-not-harness-state.md` | 2 | 0 |
+| `docs/decisions/0077-compaction-continues-the-turn-and-shows-its-summary.md` | 2 | 0 |
+| `docs/decisions/0092-task-tools-are-native-tools-over-a-taskstore-seam-not-an-mcp-server.md` | 2 | 0 |
+| `docs/decisions/0110-a-naming-failure-is-logged-always-on-and-the-transcript-stays-opt-in.md` | 2 | 0 |
+| `docs/decisions/0127-enabled-tools-gates-narrow-a-definition-can-only-choose-from-what-the-user-enabled.md` | 2 | 0 |
+| `docs/agents/test-counts-and-splits.md` | 1 | 0 |
+| `docs/decisions/0018-native-harness-mcp-tool.md` | 1 | 0 |
+| `docs/decisions/0028-context-accounting-is-a-snapshot.md` | 1 | 0 |
+| `docs/decisions/0029-skill-tools-read-by-name.md` | 1 | 0 |
+| `docs/decisions/0090-tasks-are-sqlite-rows-per-space-with-no-foreign-key-to-spaces.md` | 1 | 0 |
+| `docs/decisions/0113-a-split-production-unit-gets-a-mirror-test-tree-one-tests-child-per-production-child.md` | 1 | 0 |
+
+Rows: **78**. Column sums: engine-side **652**, gate **139** — the same two totals as the block above.
+
+### Deviations from the figures this task was handed
+
+Every base figure the task text carried was re-measured at `11109433` and **all of them reproduced exactly**:
+2,633 read; 1,001 / 758 / 368 / 284 / 222; 652 engine-side; 213 distinct; 78 files; gate 139; 37 files at gate
+0. The pin's move from `0.12.0` to `0.12.1` changed nothing in the classification, which is what a
+filesystem-and-crate instrument should do when only the crate's contents move. Three figures did not, and they
+are recorded rather than reconciled away:
+
+- **`DEVIATION: 26 → 27`** — the number of anchors the `src/`-rooted crate-relative rule spares. Measured here
+  as 27 occurrences (25 `src/…`, 2 `fulcrum:…`), 22 distinct tokens, 8 files, all resolving at their full path
+  under the crate root. §2 uses 27.
+- **`DEVIATION: 31 / 19 / 18 → 37 / 24 / 18`** — the wide blind-spot scope. The task's three numbers mix two
+  scopings: **31 occurrences / 19 tokens** is what remains after the narrow slice's 6 rows are removed, while
+  **18 files** is the count for the *whole* newly-gated population, which is **37 / 24 / 18**. The narrow-slice
+  rows are a subset of the wide ones, so the two cannot both be a "minus the narrow slice" figure at 18 files.
+  Limitation (d) states all four scopings so the next reader does not have to re-derive which is which.
+- **`DEVIATION: 4 gate sites in the fenced instrument` — confirmed, not a deviation.** Walking the script file
+  itself reads 7 anchors and gates 4, exactly as the task said; the note in §8 records it because it makes a
+  post-sweep gate total of 0 impossible.
+
+
+## 4. The `BOTH` class, and the rule that goes with it
+
+**`BOTH` means: a file with this basename exists in this checkout *and* in the crate.** 1,001 occurrences,
+**1,001 of them left alone**. The rule is **leave it**, and the reason is the extraction's own shape: it was
+partial, so the desktop genuinely kept `agent/harness/{mod.rs, store.rs, trust.rs}` and the whole of
+`agent/session/`, while `harness/loop.rs` and friends moved. A bare `mod.rs` or `store.rs` therefore has a
+real chance of meaning *this* tree, and when the token resolves here a reader who follows it arrives
+somewhere. Fixing such an anchor to a crate-relative spelling would trade a pointer that opens a real file
+for one that requires the reader to locate a registry directory — a downgrade dressed as a repair.
+
+Three quarters of the class (752 of 1,001) is the *basename* route: the token's directory does not match
+either tree but the filename exists in both. The residual 249 resolve more precisely — 117 exact in the
+desktop and present in the crate, 103 basename in the desktop and exact in the crate, 29 exact in both. The
+instrument does not adjudicate between those; it declines, and it says so by class rather than by silence.
+
+## 5. The exemption list: dated crate-version coordinates
+
+**These are not dead and must not be "fixed".** `~/.cargo/registry/src/…/fulcrum-harness-0.7.0/src/web/tools.rs`
+is a **re-run address into an immutable published artefact**. A published crate version is a tree state that
+cannot move; rewriting the number to today's pin would not make the anchor more true, it would make it a
+claim about a tree the author never read. This is the same class as ADR 0125's **35 exempt re-run hash
+coordinates**, and it is declared in the amendment as a **second narrow exception to §2**, not as a silent
+filter — for the reason ADR 0125 gives for its own: an exemption enforced only by a filter is
+indistinguishable from a blind spot.
+
+**How the instrument handles them, precisely.** The extractor reads only a token that *ends* in `.rs` /
+`.ts` / `.tsx`, so a coordinate written as a separate backticked field — `` `fulcrum-harness 0.8.0` `` — is
+**never read as an anchor at all**: measured, **0** of the 2,633 anchors read carry a version inside the
+token. The instrument is therefore not exempting these coordinates so much as not seeing them, and the
+exemption exists to stop a *human* fixer from "tidying" them. Two exceptions prove the boundary: the
+registry paths in `docs/features/task-board-known-gaps.md` *do* end in `.rs` and *are* read; they resolve
+against the registry directory for that version and are **not** in the gate.
+
+**Every coordinate site in the corpus — 19 sites across 12 files.** `version-named` = the prose names the
+crate and its version; `registry-path` = the site gives a path into the registry for that version.
+
+| File | Line | Shape | Version |
+|---|---:|---|---|
+| `docs/decisions/0093-the-per-session-todo-surface-is-renamed-to-checklist-and-the-tool-keeps-its-name.md` | 146 | registry-path | `0.1.0` |
+| `docs/decisions/0109-a-title-request-sends-no-max-tokens.md` | 64 | registry-path | `0.3.2` |
+| `docs/decisions/0116-the-per-prompt-round-bound-is-deleted-and-the-refusal-run-is-the-only-turn-bound.md` | 9 | version-named | `0.5.1` |
+| `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md` | 33 | version-named | `0.8.0` |
+| `docs/features/anthropic-output-ceiling-known-gaps.md` | 8 | registry-path | `0.3.2` |
+| `docs/features/anthropic-output-ceiling-known-gaps.md` | 156 | version-named | `0.3.2` |
+| `docs/features/honest-turn-outcome-surfaces-known-gaps.md` | 136 | version-named | `0.5.1` |
+| `docs/features/keenable-search-known-gaps.md` | 7 | registry-path | `0.7.0` |
+| `docs/features/keenable-search-known-gaps.md` | 415 | registry-path | `0.7.0` |
+| `docs/features/malformed-tool-call-arguments.md` | 7 | version-named | `0.4.1` |
+| `docs/features/malformed-tool-call-arguments.md` | 38 | version-named | `0.5.1` |
+| `docs/features/malformed-tool-call-arguments.md` | 54 | version-named | `0.5.1` |
+| `docs/features/malformed-tool-call-arguments.md` | 80 | version-named | `0.5.1` |
+| `docs/features/provider-disposition-durability.md` | 56 | version-named | `0.5.1` |
+| `docs/features/specstream-search-known-gaps.md` | 25 | registry-path | `0.10.0` |
+| `docs/features/supervisor-log-diagnostics.md` | 18 | registry-path | `0.4.2` |
+| `docs/features/supervisor-log-diagnostics.md` | 33 | version-named | `0.4.2` |
+| `docs/features/supervisor-log-diagnostics.md` | 111 | version-named | `0.4.2` |
+| `docs/features/task-board-known-gaps.md` | 5 | registry-path | `0.6.0` |
+
+Nine distinct versions appear — `0.1.0`, `0.3.2`, `0.4.1`, `0.4.2`, `0.5.1`, `0.6.0`, `0.7.0`, `0.8.0`,
+`0.10.0` — against the pin's `0.12.1`. A fixer touching any of these files leaves all of these alone.
+
+## 6. Known limitations, stated as limitations
+
+These are read as boundaries of the instrument, not as bugs it has. Each names its measured size where one
+was measured.
+
+**(a) The gate does not judge whether a *symbol* named beside a live path still exists there.** A path
+anchor that resolves is passed, and the symbol sitting next to it — a function name, a test name, a struct —
+is never looked up. ADR 0125 §2's rank 1 is *file + symbol + test name*; this instrument checks the file and
+is silent on the rest. A fixer must therefore not read "gate 0 for this file" as "every anchor in this file
+is right", and must not "fix" a symbol the instrument never examined. Symbol drift on a live path is a real
+and separate population and it is not counted anywhere in this file.
+
+**(b) Directory tokens are not extracted.** The extractor needs a trailing `.rs` / `.ts` / `.tsx`, so
+`harness/provider/`, `interactive/`, `worker/manager/` — three of the crate-side re-homing targets the
+2026-10-04 caveat names explicitly — are invisible to it. A doc citing `agent/harness/provider/` as the
+place to look is neither counted nor flagged. Do not assert these as classes; the proof table above asserts
+**file** tokens only, precisely so nobody hunts a bug that is not there.
+
+**(c) The index is built from the filesystem, so a tracked rename needs a commit before it shows.** The two
+indexes come from `find`, not `git ls-files`. A file renamed and left uncommitted is measured as both its
+old path (still on disk) and its new one. A fixer who renames source and re-measures before committing sees
+a stale green. Commit first, then measure.
+
+**(d) A bare-basename hit makes a token `BOTH` even when the author meant the crate — and here is the
+measured size of that blind spot, at two scopes.** The classifier is **conservative and errs toward "leave
+it"**, by design: it will not guess an intention it cannot read. The cost is a bounded set of tokens that
+name a **directory absent from both trees** whose **basename happens to exist in both**, and which are
+therefore filed `BOTH` and left.
+
+*Narrow scope — where the token also resolves **exactly** under the crate root:* **6 occurrences, 5 distinct
+tokens, 4 files.**
+
+| File | Occurrences |
+|---|---:|
+| `docs/decisions/0064-the-verbatim-windows-path-is-load-bearing-and-cannot-be-stripped-on-one-side.md` | 2 |
+| `docs/decisions/0068-the-agents-modal-effective-config-is-resolved-by-the-dispatch-path-not-the-renderer.md` | 1 |
+| `docs/decisions/0091-fulcrum-core-boundary-seams-with-the-desktop-owning-the-disk.md` | 2 |
+| `docs/agents/test-counts-and-splits.md` | 1 |
+
+Tokens: `src-tauri/src/agents.rs` (×2), `src-tauri/src/skills.rs`, `crates/fulcrum-core/src/seams.rs`,
+`crates/fulcrum-core/src/mcp/mod.rs`, `crates/fulcrum-core/src/worker/manager/tests/mod.rs`. Each names a
+directory that exists in neither tree (`crates/fulcrum-core/` is the crate's pre-rename name;
+`src-tauri/src/agents.rs` and `src-tauri/src/skills.rs` were never paths here) while its basename resolves
+in both.
+
+*Wide scope — dropping the desktop basename fallback for **all** desktop-shaped spellings:* the same
+exercise, with no restriction to tokens that also resolve exactly under the crate root, moves **37
+occurrences, 24 distinct tokens, across 18 files** into the gate — gate **139 → 176**, engine-side
+**652 → 890**, and the class block to `BOTH` **146** / `NOWHERE` **839** (`CRATE_BASENAME` 368 → 503,
+`CRATE` 284 → 387). Excluding the 6 narrow-scope rows by exact file+line+token leaves **31 / 19 / 16**;
+excluding the narrow slice's 5 *tokens* wherever they appear leaves the same **31 / 19 / 16**. Both scopings
+are recorded because the plan's figure mixed them: its **31 / 19** is the narrow-scope-excluded count and its
+**18 files** is the full-scope count. The honest whole is **37 / 24 / 18**.
+
+**This is a deliberately deferred defect class, bounded by the two numbers above, and the gate is not
+widened.** Widening it mid-flight would change the acceptance criterion of every task after the fixers have
+started, which is the one thing a shared instrument must never do to a running plan. If it is ever widened,
+it is widened as its own change, with the new totals stated before anyone fixes to them.
+
+**(e) Two further extractor boundaries, measured.** *31 tokens in the corpus are a bare extension* — `.rs`
+alone — and all 31 land in `NOWHERE` / crate-relative, i.e. **0 in the gate**: conservative, and worth
+knowing because it means the `NOWHERE` figure of 222 carries 31 tokens that are prose artifacts rather than
+dead pointers. And a token whose path is *shorter* than a real one — a directory-relative fragment like
+`ToolCallBlocks/QueuedSummaryContent.tsx` — is matched by basename and so is classified, correctly enough,
+but it is not a path a reader can open from the repo root.
+
+## 7. Exempt-corpus exposure: `docs/reviews/` + `docs/research/`
+
+These two directories are **out of scope for the fixers** — they are dated artefacts, and ADR 0125's
+2026-12-02 amendment established exactly that reasoning for the hash population: rewriting a dated record to
+tidy a count falsifies the artefact. They are measured here so the exclusion is a measurement and not an
+assumption, in the same spirit as that amendment's `docs/roadmap/` row.
+
+The command, run at this HEAD from the worktree root:
+
+```sh
+bash /home/daniel/.cache/agent-plans/adr-symbol-anchor-sweep/anchors.sh docs/reviews docs/research
+```
+
+The result, **reported as a count of anchors and not of defects** — a gate site in a dated artefact is a
+record of what was true on a day, not a bug:
+
+| Measure | `docs/reviews/` + `docs/research/` |
+|---|---:|
+| Anchors read | **3,562** |
+| `BOTH` | 1,690 |
+| `DESKTOP` | 814 |
+| `CRATE_BASENAME` | 464 |
+| `NOWHERE` | 326 |
+| `CRATE` | 268 |
+| **Engine-side** | **732** |
+| Engine-side distinct tokens | 251 |
+| Files with engine-side anchors | 34 |
+| **Desktop-shaped (the shape the gate counts)** | **101** |
+
+The 101 sit in 13 files, led by `docs/reviews/2026-10-04-codebase-improvement.md` (21),
+`docs/reviews/2026-10-19-codebase-improvement.md` (18) and `docs/reviews/2026-10-30-codebase-improvement.md`
+(16). The three 2026-10 review files are the population the amended caveat at line 3 already governs — they
+name the moved paths *because* they were written when the paths were live, and the caveat is the correction.
+Their anchors stay. Anyone who later decides otherwise makes that a decision of its own, with this table as
+its starting number.
+
+**And this file is now part of that corpus, so the table above is a pre-record measurement.** It was taken
+before `engine-side-symbol-anchors-the-classification.md` existed. Re-run with this file in the directory, the
+same command reports **3,617 read / 757 engine-side / 117 desktop-shaped** — this file contributes **55 read /
+25 engine-side / 16 desktop-shaped** of its own. Those 16 are not 16 defects and not 16 oversights; they are
+this document doing its job:
+
+- **4** are inside the fenced instrument — the code-not-prose block of §1, whose comments and rule branches
+  must quote the paths they classify.
+- **12** are prose quoting a dead path **in order to name it**: the proof table and the seven-token
+  cross-check, which cannot state an expected class without writing the token; the `origin/main:` discussion;
+  and §8, which has to quote the example to explain why a post-fix total is not zero.
+
+Every one of the 16 is in the category *"quotes a dead path in order to name it"*, which is exactly the
+exclusion §8 tells the verification task to apply. Both figures — the pre-record 101 and the self-inclusive
+117 — are recorded, because the difference between them is this file's own footprint and a future reader
+needs to be able to see it without re-deriving it.
+
+For scale: this exempt pair reads **more anchors than the whole in-scope corpus** (3,562 against 2,633, or
+3,617 against 2,642 counting this file) and holds **more desktop-shaped anchors than the entire in-scope gate**
+(101 against 139, i.e. 73% of it; 117 against 140 on the self-inclusive pair). A reader who folded the two
+directories into one total would report 4,667 anchors and 240 desktop-shaped ones — 4,681 and 257 counting
+this file — and would then be chasing a population that was decided against being chased, for a reason already
+written down. That is ADR 0125 §7's warning wearing a different number.
+
+## 8. Sequencing note for the verification task
+
+**Two of this task's own deliverables contribute anchors to any run that reads them, and a post-fix
+corpus-wide gate total of 0 is therefore not the expected result.**
+
+1. **The ADR 0125 amendment** (`docs/decisions/`, **in scope**). An amendment that quotes the canonical dead
+   path in order to name the rule about it is correct prose the instrument will still count. Measured, before
+   and after the append: `docs/decisions/0125-*.md` alone read **38** anchors and held **0** gate sites at
+   `11109433`; after the append it reads **47** anchors and holds **1** gate site — the desktop-shaped
+   `agent/harness/loop.rs` quoted as the canonical instance of the defect the rule is about. Corpus-wide, the
+   same append moves the numbers in §3 from **2,633 / 652 / 139** to **2,642 / 657 / 140**. So **the corpus
+   baseline every fixer was handed is the §3 table, and the one extra gate site is this task's own, not a
+   miss.** It is stated in this task's commit message for the same reason. The append also moves ADR 0125's
+   own §7 hash census from **35 off-`main` + 4 reachable** to **40 + 7**; that is the amendment naming the
+   three objects it discusses, and it is recorded inside the amendment itself.
+2. **This file** (`docs/research/`, **out of scope**). Two distinct contributions, and they are different
+   kinds of thing.
+   - **The fenced instrument** is **code, not prose**: it quotes `agent/harness/loop.rs`,
+     `src/agent/worker/manager.rs`, `src/provider_types.rs`, `fulcrum:src/harness/loop.rs` and the
+     `origin/main:` transport path in its own comments and rule branches, because those strings *are* the
+     logic. Walking the script file itself reads **7 anchors, 4 of them desktop-shaped** (the `origin/main:`
+     path appears twice — once in a comment, once in the live rule); the same 4 appear inside the fenced block
+     at lines 209, 243, 253 and 266 of this file.
+   - **This document's own prose** adds **12** more, and it adds them because a classification record cannot
+     name a defect without writing the token down: the proof table and the seven-token cross-check, the
+     `origin/main:` discussion, and this section. **This file in total reads 55 anchors, 25 engine-side, 16
+     desktop-shaped** — 4 code + 12 prose, all 16 in the *"quotes a dead path in order to name it"* category.
+
+**The figure the verification task must report is therefore two figures, not one:** the corpus-wide gate
+total, and that same total **excluding anchors that quote a dead path in order to name it**. Concretely, at
+this HEAD, with this task's deliverables in the tree:
+
+| Population | Raw gate total | Of which "quotes a dead path to name it" | Expected after a complete fix |
+|---|---:|---:|---:|
+| In-scope corpus (`docs/decisions`, `docs/features`, `docs/agents`, `AGENTS.md`, `CONTEXT.md`, `README.md`) | **140** | 1 — the amendment's quoted example | **1**, not 0 |
+| Exempt pair (`docs/reviews`, `docs/research`), this file included | **117** | 16 — all of this file's own | **101**, unchanged |
+
+A fully-fixed in-scope corpus therefore reads **1 gate site**, not 0. **A report of "0" means the run
+excluded the amendment and did not say so; a report of "140" means nothing was fixed; a report of both columns
+is the only honest result.** The exempt pair is not expected to move at all, and if it drops, something
+rewrote a dated artefact.
+
+## Out-of-scope
+
+- **`docs/reviews/` and `docs/research/`** — dated artefacts, per §7, on ADR 0125's 2026-12-02 reasoning.
+  This file's own fenced instrument falls inside this exclusion, including the dead path in its header
+  comments.
+- **`docs/roadmap/`** — gitignored; a fresh clone cannot see it, sweep it, or measure having swept it. The
+  reasoning is ADR 0125's 2026-12-02 amendment's, and it is a measurement, not a judgement.
+- **Symbols beside live paths** — limitation (a). Not a scope decision, a boundary.
+- **A CI guard** — refused. ADR 0125 §4 declines one for hash citations on grounds that transfer verbatim
+  here, and adds a revisit condition: build one only if a second sweep finds new dead anchors *after* the
+  rule is unambiguous. This file and the amendment are that disambiguation. Nothing under `scripts/` or
+  `.github/` is added by this task, and the gate here is a **manual instrument run**, not a check that can
+  redden a build.
+
+## What the fixers get from this file
+
+The **139** gate sites in **41** files, listed per file in §3 with the engine-side load of the other 37 files
+so a fixer can see what it is *not* asked to touch; the spelling rule in §2 with the two rejected rescues
+and their measured failure counts; the exemption list in §5 with every site named; and the `BOTH` rule in §4.
+The instrument is the arbiter and it is re-runnable in one command. Where this file's prose and a re-run
+disagree, **the re-run is right at the rev it was taken and this file is stale** — that is what
+`last-verified:` is for, and it is why every figure here names the HEAD it was measured at.
