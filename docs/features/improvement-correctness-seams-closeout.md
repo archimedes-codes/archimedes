@@ -195,7 +195,7 @@ The behaviour shipped in `1654a3f` with QueueRow itself. What the tree DOES show
 
 Task05 = delete the copy, import the hook, gain the subscription, and the doc becomes true with zero doc edits. The plan keeps `QueueRow.test.tsx:396`/`:407` (the audit's `:324`/`:335`) UNMODIFIED as the guard.
 
-### Finding 7b — "`agent/mcp/http.rs` has 0 tests and is the largest genuinely-untested production file" (2026-10-30)
+### Finding 7b — "`src/mcp/http.rs` has 0 tests and is the largest genuinely-untested production file" (2026-10-30)
 **FALSE.** The file carried **5 passing** `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]` tests against a local `127.0.0.1:0` listener at the audit's own baseline `01dafc8`, byte-for-byte (verified). The claim survived because `grep -c 'test]'` returns 0 on this file — the attribute shape is `#[tokio::test(...)]`, so the correct count is `grep -c 'tokio::test'` (5). Task11 added the 4 genuinely-open tests (cancel arms, `response_to_result` branches, Bearer on wire, request bytes); it did NOT re-test the round-trips, the 401 branch, the session-id resend, the slow-SSE bound, or manager-level token re-attach, all of which were already covered. (Re-counted at `29d9563`: `grep -c 'tokio::test'` = 9 = the 5 pre-existing + task11's 4; the merge did not touch `http.rs`.)
 
 ### Third false finding — task13 row destroyed by string surgery (2026-10-31)
@@ -308,8 +308,8 @@ untouched (`describeIpcError` is unchanged by this work), but the comment goes s
 that the sentence is now the *fallback*, not the discriminator.
 
 **No new `SettingsError` variant** — that part of the draft was right. And the marker census still
-holds: `"needs-auth"` (hyphen) occurs 31 times across 9 files — PRODUCED at `agent/mcp/http.rs:181`
-(the 401 arm), CONSUMED at `agent/mcp/manager.rs:187` (the manager's own needs-auth *state*, a
+holds: `"needs-auth"` (hyphen) occurs 31 times across 9 files — PRODUCED at `src/mcp/http.rs:181`
+(the 401 arm), CONSUMED at `src/mcp/manager.rs:187` (the manager's own needs-auth *state*, a
 different concept with its own tests), pinned as prose at `ipcError.test.ts:65–77`. `needs_auth`
 (underscore) occurs 8 times across 4 files: the two blocked-candidate comments plus five Rust test
 NAMES about the manager's auth state, none of which is the IPC kind. What the draft should have
@@ -596,7 +596,7 @@ Cite the **PR number** for any of this after merge; the per-commit SHAs above ar
 | F6 permission cluster + turn latch | task08b | `PermissionContext`, `TurnControl`, `PolicedTool` | task08b |
 | F13 per-session registries | task10 | `SessionState` owns them; registrar alias deleted | task10 |
 | F7a pump coverage | task10b | worker pump tests (first-out, last-in) | task10b |
-| F7b MCP HTTP contract | task11 | `agent/mcp/http.rs` — **4 new tests, 5 pre-existing** | task11 |
+| F7b MCP HTTP contract | task11 | `src/mcp/http.rs` — **4 new tests, 5 pre-existing** | task11 |
 | F8-rust dead IPC + guard | task13 | 4 dead things deleted, `scripts/check-commands.sh` + CI steps | task13 |
 | F10 root discovery | task16 | `src/roots.rs` | task16 |
 | F20 error envelope | task14, 14c, 14b | `agent/errors.rs` (hand-built, no derive) → TS mirror | tasks 14/14c/14b |
@@ -662,8 +662,12 @@ and the squash does not touch it, so this line is its only remaining record. One
 
 - **The Rust gate emits one `test result:` line per test binary — sum them, never read one line.** A gate
   figure in this run was mis-measured exactly that way and reported `0 ignored` where the summed truth was
-  **4 ignored** (`agent/boundary.rs`, `agent/tools/exec/tests/search.rs`, `lib.rs`,
-  `tests/attention_alert_survives.rs` — all pre-existing, none touched by this feature). The 4 holds at
+  **4 ignored** (`src/boundary.rs`, `agent/tools/exec/tests/search.rs`, `lib.rs`,
+  `tests/attention_alert_survives.rs` — all pre-existing, none touched by this feature). The four are named
+  by the paths they held AT THE GATE this lesson was learned at: the first two have since moved into the
+  `fulcrum-harness` crate (`src-tauri/Cargo.toml` names the pin) and neither carries an ignored test there
+  today, so that list is the gate's record and not a re-runnable census — re-run the sum for a current
+  figure. The 4 holds at
   every gate in this doc, and main added none.
 - **Never give a Rust implementation child its own worktree on this machine.** `src-tauri/target` is
   **173 GB** on a volume at **89 %** (re-measured at close-out; 152 GB when the decision was taken), so a
@@ -678,3 +682,25 @@ Telling a planning child to "commit with the plan's suggested message" promises 
 exist in the consumed-mode plan shape. Two of four Wave-1 children hit it and composed house-style
 messages instead — the right outcome, but the instruction was false to the child. Either say "write a
 conventional-commit message in the repo's style" or add the field to the plan at vet time.
+
+## Amendment (2026-12-03) — the two `needs-auth` line numbers above are the DESKTOP file's, and the files have since moved into the crate
+
+Quoted verbatim from *The open `needs-auth` work* above: **"PRODUCED at `src/mcp/http.rs:181` (the 401
+arm), CONSUMED at `src/mcp/manager.rs:187` (the manager's own needs-auth *state*, a different concept with
+its own tests)"**. The census it carries — **31** occurrences across **9** files, and the `needs_auth`
+**8** across **4** — is untouched, and so is the finding's point: producer and consumer are different
+concepts and the manager's auth-state machine needs no edit.
+
+**The one thing that moved is where those two files live.** Both were desktop paths when this record was
+written; both now live in the `fulcrum-harness` crate (`src-tauri/Cargo.toml` names the pinned version),
+which is why the tokens above now read `src/…` — a pure path-token swap, per ADR 0125's 2026-12-03
+carve-out, and nothing else in that sentence changed. **The `:181` / `:187` suffixes are the desktop
+file's positions on the day they were written and they do NOT transfer to the crate**: the crate is a
+separate repository whose line numbers move with no record in this tree's history, so a reader who opens
+those numbers in the crate finds unrelated code. **Locate the two sites by content, which is stable and is
+what the sentence already describes** — in the crate's `src/mcp/http.rs` the producer is the arm that
+tests the response status for `401` on an OAuth server and returns the literal `"needs-auth"` string; in
+the crate's `src/mcp/manager.rs` the consumer is the match arm on that same literal that sets the server's
+state to `NeedsAuth`. Both are single greps for `"needs-auth"` in the respective file. **No crate-internal
+line number is given here on purpose** — ADR 0125's 2026-12-03 amendment forbids one in new prose for
+exactly the reason this pair just demonstrated.
