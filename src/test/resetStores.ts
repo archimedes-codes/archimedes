@@ -11,6 +11,7 @@ import { useOnboarding } from "../store/onboarding";
 import { useAppMode } from "../store/appMode";
 import { useMail } from "../store/mail";
 import { useMailAi } from "../store/mailAi";
+import { useMailLinks } from "../store/mailLinks";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -87,6 +88,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useAppMode,
   useMail,
   useMailAi,
+  useMailLinks,
 ];
 
 /**

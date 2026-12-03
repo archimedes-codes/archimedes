@@ -734,6 +734,15 @@ pub fn run() {
             commands::mail::ai::mail_translate_message,
             commands::mail::ai::mail_check_phishing,
             commands::mail::ai::mail_quick_draft_reply,
+            commands::mail::links::mail_list_space_links,
+            commands::mail::links::mail_set_space_link_state,
+            commands::mail::links::mail_list_space_rules,
+            commands::mail::links::mail_save_space_rule,
+            commands::mail::links::mail_delete_space_rule,
+            commands::mail::links::mail_links_for_space,
+            commands::mail::links::mail_links_for_task,
+            commands::mail::links::mail_open_space_session,
+            commands::mail::links::mail_create_task_in_space,
         ])
         .setup(|app| {
             // The on-disk dirs are named `archimedes` (NOT the bundle

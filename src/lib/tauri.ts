@@ -251,6 +251,7 @@ export type {
   TranslationResult,
   PhishingCheckResult,
   QuickDraftResult,
+  OpenSpaceSessionResult,
 } from "./tauri/mailTypes";
 
 export {
@@ -471,6 +472,15 @@ export {
   mailTranslateMessage,
   mailCheckPhishing,
   mailQuickDraftReply,
+  mailListSpaceLinks,
+  mailSetSpaceLinkState,
+  mailListSpaceRules,
+  mailSaveSpaceRule,
+  mailDeleteSpaceRule,
+  mailLinksForSpace,
+  mailLinksForTask,
+  mailOpenSpaceSession,
+  mailCreateTaskInSpace,
 } from "./tauri/commands/mail";
 
 export {

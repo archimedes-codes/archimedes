@@ -6,6 +6,8 @@
  * Re-exported explicitly by name from `src/lib/tauri.ts` (never `export *`).
  */
 
+import type { SessionInfo } from "./types";
+
 export type ProviderKind = "fastmailJmap";
 
 export type AuthKind = "oauth" | "apiToken";
@@ -286,4 +288,9 @@ export interface PhishingCheckResult {
 export interface QuickDraftResult {
   subject: string;
   textBody: string;
+}
+
+export interface OpenSpaceSessionResult {
+  session: SessionInfo;
+  seedPrompt: string;
 }

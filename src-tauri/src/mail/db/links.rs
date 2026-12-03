@@ -1,6 +1,6 @@
 //! Space Links and Space Mail Rules queries.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::mail::db::rows::read_link_row;
 use crate::mail::db::{db_err, link_source_to_str, link_state_to_str, MailDb};
@@ -60,6 +60,91 @@ impl MailDb {
         Ok(changed > 0)
     }
 
+    pub fn get_link_by_id(&self, link_id: &str) -> Result<Option<MailSpaceLink>, MailError> {
+        let conn = self.lock_conn();
+        get_link_by_id_conn(&conn, link_id)
+    }
+
+    /// Reassigns an existing Space Link to `new_space_path` with the requested
+    /// `state` inside a single transaction. If `new_space_path` differs from
+    /// the original Space, the old link is marked `dismissed` (preventing
+    /// Tier-1 heuristics from re-suggesting it) and a manual link for the new
+    /// Space is upserted cleanly.
+    pub fn reassign_link_space(
+        &self,
+        link_id: &str,
+        new_space_path: &str,
+        state: MailSpaceLinkState,
+        updated_at_ms: i64,
+    ) -> Result<Option<MailSpaceLink>, MailError> {
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_err)?;
+        let Some(existing) = get_link_by_id_conn(&tx, link_id)? else {
+            return Ok(None);
+        };
+        let state_str = link_state_to_str(state);
+
+        if existing.space_path == new_space_path {
+            tx.execute(
+                "UPDATE mail_space_links
+                 SET state = ?2, source = 'manual', updated_at_ms = ?3
+                 WHERE id = ?1",
+                params![link_id, state_str, updated_at_ms],
+            )
+            .map_err(db_err)?;
+            let updated = get_link_by_id_conn(&tx, link_id)?;
+            tx.commit().map_err(db_err)?;
+            return Ok(updated);
+        }
+
+        tx.execute(
+            "UPDATE mail_space_links
+             SET state = 'dismissed', updated_at_ms = ?2
+             WHERE id = ?1",
+            params![link_id, updated_at_ms],
+        )
+        .map_err(db_err)?;
+
+        let new_id = format!("lnk_{}", uuid::Uuid::new_v4().simple());
+        tx.execute(
+            "INSERT INTO mail_space_links (
+                id, account_id, thread_id, space_path, task_id, state, source,
+                reason, confidence, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, 'manual', 'Linked manually', 1.0, ?6)
+             ON CONFLICT(account_id, thread_id, space_path) DO UPDATE SET
+                state = excluded.state,
+                source = 'manual',
+                reason = excluded.reason,
+                confidence = excluded.confidence,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                new_id,
+                existing.account_id,
+                existing.thread_id,
+                new_space_path,
+                state_str,
+                updated_at_ms,
+            ],
+        )
+        .map_err(db_err)?;
+
+        let row = tx
+            .query_row(
+                "SELECT id, account_id, thread_id, space_path, task_id, state, source,
+                        reason, confidence, updated_at_ms
+                 FROM mail_space_links
+                 WHERE account_id = ?1 AND thread_id = ?2 AND space_path = ?3",
+                params![existing.account_id, existing.thread_id, new_space_path],
+                read_link_row,
+            )
+            .optional()
+            .map_err(db_err)?
+            .transpose()?;
+
+        tx.commit().map_err(db_err)?;
+        Ok(row)
+    }
+
     pub fn upsert_confirmed_link(&self, link: &MailSpaceLink) -> Result<(), MailError> {
         let conn = self.lock_conn();
         conn.execute(
@@ -68,7 +153,7 @@ impl MailDb {
                 reason, confidence, updated_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, 'confirmed', ?6, ?7, ?8, ?9)
              ON CONFLICT(account_id, thread_id, space_path) DO UPDATE SET
-                task_id = excluded.task_id,
+                task_id = COALESCE(excluded.task_id, mail_space_links.task_id),
                 state = 'confirmed',
                 source = excluded.source,
                 reason = excluded.reason,
@@ -227,4 +312,21 @@ pub(super) fn list_links_for_thread_conn(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
     rows.into_iter().collect()
+}
+
+fn get_link_by_id_conn(
+    conn: &Connection,
+    link_id: &str,
+) -> Result<Option<MailSpaceLink>, MailError> {
+    conn.query_row(
+        "SELECT id, account_id, thread_id, space_path, task_id, state, source,
+                reason, confidence, updated_at_ms
+         FROM mail_space_links
+         WHERE id = ?1",
+        params![link_id],
+        read_link_row,
+    )
+    .optional()
+    .map_err(db_err)?
+    .transpose()
 }

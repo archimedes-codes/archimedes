@@ -625,13 +625,14 @@ const TAURI_PUBLIC_API = [
   "MailAccountStatusPayload",
   "MailOutboxUpdatedPayload",
   "MailDraftReadyPayload",
-  // Mail Mode Phase 2 AI wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  // Mail Mode Phase 2 & 3 AI/Handoff wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
   "MailSessionRecord",
   "ThreadSummaryResult",
   "TranslationResult",
   "PhishingCheckResult",
   "QuickDraftResult",
-  // Mail Mode Phase 1 & 2 command wrappers and event listeners (RUNTIME).
+  "OpenSpaceSessionResult",
+  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
   "mailListAccounts",
   "mailListIdentities",
   "mailConnectFastmailOauth",
@@ -657,6 +658,15 @@ const TAURI_PUBLIC_API = [
   "mailTranslateMessage",
   "mailCheckPhishing",
   "mailQuickDraftReply",
+  "mailListSpaceLinks",
+  "mailSetSpaceLinkState",
+  "mailListSpaceRules",
+  "mailSaveSpaceRule",
+  "mailDeleteSpaceRule",
+  "mailLinksForSpace",
+  "mailLinksForTask",
+  "mailOpenSpaceSession",
+  "mailCreateTaskInSpace",
   "listenMailSyncUpdated",
   "listenMailAccountStatus",
   "listenMailOutboxUpdated",
@@ -851,7 +861,7 @@ const TAURI_RUNTIME_API = [
   // wrapper is a model-facing tool — D1 is the human surface (see
   // `commands::tasks::tests::artifacts::d1_ships_no_model_facing_artifact_verb`).
   "writeArtifact",
-  // Mail Mode Phase 1 & 2 command wrappers and event listeners (RUNTIME).
+  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
   "mailListAccounts",
   "mailListIdentities",
   "mailConnectFastmailOauth",
@@ -877,6 +887,15 @@ const TAURI_RUNTIME_API = [
   "mailTranslateMessage",
   "mailCheckPhishing",
   "mailQuickDraftReply",
+  "mailListSpaceLinks",
+  "mailSetSpaceLinkState",
+  "mailListSpaceRules",
+  "mailSaveSpaceRule",
+  "mailDeleteSpaceRule",
+  "mailLinksForSpace",
+  "mailLinksForTask",
+  "mailOpenSpaceSession",
+  "mailCreateTaskInSpace",
   "listenMailSyncUpdated",
   "listenMailAccountStatus",
   "listenMailOutboxUpdated",
@@ -1331,12 +1350,13 @@ describe("the scanner actually reads the tree", () => {
     // 83 -> 84 for `src/store/mail.test.ts` (+1/+1, spreads `vi.importActual`).
     // 84 -> 85 for `src/components/mail/MailWorkspace.test.tsx` (+1/+1, spreads `vi.importActual`).
     // 85 -> 86 for `src/store/mailAi.test.ts` (+1/+1, spreads `vi.importActual`).
-    expect(mockers).toHaveLength(86);
+    // 86 -> 87 for `src/store/mailLinks.test.ts` (+1/+1, spreads `vi.importActual`).
+    expect(mockers).toHaveLength(87);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(85);
+    ).toBe(86);
   });
 });
 
