@@ -53,9 +53,9 @@ Reads are gated *by the boundary*; the executor is **unrestricted** at `Ask`/`Al
 
 **AMENDED 2026-10-27 — this ADR's decision is the numbering's only durable home.** The `Deviation N` scheme lived only in the superseded feature plan and its planning documents, which are gitignored and deleted on ship; that left 13 live source citations across 8 files naming a numbering **no durable document defines** (ADR 0081 measured exactly this and recorded it as unfixable by itself). This amendment defines the three Deviations that are actually cited, from the meaning each citing comment already asserts, so the citations resolve in a shipped document instead of in a file that dies with the branch. **What stands unchanged:** the decision this ADR records — three independent per-direction policies (`reads` / `writes` / `shell`) over `AccessPolicy { Sandboxed, Ask, Allow }` with **`Allow` the default for all three**; the **Boundary** as a per-**Session** root *set* rather than the `cwd` alone; **Trust suppresses prompts but never widens a deny**; and `Sandboxed` meaning *refuse* for a path-param tool and *confine* for `bash`. This ADR is NOT superseded and its `status` is unchanged. The Deviations are **intended departures from what the code's behavior would otherwise have been** — recorded inside the decision that makes them deliberate, which is why they belong in this document and not in a comment thread. They are not amendments to it.
 
-- **The numbering is the plan's, and the definitions below are what its citations assert.** Cited-by lists are given as file paths, because line numbers decay on the next commit — re-derive them by grepping `Deviation [0-9]` over `src-tauri/src` and `src-tauri/tests`. One trap in that command, so the count above is not mistaken for drift: one of the 13 citations is **line-broken** — `agent/tools/sandbox.rs` ends a doc line at `…(ADR 0030 Deviation` and carries the number on the next — so the numbered regex prints 12 lines where the bare word prints 13. Sweep and audit by FILE, not by that regex.
-  - **Deviation 2 — the default is the intended widening.** The default policy is all-`Allow` (pi's posture; ADR 0010's untrusted-**Space** prompt becomes opt-in), and that default is deliberately **wider** than the pre-feature hardcoded behavior, where an untrusted Space could not write outside its `cwd` and `bash`/`edit`/`write` prompted on every call. The tests that name it assert the *widening itself* rather than parity with the old behavior, so a regression that re-tightens the default reddens them. **Cited by:** `harness/loop/tests/policy_gate.rs` (`the_default_policy_reads_and_writes_beyond_the_boundary_in_silence`), `agent/policy.rs` (`access_policy_default_is_allow_not_sandboxed`), `config.rs` (the `file_policy` field doc and `file_policy_defaults_to_allow_in_every_direction`).
-  - **Deviation 3 — the write DENY-LIST.** A resolved path under one of the four user-level agent-definition discovery dirs — `~/.agents/skills`, `~/.pi/agent/skills`, `~/.agents/agents`, `~/.pi/agent/agents` (`boundary::protected_dirs()`) — is refused in **EVERY** policy: a deny, never a prompt, never widened by Trust. It is consulted **before** the boundary so the refusal states the true reason, and it is a guard-rail, not a security boundary. It is **tighter** than the write tools' `Allow` floor, and at `Sandboxed` that tightening is real enforcement rather than an accident of the allow-list: Landlock is allow-list-only, so the protected dirs are *subtracted* from its ruleset. **Cited by:** `agent/boundary.rs` (the `protected_dirs` doc), `agent/tools/exec/access.rs` (`protected_refusal`), `harness/loop/tests/policy_gate.rs` (`a_gate_denial_of_a_protected_dir_uses_the_protected_wording`), `agent/tools/sandbox.rs` (the tighter-than-`Allow`-floor bullet).
+- **The numbering is the plan's, and the definitions below are what its citations assert.** Cited-by lists are given as file paths, because line numbers decay on the next commit — re-derive them by grepping `Deviation [0-9]` over `src-tauri/src` and `src-tauri/tests`. One trap in that command, so the count above is not mistaken for drift: one of the 13 citations is **line-broken** — `fulcrum:src/tools/sandbox.rs` ends a doc line at `…(ADR 0030 Deviation` and carries the number on the next — so the numbered regex prints 12 lines where the bare word prints 13. Sweep and audit by FILE, not by that regex.
+  - **Deviation 2 — the default is the intended widening.** The default policy is all-`Allow` (pi's posture; ADR 0010's untrusted-**Space** prompt becomes opt-in), and that default is deliberately **wider** than the pre-feature hardcoded behavior, where an untrusted Space could not write outside its `cwd` and `bash`/`edit`/`write` prompted on every call. The tests that name it assert the *widening itself* rather than parity with the old behavior, so a regression that re-tightens the default reddens them. **Cited by:** `harness/loop/tests/policy_gate.rs` (`the_default_policy_reads_and_writes_beyond_the_boundary_in_silence`), `fulcrum:src/policy.rs` (`access_policy_default_is_allow_not_sandboxed`), `config.rs` (the `file_policy` field doc and `file_policy_defaults_to_allow_in_every_direction`).
+  - **Deviation 3 — the write DENY-LIST.** A resolved path under one of the four user-level agent-definition discovery dirs — `~/.agents/skills`, `~/.pi/agent/skills`, `~/.agents/agents`, `~/.pi/agent/agents` (`boundary::protected_dirs()`) — is refused in **EVERY** policy: a deny, never a prompt, never widened by Trust. It is consulted **before** the boundary so the refusal states the true reason, and it is a guard-rail, not a security boundary. It is **tighter** than the write tools' `Allow` floor, and at `Sandboxed` that tightening is real enforcement rather than an accident of the allow-list: Landlock is allow-list-only, so the protected dirs are *subtracted* from its ruleset. **Cited by:** `fulcrum:src/boundary.rs` (the `protected_dirs` doc), `fulcrum:src/tools/exec/access.rs` (`protected_refusal`), `harness/loop/tests/policy_gate.rs` (`a_gate_denial_of_a_protected_dir_uses_the_protected_wording`), `fulcrum:src/tools/sandbox.rs` (the tighter-than-`Allow`-floor bullet).
   - **Deviation 4 — per-turn, in-process freshness.** The file-access policy (and the web config) is re-read from `settings.json` **once per turn**, not per tool call: one read per turn, so every tool call in a turn agrees and a mid-turn hand-edit is observed at the NEXT prompt — a settings edit affects an **already-running** session at its next prompt, **with no restart and no relaunch**. It is the same in-process read `launch.rs` already does per dispatch. **Cited by:** `harness/loop.rs` (the `file_policy` field doc, the `AgentLoop::new` construction comment, and the top of `handle_prompt`), `harness/loop/tests/policy_gate.rs` (`a_settings_edit_between_prompts_changes_the_next_turns_gating`), `tests/worker_e2e.rs` (the `start_env_with_file_policy` builder doc).
 - **The numbering is not a census, and this amendment does not claim one.** No source citation names **Deviation 1** or **Deviation 5** — that is the whole of what can be asserted here, and nothing stronger. The superseded planning family that minted the numbering is gitignored and deleted on ship, and it carried its own separate numbering, so no durable document can bound how many Deviations that family named; asserting a complete count would be exactly the unbounded claim this amendment exists to avoid.
 - **Considered, and rejected:** renumbering the citations — the numbering is already live in the tree, this amendment exists to define it rather than to move it, and a sweep in a later wave rewrites the citation sites against the definitions above (so this amendment must land before that sweep).
@@ -65,3 +65,105 @@ Reads are gated *by the boundary*; the executor is **unrestricted** at `Ask`/`Al
 **AMENDED 2026-10-28 — the reach of "refused in **every** policy", and the two sentences in "The write floor" and in Deviation 3 that stopped being true when the rules model and the guard ask shipped.** What stands unchanged: the three independent per-direction policies (`reads` / `writes` / `shell`) over `AccessPolicy { Sandboxed, Ask, Allow }` with **`Allow` the default for all three**; the **Boundary** as a per-**Session** root *set* rather than the `cwd` alone, seeded asymmetrically, with the canonicalize-then-check shared by gate and executor; **Trust suppresses prompts but never widens a deny**; **a denied access therefore never reaches the UI in any configuration** — a rule `deny` is still a `deny`, still a tool-result error, and only ASKS can be suppressed (the guard's ask is not a deny); `Sandboxed` still means *refuse* for a path-param tool and *confine* for `bash`; Deviation 2 (the all-`Allow` default is the intended widening); **Deviation 4 — per-turn, in-process freshness — is unchanged and unchanged in mechanism: the file-access policy AND the new rules list are re-read from `settings.json` once per turn, which is exactly why an "always allow" answer is effective at the NEXT prompt**; and the guard-rail status — *"this is a guard-rail, not a security boundary"*. This ADR is NOT superseded and its `status` is unchanged; the "refused in **every** policy" sentence in "The write floor" and the matching sentence in Deviation 3 are deliberately left standing above as written, and corrected here rather than edited, because they are the record of what was true when the decision was taken — the convention this file's own numbering amendment states and ADR 0082 repeats as *"a true record of what was true when it was written"*.
 
 **What changed.** The four user-level agent-definition dirs — `~/.agents/skills`, `~/.pi/agent/skills`, `~/.agents/agents`, `~/.pi/agent/agents` — are **no longer refused unconditionally**: **"refused in every policy" ceased to be true for them**, and they are now refused only by a **user `deny` rule** — a trust-immune tool-result error, never a prompt. `policy::default_rules()` returns **EMPTY**: the spec's three pre-filled defaults (`~` read/write `allow`, `/` read `allow`, `~/.pi/agent` read `deny`) are written by the USER through the Settings panel's "Add default rule" button, never by code, so there is no default rule to delete and no default `deny` left to override. The four dirs are a **guard-membership set, not a rule set**: `boundary::protected_dirs()` stays the plain four-dir list, its ADR 0081 lenient construction preserved, feeding BOTH the gate's row-3 membership test and `sandbox.rs`'s Landlock subtraction, which is UNCHANGED. Precedence for a path-param tool, all four rows: **(1)** a USER rule `deny` → a Deny, trust-immune, never a prompt, stated with `protected_refusal_text`'s wording when the target falls under the guard set and with a rule-naming sentence otherwise; **(2)** a USER rule `allow` → proceed silently, the posture select not consulted; **(3)** no rule matches AND the target is under one of the four dirs → an **ASK** (the **self-modification guard**, **Write-only** — a read of an agent-definition file is not an ask at any posture and falls to row 4, silently under the default `reads: Allow`), which **Trust suppresses like any other prompt** — and **at the shipped defaults, with no user rules at all, an untrusted Space is ASKED and a Trusted Space proceeds silently; that silent proceed is the deliberate relaxation of this ADR's original security claim and the consequence of the narrowing, not an accident of a deleted rule, because no default-deny rule ever existed to delete**; **(4)** no rule matches → the posture select, as before. **Rules never apply to `bash`**, and because the Landlock subtraction stays on `protected_dirs()`'s plain four-dir list rather than on any rule set, a user `allow` rule can never widen confined `bash`. Matching is longest canonical prefix with both sides through ADR 0081's lenient canonicalizer (so a rule may name a directory that does not exist yet and still match); on an exact tie the **last rule wins**, and the runtime list is the concatenation contract — `default_rules()` FIRST (empty at the shipped defaults), the per-turn user rules appended ONCE per turn — with the relay appending at the END of the file's user rules; an appended user `allow` therefore beats any pre-filled default the user set on an exact tie. The guard prompt is `allow` / `allow-directory` (which appends exactly one rule through the Supervisor relay — the Worker has no `config_dir`, ADR 0025's ownership) / `reject`, with **no `trust-space`**, closing the one-click way to disable the protection that prompt exists to provide. Landed at **PR #119** (*"Permissions: the agent's own dirs become an ask, plus a rule model"* — its squash `2b6bd262` is on `main`; the rule model and `rule_for` with its exact-tie pin, `Selected` carrying `value`, the per-prompt option lists, and `trust-space` leaving the guard list are all that one PR), plus **T03** (rows 1–3 in the gate and rows 1–2 in the executors; `default_rules()` empty; `protected_dirs()` as the plain guard list) and **T04** (`allow-directory` persists one rule atomically through `load_mutate_write` → `append_rule` → `write_settings_atomic`) — **T03 and T04 are named by task rather than by hash because this amendment was written while they were still landing; the run's status record is where their hashes live, and this ADR cites no line numbers for the same reason.** Recorded and reasoned in full by **ADR 0083**. Deviation 4's per-turn read is unchanged and is what makes an "always allow" effective at the next prompt rather than mid-turn.
+
+## Amendment (2026-12-02) — the re-derivation command's scope left the repository, and its 13/12 counts are now 5/6 here and 20/24 in the crate
+
+**AMENDED 2026-12-02, appended below everything above.** What stands unchanged and is not touched by a word:
+the decision this ADR records — three independent per-direction policies (`reads` / `writes` / `shell`) over
+`AccessPolicy { Sandboxed, Ask, Allow }` with **`Allow` the default for all three**; the Boundary as a
+per-**Session** root *set*; **Trust suppresses prompts but never widens a deny**; `Sandboxed` meaning *refuse*
+for a path-param tool and *confine* for `bash`; the write floor; the truth table; **the whole of the
+2026-10-27 amendment's definitions of Deviation 2, 3 and 4 and its refusal to claim a census**; and the
+2026-10-28 amendment in its entirety. `status` stays `accepted`, `date` stays as shipped, `superseded-by:`
+stays empty. **This amendment moves no definition and no decision. It repairs the one instruction in the
+2026-10-27 amendment that tells a reader how to re-derive the citations, because that instruction now greps
+only half the code that carries them.**
+
+**Why the definitions did not need touching and the instruction did.** The engine extraction was **partial**:
+much of what was `src-tauri/src/agent/` now lives in the `fulcrum-harness` crate, consumed here as a registry
+version pin (`src-tauri/Cargo.toml` holds the number and prose does not repeat it, per ADR 0125's 2026-12-03
+rule). The Deviation *meanings* are tree-independent and still exactly right. The *citation counts* were taken
+desktop-scoped, and that scope has since left the repository. ADR 0125's 2026-12-03 amendment is the rule this
+follows; every figure below was re-run for it, with the command printed beside it, because
+§7's warning — a number quoted outside the scope that produced it has had its scope silently widened — is
+precisely the defect being corrected.
+
+### The re-derivation instruction, quoted
+
+> Cited-by lists are given as file paths, because line numbers decay on the next commit — re-derive them by
+> grepping `Deviation [0-9]` over `src-tauri/src` and `src-tauri/tests`.
+
+and the trap clause beside it:
+
+> one of the 13 citations is **line-broken** — … ends a doc line at `…(ADR 0030 Deviation` and carries the
+> number on the next — so the numbered regex prints 12 lines where the bare word prints 13. **Sweep and audit
+> by FILE, not by that regex.**
+
+**The instruction is sound and the trap clause is sound; the scope is not.** Grepping only `src-tauri/src` and
+`src-tauri/tests` today finds **five** of the citations and misses **twenty**. Re-run for this amendment, with
+`$CRATE` read from the pin and never globbed — the registry holds superseded versions and a glob counts a build
+this tree does not compile:
+
+```
+$ grep -rn 'Deviation [0-9]' src-tauri/src src-tauri/tests | wc -l    ->   5   (4 files)
+$ grep -rn 'Deviation'      src-tauri/src src-tauri/tests | wc -l     ->   6
+$ grep -rn 'Deviation [0-9]' "$CRATE" | wc -l                         ->  20   (9 files)
+$ grep -rn 'Deviation'      "$CRATE" | wc -l                          ->  24
+$ grep -rn 'Deviation [0-9]' src-tauri/src src-tauri/tests "$CRATE" | wc -l  ->  25   (13 files)
+$ grep -rn 'Deviation'      src-tauri/src src-tauri/tests "$CRATE" | wc -l   ->  30   (15 files)
+```
+
+So the shipped pair **13 numbered / 12 bare-word** is now **25 numbered / 30 bare-word across 13 files** — and
+the relationship between the two figures has **inverted**. The shipped text explained a numbered count *below*
+the bare count by one line-broken citation; today the numbered count is **five lines below** the bare count,
+because there are now **four** line-broken sites, not one, and none of them is the site the sentence names:
+
+```
+$ grep -rn 'Deviation$' src-tauri/src src-tauri/tests "$CRATE"
+  harness/loop.rs:1443     // only ever be seen at the next prompt (ADR 0030 Deviation
+  harness/loop.rs:1472     // `settings.json` read. The per-turn SHAPE is what preserves Deviation
+  tools/sandbox.rs:111     //! * It is TIGHTER than the write tools' `Allow` floor (ADR 0030 Deviation
+  worker_types.rs:156      /// `config_dir` at a dir with no `settings.json` in it (ADR 0030 Deviation
+```
+
+Three of the four sit in the crate; `tools/sandbox.rs` — the file the shipped sentence names — **is still one
+of them**, so the mechanism the trap clause warned about is real and still present, it has simply multiplied
+and mostly moved. The bare-word surplus over the numbered count is **not** all line-breaking either: the desktop
+holds one bare-word, un-numbered `Deviation` (`agent/provider_auth/refresh.rs:99`, *"Deviation recorded in the
+commit message"*) that refers to no ADR 0030 deviation at all. **The clause's prescription — "Sweep and audit
+by FILE, not by that regex" — is therefore more correct now than when it was written**, and it is the part of
+the bullet that survives intact.
+
+**The corrected instruction.** Re-derive the citations over **both roots**, and expect the two roots to disagree
+about which Deviation is cited where. The desktop holds `Deviation 2` (`config.rs`,
+`config/settings_types.rs`, `tests/worker_e2e.rs` ×2) and `Deviation 4` (`commands/settings.rs`,
+`tests/worker_e2e.rs`); the crate holds all three — `Deviation 2`, `Deviation 3` (2 lines: `boundary.rs`,
+`tools/exec/access.rs`) and `Deviation 4` (14 lines, led by `harness/loop.rs` at 8). ADR 0081's 2026-12-02
+amendment §3 carries the per-tree Deviation 3 / Deviation 4 split and its commands; it is the sibling
+measurement of this one, and the two should be re-run together.
+
+### The cited-by lists: the paths were re-anchored in place, the definitions were not
+
+Five file-path tokens in the 2026-10-27 amendment's cited-by lists carried the desktop `agent/` prefix —
+`policy.rs`, `boundary.rs`, `tools/exec/access.rs`, and `tools/sandbox.rs` twice — for files that are absent
+from this checkout and present in the crate. They are re-anchored **in place** to the `fulcrum:src/…` spelling
+that names the engine repo on its face — permitted by ADR 0125's 2026-12-03 amendment as one of the two
+spellings for an engine-side file, alongside a bare `src/`-rooted crate-relative path — and nothing else on
+those lines changed: **not a definition, not a test name, not a symbol, not a figure**. That is the carve-out's
+exact shape, and `git diff` on this file shows the change confined to path tokens. **Every symbol each list
+names was confirmed present at the path it is now pointed at** before the token was written:
+`access_policy_default_is_allow_not_sandboxed` in the crate's `policy.rs`, `protected_dirs` in its
+`boundary.rs`, `protected_refusal` in its `tools/exec/access.rs`, the tighter-than-`Allow`-floor bullet in its
+`tools/sandbox.rs`. The three tokens already spelled crate-relative (`harness/loop.rs`,
+`harness/loop/tests/policy_gate.rs`) and the two genuinely desktop ones (`config.rs`, `tests/worker_e2e.rs`)
+were left exactly as shipped — **a fixer who "harmonises" the spelling of a list that is deliberately mixed
+destroys the record of which tree each citation lives in.** The old `agent/`-prefixed spellings are deliberately
+**not** reproduced in backticks anywhere in this amendment: a durable correction should not mint four new
+pointers into a tree its reader does not have, which is the whole subject of the ADR being complied with here.
+
+**What this amendment does not claim.** It does not claim a census, and it does not narrow the 2026-10-27
+amendment's own refusal to bound the superseded planning family's numbering: no source citation names
+**Deviation 1** or **Deviation 5**, and that remains the whole of what can be asserted. The counts above are a
+count of *lines in the two current roots*, not a count of deviations, and the crate figure is a figure about a
+**separate repository** — it will move when the crate is bumped, without this tree's history recording it. That
+is exactly why the command is printed beside every number rather than the number being left standing alone.
