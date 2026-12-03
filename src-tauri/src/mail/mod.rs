@@ -1,7 +1,10 @@
 //! Provider-agnostic email domain types, error vocabulary, and provider seam.
 
+pub mod classify;
+pub mod db;
 pub mod error;
 pub mod provider;
+pub mod sanitize;
 pub mod types;
 
 pub use error::MailError;

@@ -1,0 +1,463 @@
+//! Unit tests for `mail.db` (WAL, accounts, messages/FTS5, outbox, links, LRU).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+use crate::mail::db::{MailDb, MailSyncState};
+use crate::mail::types::{
+    AccountSyncStatus, AuthHeaderResult, AuthKind, EmailAddress, MailAccount, MailAttachment,
+    MailIdentity, MailMessage, MailSettings, MailSpaceLink, MailSpaceLinkSource,
+    MailSpaceLinkState, Mailbox, OutboxEntry, OutboxStatus, ProviderKind, SmartCategory,
+    SpaceMailRule,
+};
+
+fn seed_account(db: &MailDb, id: &str) {
+    db.upsert_account(&MailAccount {
+        id: id.into(),
+        provider: ProviderKind::FastmailJmap,
+        auth_kind: AuthKind::OAuth,
+        email: format!("{id}@fastmail.com"),
+        display_name: Some("Test User".into()),
+        jmap_account_id: Some("u100".into()),
+        status: AccountSyncStatus::Idle,
+        last_error: None,
+        last_synced_at: None,
+        credential_backend: "keyring".into(),
+    })
+    .expect("seed account");
+}
+
+fn sample_msg(
+    id: &str,
+    thread_id: &str,
+    received_at: i64,
+    subject: &str,
+    body: &str,
+) -> MailMessage {
+    MailMessage {
+        id: id.into(),
+        account_id: "acc_1".into(),
+        thread_id: thread_id.into(),
+        mailbox_ids: vec!["mb_inbox".into()],
+        from: vec![EmailAddress {
+            name: Some("Alice".into()),
+            email: "alice@example.com".into(),
+        }],
+        to: vec![EmailAddress {
+            name: None,
+            email: "bob@fastmail.com".into(),
+        }],
+        cc: vec![],
+        bcc: vec![],
+        reply_to: vec![],
+        subject: subject.into(),
+        received_at,
+        sent_at: Some(received_at),
+        preview: body.into(),
+        text_body: Some(body.into()),
+        html_body_sanitized: Some(format!("<p>{body}</p>")),
+        has_remote_images: false,
+        is_seen: false,
+        is_flagged: false,
+        is_draft: false,
+        smart_category: SmartCategory::People,
+        auth_results: Some(AuthHeaderResult {
+            spf: Some("pass".into()),
+            dkim: Some("pass".into()),
+            dmarc: Some("pass".into()),
+            raw: Some("spf=pass".into()),
+        }),
+        list_unsubscribe: None,
+        attachments: vec![],
+    }
+}
+
+#[test]
+fn file_backed_db_opens_with_wal_and_foreign_keys() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("nested").join("mail.db");
+    let db = MailDb::open(&path).expect("open mail.db");
+    let conn = db.lock_conn();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("journal_mode");
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .expect("foreign_keys");
+    assert_eq!(mode.to_lowercase(), "wal");
+    assert_eq!(fk, 1);
+    drop(conn);
+
+    let _db2 = MailDb::open(&path).expect("reopen mail.db idempotently");
+}
+
+#[test]
+fn account_identity_sync_state_and_settings_round_trip() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    let acc = MailAccount {
+        id: "acc_1".into(),
+        provider: ProviderKind::FastmailJmap,
+        auth_kind: AuthKind::OAuth,
+        email: "alice@fastmail.com".into(),
+        display_name: Some("Alice".into()),
+        jmap_account_id: Some("u42".into()),
+        status: AccountSyncStatus::Idle,
+        last_error: None,
+        last_synced_at: Some(1_000),
+        credential_backend: "keyring".into(),
+    };
+    db.upsert_account(&acc).expect("upsert account");
+    assert_eq!(db.get_account("acc_1").unwrap(), Some(acc));
+    assert_eq!(db.list_accounts().unwrap().len(), 1);
+
+    db.update_account_status("acc_1", AccountSyncStatus::Error, Some("timeout"), None)
+        .expect("update status");
+    let updated = db.get_account("acc_1").unwrap().unwrap();
+    assert_eq!(updated.status, AccountSyncStatus::Error);
+    assert_eq!(updated.last_error.as_deref(), Some("timeout"));
+    assert_eq!(updated.last_synced_at, Some(1_000));
+
+    let identities = vec![MailIdentity {
+        id: "id_1".into(),
+        account_id: "acc_1".into(),
+        name: "Alice".into(),
+        email: "alice@fastmail.com".into(),
+        reply_to: vec![EmailAddress {
+            name: Some("Alice Reply".into()),
+            email: "reply@fastmail.com".into(),
+        }],
+        text_signature: "-- Alice".into(),
+        html_signature: "<p>Alice</p>".into(),
+        may_delete: false,
+    }];
+    db.replace_identities("acc_1", &identities).unwrap();
+    assert_eq!(db.list_identities("acc_1").unwrap(), identities);
+
+    let sync = MailSyncState {
+        account_id: "acc_1".into(),
+        mailbox_state: "mb_1".into(),
+        thread_state: "th_2".into(),
+        email_state: "em_3".into(),
+        updated_at_ms: 5_000,
+    };
+    db.set_sync_state(&sync).unwrap();
+    assert_eq!(db.get_sync_state("acc_1").unwrap(), Some(sync));
+
+    assert_eq!(db.get_settings().unwrap(), MailSettings::default());
+    let custom = MailSettings {
+        undo_send_secs: 15,
+        translation_model: Some("claude-sonnet".into()),
+        sync_days: 30,
+        max_bootstrap_threads: 200,
+        blob_cache_mb: 128,
+    };
+    db.save_settings(&custom).unwrap();
+    assert_eq!(db.get_settings().unwrap(), custom);
+
+    assert!(db.delete_account("acc_1").unwrap());
+    assert_eq!(db.get_account("acc_1").unwrap(), None);
+    assert_eq!(db.get_sync_state("acc_1").unwrap(), None);
+}
+
+#[test]
+fn mail_sessions_and_blob_lru_eviction() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    db.record_mail_session("sess_sidecar", "acc_1", "t1", "mail_sidecar")
+        .unwrap();
+    db.record_mail_session("sess_handoff", "acc_1", "t1", "space_handoff")
+        .unwrap();
+    assert!(db
+        .record_mail_session("sess_bad", "acc_1", "t1", "unknown")
+        .is_err());
+
+    assert_eq!(
+        db.mail_sidecar_session_ids().unwrap(),
+        HashSet::from(["sess_sidecar".to_string()])
+    );
+    assert_eq!(
+        db.list_mail_sessions(Some("acc_1"), Some("t1"))
+            .unwrap()
+            .len(),
+        2
+    );
+
+    db.touch_blob("acc_1", "b1", Path::new("/cache/b1"), 100, 10)
+        .unwrap();
+    db.touch_blob("acc_1", "b2", Path::new("/cache/b2"), 100, 20)
+        .unwrap();
+    db.touch_blob("acc_1", "b3", Path::new("/cache/b3"), 100, 30)
+        .unwrap();
+    db.touch_blob("acc_1", "b1", Path::new("/cache/b1"), 100, 40)
+        .unwrap();
+
+    let evicted = db.evict_blobs_to_cap(150).unwrap();
+    assert_eq!(
+        evicted,
+        vec![PathBuf::from("/cache/b2"), PathBuf::from("/cache/b3")]
+    );
+    assert!(db.get_blob("acc_1", "b2").unwrap().is_none());
+    assert!(db.get_blob("acc_1", "b3").unwrap().is_none());
+    assert!(db.get_blob("acc_1", "b1").unwrap().is_some());
+}
+
+#[test]
+fn mailbox_crud_and_thread_aggregation_and_fts5_search() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    let mb_inbox = Mailbox {
+        id: "mb_inbox".into(),
+        account_id: "acc_1".into(),
+        name: "Inbox".into(),
+        parent_id: None,
+        role: Some("inbox".into()),
+        sort_order: 1,
+        total_emails: 2,
+        unread_emails: 1,
+        total_threads: 1,
+        unread_threads: 1,
+    };
+    let mb_archive = Mailbox {
+        id: "mb_archive".into(),
+        account_id: "acc_1".into(),
+        name: "Archive".into(),
+        parent_id: None,
+        role: Some("archive".into()),
+        sort_order: 2,
+        total_emails: 0,
+        unread_emails: 0,
+        total_threads: 0,
+        unread_threads: 0,
+    };
+    db.replace_mailboxes("acc_1", &[mb_archive.clone(), mb_inbox])
+        .unwrap();
+    assert_eq!(db.list_mailboxes("acc_1").unwrap()[0].id, "mb_inbox");
+    db.delete_mailboxes("acc_1", &["mb_archive".into()])
+        .unwrap();
+    assert_eq!(db.list_mailboxes("acc_1").unwrap().len(), 1);
+    db.upsert_mailboxes("acc_1", &[mb_archive]).unwrap();
+    assert_eq!(db.list_mailboxes("acc_1").unwrap().len(), 2);
+
+    let mut m1 = sample_msg(
+        "m1",
+        "t1",
+        1000,
+        "Quarterly invoice-42",
+        "Please review Q4 numbers",
+    );
+    m1.is_seen = true;
+    m1.attachments = vec![MailAttachment {
+        blob_id: "blob_pdf".into(),
+        part_id: Some("p1".into()),
+        name: Some("invoice.pdf".into()),
+        mime_type: "application/pdf".into(),
+        size: 1024,
+        cid: None,
+        is_inline: false,
+    }];
+    let mut m2 = sample_msg(
+        "m2",
+        "t1",
+        2000,
+        "Quarterly invoice-42",
+        "Updated total attached",
+    );
+    m2.is_flagged = true;
+    m2.from = vec![EmailAddress {
+        name: Some("Carol".into()),
+        email: "carol@example.com".into(),
+    }];
+    let mut m3 = sample_msg("m3", "t2", 1500, "Weekly Rust digest", "New crate releases");
+    m3.mailbox_ids = vec!["mb_archive".into()];
+    m3.smart_category = SmartCategory::Newsletters;
+
+    db.upsert_messages_and_rebuild_threads("acc_1", &[m1, m2, m3])
+        .unwrap();
+
+    let inbox = db
+        .list_threads("acc_1", Some("mb_inbox"), None, false, 50, 0)
+        .unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].message_count, 2);
+    assert_eq!(inbox[0].unread_count, 1);
+    assert!(inbox[0].is_flagged);
+    assert!(inbox[0].has_attachments);
+    assert_eq!(inbox[0].participants.len(), 2);
+
+    let newsletters = db
+        .list_threads(
+            "acc_1",
+            None,
+            Some(SmartCategory::Newsletters),
+            false,
+            50,
+            0,
+        )
+        .unwrap();
+    assert_eq!(newsletters.len(), 1);
+    assert_eq!(newsletters[0].id, "t2");
+
+    assert!(db
+        .list_threads("acc_1", None, None, true, 50, 0)
+        .unwrap()
+        .is_empty());
+    db.upsert_confirmed_link(&MailSpaceLink {
+        id: "lnk_1".into(),
+        account_id: "acc_1".into(),
+        thread_id: "t1".into(),
+        space_path: "/repo/app".into(),
+        task_id: None,
+        state: MailSpaceLinkState::Confirmed,
+        source: MailSpaceLinkSource::Manual,
+        reason: "pinned".into(),
+        confidence: 1.0,
+        updated_at_ms: 999,
+    })
+    .unwrap();
+    let linked = db.list_threads("acc_1", None, None, true, 50, 0).unwrap();
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].space_links.len(), 1);
+
+    let detail = db.get_thread("acc_1", "t1").unwrap().expect("thread t1");
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(detail.messages[0].attachments.len(), 1);
+
+    let hits = db
+        .search_fts("acc_1", "invoice-42 carol@example.com", 20)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "t1");
+    assert!(db.search_fts("acc_1", "   ", 20).unwrap().is_empty());
+
+    db.destroy_messages("acc_1", &["m2".into()]).unwrap();
+    let after_one = db.get_thread("acc_1", "t1").unwrap().unwrap();
+    assert_eq!(after_one.summary.message_count, 1);
+    assert!(!after_one.summary.is_flagged);
+    assert_eq!(after_one.summary.unread_count, 0);
+
+    db.destroy_messages("acc_1", &["m1".into()]).unwrap();
+    assert!(db.get_thread("acc_1", "t1").unwrap().is_none());
+    assert!(db.search_fts("acc_1", "invoice", 20).unwrap().is_empty());
+}
+
+#[test]
+fn outbox_lifecycle_undo_send_and_due_selection() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    let mk = |id: &str, send_at_ms: i64| OutboxEntry {
+        id: id.into(),
+        account_id: "acc_1".into(),
+        draft_email_id: format!("draft_{id}"),
+        identity_id: "id_1".into(),
+        subject: "Hello".into(),
+        to_summary: "bob@example.com".into(),
+        send_at_ms,
+        status: OutboxStatus::Queued,
+        attempts: 0,
+        last_error: None,
+        created_at_ms: 1000,
+    };
+    db.enqueue_outbox(&mk("o1", 2000)).unwrap();
+    db.enqueue_outbox(&mk("o2", 5000)).unwrap();
+    db.enqueue_outbox(&mk("o3", 3000)).unwrap();
+
+    assert!(db.cancel_outbox("o1").unwrap());
+    assert!(!db.cancel_outbox("o1").unwrap());
+    assert_eq!(
+        db.get_outbox_entry("o1").unwrap().unwrap().status,
+        OutboxStatus::Cancelled
+    );
+
+    let due = db.due_outbox_entries(4000).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, "o3");
+
+    assert!(db.mark_outbox_sending("o3").unwrap());
+    assert!(!db.cancel_outbox("o3").unwrap());
+    assert_eq!(db.get_outbox_entry("o3").unwrap().unwrap().attempts, 1);
+
+    db.mark_outbox_sent("o3").unwrap();
+    assert_eq!(
+        db.get_outbox_entry("o3").unwrap().unwrap().status,
+        OutboxStatus::Sent
+    );
+
+    assert!(db.mark_outbox_sending("o2").unwrap());
+    db.mark_outbox_failed("o2", "503 unavailable").unwrap();
+    let active = db.list_active_outbox(Some("acc_1")).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].status, OutboxStatus::Failed);
+}
+
+#[test]
+fn suggested_links_never_overwrite_confirmed_or_dismissed_and_rules_crud() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    let mut s1 = MailSpaceLink {
+        id: "l1".into(),
+        account_id: "acc_1".into(),
+        thread_id: "t1".into(),
+        space_path: "/repo/a".into(),
+        task_id: None,
+        state: MailSpaceLinkState::Suggested,
+        source: MailSpaceLinkSource::Heuristic,
+        reason: "repo name in subject".into(),
+        confidence: 0.75,
+        updated_at_ms: 1000,
+    };
+    assert!(db.upsert_suggested_link(&s1).unwrap());
+    s1.reason = "stronger match".into();
+    assert!(db.upsert_suggested_link(&s1).unwrap());
+
+    assert!(db
+        .set_link_state("l1", MailSpaceLinkState::Confirmed, 2000)
+        .unwrap());
+    let overwrite = MailSpaceLink {
+        id: "l1_new".into(),
+        reason: "clobbered".into(),
+        ..s1.clone()
+    };
+    assert!(!db.upsert_suggested_link(&overwrite).unwrap());
+    let rows = db.list_links_for_thread("acc_1", "t1").unwrap();
+    assert_eq!(rows[0].state, MailSpaceLinkState::Confirmed);
+    assert_eq!(rows[0].reason, "stronger match");
+
+    let s2 = MailSpaceLink {
+        id: "l2".into(),
+        thread_id: "t2".into(),
+        ..s1
+    };
+    assert!(db.upsert_suggested_link(&s2).unwrap());
+    assert!(db
+        .set_link_state("l2", MailSpaceLinkState::Dismissed, 2500)
+        .unwrap());
+    assert!(!db.upsert_suggested_link(&s2).unwrap());
+    assert_eq!(db.list_links_for_space("/repo/a", false).unwrap().len(), 1);
+    assert_eq!(db.list_links_for_space("/repo/a", true).unwrap().len(), 2);
+
+    db.upsert_confirmed_link(&MailSpaceLink {
+        task_id: Some("task_99".into()),
+        source: MailSpaceLinkSource::Manual,
+        ..s2
+    })
+    .unwrap();
+    assert_eq!(db.list_links_for_task("task_99").unwrap().len(), 1);
+
+    let rule = SpaceMailRule {
+        id: "r1".into(),
+        space_path: "/repo/a".into(),
+        pattern_type: "domain".into(),
+        pattern: "fastmail.com".into(),
+        created_at_ms: 1000,
+    };
+    db.save_space_rule(&rule).unwrap();
+    assert_eq!(db.list_space_rules(Some("/repo/a")).unwrap(), vec![rule]);
+    assert!(db.delete_space_rule("r1").unwrap());
+    assert!(!db.delete_space_rule("r1").unwrap());
+}
