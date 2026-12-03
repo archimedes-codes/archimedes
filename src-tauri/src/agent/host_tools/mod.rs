@@ -90,12 +90,24 @@ pub fn host_tool_specs() -> Vec<crate::agent::harness::ToolSpec> {
     specs::specs()
 }
 
-/// Run one host-tool call against the Supervisor's `Db`, answering in the sentence
-/// the frame's error half carries. The body of `router.rs`'s `HostToolCall` arm.
+/// Supervisor-side dependencies threaded into every host-tool executor.
+pub(crate) struct HostToolContext {
+    pub db: std::sync::Arc<crate::storage::Db>,
+    /// Wired from `SessionManager`; consumed by mail host tools.
+    #[allow(dead_code)]
+    pub mail: Option<std::sync::Arc<crate::mail::MailService>>,
+}
+
+/// Run one host-tool call against the Supervisor's [`HostToolContext`], answering
+/// in the sentence the frame's error half carries. The body of `host_dispatch.rs`'s
+/// `dispatch_host_tool_call`.
 ///
 /// Takes the frame's origin session id and the child flag for the reason `exec`'s own
 /// doc gives: a host verb whose subject is the caller takes it from the frame, never
 /// from `params`.
+pub(crate) use exec::run_with_ctx;
+
+#[cfg(test)]
 pub(crate) use exec::run;
 
 /// The desktop-owned Search provider's id — the storage key `specstream_search` reads

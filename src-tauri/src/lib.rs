@@ -208,6 +208,7 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
             // two share a VALUE, not a MEANING.
             .with_diagnostics_dir(app_data_dir.clone())
             .with_subagent_manager(Arc::new(SubagentSessionManager::new()))
+            .with_mail_service(mail_service.clone())
             .with_dead_bound_secs(
                 crate::config::load_settings(&config_dir).subagent_dead_bound_secs,
             );

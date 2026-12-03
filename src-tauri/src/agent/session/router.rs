@@ -6,12 +6,9 @@
 use serde_json::json;
 
 use crate::agent::crashlog::find_crash_log_for_pid;
-use crate::agent::diagnostics;
 use crate::agent::events::RpcEvent;
 use crate::agent::normalize::now_ms;
-use crate::agent::tools::ToolResult;
 use crate::agent::worker::client::WorkerInboundEvent;
-use crate::agent::worker::Inbound;
 
 use super::{CloseKind, ClosedReason, SessionManager, StalledInfo, StopReason, TurnDisposition};
 
@@ -323,150 +320,14 @@ impl SessionManager {
                 tool,
                 params,
             } => {
-                // A HOST TOOL call (ADR 0102 / issue #183 D1): the Worker's `HostTool`
-                // executor framed one call whose SUBSTANCE IS THE DESKTOP'S SQLite, and
-                // the Supervisor computes the answer HERE and never in the Worker —
-                // ADR 0025 makes this process the sole SQLite writer.
-                //
-                // Internal machine call: do NOT call track_modal! The
-                // `FetchRenderRequest` arm above is the shape template and this arm
-                // copies its shape for the same reason — no modal, no UI, the answer
-                // goes back over the wire. "Its shape" is that machine-call /
-                // no-modal / Supervisor-computes-the-answer SHAPE ONLY — explicitly NOT
-                // the render arm's REPLY ADDRESSING, which still falls back to the
-                // delivery id (`unwrap_or(session_id)`) and is exactly what the rule
-                // below forbids.
-                //
-                // A DELIVERY ADDRESS IS NOT A REPLY ADDRESS (ADR 0117 — the rule
-                // survives the frame rename verbatim, and `task_reply_target` is
-                // deliberately VOCABULARY-FREE so it does not have to be rewritten with
-                // it). The comment that used to sit here claimed `handle_for` answers
-                // `None` for a session that is already gone, so a frame that cannot be
-                // delivered is an ordinary miss and the send result may be discarded.
-                // For a LIVE SUBAGENT neither half holds. The pump re-keys a child's
-                // frames to the PARENT's session id — correctly, because a child's UI
-                // renders in the parent's scope (`pump.rs:91-102`) — so
-                // `handle_for(session_id)` here HITS and hands back the PARENT's handle.
-                // The parent's per-Worker pending map has no such `request_id` and
-                // ignores the frame exactly as its contract requires, the child stays
-                // parked on a `oneshot` with no timeout, and the subagent Dead bound is
-                // disarmed while a `tool_call_id` is outstanding — which is the 255m55s
-                // `get_artifact` hang (ADR 0117, and
-                // `docs/research/board-tool-hang-subagent-task-response-misroute.md`).
-                // The REPLY address is therefore the frame's ORIGIN id — the
-                // `session_id` field the request frame has carried since
-                // `fulcrum-harness` 0.6.0, bound here as `origin_id` so it does NOT
-                // shadow `route_event`'s `session_id` (the delivery id, which stays the
-                // UI-scope key it is). Meanwhile a miss is never silently discardable:
-                // every path below that fails to answer records an always-on
-                // `diagnostics` line. Note what the bound does and does NOT cover:
-                // `spawn_host_call` bounds the host CALL, so a verb that is stuck is
-                // answered, but a verb that ran fine and fast and then failed to reach
-                // its Worker is a DELIVERY failure this bound never fires for — that is
-                // made VISIBLE by the `record` sites below, not by the deadline (the
-                // same scope `HOST_CALL_TIMEOUT`'s own doc now states, in
-                // `agent/host_tools/exec/mod.rs`). So a miss is visible, and a wedged verb
-                // is bounded — two different mechanisms, not one.
-                //
-                // THE FRAME VOCABULARY IN THE LINES BELOW IS `host-tool-*`, and that is
-                // not cosmetics. `docs/features/task-board-known-gaps.md` §2 and
-                // `docs/features/subagent-sessions.md` both carry a
-                // `grep -c "diagnostics::record(" router.rs` census; this arm keeps the
-                // SAME FOUR record sites it had as the `TaskRequest` arm and changes
-                // only their words, because a line that says `task-request:` about a
-                // frame that is no longer a task request is a lie in a log a supporter
-                // reads.
-                let db = self.driver.db.clone();
-                let wm = self.worker_manager.get().cloned();
-                // Captured BEFORE the spawn for the SAME reason `db` and `wm` are:
-                // `route_event` takes `&self`, so the spawned future cannot borrow
-                // across the `tokio::spawn` and every value it needs must be owned by
-                // the time the future is built. `is_subagent` still needs no capture
-                // for `task_reply_target` below (that decision is made HERE, not in the
-                // future), but the future needs its own copy — hence `is_sub` — because
-                // `host_tools::run` refuses a child's `mark_done` and only the frame's
-                // own flag can answer that question. `origin_for_exec` is the frame's
-                // ORIGIN id, and it is what `mark_done` takes its SUBJECT from: a host
-                // verb whose subject is the caller reads it off the frame and never out
-                // of `params`, which is untrusted model JSON (ADR 0117's rule, of which
-                // this is the second consequence — the first being `task_reply_target`).
-                let origin_for_exec = origin_id.clone();
-                let is_sub = is_subagent;
-                // Decided BEFORE the spawn, so the early `return` below exits
-                // `route_event` with nothing spawned and nothing left parked on the
-                // Supervisor side (`route_event` returns `()` and this `match evt` is
-                // its entire body, so `return` skips nothing). `is_subagent` is
-                // `route_event`'s second parameter and needs no capture for THIS
-                // decision, which is made here and not in the spawned future — the
-                // future gets its own copy above, because `mark_done`'s child refusal
-                // is decided in there.
-                let reply_target =
-                    match task_reply_target(session_id, is_subagent, origin_id.as_deref()) {
-                        Some(target) => target,
-                        None => {
-                            diagnostics::record(&format!(
-                                "host-tool-call: a Subagent frame for delivery {session_id} \
-                                 carried no origin id, request {request_id} - the answer \
-                                 was dropped"
-                            ));
-                            return;
-                        }
-                    };
-                tokio::spawn(async move {
-                    // The executors answer `Result<ToolResult, String>` and the frame
-                    // carries exactly that, because the crate has no idea what a host
-                    // tool is and so cannot name a host tool's failure KIND. The `String`
-                    // half is `HostToolError`'s `Display` — the model-facing sentence,
-                    // rendered ONCE in `host_tools::run` — and the Worker turns it into
-                    // `ToolResult::fail(message, None)`, which is the shape a refusal had
-                    // when the executors lived in the crate. No behaviour change; the
-                    // kind simply stopped crossing.
-                    let result: Result<ToolResult, String> = match db {
-                        Some(db) => {
-                            crate::agent::host_tools::run(
-                                &db,
-                                origin_for_exec.as_deref(),
-                                is_sub,
-                                &tool,
-                                params,
-                            )
-                            .await
-                        }
-                        None => Err("Supervisor database not available".to_string()),
-                    };
-                    let Some(wm) = wm else {
-                        // The `OnceLock` was never wired — a Worker exists and is
-                        // parked on this answer, and NOTHING can ever deliver it.
-                        diagnostics::record(&format!(
-                            "host-tool-response: no WorkerManager for request {request_id}"
-                        ));
-                        return;
-                    };
-                    let Some(handle) = wm.handle_for(&reply_target) else {
-                        diagnostics::record(&format!(
-                            "host-tool-response: no Worker for session {reply_target}, \
-                             request {request_id} — the answer was dropped"
-                        ));
-                        return;
-                    };
-                    // The one path back to the Worker. An `Err` here means the process
-                    // is already gone (the `exited` watch) and the Worker's Drop guard
-                    // cleans the pending entry — but the answer is still undelivered, and
-                    // a line behind `ARCHIMEDES_DEBUG` cannot answer "why did nothing
-                    // happen" for a user who never set the var (`pump.rs:62-77`), so this
-                    // records rather than swallowing the result. The clone keeps the id
-                    // readable in the line: the frame MOVES it.
-                    let frame = Inbound::HostToolResponse {
-                        request_id: request_id.clone(),
-                        result,
-                    };
-                    if let Err(e) = handle.send_inbound_frame(frame) {
-                        diagnostics::record(&format!(
-                            "host-tool-response: the answer for request {request_id} could \
-                             not be sent: {e}"
-                        ));
-                    }
-                });
+                self.dispatch_host_tool_call(
+                    session_id,
+                    is_subagent,
+                    request_id,
+                    origin_id,
+                    tool,
+                    params,
+                );
             }
             WorkerInboundEvent::Exited(code) => {
                 // (#155, Task 3) The LAST frame this session will ever produce.
@@ -943,38 +804,8 @@ impl SessionManager {
     }
 }
 
-/// Where a host-tool answer must be delivered: the ORIGIN (the Worker that emitted
-/// the frame), never the pump's delivery id. For a Subagent the delivery id is the
-/// PARENT's, and answering it writes a correct `HostToolResponse` into the parent's
-/// stdin, where the parent's per-Worker pending map has no such `request_id` and
-/// ignores it exactly as its contract requires — the child then parks with no
-/// bound. `None` means UNROUTABLE: a child frame with no origin must NOT fall back
-/// (ADR 0117). A main session's delivery id IS its own id, so for a main frame the
-/// delivery id is an identity, not a fallback.
-///
-/// This function is deliberately VOCABULARY-FREE — no parameter names a task, a
-/// board or a tool — and that is what let ADR 0102 / issue #183 replace the
-/// `TaskRequest` arm with the generic `HostToolCall` arm without touching the ADR
-/// 0117 rule at all. Keep it that way: a future host tool reaches this same
-/// function, and the first name that says `task` in here is the first sign the rule
-/// is being re-narrowed to the frame family that prompted it.
-///
-/// A free function and not an inline `match` precisely so all three branches are
-/// unit-testable: the positive "the answer reaches the child" case needs a real
-/// `drives` entry, which only exists in the end-to-end (a child's `WorkerHandle`
-/// is unreachable from a desktop unit test — `dispatch_subagent` is `pub(crate)`
-/// in the crate and `WorkerHandle` exposes no accessor for frames written into a
-/// Worker). What is testable here is the DECISION, and that is what this owns.
-fn task_reply_target(delivery_id: &str, is_subagent: bool, origin: Option<&str>) -> Option<String> {
-    match origin {
-        Some(origin) => Some(origin.to_string()),
-        None if is_subagent => None,
-        None => Some(delivery_id.to_string()),
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex as StdMutex};
@@ -1715,7 +1546,7 @@ mod tests {
     /// ordering rule the `persist.rs` `temp_db` doc records; Linux cannot show
     /// the failure, Windows can). Named because a 4-tuple return trips
     /// `clippy::type_complexity` and this crate runs clippy at 0 warnings.
-    type Harness = (
+    pub(in crate::agent::session) type Harness = (
         crate::test_support::ScratchDir,
         SessionManager,
         Arc<crate::storage::Db>,
@@ -1730,7 +1561,7 @@ mod tests {
     /// the ROUTER's gate alone pre-seeds both rows (`manager_with_rows`), while
     /// a test that wants the row-ensure in the frame — the shape a cold child
     /// really has — seeds only the parent.
-    fn manager_seeded(tag: &str, rows: &[(&str, bool)]) -> Harness {
+    pub(in crate::agent::session) fn manager_seeded(tag: &str, rows: &[(&str, bool)]) -> Harness {
         let dir = crate::test_support::ScratchDir::in_env_temp(tag, "persist");
         let db = Arc::new(crate::storage::Db::open(&dir.join("t.db")).unwrap());
 
@@ -2067,264 +1898,6 @@ mod tests {
         assert_eq!(
             frames[0].1, frame,
             "re-emitted VERBATIM — the frontend contract is unchanged"
-        );
-    }
-
-    // ── The host-tool answer that never arrives (ADR 0117) ───────────────────
-    //
-    // A `HostToolCall` the arm cannot answer used to be SILENT three times over:
-    // no `WorkerManager`, no `handle_for` hit, or a `send_inbound_frame` `Err` —
-    // and the Worker sat parked on a `oneshot` with no timeout, which is how
-    // `get_artifact` hung for 255m55s. What these cases own is the half only
-    // `route_event` can prove: the REPLY ADDRESS, and the always-on
-    // `diagnostics::record` on every non-answering path.
-    //
-    // The OTHER half of that failure class — the deadline on the board CALL —
-    // moved with the code it bounds, to
-    // `agent/host_tools/tests/verbs.rs`. Both of its cases keep their exact names
-    // there (`a_board_call_still_running_at_the_deadline_…` and
-    // `a_board_call_whose_blocking_task_died_…`), so the census sees two MOVES and
-    // no loss.
-
-    /// Restores the global diagnostics target to UNARMED on scope exit — INCLUDING
-    /// on a panicking assertion, which the plain "call `init(None)` last" shape
-    /// does not (`naming.rs`'s `DisableDiagnosticsOnExit`, same reason).
-    struct DisableDiagnosticsOnExit;
-    impl Drop for DisableDiagnosticsOnExit {
-        fn drop(&mut self) {
-            crate::agent::diagnostics::init(None);
-        }
-    }
-
-    /// Read `diagnostics.log` until the line this channel is expected to have
-    /// written lands. Bounded and self-proving: a line that never arrives returns
-    /// `""` and reddens the caller's assertion, so this is a scheduling guard, not a
-    /// sleep that manufactures a pass.
-    ///
-    /// It polls for the EXPECTED line and not merely for a non-empty file, and that
-    /// is load-bearing rather than tidy: `diagnostics`'s target is ONE
-    /// process-global directory, so a sibling test's orphaned task (a `naming.rs`
-    /// pass whose spawned task outlives its own `env_lock` scope) can land its lines
-    /// in this dir BEFORE ours does. A "first non-empty read" helper then returns a
-    /// file that has nothing to do with this test, and the assertions redden for a
-    /// reason that is not a defect.
-    async fn diagnostics_log(log_dir: &std::path::Path, expected: &str) -> String {
-        let path = log_dir.join(crate::agent::diagnostics::FILE_NAME);
-        for _ in 0..500 {
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                if text.contains(expected) {
-                    return text;
-                }
-            }
-            tokio::task::yield_now().await;
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-        std::fs::read_to_string(&path).unwrap_or_default()
-    }
-
-    /// Only the lines THIS arm writes, so a sibling's line in the shared file can
-    /// neither satisfy a positive assertion nor trip a negative one. The prefix is
-    /// the arm's own, `host-tool-response:` — renamed with the frame, because a log
-    /// line that says `task-response:` about a frame that is no longer a task
-    /// request is a lie a supporter reads.
-    fn host_tool_response_lines(content: &str) -> Vec<&str> {
-        content
-            .lines()
-            .filter(|line| line.contains("host-tool-response:"))
-            .collect()
-    }
-
-    /// The `#[allow(clippy::await_holding_lock)]` is INTENTIONAL (`naming.rs`'s
-    /// precedent): the guard holds the process-global diagnostics target for the
-    /// whole test, so a sibling's `diagnostics::init` cannot repoint it between
-    /// the `route_event` and the read.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn an_unanswerable_host_tool_call_records_a_diagnostic_naming_the_request_id() {
-        // The lock is declared FIRST so it outlives both, and `_disable` LAST so it
-        // drops FIRST (locals drop in reverse) — which is the order wanted: the
-        // process-global target is cleared to UNARMED before the dir it names is
-        // removed, so no sibling can resolve a target onto a deleted path.
-        let _lock = crate::test_support::env_lock();
-        let log_dir = crate::test_support::ScratchDir::in_env_temp("router-log-", "log");
-        let _disable = DisableDiagnosticsOnExit;
-        crate::agent::diagnostics::init(Some(log_dir.to_path_buf()));
-
-        // `manager_seeded` never wires `worker_manager` (the `OnceLock` stays
-        // unset), which is exactly the arm's first non-answering path — and one of
-        // the five the ADR enumerates that produce the identical invisible hang.
-        let (_dir, manager, _db, _emitted) =
-            manager_seeded("router-host-tool-call-unanswerable-", &[]);
-        manager.route_event(
-            "sess-orphan",
-            false,
-            WorkerInboundEvent::HostToolCall {
-                request_id: "task-req-42".to_string(),
-                // A MAIN frame with no origin (a stale/foreign Worker binary): it
-                // routes to its delivery id — an identity, not a fallback — and so
-                // reaches the `wm`-missing path this test pins.
-                session_id: None,
-                tool: "get_task".to_string(),
-                params: serde_json::json!({ "task_id": "tsk_absent" }),
-            },
-        );
-
-        let content = diagnostics_log(log_dir.path(), "task-req-42").await;
-        let lines = host_tool_response_lines(&content);
-        assert!(
-            lines.iter().any(|line| line.contains("task-req-42")),
-            "a dropped board answer is recorded in the always-on log, and the \
-             `request_id` is what ties it back to the parked tool call — got \
-             {content:?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("no WorkerManager for request task-req-42")),
-            "the line names WHICH non-answering path fired (here: the unset \
-             `worker_manager` `OnceLock`) — got {content:?}"
-        );
-        // The CONTENT rule (`diagnostics`'s module doc: ids and our own error
-        // sentences only, never user content). The `task_id` inside `params` is an
-        // argument the MODEL sent, so it must not ride along — and note this is now
-        // a stronger pin than it was: the generic frame carries the whole params
-        // OBJECT, so a `record` site that interpolated `params` would leak the
-        // entire document a `write_artifact` call was carrying.
-        assert!(
-            !lines.iter().any(|line| line.contains("tsk_absent")),
-            "no task id, no key, no prompt text at a `record` call site — got \
-             {lines:?}"
-        );
-    }
-
-    // ── The reply address (ADR 0117) ─────────────────────────────────────────
-    //
-    // ADR 0117's rule in one line: **a frame's delivery address is a UI-scope key
-    // and is NEVER a reply address.** The pump re-keys a child's frames to the
-    // PARENT's session id (`pump.rs:91-102`) so the child's UI renders in the
-    // parent's scope; the arm that used that delivery id as the reply address
-    // answered the PARENT's process, the parent's pending map had no such
-    // `request_id` and ignored the frame exactly as its contract requires, and the
-    // child stayed parked on a `oneshot` with no bound — the 255m55s
-    // `get_artifact` hang.
-    //
-    // What these cases own is the DECISION, all three of its branches. They are
-    // deliberately NOT a "the answer reaches the child" proof: a child's
-    // `WorkerHandle` lives only in the crate's private `drives` map (sole writer
-    // `dispatch_subagent`, `pub(crate)`, no desktop-reachable setter) and
-    // `WorkerHandle` exposes no accessor for frames written INTO a Worker
-    // (`send_inbound_frame` pushes to a private `stdin_tx`; `round_trip_count`
-    // counts fetches, not writes), so that positive proof is only writable where a
-    // real `drives` entry exists — Task 5's end-to-end.
-
-    /// The misroute, pinned at the level the bug lived at: the answer goes to the
-    /// ORIGIN (`child-1`), and the value the arm used to use (`parent-1`, the
-    /// pump's delivery id) is not what comes back.
-    ///
-    /// The three `task_reply_target` cases below are the ADR 0117 rule itself, and
-    /// they are UNCHANGED by the frame rename — the function takes a delivery id, a
-    /// `is_subagent` flag and an optional origin and knows nothing about tasks. That
-    /// is the sense in which the generic frame is a WIDENING of the rule rather than
-    /// a replacement of it: the same three branches now govern every host tool.
-    #[test]
-    fn a_subagents_host_tool_call_is_answered_at_its_origin_and_not_its_delivery_id() {
-        assert_eq!(
-            task_reply_target("parent-1", true, Some("child-1")),
-            Some("child-1".to_string()),
-            "a Subagent's board answer must be addressed to the Worker that ASKED \
-             for it; `parent-1` is the pump's UI-scope key and answering it is the \
-             hang ADR 0117 records"
-        );
-    }
-
-    /// THE ADR 0117 PIN. A child frame whose origin is absent is UNROUTABLE and
-    /// must NOT fall back to the delivery id — a fallback here is precisely the
-    /// misroute, wearing the costume of a defensive default. This test reddens the
-    /// instant anyone writes one.
-    #[test]
-    fn a_subagent_frame_with_no_origin_is_never_routed_to_the_delivery_id() {
-        assert!(
-            task_reply_target("parent-1", true, None).is_none(),
-            "`None` means UNROUTABLE, not \"use the delivery id\": for a Subagent \
-             the delivery id is the PARENT's, so falling back re-creates the \
-             255m55s hang this whole change exists to kill"
-        );
-    }
-
-    /// The third branch, and the reason the arm is not simply `origin.unwrap()`:
-    /// a MAIN session's delivery id IS its own id, so routing a main frame with no
-    /// origin field to the delivery id is an IDENTITY, not a fallback. (In
-    /// production `None` only happens for a foreign or stale Worker binary — the
-    /// Worker is this same binary re-entered with `--worker`, so the two cannot
-    /// version-skew. The branch is kept because it is what makes the no-fallback
-    /// rule above testable.)
-    #[test]
-    fn a_main_frame_with_no_origin_routes_to_its_delivery_id_because_they_are_the_same_id() {
-        assert_eq!(
-            task_reply_target("main-1", false, None),
-            Some("main-1".to_string()),
-            "for a main frame delivery id == origin id, so this is an identity"
-        );
-    }
-
-    /// The unroutable child is VISIBLE, and the line names the `request_id` so a
-    /// supporter can tie it to the parked tool call. Distinct from
-    /// `an_unanswerable_task_request_records_a_diagnostic_naming_the_request_id`,
-    /// which pins the `worker_manager`-missing path: the `reply_target` decision
-    /// and its `return` happen BEFORE `tokio::spawn`, so this case writes its line
-    /// and never reaches the `wm` / `handle_for` paths at all — nothing is spawned
-    /// and nothing is left parked on the Supervisor side.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn an_unroutable_host_tool_call_records_a_diagnostic_naming_the_request_id() {
-        // Declaration order is load-bearing (same reasoning as the `an_unanswerable_…`
-        // test): `_lock` FIRST so it outlives both, `_disable` LAST so it drops FIRST
-        // (locals drop in reverse) and the process-global target is cleared to
-        // UNARMED before the dir it names is removed.
-        let _lock = crate::test_support::env_lock();
-        let log_dir = crate::test_support::ScratchDir::in_env_temp("router-log-", "log");
-        let _disable = DisableDiagnosticsOnExit;
-        crate::agent::diagnostics::init(Some(log_dir.to_path_buf()));
-
-        // `is_subagent: true` + `session_id: None` — a child frame with no origin.
-        let (_dir, manager, _db, _emitted) =
-            manager_seeded("router-host-tool-call-unroutable-", &[]);
-        manager.route_event(
-            "parent-of-orphan",
-            true,
-            WorkerInboundEvent::HostToolCall {
-                request_id: "task-req-77".to_string(),
-                session_id: None,
-                tool: "get_task".to_string(),
-                params: serde_json::json!({ "task_id": "tsk_absent" }),
-            },
-        );
-
-        let content = diagnostics_log(log_dir.path(), "task-req-77").await;
-        // Scoped to THIS arm's lines: `diagnostics`'s target is one process-global
-        // dir and a sibling test's orphaned spawn can write its own lines into the
-        // armed dir after `env_lock` is released.
-        let lines: Vec<&str> = content
-            .lines()
-            .filter(|line| line.contains("host-tool-call:"))
-            .collect();
-        assert!(
-            lines.iter().any(|line| line.contains("task-req-77")),
-            "an UNROUTABLE board answer is recorded in the always-on log, and the \
-             `request_id` is what ties it back to the parked tool call — got \
-             {content:?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("no origin id") && line.contains("was dropped")),
-            "the line names WHICH path fired (no origin id ⇒ the answer was \
-             dropped), not just that something went wrong — got {lines:?}"
-        );
-        assert!(
-            !lines.iter().any(|line| line.contains("tsk_absent")),
-            "no task id, no key, no prompt text at a `record` call site — got \
-             {lines:?}"
         );
     }
 }
