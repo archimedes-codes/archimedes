@@ -1735,8 +1735,10 @@ export type AgentToolKey =
   | "ls"
   /** The frontmatter key is `read_skill`. */
   | "readSkill"
-  /** The `permission:`-block `ask:` KEY — a verdict-bearing tool key, NOT the
-   *  interactive `ask` TOOL. Different spell, same word. */
+  /** The `permission:`-block `ask:` KEY — the SAME spelling as the advertised
+   *  `ask` tool, not a different word. A whole-tool `ask: deny` removes the
+   *  child's `ask` tool by the advertisement-drop route (no gate verdict —
+   *  `policy_verdict` answers `None`); see ADR 0128. */
   | "ask"
   | "webSearch"
   | "fetchContent"
