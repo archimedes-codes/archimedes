@@ -739,11 +739,15 @@ exclusion §8 tells the verification task to apply. Both figures — the pre-rec
 needs to be able to see it without re-deriving it.
 
 For scale: this exempt pair reads **more anchors than the whole in-scope corpus** (3,562 against 2,633, or
-3,617 against 2,642 counting this file) and holds **more desktop-shaped anchors than the entire in-scope gate**
-(101 against 139, i.e. 73% of it; 117 against 140 on the self-inclusive pair). A reader who folded the two
-directories into one total would report 4,667 anchors and 240 desktop-shaped ones — 4,681 and 257 counting
-this file — and would then be chasing a population that was decided against being chased, for a reason already
-written down. That is ADR 0125 §7's warning wearing a different number.
+3,617 against 2,642 counting this file) and holds **more engine-side anchors than the in-scope corpus does**
+(732 against 652, or 757 against 657 counting this file). It holds **fewer** desktop-shaped anchors than the
+in-scope gate — **101 against 139, i.e. 73 % of it** (117 against 140 on the self-inclusive pair) — so the
+exemption's size argument rests on the anchors and engine-side figures and **not** on the gate class, and a
+reader who took the 101 for "more than the gate" should correct that reading here rather than trust it. A
+reader who folded the two directories into one total would report **6,195** anchors and **240** desktop-shaped
+ones — **6,259** and **257** counting this file — and would then be chasing a population that was decided
+against being chased, for a reason already written down. That is ADR 0125 §7's warning wearing a different
+number.
 
 ## 8. Sequencing note for the verification task
 
@@ -1048,21 +1052,36 @@ already resolves against the filesystem.
 
 ## 11. Post-ship review corrections (2026-12-03)
 
-Three defects found by re-measuring this branch's own output after the six tasks closed. All three are
-prose this branch wrote, so none is shipped text and no append-only rule or ADR 0125 carve-out applies.
+Five defects found by re-measuring this branch's own output after the six tasks closed — two passes of review,
+three in the first round and two arithmetic findings in the second. All five are prose this branch wrote, so
+none is shipped text and no append-only rule or ADR 0125 carve-out applies.
 
 | Site | What was wrong | Verified truth |
 |---|---|---|
 | `AGENTS.md` + §10(f) | Called `src-tauri/src/lib.rs:939` *"the closing brace of an unrelated key-focus test"* | 939 is the `);` closing an `assert!` inside `the_magic_link_resolves_from_inside_a_running_process` (a `/proc/self/exe` test, `#[cfg(target_os = "linux")]`); the brace is 940 and the key-focus cluster starts at 942 |
 | `task-board-known-gaps.md` | This sweep re-anchored `note: None` to `exec/mod.rs`, a file that exists but does not contain it | The only desktop `note: None` is `exec/board.rs:254`, inside `move_task` (§6(a) carries the shape) |
 | The instrument + its fenced copy | `CRATE="$(…)"` clobbered a caller-exported `CRATE`, so the script's own `export CRATE=…` advice could never work | `${CRATE:-$(…)}`; verified both that an exported path now survives an unfetched pin and that the exit-1 refusal still fires with nothing supplied |
+| `0030-file-access-policy.md` (heading + body) | Transposed the shipped pair as **13 numbered / 12 bare-word**, then asserted the relationship between the two figures had *"inverted"*, and that *"none of them is the site the sentence names"* | The shipped text says **12 numbered / 13 bare-word** (and repeats it verbatim in the blockquote). 12 < 13 and the new 25 < 30, so the direction is unchanged — the gap **widened** from one line to five. And `tools/sandbox.rs` **is** still one of the four line-broken sites, which the very next paragraph already said correctly |
+| §7 "For scale" | Two sums were wrong (4,667 and 4,681) and the paragraph claimed the exempt pair holds **more** desktop-shaped anchors than the in-scope gate while quoting 101 against 139 — its own "73 %" refutes the comparison | 3,562 + 2,633 = **6,195**; 3,617 + 2,642 = **6,259**. The exempt pair holds **fewer** desktop-shaped anchors (101 < 139); the defensible size claim is the **engine-side** one, 732 against 652 (757 against 657 self-inclusive), which is what the paragraph now argues |
 
-The third is recorded because **the instrument and its fenced copy in this file are kept byte-identical** —
-that is what "verbatim" claims here — so a fix to one is a fix to both, and the equivalence was re-checked by
-string comparison after the edit, not assumed. The instrument's figures are unchanged by all three edits:
-2,787 anchors read, gate 17, `AGENTS.md` 22 anchors / gate 0.
+The instrument row is recorded separately because **the instrument and its fenced copy in this file are kept
+byte-identical** — that is what "verbatim" claims here — so a fix to one is a fix to both, and the equivalence
+was re-checked by string comparison after the edit, not assumed. The instrument's figures are unchanged by any
+of the five edits: 2,787 anchors read on the pre-merge tree (2,823 after merging `origin/main`, the difference
+being PR #243's own prose), gate 17, `AGENTS.md` 22 anchors / gate 0.
 
 The first two share a mechanism worth naming, because it is the card's own subject: a line was verified and
 the **thing around the line** was not. 939 was looked at, its enclosing test was not. `exec/mod.rs` was
 test-`-f`'d for existence, its contents were not. Both produce an anchor that is *plausible and wrong*, which
 ADR 0125's amendment argues is worse than one that is visibly dead.
+
+The last two share a different mechanism, and it is the same failure one level up: a **figure was transcribed
+instead of derived**. 13/12 was the shipped pair read back in the wrong column, and the word "inverted" was
+then chosen to fit the transposed pair — a conclusion reverse-engineered from a bad number rather than read off
+the tree, which is why it collided with the paragraph three lines below it that had re-derived the sites
+correctly. The two sums were written as prose numerals and never added. Both were caught by a reviewer doing
+arithmetic, not by an instrument, and nothing in the bar can catch their like: **no test reads `docs/`, and a
+sum inside a sentence is not a path anchor**, so it is invisible to the instrument that exists. The mitigation
+for this class is not a better instrument — it is that any figure written into durable prose is produced by a
+command that is printed beside it, which is the rule §7 already states and which these two rows broke about
+themselves.
