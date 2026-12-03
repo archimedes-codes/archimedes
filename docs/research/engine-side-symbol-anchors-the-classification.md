@@ -150,7 +150,7 @@ pasted is `824c026242b4edd72a45d4586bedd9557481d24a9463c2fc6514776d7e139993`.
 # versions, so `fulcrum-harness-*/` silently counts a version this build does not
 # compile.
 #
-# THREE DEFECTS THIS SCRIPT FIXED AFTER A REVIEWER MEASURED THEM. Do not reintroduce:
+# FOUR DEFECTS THIS SCRIPT FIXED AFTER A REVIEWER MEASURED THEM. Do not reintroduce:
 #  1. It used to `cd` to a HARD-CODED repo path, so a child running it from its own
 #     worktree measured `main` instead of its edits. Now it resolves the toplevel from
 #     $PWD and REFUSES if that is not where the caller started.
@@ -161,6 +161,18 @@ pasted is `824c026242b4edd72a45d4586bedd9557481d24a9463c2fc6514776d7e139993`.
 #     documents at :525-533. Now every lookup greps a FILE, never a pipe from printf.
 #  3. `grep -rno` prints no filename prefix for a single file operand, so a per-file
 #     invocation read ZERO anchors and reported the corpus clean. Now -H is explicit.
+#  4. `CRATE="$(ls -d …)"` CLOBBERED a caller-exported `CRATE` to empty when the pin's
+#     artefact was not in the registry, so the escape hatch this script's own error
+#     message prints (`export CRATE=/path/to/fulcrum-harness-<pin>/src`) could never
+#     work — the reader set it, the script discarded it, and the same refusal printed
+#     twice. Measured: exported CRATE + an unfetched pin -> empty; `${CRATE:-$(…)}`
+#     -> honoured. A pin bump with the artefact not yet fetched is the normal trigger.
+#     Verified the refusal still fires with NO CRATE supplied (exit 1), so the fix
+#     cannot turn a blind run green.
+#
+# This list is NOT exhaustive: a fifth fix (an end-anchored line-suffix strip, where
+# `${tok%%:*}` silently truncated a REV-PREFIXED path at its first colon) is documented
+# inline at the classify loop, beside the code it protects.
 #
 # Usage: bash anchors.sh [doc-dir-or-file ...]      # default: the durable corpus
 set -uo pipefail
@@ -181,7 +193,13 @@ if [ ${#DOCSET[@]} -eq 0 ]; then
 fi
 
 PIN="$(awk -F'"' '/^fulcrum-harness = /{print $2; exit}' src-tauri/Cargo.toml)"
-CRATE="$(ls -d "$HOME"/.cargo/registry/src/*/fulcrum-harness-"${PIN}"/src 2>/dev/null | head -1)"
+# `${CRATE:-…}` and NOT a bare assignment: the error below tells the reader to
+# `export CRATE=…` when the pin's artefact is not fetched, and a bare assignment
+# CLOBBERS that export to empty before this test runs, so the documented escape
+# hatch could never work and the reader would see the same refusal twice. A bare
+# `CRATE=` here is the bug; `${CRATE:-…}` honours a caller-supplied path and falls
+# back to the pin lookup. (`${VAR:-…}` is also `-u`-safe, which this script sets.)
+CRATE="${CRATE:-$(ls -d "$HOME"/.cargo/registry/src/*/fulcrum-harness-"${PIN}"/src 2>/dev/null | head -1)}"
 if [ -z "$CRATE" ] || [ ! -d "$CRATE" ]; then
   echo "error: pinned crate src not found (pin reads '$PIN')." >&2
   echo "       Run \`cargo fetch\`, or export CRATE=/path/to/fulcrum-harness-<pin>/src" >&2
@@ -600,6 +618,19 @@ is silent on the rest. A fixer must therefore not read "gate 0 for this file" as
 is right", and must not "fix" a symbol the instrument never examined. Symbol drift on a live path is a real
 and separate population and it is not counted anywhere in this file.
 
+**This limitation is not hypothetical — it is how a fix shipped by this very sweep can be wrong.**
+`docs/features/task-board-known-gaps.md` cited `note: None` at the then-dead `agent/host_tools/exec.rs`; the
+sweep re-anchored it to `src-tauri/src/agent/host_tools/exec/mod.rs`, a file that **exists**, so the token
+left the gate and read as fixed. It was not: the only `note: None` in the desktop is in the sibling
+`exec/board.rs` (inside `move_task`, verified), and `exec/mod.rs` holds none. The re-anchor moved a dead
+pointer onto a live file that does not contain the thing — which is the card's own defect, *a plausible-looking
+anchor that sends a reader to the wrong place*, reproduced by the fix rather than removed by it. The reason no
+gate saw it is twofold: (a) the symbol is never looked up, and the file is a **desktop** path, so the
+crate-side half of the instrument never consults it at all. The lesson for a fixer is narrower than "check
+your work": **after re-anchoring, grep for the symbol inside the file you just named** — existence of the file
+is not evidence the sentence is true. `docs/features/specstream-search-known-gaps.md` names the same
+`exec/mod.rs` and is checked for the symbols it attributes to it (`with_board_deadline`, 3 hits — correct).
+
 **(b) Directory tokens are not extracted.** The extractor needs a trailing `.rs` / `.ts` / `.tsx`, so
 `harness/provider/`, `interactive/`, `worker/manager/` — three of the crate-side re-homing targets the
 2026-10-04 caveat names explicitly — are invisible to it. A doc citing `agent/harness/provider/` as the
@@ -1014,3 +1045,24 @@ acceptance criterion mid-plan.** If it is ever widened it is widened as its own 
 stated first. `AGENTS.md`'s new rule pushes new prose the other way anyway — it tells an author to name the tree
 in the same sentence, and the two spellings that do that (`src/…`, `fulcrum:src/…`) are the ones the classifier
 already resolves against the filesystem.
+
+## 11. Post-ship review corrections (2026-12-03)
+
+Three defects found by re-measuring this branch's own output after the six tasks closed. All three are
+prose this branch wrote, so none is shipped text and no append-only rule or ADR 0125 carve-out applies.
+
+| Site | What was wrong | Verified truth |
+|---|---|---|
+| `AGENTS.md` + §10(f) | Called `src-tauri/src/lib.rs:939` *"the closing brace of an unrelated key-focus test"* | 939 is the `);` closing an `assert!` inside `the_magic_link_resolves_from_inside_a_running_process` (a `/proc/self/exe` test, `#[cfg(target_os = "linux")]`); the brace is 940 and the key-focus cluster starts at 942 |
+| `task-board-known-gaps.md` | This sweep re-anchored `note: None` to `exec/mod.rs`, a file that exists but does not contain it | The only desktop `note: None` is `exec/board.rs:254`, inside `move_task` (§6(a) carries the shape) |
+| The instrument + its fenced copy | `CRATE="$(…)"` clobbered a caller-exported `CRATE`, so the script's own `export CRATE=…` advice could never work | `${CRATE:-$(…)}`; verified both that an exported path now survives an unfetched pin and that the exit-1 refusal still fires with nothing supplied |
+
+The third is recorded because **the instrument and its fenced copy in this file are kept byte-identical** —
+that is what "verbatim" claims here — so a fix to one is a fix to both, and the equivalence was re-checked by
+string comparison after the edit, not assumed. The instrument's figures are unchanged by all three edits:
+2,787 anchors read, gate 17, `AGENTS.md` 22 anchors / gate 0.
+
+The first two share a mechanism worth naming, because it is the card's own subject: a line was verified and
+the **thing around the line** was not. 939 was looked at, its enclosing test was not. `exec/mod.rs` was
+test-`-f`'d for existence, its contents were not. Both produce an anchor that is *plausible and wrong*, which
+ADR 0125's amendment argues is worse than one that is visibly dead.

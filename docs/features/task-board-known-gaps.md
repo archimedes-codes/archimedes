@@ -366,7 +366,7 @@ the effect** — an effect that precedes the routing cannot discriminate the rou
 1. **A model `move_task` never fires a compaction and never runs a launch.** `grep -rn "on_enter =="
    src-tauri/src src` returns **exactly one** hit, and it is `commands/tasks.rs`'s `"compact"` arm —
    the human drag. The `HostToolCall` router arm names no `SessionManager` at all, and the executor
-   answers `note: None` for every move (`src-tauri/src/agent/host_tools/exec/mod.rs`, re-measured 2026-11-25 — one
+   answers `note: None` for every move (`src-tauri/src/agent/host_tools/exec/board.rs`, re-measured 2026-11-25 — one
    `note: None` and it is the move arm's). This is ADR 0092's rule (storage cannot name the
    `SessionManager`) rather than an oversight, but the consequence is worth saying plainly: **a
    model can move a card into a `compact` column and nothing compacts.** The two verbs disagree
