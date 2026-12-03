@@ -1,0 +1,337 @@
+//! Credential persistence: OS keyring first, `0600` JSON file as fallback.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+
+use crate::mail::error::MailError;
+use crate::mail::types::AuthKind;
+
+const KEYRING_SERVICE: &str = "codes.archimedes.mail";
+/// Prefix marking "the keyring itself is unusable here" (vs a per-entry error).
+const KEYRING_UNAVAILABLE: &str = "keyring unavailable: ";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredCredential {
+    pub auth_kind: AuthKind,
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at_ms: Option<i64>,
+    pub client_id: Option<String>,
+    pub token_endpoint: Option<String>,
+    pub revocation_endpoint: Option<String>,
+}
+
+pub trait SecretStore: Send + Sync {
+    fn backend_name(&self) -> &'static str;
+    fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError>;
+    fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError>;
+    fn delete(&self, account_id: &str) -> Result<(), MailError>;
+}
+
+fn storage<E: std::fmt::Display>(e: E) -> MailError {
+    MailError::Storage(e.to_string())
+}
+
+// ── OS keyring ──────────────────────────────────────────────────────────
+
+pub struct KeyringSecretStore;
+
+impl KeyringSecretStore {
+    fn entry(account_id: &str) -> Result<keyring::Entry, MailError> {
+        keyring::Entry::new(KEYRING_SERVICE, account_id).map_err(map_keyring)
+    }
+}
+
+fn map_keyring(e: keyring::Error) -> MailError {
+    match e {
+        keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_) => {
+            MailError::Storage(format!("{KEYRING_UNAVAILABLE}{e}"))
+        }
+        other => storage(other),
+    }
+}
+
+impl SecretStore for KeyringSecretStore {
+    fn backend_name(&self) -> &'static str {
+        "os-keyring"
+    }
+
+    fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
+        match Self::entry(account_id)?.get_password() {
+            Ok(json) => serde_json::from_str(&json).map(Some).map_err(storage),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(map_keyring(e)),
+        }
+    }
+
+    fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
+        let json = serde_json::to_string(cred).map_err(storage)?;
+        Self::entry(account_id)?
+            .set_password(&json)
+            .map_err(map_keyring)
+    }
+
+    fn delete(&self, account_id: &str) -> Result<(), MailError> {
+        match Self::entry(account_id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(map_keyring(e)),
+        }
+    }
+}
+
+// ── 0600 file ───────────────────────────────────────────────────────────
+
+pub struct FileSecretStore {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl FileSecretStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            lock: Mutex::new(()),
+        }
+    }
+
+    /// `<data_dir>/archimedes/email-auth.json`.
+    pub fn default_path() -> Result<PathBuf, MailError> {
+        dirs::data_dir()
+            .map(|d| d.join("archimedes").join("email-auth.json"))
+            .ok_or_else(|| MailError::Storage("no data directory".into()))
+    }
+
+    fn read_map(&self) -> Result<BTreeMap<String, StoredCredential>, MailError> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(s) if s.trim().is_empty() => Ok(BTreeMap::new()),
+            Ok(s) => serde_json::from_str(&s).map_err(storage),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(MailError::Io(e.to_string())),
+        }
+    }
+
+    fn write_map(&self, map: &BTreeMap<String, StoredCredential>) -> Result<(), MailError> {
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(dir).map_err(|e| MailError::Io(e.to_string()))?;
+        let tmp = dir.join(format!(".email-auth.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(map).map_err(storage)?;
+        write_private(&tmp, &json).map_err(|e| MailError::Io(e.to_string()))?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            MailError::Io(e.to_string())
+        })
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+impl SecretStore for FileSecretStore {
+    fn backend_name(&self) -> &'static str {
+        "file-0600"
+    }
+
+    fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(self.read_map()?.remove(account_id))
+    }
+
+    fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut map = self.read_map()?;
+        map.insert(account_id.to_string(), cred.clone());
+        self.write_map(&map)
+    }
+
+    fn delete(&self, account_id: &str) -> Result<(), MailError> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut map = self.read_map()?;
+        if map.remove(account_id).is_some() {
+            self.write_map(&map)?;
+        }
+        Ok(())
+    }
+}
+
+// ── composite ───────────────────────────────────────────────────────────
+
+/// Keyring first; transparently and stickily falls back to the file store when
+/// the keyring reports it is unusable on this machine.
+pub struct CompositeSecretStore {
+    primary: Arc<dyn SecretStore>,
+    fallback: Arc<dyn SecretStore>,
+    use_fallback: AtomicBool,
+}
+
+impl CompositeSecretStore {
+    pub fn new(primary: Arc<dyn SecretStore>, fallback: Arc<dyn SecretStore>) -> Self {
+        Self {
+            primary,
+            fallback,
+            use_fallback: AtomicBool::new(false),
+        }
+    }
+
+    /// The production wiring: OS keyring, then `email-auth.json`.
+    pub fn system() -> Result<Self, MailError> {
+        Ok(Self::new(
+            Arc::new(KeyringSecretStore),
+            Arc::new(FileSecretStore::new(FileSecretStore::default_path()?)),
+        ))
+    }
+
+    fn run<T>(
+        &self,
+        op: impl Fn(&dyn SecretStore) -> Result<T, MailError>,
+    ) -> Result<T, MailError> {
+        if !self.use_fallback.load(Ordering::SeqCst) {
+            match op(self.primary.as_ref()) {
+                Err(MailError::Storage(m)) if m.starts_with(KEYRING_UNAVAILABLE) => {
+                    self.use_fallback.store(true, Ordering::SeqCst);
+                }
+                other => return other,
+            }
+        }
+        op(self.fallback.as_ref())
+    }
+}
+
+impl SecretStore for CompositeSecretStore {
+    fn backend_name(&self) -> &'static str {
+        if self.use_fallback.load(Ordering::SeqCst) {
+            self.fallback.backend_name()
+        } else {
+            self.primary.backend_name()
+        }
+    }
+
+    fn get(&self, account_id: &str) -> Result<Option<StoredCredential>, MailError> {
+        self.run(|s| s.get(account_id))
+    }
+
+    fn set(&self, account_id: &str, cred: &StoredCredential) -> Result<(), MailError> {
+        self.run(|s| s.set(account_id, cred))
+    }
+
+    fn delete(&self, account_id: &str) -> Result<(), MailError> {
+        self.run(|s| s.delete(account_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cred(tok: &str) -> StoredCredential {
+        StoredCredential {
+            auth_kind: AuthKind::OAuth,
+            access_token: tok.into(),
+            refresh_token: Some("r".into()),
+            expires_at_ms: Some(42),
+            client_id: Some("cid".into()),
+            token_endpoint: Some("https://t".into()),
+            revocation_endpoint: None,
+        }
+    }
+
+    struct BrokenKeyring;
+    impl SecretStore for BrokenKeyring {
+        fn backend_name(&self) -> &'static str {
+            "os-keyring"
+        }
+        fn get(&self, _: &str) -> Result<Option<StoredCredential>, MailError> {
+            Err(MailError::Storage(format!("{KEYRING_UNAVAILABLE}no dbus")))
+        }
+        fn set(&self, _: &str, _: &StoredCredential) -> Result<(), MailError> {
+            self.get("").map(|_| ())
+        }
+        fn delete(&self, _: &str) -> Result<(), MailError> {
+            self.get("").map(|_| ())
+        }
+    }
+
+    #[test]
+    fn file_store_round_trips_deletes_and_keeps_other_accounts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = FileSecretStore::new(dir.path().join("nested").join("email-auth.json"));
+        assert_eq!(store.get("a").unwrap(), None);
+        store.set("a", &cred("one")).unwrap();
+        store.set("b", &cred("two")).unwrap();
+        assert_eq!(store.get("a").unwrap(), Some(cred("one")));
+        store.delete("a").unwrap();
+        assert_eq!(store.get("a").unwrap(), None);
+        assert_eq!(store.get("b").unwrap(), Some(cred("two")));
+        store.delete("missing").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_enforces_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("email-auth.json");
+        let store = FileSecretStore::new(path.clone());
+        store.set("a", &cred("one")).unwrap();
+        store.set("a", &cred("two")).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(leftovers, 1, "temp file must be renamed away");
+    }
+
+    #[test]
+    fn composite_falls_back_to_file_when_keyring_unavailable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(FileSecretStore::new(dir.path().join("email-auth.json")));
+        let store = CompositeSecretStore::new(Arc::new(BrokenKeyring), file.clone());
+        assert_eq!(store.backend_name(), "os-keyring");
+        store.set("a", &cred("one")).unwrap();
+        assert_eq!(store.backend_name(), "file-0600");
+        assert_eq!(store.get("a").unwrap(), Some(cred("one")));
+        assert_eq!(file.get("a").unwrap(), Some(cred("one")));
+    }
+
+    #[test]
+    fn composite_keeps_primary_on_non_availability_errors() {
+        struct Failing;
+        impl SecretStore for Failing {
+            fn backend_name(&self) -> &'static str {
+                "os-keyring"
+            }
+            fn get(&self, _: &str) -> Result<Option<StoredCredential>, MailError> {
+                Err(MailError::Storage("corrupt".into()))
+            }
+            fn set(&self, _: &str, _: &StoredCredential) -> Result<(), MailError> {
+                Ok(())
+            }
+            fn delete(&self, _: &str) -> Result<(), MailError> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = Arc::new(FileSecretStore::new(dir.path().join("e.json")));
+        let store = CompositeSecretStore::new(Arc::new(Failing), file);
+        assert!(store.get("a").is_err());
+        assert_eq!(store.backend_name(), "os-keyring");
+    }
+}
