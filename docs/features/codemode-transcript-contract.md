@@ -4,13 +4,18 @@ last-verified: 2026-11-02
 verified-by: >-
   every claim below re-read against THIS tree on PR #151 (at that branch's pre-squash commit,
   which this branch's squash merge orphans — cite the PR number, per ADR 0125 §2) — the producer
-  (`agent/harness/loop/codemode.rs`: `NestedRow`, `NestedStatus`, `RowBook`, `Bridge::emit_live`,
+  (`src/harness/loop/codemode.rs`: `NestedRow`, `NestedStatus`, `RowBook`, `Bridge::emit_live`,
   `Bridge::drain_after_script`, `ORPHAN_DRAIN`, and the `tests/codemode.rs` frame assertions), the
-  pipeline (`agent/normalize.rs`'s `tool_execution_update` / `toolcall_delta` arms, `TurnState`,
+  pipeline (`src/normalize.rs`'s `tool_execution_update` / `toolcall_delta` arms, `TurnState`,
   `merge_json`, `compute_display_rows`, and `harness/loop/emit.rs`'s `EmitPipeline::run`), the
   consumer (`src/lib/transcript/reducer.ts`'s `tool_call_update` arm, `src/components/CodemodeCard.tsx`),
   and the two pins on either side of the boundary (`codemode.rs`'s
   `the_nested_row_serializes_the_frozen_element_shape`, `src/components/CodemodeCard.test.tsx`).
+  The engine-side files named above are spelled `src/…` rooted at the `fulcrum-harness` crate's own
+  source root (`src-tauri/Cargo.toml` names the pinned version): they were desktop paths at the
+  commit this stamp was written against and moved into the crate with the engine extraction, so
+  "THIS tree" reads as "the tree this project compiles against", crate included — this checkout's
+  own `src/` holds no plain Rust source files at all.
   Line numbers are from that commit. **No `cargo` was run for this record** — the Rust tests named
   here are named as the pins that exist, not as tests observed passing.
 ---
@@ -53,8 +58,7 @@ rather than a `json!` literal precisely so a key cannot drift from the contract 
 contract is pinned **twice**, on opposite sides of the process boundary:
 
 - **Rust:** `the_nested_row_serializes_the_frozen_element_shape`
-  (`src-tauri/src/agent/harness/loop/tests/codemode.rs`, in the `#[cfg(test)] mod tests` of
-  `agent/harness/loop/codemode.rs`) asserts each of the seven keys AND asserts the sorted key list
+  (`src/harness/loop/codemode.rs`, in its own `#[cfg(test)] mod tests`) asserts each of the seven keys AND asserts the sorted key list
   is exactly those seven — "exactly the seven frozen keys, no more".
 - **TypeScript:** the `NestedCall` type + the `nested()` fixture in
   `src/components/CodemodeCard.test.tsx`, whose `parentResult()` / `liveResult()` builders are the
@@ -177,8 +181,8 @@ open question rather than a solved one.
 
 The absence above is about the ARRAY, not its elements. Each row's `text` is the joined text blocks
 of one real `ToolResult`, so a row can be no larger than the tool that produced it was ever allowed
-to be: `bash` output is capped at `MAX_OUTPUT_BYTES` (100 KiB, `agent/tools/exec/bash.rs:27`,
+to be: `bash` output is capped at `MAX_OUTPUT_BYTES` (100 KiB, `src/tools/exec/bash.rs:27`,
 overflow drained and flagged `truncated: true`) and `read` is capped at `MAX_READ_LINES` (2000
-lines, `agent/tools/exec/fs_tools.rs:10`). `details` is the tool's own `details`. So per-row size
+lines, `src/tools/exec/fs_tools.rs:10`). `details` is the tool's own `details`. So per-row size
 inherits the upstream bound while the array length inherits no bound at all — which is exactly why
 §6 is about the count and not the content.
