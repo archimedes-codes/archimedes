@@ -61,6 +61,7 @@ use crate::types::{ContextUsage, SessionInfo};
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
 mod host_dispatch;
+mod mail_session;
 mod naming;
 // The subagent parent link: the ONE place the DESKTOP writes
 // `sessions.parent_session_id`. A child's row is created inside the crate, so
@@ -68,6 +69,7 @@ mod naming;
 // only place that holds both ids. The verb it calls is `db/parent_link.rs`.
 mod parent_link;
 mod router;
+mod single_turn;
 
 pub use builder::SessionManagerBuilder;
 
@@ -366,6 +368,27 @@ struct LiveWorkerSession {
     /// `TurnDisposition` for why the enum is the load-bearing half.
     disposition: Arc<StdMutex<Option<TurnDisposition>>>,
     pending_modal_ids: StdMutex<HashSet<String>>,
+}
+
+/// Per-start overrides allowing isolated Mail Sessions (ADR 0130) to reuse
+/// `establish_worker_session` with a custom system prompt, narrowed tool
+/// allowlist, disabled subagents, and zero Space registration.
+struct SessionStartOverrides {
+    system_prompt: Option<String>,
+    enabled_tools: Option<Vec<String>>,
+    subagent_enabled: bool,
+    skip_upsert_space: bool,
+}
+
+impl SessionStartOverrides {
+    fn default_main() -> Self {
+        Self {
+            system_prompt: None,
+            enabled_tools: None,
+            subagent_enabled: true,
+            skip_upsert_space: false,
+        }
+    }
 }
 
 /// The resume context (the `establish_worker_session` `resume` parameter —
@@ -864,6 +887,11 @@ impl SessionManager {
         self.mail_service.get().cloned()
     }
 
+    /// Late-wire the desktop's [`crate::mail::MailService`] onto this manager.
+    pub fn attach_mail_service(&self, mail: Arc<crate::mail::MailService>) {
+        let _ = self.mail_service.set(mail);
+    }
+
     // ── The per-session state accessors (finding 13's lock discipline) ─────
     // ONE map, ONE lock: every accessor takes the `sessions` lock, hands the
     // caller the row (or its slice) and RELEASES the lock before returning —
@@ -1292,7 +1320,7 @@ impl SessionManager {
     }
 
     /// Record a session in the persistence layer (no-op without a database).
-    fn record_session(&self, info: &SessionInfo) {
+    fn record_session(&self, info: &SessionInfo, skip_upsert_space: bool) {
         if let Some(db) = &self.driver.db {
             let _ = db.record_session(info);
             // (settings) A start/resume updates or creates the space row
@@ -1302,10 +1330,12 @@ impl SessionManager {
             // `default_trust_new_spaces` (the sync `load_settings` —
             // `record_session` is sync); the CONFLICT branch never touches
             // an existing row's flag (no retroactive trust).
-            let _ = db.upsert_space(
-                &info.cwd.display().to_string(),
-                load_settings(&self.config_dir).default_trust_new_spaces,
-            );
+            if !skip_upsert_space {
+                let _ = db.upsert_space(
+                    &info.cwd.display().to_string(),
+                    load_settings(&self.config_dir).default_trust_new_spaces,
+                );
+            }
         }
     }
 
@@ -1351,21 +1381,25 @@ impl SessionManager {
         cwd: PathBuf,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
-        self.establish_worker_session(cwd, None, sink).await
+        self.establish_worker_session(cwd, None, SessionStartOverrides::default_main(), sink)
+            .await
     }
 
-    /// A RESUME (ADR 0025): the `native_messages` re-read (the
-    /// `SessionStore::load_messages` path — moved from harness to Supervisor) +
-    /// the `StartEnv { mode: Resume, transcript: Some(…) }` + `attach` (a fresh
-    /// Worker + re-hydrate — a `stalled` session's resume is this same path). The
-    /// model comes from the stored `capabilities.model` (a stale / unknown key
-    /// falls back to the resolution chain); the thinking level from the stored
-    /// `thinkingLevel` (the resolution chain (remembered → stored → settings)
-    /// resolves in `establish_worker_session`, after the model metadata refresh).
     async fn resume_native_session(
         &self,
         session_id: &str,
         cwd: PathBuf,
+        sink: &Arc<dyn EventSink>,
+    ) -> Result<SessionInfo, SessionError> {
+        self.resume_worker_session(session_id, cwd, SessionStartOverrides::default_main(), sink)
+            .await
+    }
+
+    async fn resume_worker_session(
+        &self,
+        session_id: &str,
+        cwd: PathBuf,
+        overrides: SessionStartOverrides,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
         let db = self.driver.db.clone().ok_or_else(|| {
@@ -1416,6 +1450,7 @@ impl SessionManager {
                 // there is nothing to parse.
                 cost_usd: row.cost_usd,
             }),
+            overrides,
             sink,
         )
         .await
@@ -1434,6 +1469,7 @@ impl SessionManager {
         &self,
         cwd: PathBuf,
         resume: Option<ResumeCtx>,
+        overrides: SessionStartOverrides,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
         // The `WorkerManager` (the late-wire — the `setup_dirs` wiring attached it
@@ -1510,6 +1546,14 @@ impl SessionManager {
         } else {
             None
         };
+        let enabled_tools = overrides.enabled_tools.or_else(|| {
+            if settings.enabled_tools.is_empty() {
+                None
+            } else {
+                Some(settings.enabled_tools.clone())
+            }
+        });
+        let space_trusted = !overrides.skip_upsert_space && db.space_trusted(&cwd).unwrap_or(false);
         let env = StartEnv::from_parts(
             session_id.clone(),
             cwd.display().to_string(),
@@ -1522,15 +1566,11 @@ impl SessionManager {
             model.clone(),
             catalog.clone(),
             thinking_level.clone(),
-            db.space_trusted(&cwd).unwrap_or(false),
-            if settings.enabled_tools.is_empty() {
-                None
-            } else {
-                Some(settings.enabled_tools.clone())
-            },
+            space_trusted,
+            enabled_tools,
             self.config_dir.display().to_string(),
-            true, // `subagent_enabled` (main session — the Worker's `subagent` tool)
-            None, // `system_prompt` (main sessions: the Worker builds the main prompt)
+            overrides.subagent_enabled,
+            overrides.system_prompt,
             // (issue #101) A MAIN session has no `AgentDefinition` at all, so
             // there is no per-agent ruleset to carry — `None` here is CORRECT,
             // not a dropped carry (the status file's finding: no main-session
@@ -1667,7 +1707,7 @@ impl SessionManager {
         // upserts — the `TranscriptPersister`'s `ensure_session_row` is a no-op
         // for a main session; this records it up front) + the `persister`'s
         // `cwd` map (the `ensure_session_row` source).
-        self.record_session(&info);
+        self.record_session(&info, overrides.skip_upsert_space);
         if let Some(p) = self.persister.get() {
             p.set_cwd(&session_id, &cwd.display().to_string());
         }
@@ -1742,10 +1782,21 @@ impl SessionManager {
         // it maps to this family's own `SessionError`, NOT to `HistoryError`: the
         // two commands sit in different files and speak different wires, and the
         // error type is chosen by the WIRE, not by the file (ADR 0063).
-        let rows = tauri::async_runtime::spawn_blocking(move || db.list_sessions(include_archived))
-            .await
-            .map_err(|join| SessionError::Io(join.to_string()))?
-            .map_err(|e| SessionError::Io(e.to_string()))?;
+        let mail_service = self.mail_service.get().cloned();
+        let rows = tauri::async_runtime::spawn_blocking(move || {
+            let mut rows = db.list_sessions(include_archived)?;
+            if let Some(mail) = mail_service {
+                if let Ok(sidecar_ids) = mail.mail_sidecar_session_ids() {
+                    if !sidecar_ids.is_empty() {
+                        rows.retain(|r| !sidecar_ids.contains(&r.id));
+                    }
+                }
+            }
+            Ok::<_, crate::storage::DbError>(rows)
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))?
+        .map_err(|e| SessionError::Io(e.to_string()))?;
         let catalog = self.effective_catalog(None, true).await;
         // NOTE (#155, deliberately NOT this task): `load_settings` is sync file
         // I/O and still runs on the async worker. One read of a small JSON file on

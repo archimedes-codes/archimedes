@@ -1,5 +1,6 @@
 //! Provider-agnostic email domain types, error vocabulary, and provider seam.
 
+pub mod ai_actions;
 pub mod auth;
 pub mod classify;
 pub mod db;

@@ -7,4 +7,5 @@
 //! `commands::mail::messages::<fn>`).
 
 pub mod accounts;
+pub mod ai;
 pub mod messages;

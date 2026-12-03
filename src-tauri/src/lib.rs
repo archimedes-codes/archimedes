@@ -726,6 +726,13 @@ pub fn run() {
             commands::mail::messages::mail_cancel_send,
             commands::mail::messages::mail_list_outbox,
             commands::mail::messages::mail_download_attachment,
+            commands::mail::ai::mail_start_session,
+            commands::mail::ai::mail_resume_session,
+            commands::mail::ai::mail_list_sessions,
+            commands::mail::ai::mail_summarize_thread,
+            commands::mail::ai::mail_translate_message,
+            commands::mail::ai::mail_check_phishing,
+            commands::mail::ai::mail_quick_draft_reply,
         ])
         .setup(|app| {
             // The on-disk dirs are named `archimedes` (NOT the bundle

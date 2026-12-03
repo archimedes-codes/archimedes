@@ -625,7 +625,13 @@ const TAURI_PUBLIC_API = [
   "MailAccountStatusPayload",
   "MailOutboxUpdatedPayload",
   "MailDraftReadyPayload",
-  // Mail Mode Phase 1 command wrappers and event listeners (RUNTIME).
+  // Mail Mode Phase 2 AI wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  "MailSessionRecord",
+  "ThreadSummaryResult",
+  "TranslationResult",
+  "PhishingCheckResult",
+  "QuickDraftResult",
+  // Mail Mode Phase 1 & 2 command wrappers and event listeners (RUNTIME).
   "mailListAccounts",
   "mailListIdentities",
   "mailConnectFastmailOauth",
@@ -644,6 +650,13 @@ const TAURI_PUBLIC_API = [
   "mailCancelSend",
   "mailListOutbox",
   "mailDownloadAttachment",
+  "mailStartSession",
+  "mailResumeSession",
+  "mailListSessions",
+  "mailSummarizeThread",
+  "mailTranslateMessage",
+  "mailCheckPhishing",
+  "mailQuickDraftReply",
   "listenMailSyncUpdated",
   "listenMailAccountStatus",
   "listenMailOutboxUpdated",
@@ -838,7 +851,7 @@ const TAURI_RUNTIME_API = [
   // wrapper is a model-facing tool — D1 is the human surface (see
   // `commands::tasks::tests::artifacts::d1_ships_no_model_facing_artifact_verb`).
   "writeArtifact",
-  // Mail Mode Phase 1 command wrappers and event listeners (RUNTIME).
+  // Mail Mode Phase 1 & 2 command wrappers and event listeners (RUNTIME).
   "mailListAccounts",
   "mailListIdentities",
   "mailConnectFastmailOauth",
@@ -857,6 +870,13 @@ const TAURI_RUNTIME_API = [
   "mailCancelSend",
   "mailListOutbox",
   "mailDownloadAttachment",
+  "mailStartSession",
+  "mailResumeSession",
+  "mailListSessions",
+  "mailSummarizeThread",
+  "mailTranslateMessage",
+  "mailCheckPhishing",
+  "mailQuickDraftReply",
   "listenMailSyncUpdated",
   "listenMailAccountStatus",
   "listenMailOutboxUpdated",

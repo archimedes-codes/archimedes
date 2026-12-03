@@ -253,3 +253,37 @@ export interface MailDraftReadyPayload {
   htmlBody: string | null;
   identityId: string | null;
 }
+
+export interface MailSessionRecord {
+  sessionId: string;
+  accountId: string;
+  threadId: string;
+  kind: "mail_sidecar" | "space_handoff";
+  createdAtMs: number;
+}
+
+export interface ThreadSummaryResult {
+  summary: string;
+  keyPoints: string[];
+  actionItems: string[];
+}
+
+export interface TranslationResult {
+  targetLanguage: string;
+  translatedText: string;
+  modelUsed: string;
+}
+
+export interface PhishingCheckResult {
+  riskLevel: "low" | "medium" | "high";
+  summary: string;
+  signals: string[];
+  spf: string | null;
+  dkim: string | null;
+  dmarc: string | null;
+}
+
+export interface QuickDraftResult {
+  subject: string;
+  textBody: string;
+}

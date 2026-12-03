@@ -324,16 +324,30 @@ pub(crate) fn delete_session_core(
     db.delete_session(session_id)
 }
 
-/// Every non-subagent session's recency as an explicit FIELD (ADR 0075).
+/// Every non-subagent, non-mail-sidecar session's recency as an explicit FIELD (ADR 0075, ADR 0130).
 #[tauri::command]
 pub async fn session_recency(
     state: State<'_, Arc<Db>>,
+    mail: State<'_, Arc<crate::mail::MailService>>,
 ) -> Result<Vec<SessionRecency>, HistoryError> {
-    session_recency_rows(&state).map_err(HistoryError::from)
+    let excluded = mail.mail_sidecar_session_ids().unwrap_or_default();
+    session_recency_rows_filtered(&state, &excluded).map_err(HistoryError::from)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn session_recency_rows(db: &Db) -> Result<Vec<SessionRecency>, DbError> {
     db.session_recency()
+}
+
+pub(crate) fn session_recency_rows_filtered(
+    db: &Db,
+    excluded: &std::collections::HashSet<String>,
+) -> Result<Vec<SessionRecency>, DbError> {
+    let mut rows = db.session_recency()?;
+    if !excluded.is_empty() {
+        rows.retain(|r| !excluded.contains(&r.session_id));
+    }
+    Ok(rows)
 }
 
 /// Rewrite the manual order of the given session ids in ONE transaction.

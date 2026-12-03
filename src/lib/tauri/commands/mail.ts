@@ -7,19 +7,25 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import type { SessionInfo } from "../types";
 import type {
   DownloadedAttachment,
   DraftInput,
   MailAccount,
   MailIdentity,
   MailMutation,
+  MailSessionRecord,
   MailSettings,
   MailThreadDetail,
   MailThreadSummary,
   Mailbox,
   OutboxEntry,
+  PhishingCheckResult,
+  QuickDraftResult,
   SavedDraft,
   SmartCategory,
+  ThreadSummaryResult,
+  TranslationResult,
 } from "../mailTypes";
 
 export async function mailListAccounts(): Promise<MailAccount[]> {
@@ -159,5 +165,75 @@ export async function mailDownloadAttachment(
     accountId,
     blobId,
     name,
+  });
+}
+
+export async function mailStartSession(
+  accountId?: string | null,
+  threadId?: string | null,
+): Promise<SessionInfo> {
+  return invoke<SessionInfo>("mail_start_session", {
+    accountId: accountId ?? null,
+    threadId: threadId ?? null,
+  });
+}
+
+export async function mailResumeSession(
+  sessionId: string,
+): Promise<SessionInfo> {
+  return invoke<SessionInfo>("mail_resume_session", { sessionId });
+}
+
+export async function mailListSessions(
+  accountId?: string | null,
+  threadId?: string | null,
+): Promise<MailSessionRecord[]> {
+  return invoke<MailSessionRecord[]>("mail_list_sessions", {
+    accountId: accountId ?? null,
+    threadId: threadId ?? null,
+  });
+}
+
+export async function mailSummarizeThread(
+  accountId: string,
+  threadId: string,
+): Promise<ThreadSummaryResult> {
+  return invoke<ThreadSummaryResult>("mail_summarize_thread", {
+    accountId,
+    threadId,
+  });
+}
+
+export async function mailTranslateMessage(
+  accountId: string,
+  messageId: string,
+  targetLanguage: string,
+): Promise<TranslationResult> {
+  return invoke<TranslationResult>("mail_translate_message", {
+    accountId,
+    messageId,
+    targetLanguage,
+  });
+}
+
+export async function mailCheckPhishing(
+  accountId: string,
+  messageId: string,
+): Promise<PhishingCheckResult> {
+  return invoke<PhishingCheckResult>("mail_check_phishing", {
+    accountId,
+    messageId,
+  });
+}
+
+export async function mailQuickDraftReply(
+  accountId: string,
+  threadId: string,
+  instruction: string,
+): Promise<QuickDraftResult> {
+  return invoke<QuickDraftResult>("mail_quick_draft_reply", {
+    accountId,
+    threadId,
+    instruction,
   });
 }

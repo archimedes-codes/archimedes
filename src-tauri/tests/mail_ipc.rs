@@ -17,8 +17,13 @@ use tauri::webview::InvokeRequest;
 use tauri::Manager;
 use tempfile::TempDir;
 
-use archimedes_lib::mail::types::{MailAccount, MailSettings, Mailbox, OutboxEntry};
+use archimedes_lib::mail::db::MailSessionRecord;
+use archimedes_lib::mail::types::{
+    AccountSyncStatus, AuthKind, MailAccount, MailSettings, Mailbox, OutboxEntry, ProviderKind,
+};
 use archimedes_lib::mail::MailService;
+use archimedes_lib::storage::Db;
+use archimedes_lib::types::SessionInfo;
 use archimedes_lib::{run_event_callback, setup_dirs_with_factory};
 
 struct TestMailApp {
@@ -62,6 +67,15 @@ fn build_mail_app(use_production_exit: bool) -> TestMailApp {
             archimedes_lib::commands::mail::messages::mail_cancel_send,
             archimedes_lib::commands::mail::messages::mail_list_outbox,
             archimedes_lib::commands::mail::messages::mail_download_attachment,
+            archimedes_lib::commands::mail::ai::mail_start_session,
+            archimedes_lib::commands::mail::ai::mail_resume_session,
+            archimedes_lib::commands::mail::ai::mail_list_sessions,
+            archimedes_lib::commands::mail::ai::mail_summarize_thread,
+            archimedes_lib::commands::mail::ai::mail_translate_message,
+            archimedes_lib::commands::mail::ai::mail_check_phishing,
+            archimedes_lib::commands::mail::ai::mail_quick_draft_reply,
+            archimedes_lib::commands::history::list_sessions,
+            archimedes_lib::commands::history::session_recency,
         ])
         .setup(move |app| {
             setup_dirs_with_factory(app, config_dir.clone(), app_data_dir.clone(), None)
@@ -224,4 +238,130 @@ fn exit_run_event_and_relaunch_teardown_shutdown_mail_service() {
         .build()
         .expect("current-thread runtime")
         .block_on(service.shutdown());
+}
+
+#[tokio::test]
+async fn mail_ai_ipc_surface_and_detached_session_filtering_roundtrip() {
+    let app = build_mail_app(false);
+
+    let initial: Vec<MailSessionRecord> = serde_json::from_value(
+        invoke_ok(
+            &app.webview,
+            "mail_list_sessions",
+            json!({ "accountId": null, "threadId": null }),
+        )
+        .await,
+    )
+    .expect("mail sessions deserialize");
+    assert!(initial.is_empty());
+
+    // Starting a mail session with no connected account returns a structured ADR 0063 error.
+    let start_err = invoke_raw(
+        &app.webview,
+        "mail_start_session",
+        json!({ "accountId": null, "threadId": null }),
+    )
+    .await
+    .expect_err("no account connected must error");
+    assert!(start_err["kind"].as_str().is_some_and(|k| !k.is_empty()));
+    assert!(start_err["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+    // Missing thread/message quick actions return ADR 0063 `not_found`.
+    for (cmd, body) in [
+        (
+            "mail_summarize_thread",
+            json!({ "accountId": "acc_1", "threadId": "missing" }),
+        ),
+        (
+            "mail_translate_message",
+            json!({ "accountId": "acc_1", "messageId": "missing", "targetLanguage": "English" }),
+        ),
+        (
+            "mail_check_phishing",
+            json!({ "accountId": "acc_1", "messageId": "missing" }),
+        ),
+        (
+            "mail_quick_draft_reply",
+            json!({ "accountId": "acc_1", "threadId": "missing", "instruction": "Say thanks" }),
+        ),
+    ] {
+        let err = invoke_raw(&app.webview, cmd, body)
+            .await
+            .expect_err("missing mail item must error");
+        assert_eq!(err["kind"], "not_found", "unexpected kind for `{cmd}`");
+    }
+
+    // Seed one coding session and one mail_sidecar session and verify BOTH list_sessions
+    // and session_recency exclude the mail_sidecar session over IPC (ADR 0130).
+    let db = app.handle.state::<Arc<Db>>().inner().clone();
+    let mail = app.handle.state::<Arc<MailService>>().inner().clone();
+    mail.db()
+        .upsert_account(&MailAccount {
+            id: "acc_1".into(),
+            provider: ProviderKind::FastmailJmap,
+            auth_kind: AuthKind::ApiToken,
+            email: "alice@fastmail.com".into(),
+            display_name: Some("Alice".into()),
+            jmap_account_id: Some("u1".into()),
+            status: AccountSyncStatus::Idle,
+            last_error: None,
+            last_synced_at: None,
+            credential_backend: "file".into(),
+        })
+        .unwrap();
+    for id in ["sess_coding", "sess_mail_sidecar"] {
+        db.record_session(&SessionInfo {
+            session_id: id.into(),
+            cwd: app._dir.path().to_path_buf(),
+            capabilities: json!({ "loadSession": true }),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .unwrap();
+    }
+    mail.db()
+        .record_mail_session("sess_mail_sidecar", "acc_1", "t1", "mail_sidecar")
+        .unwrap();
+
+    let sessions: Vec<SessionInfo> = serde_json::from_value(
+        invoke_ok(
+            &app.webview,
+            "list_sessions",
+            json!({ "includeArchived": true }),
+        )
+        .await,
+    )
+    .expect("list_sessions deserialize");
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["sess_coding"]
+    );
+
+    let recency = invoke_ok(&app.webview, "session_recency", json!({})).await;
+    let recency_ids: Vec<&str> = recency
+        .as_array()
+        .expect("recency array")
+        .iter()
+        .filter_map(|v| v["sessionId"].as_str())
+        .collect();
+    assert_eq!(recency_ids, vec!["sess_coding"]);
+
+    let mail_sessions: Vec<MailSessionRecord> = serde_json::from_value(
+        invoke_ok(
+            &app.webview,
+            "mail_list_sessions",
+            json!({ "accountId": "acc_1", "threadId": "t1" }),
+        )
+        .await,
+    )
+    .expect("mail_list_sessions deserialize");
+    assert_eq!(mail_sessions.len(), 1);
+    assert_eq!(mail_sessions[0].session_id, "sess_mail_sidecar");
 }

@@ -246,6 +246,11 @@ export type {
   MailAccountStatusPayload,
   MailOutboxUpdatedPayload,
   MailDraftReadyPayload,
+  MailSessionRecord,
+  ThreadSummaryResult,
+  TranslationResult,
+  PhishingCheckResult,
+  QuickDraftResult,
 } from "./tauri/mailTypes";
 
 export {
@@ -459,6 +464,13 @@ export {
   mailCancelSend,
   mailListOutbox,
   mailDownloadAttachment,
+  mailStartSession,
+  mailResumeSession,
+  mailListSessions,
+  mailSummarizeThread,
+  mailTranslateMessage,
+  mailCheckPhishing,
+  mailQuickDraftReply,
 } from "./tauri/commands/mail";
 
 export {
