@@ -8,7 +8,7 @@
 1586	src-tauri/src/agent/session/mod.rs
 1369	src/store/sessions.ts
 1307	src-tauri/src/agent/session/router.rs
-1283	src-tauri/src/config.rs
+1285	src-tauri/src/config.rs
 1206	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
 1086	src-tauri/src/agent/errors.rs

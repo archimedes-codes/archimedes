@@ -1,0 +1,184 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+import GeneralSection from "./GeneralSection";
+import type { AppSettings } from "@/lib/tauri";
+import { makeSettings } from "@/test/fixtures/settings";
+
+/**
+ * `GeneralSection` is a presentational component: every piece of state stays in
+ * `SettingsPage`, and the section talks to it through `onSave`, the immediate-save
+ * patch. So the unit test renders the section with a settings document and a spy,
+ * and asserts (a) each control RENDERS from the stored value and (b) each
+ * interaction emits exactly the patch it should.
+ *
+ * The Mail Mode rows are the reason this file exists — they had no coverage at all
+ * (`GeneralSection` had no test file, and `SettingsPage.test.tsx` is the tree's
+ * largest `.tsx`, so ADR 0113's ratchet prefers a per-subject sibling over growing
+ * it). The rows the page already pins elsewhere (the `#` mention, session naming,
+ * attention alerts) are NOT re-tested here; only the row ORDER is, because that is
+ * this component's own layout claim.
+ */
+
+const renderSection = (settings: Partial<AppSettings> = {}) => {
+  const onSave = vi.fn();
+  render(
+    <GeneralSection
+      settings={makeSettings(settings)}
+      models={[]}
+      tools={[]}
+      onSave={onSave}
+      onToggleTool={vi.fn()}
+    />,
+  );
+  return onSave;
+};
+
+// Every case above calls `render`; without this the DOM accumulates and the
+// second case's `getByRole` would match two controls.
+afterEach(() => {
+  cleanup();
+});
+
+describe("GeneralSection — the Mail Mode toggle", () => {
+  it("renders ON from the default document (Mail Mode shipped with the button on)", () => {
+    renderSection();
+    expect(
+      screen
+        .getByRole("switch", { name: "Show Mail in the mode switcher" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("renders OFF when the stored document says so", () => {
+    renderSection({ mailModeEnabled: false });
+    expect(
+      screen
+        .getByRole("switch", { name: "Show Mail in the mode switcher" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("emits only the flag when flipped", () => {
+    const onSave = renderSection();
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Show Mail in the mode switcher" }),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ mailModeEnabled: false });
+  });
+
+  it("says the data is untouched, because 'turn off Mail' reads like 'delete Mail'", () => {
+    renderSection();
+    const toggle = screen.getByRole("switch", {
+      name: "Show Mail in the mode switcher",
+    });
+    const row = toggle.closest(".border-t");
+    expect(row).toBeTruthy();
+    const text = row!.textContent ?? "";
+    expect(text).toContain("untouched");
+    expect(text).toContain("hides the button");
+  });
+});
+
+describe("GeneralSection — the Primary mode select", () => {
+  it("shows the stored mode and offers exactly Spaces and Mail", () => {
+    renderSection();
+    const trigger = screen.getByRole("combobox", { name: "Primary mode" });
+    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
+      "Spaces",
+    );
+    fireEvent.click(trigger);
+    expect(
+      screen.getAllByRole("option").map((o) => o.textContent ?? ""),
+    ).toEqual(["Spaces", "Mail"]);
+  });
+
+  it("shows Mail when Mail is the stored primary", () => {
+    renderSection({ primaryMode: "mail" });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Primary mode" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Mail");
+  });
+
+  it("emits the chosen mode", () => {
+    const onSave = renderSection();
+    fireEvent.click(screen.getByRole("combobox", { name: "Primary mode" }));
+    fireEvent.click(screen.getByRole("option", { name: "Mail" }));
+    expect(onSave).toHaveBeenCalledWith({ primaryMode: "mail" });
+  });
+
+  it("is ABSENT when Mail is disabled — one mode left is not a choice", () => {
+    // And its absence must not silently reset anything: the stored value survives
+    // because hiding the row never emits a patch.
+    const onSave = renderSection({ mailModeEnabled: false });
+    expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("keeps a stored primaryMode while Mail is hidden, so re-enabling restores the choice", () => {
+    // The reachable round trip: pick Mail as primary, then hide Mail. The section
+    // reads `primaryMode` straight from the document, so re-enabling re-renders
+    // MAIL-first rather than silently resetting the person to Spaces.
+    const onSave = renderSection({ mailModeEnabled: false, primaryMode: "mail" });
+    expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
+    // Hiding the row emitted nothing, which is what preserves the value.
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("renders a stored mode outside the two as Spaces, not an empty select", () => {
+    // The no-clamping rule: the backend reads `primaryMode` VERBATIM, so a
+    // hand-edited value reaches the UI. Anything but exactly "mail" behaves as
+    // Spaces (the direction `modeForLaunch` takes), and the control must show
+    // what the app will DO rather than Radix's empty placeholder.
+    renderSection({
+      primaryMode: "Spaces" as AppSettings["primaryMode"],
+    });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Primary mode" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Spaces");
+  });
+});
+
+describe("GeneralSection — the Mail rows' position", () => {
+  const rowIndex = (label: string): number => {
+    const rows = document.querySelectorAll(".border-t");
+    return [...rows].findIndex((r) =>
+      [...r.querySelectorAll("div")].some((d) => d.textContent === label),
+    );
+  };
+
+  it("sits below the alert rows and above the enabled-tools list", () => {
+    renderSection();
+    expect(rowIndex("Delay before alerting")).toBeGreaterThanOrEqual(0);
+    expect(rowIndex("Delay before alerting")).toBeLessThan(
+      rowIndex("Show Mail in the mode switcher"),
+    );
+    expect(rowIndex("Show Mail in the mode switcher")).toBeLessThan(
+      rowIndex("Primary mode"),
+    );
+    expect(rowIndex("Primary mode")).toBeLessThan(rowIndex("Enabled tools"));
+  });
+});
+
+describe("GeneralSection — the settings-absent case", () => {
+  it("renders nothing while the document is still loading", () => {
+    // `settings === null` is the loading state; the section must not render
+    // controls wired to `undefined` values.
+    const { container } = render(
+      <GeneralSection
+        settings={null}
+        models={[]}
+        tools={[]}
+        onSave={vi.fn()}
+        onToggleTool={vi.fn()}
+      />,
+    );
+    // `innerHTML`, not a jest-dom matcher — this repo's vitest setup carries none.
+    expect(container.innerHTML).toBe("");
+  });
+});

@@ -63,6 +63,8 @@ const mockSettings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  mailModeEnabled: true,
+  primaryMode: "spaces",
 };
 
 describe("WebSearchSection", () => {

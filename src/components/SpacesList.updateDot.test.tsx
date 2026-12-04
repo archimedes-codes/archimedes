@@ -21,6 +21,8 @@ const renderSwitcher = () =>
     <ModeSwitcher
       mode="spaces"
       currentView="workspace"
+      primaryMode="spaces"
+      mailEnabled
       onSelectSpaces={vi.fn()}
       onSelectMail={vi.fn()}
       onToggleSettings={vi.fn()}

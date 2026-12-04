@@ -65,6 +65,13 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 
+/// The serde missing-field default for `primary_mode`: `"spaces"`. A named
+/// function for the same reason as `default_theme` — `#[serde(default)]` on a
+/// `String` would mean the EMPTY string, which is neither mode.
+fn default_primary_mode() -> String {
+    "spaces".to_string()
+}
+
 /// The serde missing-field default for a `true`-by-default bool (the shape of
 /// `default_theme` / `default_font_size`: a non-`false` default needs a
 /// named function, `#[serde(default)]` alone would mean `false`).
@@ -262,6 +269,34 @@ pub struct Settings {
     /// `session_naming_reasoning` precedent).
     #[serde(default = "default_subagent_dead_bound_secs")]
     pub subagent_dead_bound_secs: u64,
+    /// Whether the **Mail** segment is offered in the bottom-left mode
+    /// switcher. `#[serde(default = "default_true")]` — Mail Mode shipped in this
+    /// release, so an install that predates THIS key already shows the segment,
+    /// and a plain `#[serde(default)]` would read the same file as `false` and
+    /// hide a feature the person is using on an upgrade they did not ask for
+    /// (the `session_naming_enabled` / `attention_alerts_enabled` shape).
+    ///
+    /// This is the ONE gate on entering Mail Mode: with it off the segment is
+    /// not rendered, `App`'s launch-mode effect can never select it, and
+    /// `openThreadFromDeepLink` refuses a **Space**-to-**Mail** thread handoff.
+    /// Mail data and the account itself are untouched — re-enabling restores
+    /// everything, which is why this is a visibility switch and not a disable.
+    #[serde(default = "default_true")]
+    pub mail_mode_enabled: bool,
+    /// Which of the two modes the switcher renders FIRST and the app opens in:
+    /// `"spaces" | "mail"`. `#[serde(default = "default_primary_mode")]` =
+    /// `"spaces"`, the mode the app has opened in since before Mail Mode
+    /// existed, so the default preserves today's behaviour exactly.
+    ///
+    /// **Settings is always the third segment** and is not expressible here —
+    /// this key chooses between the two WORKSPACE modes only.
+    ///
+    /// A permissive string read VERBATIM, the `theme` / `empty_state_animation`
+    /// rule (no clamping layer): anything that is not exactly `"mail"` means
+    /// Spaces, and that judgement lives at the USE site so a hand-edited typo
+    /// cannot fail the whole settings load.
+    #[serde(default = "default_primary_mode")]
+    pub primary_mode: String,
 }
 
 impl Settings {
@@ -320,6 +355,8 @@ impl Default for Settings {
             attention_alerts_enabled: true,
             attention_alert_delay_secs: default_attention_delay_secs(),
             subagent_dead_bound_secs: default_subagent_dead_bound_secs(),
+            mail_mode_enabled: true,
+            primary_mode: default_primary_mode(),
         }
     }
 }
@@ -389,5 +426,62 @@ mod tests {
         let font = FontSettings::default();
         assert_eq!(font.ui_family, Some("\"Noto Sans\"".to_string()));
         assert_eq!(font.code_family, Some("\"Fira Code\"".to_string()));
+    }
+
+    #[test]
+    fn mail_mode_enabled_ships_on_so_a_pre_feature_file_keeps_the_button() {
+        // Mail Mode shipped in this release, so every existing install ALREADY
+        // shows the Mail segment in the mode switcher. `default = "default_true"`
+        // (the `session_naming_enabled` / `attention_alerts_enabled` shape) means
+        // a file written BEFORE this key existed reads as ENABLED — a plain
+        // `#[serde(default)]` bool would silently hide, on upgrade, a feature the
+        // person is currently using and never asked to lose.
+        assert!(Settings::default().mail_mode_enabled);
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(file.mail_mode_enabled);
+        // The explicit OFF value round-trips under the camelCase wire key.
+        let off: Settings = serde_json::from_str(r#"{ "mailModeEnabled": false }"#).unwrap();
+        assert!(!off.mail_mode_enabled);
+        let settings = Settings {
+            mail_mode_enabled: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"mailModeEnabled\":false"),
+            "camelCase key: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn primary_mode_defaults_to_spaces_and_round_trips_in_camel_case() {
+        // `"spaces" | "mail"`. The DEFAULT is `"spaces"` because that is the mode
+        // the app has always opened in — `appMode` does not persist `mode`, so
+        // every launch lands on Spaces, and this key must not change that for
+        // anyone who never sets it.
+        assert_eq!(Settings::default().primary_mode, "spaces");
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(file.primary_mode, "spaces");
+        let mail: Settings = serde_json::from_str(r#"{ "primaryMode": "mail" }"#).unwrap();
+        assert_eq!(mail.primary_mode, "mail");
+        let settings = Settings {
+            primary_mode: "mail".to_string(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"primaryMode\":\"mail\""),
+            "camelCase key: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        // A hand-edited value is read VERBATIM — the `theme` /
+        // `empty_state_animation` no-clamping rule. Validation lives at the USE
+        // site (the switcher treats anything but `"mail"` as Spaces), not here,
+        // so a typo in `settings.json` cannot fail the whole load.
+        let junk: Settings = serde_json::from_str(r#"{ "primaryMode": "Mail" }"#).unwrap();
+        assert_eq!(junk.primary_mode, "Mail");
     }
 }

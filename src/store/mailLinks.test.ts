@@ -54,6 +54,8 @@ import {
 } from "../lib/tauri";
 import { resetStores } from "../test/resetStores";
 import { useAppMode } from "./appMode";
+import { useSettings } from "./settings";
+import { makeSettings } from "../test/fixtures/settings";
 import { useMail } from "./mail";
 import { useMailLinks } from "./mailLinks";
 import { useSessions } from "./sessions";
@@ -362,6 +364,32 @@ describe("useMailLinks store", () => {
     vi.clearAllMocks();
     await useMailLinks.getState().openThreadFromDeepLink("acc_2", "t1");
     expect(mailListAccounts).not.toHaveBeenCalled();
+    expect(mailGetThread).toHaveBeenCalledWith("acc_2", "t1");
+  });
+
+  it("openThreadFromDeepLink refuses the handoff while Mail Mode is switched off", async () => {
+    // "Show Mail in the mode switcher" is the ONE gate on entering Mail Mode.
+    // A linked-mail chip in a Task would otherwise look like it worked and show
+    // nothing, so the handoff is refused before ANY of it happens: no mode
+    // switch, no load, no thread selection.
+    useSettings.getState().setSettings(makeSettings({ mailModeEnabled: false }));
+    useAppMode.setState({ mode: "spaces" });
+
+    await useMailLinks.getState().openThreadFromDeepLink("acc_2", "t1");
+
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(mailListAccounts).not.toHaveBeenCalled();
+    expect(mailGetThread).not.toHaveBeenCalled();
+    expect(useMail.getState().activeThreadId).toBeNull();
+  });
+
+  it("openThreadFromDeepLink still works when Mail is explicitly enabled", async () => {
+    // The guard branches on `=== false`, so an enabled setting behaves exactly as
+    // before. (The `settings === null` loading case is covered by the test above,
+    // which runs with no settings at all and still proceeds.)
+    useSettings.getState().setSettings(makeSettings({ mailModeEnabled: true }));
+    await useMailLinks.getState().openThreadFromDeepLink("acc_2", "t1");
+    expect(useAppMode.getState().mode).toBe("mail");
     expect(mailGetThread).toHaveBeenCalledWith("acc_2", "t1");
   });
 });

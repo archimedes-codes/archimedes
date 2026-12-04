@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { useAppMode } from "./appMode";
+import {
+  modeAfterSettingsChange,
+  modeForLaunch,
+  useAppMode,
+} from "./appMode";
 import { resetStores } from "../test/resetStores";
 
 beforeEach(() => {
@@ -58,5 +62,53 @@ describe("useAppMode", () => {
     expect(useAppMode.getState().mailSidecarOpen).toBe(false);
     expect(useAppMode.getState().pendingSettingsSection).toBeNull();
     expect(useAppMode.getState().returnToWorkspaceNonce).toBe(0);
+  });
+});
+
+describe("modeForLaunch — which mode a launch opens in", () => {
+  it("opens in Mail when Mail is primary and enabled", () => {
+    expect(modeForLaunch("mail", true)).toBe("mail");
+  });
+
+  it("opens in Spaces when Spaces is primary, and Mail is enabled", () => {
+    expect(modeForLaunch("spaces", true)).toBe("spaces");
+  });
+
+  it("opens in Spaces when Mail is DISABLED even though Mail is primary", () => {
+    // The reachable bad state: pick Mail as primary, then turn Mail off. Opening
+    // in Mail would land the person in a mode with NO segment in the switcher,
+    // i.e. no way back to Spaces from the rail. The toggle outranks the order.
+    expect(modeForLaunch("mail", false)).toBe("spaces");
+  });
+
+  it("opens in Spaces while settings are still loading (both undefined)", () => {
+    // `settings === null` before `get_settings` resolves. Spaces is what every
+    // launch did before this setting existed, so the loading state must not
+    // flash a different mode.
+    expect(modeForLaunch(undefined, undefined)).toBe("spaces");
+    expect(modeForLaunch("mail", undefined)).toBe("mail");
+    // An unknown `primaryMode` from a hand-edited settings.json is read VERBATIM
+    // by the backend (no clamping layer), so the use site treats anything that
+    // is not exactly "mail" as Spaces rather than trusting the type.
+    expect(modeForLaunch("anything-else" as never, true)).toBe("spaces");
+  });
+});
+
+describe("modeAfterSettingsChange — leaving Mail when Mail is switched off", () => {
+  it("holds the mode when Mail is still enabled", () => {
+    expect(modeAfterSettingsChange("mail", "mail", true)).toBe("mail");
+    expect(modeAfterSettingsChange("spaces", "mail", true)).toBe("spaces");
+  });
+
+  it("moves out of Mail when Mail becomes disabled", () => {
+    // The store would otherwise keep reading "mail" while the segment is gone,
+    // so closing Settings would render the Mail pane with no way to leave it.
+    expect(modeAfterSettingsChange("mail", "spaces", false)).toBe("spaces");
+    expect(modeAfterSettingsChange("mail", "mail", false)).toBe("spaces");
+  });
+
+  it("is a no-op in Spaces, so it cannot disturb an unrelated settings save", () => {
+    expect(modeAfterSettingsChange("spaces", "spaces", false)).toBe("spaces");
+    expect(modeAfterSettingsChange("spaces", "mail", undefined)).toBe("spaces");
   });
 });

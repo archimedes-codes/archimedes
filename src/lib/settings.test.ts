@@ -78,6 +78,8 @@ function settingsFixture(overrides: Partial<AppSettings> = {}): AppSettings {
     sessionNamingReasoning: null,
     attentionAlertsEnabled: true,
     attentionAlertDelaySecs: 15,
+    mailModeEnabled: true,
+    primaryMode: "spaces",
     ...overrides,
   };
 }
@@ -180,6 +182,8 @@ describe("loadAndApplySettings", () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      mailModeEnabled: true,
+      primaryMode: "spaces",
     });
     stubMatchMedia(true); // OS is dark → "system" resolves to default-dark
     const settings = await loadAndApplySettings();
