@@ -148,10 +148,39 @@ const parseArgs = (argv) => {
   }
 
   if (opts.variants.length === 0) opts.variants = ["current"];
+  /* Refuse a doomed flag COMBINATION before the build, not after it: `pnpm build` is
+   * the expensive half of this run and `--serve --out <outside dist/>` can never
+   * produce a serving page, so learning that post-build wastes a minute to say nothing
+   * new. `serve()` keeps its own guard as the authoritative one. */
+  if (opts.serve) {
+    const relOut = path.relative(DIST, opts.out);
+    if (relOut === "" || relOut.startsWith("..") || path.isAbsolute(relOut))
+      die(
+        `--serve serves ${path.relative(ROOT, DIST)}/ and cannot serve --out ` +
+          `"${path.relative(ROOT, opts.out)}", which is outside it. Drop --out or drop --serve.`,
+      );
+  }
   const seen = new Set();
   for (const v of opts.variants) {
     if (seen.has(v))
       die(`--variant "${v}" given twice — the two states must be nameable apart`);
+    /* The variant becomes a CLASS, and a `--accent` override selects on it
+     * (`.stage.<variant>.theme-<id>-<mode>`). A name carrying a dot or a space —
+     * `before.fix` — still renders as a stage class, but the override rule then means
+     * "an element with class `before` AND class `fix`", which no stage has: the page
+     * prints the override in its lede and shows the UNCHANGED colour. That is the
+     * silently-dead-rule failure this script refuses everywhere else (see the
+     * `--accent` registry check in `main`), so refuse the name here, at parse time,
+     * where the fix is one flag rather than a hunt through a plausible-looking page.
+     * The allowed shape is a plain CSS ident, which is also a safe filename stem for
+     * `--shot`. */
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(v))
+      die(
+        `--variant "${v}" is not usable as a CSS class name (use a plain identifier: ` +
+          `letters, digits, "_" and "-", not starting with a digit). The variant becomes a ` +
+          `stage class AND the scope of any --accent override, so a name with a dot or a ` +
+          `space would leave the override selecting nothing while the page still printed it.`,
+      );
     seen.add(v);
   }
 
@@ -672,7 +701,11 @@ compiled stylesheet and wrapped in the app's real ancestor chain: page
 <code>--color-background</code> &rarr; island <code>--color-chat</code> &rarr; composer card
 <code>--color-composer</code> &rarr; ghost row. Two metadata lines are shown because the two
 consumers sit on <b>different</b> planes &mdash; the directory row on the composer card, the sheet
-header directly on the island. Every number below is computed in this page: values are resolved
+header directly on the island. <b>Read the two painted <code>thinking:</code> labels as the
+ACCENT, not as the app:</b> each stage deliberately paints that label with
+<code>--color-accent</code>, because the accent-as-text role is what this page exists to measure;
+the app itself paints it with the caption ink, whose ratio is the <code>--color-foreground-subtle</code>
+row in the left table. Every number below is computed in this page: values are resolved
 through canvas (the sheet ships <code>oklch()</code>, <code>oklab(&hellip; / a)</code> and
 <code>color-mix()</code>, not hex) and composited over the backdrop walked up the DOM. Green is
 &ge; 4.5, red below &mdash; and note the app's own ledger exempts the de-emphasis ladder below
@@ -697,6 +730,19 @@ ${PAGE_JS}
 
 const serve = (outPath) => {
   const root = DIST;
+  /* The document that was just written, expressed as a path under the served root.
+   * `--out` accepts any path, and one outside `dist/` cannot be served by a server
+   * rooted at `dist/` — so that case refuses loudly instead of quietly serving a
+   * DIFFERENT (older, or absent) page under the name it printed. Inside `dist/` the
+   * relative path is what the URL and the log line both use, so the printed URL opens
+   * the page this run generated rather than a stale `palette-preview.html`. */
+  const rel = path.relative(root, outPath);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel))
+    die(
+      `--serve serves ${path.relative(ROOT, root)}/ and cannot serve --out ` +
+        `"${path.relative(ROOT, outPath)}", which is outside it. Drop --out or drop --serve.`,
+    );
+  const urlPath = rel.split(path.sep).join("/");
   const server = http.createServer((req, res) => {
     /* A malformed percent-escape (`/%zz`) makes decodeURIComponent THROW, and the
      * file's own discipline is to refuse LOUDLY rather than crash: an uncaught
@@ -707,8 +753,11 @@ const serve = (outPath) => {
      * status code. */
     let target;
     try {
-      const rel = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\/+/, "");
-      target = path.resolve(root, rel === "" ? "palette-preview.html" : rel);
+      const got = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\/+/, "");
+      /* "/" is the page this run wrote — not a hardcoded filename, which is how a
+       * `--out dist/custom.html --serve` came to advertise a URL opening someone
+       * else's document. */
+      target = path.resolve(root, got === "" ? urlPath : got);
     } catch {
       res.writeHead(400, { "content-type": "text/plain; charset=utf-8" }).end("bad request: malformed percent-escape");
       return;
@@ -756,7 +805,7 @@ const serve = (outPath) => {
   server.listen(0, "127.0.0.1", () => {
     const { port } = server.address();
     process.stdout.write(
-      `palette-preview: serving ${path.relative(ROOT, outPath)} at http://127.0.0.1:${port}/palette-preview.html\n`,
+      `palette-preview: serving ${path.relative(ROOT, outPath)} at http://127.0.0.1:${port}/${urlPath}\n`,
     );
     process.stdout.write("palette-preview: Ctrl-C to stop\n");
   });
@@ -826,15 +875,25 @@ const shoot = async (shotDir, outPath) => {
       await stages[i].screenshot({ path: path.join(shotDir, `${variant}-${name}.png`) });
     }
     process.stdout.write(`palette-preview: ${stages.length} shots in ${path.relative(ROOT, shotDir)}\n`);
-    await browser.close();
     return 0;
   } catch (e) {
-    try {
-      browser?.process()?.kill("SIGKILL");
-    } catch {
-      /* already gone */
-    }
     return skip(`best-effort run failed: ${e.message}`);
+  } finally {
+    /* CLOSE IT WHEREVER THE FAILURE HAPPENED. A page load, a readiness timeout or a
+     * single bad screenshot all leave a launched Chrome behind if the close sits on the
+     * success path, and this is a best-effort dev tool people run repeatedly — so the
+     * leak compounds. `close()` goes in `finally`, not in the catch, because the catch
+     * must not be the only road that reaches it. It is guarded, and the guard is not
+     * decoration: a launch that lost the watchdog race leaves `browser` undefined, and
+     * a browser that already died mid-shutdown rejects `close()`. Neither may replace
+     * the reason the run failed, so nothing here throws and nothing here is logged as
+     * though it were the outcome. */
+    try {
+      await browser?.close();
+    } catch {
+      /* the browser is already gone, or died while closing — the skip line above
+       * already names the reason this run produced no shots */
+    }
   }
 };
 
