@@ -378,11 +378,14 @@ Two rules apply to every entry here:
   two files to be scheduled as near-simultaneous workers on your own machine.
 
 - **`src/components/settings/WebSearchSection.test.tsx`'s `SpecStream` describe — the test
-  `clears with an empty field and reports \`not configured\` again` — flakes on BOTH CI OS legs, and
-  it needs an owner, not a drive-by fix.** Its assertion, quoted because line numbers move and this
+  `clears with an empty field and reports \`not configured\` again` — flaked on BOTH CI OS legs.
+  FIXED, and the evidence below is kept because the mechanism is the file's, not one test's.
+  Read the FIX paragraph before trusting any prescription in this entry — one of them measured out
+  wrong.** Its assertion, quoted because line numbers move and this
   does not: `TestingLibraryElementError: Unable to find an element with the text: configured`. The
   row's status badge has not been filled in yet when the assertion reads it.
-  **Four observations, two OS legs, three head SHAs, and in every one of the four the junit report
+  **Four observations, two OS legs, three head SHAs (a fifth, on a THIRD leg, is recorded in the
+  FIX paragraph below), and in every one of the four the junit report
   reads `WebSearchSection.test.tsx` with `tests="28" failures="1"` — exactly one failure, always this
   test**: runs **`46657698521`** (ubuntu, job `142678511661`, red on attempt 1, green on the re-run)
   and **`46657686717`** (macOS, job `142678470104`, red on attempt 1, green on the re-run), **both at
@@ -457,11 +460,34 @@ Two rules apply to every entry here:
   **zero** artifacts. A job that never started cannot have run `pnpm test`, and that run's ubuntu leg
   PASSED this file. Putting a non-evidentiary handle in a file whose stated purpose is to avoid dead
   handles is the failure mode this entry exists to prevent.
-  **So re-run the job before investigating** — and then do not "fix" this three ways it is easy to
-  "fix": not by wrapping the `:644` read in a `waitFor`, which cannot discriminate (the file's own
-  `:748` comment measured that it resolves on its first poll) and only moves the flake; not by
-  reaching for `46651245879`; and not by raising the timeout, when the test finished in 33–78 ms of a
-  20,000 ms budget. The real work is what `:748` already does for five other tests — make the
-  mount read's settlement a matter of construction rather than of polling timing — and that is a
-  change to the test's shape, with the same file's other `rowFor` call sites to audit alongside it.
-  **It needs an owner, not a drive-by fix.**
+  **So re-run the job before investigating** — and then do not "fix" it by reaching for
+  `46651245879` or by raising the timeout, when the test finished in 33–78 ms of a 20,000 ms budget.
+
+  **FIXED, and the blast radius was 8 tests, not 1.** The entry above names one test because CI only
+  ever surfaced one. The cause is the `rowFor` helper: it promises the row "once its async status
+  read has landed" and its body is `await screen.findAllByText(label)`, where `label` is the row's
+  STATIC heading — so it never synchronised on the status at all, and every test that then read the
+  badge with a bare `getByText` or clicked Save (which `unknown` DISABLES) was racing the mount read.
+  Reproduced off CI by deferring the mocked read to a MACROTASK: **8 tests red**, not one. The fix
+  splits the helper into `rowFor` (label only — correct for the three rejected-read cases whose
+  SUBJECT is the `…` state, and for the status-independent `Get key` link) and `settledRowFor`
+  (waits for `…` to LEAVE), applied per call site rather than wholesale; the one post-save
+  transition keeps a plain `waitFor` on its own assertion instead, because a re-read replaces one
+  KNOWN value with another and never passes through `…`. Proven by control run, not by a green
+  suite: under the deferred read the pre-fix shape fails 8, the fixed shape fails 0.
+
+  **A fifth observation, on a leg this entry did not cover: `47323914747` (Windows, `pnpm test`), at
+  `c323f6e8`, junit `tests="28" failures="1"` on this same test name.** The entry's opening said
+  "BOTH CI OS legs"; the fifth makes it three legs, ubuntu, macOS and Windows, so no leg is safe.
+
+  **THE PRESCRIPTION ABOVE IS WRONG, and this is the correction that matters most.** It told the next
+  reader to make settlement "a matter of construction rather than of polling timing" (the
+  `await act(async () => {})` drain, which five other tests use) and ruled out a `waitFor` as unable
+  to discriminate. The drain is a **NO-OP here, measured**: with the read deferred to a macrotask,
+  drain-alone leaves 8 red and `waitFor`-alone leaves 0; with a microtask-resolving mock the drain
+  changes nothing. The entry already contains its own refutation — `rowFor` awaits `findAllByText`,
+  which it elsewhere says "flushes microtasks", so there is nothing left for a drain to flush. And
+  the `cannot discriminate` warning is about the REJECTED-READ case, which asserts the MOUNT DEFAULT
+  and so cannot poll for a change; a caller asserting the SETTLED state can. **Generalise carefully:
+  a drain orders microtasks and the production read is a real Tauri IPC promise, so only a wait on
+  the observable consequence orders the macrotask case.**

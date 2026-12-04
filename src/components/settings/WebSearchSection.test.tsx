@@ -495,7 +495,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     ]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
 
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
     expect(within(row).getByText("not configured")).toBeTruthy();
     expect(within(row).queryByText("configured")).toBeNull();
 
@@ -523,7 +523,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
       { providerId: "specstream", configured: false, hasEnvOverride: false },
     ]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    let row = await rowFor("SpecStream");
+    let row = await settledRowFor("SpecStream");
     const input = within(row).getByLabelText("SpecStream API key") as HTMLInputElement;
 
     vi.mocked(getSearchProviderKeys).mockResolvedValue([
@@ -537,7 +537,12 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     );
     await waitFor(() => expect(getSearchProviderKeys).toHaveBeenCalledTimes(2));
     row = await rowFor("SpecStream");
-    expect(within(row).getByText("configured")).toBeTruthy();
+    // `waitFor`, NOT `settledRowFor`: after a save the badge still holds the
+    // MOUNT answer (`not configured`) — the re-read replaces one known value with
+    // another, so `…` never appears and waiting for it to leave would return
+    // instantly and race again. Waiting for the answer itself is the only correct
+    // form here, and it is the same shape the Retry and stale-read cases use.
+    await waitFor(() => expect(within(row).getByText("configured")).toBeTruthy());
     expect(
       (within(row).getByLabelText("SpecStream API key") as HTMLInputElement).value,
     ).toBe("");
@@ -558,7 +563,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     // keystroke would land AFTER the clear — passing for the wrong reason.
     seed([{ providerId: "specstream", configured: false, hasEnvOverride: false }]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
 
     const write = deferred<void>();
     vi.mocked(setSearchProviderKey).mockReturnValueOnce(write.promise);
@@ -613,7 +618,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     // "just delete the `setDraft("")`" fix would pass the test above with and fail here.
     seed([{ providerId: "specstream", configured: false, hasEnvOverride: false }]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
 
     const write = deferred<void>();
     vi.mocked(setSearchProviderKey).mockReturnValueOnce(write.promise);
@@ -642,7 +647,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
       { providerId: "specstream", configured: true, hasEnvOverride: false },
     ]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
     expect(within(row).getByText("configured")).toBeTruthy();
 
     // The field starts EMPTY even for a configured provider, so "clear" means typing
@@ -663,7 +668,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
       { providerId: "specstream", configured: true, hasEnvOverride: true },
     ]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
 
     expect(
       within(row).getByText(/SPECSTREAM_API_KEY is set and takes precedence/),
@@ -846,7 +851,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     // save their first key.
     seed([]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
 
     expect(within(row).getByText("not configured")).toBeTruthy();
     expect(within(row).queryByText("…")).toBeNull();
@@ -886,7 +891,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
     // The mount read answers normally (a keyless install → Save is enabled).
     seed([{ providerId: "specstream", configured: false, hasEnvOverride: false }]);
     render(<WebSearchSection settings={mockSettings} onSave={vi.fn()} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
 
     const first = deferred<Rows>();
     const second = deferred<Rows>();
@@ -941,7 +946,7 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
       { providerId: "specstream", configured: false, hasEnvOverride: false },
     ]);
     render(<WebSearchSection settings={mockSettings} onSave={onSave} />);
-    const row = await rowFor("SpecStream");
+    const row = await settledRowFor("SpecStream");
     const input = within(row).getByLabelText("SpecStream API key") as HTMLInputElement;
 
     fireEvent.change(input, { target: { value: "ssk-mine" } });
@@ -955,17 +960,63 @@ describe("the SpecStream row (the desktop-owned Search provider, ADR 0121)", () 
   });
 });
 
-/** The rendered `SettingsRow` shell for a label, once its async status read has landed.
+/** The rendered `SettingsRow` shell for a label, AS SOON AS THE LABEL RENDERS.
  *  `SettingsRow` owns the `.border-t` shell and `WebSearchSection` renders one per row,
  *  so the row is addressable by the label it renders — the same trick the `Get key`
  *  cases above use through the Test button, and needed here because this row HAS no
- *  Test button (it is not a crate provider and `test_search_provider` would refuse it). */
+ *  Test button (it is not a crate provider and `test_search_provider` would refuse it).
+ *
+ *  THIS DOES NOT WAIT FOR THE STATUS READ. The label is static markup; the badge is
+ *  not — `status` starts `undefined` and the mount `readStatus()` settles its promise
+ *  in a microtask, so between this returning and that landing the row reads `…` and
+ *  SAVE IS DISABLED. Use it directly only where the unknown state is the subject (the
+ *  three rejected-read cases) or where nothing depends on status (the `Get key` link).
+ *  Everything else wants `settledRowFor`. */
 async function rowFor(label: string): Promise<HTMLElement> {
   const rows = await screen.findAllByText(label);
   const labelled = rows[0]!;
   const shell = labelled.closest(".border-t") as HTMLElement | null;
   if (shell === null) throw new Error(`no SettingsRow shell renders \`${label}\``);
   return shell;
+}
+
+/** `rowFor` PLUS the mount status read landed — the badge has left `…`, so the row is
+ *  in a state a click can act on.
+ *
+ *  WHY THIS EXISTS. `await rowFor(...)` used to resolve the moment the LABEL appeared,
+ *  and every test then asserted the badge (or clicked Save) with a bare `getByText`.
+ *  A mock that resolves on a microtask hid that: the update lands before the next
+ *  line runs. On a loaded CI runner the read settles LATER, the badge is still `…`,
+ *  Save is disabled so the click does nothing, and the test dies on
+ *  `Unable to find an element with the text: configured` — the `WebSearchSection`
+ *  flake, which fired on a run whose diff could not reach this file. Waiting on the
+ *  LABEL was never a synchronisation point for the STATUS; these two helpers say
+ *  which of the two each caller actually needs.
+ *
+ *  A MICROTASK DRAIN WAS TRIED HERE AND IS A NO-OP, so the wait IS the mechanism.
+ *  `docs/agents/flake-registry.md` prescribes making settlement "a matter of
+ *  construction rather than of polling timing", so `await act(async () => {})` was
+ *  added first. Measured both ways against a read deferred to a MACROTASK — the shape
+ *  a real Tauri IPC answer has, and the shape this flake has when it bites — the drain
+ *  alone left 8 tests red, the `waitFor` alone left 0, and with a microtask-resolving
+ *  mock the drain changed nothing at all. The registry itself carries the reason it
+ *  must be a no-op: `rowFor` awaits `findAllByText`, which (its own words, in the
+ *  rejected-read case) "flushes microtasks". The drain was deleted rather than kept as
+ *  decoration. That registry warning also says a `waitFor` here "cannot discriminate"
+ *  — true of the case it describes, which asserts the MOUNT DEFAULT and so cannot poll
+ *  for a change. Every caller of this helper asserts the SETTLED state, which is what
+ *  makes waiting the correct instrument.
+ *
+ *  It waits on `…` LEAVING rather than on a specific answer, because "the status is
+ *  known" is precisely the precondition Save enforces (`unknown` disables it), and it
+ *  keeps the helper honest for a `configured`, a `not configured`, or an
+ *  env-overridden row alike. It does NOT cover a read that replaces one KNOWN value
+ *  with another — a post-save re-read goes `configured` → `configured` and never shows
+ *  `…` — so that caller wraps its own assertion in `waitFor`. */
+async function settledRowFor(label: string): Promise<HTMLElement> {
+  const row = await rowFor(label);
+  await waitFor(() => expect(within(row).queryByText("…")).toBeNull());
+  return row;
 }
 
 /** A promise whose settlement the test controls, so two reads can be made to
