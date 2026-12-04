@@ -1410,12 +1410,27 @@ describe("the scanner actually reads the tree", () => {
     // wrapper is a RUNTIME value and enters both. No new TYPE name moves:
     // `DraftInput` is already pinned, and `SavedDraft.cleanupWarning` (FIX-5) is a
     // MEMBER of an already-pinned interface. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(92);
+    // 92 -> 93 for `src/store/mailComposerIdentity.test.ts` (+1/+1, spreads
+    // `vi.importActual`): a NEW store test file for the composer identity invariant
+    // (PR #245 wave 8b — `saveDraft` / `discardDraft` / `editDraft` / `queueSend`
+    // each writing the composer they RESUMED into instead of the one they started
+    // for). It is a separate file for the same reason `mailDraftRepair.test.ts` is:
+    // `store/mail.test.ts` sits 37 code lines under the 1,000-line test gate and
+    // composer identity is its own subject. It needs the seam because every case
+    // DEFERS the awaited wrapper — `mailSaveDraft`, `mailDeleteDraft`,
+    // `mailGetDraft`, `mailQueueSend` — opens a different composer while it is
+    // pending, and resolves it; a test that cannot hold a wrapper open cannot
+    // interleave, and a guard test that does not interleave proves nothing. THIS
+    // commit adds NO barrel IPC wrapper and NO wire type (the guard lives in
+    // `store/mailComposerIdentity.ts`, the third draft mapper moved to
+    // `lib/mailDraftSeeds.ts`, and both are store/lib exports, not barrel ones), so
+    // BOTH pinned API lists above are untouched. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(93);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(91);
+    ).toBe(92);
   });
 });
 

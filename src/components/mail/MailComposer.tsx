@@ -77,6 +77,9 @@ export default function MailComposer() {
 
   const dirtyRef = useRef(false);
   const syncedKeyRef = useRef<string>("");
+  // The HTML part the composer is still entitled to send, and the exact body text
+  // it describes. See `buildDraftPayload` for why the pair is the whole rule.
+  const htmlVouchRef = useRef<{ html: string | null; text: string } | null>(null);
 
   // Re-sync local fields when a distinct draft is opened (e.g., new compose or agent draft-ready).
   //
@@ -97,6 +100,11 @@ export default function MailComposer() {
     if (syncedKeyRef.current === draftKey) return;
     syncedKeyRef.current = draftKey;
     dirtyRef.current = false;
+    // The installed draft's HTML part is vouched for exactly as long as the body
+    // text it arrived with is the body text on screen.
+    htmlVouchRef.current = composerDraft.htmlBody
+      ? { html: composerDraft.htmlBody, text: composerDraft.textBody }
+      : null;
     setIdentityId(composerDraft.identityId ?? identities[0]?.id ?? "");
     setToText(formatAddressesForInput(composerDraft.to));
     setCcText(formatAddressesForInput(composerDraft.cc));
@@ -120,6 +128,39 @@ export default function MailComposer() {
       bcc: parseAddressInput(bccText),
       subject,
       textBody: body,
+      // FIX 4 (thread `PRRT_kwDOUl7Qls6_Xhlb`): the `text/html` part may not
+      // outlive the text it describes.
+      //
+      // `buildDraftPayload` spreads `...current` and overwrites every field the
+      // boxes can edit — but `htmlBody` has no box, so it was NEVER updated. An
+      // edited draft therefore saved the edited plaintext alongside the HTML copy of
+      // the PRE-edit wording, and `jmap/mutate.rs` writes both parts whenever
+      // `html_body` is `Some`. An HTML reader (which is most mail clients) showed
+      // text the sender had deleted: a silent divergence between what the user sent
+      // and what the recipient read, on exactly the path — continuing a draft — that
+      // is most likely to carry an HTML part at all.
+      //
+      // The chosen fix is INVALIDATE, not "stop carrying HTML into an editable
+      // seed", and the reason is which half is the real defect. `htmlBody` is null
+      // for every composer this app opens by itself (Compose, Reply, Forward, and
+      // the agent's draft-ready), so a seed-level change would delete a
+      // round-tripping capability that is sound in principle — the sanitizer runs at
+      // ingest and an untouched HTML part still matches its text — while the
+      // staleness would survive anyway, because `get_draft` returns `htmlBody` too,
+      // so the store copy would still be carrying one. Invalidating at the one place
+      // that knows whether the text moved fixes BOTH sources, and it is the narrower
+      // claim: HTML is dropped precisely when it stops describing the body.
+      //
+      // The comparison is against the text the part arrived with, not against
+      // `current.textBody`, because autosave rewrites the store copy with its own
+      // payload — after the first autosave `current.textBody` IS the edited text and
+      // would vouch for the stale part forever. A subject-only edit leaves the part
+      // alone, which is correct: it still matches.
+      htmlBody:
+        htmlVouchRef.current !== null &&
+        htmlVouchRef.current.text === body
+          ? htmlVouchRef.current.html
+          : null,
       attachmentBlobIds: attachments,
     };
   };

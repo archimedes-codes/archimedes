@@ -149,6 +149,66 @@ describe("MailComposer autosave", () => {
   });
 
   /**
+   * REGRESSION (thread `PRRT_kwDOUl7Qls6_Xhlb`): an edited draft kept its OLD HTML.
+   *
+   * `draftSeedFromMessage` maps `htmlBody` ← `htmlBodySanitized` and `get_draft`
+   * returns the same, while `buildDraftPayload` spreads `...current` and overwrites
+   * only `identityId/to/cc/bcc/subject/textBody/attachmentBlobIds` — so `htmlBody`
+   * was NEVER updated on the edit path. Saving wrote the edited plaintext alongside
+   * the pre-edit HTML, and an HTML reader (every mail client that prefers the
+   * `text/html` part) kept showing wording the user had deleted: a silent
+   * sender/recipient content divergence.
+   *
+   * The composer edits plaintext only, so it can never vouch for an HTML part after
+   * a body edit — the part is dropped the moment the body text moves. A subject-only
+   * edit leaves it alone, because then it still matches.
+   */
+  it("drops the HTML part when the user edits the body, so it cannot go stale", async () => {
+    useMail.getState().openComposer({
+      draftId: "M_existing",
+      subject: "Quarterly roadmap",
+      textBody: "the wording before the edit",
+      htmlBody: "<p>the wording before the edit</p>",
+    });
+    render(<MailComposer />);
+
+    fireEvent.change(screen.getByLabelText("Message"), {
+      target: { value: "the wording AFTER the edit" },
+    });
+    await flushAutosave();
+
+    expect(mailSaveDraft).toHaveBeenCalledTimes(1);
+    const payload = vi.mocked(mailSaveDraft).mock.calls[0]?.[0];
+    expect(payload?.textBody).toBe("the wording AFTER the edit");
+    // The stale part is gone from the WIRE payload...
+    expect(payload?.htmlBody).toBeNull();
+    // ...and from the store copy, so a later Send cannot queue it either.
+    expect(useMail.getState().composerDraft?.htmlBody).toBeNull();
+  });
+
+  it("keeps the HTML part when the body text is untouched (a subject-only edit)", async () => {
+    // The other half of the rule: dropping the part is about STALENESS, not about
+    // never round-tripping HTML. Change only the subject and the `text/html` part
+    // still describes the body, so the draft keeps being a multipart message.
+    useMail.getState().openComposer({
+      draftId: "M_existing",
+      subject: "Quarterly roadmap",
+      textBody: "unchanged body",
+      htmlBody: "<p>unchanged body</p>",
+    });
+    render(<MailComposer />);
+
+    fireEvent.change(screen.getByLabelText("Subject"), {
+      target: { value: "Quarterly roadmap v2" },
+    });
+    await flushAutosave();
+
+    const payload = vi.mocked(mailSaveDraft).mock.calls[0]?.[0];
+    expect(payload?.subject).toBe("Quarterly roadmap v2");
+    expect(payload?.htmlBody).toBe("<p>unchanged body</p>");
+  });
+
+  /**
    * Wave 6's `editDraft` path opens a DIFFERENT draft in the same composer and
    * must re-seed. It does so through `openComposer`, which bumps `composerSeed`,
    * so this pins the property the key must keep: a real draft switch changes it.

@@ -36,7 +36,13 @@ import {
 import {
   draftSeedFromMessage,
   draftSeedFromOutboxEntry,
+  draftFromDraftReadyEvent,
 } from "@/lib/mailDraftSeeds";
+import {
+  composerIsCurrent,
+  composerTokenOf,
+  setIfComposerUnchanged,
+} from "./mailComposerIdentity";
 import {
   fetchAccountView,
   fetchThreadPage,
@@ -118,6 +124,14 @@ export interface MailState {
    * changes exactly when a different draft arrives, so an id mint cannot re-seed
    * the fields while a real draft switch (a reply, an agent draft-ready, wave 6's
    * `editDraft`) still can.
+   *
+   * IT IS ALSO THE COMPOSER IDENTITY, and since wave 8b that is its primary job.
+   * Every store action with a composer write after an `await` captures it first
+   * and drops the write if it moved — see `mailComposerIdentity`, which owns the
+   * rule, and `saveDraft` / `discardDraft` / `editDraft` / `queueSend`, which are
+   * the four sites. The token is `{ seed, open }` and not the draft itself, for
+   * the reason stated there: a draft's own `draftId` changes during its lifetime,
+   * so a token that embedded it would misjudge an overlapping autosave.
    */
   composerSeed: number;
   loadedOnce: boolean;
@@ -524,6 +538,8 @@ export const useMail = create<MailState>((set, get) => ({
   // resolves what to hand it.
   editDraft: async (seed) => {
     const accountId = seed.accountId ?? get().activeAccountId ?? "";
+    // The composer identity this read is for, taken before the await below.
+    const token = composerTokenOf(get());
     // Can the CALLER vouch for the body? The reading pane seeds from a full
     // `MailMessage` out of the local cache, so it can; the outbox seeds from an
     // `OutboxEntry`, which has no body field at all, so it cannot.
@@ -562,6 +578,19 @@ export const useMail = create<MailState>((set, get) => ({
     // `openComposer` only applies the default identity when the key is absent, and
     // writing `null` here would pin a repaired draft to no identity at all.
     const identityId = seed.identityId ?? resolved.identityId;
+    // FIX 3 (thread `PRRT_kwDOUl7Qls6_dpZY`) — a regression this file's own
+    // read-back fix introduced in `52fb5b73`. Loading the draft before installing
+    // it is correct (an empty composer holding a real `draftId` destroys the
+    // message on the first autosave), but the install was unguarded, so
+    // "Edit draft" on A → Compose → type B ended with A's server copy replacing
+    // what the user had just typed. `mailGetDraft` is a provider round trip, so the
+    // window is ordinary network latency.
+    //
+    // This site does not use `setIfComposerUnchanged` because its post-await step is
+    // not a `set` — it routes through `openComposer`, which owns the identity
+    // defaults, `draftAgentNotice` and the `composerSeed` bump. The token is read
+    // from the same helper, which is the point: one rule, two shapes of use.
+    if (!composerIsCurrent(token, get())) return;
     get().openComposer(
       identityId === undefined
         ? { ...resolved }
@@ -587,9 +616,25 @@ export const useMail = create<MailState>((set, get) => ({
       set({ composerDraft: null, draftAgentNotice: false });
       return true;
     }
+    // FIX 2 (thread `PRRT_kwDOUl7Qls6_W9pm`). Captured BEFORE the await, and the
+    // window here is the widest of the four: `mailDeleteDraft` is three JMAP round
+    // trips (fetch the draft, verify it is one, destroy it). The clear below used to
+    // be unconditional, so a Discard that finished after the user opened draft B
+    // closed B and destroyed its unsaved text — the composer had just been told,
+    // correctly, that a message was deleted, and it took an unrelated one with it.
+    //
+    // The DELETE is not guarded and cannot be: `draftId`/`accountId` were read from
+    // the composer this action started for, so the right message is destroyed
+    // whatever the user has opened since. Only the close is conditional, and the
+    // return value stays `true` — A really is gone. Callers get the truth about the
+    // draft they asked about, not about whichever one is on screen now.
+    const token = composerTokenOf(get());
     try {
       await mailDeleteDraft(draft.accountId, draftId);
-      set({ composerDraft: null, draftAgentNotice: false });
+      setIfComposerUnchanged(set, get, token, {
+        composerDraft: null,
+        draftAgentNotice: false,
+      });
       return true;
     } catch (err) {
       set({ error: describeIpcError(err) });
@@ -598,7 +643,10 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   saveDraft: async (draft) => {
+    // THE COMPOSER IDENTITY GUARD. `draft` is a payload captured at call time, so
+    // everything written below belongs to the composer that was open THEN.
     set({ error: null });
+    const token = composerTokenOf(get());
     try {
       const saved = await mailSaveDraft(draft);
       if (saved.cleanupWarning) {
@@ -607,17 +655,34 @@ export const useMail = create<MailState>((set, get) => ({
         // duplicate. Reported, never silently dropped.
         set({ error: saved.cleanupWarning });
       }
-      set((state) => ({
-        // Persist the FULL draft argument, not just the minted ids. Writing only
-        // { draftId, threadId } left the store copy holding the pre-edit
-        // to/subject/textBody from openComposer, so anything that re-seeded from
-        // it (the composer's re-sync effect) replaced what the user had typed
-        // with the values from before they typed. The store copy is now never
-        // staler than what was just sent, which makes that re-sync a no-op.
-        composerDraft: state.composerDraft
-          ? { ...draft, draftId: saved.draftEmailId, threadId: saved.threadId }
-          : null,
-      }));
+      // FIX 1 (thread `PRRT_kwDOUl7Qls6_WX7L`). The guard used to be
+      // `state.composerDraft ? … : null` — truthiness, which says "a composer is
+      // open", not "the composer this save is FOR is still open". A save of draft A
+      // that resolved after the user opened draft B therefore wrote A's ENTIRE
+      // captured payload onto B — `to`, `subject`, `textBody` and, worst of all,
+      // `accountId` — together with the `draftEmailId` A's save had just minted.
+      // `MailComposer.handleSend` spreads `useMail.getState().composerDraft` and
+      // queues `saved.draftEmailId`, so the app sends the message that was NOT on
+      // screen. That is the most damaging consequence in this set of findings: a
+      // silent wrong-message send, not a cosmetic glitch.
+      //
+      // The write is dropped rather than merged. There is nothing to merge toward:
+      // the store now holds a draft whose every field came from somewhere else, and
+      // `saved` describes a different message. `saved` itself is still returned,
+      // because the save DID happen and the caller has to know its id.
+      setIfComposerUnchanged(set, get, token, {
+        composerDraft: {
+          // Persist the FULL draft argument, not just the minted ids. Writing only
+          // { draftId, threadId } left the store copy holding the pre-edit
+          // to/subject/textBody from openComposer, so anything that re-seeded from
+          // it (the composer's re-sync effect) replaced what the user had typed
+          // with the values from before they typed. The store copy is now never
+          // staler than what was just sent, which makes that re-sync a no-op.
+          ...draft,
+          draftId: saved.draftEmailId,
+          threadId: saved.threadId,
+        },
+      });
       return saved;
     } catch (err) {
       set({ error: describeIpcError(err) });
@@ -637,14 +702,24 @@ export const useMail = create<MailState>((set, get) => ({
       get().activeAccountId;
     if (!accountId) return null;
     set({ error: null });
+    // The fourth composer write under this invariant, found by applying the rule
+    // uniformly rather than waiting for a fifth report. `keepComposerOpen` already
+    // exists because the outbox's Retry must not close an unrelated composer, but
+    // the composer's OWN Send closes it unconditionally — and it closed whatever
+    // composer was open when `mailQueueSend` RESUMED, not the one whose Send this
+    // is. The composer's Send is also the one path where a second composer can
+    // appear mid-flight: `applyDraftReadyEvent` arrives on an IPC event.
+    const token = composerTokenOf(get());
     try {
       const entry = await mailQueueSend({ ...params, accountId });
-      set((state) => ({
-        outbox: upsertById(state.outbox, entry),
-        ...(keepComposerOpen
-          ? {}
-          : { composerDraft: null, draftAgentNotice: false }),
-      }));
+      // The ROW lands unconditionally — the send is queued and the outbox must show
+      // it — and only the composer close is guarded, so this site spells the rule
+      // out with `composerIsCurrent` rather than wrapping the whole patch in
+      // `setIfComposerUnchanged`. A caller that dropped the row would hide a queued
+      // send the user can no longer cancel.
+      set((state) => ({ outbox: upsertById(state.outbox, entry) }));
+      if (keepComposerOpen || !composerIsCurrent(token, get())) return entry;
+      set({ composerDraft: null, draftAgentNotice: false });
       return entry;
     } catch (err) {
       set({ error: describeIpcError(err) });
@@ -854,21 +929,7 @@ export const useMail = create<MailState>((set, get) => ({
 
   applyDraftReadyEvent: (payload) => {
     set({
-      composerDraft: {
-        draftId: payload.draftEmailId,
-        accountId: payload.accountId,
-        identityId: payload.identityId,
-        inReplyTo: null,
-        references: [],
-        threadId: payload.threadId,
-        to: payload.to,
-        cc: payload.cc,
-        bcc: payload.bcc,
-        subject: payload.subject,
-        textBody: payload.textBody,
-        htmlBody: payload.htmlBody,
-        attachmentBlobIds: [],
-      },
+      composerDraft: draftFromDraftReadyEvent(payload),
       draftAgentNotice: true,
       // A draft the agent prepared IS a different draft, so it must re-seed the
       // composer's local fields — the counterpart of openComposer's bump.

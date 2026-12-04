@@ -1,4 +1,9 @@
-import type { DraftInput, MailMessage, OutboxEntry } from "./tauri";
+import type {
+  DraftInput,
+  MailDraftReadyPayload,
+  MailMessage,
+  OutboxEntry,
+} from "./tauri";
 
 /**
  * The composer seed for a stored draft — the `MailMessage` → `DraftInput` mapping.
@@ -20,7 +25,13 @@ import type { DraftInput, MailMessage, OutboxEntry } from "./tauri";
  *    runs at ingest and only its output is stored — so an edited draft re-saves the
  *    sanitized body. That is the right direction for a round trip (it cannot
  *    re-introduce what was stripped), and it is why this is a mapping and not a
- *    copy.
+ *    copy. READ THAT AS WHAT IT IS SAFE TO SEND, NOT AS WHAT IS SAFE TO KEEP: the
+ *    argument is about SANITIZATION, and it says nothing about STALENESS. A
+ *    sanitized copy of the PRE-edit wording is still the pre-edit wording, and the
+ *    composer edits plaintext only — so the part this line carries is dropped the
+ *    moment the user changes the body (`MailComposer.buildDraftPayload`). This
+ *    mapping hands it over intact because a draft nobody has touched yet has an HTML
+ *    part that still matches; keeping it here is not a claim it survives an edit.
  *  - `inReplyTo` ← `inReplyTo[0]`. The record stores the header as a list (RFC 5322
  *    allows several); the write payload takes one, matching the JMAP
  *    `inReplyTo: [r]` the provider sends.
@@ -81,3 +92,47 @@ export function draftSeedFromOutboxEntry(
     to,
   };
 }
+
+/**
+ * The composer draft for a draft the AGENT prepared — the `MailDraftReadyEvent` →
+ * `DraftInput` mapping.
+ *
+ * Lives with the other two mappers because it is the third and last producer of a
+ * composer draft, and for the same reason: the field mapping is the part that fails
+ * silently. It came out of `applyDraftReadyEvent` when `store/mail.ts` reached the
+ * 700-line seed threshold, and it stays a pure mapper — the event handler owns the
+ * `draftAgentNotice` flag and the `composerSeed` bump, because those are store
+ * transitions and this module owns no state.
+ *
+ * `inReplyTo`/`references` are empty and `attachmentBlobIds` is empty on purpose:
+ * the event is emitted by `save_draft` with `emit_ready` after the draft is already
+ * on the server, and its payload is whatever the agent's own `DraftInput` held —
+ * threading and attachments live on the stored draft, not in this event. An agent
+ * draft that needs them is re-read through `editDraft`, which does fetch them.
+ *
+ * `htmlBody` is carried straight through, and unlike the two SEED mappers above it
+ * is not a staleness risk: this is not an edited copy, it is the exact body the
+ * agent just wrote, arriving with the plaintext it accompanies. The staleness rule
+ * (see `MailComposer.buildDraftPayload`) is that an HTML part may not survive a
+ * change to the text it describes; here the two agree by construction.
+ */
+export function draftFromDraftReadyEvent(
+  payload: MailDraftReadyPayload,
+): DraftInput {
+  return {
+    draftId: payload.draftEmailId,
+    accountId: payload.accountId,
+    identityId: payload.identityId,
+    inReplyTo: null,
+    references: [],
+    threadId: payload.threadId,
+    to: payload.to,
+    cc: payload.cc,
+    bcc: payload.bcc,
+    subject: payload.subject,
+    textBody: payload.textBody,
+    htmlBody: payload.htmlBody,
+    attachmentBlobIds: [],
+  };
+}
+
