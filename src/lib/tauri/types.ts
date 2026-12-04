@@ -1562,7 +1562,7 @@ export interface AppSettings {
    * Agents modal throw for every user who has never pinned anything.
    */
   agentOverrides: AgentOverrides;
-  /** The working-indicator spinner style (a `braille-loader` variant name, e.g. `"typing"` / `"pendulum"`); `null` = the `typing` default. */
+  /** The working-indicator spinner style (a `braille-loader` variant name, e.g. `"typing"` / `"pendulum"`, or the `"random"` sentinel); `null` = the `random` default, i.e. the same as `"random"` (resolved by `useSpinnerStyle`). */
   spinnerStyle: string | null;
   /** The empty-state animation (`"off"` / `"static"` / `"animated"`); `null` = the `"animated"` default. `prefers-reduced-motion` may pin `"animated"` to `"static"`, never un-`off` a deliberate `"off"` (ADR 0070). */
   emptyStateAnimation: string | null;

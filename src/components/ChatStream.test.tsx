@@ -549,16 +549,31 @@ describe("ChatStream — the working indicator in the composer bottom row", () =
     expect(span?.textContent).toBe(generateFrames("pendulum", w, h).frames[0]);
   });
 
-  it("falls back to the typing spinner when no spinnerStyle is set", () => {
+  it("runs a RANDOM spinner when no spinnerStyle is set (the shipped default)", () => {
+    // The default is random now. `Math.random` is pinned to 0 so the pick is
+    // DETERMINISTIC, and the assertion is that the composer does NOT render the
+    // fixed `typing` frame the old default produced — which is the exact
+    // regression this guards, and it stays true whichever variant the picker
+    // lands on. (Pinning one variant instead was tried and hard-coded the hook's
+    // internal ordering: with rand=0 the mount settles on `pulse`, not
+    // `breathe`, because the thinking quip rotates once and forces a re-pick
+    // that excludes index 0. A bare "renders some braille glyph" assertion was
+    // also tried, and passed UNDER the regression — `typing` renders braille too.)
+    // Re-picking per quip, and never repeating, are pinned deterministically in
+    // `useSpinnerStyle.test.ts`.
+    //
+    // The spy is restored IMMEDIATELY after render — this file has no
+    // `restoreMocks`, so leaving it would flatten `Math.random` for every later
+    // case.
     seedLiveSession();
     useSessions.getState().addUserMessage("s1", "hi");
     useSessions.getState().beginTurn("s1");
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0);
     const { container } = render(<ChatStream />);
-    const span = container.querySelector(
-      '[data-testid="working-indicator"] span[aria-hidden="true"]',
-    );
-    const [w, h] = getVariantGridSize("typing");
-    expect(span?.textContent).toBe(generateFrames("typing", w, h).frames[0]);
+    spy.mockRestore();
+    const text = container.querySelector('[data-testid="working-indicator"] span[aria-hidden="true"]')?.textContent;
+    expect(text).toMatch(/[⠀-⣿]/);
+    expect(text).not.toBe(generateFrames("typing", ...getVariantGridSize("typing")).frames[0]);
   });
 
   it("hides the working indicator when idle (no inTurn, no agentState)", () => {

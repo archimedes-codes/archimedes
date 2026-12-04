@@ -22,6 +22,7 @@ import {
   SpinnerStylePicker,
 } from "./controls";
 import PalettePicker from "./PalettePicker";
+import { RANDOM_SPINNER_STYLE } from "@/lib/braille-loader";
 
 /** The Theme picker's options — its CLOSED vocabulary (Radix renders no label
  * for a value outside it), and the single source for both the select's items
@@ -215,7 +216,11 @@ export default function AppearanceSection({
       />
       <SettingsDataRow>
         <SpinnerStylePicker
-          value={settings.spinnerStyle ?? "typing"}
+          // `?? RANDOM_SPINNER_STYLE` mirrors the hook's own fallback: an unset
+          // setting IS random, so the picker shows Random as selected without
+          // writing anything to disk. Defaulting the DISPLAY here must not be
+          // what decides the behaviour — `useSpinnerStyle` is the single source.
+          value={settings.spinnerStyle ?? RANDOM_SPINNER_STYLE}
           onChange={(spinnerStyle) => onSave({ spinnerStyle })}
           header={
             <div>

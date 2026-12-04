@@ -209,8 +209,9 @@ pub struct Settings {
     /// The working-indicator spinner style (the `braille-loader` variant name,
     /// e.g. `"typing"` / `"pendulum"`): the animation the chat's top working
     /// indicator runs while the agent is busy. `None` = the frontend's
-    /// `typing` default (a pre-feature file — `#[serde(default)]`, no
-    /// migration).
+    /// `random` default (a pre-feature file — `#[serde(default)]`, no
+    /// migration). The frontend resolves the default, not here: the value is
+    /// stored verbatim so an out-of-vocabulary string survives the round trip.
     #[serde(default)]
     pub spinner_style: Option<String>,
     /// The **Transcript**'s empty-state animation: `"off"` / `"static"` /

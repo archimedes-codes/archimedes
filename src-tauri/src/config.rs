@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn spinner_style_defaults_to_none_and_round_trips() {
         // A pre-feature file (no `spinnerStyle`) parses to `None` (the
-        // frontend falls back to the `typing` default); an explicit choice
+        // frontend falls back to the `random` default); an explicit choice
         // survives a round trip in camelCase.
         assert_eq!(Settings::default().spinner_style, None);
         let settings = Settings {

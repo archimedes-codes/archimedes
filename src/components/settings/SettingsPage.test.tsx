@@ -24,7 +24,10 @@ import {
   testMcpServer,
   type AppSettings,
 } from "@/lib/tauri";
-import { brailleLoaderVariants } from "@/lib/braille-loader";
+import {
+  brailleLoaderVariants,
+  RANDOM_SPINNER_STYLE,
+} from "@/lib/braille-loader";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
 import { humanizeVariant } from "./primitives";
@@ -2079,7 +2082,7 @@ describe("Appearance: palette", () => {
 });
 
 describe("Appearance: thinking spinner", () => {
-  it("offers every braille variant as a live preview (the default typing is preselected)", async () => {
+  it("offers every braille variant as a live preview (Random is preselected)", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
@@ -2090,16 +2093,40 @@ describe("Appearance: thinking spinner", () => {
         screen.getByRole("radio", { name: humanizeVariant(variant) }),
       ).toBeTruthy();
     }
-    // The default (`typing` — the fixture's `spinnerStyle` is null) is
-    // preselected; the others are not.
+    // An UNSET `spinnerStyle` (the fixture's is null) means RANDOM — the shipped
+    // default — so Random is the selected radio and no fixed variant is. This is
+    // the picker AGREEING with `useSpinnerStyle`, which is what actually renders
+    // the spinner; a picker that showed `typing` selected here would be lying
+    // about what the user sees in the composer.
+    expect(
+      screen.getByRole("radio", { name: "Random" }).getAttribute("aria-checked"),
+    ).toBe("true");
     const typing = screen.getByRole("radio", {
       name: humanizeVariant("typing"),
     }) as HTMLButtonElement;
-    expect(typing.getAttribute("aria-checked")).toBe("true");
+    expect(typing.getAttribute("aria-checked")).toBe("false");
     const pendulum = screen.getByRole("radio", {
       name: humanizeVariant("pendulum"),
     }) as HTMLButtonElement;
     expect(pendulum.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("picking Random stores the sentinel, not a variant name", async () => {
+    // Selecting a fixed variant first, then Random: the saved value is the
+    // `"random"` sentinel. (Unset ALSO behaves as random, but it is stored as
+    // `null` — the sentinel is what an explicit choice writes.)
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    await go("Appearance");
+    fireEvent.click(
+      screen.getByRole("radio", { name: humanizeVariant("pendulum") }),
+    );
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("radio", { name: "Random" }));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+    const saved = vi.mocked(saveSettings).mock.calls[1][0] as AppSettings;
+    expect(saved.spinnerStyle).toBe(RANDOM_SPINNER_STYLE);
+    expect(saved.spinnerStyle).not.toBe("pendulum");
   });
 
   it("saves the picked spinner style (immediate save, complete document)", async () => {
