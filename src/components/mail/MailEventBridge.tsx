@@ -40,8 +40,12 @@ import { useMail } from "../../store/mail";
  * into the store is already safe with Mail off screen. `applySyncEvent` bails
  * unless `payload.accountId === activeAccountId` and re-checks account, mailbox
  * AND thread after its awaits, so a refresh that races a `selectThread` is dropped
- * rather than written. `applyAccountStatusEvent` and `applyOutboxEvent` are pure
- * store reducers over rows the store already owns. `applyDraftReadyEvent` is the
+ * rather than written. `applyOutboxEvent` is a pure store reducer over rows the
+ * store already owns. `applyAccountStatusEvent` is one too, EXCEPT on the
+ * `disconnected` path: since wave 9 that path hands the whole decision to the
+ * store's single owner of account loss (`settleAccountLoss`), because this listener
+ * being permanent is exactly what made the old two-owner version of it lose a race —
+ * see the header of `store/mailAccountLoss.ts`. `applyDraftReadyEvent` is the
  * one that WRITES a composer draft from a push with no account guard — that is
  * deliberate and is what makes an agent's draft survive a mode switch: the payload
  * carries its own `accountId`, the composer is store state rather than view state,

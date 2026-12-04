@@ -43,9 +43,13 @@ import {
   composerTokenOf,
   setIfComposerUnchanged,
 } from "./mailComposerIdentity";
+import { ACCOUNT_VIEW_CLEARED, planAccountLoss } from "./mailAccountLoss";
 import {
   fetchAccountView,
   fetchThreadPage,
+  listIsCurrent,
+  listTokenOf,
+  loadedRangeLimit,
   threadPageState,
   type MailSmartFilter,
 } from "@/lib/mailPaging";
@@ -102,6 +106,15 @@ export interface MailState {
   threadOffset: number;
   /** Whether the last fetched page looked full, i.e. a newer page may exist. */
   threadsHasMore: boolean;
+  /**
+   * Bumped by EVERY fetch that REPLACES the thread list (page 0 of a new account,
+   * mailbox or filter, and a refresh of the loaded range). It is what makes a page
+   * issued against an OLDER generation of the same view recognisably stale: a
+   * background refresh replaces the list while account, mailbox AND filter still
+   * match, so no coordinate check can catch the page that then appends — only a
+   * version can. Read by `listTokenOf`/`listIsCurrent` (see `lib/mailPaging`).
+   */
+  listVersion: number;
   activeThreadId: string | null;
   activeThread: MailThreadDetail | null;
   searchQuery: string;
@@ -187,6 +200,12 @@ export interface MailState {
     sessionUrl?: string | null,
   ) => Promise<MailAccount | null>;
   disconnectAccount: (accountId: string) => Promise<void>;
+  /**
+   * THE ONE OWNER of "this account is gone" — see the implementation. Both the
+   * disconnect command and the `disconnected` event route here, so the decision is
+   * made once no matter which of them arrives first.
+   */
+  settleAccountLoss: (accountId: string) => Promise<void>;
   syncNow: (accountId?: string) => Promise<void>;
   saveSettings: (settings: MailSettings) => Promise<void>;
   applySyncEvent: (payload: MailSyncUpdatedPayload) => Promise<void>;
@@ -213,6 +232,7 @@ export const useMail = create<MailState>((set, get) => ({
   threads: [],
   threadOffset: 0,
   threadsHasMore: false,
+  listVersion: 0,
   activeThreadId: null,
   activeThread: null,
   searchQuery: "",
@@ -227,7 +247,7 @@ export const useMail = create<MailState>((set, get) => ({
   loadedOnce: false,
 
   loadInitial: async () => {
-    set({ loading: true, error: null });
+    set({ loading: true, error: null, listVersion: get().listVersion + 1 });
     try {
       const [accounts, settings, outbox] = await Promise.all([
         mailListAccounts(),
@@ -294,6 +314,7 @@ export const useMail = create<MailState>((set, get) => ({
       searchResults: null,
       loading: true,
       error: null,
+      listVersion: get().listVersion + 1,
     });
     try {
       const [view, outbox] = await Promise.all([
@@ -321,6 +342,11 @@ export const useMail = create<MailState>((set, get) => ({
       activeThread: null,
       loading: Boolean(activeAccountId),
       error: null,
+      // A page-0 fetch is about to REPLACE the list, so every page still in flight
+      // belongs to a list that is about to stop existing. Bumped at ISSUE rather than
+      // at landing, which is what stops an append landing in the window between the
+      // two.
+      listVersion: get().listVersion + 1,
     });
     if (!activeAccountId) return;
     try {
@@ -348,6 +374,7 @@ export const useMail = create<MailState>((set, get) => ({
       smartFilter: filter,
       loading: Boolean(activeAccountId),
       error: null,
+      listVersion: get().listVersion + 1,
     });
     if (!activeAccountId) return;
     try {
@@ -367,39 +394,45 @@ export const useMail = create<MailState>((set, get) => ({
   /**
    * Fetch the next 50-thread page and APPEND it to what is already shown.
    *
-   * Carries the same staleness guards as the other mid-flight refreshers: a page
-   * that comes back after the user moved to another account or mailbox belongs to
-   * a view nobody is looking at, and appending it would interleave two mailboxes
-   * into one list. A page is only ever appended, never a replacement — the
-   * page-0 fetchers own replacing.
+   * A page is only ever APPENDED, never a replacement — the page-0 fetchers and the
+   * loaded-range refreshers own replacing, and each of those bumps `listVersion` so
+   * a page in flight under an older generation of the list can be recognised as
+   * retired. The token carries account, mailbox, filter AND version; the filter is
+   * the coordinate this site used to omit, which is how a Load-more started under
+   * "All" appended the All rows onto a People list. The append recomputes where the
+   * list ACTUALLY ends rather than writing back the captured offset, because the
+   * captured one belongs to the retired list and adopting it skipped pages.
    */
   loadMoreThreads: async () => {
     const {
       activeAccountId,
-      activeMailboxId,
-      smartFilter,
-      threadOffset,
       threadsHasMore,
       loading,
+      threadOffset,
+      smartFilter,
     } = get();
     if (!activeAccountId || !threadsHasMore || loading) return;
+    // The identity of THIS list request, taken before the await.
+    const token = listTokenOf(get());
     set({ loading: true, error: null });
     try {
       const page = await fetchThreadPage(
         activeAccountId,
-        activeMailboxId,
+        token.mailboxId,
         smartFilter,
         threadOffset,
       );
-      if (
-        get().activeAccountId !== activeAccountId ||
-        get().activeMailboxId !== activeMailboxId
-      ) {
-        return;
-      }
+      // The fetch is over either way, so the action that RAISED the flag is the one
+      // that clears it. Leaving it for "whoever superseded me" to clear used to be
+      // safe because only a view switch could retire a page and every switch manages
+      // `loading`; a background refresh now retires pages too, so the refresh clears
+      // the flag at the bump instead (see `applySyncEvent`). A dropped page touching
+      // it here would clear a flag a NEWER in-flight fetch owns, which is how the
+      // Load-more button flickers back mid-switch.
+      if (!listIsCurrent(token, get())) return;
       set((state) => ({
         threads: [...state.threads, ...page],
-        ...threadPageState(page, threadOffset),
+        ...threadPageState(page, state.threadOffset),
         loading: false,
       }));
     } catch (err) {
@@ -449,41 +482,45 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   mutateSelected: async (emailIds, mutation) => {
-    const { activeAccountId, activeMailboxId, activeThreadId, smartFilter } =
-      get();
+    const { activeAccountId, activeThreadId } = get();
     if (!activeAccountId || emailIds.length === 0) return;
-    set({ error: null });
+    // The refresh replaces the list, so it retires any page already in flight
+    // (bumped BEFORE the token is taken, so the token names the generation this
+    // refresh starts) and re-fetches the loaded range. Star/archive/seen all refresh
+    // through here, so before this every single star discarded pages 50+.
+    //
+    // `loading: false` for the reason `applySyncEvent` documents: a mutation owns no
+    // `loading` of its own, but its bump retires whoever does, and a retired page
+    // never clears a flag its owner stopped owning.
+    set({
+      error: null,
+      loading: false,
+      listVersion: get().listVersion + 1,
+    });
+    const token = listTokenOf(get());
+    const limit = loadedRangeLimit(get().threadOffset);
     try {
       await mailMutateMessages(activeAccountId, emailIds, mutation);
       const [mailboxes, threads, activeThread] = await Promise.all([
         mailListMailboxes(activeAccountId),
-        fetchThreadPage(
-          activeAccountId,
-          activeMailboxId,
-          smartFilter,
-          0,
-        ),
+        fetchThreadPage(activeAccountId, token.mailboxId, token.smartFilter, 0, limit),
         activeThreadId
           ? mailGetThread(activeAccountId, activeThreadId)
           : Promise.resolve(null),
       ]);
-      // A mutation's refresh is three IPC round trips long, and until now it had
+      // A mutation's refresh is four IPC round trips long, and until now it had
       // NO post-await guard at all — not even the account check applySyncEvent
       // had — so switching accounts (or threads/mailboxes) mid-mutation wrote the
       // OLD account's mailboxes/threads/thread into the view the user had just
-      // moved to. Same staleness pattern as selectAccount / selectMailbox /
-      // applySyncEvent: re-check all three coordinates before writing.
-      if (
-        get().activeAccountId !== activeAccountId ||
-        get().activeMailboxId !== activeMailboxId ||
-        get().activeThreadId !== activeThreadId
-      ) {
+      // moved to. One predicate now covers account, mailbox, filter and generation,
+      // plus the thread a list token cannot carry.
+      if (!listIsCurrent(token, get()) || get().activeThreadId !== activeThreadId) {
         return;
       }
       set({
         mailboxes,
         threads,
-        ...threadPageState(threads, 0),
+        ...threadPageState(threads, 0, limit),
         ...(activeThreadId ? { activeThread } : {}),
       });
     } catch (err) {
@@ -779,31 +816,55 @@ export const useMail = create<MailState>((set, get) => ({
     set({ error: null });
     try {
       await mailDisconnectAccount(accountId);
-      const remaining = get().accounts.filter((acc) => acc.id !== accountId);
-      const wasActive = get().activeAccountId === accountId;
-      set({ accounts: remaining });
-      if (wasActive) {
-        const nextId = remaining[0]?.id ?? null;
-        if (nextId) {
-          await get().selectAccount(nextId);
-        } else {
-          set({
-            activeAccountId: null,
-            identities: [],
-            mailboxes: [],
-            activeMailboxId: null,
-            threads: [],
-            threadOffset: 0,
-            threadsHasMore: false,
-            activeThreadId: null,
-            activeThread: null,
-            outbox: [],
-          });
-        }
-      }
+      // The whole post-await decision, delegated. It used to read
+      // `get().activeAccountId === accountId` HERE, after the await — and the
+      // `disconnected` event, which `disconnect_account` emits as its last step
+      // before resolving, could already have moved `activeAccountId` and emptied
+      // `identities` through the app-lifetime listener. This site then saw a
+      // non-active account, skipped its own switch, and nothing loaded the surviving
+      // account's identities: an empty From list and a Send that does nothing. There
+      // is nothing left here to order wrongly, because this site no longer decides
+      // anything about account loss — `settleAccountLoss` does, once.
+      await get().settleAccountLoss(accountId);
     } catch (err) {
       set({ error: describeIpcError(err) });
     }
+  },
+
+  /**
+   * THE ONE OWNER of "this account is gone". `disconnectAccount` calls it when the
+   * command returns and `applyAccountStatusEvent` calls it when the event arrives, in
+   * whichever order they come, and the second caller finds nothing to do.
+   *
+   * The reviewer offered two fixes: capture `wasActive` before the await, or let one
+   * path own switching to and loading the remaining account. This is the second,
+   * deliberately — a hoisted `wasActive` makes the COMMON ordering correct while
+   * leaving two owners of one decision, correct only while the one you optimised for
+   * wins, and it does nothing at all for an account that vanishes with no
+   * `disconnectAccount` in flight (a token revoked elsewhere, a worker giving up),
+   * where the permanent listener is the only thing that knows.
+   * `mailAccountSwitch.test.ts` pins both shapes.
+   *
+   * The DECISION is `planAccountLoss`'s (a pure function, so the ordering question is
+   * testable without a store); the LOAD is `selectAccount`'s, which is the only place
+   * an account's identities, mailboxes and threads are fetched — routing through it is
+   * what makes "switched but never loaded" unrepresentable rather than merely
+   * unlikely. Idempotence is structural, not a flag: whoever arrives second sees the
+   * row already gone from `accounts` and the active account already moved.
+   */
+  settleAccountLoss: async (accountId) => {
+    const plan = planAccountLoss(get(), accountId);
+    if (plan.alreadySettled) return;
+    set({
+      accounts: plan.remaining,
+      ...(plan.wasActive
+        ? { activeAccountId: plan.nextAccountId, ...ACCOUNT_VIEW_CLEARED }
+        : {}),
+    });
+    // Only a surviving account needs loading, and only the caller that handed the
+    // view over gets to do it. `selectAccount` re-checks its own id after its awaits,
+    // so a switch the user makes in the meantime still wins.
+    if (plan.nextAccountId) await get().selectAccount(plan.nextAccountId);
   },
 
   syncNow: async (accountId) => {
@@ -831,34 +892,46 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   applySyncEvent: async (payload) => {
-    const { activeAccountId, activeMailboxId, activeThreadId, smartFilter } =
-      get();
+    const { activeAccountId, activeThreadId } = get();
     if (!activeAccountId || payload.accountId !== activeAccountId) return;
+    // The refresh replaces the list, so it retires every page in flight (bump first,
+    // then take the token, so the token carries the NEW generation) and re-fetches
+    // the range the user has loaded rather than page 0 — a page-0 fetch installed 50
+    // rows over a list of 100 and discarded pages 50-99, which is also how an open
+    // conversation could vanish from the list while staying open in the reading pane.
+    //
+    // THE BUMP ALSO RELEASES `loading`, and that is not tidiness. A page in flight
+    // owns `loading`, and by convention the action that RAISED the flag is the one
+    // that clears it: a page retired by a VIEW switch is released by that switch,
+    // which is why `loadMoreThreads` can return silently when it lands stale. A
+    // background refresh is not a view switch and never owned the flag, so it must
+    // take the flag over at the moment it retires its owner — otherwise `loading`
+    // stays `true` for the rest of the session, hiding Load-more and short-circuiting
+    // every later `loadMoreThreads` at its entry check.
+    set({ listVersion: get().listVersion + 1, loading: false });
+    const token = listTokenOf(get());
+    const limit = loadedRangeLimit(get().threadOffset);
     try {
       const [mailboxes, threads, activeThread] = await Promise.all([
         mailListMailboxes(activeAccountId),
-        fetchThreadPage(activeAccountId, activeMailboxId, smartFilter, 0),
+        fetchThreadPage(activeAccountId, token.mailboxId, token.smartFilter, 0, limit),
         activeThreadId
           ? mailGetThread(activeAccountId, activeThreadId)
           : Promise.resolve(null),
       ]);
       // A background sync refreshes the view the user may have left while these
-      // three calls were in flight. Re-checking only the account (as this did)
-      // meant a sync that started while thread A was open wrote A's detail back
-      // over selectThread("B"): the reading pane showed A while the list
-      // highlighted B, and Archive/Star/Reply then acted on A's messageIds.
-      // Account, mailbox AND thread must all still match before writing.
-      if (
-        get().activeAccountId !== activeAccountId ||
-        get().activeMailboxId !== activeMailboxId ||
-        get().activeThreadId !== activeThreadId
-      ) {
+      // three calls were in flight. The token covers account, mailbox, filter and
+      // generation; the thread is the one coordinate a list token cannot carry, and
+      // it is the one that used to be missing — a refresh that started while thread A
+      // was open wrote A's detail back over selectThread("B"), so the pane showed A
+      // while the list highlighted B and Archive/Star/Reply acted on A's messageIds.
+      if (!listIsCurrent(token, get()) || get().activeThreadId !== activeThreadId) {
         return;
       }
       set({
         mailboxes,
         threads,
-        ...threadPageState(threads, 0),
+        ...threadPageState(threads, 0, limit),
         ...(activeThreadId ? { activeThread } : {}),
       });
     } catch {
@@ -867,29 +940,23 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   applyAccountStatusEvent: (payload) => {
+    if (payload.disconnected) {
+      // The event half of the ONE owner of account loss (see `settleAccountLoss`).
+      // This used to be a synchronous `set` that made its own copy of the same
+      // decision `disconnectAccount` made, and the two raced: whoever lost left
+      // `identities` empty for the account that survived.
+      //
+      // Fire-and-forget is the dialect this file and `MailEventBridge` already use
+      // for an async store action (`void useMail.getState().applySyncEvent(payload)`),
+      // and it keeps this handler's `=> void` signature, which the bridge depends on.
+      // It is NOT a swallowed failure: `settleAccountLoss` runs its `set` synchronously
+      // before its first `await`, so the row removal and the switch land in the same
+      // tick the event arrives, and the only thing after the await is `selectAccount`,
+      // which catches its own errors into `error`. `set` cannot throw.
+      void get().settleAccountLoss(payload.accountId);
+      return;
+    }
     set((state) => {
-      if (payload.disconnected) {
-        const remaining = state.accounts.filter(
-          (acc) => acc.id !== payload.accountId,
-        );
-        const wasActive = state.activeAccountId === payload.accountId;
-        return {
-          accounts: remaining,
-          ...(wasActive
-            ? {
-                activeAccountId: remaining[0]?.id ?? null,
-                identities: [],
-                mailboxes: [],
-                activeMailboxId: null,
-                threads: [],
-                threadOffset: 0,
-                threadsHasMore: false,
-                activeThreadId: null,
-                activeThread: null,
-              }
-            : {}),
-        };
-      }
       if (payload.account) {
         return { accounts: upsertById(state.accounts, payload.account) };
       }

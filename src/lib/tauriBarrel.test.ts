@@ -1425,12 +1425,28 @@ describe("the scanner actually reads the tree", () => {
     // `store/mailComposerIdentity.ts`, the third draft mapper moved to
     // `lib/mailDraftSeeds.ts`, and both are store/lib exports, not barrel ones), so
     // BOTH pinned API lists above are untouched. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(93);
+    // 93 -> 95 for TWO new `src/store` test files (+2/+2, both spread
+    // `vi.importActual`), PR #245 wave 9: `mailListPaging.test.ts` (the thread-list
+    // request identity — a page may only append to the list it was fetched for, and a
+    // refresh re-fetches the loaded range) and `mailAccountSwitch.test.ts` (account
+    // loss has ONE owner, so the `disconnected` event and the disconnect command can
+    // arrive in either order). Separate files for the standing reason:
+    // `store/mail.test.ts` sits 37 code lines under the 1,000-line test gate, and
+    // these are two subjects of their own. Both need the seam because every case
+    // DEFERS the awaited wrapper — `mailListThreads`, `mailListMailboxes`,
+    // `mailDisconnectAccount` — moves the view while it is pending, then resolves it;
+    // a test that cannot hold a wrapper open cannot interleave, and a guard test that
+    // does not interleave proves nothing. THIS commit adds NO barrel IPC wrapper and
+    // NO wire type (the list token lives in `lib/mailPaging.ts` and the account-loss
+    // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
+    // are STORE fields, not barrel ones), so BOTH pinned API lists above are
+    // untouched. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(95);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(92);
+    ).toBe(94);
   });
 });
 
