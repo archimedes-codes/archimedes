@@ -1,7 +1,7 @@
 {
   "name": "archimedes",
   "license": "MIT",
-  "packageManager": "pnpm@11.7.0",
+  "packageManager": "pnpm@12.26.0",
   "private": true,
   "version": "0.16.1",
   "type": "module",
