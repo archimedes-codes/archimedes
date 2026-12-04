@@ -692,6 +692,9 @@ pub fn run() {
             // The Session→Task badge read (spec D3). Takes `Arc<Db>` alone — no
             // SessionManager, no sink: it is one app-wide SELECT and nothing else.
             commands::tasks::task_numbers,
+            commands::task_assistant::task_assistant_start_session,
+            commands::task_assistant::task_assistant_resume_session,
+            commands::task_assistant::task_assistant_list_sessions,
             commands::skills::list_skills,
             commands::skill_remotes::list_skill_remotes,
             commands::skill_remotes::install_skill_remote,

@@ -10,6 +10,13 @@ import { IpcErrorLine } from "../IpcErrorLine";
 import MessageBubble from "../MessageBubble";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -102,25 +109,37 @@ export default function MailSessionSidecar() {
         <span className="text-ui-sm font-semibold text-foreground">
           Mail Assistant
         </span>
-        <select
-          aria-label="Mail sessions"
+        <Select
           value={activeMailSessionId ?? ""}
-          onChange={(e) => {
-            if (e.target.value) {
-              void resumeMailSession(e.target.value);
+          disabled={resumableSessions.length === 0}
+          onValueChange={(value) => {
+            if (value) {
+              void resumeMailSession(value);
             }
           }}
-          className="ml-auto h-6 max-w-36 truncate rounded-md border border-input-border bg-input px-1.5 text-ui-xs text-foreground outline-none"
         >
-          <option value="">
-            {resumableSessions.length === 0 ? "No sessions" : "Past sessions…"}
-          </option>
-          {resumableSessions.map((sess) => (
-            <option key={sess.sessionId} value={sess.sessionId}>
-              {sessionOptionLabel(sess.sessionId, sess.createdAtMs)}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            variant="ghost"
+            size="sm"
+            aria-label="Mail sessions"
+            className="ml-auto max-w-36 text-ui-xs"
+          >
+            <SelectValue
+              placeholder={
+                resumableSessions.length === 0
+                  ? "No sessions"
+                  : "Past sessions…"
+              }
+            />
+          </SelectTrigger>
+          <SelectContent position="popper" align="end">
+            {resumableSessions.map((sess) => (
+              <SelectItem key={sess.sessionId} value={sess.sessionId}>
+                {sessionOptionLabel(sess.sessionId, sess.createdAtMs)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Button
           type="button"
           variant="ghost"

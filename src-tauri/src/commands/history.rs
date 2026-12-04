@@ -384,6 +384,10 @@ pub(crate) fn session_recency_rows_filtered(
     mail: Option<&crate::mail::MailService>,
 ) -> Result<Vec<SessionRecency>, DbError> {
     let mut rows = db.session_recency()?;
+    let task_assistant_ids = db.task_assistant_session_ids().unwrap_or_default();
+    if !task_assistant_ids.is_empty() {
+        rows.retain(|r| !task_assistant_ids.contains(&r.session_id));
+    }
     if !excluded.is_empty() {
         rows.retain(|r| !excluded.contains(&r.session_id));
     }

@@ -55,8 +55,9 @@ describe("MailSessionSidecar", () => {
     expect(loadMailSessions).toHaveBeenCalledTimes(1);
 
     // Switch session via switcher
-    const switcher = screen.getByLabelText(/Mail sessions/i);
-    fireEvent.change(switcher, { target: { value: "mail_sess_2" } });
+    const switcher = screen.getByRole("combobox", { name: /Mail sessions/i });
+    fireEvent.click(switcher);
+    fireEvent.click(screen.getByRole("option", { name: /mail_sess_2/i }));
     expect(resumeMailSession).toHaveBeenCalledWith("mail_sess_2");
 
     // Start new session
@@ -102,11 +103,12 @@ describe("MailSessionSidecar", () => {
 
     render(<MailSessionSidecar />);
 
-    const switcher = screen.getByLabelText(/Mail sessions/i) as HTMLSelectElement;
-    expect(
-      Array.from(switcher.querySelectorAll("option")).map((opt) => opt.value),
-    ).toEqual(["", "mail_sess_1"]);
-    expect(switcher.querySelector("option[value='handoff_sess_9']")).toBeNull();
+    const switcher = screen.getByRole("combobox", { name: /Mail sessions/i });
+    fireEvent.click(switcher);
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(options[0]!.textContent).toContain("mail_sess_1");
+    expect(screen.queryByRole("option", { name: /handoff_sess_9/i })).toBeNull();
 
     // The store itself is NOT filtered — the picker is.
     expect(useMailAi.getState().mailSessions.map((s) => s.sessionId)).toEqual([

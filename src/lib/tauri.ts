@@ -174,6 +174,7 @@ export type {
   // agree about where the name lives.
   TaskNumberRow,
   TaskBadge,
+  TaskAssistantSessionRecord,
   MoveTaskOutcome,
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes.
   // TYPE-ONLY — they vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them
@@ -407,6 +408,12 @@ export {
   // `TAURI_PUBLIC_API` only (the `Artifact`/`ArtifactMeta` precedent).
   taskNumbers,
 } from "./tauri/commands/tasks";
+
+export {
+  taskAssistantStartSession,
+  taskAssistantResumeSession,
+  taskAssistantListSessions,
+} from "./tauri/commands/taskAssistant";
 
 export {
   listSkills,

@@ -18,6 +18,13 @@ import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 
 export default function SpaceLinkBar() {
   const activeThread = useMail((s) => s.activeThread);
@@ -191,12 +198,10 @@ export default function SpaceLinkBar() {
                     ) : null}
 
                     {spacePaths.length > 0 ? (
-                      <select
-                        aria-label={`Change Space for ${spaceName}`}
+                      <Select
                         value={link.spacePath}
                         disabled={linksLoading}
-                        onChange={(e) => {
-                          const nextPath = e.target.value;
+                        onValueChange={(nextPath) => {
                           if (nextPath && nextPath !== link.spacePath) {
                             void useMailLinks
                               .getState()
@@ -209,14 +214,23 @@ export default function SpaceLinkBar() {
                               );
                           }
                         }}
-                        className="h-6 rounded-md border border-input-border bg-input px-1.5 text-ui-xs text-foreground outline-none"
                       >
-                        {spacePaths.map((path) => (
-                          <option key={path} value={path}>
-                            {basenameOfPath(path) || path}
-                          </option>
-                        ))}
-                      </select>
+                        <SelectTrigger
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Change Space for ${spaceName}`}
+                          className="text-ui-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent position="popper" align="start">
+                          {spacePaths.map((path) => (
+                            <SelectItem key={path} value={path}>
+                              {basenameOfPath(path) || path}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     ) : null}
 
                     <Button

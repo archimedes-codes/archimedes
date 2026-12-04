@@ -61,6 +61,7 @@ use crate::types::{ContextUsage, SessionInfo};
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
 mod host_dispatch;
+mod isolation;
 mod mail_session;
 mod naming;
 // The subagent parent link: the ONE place the DESKTOP writes
@@ -70,6 +71,7 @@ mod naming;
 mod parent_link;
 mod router;
 mod single_turn;
+mod task_assistant;
 
 pub use builder::SessionManagerBuilder;
 
@@ -1785,6 +1787,10 @@ impl SessionManager {
         let mail_service = self.mail_service.get().cloned();
         let rows = tauri::async_runtime::spawn_blocking(move || {
             let mut rows = db.list_sessions(include_archived)?;
+            let task_assistant_ids = db.task_assistant_session_ids().unwrap_or_default();
+            if !task_assistant_ids.is_empty() {
+                rows.retain(|r| !task_assistant_ids.contains(&r.id));
+            }
             if let Some(mail) = mail_service {
                 // TWO independent filters, and BOTH run. The id list is the
                 // primary one — it is what `record_mail_session` writes. The
@@ -1934,62 +1940,8 @@ impl SessionManager {
             path: cwd.display().to_string(),
         })?;
         self.assert_not_mail_session(session_id).await?;
+        self.assert_not_task_assistant_session(session_id).await?;
         self.resume_native_session(session_id, cwd, sink).await
-    }
-
-    /// Refuse to resume a Mail Session through the CODING resume path (ADR 0132).
-    ///
-    /// The two isolation properties a Mail Session has are its narrowed tool
-    /// allowlist and its `skip_upsert_space`. Both are re-applied by
-    /// [`Self::resume_mail_session`]; NEITHER is applied by this path, which uses
-    /// `SessionStartOverrides::default_main()` — the full coding toolset, subagents
-    /// enabled, and an `upsert_space` of the cwd. So if a Mail Session's id reached
-    /// here, the result would be a Session with `bash` and the filesystem tools
-    /// running in `mail-workspace/`, and `mail-workspace/` would be registered as a
-    /// Space. That is the whole isolation guarantee, inverted, from one id.
-    ///
-    /// Two tests, either sufficient, and both are used because the failure they
-    /// guard is asymmetric:
-    ///   * the `mail_sidecar` id set — the primary marker;
-    ///   * the stored row's `cwd` — the backstop for a row whose marker was never
-    ///     written, which is exactly the state a crash between
-    ///     `establish_worker_session` and `record_mail_session` leaves behind.
-    ///
-    /// Fail-open on a mail-service-less manager (mail is an optional late wire, and
-    /// a checkout with no `MailService` cannot have Mail Sessions) and fail-open on
-    /// a missing row, which `resume_native_session` already refuses with
-    /// `NotResumable`.
-    async fn assert_not_mail_session(&self, session_id: &str) -> Result<(), SessionError> {
-        let Some(mail) = self.mail_service.get().cloned() else {
-            return Ok(());
-        };
-        let db = self.driver.db.clone();
-        let id = session_id.to_string();
-        let rejected = tauri::async_runtime::spawn_blocking(move || -> bool {
-            if mail
-                .mail_sidecar_session_ids()
-                .map(|ids| ids.contains(&id))
-                .unwrap_or(false)
-            {
-                return true;
-            }
-            let Some(row) = db.as_ref().and_then(|db| db.session(&id).ok().flatten()) else {
-                return false;
-            };
-            mail.mail_workspace_cwd_keys()
-                .is_some_and(|keys| keys.matches(&row.cwd))
-        })
-        .await
-        .map_err(|join| SessionError::Io(join.to_string()))?;
-        if rejected {
-            return Err(SessionError::Command {
-                error: format!(
-                    "session `{session_id}` is an isolated Mail Session and cannot be resumed \
-                     with the coding toolset — resume it as a Mail Session instead"
-                ),
-            });
-        }
-        Ok(())
     }
 
     /// Send a prompt to a live session and wait for the turn to finish.

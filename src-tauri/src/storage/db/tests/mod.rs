@@ -103,5 +103,6 @@ mod spaces;
 // why they carry subject names and not the production file's name.
 mod stage_lifecycle;
 mod stage_setters;
+mod task_assistant;
 mod tasks;
 mod workflow_runs;

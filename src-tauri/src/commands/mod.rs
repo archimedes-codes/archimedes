@@ -15,6 +15,7 @@ pub mod settings;
 pub mod skill_remotes;
 pub mod skills;
 pub mod spaces;
+pub mod task_assistant;
 pub mod tasks;
 pub mod update;
 pub mod update_progress;

@@ -620,6 +620,14 @@ export interface TaskRow {
   archived: boolean;
 }
 
+/** One recorded per-Space Task Assistant sidecar session. */
+export interface TaskAssistantSessionRecord {
+  sessionId: string;
+  spacePath: string;
+  createdAt: number;
+  title: string | null;
+}
+
 
 /** A card's Session link: which Session the card owns, and the stage it was in
  *  when linked (so a later drag knows which stage to compact from). */

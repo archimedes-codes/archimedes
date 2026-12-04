@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { PlusIcon, Settings2Icon, XIcon } from "lucide-react";
+import { BotIcon, PlusIcon, Settings2Icon, XIcon } from "lucide-react";
 import NewTaskDialog from "./NewTaskDialog";
 import type { TaskCardProps } from "./TaskCard";
 import TaskDetailDialog from "./TaskDetailDialog";
 import { TaskColumn } from "./tasks/TaskColumn";
+import TaskAssistantSidecar from "./tasks/TaskAssistantSidecar";
 import { EmptyListLine } from "./EmptyListLine";
 import { IpcErrorLine } from "./IpcErrorLine";
 import { Button } from "./ui/button";
@@ -11,6 +12,7 @@ import { Spinner } from "./ui/spinner";
 import { useDragCard } from "../hooks/useDragCard";
 import { useTasks } from "../store/tasks";
 import { useSessions } from "../store/sessions";
+import { useTaskAssistant } from "../store/taskAssistant";
 import { readyCardKey, useInteractive } from "../store/interactive";
 import { launchTaskSession } from "../store/taskLaunch";
 import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
@@ -164,6 +166,26 @@ export default function TasksBoard({
   const moveCard = useTasks((s) => s.moveTask);
   const reorderInStage = useTasks((s) => s.reorderWithinStage);
   const dismissBoostNote = useTasks((s) => s.dismissBoostNote);
+  const sidecarOpen = useTaskAssistant((s) => s.sidecarOpen);
+  const toggleSidecar = useTaskAssistant((s) => s.toggleSidecar);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.metaKey && !e.ctrlKey) return;
+      if (e.repeat || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "j") return;
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.closest("[role='dialog'], [role='alertdialog']")
+      ) {
+        return;
+      }
+      e.preventDefault();
+      useTaskAssistant.getState().toggleSidecar();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   // The Session half of a card's chip (issue #174), read through `getState()` and
   // NOT through a selector because this board needs the ACTION and not a slice of
   // state: zustand actions keep their identity for the life of the store, so a
@@ -484,6 +506,7 @@ export default function TasksBoard({
   const columnDrop = columnProps();
 
   return (
+    <>
     <section
       // ADR 0097: the frame plane is CHROME and every view surface is an ISLAND
       // above it. This root used to wear the chrome colour itself — the same one
@@ -512,7 +535,7 @@ export default function TasksBoard({
             app-wide 3-tier button hierarchy. */}
         <Button
           type="button"
-          variant="default"
+          variant="outline"
           size="sm"
           aria-label="New task"
           className="h-7 shrink-0 gap-1.5 px-2.5"
@@ -533,6 +556,19 @@ export default function TasksBoard({
         >
           <Settings2Icon className="size-3.5" />
           <span>Configure</span>
+        </Button>
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          aria-label="Task Assistant"
+          aria-pressed={sidecarOpen}
+          className="h-7 shrink-0 gap-1.5 px-2.5"
+          disabled={activeSpacePath === null}
+          onClick={toggleSidecar}
+        >
+          <BotIcon className="size-3.5" />
+          <span>Assistant</span>
         </Button>
       </header>
 
@@ -742,5 +778,7 @@ export default function TasksBoard({
         />
       )}
     </section>
+    {sidecarOpen && <TaskAssistantSidecar spacePath={activeSpacePath} />}
+    </>
   );
 }

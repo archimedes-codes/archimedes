@@ -16,6 +16,13 @@ import { cacheKey, useMailAi } from "../../store/mailAi";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 
 const TARGET_LANGUAGES = [
   "English",
@@ -164,18 +171,23 @@ export default function MailAiBar() {
             )}
             Translate
           </Button>
-          <select
-            aria-label="Target language"
-            value={targetLang}
-            onChange={(e) => setTargetLang(e.target.value)}
-            className="h-6 rounded-md border border-input-border bg-input px-1.5 text-ui-xs text-foreground outline-none"
-          >
-            {TARGET_LANGUAGES.map((lang) => (
-              <option key={lang} value={lang}>
-                {lang}
-              </option>
-            ))}
-          </select>
+          <Select value={targetLang} onValueChange={setTargetLang}>
+            <SelectTrigger
+              variant="ghost"
+              size="sm"
+              aria-label="Target language"
+              className="text-ui-xs"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              {TARGET_LANGUAGES.map((lang) => (
+                <SelectItem key={lang} value={lang}>
+                  {lang}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
         <Button

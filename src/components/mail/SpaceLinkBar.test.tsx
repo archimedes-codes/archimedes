@@ -174,10 +174,11 @@ describe("SpaceLinkBar", () => {
     fireEvent.click(within(item).getByRole("button", { name: /^Dismiss$/i }));
     expect(setLinkState).toHaveBeenCalledWith("acc_1", "t1", "lnk_1", "dismissed");
 
-    const changeSelect = within(item).getByLabelText(
-      /Change Space/i,
-    ) as HTMLSelectElement;
-    fireEvent.change(changeSelect, { target: { value: "/spaces/beta" } });
+    const changeSelect = within(item).getByRole("combobox", {
+      name: /Change Space/i,
+    });
+    fireEvent.click(changeSelect);
+    fireEvent.click(screen.getByRole("option", { name: "beta" }));
     expect(setLinkState).toHaveBeenCalledWith(
       "acc_1",
       "t1",

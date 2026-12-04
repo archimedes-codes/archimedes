@@ -89,9 +89,10 @@ describe("MailAiBar", () => {
     fireEvent.click(screen.getByRole("button", { name: /Summarize/i }));
     expect(runSummarize).toHaveBeenCalledWith("acc_1", "t1");
 
-    const langSelect = screen.getByLabelText(/Target language/i) as HTMLSelectElement;
-    expect(langSelect.value).toBe("English");
-    fireEvent.change(langSelect, { target: { value: "Spanish" } });
+    const langSelect = screen.getByRole("combobox", { name: /Target language/i });
+    expect(langSelect.textContent).toContain("English");
+    fireEvent.click(langSelect);
+    fireEvent.click(screen.getByRole("option", { name: "Spanish" }));
     fireEvent.click(screen.getByRole("button", { name: /^Translate$/i }));
     expect(runTranslate).toHaveBeenCalledWith("acc_1", "m1", "Spanish");
 

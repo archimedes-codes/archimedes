@@ -551,12 +551,16 @@ const TAURI_PUBLIC_API = [
   // leaves through this barrel.
   "TaskNumberRow",
   "TaskBadge",
+  "TaskAssistantSessionRecord",
   "TeamDto",
   "testMcpServer",
   "testSearchProvider",
   // (spec D3/D9/D12) The app-wide **Task badge** read — a RUNTIME value, so it is
   // here AND in `TAURI_RUNTIME_API` (the `writeArtifact`/`getArtifact` precedent).
   "taskNumbers",
+  "taskAssistantStartSession",
+  "taskAssistantResumeSession",
+  "taskAssistantListSessions",
   // (issue #180 D1, spec §1, ADR 0100) The artifact WRITE wrapper — a RUNTIME
   // value (the two TYPE names it traffics in, `Artifact`/`ArtifactMeta`, are
   // declared above and stay out of the runtime list).
@@ -866,6 +870,9 @@ const TAURI_RUNTIME_API = [
   // (`TaskNumberRow`, `TaskBadge`) are in `TAURI_PUBLIC_API` ONLY, the
   // `Artifact`/`ArtifactMeta` precedent.
   "taskNumbers",
+  "taskAssistantStartSession",
+  "taskAssistantResumeSession",
+  "taskAssistantListSessions",
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact command wrappers.
   // Both are RUNTIME values, so both enter this list AND `TAURI_PUBLIC_API`; the
   // two TYPE names they traffic in (`Artifact`, `ArtifactMeta`) are in
@@ -1441,12 +1448,12 @@ describe("the scanner actually reads the tree", () => {
     // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
     // are STORE fields, not barrel ones), so BOTH pinned API lists above are
     // untouched. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(95);
+    expect(mockers).toHaveLength(96);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(94);
+    ).toBe(95);
   });
 });
 
