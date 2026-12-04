@@ -235,12 +235,23 @@
  *    consumer and NO fill consumer at all — is no longer true of anything: ADR 0131
  *    took the accent's text role away, the utility's last two consumer sites are gone, and
  *    the name survives here as history of what the token was used for, not as a count
- *    of anything live. The name is kept SPELLABLE on purpose: a utility named only in
- *    a comment still compiles into the shipped build (Tailwind v4 scans comments), so
- *    deleting it would change the sheet. What the token is for now: a FILL hue,
- *    declared in every reading, with no consumer of its own today. The zero-fill
- *    figure is still stated by count rather than by class name, for the same reason —
- *    naming a fill utility here would mint it. Lavender has five levels' worth
+ *    of anything live. The name is kept SPELLABLE for the durable-history reason and
+ *    for no other. The mechanism this bullet used to give for keeping it — Tailwind v4
+ *    scans comments, so deleting the name would change the sheet — is measurably FALSE:
+ *    an `.css` file is not a source type the shipped build scans, so a CSS comment
+ *    mints nothing. Rewriting all four `src/styles/` spellings into an unspellable form
+ *    and rebuilding produced a BYTE-IDENTICAL sheet (177,534 bytes, md5 319dfffc…); the
+ *    rule disappears only when the prose in a SCANNED source type is broken instead —
+ *    today that is this repo's `.md` research text, and neutralising that alone drops
+ *    the rule to 0 and the sheet to 177,495 bytes. `src/styles/kanagawa.css` records the
+ *    same finding and is the in-repo authority for it. What the token is for now: a
+ *    FILL hue, declared in every reading, with no consumer of its own today. The zero-fill
+ *    figure is still stated by count rather than by class name, keeping the
+ *    `src/styles/kanagawa.css` convention of naming surfaces by token in prose. That
+ *    convention is kept because it costs nothing and is the more precise reference, NOT
+ *    because naming a fill utility in a comment would mint it — it would not, for the
+ *    measured reason just given, and no fill utility of this token's appears in the
+ *    sheet today. Lavender has five levels' worth
  *    of job to do in the thinking ramp, where neighbours must be ≥ 25° apart in
  *    hue. With Lavender spent on the accent, the best ramp the remaining published
  *    hues allows separates two
@@ -469,9 +480,14 @@
    * (13.86 on the page, 12.95 on the slab); that consumer count is zero now — ADR
    * 0131 retired the accent's text role and both sites moved to the neutral caption
    * ladder. The figures are kept as the measurement of what was given up, and the
-   * utility name stays spelled here because a name in a comment still compiles into
-   * the build. What the token is for now: a FILL hue, declared in every reading,
-   * spent so the thinking ramp can keep Lavender and stay ≥ 25° between neighbours. */
+   * utility name stays spelled here for the durable-history reason only: a name inside
+   * a CSS comment contributes NOTHING to the build (the shipped build takes no candidate
+   * from a `.css` file at all — re-measured here by neutralising all four such spellings
+   * and rebuilding to a byte-identical sheet, and measured the same way in
+   * `src/styles/kanagawa.css`), so deleting this one would neither remove the rule nor
+   * cost anything in `dist/`. What the token is for now: a FILL hue, declared in every
+   * reading, spent so the thinking ramp can keep Lavender and stay ≥ 25° between
+   * neighbours. */
   --color-accent: #f5e0dc; /* Rosewater */
   /* status — the style guide's General Usage table assigns Success/Warnings/
    * Errors to Green/Yellow/Red outright, and unlike Dracula there is nothing to

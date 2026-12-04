@@ -160,13 +160,19 @@ the one inside the band, retired anyway for the reason stated above.
 
 ## A build fact that outlives this change
 
-**A Tailwind utility name that appears only inside a comment still ships in the bundle.** Proven by
-`bg-card-selected`: it appears exactly once under `src/`, inside a comment, and still emits
-`.bg-card-selected{…}` in the built sheet. The same is now true of the retired utility — its rule is
-still in `dist/`, because several palette comments still quote the name. **Therefore this retirement is
+**A Tailwind utility name that appears only in PROSE can still ship in the bundle — when that prose
+lives in a source type Tailwind scans.** Proven by `bg-card-selected`: it appears exactly once under
+`src/`, inside a comment, and `.bg-card-selected{…}` is emitted anyway — but the emitter is NOT that
+comment. It is the prose under `docs/` that also names the class (`docs/features/palettes.md`,
+`docs/decisions/0072-unconsumed-palette-tokens.md`, and this ADR's own text); a CSS comment alone
+would not mint it, because
+`.css` is not a scanned source type. `src/styles/kanagawa.css` records that half of the measurement
+in-repo. The same is true of the retired utility — its rule is still in `dist/`, because prose in a
+scanned type (the `.md` research text) still quotes the name; the palette comments
+that quote it contribute nothing to the sheet. **Therefore this retirement is
 proven by the source-text gate and never by a `dist/` grep**, and the comments that quote the old name
 are durable history, not missed consumers. Deleting them to force a utility out of the bundle is the
-wrong trade.
+wrong trade — and it would not force anything, since they are not what emits it.
 
 ## Does not re-decide, and does not do
 
@@ -178,8 +184,9 @@ wrong trade.
   survey in §7 and against the 97 exemptions above before it argues against a red test.
 - **Does not ask anyone to delete a comment that names the retired utility.** A source comment that
   quotes the retired name is expected to be **amended** so it states the retirement — keeping the name,
-  because a utility named only in a comment still ships in the bundle ("A build fact that outlives this
-  change" above) — and **not deleted**. Amending `src/styles/catppuccin.css`, `src/styles/dracula.css`
+  because it is the durable record of what the token was used for ("A build fact that outlives this
+  change" above, whose mechanism is prose in a scanned source type, not the comment itself) — and
+  **not deleted**. Amending `src/styles/catppuccin.css`, `src/styles/dracula.css`
   and `src/styles/everforest.css` to say "this name is retired, see ADR 0131" is this decision being
   recorded, not this decision being violated. Deleting those comments is the wrong trade for the reason
   already recorded: it buys nothing in the sheet and destroys the durable history.

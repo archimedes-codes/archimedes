@@ -44,12 +44,21 @@
  *      in the prose that warns about it, which is how this note had to be rewritten
  *      twice. MEASURED TODAY, because the claim needed checking: this file contributes
  *      ZERO utilities the app does not already emit — deleting it from the tree and
- *      rebuilding produces a BYTE-IDENTICAL sheet (177,534 bytes, 615 selectors, both
+ *      rebuilding produces a BYTE-IDENTICAL sheet (177,534 bytes, md5 319dfffc…, both
  *      ways), i.e. every name it spells is already emitted from somewhere else. The
  *      retired accent-as-text class is now assembled at runtime for that discipline
- *      rather than for effect — see `RETIRED_TEXT_UTILITY` — and the claim that this
- *      file was "the only thing keeping the utility in the sheet" is FALSE: the rule is
- *      emitted by four comments under `src/styles/` and survives this file's removal.
+ *      rather than for effect — see `RETIRED_TEXT_UTILITY`. And the claim that this file
+ *      was "the only thing keeping the utility in the sheet" is FALSE, for a reason worth
+ *      stating exactly: `.mjs` IS a source type the shipped build scans, so prose in
+ *      THIS file would mint whatever it spells — which is why it spells nothing, and why
+ *      deleting this file from the tree leaves the sheet byte-identical (re-measured on
+ *      the current bytes, both ways: 177,534 bytes, md5 319dfffc…). The single thing
+ *      emitting the retired rule today is the research doc's prose,
+ *      `docs/research/surface-separation-the-fallback-adr-0096-assumed-does-not-exist.md`;
+ *      neutralise that alone and the rule goes to 0 and the sheet to 177,495 bytes. The
+ *      four spellings under `src/styles/` are NOT emitters — the shipped build takes no
+ *      candidate from a `.css` file at all, comments included, which is what
+ *      `src/styles/kanagawa.css` measures and what the build matrix here re-measured.
  *  (c) VALUES ARE NOT ALL HEX. `--color-foreground` resolves to `oklch(…)`,
  *      `--color-foreground-subtle` to `oklab(… / 0.6)`, others to `color-mix(…)`. A
  *      naive hex parser calls those unresolvable; a parser that IGNORES alpha reported
@@ -285,13 +294,21 @@ const json = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
  *
  * Stated honestly, because the obvious reason does not hold here and an inaccurate
  * one becomes an argument later: this split does NOT remove the rule from the
- * sheet. Measured — the sheet is byte-identical (177,534 bytes, 615 selectors)
- * with this file present, with it rewritten as here, and with it deleted from the
- * tree outright, because every utility name this file spells is already used by a
- * real component. `.text-accent` is emitted by the four comments under
- * `src/styles/` that record the role, and it stays emitted with this file gone. So
- * the split is the discipline applied where it is free, not a fix; the harness
- * still renders the "before" state correctly, which is what it is for.
+ * sheet. Measured — the sheet is byte-identical (177,534 bytes, md5 319dfffc…) with
+ * this file present, with it rewritten as here, and with it deleted from the tree
+ * outright, because every utility name this file spells is already used by a real
+ * component. The retired utility's rule is NOT emitted by this file: `.mjs` is a source
+ * type the shipped build scans, so prose here would mint what it spells, and this file
+ * now spells nothing spellable — deleting it leaves the sheet byte-identical. What emits
+ * the rule today is the research doc's prose,
+ * `docs/research/surface-separation-the-fallback-adr-0096-assumed-does-not-exist.md`,
+ * which names the class three times. Neutralise that prose alone and the rule drops to 0
+ * (measured: 177,495 bytes against 177,534), while neutralising only the four spellings
+ * under `src/styles/` drops nothing at all — the shipped build takes no candidate from a
+ * `.css` file at all, which `src/styles/kanagawa.css` measures. So the split is the
+ * discipline applied where it
+ * is free, not a fix; the harness still renders the "before" state correctly, which is
+ * what it is for.
  */
 const RETIRED_TEXT_UTILITY = "text-" + "accent";
 
@@ -725,8 +742,12 @@ const serve = (outPath) => {
     try {
       body = fs.readFileSync(target);
     } catch (error) {
+      // The detail goes to stderr only: this body is reachable over the loopback
+      // socket and a server-side path plus a raw OS message is not the response's
+      // business.
+      process.stderr.write(`palette-preview: cannot read ${path.relative(root, target)}: ${error.message}\n`);
       res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
-      res.end(`cannot read ${path.relative(root, target)}: ${error.message}`);
+      res.end("cannot read that file");
       return;
     }
     res.writeHead(200, { "content-type": type, "cache-control": "no-store" });

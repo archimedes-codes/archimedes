@@ -125,8 +125,8 @@ const readNamed = (file: string): string => sweep.named(file);
  * test file rather than exporting it (13 copies as of this writing; `grep -rln
  * const\ stripJsComments src/` is the census), and this file follows that rather
  * than starting an export of its own. The `/* … *\/` arm is what makes it work on
- * the `.css` files this sweep includes, which matters here specifically: FIVE
- * comments under `src/styles/` already quote this utility by name (three in
+ * the `.css` files this sweep includes, which matters here specifically: FOUR
+ * comments under `src/styles/` already quote this utility by name (two in
  * `catppuccin.css`, one each in `dracula.css` and `everforest.css`) as durable
  * history of the role. Without the strip the gate could never pass, and with it
  * those comments stay exactly where they are.
