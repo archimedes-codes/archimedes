@@ -229,8 +229,18 @@ export default function TaskDetailDialog({
   // Whether a linked-mail chip can be opened. The selector returns a BOOLEAN, not
   // the settings object — the zustand v5 rule above; returning `s.settings` would
   // hand back a new reference on every settings save and re-render the dialog.
-  // `!== false` so the loading state (`settings === null`) reads as enabled, the
-  // same direction the backend's `default = "default_true"` resolves to.
+  // `!== false` so the loading state (`settings === null`) reads as ENABLED --
+  // deliberately NOT the shipped default (`mailModeEnabled` is now a plain
+  // `#[serde(default)]` = `false`), and deliberately the opposite direction from
+  // `App`'s segment gate (`?? false`). The asymmetry is the point, not an
+  // oversight: this control only greys out, so reading it as enabled for one frame
+  // costs a flicker, whereas `App`'s gate would OFFER A MODE AND THEN TAKE IT
+  // BACK. Note what this does NOT do -- `openThreadFromDeepLink` also proceeds
+  // while `settings === null` (its guard is `=== false`), so a chip clicked inside
+  // the boot window does enter Mail and is moved out by `App`'s
+  // disable-resets-mode effect when the document lands. Accepted because the
+  // window is a frame wide and the dialog is reached by an explicit user action
+  // long after boot, not because it is impossible.
   //
   // `TaskDetailProperties` is props-only by contract, so the flag is read here.
   const mailOpenable = useSettings(

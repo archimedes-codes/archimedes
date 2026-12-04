@@ -41,17 +41,12 @@ afterEach(() => {
 });
 
 describe("GeneralSection — the Mail Mode toggle", () => {
-  it("renders ON from the default document (Mail Mode shipped with the button on)", () => {
+  it("renders OFF from the default document (Mail Mode ships with the button hidden)", () => {
+    // Mail Mode is in no released build, so a fresh install has no Mail segment
+    // and the switch reads unchecked. This is the case that used to assert
+    // "ON ... shipped with the button on"; the default flipped, and with it the
+    // direction the OTHER cases below have to spell out.
     renderSection();
-    expect(
-      screen
-        .getByRole("switch", { name: "Show Mail in the mode switcher" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-  });
-
-  it("renders OFF when the stored document says so", () => {
-    renderSection({ mailModeEnabled: false });
     expect(
       screen
         .getByRole("switch", { name: "Show Mail in the mode switcher" })
@@ -59,8 +54,21 @@ describe("GeneralSection — the Mail Mode toggle", () => {
     ).toBe("false");
   });
 
+  it("renders ON when the stored document opts in", () => {
+    renderSection({ mailModeEnabled: true });
+    expect(
+      screen
+        .getByRole("switch", { name: "Show Mail in the mode switcher" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
   it("emits only the flag when flipped", () => {
-    const onSave = renderSection();
+    // Opted-in document, so the click is the OFF direction. Rendered from
+    // `mailModeEnabled: true` deliberately: with the default now OFF, a bare
+    // `renderSection()` would make this click an enable and quietly test the
+    // other edge.
+    const onSave = renderSection({ mailModeEnabled: true });
     fireEvent.click(
       screen.getByRole("switch", { name: "Show Mail in the mode switcher" }),
     );
@@ -83,7 +91,10 @@ describe("GeneralSection — the Mail Mode toggle", () => {
 
 describe("GeneralSection — the Primary mode select", () => {
   it("shows the stored mode and offers exactly Spaces and Mail", () => {
-    renderSection();
+    // `mailModeEnabled: true` because the select is RENDERED ONLY while Mail is
+    // enabled (the "is ABSENT when Mail is disabled" case below is that claim's
+    // pin), and the shipped default is now OFF.
+    renderSection({ mailModeEnabled: true });
     const trigger = screen.getByRole("combobox", { name: "Primary mode" });
     expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
       "Spaces",
@@ -95,7 +106,7 @@ describe("GeneralSection — the Primary mode select", () => {
   });
 
   it("shows Mail when Mail is the stored primary", () => {
-    renderSection({ primaryMode: "mail" });
+    renderSection({ mailModeEnabled: true, primaryMode: "mail" });
     expect(
       screen
         .getByRole("combobox", { name: "Primary mode" })
@@ -104,7 +115,7 @@ describe("GeneralSection — the Primary mode select", () => {
   });
 
   it("emits the chosen mode", () => {
-    const onSave = renderSection();
+    const onSave = renderSection({ mailModeEnabled: true });
     fireEvent.click(screen.getByRole("combobox", { name: "Primary mode" }));
     fireEvent.click(screen.getByRole("option", { name: "Mail" }));
     expect(onSave).toHaveBeenCalledWith({ primaryMode: "mail" });
@@ -134,6 +145,7 @@ describe("GeneralSection — the Primary mode select", () => {
     // Spaces (the direction `modeForLaunch` takes), and the control must show
     // what the app will DO rather than Radix's empty placeholder.
     renderSection({
+      mailModeEnabled: true,
       primaryMode: "Spaces" as AppSettings["primaryMode"],
     });
     expect(
@@ -153,7 +165,10 @@ describe("GeneralSection — the Mail rows' position", () => {
   };
 
   it("sits below the alert rows and above the enabled-tools list", () => {
-    renderSection();
+    // Opted in, because the shipped default is now OFF and a row that is not
+    // rendered returns -1 from `rowIndex`. Measured: dropping the opt-in reddens
+    // this case, so the ordering assertions do not silently pass on a -1.
+    renderSection({ mailModeEnabled: true });
     expect(rowIndex("Delay before alerting")).toBeGreaterThanOrEqual(0);
     expect(rowIndex("Delay before alerting")).toBeLessThan(
       rowIndex("Show Mail in the mode switcher"),

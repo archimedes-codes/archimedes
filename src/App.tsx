@@ -450,10 +450,28 @@ function App() {
   /** The mode the switcher renders first and this launch opens in. Reads
    *  `"spaces"` while settings are still loading (`settings === null`). */
   const primaryMode = settings?.primaryMode ?? "spaces";
-  /** Whether the Mail segment exists at all. `true` while loading, matching the
-   *  backend's `default = "default_true"` so the button does not flash in a
-   *  second after boot for an existing install. */
-  const mailEnabled = settings?.mailModeEnabled ?? true;
+  /** Whether the Mail segment exists at all. `false` while settings are still
+   *  loading, so the fallback AGREES with the backend's shipped default (a plain
+   *  `#[serde(default)]` = `false`) instead of contradicting it. A loading
+   *  fallback is a stand-in for the default, and when the two disagree the first
+   *  frame after launch shows a control the person's own settings then remove.
+   *
+   *  This read `?? true` while the backend default was `default_true`, which was
+   *  consistent at the time; the default is now `false` and the fallback had to
+   *  move with it. Left alone it rendered a Mail segment for the whole boot window
+   *  on an install with Mail switched off — clickable, so `mode` really became
+   *  `"mail"` and the Mail pane really mounted and fetched — and the segment then
+   *  vanished under the person when the document landed. NOT a dead end (measured:
+   *  Spaces is still rendered and enabled, and the disable-resets-mode effect below
+   *  moves them out as soon as settings land), which is exactly why this is worth
+   *  a comment rather than a fix-the-emergency: the defect is a mode offered and
+   *  then withdrawn, not a person stranded. Pinned by the boot-window cases in
+   *  `App.mail.test.tsx`.
+   *
+   *  The cost of `false` is the mirror image and is accepted: an install with Mail
+   *  ENABLED sees the segment appear when settings land rather than at frame zero.
+   *  If the two ever move apart again, `fixtures.test.ts` reddens. */
+  const mailEnabled = settings?.mailModeEnabled ?? false;
   const spacesCount = useSessions((s) => s.spaces.length);
   const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
   const hasSelectedSubagent = useSubagents((s) =>

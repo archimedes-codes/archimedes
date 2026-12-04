@@ -150,11 +150,17 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     expect(settings.mcpMentionsEnabled).toBe(false);
     expect(settings.attentionAlertsEnabled).toBe(true);
     expect(settings.attentionAlertDelaySecs).toBe(15);
-    // Mail Mode ships with the button VISIBLE and Spaces first — the two values
-    // a real pre-key `settings.json` reads as (`default = "default_true"` and
-    // `default_primary_mode`). A fixture drifting from either would make a
-    // switcher test describe a document no user has.
-    expect(settings.mailModeEnabled).toBe(true);
+    // Mail Mode ships with the button HIDDEN and Spaces first — the two values a
+    // real pre-key `settings.json` reads as (a plain `#[serde(default)]` = `false`,
+    // and `default_primary_mode`). A fixture drifting from either would make a
+    // switcher test describe a document no user has. NOTE the asymmetry with the
+    // two `true` fields above: `session_naming_enabled` and
+    // `attention_alerts_enabled` use `default = "default_true"` because they were
+    // ON in released builds, and this one does not because Mail Mode is in no
+    // released build yet. Flip it to `true` here together with the Rust default at
+    // the release that ships the button, or this guard reddens on the change that
+    // is supposed to make it true.
+    expect(settings.mailModeEnabled).toBe(false);
     expect(settings.primaryMode).toBe("spaces");
   });
 

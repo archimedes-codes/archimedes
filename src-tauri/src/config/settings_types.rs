@@ -271,18 +271,27 @@ pub struct Settings {
     #[serde(default = "default_subagent_dead_bound_secs")]
     pub subagent_dead_bound_secs: u64,
     /// Whether the **Mail** segment is offered in the bottom-left mode
-    /// switcher. `#[serde(default = "default_true")]` — Mail Mode shipped in this
-    /// release, so an install that predates THIS key already shows the segment,
-    /// and a plain `#[serde(default)]` would read the same file as `false` and
-    /// hide a feature the person is using on an upgrade they did not ask for
-    /// (the `session_naming_enabled` / `attention_alerts_enabled` shape).
+    /// switcher. A plain `#[serde(default)]` — so `false` — because Mail Mode is
+    /// in no released build yet (no tag contains it), which makes OFF the cheap
+    /// direction: nothing is taken from anyone on upgrade, and Mail becomes
+    /// something a person turns on in Settings rather than something that
+    /// appears under them.
+    ///
+    /// THE COUNTER-CASE, recorded because it reverses this decision the moment
+    /// it stops holding: once a RELEASED build shows the button, a `false`
+    /// default hides from an upgrading person a feature they are currently
+    /// using and never asked to lose. That is why the default is a named
+    /// decision and not a zero-value accident — flip it to
+    /// `#[serde(default = "default_true")]` (the `session_naming_enabled` /
+    /// `attention_alerts_enabled` shape) at the release that ships the button,
+    /// and change `mail_mode_enabled_ships_off_...` with it.
     ///
     /// This is the ONE gate on entering Mail Mode: with it off the segment is
     /// not rendered, `App`'s launch-mode effect can never select it, and
     /// `openThreadFromDeepLink` refuses a **Space**-to-**Mail** thread handoff.
     /// Mail data and the account itself are untouched — re-enabling restores
     /// everything, which is why this is a visibility switch and not a disable.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub mail_mode_enabled: bool,
     /// Which of the two modes the switcher renders FIRST and the app opens in:
     /// `"spaces" | "mail"`. `#[serde(default = "default_primary_mode")]` =
@@ -356,7 +365,7 @@ impl Default for Settings {
             attention_alerts_enabled: true,
             attention_alert_delay_secs: default_attention_delay_secs(),
             subagent_dead_bound_secs: default_subagent_dead_bound_secs(),
-            mail_mode_enabled: true,
+            mail_mode_enabled: false,
             primary_mode: default_primary_mode(),
         }
     }
@@ -430,17 +439,25 @@ mod tests {
     }
 
     #[test]
-    fn mail_mode_enabled_ships_on_so_a_pre_feature_file_keeps_the_button() {
-        // Mail Mode shipped in this release, so every existing install ALREADY
-        // shows the Mail segment in the mode switcher. `default = "default_true"`
-        // (the `session_naming_enabled` / `attention_alerts_enabled` shape) means
-        // a file written BEFORE this key existed reads as ENABLED — a plain
-        // `#[serde(default)]` bool would silently hide, on upgrade, a feature the
-        // person is currently using and never asked to lose.
-        assert!(Settings::default().mail_mode_enabled);
+    fn mail_mode_enabled_ships_off_so_a_pre_feature_file_has_no_button() {
+        // Mail Mode is NOT in any released build yet (no tag contains it), so no
+        // install currently shows the Mail segment and shipping it OFF costs
+        // nobody a feature they are using. `#[serde(default)]` therefore means
+        // what it says: a file written before this key existed reads as DISABLED,
+        // and Mail is something a person turns on rather than something that
+        // appears on upgrade. If a released build ever does show the button, this
+        // default is the thing that would hide it from them mid-upgrade, and the
+        // `default_true` shape (see `session_naming_enabled`) is what to switch
+        // back to.
+        assert!(!Settings::default().mail_mode_enabled);
         let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
-        assert!(file.mail_mode_enabled);
-        // The explicit OFF value round-trips under the camelCase wire key.
+        assert!(!file.mail_mode_enabled);
+        // The explicit ON value round-trips under the camelCase wire key — the
+        // opt-in direction matters as much as the default now that it is the only
+        // way to reach the mode at all.
+        let on: Settings = serde_json::from_str(r#"{ "mailModeEnabled": true }"#).unwrap();
+        assert!(on.mail_mode_enabled);
+        // The explicit OFF value round-trips too.
         let off: Settings = serde_json::from_str(r#"{ "mailModeEnabled": false }"#).unwrap();
         assert!(!off.mail_mode_enabled);
         let settings = Settings {

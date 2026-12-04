@@ -266,6 +266,11 @@ export const useMailLinks = create<MailLinksState>((set, get) => ({
     // disables the chip when this setting is off, so a person is not left
     // clicking a control that silently does nothing — this guard is the
     // backstop for any other caller.
+    // `=== false`, NOT `!== true`: the loading state (`settings === null`)
+    // PROCEEDS. Refusing while the document is unread would break a legitimate
+    // deep link for a person who has Mail enabled, which is worse than the window
+    // it closes -- and this is the backstop for the chip in `TaskDetailDialog`,
+    // which stays enabled during that same window on purpose.
     if (useSettings.getState().settings?.mailModeEnabled === false) return;
     useAppMode.getState().setMode("mail");
     if (!useMail.getState().loadedOnce) {

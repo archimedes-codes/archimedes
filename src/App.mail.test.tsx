@@ -151,9 +151,31 @@ async function renderBootedApp() {
   });
 }
 
+/** Boot with a SEEDED settings document.
+ *
+ *  `App` never fetches the document itself: `useSettingsDocument` (the only
+ *  fetcher) is mounted by `SettingsPage` and `OnboardingFlow`, and the boot seed
+ *  is `main.tsx`'s `loadAndApplySettings()`, which a `render(<App />)` test never
+ *  runs. So writing the `getSettings` mock leaves the store `null` and `App`
+ *  renders from its loading fallbacks. Anything that needs a REAL setting in
+ *  force has to put it in the store. */
+async function bootWithSettings(
+  overrides: Parameters<typeof makeSettings>[0] = {},
+): Promise<void> {
+  useSettings.getState().setSettings(makeSettings(overrides));
+  await renderBootedApp();
+}
+
 describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
+  // Every case here switches INTO Mail, so each seeds `mailModeEnabled: true`.
+  // They used to get the Mail segment for free from `App`'s loading fallback,
+  // which read `?? true`; that fallback is now `?? false` (see the boot-window
+  // cases at the foot of this file), so the dependency is spelled out instead of
+  // inherited from a fallback.
+  const bootWithMail = () => bootWithSettings({ mailModeEnabled: true });
+
   it("switches between Spaces and Mail via the bottom-left pill dock while keeping the Spaces state intact", async () => {
-    await renderBootedApp();
+    await bootWithMail();
 
     act(() => {
       useSessions.setState({
@@ -264,7 +286,7 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
       },
     ]);
 
-    await renderBootedApp();
+    await bootWithMail();
 
     fireEvent.click(screen.getByRole("button", { name: "Mail" }));
     await act(async () => {
@@ -316,7 +338,7 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
   });
 
   it("opens SettingsPage when Settings is clicked from Mail mode (view === 'settings' takes precedence over mode === 'mail') and returns to Mail when toggled off", async () => {
-    await renderBootedApp();
+    await bootWithMail();
 
     // Enter Mail mode first.
     fireEvent.click(screen.getByRole("button", { name: "Mail" }));
@@ -347,7 +369,7 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
   });
 
   it("opens Settings when pendingSettingsSection is set and returns to workspace when returnToWorkspaceNonce increments", async () => {
-    await renderBootedApp();
+    await bootWithMail();
 
     act(() => {
       useAppMode.getState().requestSettingsSection("email");
@@ -365,7 +387,7 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
   });
 
   it("clicking Spaces from Settings opened in Mail mode switches back to Spaces workspace", async () => {
-    await renderBootedApp();
+    await bootWithMail();
 
     fireEvent.click(screen.getByRole("button", { name: "Mail" }));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -402,13 +424,6 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
 // ---------------------------------------------------------------------------
 
 describe("App — the primary mode applied at launch", () => {
-  const bootWithSettings = async (
-    overrides: Parameters<typeof makeSettings>[0],
-  ): Promise<void> => {
-    useSettings.getState().setSettings(makeSettings(overrides));
-    await renderBootedApp();
-  };
-
   it("opens in Mail when Mail is the primary mode", async () => {
     await bootWithSettings({ primaryMode: "mail", mailModeEnabled: true });
     expect(useAppMode.getState().mode).toBe("mail");
@@ -467,5 +482,37 @@ describe("App — the primary mode applied at launch", () => {
     // disable the feature. No click → the stored preference still applies.
     await bootWithSettings({ primaryMode: "mail", mailModeEnabled: true });
     expect(useAppMode.getState().mode).toBe("mail");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE BOOT WINDOW. `App` reads `settings?.mailModeEnabled ?? <fallback>` because
+// `settings === null` while the document loads, and that fallback is a DECISION:
+// it picks which state a person sees for the first frame. It used to be `true`,
+// consistent while the backend default was `default_true`; the default is now
+// `false`, so a `true` fallback offers a Mail segment to an install that has
+// none. Measured, the consequence is real but NOT a dead end -- Spaces stays
+// rendered and enabled, and the disable-resets-mode effect moves the person out
+// as soon as settings land -- so what these cases pin is that a mode is never
+// offered and then withdrawn under the user.
+// ---------------------------------------------------------------------------
+
+describe("App — the boot window before settings land", () => {
+  it("does NOT offer the Mail segment while settings are still loading", async () => {
+    // No settings document at all: the exact first frame after launch.
+    await renderBootedApp();
+    expect(screen.queryByRole("button", { name: "Mail" })).toBeNull();
+  });
+
+  it("cannot be walked into Mail mode during the boot window", async () => {
+    // The hazard, not the cosmetics: a segment that exists for one frame and is
+    // then removed is a mode the person was allowed INTO and then lost the control
+    // for. They can still leave (Spaces is rendered and enabled, and the
+    // disable-resets-mode effect fires when settings land), so this asserts the
+    // mode never becomes `mail` rather than asserting an escape route exists.
+    await renderBootedApp();
+    const mail = screen.queryByRole("button", { name: "Mail" });
+    if (mail !== null) fireEvent.click(mail);
+    expect(useAppMode.getState().mode).not.toBe("mail");
   });
 });

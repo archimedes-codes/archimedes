@@ -42,7 +42,7 @@ import type { AppSettings } from "../../lib/tauri";
  * Defaults are the values a FRESH INSTALL gets from the backend (the fields
  * whose serde defaults differ from the zero value are the ones that matter:
  * `sessionNamingEnabled` is `true`, `attentionAlertsEnabled` is `true`,
- * `mailModeEnabled` is `true`, `primaryMode` is `"spaces"`,
+ * `mailModeEnabled` is `false`, `primaryMode` is `"spaces"`,
  * `mcpMentionsEnabled` is `false`,
  * `filePolicy` is all-`allow`, `palette` is `null` meaning `"default"`), so a test
  * seeded with the default is describing a document a user can actually have.
@@ -107,8 +107,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
-  // Mail Mode shipped with the button ON, so the fixture matches what a real
-  // pre-key `settings.json` reads as (the backend's `default = "default_true"`).
-  mailModeEnabled: true,
+  // OFF, matching the backend's plain `#[serde(default)]`: Mail Mode is in no
+  // released build, so a fresh install has no Mail segment and a pre-key
+  // `settings.json` reads as disabled. A test that needs the segment VISIBLE
+  // must say `mailModeEnabled: true` explicitly — do not read this line as
+  // "Mail is off, so nothing Mail-related can render", because the switch is
+  // exactly what those tests flip.
+  mailModeEnabled: false,
   primaryMode: "spaces",
 };
