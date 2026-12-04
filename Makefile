@@ -81,6 +81,25 @@ FORCE_DESKTOP ?=
 # Nautilus file metadata must name one file, and two copies of the path drift.
 HICOLOR_ICON_REL := .local/share/icons/hicolor/512x512/apps/archimedes.png
 
+# The palette preview: a dev-only generator that renders every Palette reading from the
+# real compiled stylesheet (see the header of the script for why it exists). The script
+# regenerates `dist/` itself and refuses to trust a stale one, so `dist/` being
+# gitignored costs nothing here.
+#
+# `PREVIEW_ARGS` stays EMPTY on purpose — never give it a `#`-bearing default. A `#` in
+# a variable ASSIGNMENT or a recipe line is stripped to end-of-line as a comment before
+# any shell runs, so a default like `--accent rose-pine light #d7827e` would ship
+# silently truncated. A `#` arriving via the command line survives, because make does
+# not re-parse command-line values for comments. When you pass one, QUOTE ONLY THE HEX
+# or backslash-escape it:
+#   make palette-preview PREVIEW_ARGS="--accent rose-pine light '#d7827e'"   correct
+#   make palette-preview PREVIEW_ARGS="--accent rose-pine light \#d7827e"    correct
+#   make palette-preview PREVIEW_ARGS='--accent rose-pine light #d7827e'     hex GONE —
+#     your shell eats the outer single quotes, make then sees a bare `#` and drops the
+#     rest. The reflex answer is the one that fails.
+PREVIEW_SCRIPT := scripts/palette-preview.mjs
+PREVIEW_ARGS ?=
+
 .DEFAULT_GOAL := help
 
 # ── Setup / dev ───────────────────────────────────────────────────────
@@ -226,6 +245,20 @@ build-frontend: ## Type-check (tsc) + build the frontend (vite)
 .PHONY: test-frontend
 test-frontend: ## Frontend unit tests (vitest)
 	$(PNPM) test
+
+# Bare `node`, NOT `$(PNPM) exec node`. The house style for frontend recipes is
+# `$(PNPM)` (`build-frontend`, `test-frontend`) and this is the DELIBERATE exception:
+# a dev-only generator importing nothing but node builtins, so routing it through the
+# package manager would buy nothing but a version check. Do not treat this recipe as
+# the precedent for anything that resolves `node_modules`.
+#
+# The script builds `dist/` itself (the stylesheet it grades is gitignored, so a fresh
+# worktree has none) — hence it is NOT in `check`, which is the fast-fail merge bar and
+# must not pay for a build it does not need. Pass `--skip-build` on a re-run; see the
+# `PREVIEW_ARGS` note above for how to get a `#` through to the script.
+.PHONY: palette-preview
+palette-preview: ## Render every Palette reading from the real compiled stylesheet (make palette-preview PREVIEW_ARGS=--serve to serve it)
+	node $(PREVIEW_SCRIPT) $(PREVIEW_ARGS)
 
 # ── Rust backend (the workspace at the repo root) ─────────────────────
 
