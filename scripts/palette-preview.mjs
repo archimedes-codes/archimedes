@@ -302,7 +302,7 @@ const json = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
  * now spells nothing spellable — deleting it leaves the sheet byte-identical. What emits
  * the rule today is the research doc's prose,
  * `docs/research/surface-separation-the-fallback-adr-0096-assumed-does-not-exist.md`,
- * which names the class three times. Neutralise that prose alone and the rule drops to 0
+ * which names the class. Neutralise that prose alone and the rule drops to 0
  * (measured: 177,495 bytes against 177,534), while neutralising only the four spellings
  * under `src/styles/` drops nothing at all — the shipped build takes no candidate from a
  * `.css` file at all, which `src/styles/kanagawa.css` measures. So the split is the
