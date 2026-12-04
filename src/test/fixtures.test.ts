@@ -100,17 +100,19 @@ const APP_SETTINGS_FIELDS = [
   "sessionNamingReasoning",
   "attentionAlertsEnabled",
   "attentionAlertDelaySecs",
+  "mailModeEnabled",
+  "primaryMode",
 ].sort();
 
 describe("makeSettings — the one place AppSettings is spelled", () => {
-  it("supplies all 22 required fields (runtime check — expectTypeOf never runs here)", () => {
+  it("supplies all 24 required fields (runtime check — expectTypeOf never runs here)", () => {
     const settings: AppSettings = makeSettings();
     // The compile-time claim (`makeSettings(): AppSettings`) is ALSO a runtime
     // one here: an object literal typed as `AppSettings` cannot be checked by
     // `expectTypeOf` in this repo, so the key set is compared to the real
     // field list read off `src/lib/tauri.ts`.
     expect(Object.keys(settings).sort()).toEqual(APP_SETTINGS_FIELDS);
-    expect(Object.keys(settings)).toHaveLength(22);
+    expect(Object.keys(settings)).toHaveLength(24);
   });
 
   it("DEFAULT_SETTINGS carries the same field set (a stale literal is a compile error here)", () => {
@@ -148,6 +150,12 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     expect(settings.mcpMentionsEnabled).toBe(false);
     expect(settings.attentionAlertsEnabled).toBe(true);
     expect(settings.attentionAlertDelaySecs).toBe(15);
+    // Mail Mode ships with the button VISIBLE and Spaces first — the two values
+    // a real pre-key `settings.json` reads as (`default = "default_true"` and
+    // `default_primary_mode`). A fixture drifting from either would make a
+    // switcher test describe a document no user has.
+    expect(settings.mailModeEnabled).toBe(true);
+    expect(settings.primaryMode).toBe("spaces");
   });
 
   it("applies overrides over the defaults", () => {

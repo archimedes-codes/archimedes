@@ -7,6 +7,10 @@ import ModeSwitcher from "./ModeSwitcher";
 export interface LeftSidebarShellProps {
   mode: AppMode;
   currentView: AppView;
+  /** Forwarded to `ModeSwitcher`: the mode rendered first. */
+  primaryMode: AppMode;
+  /** Forwarded to `ModeSwitcher`: whether the Mail segment exists at all. */
+  mailEnabled: boolean;
   unreadMailCount?: number;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
@@ -17,6 +21,8 @@ export interface LeftSidebarShellProps {
 export default function LeftSidebarShell({
   mode,
   currentView,
+  primaryMode,
+  mailEnabled,
   unreadMailCount,
   onSelectSpaces,
   onSelectMail,
@@ -32,6 +38,8 @@ export default function LeftSidebarShell({
       <ModeSwitcher
         mode={mode}
         currentView={currentView}
+        primaryMode={primaryMode}
+        mailEnabled={mailEnabled}
         unreadMailCount={unreadMailCount}
         onSelectSpaces={onSelectSpaces}
         onSelectMail={onSelectMail}

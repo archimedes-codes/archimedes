@@ -94,6 +94,8 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  mailModeEnabled: true,
+  primaryMode: "spaces",
   ...over,
 });
 

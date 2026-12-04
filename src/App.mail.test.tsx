@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import App from "./App";
 import { useAppMode } from "./store/appMode";
 import { useSessions } from "./store/sessions";
+import { useSettings } from "./store/settings";
+import { makeSettings } from "./test/fixtures/settings";
 import { resetStores, resetModuleFlags } from "./test/resetStores";
 import { setAttentionFocusRequest } from "./lib/attentionFocusSignal";
 
@@ -377,5 +379,93 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
       screen.queryByRole("navigation", { name: "Settings sections" }),
     ).toBeNull();
     expect(screen.getByText("Sessions")).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE LAUNCH MODE. `appMode` does not persist `mode`, so before the Primary mode
+// setting every launch landed on Spaces; these are the only tests that observe
+// `App` APPLYING the stored preference. (The decision itself is unit-tested in
+// `store/appMode.test.ts`, and the segment ORDER in `ModeSwitcher.test.tsx`.)
+//
+// THIS FILE, not `App.test.tsx`: the subject is Client Mode switching, this file
+// already mocks the boot surface correctly, and its `beforeEach` calls
+// `resetStores()` — so the mode and the settings document are isolated per case
+// without the hand-written key lists `App.test.tsx` relies on.
+//
+// THE SETTINGS STORE IS SEEDED, NOT THE IPC MOCK. `App` never fetches the
+// document itself: `useSettingsDocument` (the only fetcher) is mounted by
+// `SettingsPage` and `OnboardingFlow`, and the boot seed is `main.tsx`'s
+// `loadAndApplySettings()`, which a `render(<App />)` test never runs. Writing
+// `getSettings` here therefore leaves the store `null` and the launch effect
+// correctly declines to act — measured, that is what the first version did.
+// ---------------------------------------------------------------------------
+
+describe("App — the primary mode applied at launch", () => {
+  const bootWithSettings = async (
+    overrides: Parameters<typeof makeSettings>[0],
+  ): Promise<void> => {
+    useSettings.getState().setSettings(makeSettings(overrides));
+    await renderBootedApp();
+  };
+
+  it("opens in Mail when Mail is the primary mode", async () => {
+    await bootWithSettings({ primaryMode: "mail", mailModeEnabled: true });
+    expect(useAppMode.getState().mode).toBe("mail");
+    // And the rail agrees: Mail is both first and pressed.
+    const buttons = screen
+      .getByTestId("mode-switcher")
+      .querySelectorAll("button");
+    expect(buttons[0].getAttribute("aria-label")).toBe("Mail");
+    expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("stays in Spaces when Mail is disabled even though Mail is primary", async () => {
+    // The reachable bad combination, end to end: the app must not open into a
+    // mode whose button the rail does not render.
+    await bootWithSettings({ primaryMode: "mail", mailModeEnabled: false });
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(screen.queryByRole("button", { name: "Mail" })).toBeNull();
+  });
+
+  it("lands on Spaces for the default document (the pre-existing behaviour)", async () => {
+    await bootWithSettings({});
+    expect(useAppMode.getState().mode).toBe("spaces");
+  });
+
+  it("does NOT undo an explicit Spaces click made while settings are still loading", async () => {
+    // THE HOLE Greptile found. A Mail-primary person who clicks Spaces during the
+    // settings round trip has made an explicit choice, but `mode` is ALREADY
+    // `"spaces"` (the initial value), so a guard that reads "mode !== spaces means
+    // they chose" cannot see that click at all — and the effect then switches them
+    // to Mail, undoing the thing they just did. Hence `modeChosen`: the ACT of
+    // choosing is tracked separately from the value it produced.
+    //
+    // Sequence reproduced exactly: render with NO settings document, click Spaces,
+    // THEN let the Mail-primary document arrive.
+    // AWAITED: an un-awaited `renderBootedApp()` leaves a post-await `act` update
+    // in flight past the end of the case — the async-leak family `App.test.tsx`
+    // names explicitly — and it leaked into the next case here.
+    await renderBootedApp();
+
+    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    expect(useAppMode.getState().mode).toBe("spaces");
+
+    // The Mail-primary document lands AFTER the click, as a slow read would.
+    await act(async () => {
+      useSettings
+        .getState()
+        .setSettings(makeSettings({ primaryMode: "mail", mailModeEnabled: true }));
+      await Promise.resolve();
+    });
+
+    expect(useAppMode.getState().mode).toBe("spaces");
+  });
+
+  it("still applies a Mail-primary launch when NO click happened (the guard is not too wide)", async () => {
+    // The other side of the same guard: tracking "chosen" must not accidentally
+    // disable the feature. No click → the stored preference still applies.
+    await bootWithSettings({ primaryMode: "mail", mailModeEnabled: true });
+    expect(useAppMode.getState().mode).toBe("mail");
   });
 });

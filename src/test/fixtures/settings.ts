@@ -3,9 +3,13 @@ import type { AppSettings } from "../../lib/tauri";
 /**
  * The ONE place `AppSettings` is spelled for tests.
  *
- * WHY THIS EXISTS. `AppSettings` has 22 REQUIRED top-level fields, so a test
- * that wants "some settings" has to write all 22. 25 files answered that by
- * hand-copying a literal, and two of those literals were byte-identical
+ * WHY THIS EXISTS. `AppSettings` has dozens of REQUIRED top-level fields, so a
+ * test that wants "some settings" has to write every one of them (the exact
+ * count is deliberately NOT quoted here — it moves with the type, and
+ * `src/test/fixtures.test.ts` enumerates and asserts it, so a number repeated
+ * in this comment is a number that goes stale on the next field; it already did
+ * once). Many files answered that by hand-copying a literal, two of those
+ * literals were byte-identical
  * (`ChatStream.test.tsx` and `MessageBubble.codeblock.test.tsx`), while
  * `App.test.tsx`'s copy had silently lost the `palette` key — a drift that is
  * only possible because a bare object inside a `vi.mock` factory is untyped.
@@ -37,7 +41,9 @@ import type { AppSettings } from "../../lib/tauri";
  *
  * Defaults are the values a FRESH INSTALL gets from the backend (the fields
  * whose serde defaults differ from the zero value are the ones that matter:
- * `sessionNamingEnabled` is `true`, `mcpMentionsEnabled` is `false`,
+ * `sessionNamingEnabled` is `true`, `attentionAlertsEnabled` is `true`,
+ * `mailModeEnabled` is `true`, `primaryMode` is `"spaces"`,
+ * `mcpMentionsEnabled` is `false`,
  * `filePolicy` is all-`allow`, `palette` is `null` meaning `"default"`), so a test
  * seeded with the default is describing a document a user can actually have.
  *
@@ -101,4 +107,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  // Mail Mode shipped with the button ON, so the fixture matches what a real
+  // pre-key `settings.json` reads as (the backend's `default = "default_true"`).
+  mailModeEnabled: true,
+  primaryMode: "spaces",
 };

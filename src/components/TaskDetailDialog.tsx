@@ -18,6 +18,7 @@ import { useSessionStatuses } from "../hooks/useSessionStatus";
 import { useArtifactReader } from "../hooks/useArtifactReader";
 import { launchTaskSession } from "../store/taskLaunch";
 import { useMailLinks } from "../store/mailLinks";
+import { useSettings } from "../store/settings";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { describeIpcError } from "../lib/ipcError";
@@ -224,6 +225,17 @@ export default function TaskDetailDialog({
   const historySessions = useSessions((s) => s.historySessions);
   const archivedSessions = useSessions((s) => s.archivedSessions);
   const sessionMessages = useSessions((s) => s.messages);
+
+  // Whether a linked-mail chip can be opened. The selector returns a BOOLEAN, not
+  // the settings object — the zustand v5 rule above; returning `s.settings` would
+  // hand back a new reference on every settings save and re-render the dialog.
+  // `!== false` so the loading state (`settings === null`) reads as enabled, the
+  // same direction the backend's `default = "default_true"` resolves to.
+  //
+  // `TaskDetailProperties` is props-only by contract, so the flag is read here.
+  const mailOpenable = useSettings(
+    (s) => s.settings?.mailModeEnabled !== false,
+  );
 
   // ONE batch call for the whole list. A hook cannot be called inside the `map` below.
   const statusById = useSessionStatuses(sessions.map((row) => row.sessionId));
@@ -578,6 +590,7 @@ export default function TaskDetailDialog({
               moveNote={boostNote}
               specError={specError}
               linkedMail={linkedMail}
+              mailOpenable={mailOpenable}
               onOpenMailThread={handleOpenMailThread}
             />
           </div>

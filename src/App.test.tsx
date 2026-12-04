@@ -145,6 +145,8 @@ vi.mock("./lib/tauri", async () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      mailModeEnabled: true,
+      primaryMode: "spaces",
     }),
     saveSettings: vi.fn().mockResolvedValue(undefined),
     // The desktop-owned Search-provider key read (ADR 0121, Task 5). MOCKED UNDER THE

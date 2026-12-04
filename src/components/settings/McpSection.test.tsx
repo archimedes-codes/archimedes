@@ -70,6 +70,8 @@ const settings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  mailModeEnabled: true,
+  primaryMode: "spaces",
 };
 
 /** Render the section standalone — pure props, no store, no boot. */

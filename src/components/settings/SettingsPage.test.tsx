@@ -78,6 +78,8 @@ const baseSettings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  mailModeEnabled: true,
+  primaryMode: "spaces",
 };
 
 vi.mock("@/lib/version", () => ({
@@ -145,6 +147,8 @@ vi.mock("../../lib/tauri", async () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      mailModeEnabled: true,
+      primaryMode: "spaces",
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the existing tests keep their meaning (the
@@ -1128,6 +1132,17 @@ describe("SettingsPage (the # MCP-mention toggle)", () => {
     expect(text).toContain("off by default");
   });
 });
+
+// ---------------------------------------------------------------------------
+// The Mail Mode rows (the switcher toggle + the primary-mode select) are tested
+// against `GeneralSection` DIRECTLY in `GeneralSection.test.tsx` — including
+// their position among the General rows, which that component owns. Nothing
+// page-specific is left to assert here: that the page renders GeneralSection's
+// rows and routes their saves is already pinned by the `#` MCP-mention and
+// session-naming cases above. They were not put here because this file is the
+// tree's largest `.tsx` and ADR 0113's ratchet prefers a per-subject sibling
+// over a growth in a baselined file.
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // The session-naming rows (the port of pi's `/archimedes` naming controls):

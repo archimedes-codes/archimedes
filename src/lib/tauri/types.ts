@@ -1602,6 +1602,35 @@ export interface AppSettings {
   attentionAlertsEnabled: boolean;
   /** Seconds between an attention trigger and the alert (default 15). Read at arm time: changing it does not re-time a countdown already running. */
   attentionAlertDelaySecs: number;
+  /**
+   * Whether the **Mail** segment is offered in the bottom-left mode switcher.
+   * ON by default (`default = "default_true"`), so a `settings.json` written
+   * before this key existed keeps showing the button the person is already
+   * using — Mail Mode shipped in this release, and a plain `#[serde(default)]`
+   * would read that same file as `false` and hide it on an upgrade nobody asked
+   * for.
+   *
+   * This is the ONE gate on entering Mail Mode: off, the segment is not
+   * rendered, the launch-mode effect cannot select it, and a **Space**'s
+   * linked-mail handoff is refused. Accounts and mail data are untouched, so
+   * this is a visibility switch, not a disable.
+   */
+  mailModeEnabled: boolean;
+  /**
+   * Which mode the switcher renders FIRST and the app OPENS in. `"spaces"` is
+   * the default because that is what every launch has done since before Mail
+   * Mode existed, and `appMode` does not persist `mode` — without this key a
+   * Mail-first person would still land on Spaces every time.
+   *
+   * **Settings is always the third segment** and is not a valid value here:
+   * this chooses between the two workspace modes only.
+   *
+   * An inline union, the `theme` precedent in this same interface (a permissive
+   * string on the wire, read verbatim, no clamping layer). Anything but exactly
+   * `"mail"` means Spaces, and that judgement lives at the use site, so a
+   * hand-edited typo cannot fail the settings load.
+   */
+  primaryMode: "spaces" | "mail";
 }
 
 

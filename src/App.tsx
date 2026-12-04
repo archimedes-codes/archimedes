@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { PenSquare, RefreshCw, Search } from "lucide-react";
 import {
   listenInteractiveEvent,
@@ -24,7 +24,11 @@ import { consumeAdvanceAdvice } from "./store/taskLaunch";
 import { discardSessionMessages, useSessions } from "./store/sessions";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
-import { useAppMode } from "./store/appMode";
+import {
+  modeAfterSettingsChange,
+  modeForLaunch,
+  useAppMode,
+} from "./store/appMode";
 import { useMail } from "./store/mail";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
@@ -427,6 +431,7 @@ function App() {
   const onboardingOpen = useOnboarding((s) => s.open);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
+  const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
   const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
   const returnToWorkspaceNonce = useAppMode((s) => s.returnToWorkspaceNonce);
   const mailAccountCount = useMail((s) => s.accounts.length);
@@ -442,6 +447,13 @@ function App() {
   );
   const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
+  /** The mode the switcher renders first and this launch opens in. Reads
+   *  `"spaces"` while settings are still loading (`settings === null`). */
+  const primaryMode = settings?.primaryMode ?? "spaces";
+  /** Whether the Mail segment exists at all. `true` while loading, matching the
+   *  backend's `default = "default_true"` so the button does not flash in a
+   *  second after boot for an existing install. */
+  const mailEnabled = settings?.mailModeEnabled ?? true;
   const spacesCount = useSessions((s) => s.spaces.length);
   const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
   const hasSelectedSubagent = useSubagents((s) =>
@@ -502,6 +514,54 @@ function App() {
       onboarding.markCompleted();
     }
   }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount]);
+
+  // THE PRIMARY MODE APPLIES ONCE, at launch — not on every settings save.
+  //
+  // `appMode` does not persist `mode`, so every launch has always landed on
+  // Spaces; this is what makes a Mail-first person actually see Mail. The
+  // `useRef` is load-bearing: without it the effect re-runs on each `settings`
+  // change, and a person browsing in Mail with Spaces as their primary would be
+  // yanked out of Mail by any unrelated setting they touched — the same class of
+  // surprise the immediate-save pattern must never produce.
+  const launchModeApplied = useRef(false);
+  useEffect(() => {
+    if (launchModeApplied.current) return;
+    // Wait for the real document: `settings === null` is the loading state, and
+    // applying `"spaces"` from the fallback here would beat the fetch and make a
+    // Mail-first launch impossible.
+    if (!settingsLoaded || settings === null) return;
+    launchModeApplied.current = true;
+    // Only ever move someone who has NOT chosen yet — and the check is
+    // `modeChosen`, NOT `mode !== "spaces"`. `mode` BEGINS as `"spaces"`, so a
+    // Spaces click during the settings round trip leaves it unchanged and is
+    // invisible to a value test: the first version of this effect used
+    // `mode !== "spaces"` and silently undid exactly that click (Greptile's P2,
+    // reproduced red before this flag existed). `setMode` records the choice,
+    // `applyLaunchMode` does not, so a stored preference can never masquerade as
+    // one the person just made.
+    if (useAppMode.getState().modeChosen) return;
+    const target = modeForLaunch(settings.primaryMode, settings.mailModeEnabled);
+    if (useAppMode.getState().mode !== target) applyLaunchMode(target);
+  }, [settingsLoaded, settings, applyLaunchMode]);
+
+  // Turning Mail OFF while sitting in Mail moves you out of it.
+  //
+  // The user never SEES this happen — toggling the switch means `view ===
+  // "settings"`, and the Mail segment simply disappears — but the store's `mode`
+  // would otherwise still read `"mail"`, so closing Settings would render the
+  // Mail pane with no button to leave it. `modeAfterSettingsChange` is a no-op
+  // unless both conditions hold, so this cannot interfere with anything else.
+  useEffect(() => {
+    if (settings === null) return;
+    const next = modeAfterSettingsChange(
+      useAppMode.getState().mode,
+      settings.primaryMode,
+      settings.mailModeEnabled,
+    );
+    // `applyLaunchMode`, not `setMode`: this move is the app cleaning up after a
+    // switch the person made in Settings, not a mode they navigated to.
+    if (next !== useAppMode.getState().mode) applyLaunchMode(next);
+  }, [settings, applyLaunchMode]);
 
   // The active **Session**'s `cwd` (= its **Space**'s folder), read through the
   // ONE module that owns that derivation — `ChatStream`'s `spacePath` (the
@@ -741,6 +801,8 @@ function App() {
           <LeftSidebarShell
             mode={mode}
             currentView={view}
+            primaryMode={primaryMode}
+            mailEnabled={mailEnabled}
             unreadMailCount={unreadMailCount}
             onSelectSpaces={() => {
               setMode("spaces");

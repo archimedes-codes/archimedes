@@ -18,6 +18,7 @@ import {
 import { useAppMode } from "./appMode";
 import { useMail } from "./mail";
 import { useSessions } from "./sessions";
+import { useSettings } from "./settings";
 import { useTasks } from "./tasks";
 
 export interface MailLinksState {
@@ -255,6 +256,17 @@ export const useMailLinks = create<MailLinksState>((set, get) => ({
   },
 
   openThreadFromDeepLink: async (accountId, threadId) => {
+    // Mail Mode OFF means Mail cannot be entered at all — the switcher has no
+    // segment, and the launch mode cannot select it. A linked-mail chip in a
+    // Task would otherwise appear to work and then show nothing, so the handoff
+    // is refused here rather than half-performed.
+    //
+    // The link itself is NOT deleted and the mail is NOT touched: re-enabling
+    // Mail makes this same chip open the same thread. `TaskDetailProperties`
+    // disables the chip when this setting is off, so a person is not left
+    // clicking a control that silently does nothing — this guard is the
+    // backstop for any other caller.
+    if (useSettings.getState().settings?.mailModeEnabled === false) return;
     useAppMode.getState().setMode("mail");
     if (!useMail.getState().loadedOnce) {
       await useMail.getState().loadInitial();

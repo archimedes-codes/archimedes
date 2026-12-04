@@ -1346,6 +1346,8 @@ mod tests {
             default_thinking_level: Some("high".to_string()),
             enabled_tools: vec!["read".to_string()],
             default_trust_new_spaces: true,
+            mail_mode_enabled: false,
+            primary_mode: "mail".to_string(),
             default_model: Some("anthropic/claude-opus-4".to_string()),
             providers: vec![ProviderConfig {
                 id: "my-gateway".to_string(),

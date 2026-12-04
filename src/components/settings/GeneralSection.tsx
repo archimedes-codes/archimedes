@@ -171,6 +171,58 @@ export default function GeneralSection({
           </Select>
         }
       />
+      {/* Mail Mode's two controls (the bottom-left mode switcher).
+          `mailModeEnabled` is a VISIBILITY switch, not a disable: the account,
+          its credentials and every synced message are untouched, and turning it
+          back on restores the button exactly as it was. The description says so
+          because "turn off Mail" reads alarmingly like "delete Mail".
+          It is the ONE gate on entering Mail Mode — the segment, the launch
+          mode, and a Space's linked-mail handoff all consult it. */}
+      <SettingsRow
+        label="Show Mail in the mode switcher"
+        description="Adds the Mail button to the switcher at the bottom of the sidebar. Accounts, messages and settings are untouched when this is off — it only hides the button, and turning it back on restores Mail exactly as it was."
+        control={
+          <Switch
+            checked={settings.mailModeEnabled}
+            aria-label="Show Mail in the mode switcher"
+            onCheckedChange={(checked) => onSave({ mailModeEnabled: checked })}
+          />
+        }
+      />
+      {/* Which mode is FIRST in the switcher and which one a launch OPENS in.
+          Settings is always the third button and is deliberately not a choice
+          here — it is not a workspace mode.
+          Rendered only while Mail is enabled: with Mail hidden there is exactly
+          one mode and nothing to choose, and leaving a dead control behind would
+          imply the ordering still does something. The STORED value survives
+          untouched, so re-enabling Mail restores the person's choice. */}
+      {settings.mailModeEnabled && (
+        <SettingsRow
+          label="Primary mode"
+          description="Which mode opens first and appears leftmost in the switcher. Settings always stays on the right."
+          control={
+            // The `Select` shape the "Delay before alerting" row uses, and the
+            // same no-clamping rule: a hand-edited `primaryMode` is read
+            // verbatim, so the value is rendered as stored and a value outside
+            // the two known modes would otherwise render an empty trigger.
+            // Anything but exactly `"mail"` behaves as Spaces.
+            <Select
+              value={settings.primaryMode === "mail" ? "mail" : "spaces"}
+              onValueChange={(value) =>
+                onSave({ primaryMode: value === "mail" ? "mail" : "spaces" })
+              }
+            >
+              <SelectTrigger aria-label="Primary mode" className="w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="spaces">Spaces</SelectItem>
+                <SelectItem value="mail">Mail</SelectItem>
+              </SelectContent>
+            </Select>
+          }
+        />
+      )}
       {/* The enabled-tools list (the tool filter — `[]` = all tools: "none
           checked" is a valid, meaningful state, it means all).
           AS OF ADR 0102 / issue #183 D2 this list is the COMPOSED set: the
