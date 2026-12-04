@@ -155,11 +155,15 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     // and `default_primary_mode`). A fixture drifting from either would make a
     // switcher test describe a document no user has. NOTE the asymmetry with the
     // two `true` fields above: `session_naming_enabled` and
-    // `attention_alerts_enabled` use `default = "default_true"` because they were
-    // ON in released builds, and this one does not because Mail Mode is in no
-    // released build yet. Flip it to `true` here together with the Rust default at
-    // the release that ships the button, or this guard reddens on the change that
-    // is supposed to make it true.
+    // `attention_alerts_enabled` use `default = "default_true"` because people had
+    // them ON without ever writing the field. Mail is deliberately NOT in that
+    // group, and stays out of it now that it has shipped — it is reachable only
+    // through its own switch, so anyone using it has `mailModeEnabled: true`
+    // written explicitly and a `false` default can never hide it from them. See
+    // the field's doc comment in `settings_types.rs` and
+    // `mail_mode_opt_in_is_persisted_so_no_upgrade_can_undo_it`, which pins the
+    // persistence that makes that true. DO NOT flip this to `true` on the basis
+    // that Mail has shipped; that reasoning was tried and is wrong.
     expect(settings.mailModeEnabled).toBe(false);
     expect(settings.primaryMode).toBe("spaces");
   });
