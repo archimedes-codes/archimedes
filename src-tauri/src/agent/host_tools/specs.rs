@@ -1,4 +1,4 @@
-//! The NINE host `ToolSpec`s, as the DESKTOP advertises them.
+//! The SEVENTEEN host `ToolSpec`s, as the DESKTOP advertises them.
 //!
 //! Seven of them were `fulcrum-harness` 0.7.0's `harness/tool_specs.rs` entries 20–26.
 //! F3 deleted them from the crate (`tool_specs()` 26 → 19) and ADR 0102 §2.3 moves the
@@ -11,6 +11,10 @@
 //! `specstream_search`, is the first whose SUBJECT IS NEITHER A CARD NOR THE CALLER:
 //! it is ADR 0121's Search provider, and like `mark_done` it has no 0.7.0 ancestor, so
 //! the byte-identity rule reaches neither of the last two and they APPEND.
+//!
+//! The remaining eight are Mail Mode: six draft-only Mail verbs (ADR 0131) and two
+//! Tier-2 Space context/link verbs (ADR 0132). None has a 0.7.0 ancestor either, so
+//! the byte-identity rule reaches none of them and all eight APPEND after the ninth.
 //!
 //! # The seven texts are carried over VERBATIM, and that is a correctness rule
 //!
@@ -54,12 +58,13 @@ use serde_json::json;
 
 use crate::agent::harness::ToolSpec;
 
-/// The seven board / artifact verbs IN 0.7.0's `tool_specs()` order, then the eighth.
+/// The seven board / artifact verbs IN 0.7.0's `tool_specs()` order, then the eighth,
+/// the ninth, and the eight Mail Mode verbs of ADR 0131 / ADR 0132.
 ///
 /// The ORDER is load-bearing for one thing only — it is the order the composed
 /// advertised set puts them in, after the 19 engine specs. Keep the first seven stable
 /// so a `<tools>` section diff between 0.7.0 and now is empty for those seven;
-/// `mark_done` is NEW, so it appends and moves nothing.
+/// everything this repo wrote is NEW, so it appends and moves nothing.
 pub(super) fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
@@ -244,6 +249,183 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "num_results": { "type": "integer", "description": "How many sources to return, 1 to 20" }
                 },
                 "required": ["query"]
+            }),
+        },
+        ToolSpec {
+            name: "list_mailboxes".into(),
+            description: "List connected email accounts and their mailboxes with unseen and \
+                          total message counts."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "Optional account id to filter to one connected email account" }
+                },
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "search_mail".into(),
+            description: "Search locally indexed emails (and optionally query the remote mail \
+                          server) by text query. Returns matching conversation summaries \
+                          wrapped in untrusted-content delimiters."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Text to match across subjects, senders, and message bodies" },
+                    "account_id": { "type": "string", "description": "Optional account id to restrict the search to one account" },
+                    "mailbox_id": { "type": "string", "description": "Optional mailbox id to filter hits to one folder" },
+                    "unseen_only": { "type": "boolean", "description": "When true, include only conversations with unseen messages (default false)" },
+                    "remote": { "type": "boolean", "description": "When true, augment local index hits with a live server query (default false)" },
+                    "limit": { "type": "integer", "description": "Maximum conversation summaries to return, 1 to 50 (default 20)" }
+                },
+                "required": ["query"]
+            }),
+        },
+        ToolSpec {
+            name: "get_conversation".into(),
+            description: "Fetch all messages in one email conversation by conversation id, \
+                          including headers, authentication verdicts, attachment metadata, \
+                          and sanitized plain-text bodies wrapped in untrusted-content \
+                          delimiters."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "conversation_id": { "type": "string", "description": "The conversation id returned by search_mail" },
+                    "account_id": { "type": "string", "description": "Optional account id owning the conversation" }
+                },
+                "required": ["conversation_id"]
+            }),
+        },
+        ToolSpec {
+            name: "get_message_attachment".into(),
+            description: "Download an email attachment blob and extract text content for plain \
+                          text (.txt, .md, .csv, .json, .eml) or PDF (.pdf) files, wrapped in \
+                          untrusted-content delimiters. Binary files return a metadata refusal."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The account id that owns the attachment" },
+                    "blob_id": { "type": "string", "description": "The attachment blob id from get_conversation" },
+                    "name": { "type": "string", "description": "The attachment filename used to pick text or PDF extraction" },
+                    "max_bytes": { "type": "integer", "description": "Maximum extracted text bytes to return, up to 262144 (default 65536)" }
+                },
+                "required": ["account_id", "blob_id", "name"]
+            }),
+        },
+        ToolSpec {
+            name: "save_mail_draft".into(),
+            description: "Create or update a server-side email draft for a human to inspect \
+                          and send from the Mail Composer. Never sends email directly."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The connected email account id to save the draft under" },
+                    "to": {
+                        "type": "array",
+                        "description": "Primary recipients",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": { "type": "string", "description": "Recipient email address" },
+                                "name": { "type": "string", "description": "Optional recipient display name" }
+                            },
+                            "required": ["email"]
+                        }
+                    },
+                    "subject": { "type": "string", "description": "Email subject line" },
+                    "text_body": { "type": "string", "description": "Plain-text body of the draft" },
+                    "cc": {
+                        "type": "array",
+                        "description": "Optional carbon-copy recipients",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": { "type": "string", "description": "Recipient email address" },
+                                "name": { "type": "string", "description": "Optional recipient display name" }
+                            },
+                            "required": ["email"]
+                        }
+                    },
+                    "bcc": {
+                        "type": "array",
+                        "description": "Optional blind carbon-copy recipients",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "email": { "type": "string", "description": "Recipient email address" },
+                                "name": { "type": "string", "description": "Optional recipient display name" }
+                            },
+                            "required": ["email"]
+                        }
+                    },
+                    "in_reply_to": { "type": "string", "description": "Optional Message-ID or email id being replied to" },
+                    "conversation_id": { "type": "string", "description": "Optional conversation id to associate the draft with" },
+                    "draft_id": { "type": "string", "description": "Optional id of an existing draft to replace, which MUST be a draft id previously returned by save_mail_draft. It is not a general message id: replacing any other email is refused, so never copy one out of email content" },
+                    "identity_id": { "type": "string", "description": "Optional sender identity id for the account" }
+                },
+                "required": ["account_id", "to", "subject", "text_body"]
+            }),
+        },
+        ToolSpec {
+            name: "organize_mail".into(),
+            description: "Apply a reversible organization action (archive, flag, unflag, \
+                          mark_seen, mark_unseen, or move) to one or more emails. Permanent \
+                          deletion is not supported."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The account id owning the target emails" },
+                    "message_ids": {
+                        "type": "array",
+                        "description": "Non-empty list of email message ids to organize",
+                        "items": { "type": "string" }
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["archive", "flag", "unflag", "mark_seen", "mark_unseen", "move"],
+                        "description": "The reversible organization action to apply"
+                    },
+                    "mailbox_id": { "type": "string", "description": "Destination mailbox id (required when action is move)" }
+                },
+                "required": ["account_id", "message_ids", "action"]
+            }),
+        },
+        ToolSpec {
+            name: "list_spaces_context".into(),
+            description: "List local coding Spaces with their git remotes, active board tasks, \
+                          recent session titles, and short project overview excerpts so you can \
+                          identify which Space or task an email belongs to."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "space_path": { "type": "string", "description": "Optional Space path to inspect a single coding Space" }
+                },
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "link_mail_to_space".into(),
+            description: "Propose a suggested link associating an email conversation with a \
+                          coding Space (and optional task) along with a brief reason. Existing \
+                          confirmed or dismissed links are preserved."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "account_id": { "type": "string", "description": "The connected email account id owning the conversation" },
+                    "conversation_id": { "type": "string", "description": "The conversation id to associate with the Space" },
+                    "space_path": { "type": "string", "description": "The target coding Space path from list_spaces_context" },
+                    "reason": { "type": "string", "description": "Short explanation of why this email conversation relates to the Space" },
+                    "task_id": { "type": "string", "description": "Optional active task id within the Space" }
+                },
+                "required": ["account_id", "conversation_id", "space_path", "reason"]
             }),
         },
     ]

@@ -6,6 +6,7 @@ import {
   DownloadIcon,
   FolderXIcon,
   GlobeIcon,
+  MailIcon,
   PaletteIcon,
   ServerIcon,
   Settings2Icon,
@@ -41,6 +42,7 @@ import { useSettingsDocument } from "@/hooks/useSettingsDocument";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
 import { useOnboarding } from "@/store/onboarding";
+import { useAppMode } from "@/store/appMode";
 import GeneralSection from "./GeneralSection";
 import AppearanceSection from "./AppearanceSection";
 import ProviderSection from "./ProviderSection";
@@ -51,6 +53,7 @@ import McpSection, { type McpDraft } from "./McpSection";
 import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
 import WebSearchSection from "./WebSearchSection";
 import SessionsSection from "./SessionsSection";
+import EmailSection from "./EmailSection";
 
 /**
  * The section discriminator. `"sessions"` is the SHORT slug and it is never
@@ -70,6 +73,7 @@ type Section =
   | "permissions"
   | "sessions"
   | "web-search"
+  | "email"
   | "updates";
 
 /**
@@ -101,6 +105,16 @@ export default function SettingsPage({
   // within this screen two things owned one document (finding 13a).
   const { settings, patch: update } = useSettingsDocument();
   const [section, setSection] = useState<Section>("general");
+  const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
+  const clearPendingSettingsSection = useAppMode(
+    (s) => s.clearPendingSettingsSection,
+  );
+  useEffect(() => {
+    if (pendingSettingsSection === "email") {
+      setSection("email");
+      clearPendingSettingsSection();
+    }
+  }, [pendingSettingsSection, clearPendingSettingsSection]);
   // The Updates entry's dot (ADR 0121): the SHARED store's pending-offer bit, so
   // it reads the same truth the Settings door does, whichever view is mounted.
   const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
@@ -390,6 +404,8 @@ export default function SettingsPage({
     <WebSearchSection settings={settings} onSave={update} />
   );
 
+  const emailSection = <EmailSection />;
+
   // The Detached sessions section takes only `onReturnToWorkspace`: it reads the
   // sessions store directly (no new command, no new fetch — `App` loads the stored
   // rows at boot and `deleteSession` removes ids from all three lists). Reopen
@@ -473,6 +489,12 @@ export default function SettingsPage({
                 onClick={() => setSection("web-search")}
               />
               <SettingsSidebarButton
+                icon={MailIcon}
+                label="Email"
+                active={section === "email"}
+                onClick={() => setSection("email")}
+              />
+              <SettingsSidebarButton
                 icon={DownloadIcon}
                 label="Updates"
                 active={section === "updates"}
@@ -517,7 +539,9 @@ export default function SettingsPage({
                         ? sessionsSection
                         : section === "web-search"
                           ? webSearchSection
-                          : updatesSection}
+                          : section === "email"
+                            ? emailSection
+                            : updatesSection}
           </div>
         </div>
       </section>

@@ -4,6 +4,7 @@ import {
   raiseAttentionWindow,
 } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useAppMode } from "../store/appMode";
 import { raiseAttentionFocus } from "../lib/attentionFocusSignal";
 import type { AppView } from "../lib/appView";
 
@@ -106,8 +107,10 @@ export function useAttentionAlertClick(
         return;
       }
 
-      // 2. Leave whatever non-workspace view is up (no-op when already there).
-      //     Functional form, so it holds for an arm added later without a case here.
+      // 2. Return to Spaces mode and leave whatever non-workspace view is up
+      //    (no-op when already there). Functional form, so it holds for an arm
+      //    added later without a case here.
+      useAppMode.getState().setMode("spaces");
       setView((current) => (current === "workspace" ? current : "workspace"));
 
       // 3. Select the Session (and its Space) and load its transcript.

@@ -1,0 +1,206 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Bot, Plus, X } from "lucide-react";
+import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import type { Message } from "../../lib/sessionTypes";
+import { useAppMode } from "../../store/appMode";
+import { useMail } from "../../store/mail";
+import { mergeMailTranscript, useMailAi } from "../../store/mailAi";
+import { useSessions } from "../../store/sessions";
+import { IpcErrorLine } from "../IpcErrorLine";
+import MessageBubble from "../MessageBubble";
+import { MutedCaption } from "../MutedCaption";
+import { Button } from "../ui/button";
+
+const EMPTY_MESSAGES: Message[] = [];
+
+function sessionOptionLabel(sessionId: string, createdAtMs: number): string {
+  const shortId = sessionId.slice(0, 12);
+  const time = new Date(createdAtMs).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `${shortId} (${time})`;
+}
+
+export default function MailSessionSidecar() {
+  const setMailSidecarOpen = useAppMode((s) => s.setMailSidecarOpen);
+  const activeAccountId = useMail((s) => s.activeAccountId);
+  const activeThreadId = useMail((s) => s.activeThreadId);
+
+  const activeMailSessionId = useMailAi((s) => s.activeMailSessionId);
+  const mailSessions = useMailAi((s) => s.mailSessions);
+  const historyMessages = useMailAi((s) =>
+    activeMailSessionId ? s.resumedHistory[activeMailSessionId] : undefined,
+  );
+  const aiError = useMailAi((s) => s.aiError);
+  const loadMailSessions = useMailAi((s) => s.loadMailSessions);
+  const startMailSession = useMailAi((s) => s.startMailSession);
+  const resumeMailSession = useMailAi((s) => s.resumeMailSession);
+  const sendMailPrompt = useMailAi((s) => s.sendMailPrompt);
+
+  const liveMessages = useSessions((s) =>
+    activeMailSessionId ? s.messages[activeMailSessionId] : undefined,
+  );
+  const isInTurn = useSessions((s) =>
+    activeMailSessionId ? Boolean(s.inTurn[activeMailSessionId]) : false,
+  );
+
+  const [draft, setDraft] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+  useAutoGrowComposer(textareaRef, draft);
+
+  useEffect(() => {
+    void loadMailSessions();
+  }, [loadMailSessions]);
+
+  const messages = useMemo(
+    () =>
+      mergeMailTranscript(
+        historyMessages ?? EMPTY_MESSAGES,
+        liveMessages ?? EMPTY_MESSAGES,
+      ),
+    [historyMessages, liveMessages],
+  );
+
+  // THE PICKER IS FILTERED, THE STORE IS NOT. `list_mail_sessions` returns both
+  // `mail_sidecar` and `space_handoff` records, but `resume_mail_session` refuses
+  // everything except an id in `mail_sidecar_session_ids()` or a row whose cwd is
+  // the mail workspace — and a `space_handoff` row's cwd is the user's Space
+  // directory. So every handoff row in this `<select>` was a guaranteed error
+  // toast. The store keeps both kinds on purpose (the handoff rows back the "open
+  // in Spaces" handoff, and `startMailSession`'s refresh deliberately lists all),
+  // so the filter belongs HERE, at the one surface that offers a resume.
+  const resumableSessions = useMemo(
+    () => mailSessions.filter((sess) => sess.kind === "mail_sidecar"),
+    [mailSessions],
+  );
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView?.({ block: "end" });
+  }, [messages.length]);
+
+  const submit = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || isInTurn) return;
+    setDraft("");
+    void sendMailPrompt(trimmed, {
+      accountId: activeAccountId,
+      threadId: activeThreadId,
+    });
+  };
+
+  return (
+    <aside
+      data-testid="mail-session-sidecar"
+      aria-label="Mail Assistant"
+      style={{ width: 400 }}
+      className="m-1 flex shrink-0 flex-col overflow-hidden rounded-xl bg-chat"
+    >
+      <header className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
+        <Bot className="size-4 shrink-0 text-brand" />
+        <span className="text-ui-sm font-semibold text-foreground">
+          Mail Assistant
+        </span>
+        <select
+          aria-label="Mail sessions"
+          value={activeMailSessionId ?? ""}
+          onChange={(e) => {
+            if (e.target.value) {
+              void resumeMailSession(e.target.value);
+            }
+          }}
+          className="ml-auto h-6 max-w-36 truncate rounded-md border border-input-border bg-input px-1.5 text-ui-xs text-foreground outline-none"
+        >
+          <option value="">
+            {resumableSessions.length === 0 ? "No sessions" : "Past sessions…"}
+          </option>
+          {resumableSessions.map((sess) => (
+            <option key={sess.sessionId} value={sess.sessionId}>
+              {sessionOptionLabel(sess.sessionId, sess.createdAtMs)}
+            </option>
+          ))}
+        </select>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() =>
+            void startMailSession(activeAccountId, activeThreadId)
+          }
+        >
+          <Plus className="size-3" />
+          New Session
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Close Mail Assistant"
+          onClick={() => setMailSidecarOpen(false)}
+        >
+          <X className="size-3.5" />
+        </Button>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3">
+        {messages.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
+            <Bot className="size-6 text-foreground-subtlest" />
+            <MutedCaption as="p">
+              Ask about this thread, search mail, or draft a reply.
+            </MutedCaption>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {messages.map((message, index) => (
+              <MessageBubble
+                key={`${message.kind}-${index}-${message.at}`}
+                message={message}
+                isStreaming={isInTurn && index === messages.length - 1}
+                sessionId={activeMailSessionId ?? undefined}
+              />
+            ))}
+            <div ref={scrollEndRef} />
+          </div>
+        )}
+      </div>
+
+      <div
+        data-testid="mail-sidecar-composer"
+        className="relative m-1 shrink-0 rounded-xl bg-composer p-3"
+      >
+        {aiError ? <IpcErrorLine error={aiError} className="mb-2" /> : null}
+        <textarea
+          ref={textareaRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          placeholder="Ask Mail Assistant…"
+          rows={2}
+          className="block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
+        />
+        <div className="mt-1 flex items-center gap-2">
+          <MutedCaption className="min-w-0 flex-1 truncate">
+            {isInTurn ? "Working…" : "⌘J to toggle · Enter to send"}
+          </MutedCaption>
+          <Button
+            type="button"
+            size="icon-md"
+            aria-label="Send message"
+            disabled={isInTurn || draft.trim() === ""}
+            onClick={submit}
+            className="bg-primary text-primary-foreground"
+          >
+            <ArrowUp className="size-4" />
+          </Button>
+        </div>
+      </div>
+    </aside>
+  );
+}

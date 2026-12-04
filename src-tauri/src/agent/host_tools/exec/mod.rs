@@ -65,6 +65,8 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
+mod mail;
+mod mail_spaces;
 mod search;
 mod session;
 
@@ -81,20 +83,20 @@ pub(crate) use search::SPECSTREAM_PROVIDER_ID;
 #[cfg(test)]
 pub(crate) use search::specstream_search_at;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::HostToolContext;
 use crate::agent::tools::ToolResult;
-use crate::storage::{Db, HostToolError, TaskRow};
+use crate::storage::{HostToolError, TaskRow};
 
-/// Run one host-tool call against the Supervisor's `Db`.
+/// Run one host-tool call against the Supervisor's [`HostToolContext`].
 ///
-/// The body of the `WorkerInboundEvent::HostToolCall` router arm, factored out so it
+/// The body of `host_dispatch.rs`'s `dispatch_host_tool_call`, factored out so it
 /// is testable without a live Worker: the arm needs a `WorkerManager` and an attached
-/// session to deliver its answer, this needs only a `Db`, a tool NAME and the params
-/// the Worker sent.
+/// session to deliver its answer, this needs only a [`HostToolContext`], a tool NAME
+/// and the params the Worker sent.
 ///
 /// `origin` / `is_subagent` sit HERE and not on the individual verbs because a host
 /// verb whose subject is the caller takes that subject from the FRAME and never from
@@ -116,27 +118,44 @@ use crate::storage::{Db, HostToolError, TaskRow};
 /// entries from `super::host_tool_specs()`, so reaching this arm with a name this
 /// function does not handle means the two lists drifted apart — and the honest answer
 /// to "advertised and unreachable" is a failure naming itself.
-pub(crate) async fn run(
-    db: &Arc<Db>,
+pub(crate) async fn run_with_ctx(
+    ctx: &HostToolContext,
     origin: Option<&str>,
     is_subagent: bool,
     tool: &str,
     params: Value,
 ) -> Result<ToolResult, String> {
-    exec(db, origin, is_subagent, tool, &params)
+    exec(ctx, origin, is_subagent, tool, &params)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// The name-keyed dispatch. Kept separate from [`run`] so the sentence-wrapping of
-/// the error half lives in exactly one place.
+/// Convenience test entry delegating to [`run_with_ctx`] with `mail: None`.
+#[cfg(test)]
+pub(crate) async fn run(
+    db: &std::sync::Arc<crate::storage::Db>,
+    origin: Option<&str>,
+    is_subagent: bool,
+    tool: &str,
+    params: Value,
+) -> Result<ToolResult, String> {
+    let ctx = HostToolContext {
+        db: db.clone(),
+        mail: None,
+    };
+    run_with_ctx(&ctx, origin, is_subagent, tool, params).await
+}
+
+/// The name-keyed dispatch. Kept separate from [`run_with_ctx`] so the
+/// sentence-wrapping of the error half lives in exactly one place.
 async fn exec(
-    db: &Arc<Db>,
+    ctx: &HostToolContext,
     origin: Option<&str>,
     is_subagent: bool,
     tool: &str,
     params: &Value,
 ) -> Result<ToolResult, HostToolError> {
+    let db = &ctx.db;
     match tool {
         "list_board" => board::list_board(db, params).await,
         "get_task" => board::get_task(db, params).await,
@@ -157,6 +176,14 @@ async fn exec(
         // the network, which is why it does not go through `spawn_host_call` — see
         // `search`'s header for the blocking-pool argument and the timeout budget.
         "specstream_search" => search::specstream_search(db, params).await,
+        "list_mailboxes" => mail::list_mailboxes(ctx, params).await,
+        "search_mail" => mail::search_mail(ctx, params).await,
+        "get_conversation" => mail::get_conversation(ctx, params).await,
+        "get_message_attachment" => mail::get_message_attachment(ctx, params).await,
+        "save_mail_draft" => mail::save_mail_draft(ctx, params).await,
+        "organize_mail" => mail::organize_mail(ctx, params).await,
+        "list_spaces_context" => mail_spaces::list_spaces_context(ctx, params).await,
+        "link_mail_to_space" => mail_spaces::link_mail_to_space(ctx, params).await,
         other => Err(HostToolError::Invalid {
             message: format!("`{other}` is not a host tool this Supervisor implements"),
         }),

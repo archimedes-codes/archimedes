@@ -596,6 +596,93 @@ const TAURI_PUBLIC_API = [
   // Rust `Serialize` type it mirrors rather than as `WorkflowRunRowDto`, on the
   // `SpaceRow` rule the board block states.
   "WorkflowRunRow",
+  // Mail Mode Phase 1 wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  "ProviderKind",
+  "AuthKind",
+  "AccountSyncStatus",
+  "MailAccount",
+  "EmailAddress",
+  "MailIdentity",
+  "Mailbox",
+  "SmartCategory",
+  "AuthHeaderResult",
+  "MailAttachment",
+  "MailMessage",
+  "MailSpaceLinkState",
+  "MailSpaceLinkSource",
+  "MailSpaceLink",
+  "SpaceMailRule",
+  "MailThreadSummary",
+  "MailThreadDetail",
+  "DraftInput",
+  "SavedDraft",
+  "OutboxStatus",
+  "OutboxEntry",
+  "MailMutation",
+  "MailSettings",
+  "DownloadedAttachment",
+  "MailSyncUpdatedPayload",
+  "MailAccountStatusPayload",
+  "MailOutboxUpdatedPayload",
+  "MailDraftReadyPayload",
+  // Mail Mode Phase 2 & 3 AI/Handoff wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  "MailSessionRecord",
+  "ThreadSummaryResult",
+  "TranslationResult",
+  "PhishingCheckResult",
+  "QuickDraftResult",
+  "OpenSpaceSessionResult",
+  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
+  "mailListAccounts",
+  "mailListIdentities",
+  "mailConnectFastmailOauth",
+  "mailConnectApiToken",
+  "mailDisconnectAccount",
+  "mailSyncNow",
+  "mailGetSettings",
+  "mailSaveSettings",
+  "mailListMailboxes",
+  "mailListThreads",
+  "mailGetThread",
+  "mailSearch",
+  "mailMutateMessages",
+  "mailSaveDraft",
+  // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
+  // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
+  // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
+  "mailDeleteDraft",
+  // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
+  // saved body before the composer is editable, because seeding from the outbox row
+  // alone opened an empty composer whose first autosave destroyed the real draft.
+  // RUNTIME value returning `DraftInput`, so it enters BOTH lists like every other
+  // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
+  // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
+  // move a pinned name.
+  "mailGetDraft",
+  "mailQueueSend",
+  "mailCancelSend",
+  "mailListOutbox",
+  "mailDownloadAttachment",
+  "mailStartSession",
+  "mailResumeSession",
+  "mailListSessions",
+  "mailSummarizeThread",
+  "mailTranslateMessage",
+  "mailCheckPhishing",
+  "mailQuickDraftReply",
+  "mailListSpaceLinks",
+  "mailSetSpaceLinkState",
+  "mailListSpaceRules",
+  "mailSaveSpaceRule",
+  "mailDeleteSpaceRule",
+  "mailLinksForSpace",
+  "mailLinksForTask",
+  "mailOpenSpaceSession",
+  "mailCreateTaskInSpace",
+  "listenMailSyncUpdated",
+  "listenMailAccountStatus",
+  "listenMailOutboxUpdated",
+  "listenMailDraftReady",
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
@@ -786,6 +873,57 @@ const TAURI_RUNTIME_API = [
   // wrapper is a model-facing tool — D1 is the human surface (see
   // `commands::tasks::tests::artifacts::d1_ships_no_model_facing_artifact_verb`).
   "writeArtifact",
+  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
+  "mailListAccounts",
+  "mailListIdentities",
+  "mailConnectFastmailOauth",
+  "mailConnectApiToken",
+  "mailDisconnectAccount",
+  "mailSyncNow",
+  "mailGetSettings",
+  "mailSaveSettings",
+  "mailListMailboxes",
+  "mailListThreads",
+  "mailGetThread",
+  "mailSearch",
+  "mailMutateMessages",
+  "mailSaveDraft",
+  // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
+  // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
+  // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
+  "mailDeleteDraft",
+  // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
+  // saved body before the composer is editable, because seeding from the outbox row
+  // alone opened an empty composer whose first autosave destroyed the real draft.
+  // RUNTIME value returning `DraftInput`, so it enters BOTH lists like every other
+  // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
+  // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
+  // move a pinned name.
+  "mailGetDraft",
+  "mailQueueSend",
+  "mailCancelSend",
+  "mailListOutbox",
+  "mailDownloadAttachment",
+  "mailStartSession",
+  "mailResumeSession",
+  "mailListSessions",
+  "mailSummarizeThread",
+  "mailTranslateMessage",
+  "mailCheckPhishing",
+  "mailQuickDraftReply",
+  "mailListSpaceLinks",
+  "mailSetSpaceLinkState",
+  "mailListSpaceRules",
+  "mailSaveSpaceRule",
+  "mailDeleteSpaceRule",
+  "mailLinksForSpace",
+  "mailLinksForTask",
+  "mailOpenSpaceSession",
+  "mailCreateTaskInSpace",
+  "listenMailSyncUpdated",
+  "listenMailAccountStatus",
+  "listenMailOutboxUpdated",
+  "listenMailDraftReady",
 ];
 
 describe("the scanner actually reads the tree", () => {
@@ -1230,12 +1368,85 @@ describe("the scanner actually reads the tree", () => {
     // 80 -> 81 for `components/onboarding/OnboardingFlow.test.tsx`.
     // 81 -> 82 for `components/settings/SkillsSection.test.tsx`.
     // 82 -> 83 for `components/SubagentWorkspace.test.tsx`.
-    expect(mockers).toHaveLength(83);
+    // 83 -> 83 (net 0): added `App.mail.test.tsx` (+1/+1) and dropped the unused
+    // barrel mock from `components/SpacesList.updateDot.test.tsx` (-1/-1) when the
+    // update dot moved onto `ModeSwitcher`.
+    // 83 -> 84 for `src/store/mail.test.ts` (+1/+1, spreads `vi.importActual`).
+    // 84 -> 85 for `src/components/mail/MailWorkspace.test.tsx` (+1/+1, spreads `vi.importActual`).
+    // 85 -> 86 for `src/store/mailAi.test.ts` (+1/+1, spreads `vi.importActual`).
+    // 86 -> 87 for `src/store/mailLinks.test.ts` (+1/+1, spreads `vi.importActual`).
+    // 87 -> 89 for `src/components/mail/MailComposer.test.tsx` and
+    // `src/components/mail/MailThreadList.test.tsx` (+2/+2, both spread
+    // `vi.importActual`). Both mount a real mail component over the real stores:
+    // the composer to hold a debounced `mailSaveDraft` open past its timer, the
+    // list to drive the paged `mailListThreads` fetch from a click. Neither adds
+    // a barrel IPC wrapper or a wire type, so both pinned API lists below are
+    // untouched. NO mocker is REMOVED.
+    // 89 -> 90 for `src/components/mail/MailReadingPane.test.tsx` (+1/+1, spreads
+    // `vi.importActual`): it mounts the reading pane to hold the Reply seed, which
+    // is an IPC-shaped payload assertion and cannot be made against the store
+    // alone. Unlike the two above, THIS commit does add a barrel IPC wrapper
+    // (`mailDeleteDraft`) and three wire types on `MailMessage`, so both pinned API
+    // lists below DO move — the wrapper is a RUNTIME value and enters both, and the
+    // three fields are members of an already-pinned interface rather than new names,
+    // so no TYPE name moves. NO mocker is REMOVED.
+    // 90 -> 91 for `src/components/mail/UndoSendToast.test.tsx` (+1/+1, spreads
+    // `vi.importActual`): the outbox toast had no test file at all — it was covered
+    // only through `MailWorkspace.test.tsx`, which is exactly why its
+    // `status === "queued"` filter could swallow a `failed` row unnoticed, since the
+    // workspace test only ever queues. It mounts the toast to render a `failed` and
+    // a `sending` entry, and it mocks the barrel because the toast's Retry reaches
+    // the wire through the store's `mailQueueSend`. It adds NO barrel IPC wrapper
+    // and NO wire type (`editDraft`, `draftSeedFromMessage` and
+    // `draftSeedFromOutboxEntry` are `store/mail` exports, not barrel ones, and
+    // `QueueSendParams` lives in the store too), so BOTH pinned API lists below are
+    // untouched. NO mocker is REMOVED.
+    // 91 -> 92 for `src/store/mailDraftRepair.test.ts` (+1/+1, spreads
+    // `vi.importActual`): a NEW store test file, added because `store/mail.test.ts`
+    // sits 56 code lines under the 1,000-line test ratchet and draft REPAIR is its own
+    // subject. It mocks the barrel the documented way because repairing a draft is a
+    // `mailGetDraft` read. THIS commit also adds a barrel IPC wrapper
+    // (`mailGetDraft`, round-2 FIX-1), so BOTH pinned API lists above DO move — the
+    // wrapper is a RUNTIME value and enters both. No new TYPE name moves:
+    // `DraftInput` is already pinned, and `SavedDraft.cleanupWarning` (FIX-5) is a
+    // MEMBER of an already-pinned interface. NO mocker is REMOVED.
+    // 92 -> 93 for `src/store/mailComposerIdentity.test.ts` (+1/+1, spreads
+    // `vi.importActual`): a NEW store test file for the composer identity invariant
+    // (PR #245 wave 8b — `saveDraft` / `discardDraft` / `editDraft` / `queueSend`
+    // each writing the composer they RESUMED into instead of the one they started
+    // for). It is a separate file for the same reason `mailDraftRepair.test.ts` is:
+    // `store/mail.test.ts` sits 37 code lines under the 1,000-line test gate and
+    // composer identity is its own subject. It needs the seam because every case
+    // DEFERS the awaited wrapper — `mailSaveDraft`, `mailDeleteDraft`,
+    // `mailGetDraft`, `mailQueueSend` — opens a different composer while it is
+    // pending, and resolves it; a test that cannot hold a wrapper open cannot
+    // interleave, and a guard test that does not interleave proves nothing. THIS
+    // commit adds NO barrel IPC wrapper and NO wire type (the guard lives in
+    // `store/mailComposerIdentity.ts`, the third draft mapper moved to
+    // `lib/mailDraftSeeds.ts`, and both are store/lib exports, not barrel ones), so
+    // BOTH pinned API lists above are untouched. NO mocker is REMOVED.
+    // 93 -> 95 for TWO new `src/store` test files (+2/+2, both spread
+    // `vi.importActual`), PR #245 wave 9: `mailListPaging.test.ts` (the thread-list
+    // request identity — a page may only append to the list it was fetched for, and a
+    // refresh re-fetches the loaded range) and `mailAccountSwitch.test.ts` (account
+    // loss has ONE owner, so the `disconnected` event and the disconnect command can
+    // arrive in either order). Separate files for the standing reason:
+    // `store/mail.test.ts` sits 37 code lines under the 1,000-line test gate, and
+    // these are two subjects of their own. Both need the seam because every case
+    // DEFERS the awaited wrapper — `mailListThreads`, `mailListMailboxes`,
+    // `mailDisconnectAccount` — moves the view while it is pending, then resolves it;
+    // a test that cannot hold a wrapper open cannot interleave, and a guard test that
+    // does not interleave proves nothing. THIS commit adds NO barrel IPC wrapper and
+    // NO wire type (the list token lives in `lib/mailPaging.ts` and the account-loss
+    // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
+    // are STORE fields, not barrel ones), so BOTH pinned API lists above are
+    // untouched. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(95);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(82);
+    ).toBe(94);
   });
 });
 

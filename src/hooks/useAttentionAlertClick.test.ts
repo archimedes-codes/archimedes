@@ -6,6 +6,7 @@ import {
   raiseAttentionWindow,
 } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useAppMode } from "../store/appMode";
 import {
   getAttentionFocusRequest,
   setAttentionFocusRequest,
@@ -122,6 +123,7 @@ beforeEach(() => {
   vi.mocked(raiseAttentionWindow).mockResolvedValue(undefined);
   // The store is module-scoped too: anything seeded here leaks into the next
   // case in this file unless it is reset.
+  useAppMode.setState(useAppMode.getInitialState(), true);
   useSessions.setState({
     spaces: [
       { path: "/tmp/alpha", createdAt: 1, lastOpenedAt: 1, trusted: false },
@@ -335,6 +337,41 @@ describe("useAttentionAlertClick (the app-scoped attention-alert click listener)
       expect(getAttentionFocusRequest()?.sessionId).toBe("s-stored");
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn.mock.calls[0][0]).toContain("window raise failed");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a valid token while in mail mode switches appMode back to spaces before opening the session", async () => {
+    useAppMode.getState().setMode("mail");
+    renderHost("workspace");
+
+    act(() => {
+      clickCallback()({ token: "s-stored" });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(viewOf()).toBe("workspace");
+    expect(useSessions.getState().activeSessionId).toBe("s-stored");
+  });
+
+  it("a dead token while in mail mode leaves appMode in mail", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      useAppMode.getState().setMode("mail");
+      renderHost("workspace");
+
+      act(() => {
+        clickCallback()({ token: "ghost" });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(useAppMode.getState().mode).toBe("mail");
     } finally {
       warn.mockRestore();
     }

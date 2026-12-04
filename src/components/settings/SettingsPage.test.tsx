@@ -1447,7 +1447,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     // The section list, in sidebar order (the render chain's order is this).
     expect(buttons).toEqual([
       "General", "Appearance", "Models", "Agents", "Skills", "MCP",
-      "Permissions", "Detached sessions", "Web search", "Updates",
+      "Permissions", "Detached sessions", "Web search", "Email", "Updates",
     ]);
   });
 

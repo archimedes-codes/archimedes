@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BellRingIcon, CheckIcon, CopyIcon } from "lucide-react";
+import { BellRingIcon, CheckIcon, CopyIcon, MailIcon } from "lucide-react";
 import { IpcErrorLine } from "../IpcErrorLine";
 import { MutedCaption } from "../MutedCaption";
 import { SessionStatusMark } from "../SessionStatusMark";
@@ -17,7 +17,7 @@ import { absoluteTimeFromInstant, relativeTimeFromInstant } from "../../lib/sess
 import { cardMarkOf } from "../../lib/sessionStatusRollup";
 import { useCopyButton } from "../../hooks/useCopyButton";
 import type { SessionStatus } from "../../hooks/useSessionStatus";
-import type { StageWithTasks, TaskRow } from "../../lib/tauri";
+import type { MailSpaceLink, StageWithTasks, TaskRow } from "../../lib/tauri";
 
 export interface TaskDetailPropertiesProps {
   task: TaskRow;
@@ -39,6 +39,8 @@ export interface TaskDetailPropertiesProps {
   moveError: string | null;
   moveNote: string | null;
   specError: string | null;
+  linkedMail?: readonly MailSpaceLink[];
+  onOpenMailThread?: (accountId: string, threadId: string) => void;
 }
 
 /**
@@ -61,11 +63,15 @@ export function TaskDetailProperties({
   moveError,
   moveNote,
   specError,
+  linkedMail,
+  onOpenMailThread,
 }: TaskDetailPropertiesProps) {
   const mark = cardMarkOf({ sessionStatus: status, ready });
   const money = moneyOf(costUsd);
   // A slug with no column still needs an option, so `SelectValue` shows the slug.
   const hasColumn = columns?.some((c) => c.stage.slug === task.stageSlug) ?? false;
+  const activeLinkedMail =
+    linkedMail?.filter((link) => link.state !== "dismissed") ?? [];
 
   return (
     <aside
@@ -143,6 +149,33 @@ export function TaskDetailProperties({
         onEditingChange={onEditingChange}
         error={specError}
       />
+
+      {activeLinkedMail.length > 0 && (
+        <div
+          data-testid="property-row"
+          data-property="linked-mail"
+          className="flex min-w-0 flex-col gap-1"
+        >
+          <MutedCaption>Linked mail</MutedCaption>
+          <div className="flex min-w-0 flex-col gap-1">
+            {activeLinkedMail.map((link) => (
+              <button
+                key={link.id}
+                type="button"
+                data-testid="linked-mail-chip"
+                title={link.reason || `Open mail thread ${link.threadId}`}
+                onClick={() => onOpenMailThread?.(link.accountId, link.threadId)}
+                className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1 text-left text-ui-xs text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                <MailIcon aria-hidden className="size-3 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
+                  {link.reason || link.threadId}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 border-t border-border pt-3">
         <div data-testid="property-row" data-property="updated" className="flex min-w-0 flex-col gap-1">

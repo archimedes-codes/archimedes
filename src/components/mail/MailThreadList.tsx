@@ -1,0 +1,381 @@
+import { useEffect, useRef, useState } from "react";
+import { Cloud, Paperclip, Search, Star, X } from "lucide-react";
+import { basenameOfPath } from "../../lib/paths";
+import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
+import type { EmailAddress, MailThreadSummary } from "../../lib/tauri";
+import { useMail, draftSeedFromMessage } from "../../store/mail";
+import { useMailLinks } from "../../store/mailLinks";
+import { cn } from "../lib/utils";
+import { MenuPanel } from "../MenuPanel";
+import { MutedCaption } from "../MutedCaption";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+
+function formatRelativeTime(timestampMs: number): string {
+  const diffMs = Math.max(0, Date.now() - timestampMs);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return "now";
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return `${days}d`;
+  return new Date(timestampMs).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function formatParticipants(participants: EmailAddress[]): string {
+  if (participants.length === 0) return "Unknown";
+  return participants
+    .slice(0, 2)
+    .map((p) => p.name?.trim() || p.email)
+    .join(", ");
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (target.isContentEditable) return true;
+  if (target.closest("[role='dialog']")) return true;
+  return false;
+}
+
+function buildReplySubject(subject: string): string {
+  return /^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject}`;
+}
+
+export default function MailThreadList() {
+  const threads = useMail((s) => s.threads);
+  const searchResults = useMail((s) => s.searchResults);
+  const searchQuery = useMail((s) => s.searchQuery);
+  const activeThreadId = useMail((s) => s.activeThreadId);
+  const loading = useMail((s) => s.loading);
+  const threadsHasMore = useMail((s) => s.threadsHasMore);
+  const loadMoreThreads = useMail((s) => s.loadMoreThreads);
+  const accounts = useMail((s) => s.accounts);
+  const selectThread = useMail((s) => s.selectThread);
+  const runSearch = useMail((s) => s.runSearch);
+  const linksByThread = useMailLinks((s) => s.linksByThread);
+
+  const [inputValue, setInputValue] = useState(searchQuery);
+  const [remoteSearch, setRemoteSearch] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setInputValue(searchQuery);
+  }, [searchQuery]);
+
+  const displayedThreads: MailThreadSummary[] = searchResults ?? threads;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && key === "f") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableTarget(event.target)) return;
+
+      const state = useMail.getState();
+      if (state.composerDraft !== null) return;
+
+      if (event.key === "/") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      const list = state.searchResults ?? state.threads;
+      if (key === "j" || key === "k") {
+        if (list.length === 0) return;
+        event.preventDefault();
+        const currentIdx = list.findIndex((t) => t.id === state.activeThreadId);
+        const nextIdx =
+          key === "j"
+            ? currentIdx < 0
+              ? 0
+              : Math.min(list.length - 1, currentIdx + 1)
+            : currentIdx <= 0
+              ? 0
+              : currentIdx - 1;
+        const target = list[nextIdx];
+        if (target) void state.selectThread(target.id);
+        return;
+      }
+
+      if (key === "c") {
+        if (state.accounts.length === 0) return;
+        event.preventDefault();
+        state.openComposer();
+        return;
+      }
+
+      const active = state.activeThread;
+      if (!active) return;
+      const emailIds = active.messages.map((m) => m.id);
+
+      if (key === "e") {
+        event.preventDefault();
+        void state.mutateSelected(emailIds, { kind: "archive" });
+        return;
+      }
+
+      if (key === "s") {
+        event.preventDefault();
+        void state.mutateSelected(emailIds, {
+          kind: "setFlagged",
+          flagged: !active.summary.isFlagged,
+        });
+        return;
+      }
+
+      if (key === "r") {
+        const latest = active.messages[active.messages.length - 1];
+        if (!latest) return;
+        event.preventDefault();
+        // Same fork as the reading pane's Reply: a draft is continued, not answered.
+        // Without this the keyboard path — the normal way to move through a Drafts
+        // mailbox — kept minting a second draft per press.
+        if (latest.isDraft) {
+          void state.editDraft(draftSeedFromMessage(latest));
+          return;
+        }
+        const to =
+          latest.replyTo.length > 0 ? latest.replyTo : latest.from;
+        state.openComposer({
+          accountId: latest.accountId,
+          threadId: latest.threadId,
+          ...replyThreadHeaders(latest),
+          to,
+          subject: buildReplySubject(latest.subject),
+        });
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void runSearch(inputValue, remoteSearch);
+  };
+
+  const handleToggleRemote = () => {
+    const next = !remoteSearch;
+    setRemoteSearch(next);
+    if (inputValue.trim()) {
+      void runSearch(inputValue, next);
+    }
+  };
+
+  const handleClearSearch = () => {
+    setInputValue("");
+    void runSearch("", remoteSearch);
+  };
+
+  return (
+    <MenuPanel width={372}>
+      <div
+        data-testid="mail-thread-list"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        <form
+          onSubmit={handleSubmit}
+          className="flex shrink-0 flex-col gap-1.5 border-b border-border px-3 py-2.5"
+        >
+          <div className="relative flex items-center gap-1.5">
+            <Search className="pointer-events-none absolute left-2 size-3.5 text-foreground-subtlest" />
+            <Input
+              ref={searchInputRef}
+              data-testid="mail-search-input"
+              aria-label="Search mail"
+              placeholder="Search mail (/)"
+              value={inputValue}
+              onChange={(e) => {
+                const next = e.target.value;
+                setInputValue(next);
+                if (!next.trim() && searchResults !== null) {
+                  void runSearch("", remoteSearch);
+                }
+              }}
+              className="pl-7 pr-7"
+            />
+            {inputValue ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={handleClearSearch}
+                className="absolute right-1.5 flex size-5 items-center justify-center rounded text-foreground-subtle hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            ) : null}
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <MutedCaption>
+              {searchResults !== null
+                ? `${searchResults.length} result${searchResults.length === 1 ? "" : "s"}`
+                : `${displayedThreads.length} thread${displayedThreads.length === 1 ? "" : "s"}`}
+            </MutedCaption>
+            <Button
+              type="button"
+              variant={remoteSearch ? "secondary" : "ghost"}
+              size="xs"
+              aria-pressed={remoteSearch}
+              onClick={handleToggleRemote}
+            >
+              <Cloud className="size-3" />
+              Search server
+            </Button>
+          </div>
+        </form>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {accounts.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6 text-center">
+              <MutedCaption as="p">No mail account connected.</MutedCaption>
+            </div>
+          ) : loading && displayedThreads.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6 text-center">
+              <MutedCaption as="p">Loading conversations…</MutedCaption>
+            </div>
+          ) : displayedThreads.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6 text-center">
+              <MutedCaption as="p">
+                {searchResults !== null
+                  ? "No matching messages."
+                  : "No conversations in this view."}
+              </MutedCaption>
+            </div>
+          ) : (
+            displayedThreads.map((thread) => {
+              const selected = thread.id === activeThreadId;
+              const unread = thread.unreadCount > 0;
+              return (
+                <button
+                  key={thread.id}
+                  type="button"
+                  data-testid={`mail-thread-row-${thread.id}`}
+                  onClick={() => void selectThread(thread.id)}
+                  className={cn(
+                    "flex w-full flex-col gap-1 border-b border-border px-3 py-2.5 text-left transition-colors",
+                    selected
+                      ? "bg-selected"
+                      : "hover:bg-surface-hover",
+                  )}
+                >
+                  <div className="flex items-center gap-1.5">
+                    {unread ? (
+                      <span
+                        aria-label="Unread"
+                        className="size-2 shrink-0 rounded-full bg-brand"
+                      />
+                    ) : null}
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate text-ui-sm",
+                        unread
+                          ? "font-semibold text-foreground"
+                          : "font-medium text-foreground-subtle",
+                      )}
+                    >
+                      {formatParticipants(thread.participants)}
+                    </span>
+                    {thread.hasAttachments ? (
+                      <Paperclip
+                        aria-label="Has attachments"
+                        className="size-3 shrink-0 text-foreground-subtlest"
+                      />
+                    ) : null}
+                    {thread.isFlagged ? (
+                      <Star
+                        aria-label="Starred"
+                        className="size-3 shrink-0 text-warning"
+                      />
+                    ) : null}
+                    <MutedCaption className="shrink-0">
+                      {formatRelativeTime(thread.lastReceivedAt)}
+                    </MutedCaption>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate text-ui-sm",
+                        unread
+                          ? "font-medium text-foreground"
+                          : "text-foreground",
+                      )}
+                    >
+                      {thread.subject || "(no subject)"}
+                    </span>
+                    {thread.messageCount > 1 ? (
+                      <MutedCaption className="shrink-0">
+                        {thread.messageCount}
+                      </MutedCaption>
+                    ) : null}
+                  </div>
+
+                  <MutedCaption as="p" className="line-clamp-2">
+                    {thread.snippet}
+                  </MutedCaption>
+
+                  {/* Space Link pill slot (Task 16) */}
+                  <div
+                    data-testid={`thread-space-links-slot-${thread.id}`}
+                    className="flex flex-wrap gap-1"
+                  >
+                    {(linksByThread[thread.id] ?? thread.spaceLinks)
+                      .filter((link) => link.state !== "dismissed")
+                      .map((link) => (
+                        <span
+                          key={link.id}
+                          title={link.reason}
+                          data-link-state={link.state}
+                          className={cn(
+                            "inline-flex items-center rounded px-1.5 py-0.5 text-ui-xs",
+                            link.state === "confirmed"
+                              ? "bg-selected font-medium text-foreground"
+                              : "bg-surface text-foreground-subtle",
+                          )}
+                        >
+                          {basenameOfPath(link.spacePath) || link.spacePath}
+                        </span>
+                      ))}
+                  </div>
+                </button>
+              );
+            })
+          )}
+
+          {/*
+            Paging affordance. mailListThreads returns one 50-thread page, so
+            without this an 800-thread mailbox was unreachable except by guessing
+            search terms. Hidden while a page is in flight (loading) so the button
+            cannot be double-clicked into two appends, and hidden in search mode
+            because a search result set is not a paged mailbox view.
+          */}
+          {searchResults === null && threadsHasMore && !loading ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="mail-load-more"
+              onClick={() => void loadMoreThreads()}
+              className="m-2 self-center"
+            >
+              Load more
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </MenuPanel>
+  );
+}

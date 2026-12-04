@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ListTodoIcon,
   PlusIcon,
-  SettingsIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { type SessionInfo } from "../lib/tauri";
@@ -15,7 +14,6 @@ import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useTasks } from "../store/tasks";
 import { useDragReorder } from "../hooks/useDragReorder";
-import { getUpdatePending, subscribe as subscribeUpdateStore } from "../lib/updateStore";
 import DeleteSessionDialog from "./DeleteSessionDialog";
 import { EmptyListLine } from "./EmptyListLine";
 import { MutedCaption } from "./MutedCaption";
@@ -157,9 +155,9 @@ const NO_SESSION_IDS: string[] = [];
 export default function SpacesList({
   onOpenBoard,
   onOpenWorkflows,
-  onOpenSettings,
   onReturnToWorkspace,
   currentView = "workspace",
+  embedded = false,
 }: {
   /** Open the **Task board** (`App`'s `"board"` view). OPTIONAL, and the optionality
    *  is load-bearing rather than convenient: the overwhelming majority of this pane's
@@ -171,8 +169,8 @@ export default function SpacesList({
    *
    *  The `= {}` default is what keeps those bare call sites legal.
    *
-   *  THE THREE PROPS BELOW SHARE THAT RULE, for the same reason: this pane's command
-   *  surfaces are the app's view switcher now, and only `App` knows which view is up. */
+   *  THE PROPS BELOW SHARE THAT RULE, for the same reason: this pane's command
+   *  surfaces are part of the app's view switcher, and only `App` knows which view is up. */
   onOpenBoard?: () => void;
   /** Open the **Workflows** canvas (`App`'s `"workflows"` view) — the graph view of
    *  the SAME per-Space column set the board paints.
@@ -189,36 +187,18 @@ export default function SpacesList({
    *  used to open a dialog of its own, and it now navigates here instead, so a second
    *  owner of the same eight fields does not exist. */
   onOpenWorkflows?: () => void;
-  /** Open the **Settings** view. The door that used to sit in the chrome bar's
-   *  `ChromeControls` (deleted) — this pane's command band is its only home, so the
-   *  pane holds the app's ONE route to the settings page. */
-  onOpenSettings?: () => void;
-  /** Leave the current view for the workspace. THE TOGGLE-OFF HALF of both view
-   *  doors: clicking the door that is already pressed is how you exit Settings or
-   *  the **Task board**, and a **Session** row click calls it too. Together those
-   *  two routes give every view two exits (N1), so no view is a dead end and the
-   *  pane needs no control of its own to get home. */
+  /** Leave the current view for the workspace. THE TOGGLE-OFF HALF of the view
+   *  doors: clicking the door that is already pressed is how you exit
+   *  the **Task board** or **Workflows**, and a **Session** row click calls it too. */
   onReturnToWorkspace?: () => void;
-  /** Which view `App` is showing, so the THREE view doors can render pressed and
+  /** Which view `App` is showing, so the view doors can render pressed and
    *  toggle off. Defaults to `"workspace"` — the state a bare render is in, and the
-   *  one where no door is pressed.
-   *
-   *  NOT `activeView`: that name is already this component's local for the ACTIVE
-   *  **Space**'s folder view (see below), which feeds `rowIds`.
-   *
-   *  THE TYPE IS SHARED (`lib/appView.ts`), and that changes WHICH gap this line
-   *  leaves, so read the consequence rather than the history. It used to be a third
-   *  restatement of the union, and widening `App`'s without widening this prop WAS a
-   *  `tsc` error here (an `App` value not assignable to the prop). Now both read one
-   *  declaration, so that error is gone by construction — and the gap that remains is
-   *  the one that was never a type error anyway: widening the union WITHOUT adding a
-   *  door here is not an error at all, because a prop a component accepts and ignores
-   *  compiles. `App` can be TOLD about a view this pane cannot name. That is what
-   *  `SpacesList.workflows.test.tsx`'s `aria-pressed` case closes, and it is now the
-   *  ONLY thing that does — the shared union removed a catch this line used to give
-   *  for free, which is the price of one declaration instead of three and the reason
-   *  that pin stays. */
+   *  one where no door is pressed. */
   currentView?: AppView;
+  /** When `true` (inside `LeftSidebarShell`), renders the inner flex column
+   *  without its own outer `<aside>` frame. Defaults to `false` so standalone
+   *  renders keep the permanent `bg-frame` `<aside>`. */
+  embedded?: boolean;
 } = {}) {
   // THE COMMAND SURFACES ARE THE VIEW SWITCHER. The Settings door moved here from
   // the chrome bar's control cluster (`ChromeControls`, deleted): the pane is
@@ -268,10 +248,6 @@ export default function SpacesList({
   const startSessionInActiveSpace = useSessions(
     (s) => s.startSessionInActiveSpace,
   );
-  // The Settings door's update dot (ADR 0121): the SHARED store's pending-offer
-  // bit. The pane is unmounted while Settings is open, but the door it draws is
-  // not — it is the same truth whichever view is up, so it reads the store.
-  const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
 
   // The `spaces` arrive in the MANUAL order (`list_spaces` reads the stored
   // order column), and `views = spaces.map(spaceViewFor)` INHERITS it — so the
@@ -455,33 +431,8 @@ export default function SpacesList({
   // the listener and both chords stopped existing there. `App.test.tsx` pins the
   // chord from that view, and `useAppShortcuts.test.ts` owns the guard cases.
 
-  return (
-    // The pane is PERMANENT: `LEFT_PANE_WIDTH`, always. It used to be able to
-    // collapse to a 40px sliver that kept the session marks and the command
-    // icons drawing; that collapsed state is retired (the panes are permanent
-    // surfaces), so the frame is one width and the `overflow: hidden`
-    // is only what keeps a long label from pushing the center column. The pane's
-    // collapse toggle is NOT here — there is no such control anywhere any more —
-    // which is also why the footer row this pane used to end with is gone. The
-    // app's ONE control (the Settings door) IS in here, but NOT at the top any
-    // more: the commands are split across TWO surfaces inside the content region,
-    // **Tasks** alone above the list (D2) and the **Skills / Agents / Settings**
-    // band pinned below it (D1). The sentence this replaces said the door was "the
-    // second of the four commands in the strip at the top", which stopped being
-    // true the moment the band moved — read the band's own comment for why.
-    <aside
-      style={{ width: LEFT_PANE_WIDTH }}
-      className="relative flex shrink-0 flex-col overflow-hidden bg-frame"
-    >
-      {/* THE CONTENT REGION — the Tasks command, the `Sessions` header, the list
-          and the command band below it. It used to carry an `invisible` class while
-          the pane was collapsed, and that class was load-bearing THEN: clipping alone
-          let the content paint INTO the 40px sliver (the buttons wrapped to one word
-          per line, the `Sessions` header became "Sess", and the scroller grew a
-          SCROLLBAR in a 40px column). Nothing clips now, so nothing hides — the
-          wrapper stays a plain flex column, and it survives as an element because the
-          layout below (a `flex-1` scroller inside a `flex-1` column, with a
-          `shrink-0` band after it) needs the nesting. */}
+  const content = (
+    <>
       <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-1 px-3 pt-2 pb-1">
         {/* The **Workflows** canvas's door, FIRST in the row and therefore ABOVE
@@ -710,121 +661,6 @@ export default function SpacesList({
           badgeMap={taskNumbers}
         />
       </div>
-      {/* THE COMMAND BAND — Skills / Agents / Settings, pinned BELOW the scroller and
-          deliberately NOT inside it (spec D1). A door that scrolls off the bottom of a
-          long Session list is a door that is not there: this is the failure ADR 0095
-          exists to end, which was the Settings gear sitting in the chrome bar's
-          `view === "settings"` ELSE-arm and so absent on the very view it opened.
-          Also NOT a sibling of the content region — that would make it the `<aside>`'s
-          `lastElementChild` and redden the pin that says the pane ends with the content
-          region. Tasks stays ABOVE the list (D2): the pane reads tasks, then sessions.
-
-          The three `<Button>s below are the strip's old second, third and fourth
-          commands MOVED VERBATIM — same `variant`, `size`, `aria-pressed` (Settings
-          only), `onClick` guards, class lists, icons and labels. Only their position
-          changed, so every behaviour pin in `SpacesList.test.tsx` and `App.test.tsx`
-          (which reaches the doors by NAME, and is position-independent) still reads.
-
-          **Skills** — the left pane has NO skill list (ZCode parity: a searchable
-          modal, and the catalog fetch lives in `useSkillCatalog` above so the composer
-          and this modal share ONE fetch). No `Kbd`: it is not a chord, and neither is
-          Agents.
-
-          **Agents** — the ONE Agent surface (Settings has no Agents section).
-          `BotIcon` moved here from the deleted Settings nav entry.
-
-          **Settings** — the app's ONLY app control, and the reason this band is a view
-          switcher rather than a row of commands. It used to be a gear at the far RIGHT
-          of the chrome bar (`ChromeControls`, deleted): the pane is permanent across
-          every view (ADR 0094), so the door lives with the other doors, and the bar's
-          top-right belongs to the window manager alone. It is LAST in the band, a
-          position chosen rather than a leftover, and the KIND difference is what the
-          order carries: a modal is not a location, so Skills and Agents raise a dialog
-          and carry NO `aria-pressed`; Settings, Workflows and Tasks name a view, so they
-          say which one is showing and toggle off when clicked again. Two exits per view
-          (N1) — its own door, or any **Session** row — so no view is a dead end. That is
-          what makes the Settings page's own `Back` redundant (it is retired); this pane
-          owns no exit control of its own.
-
-          NOT `CHROME_BUTTON`, and that is a gate, not a preference:
-          `chromeButton.test.ts`'s source gate requires `chromeButton.ts` to be the ONLY
-          production file under `src/components/` carrying the chrome-bar geometry.
-          `PANE_COMMAND_ROW` is `h-8 w-full` — the sidebar's box. */}
-      {/* Two geometry facts about this band, both pinned in `SpacesList.test.tsx`.
-          (1) It keeps a 1px top border for its LAYOUT value only: the slot is still
-          there so the band's height and the doors' position are exactly what they
-          were, but the colour is `border-transparent` so nothing draws — removing
-          the border outright would have moved the band up 1px, a change nobody asked
-          for. The class string is static (no `cn()`) on purpose.
-          (2) The horizontal inset is `px-3` to match the Tasks row's `p-3`, NOT the
-          `p-2` this band was built with: all four doors share `PANE_COMMAND_ROW`'s
-          `px-2`, so the wrapper alone decides where their icons land, and 8px
-          against Tasks' 12px put these three 4px LEFT of Tasks. The axis split is
-          deliberate — `py-2` keeps the vertical inset this band has always had, so
-          aligning the icons does not also grow the pane's bottom edge. The pin
-          resolves BOTH boxes to pixels, so drift on either side reddens it. */}
-      <div className="flex shrink-0 flex-col gap-1 border-t border-transparent px-3 py-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="default"
-          aria-pressed={currentView === "settings"}
-          onClick={() =>
-            currentView === "settings"
-              ? onReturnToWorkspace?.()
-              : onOpenSettings?.()
-          }
-          className={cn(
-            SIDEBAR_COMMAND_BUTTON,
-            PANE_COMMAND_ROW,
-            // "Pressed" is ONE idiom in the pane: the same fill the active Session
-            // row wears. The row's `hover:bg-surface-hover` rides along (a different
-            // tailwind-merge group, so `cn()` keeps both) — a pressed door still
-            // answers the pointer.
-            currentView === "settings" && "bg-selected",
-          )}
-        >
-          <span className="relative flex size-4 shrink-0 items-center justify-center">
-            <SettingsIcon className="size-4" />
-            {updatePending ? (
-              // THE DOT IS AN OFFER, NOT A FAULT. `getUpdatePending`
-              // (`src/lib/updateStore.ts`) is the install OFFER; `bg-destructive`
-              // claims a failure that does not exist, and a red mark on this door
-              // says "Settings is in a bad state" — suppressing the one surface that
-              // holds the Install button, so the mark fought its own purpose. Rule:
-              // docs/css-theme-tokens.md § "A mark's ink is a claim". MEASURED BY
-              // HAND, both arms (no gate grades a component fill against its
-              // surface): PLAIN, on the pane's `bg-frame`, `caution` holds >=3:1 in
-              // all six light readings, worst 3.09 (kanagawa) against
-              // `destructive`'s 2.51 (everforest). PRESSED — the arm that matters,
-              // because `SpacesList` is hoisted above the view switch, so the door
-              // wears `bg-selected` WHILE the user is on Settings: `caution` fails
-              // 3:1 in 3 of the 6 light doors, `destructive` in 5, and `caution`'s
-              // floor is 2.51 against `destructive`'s 2.03 — better in aggregate and
-              // on the floor, WORSE in two readings (ayu-light 2.51 v 2.72,
-              // catppuccin-light 2.59 v 2.86). Exact only for catppuccin-light and
-              // default-light, the two LIGHT readings that DECLARE a `--color-selected`
-              // of their own; the other four inherit `var(--color-neutral-950)`, which
-              // has no literal in `src/styles/` and throws in `resolveToHex`, so their
-              // doors are ESTIMATES against a documented ~`#0a0a0a`. Semantics carry
-              // this change; the numbers are here so the arms are known, not discovered.
-              <span
-                role="img"
-                aria-label="Update available"
-                className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-caution"
-              />
-            ) : null}
-          </span>
-          <span className="flex-1 text-left">Settings</span>
-        </Button>
-      </div>
-      {/* CLOSES the content region here, and that boundary is still structural:
-          the dialogs below sit OUTSIDE it. They used to have to, because this
-          region was `visibility: hidden` while the pane was collapsed and
-          visibility inherits into `fixed` descendants — an inside-mount would
-          have opened the modal invisibly. The collapse is gone, so nothing
-          inherits any more, but the dialogs stay outside: the content region is
-          the SCROLLING list's box, and a modal is not list content. */}
       </div>
       {/* NO Open Space dialog here: the render site is `App` root. Skills and
           Agents moved to the composer mention triggers and Settings → Agents;
@@ -847,6 +683,19 @@ export default function SpacesList({
           onClose={() => setDeleteTarget(null)}
         />
       )}
+    </>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <aside
+      style={{ width: LEFT_PANE_WIDTH }}
+      className="relative flex shrink-0 flex-col overflow-hidden bg-frame"
+    >
+      {content}
     </aside>
   );
 }

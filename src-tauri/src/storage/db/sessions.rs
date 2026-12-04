@@ -306,6 +306,31 @@ impl Db {
         Ok(rows)
     }
 
+    /// Every non-subagent session's `(id, cwd)` pair, `ORDER BY id`.
+    ///
+    /// Exists for the callers that must filter the Session list by WHERE a
+    /// Session runs rather than by what it is tagged. `SessionRecency` carries no
+    /// `cwd` (it is a wire type, and the frontend has no use for one), and
+    /// `list_sessions` returns whole rows including the capabilities envelope, so
+    /// a caller that only needs the two columns this reads was otherwise forced
+    /// to pay for one or the other.
+    ///
+    /// The filter is `is_subagent = 0` with NO `archived` filter — the SAME arm
+    /// [`Self::session_recency`] uses, deliberately: the pair set must line up
+    /// with the recency set, or a filter applied to one silently misses rows the
+    /// other returns.
+    pub fn session_cwds(&self) -> Result<Vec<(String, String)>, DbError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt =
+            guard.prepare("SELECT id, cwd FROM sessions WHERE is_subagent = 0 ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Set (or clear) a session's archived flag (ADR 0016): the transcript
     /// is NOT touched — only the flag on the `sessions` row.
     ///

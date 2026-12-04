@@ -476,6 +476,7 @@ fn owned_relaunch(
 #[cfg(target_os = "linux")]
 pub fn drain_batch_and_reap_workers<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     crate::flush_batched(app, "relaunch");
+    crate::shutdown_mail(app);
 
     // This app's OWN `RunEvent::Exit` hook (the `RunEvent::Exit` arm in `run`'s
     // callback): reap the Workers — the graceful `close` + grace + `kill`. Skip

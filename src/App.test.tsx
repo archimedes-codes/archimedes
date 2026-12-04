@@ -205,6 +205,19 @@ vi.mock("./lib/tauri", async () => {
     // `Promise<void>`), and the unlisten is a no-op function.
     listenAttentionAlertClicked: vi.fn().mockResolvedValue(() => {}),
     raiseAttentionWindow: vi.fn().mockResolvedValue(undefined),
+    // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root
+    // OUTSIDE the mode/view ternary so they survive a trip to Spaces or Settings).
+    // Added in the SAME commit that mounts the component — AGENTS.md's rule for
+    // this file, and the trap this file's shape sets: the factory spreads
+    // `importActual`, so an un-mocked `listen*` resolves to the REAL `listen()`,
+    // which rejects in jsdom (`window.__TAURI_INTERNALS__` is undefined). The
+    // rejection lands in the effect's CLEANUP, where the bridge's own
+    // `.catch(() => {})` cannot reach it, so every test in this file grows an
+    // unhandled rejection while staying green.
+    listenMailSyncUpdated: vi.fn().mockResolvedValue(() => {}),
+    listenMailAccountStatus: vi.fn().mockResolvedValue(() => {}),
+    listenMailOutboxUpdated: vi.fn().mockResolvedValue(() => {}),
+    listenMailDraftReady: vi.fn().mockResolvedValue(() => {}),
     // The **External open** command (ADR 0051): `OpenAnchor`'s click handler
     // calls it, and the real one reaches `invoke` — mocked so the two
     // `SpaceCwdProvider` tests below can assert the cwd it is handed.

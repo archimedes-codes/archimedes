@@ -504,3 +504,24 @@ The session id a **Worker** frame is handed to the Client under — which for a 
 
 **Origin address**:
 The id an emitting loop stamps on its OWN frame so a reply can find the **Worker** that asked — the child's own id for a **Subagent session**, never its parent's. The only legal reply address for a request/answer pair over the **Worker** protocol, and the reason `Outbound::FetchRenderRequest` carries `sessionId` in its payload while `Outbound::TaskRequest` carries none and so cannot be answered in a child at all (ADR 0117). _Avoid_: delivery address (the other one, and the trap), session id (bare), caller id, requester id (the **Subagent session**'s `agentName` dispatch is a different "who asked")
+
+**Client Mode**:
+The top-level workspace mode of the **Client** — **Spaces mode** (coding workspace) vs **Mail mode** (email workspace) — switched from the persistent bottom-left 3-segment pill dock (`Spaces` | `Mail` | `Settings` gear, ADR 0095 amendment). Stored orthogonally to `AppView` so switching modes preserves the active **Space**, **Session**, and view state. Both modes share the same **Agent harness** (`fulcrum-harness`), **Supervisor**, and **Provider** catalog.
+_Avoid_: app view (that is `workspace | settings | board | workflows` inside Spaces), tab (the **Space** tab strip owns that word), workspace mode
+
+**Mail account**:
+A connected email account managed by the Supervisor's `MailService` (Fastmail JMAP first, behind the provider-agnostic `MailProvider` trait). Non-secret account metadata and sync state live in the dedicated `mail.db` (ADR 0130); OAuth2 or API-token credentials live in the OS keyring with an atomic `0600` file fallback and never cross IPC to the WebView or **Worker process**es.
+_Avoid_: email profile, mailbox (a mailbox is a folder inside an account), inbox
+
+**Mail thread**:
+A provider email conversation — a JMAP `Thread` and its constituent `Email` messages — persisted locally in `mail.db` and rendered in the Mail reading pane. Deliberately qualified with **Mail** so it never collides with a coding **Session** (whose `_Avoid_` list forbids bare "thread").
+_Avoid_: bare thread (ambiguous against **Session**), conversation (reserved in prose for a **Session**), email chain
+
+**Mail Session**:
+An Agent **Session** started from **Mail mode** (in the `⌘J` sidecar or escalated from an inline quick action) to triage, summarize, investigate, or draft replies. Runs in the desktop's native `fulcrum-harness` **Worker process** using `<app_data_dir>/archimedes/mail-workspace/` as its canonical `cwd`, a mail-specific system prompt, and a narrowed tool allowlist (draft-only mail **Host tool**s + space-context + board + `ask` + web; no `bash`/filesystem tools and no `send_mail` verb — ADRs 0131, 0132). Never registered in `spaces` and excluded from **Detached session**s.
+_Avoid_: mail chat, email assistant, mail agent (the **Agent** is the conversation partner; this is the **Session**)
+
+**Space Link**:
+A suggested, confirmed, or dismissed association (`mail_space_links`) tying a **Mail thread** to a **Space** (and optionally a **Task** on that Space's board), produced either by local Tier-1 rules/heuristics (`Rule` / `Heuristic`), on-demand Tier-2 Agent analysis (`Agent`), or explicit user action (`Manual`). Bridges **Mail mode** and **Spaces mode** via **"Open Session in `<Space>`"** and **"Create Task in `<Space>`"** handoffs without collapsing the two databases (ADR 0130).
+_Avoid_: project link, folder tag, workspace binding
+

@@ -68,6 +68,11 @@ export const IPC_EVENTS = {
    * working with no error anywhere.
    */
   insertSkill: "archimedes:insert-skill",
+  /** Mail Mode push events emitted by `MailService` (`mail/service.rs`). */
+  mailSyncUpdated: "mail:sync-updated",
+  mailAccountStatus: "mail:account-status",
+  mailOutboxUpdated: "mail:outbox-updated",
+  mailDraftReady: "mail:draft-ready",
 } as const;
 
 /** The union of every event name above. */

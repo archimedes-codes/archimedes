@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import { useSessions } from "../store/sessions";
+import { useAppMode } from "../store/appMode";
 
 /**
  * The app-wide ⌘N / ⌘O chord — the two app commands that exist wherever the app
@@ -63,18 +64,26 @@ export function useAppShortcuts(): void {
       ) {
         return;
       }
+      const mode = useAppMode.getState().mode;
       const key = e.key.toLowerCase();
-      if (key === "n") {
-        e.preventDefault();
-        // The store command owns everything downstream, including the no-Space
-        // routing: with no Space selected it opens the Open Space dialog rather
-        // than starting nothing. That is why the chord needs no `activeView`
-        // equivalent here — and no `stopPropagation`: the chord's owners are
-        // this one listener and the store.
-        void startSessionInActiveSpace();
-      } else if (key === "o") {
-        e.preventDefault();
-        openNewSpaceDialog();
+      if (mode === "spaces") {
+        if (key === "n") {
+          e.preventDefault();
+          // The store command owns everything downstream, including the no-Space
+          // routing: with no Space selected it opens the Open Space dialog rather
+          // than starting nothing. That is why the chord needs no `activeView`
+          // equivalent here — and no `stopPropagation`: the chord's owners are
+          // this one listener and the store.
+          void startSessionInActiveSpace();
+        } else if (key === "o") {
+          e.preventDefault();
+          openNewSpaceDialog();
+        }
+      } else if (mode === "mail") {
+        if (key === "j") {
+          e.preventDefault();
+          useAppMode.getState().toggleMailSidecar();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);

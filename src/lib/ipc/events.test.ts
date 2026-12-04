@@ -58,6 +58,10 @@ const TAURI_EVENT_NAMES = [
   // listener consumes it). Kebab-case like the eleven above it.
   "attention-alert-clicked",
   "update://progress",
+  "mail:sync-updated",
+  "mail:account-status",
+  "mail:outbox-updated",
+  "mail:draft-ready",
 ] as const;
 
 describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
@@ -74,6 +78,10 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["subagentClosed", "subagent-closed"],
     ["windowStateChanged", "window-state-changed"],
     ["attentionAlertClicked", "attention-alert-clicked"],
+    ["mailSyncUpdated", "mail:sync-updated"],
+    ["mailAccountStatus", "mail:account-status"],
+    ["mailOutboxUpdated", "mail:outbox-updated"],
+    ["mailDraftReady", "mail:draft-ready"],
   ] as const)(
     "%s is the wire string %s",
     (key, wire) => {
@@ -142,7 +150,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(14);
+    expect(names).toHaveLength(18);
     expect(interactive).toHaveLength(5);
   });
 });

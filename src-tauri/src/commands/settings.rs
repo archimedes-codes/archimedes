@@ -951,17 +951,14 @@ mod tests {
         // 0121's own Consequences name `enabled_tools` as the working control for a
         // Host verb, because `narrow` cannot filter one and a `permission:` block
         // naming one is parsed and never enforced.
-        for name in [
-            "list_board",
-            "get_task",
-            "create_task",
-            "edit_task",
-            "move_task",
-            "get_artifact",
-            "write_artifact",
-            "mark_done",
-            "specstream_search",
-        ] {
+        for name in concat!(
+            "list_board get_task create_task edit_task move_task get_artifact write_artifact ",
+            "mark_done specstream_search list_mailboxes search_mail get_conversation ",
+            "get_message_attachment save_mail_draft organize_mail list_spaces_context ",
+            "link_mail_to_space"
+        )
+        .split_whitespace()
+        {
             assert!(
                 names.iter().any(|n| n == name),
                 "missing HOST tool {name} in {names:?} — a tool the model is \

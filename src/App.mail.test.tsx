@@ -1,0 +1,381 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import App from "./App";
+import { useAppMode } from "./store/appMode";
+import { useSessions } from "./store/sessions";
+import { resetStores, resetModuleFlags } from "./test/resetStores";
+import { setAttentionFocusRequest } from "./lib/attentionFocusSignal";
+
+vi.mock("./lib/tauri", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("./lib/tauri");
+  const { makeSettings } = await import("./test/fixtures/settings");
+  const ok = <T,>(value: T) => vi.fn().mockResolvedValue(value);
+  return {
+    ...actual,
+    listSessions: ok([]),
+    listSpaces: ok([]),
+    sessionRecency: ok([]),
+    taskNumbers: ok([]),
+    listSkills: ok([]),
+    listAgentDefinitionsForSpace: ok([]),
+    listAgentDefinitionReports: ok([]),
+    listMcpServersEffective: ok([]),
+    listSpaceListing: ok({ entries: [], truncated: false }),
+    listCompletionEntries: ok({ entries: [], truncated: false }),
+    listModels: ok([]),
+    listKnownProviders: ok([]),
+    listTools: ok([]),
+    getSettings: ok(makeSettings()),
+    saveSettings: ok(undefined),
+    loadHistory: ok({ rows: [], hasMore: false, todos: null }),
+    getBoard: ok([]),
+    getBoardStrict: ok(false),
+    setBoardStrict: ok(false),
+    getAutoGuards: ok({ maxSteps: null, ceilingUsd: null }),
+    setAutoGuards: ok({ maxSteps: null, ceilingUsd: null }),
+    listenSessionUpdate: ok(() => {}),
+    listenSessionClosed: ok(() => {}),
+    listenSessionStalled: ok(() => {}),
+    listenSessionTitled: ok(() => {}),
+    listenPermissionRequest: ok(() => {}),
+    listenInteractiveRequest: ok(() => {}),
+    listenInteractiveRequestClose: ok(() => {}),
+    listenInteractiveEvent: ok(() => {}),
+    listenSubagentSessionStarted: ok(() => {}),
+    listenSubagentClosed: ok(() => {}),
+    listenAttentionAlertClicked: ok(() => {}),
+    raiseAttentionWindow: ok(undefined),
+    listenWindowState: ok(() => {}),
+    attentionArm: ok(undefined),
+    attentionDisarm: ok(undefined),
+    externalOpen: ok(undefined),
+    mailListAccounts: ok([]),
+    mailListIdentities: ok([]),
+    mailGetSettings: ok({
+      undoSendSecs: 8,
+      translationModel: null,
+      syncDays: 90,
+      maxBootstrapThreads: 500,
+      blobCacheMb: 256,
+    }),
+    mailListMailboxes: ok([]),
+    mailListThreads: ok([]),
+    mailGetThread: ok(null),
+    mailSearch: ok([]),
+    mailMutateMessages: ok(undefined),
+    mailSaveDraft: ok({ draftEmailId: "d1", threadId: "t1" }),
+    mailQueueSend: ok(null),
+    mailCancelSend: ok(true),
+    mailListOutbox: ok([]),
+    mailSyncNow: ok(undefined),
+    mailDownloadAttachment: ok({ filePath: "/tmp/a", bytes: [] }),
+    listenMailSyncUpdated: ok(() => {}),
+    listenMailAccountStatus: ok(() => {}),
+    listenMailOutboxUpdated: ok(() => {}),
+    listenMailDraftReady: ok(() => {}),
+    getWindowState: ok({
+      isTiled: false,
+      isMaximized: false,
+      isFullscreen: false,
+      native: false,
+    }),
+  };
+});
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: vi.fn(),
+    toggleMaximize: vi.fn(),
+    close: vi.fn(),
+    isMaximized: vi.fn().mockResolvedValue(false),
+    isFullscreen: vi.fn().mockResolvedValue(false),
+    onResized: vi.fn().mockResolvedValue(() => {}),
+    onMoved: vi.fn().mockResolvedValue(() => {}),
+    outerPosition: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
+    outerSize: vi.fn().mockResolvedValue({ width: 800, height: 600 }),
+  }),
+  currentMonitor: vi.fn().mockResolvedValue(null),
+}));
+
+import {
+  listenMailAccountStatus,
+  listenMailDraftReady,
+  listenMailOutboxUpdated,
+  listenMailSyncUpdated,
+  mailGetThread,
+  mailListAccounts,
+  mailListMailboxes,
+  mailListThreads,
+} from "./lib/tauri";
+
+/** The four unlisten functions the boot-registered mail listeners hand back, so
+ *  the round-trip case below can assert they are NEVER called. */
+const mailUnlistens = {
+  sync: vi.fn(),
+  accountStatus: vi.fn(),
+  outbox: vi.fn(),
+  draftReady: vi.fn(),
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetStores();
+  resetModuleFlags();
+  setAttentionFocusRequest(null);
+  // `vi.clearAllMocks()` clears CALLS, not implementations, so a
+  // `mockResolvedValue` a case sets would otherwise leak into the next case in
+  // this file. These four are the ones the round-trip case overrides; each is put
+  // back to exactly what the mock factory gave it.
+  vi.mocked(mailListAccounts).mockResolvedValue([]);
+  vi.mocked(mailListMailboxes).mockResolvedValue([]);
+  vi.mocked(mailListThreads).mockResolvedValue([]);
+  vi.mocked(mailGetThread).mockResolvedValue(null);
+  vi.mocked(listenMailSyncUpdated).mockResolvedValue(mailUnlistens.sync);
+  vi.mocked(listenMailAccountStatus).mockResolvedValue(
+    mailUnlistens.accountStatus,
+  );
+  vi.mocked(listenMailOutboxUpdated).mockResolvedValue(mailUnlistens.outbox);
+  vi.mocked(listenMailDraftReady).mockResolvedValue(mailUnlistens.draftReady);
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+async function renderBootedApp() {
+  render(<App />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
+  it("switches between Spaces and Mail via the bottom-left pill dock while keeping the Spaces state intact", async () => {
+    await renderBootedApp();
+
+    act(() => {
+      useSessions.setState({
+        spaces: [{ path: "/tmp/alpha", createdAt: 1, lastOpenedAt: 1, trusted: false }],
+        sessions: [
+          {
+            sessionId: "s-1",
+            cwd: "/tmp/alpha",
+            capabilities: {},
+            archived: false,
+            title: "Coding task",
+          },
+        ],
+        activeSpacePath: "/tmp/alpha",
+        activeSessionId: "s-1",
+      });
+    });
+
+    // Starts in Spaces mode. The DATA fetch stays lazy — nothing mail-shaped
+    // reads the backend until Mail is opened — but the four LISTENERS are now
+    // registered on boot, because `MailEventBridge` is mounted OUTSIDE the
+    // mode/view ternary. That is the fix: they used to belong to `MailWorkspace`,
+    // which unmounts on a trip to Spaces or Settings, and the missed
+    // `mail:draft-ready` push is never replayed.
+    expect(screen.getByTestId("space-tabs")).toBeTruthy();
+    expect(screen.getByText("Sessions")).toBeTruthy();
+    expect(screen.queryByTestId("mail-sidebar")).toBeNull();
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+    expect(mailListAccounts).not.toHaveBeenCalled();
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailAccountStatus).toHaveBeenCalledTimes(1);
+    expect(listenMailOutboxUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailDraftReady).toHaveBeenCalledTimes(1);
+
+    // Switch to Mail mode — real MailSidebar & MailWorkspace mount lazily.
+    fireEvent.click(screen.getByRole("button", { name: "Mail" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useAppMode.getState().mode).toBe("mail");
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("mail-workspace")).toBeTruthy();
+    expect(screen.getByTestId("mail-chrome-header")).toBeTruthy();
+    expect(mailListAccounts).toHaveBeenCalledTimes(1);
+    // The workspace mounting does NOT add a second set of listeners — the bridge
+    // owns them, and a doubled registration would apply every event twice.
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailAccountStatus).toHaveBeenCalledTimes(1);
+    expect(listenMailOutboxUpdated).toHaveBeenCalledTimes(1);
+    expect(listenMailDraftReady).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("space-tabs")).toBeNull();
+    expect(screen.queryByText("Sessions")).toBeNull();
+    // Chrome bar stays a single element and shows the Mail header strip.
+    expect(screen.getAllByTestId("chrome-bar")).toHaveLength(1);
+
+    // Switch back to Spaces mode — session state is preserved, and the mail
+    // listeners SURVIVE the switch (this is the half that used to break).
+    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(screen.getByTestId("space-tabs")).toBeTruthy();
+    expect(screen.getByText("Sessions")).toBeTruthy();
+    expect(useSessions.getState().activeSessionId).toBe("s-1");
+    expect(useSessions.getState().activeSpacePath).toBe("/tmp/alpha");
+    expect(mailUnlistens.sync).not.toHaveBeenCalled();
+    expect(mailUnlistens.accountStatus).not.toHaveBeenCalled();
+    expect(mailUnlistens.outbox).not.toHaveBeenCalled();
+    expect(mailUnlistens.draftReady).not.toHaveBeenCalled();
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers a mail:sync-updated that arrives while Mail is UNMOUNTED, and the thread list shows it after the round trip", async () => {
+    // THE ROUND TRIP THE FINDING DESCRIBES. The four listeners used to be owned by
+    // `MailWorkspace`, so this exact sequence — enter Mail, leave to Spaces, a sync
+    // lands, come back — lost the event permanently: the teardown had unlistened,
+    // and `loadedOnce` was already true so nothing re-read. The bridge now holds
+    // the registration for the app's lifetime and the workspace re-reads on remount.
+    vi.mocked(mailListAccounts).mockResolvedValue([
+      {
+        id: "acc_1",
+        provider: "fastmailJmap",
+        authKind: "oauth",
+        email: "alice@fastmail.com",
+        displayName: "Alice",
+        jmapAccountId: "u1",
+        status: "idle",
+        lastError: null,
+        lastSyncedAt: 1,
+        credentialBackend: "keyring",
+      },
+    ]);
+    vi.mocked(mailListMailboxes).mockResolvedValue([]);
+    vi.mocked(mailGetThread).mockResolvedValue(null);
+    vi.mocked(mailListThreads).mockResolvedValue([
+      {
+        id: "t1",
+        accountId: "acc_1",
+        subject: "Quarterly roadmap",
+        snippet: "Let us review Q4 milestones",
+        participants: [{ name: "Carol", email: "carol@example.com" }],
+        lastReceivedAt: 1,
+        messageCount: 1,
+        unreadCount: 1,
+        isFlagged: false,
+        hasAttachments: false,
+        smartCategory: "people",
+        mailboxIds: [],
+        spaceLinks: [],
+      },
+    ]);
+
+    await renderBootedApp();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mail" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Quarterly roadmap")).toBeTruthy();
+
+    // Leave Mail. The workspace unmounts; the bridge does not.
+    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+
+    // New mail lands while nothing mail-shaped is mounted. The callback the bridge
+    // registered on boot is the one that has to take it.
+    const syncCallback = vi.mocked(listenMailSyncUpdated).mock.calls[0]![0];
+    vi.mocked(mailListThreads).mockResolvedValue([
+      {
+        id: "t2",
+        accountId: "acc_1",
+        subject: "Nightly index rebuild",
+        snippet: "Rebuilt 4,112 rows",
+        participants: [{ name: "CI Bot", email: "ci@example.com" }],
+        lastReceivedAt: 2,
+        messageCount: 1,
+        unreadCount: 1,
+        isFlagged: false,
+        hasAttachments: false,
+        smartCategory: "notifications",
+        mailboxIds: [],
+        spaceLinks: [],
+      },
+    ]);
+    await act(async () => {
+      syncCallback({ accountId: "acc_1", syncedAt: Date.now() });
+      await Promise.resolve();
+    });
+
+    // Back to Mail: the thread that arrived while Mail was away is on screen.
+    fireEvent.click(screen.getByRole("button", { name: "Mail" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Nightly index rebuild")).toBeTruthy();
+    expect(screen.queryByText("Quarterly roadmap")).toBeNull();
+    // And still exactly one registration for each event.
+    expect(listenMailSyncUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens SettingsPage when Settings is clicked from Mail mode (view === 'settings' takes precedence over mode === 'mail') and returns to Mail when toggled off", async () => {
+    await renderBootedApp();
+
+    // Enter Mail mode first.
+    fireEvent.click(screen.getByRole("button", { name: "Mail" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("mail-workspace")).toBeTruthy();
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
+
+    // Open Settings from Mail mode: SettingsPage MUST render (not mail workspace),
+    // while Mail sidebar stays preserved in the permanent left sidebar.
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("mail-workspace")).toBeNull();
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("false");
+
+    // Toggle Settings off: returns to Mail mode.
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.queryByRole("navigation", { name: "Settings sections" }),
+    ).toBeNull();
+    expect(screen.getByTestId("mail-workspace")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("opens Settings when pendingSettingsSection is set and returns to workspace when returnToWorkspaceNonce increments", async () => {
+    await renderBootedApp();
+
+    act(() => {
+      useAppMode.getState().requestSettingsSection("email");
+    });
+    expect(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    ).toBeTruthy();
+
+    act(() => {
+      useAppMode.getState().requestReturnToWorkspace();
+    });
+    expect(
+      screen.queryByRole("navigation", { name: "Settings sections" }),
+    ).toBeNull();
+  });
+
+  it("clicking Spaces from Settings opened in Mail mode switches back to Spaces workspace", async () => {
+    await renderBootedApp();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(
+      screen.queryByRole("navigation", { name: "Settings sections" }),
+    ).toBeNull();
+    expect(screen.getByText("Sessions")).toBeTruthy();
+  });
+});

@@ -324,16 +324,81 @@ pub(crate) fn delete_session_core(
     db.delete_session(session_id)
 }
 
-/// Every non-subagent session's recency as an explicit FIELD (ADR 0075).
+/// Every non-subagent, non-Mail-Session session's recency as an explicit FIELD (ADR 0075, ADR 0132).
 #[tauri::command]
 pub async fn session_recency(
     state: State<'_, Arc<Db>>,
+    mail: State<'_, Arc<crate::mail::MailService>>,
 ) -> Result<Vec<SessionRecency>, HistoryError> {
-    session_recency_rows(&state).map_err(HistoryError::from)
+    session_recency_core(state.inner().clone(), Some(mail.inner().clone())).await
 }
 
+/// [`session_recency`]'s testable core (the `load_history_core` shape —
+/// `tauri::State` has no public constructor).
+///
+/// TWO things change over the version this replaces, and they are independent:
+///
+///   * **Where it runs.** Both reads take a `StdMutex<Connection>` —
+///     `Db::session_recency` the Archimedes connection, `MailDb::mail_sidecar_session_ids`
+///     the mail one — and calling them inline blocked a **tokio worker** on that
+///     lock. `mail` is a `State`, so this command was the one history read still
+///     doing that. The house dialect is `tauri::async_runtime::spawn_blocking`
+///     (`commands/spaces.rs::space_for_path`, stated at `commands/files/mod.rs`).
+///   * **What it excludes.** The `mail_sidecar` id set is the primary marker. The
+///     mail-workspace `cwd` test is the backstop for the window in which that
+///     marker was never written — a crash between `establish_worker_session`
+///     (which has already written the `sessions` row) and `record_mail_session`.
+///     `list_sessions` applies the same two tests for the same reason, and the two
+///     must agree: the frontend keys the sidebar off one and recency off the other.
+pub(crate) async fn session_recency_core(
+    db: Arc<Db>,
+    mail: Option<Arc<crate::mail::MailService>>,
+) -> Result<Vec<SessionRecency>, HistoryError> {
+    history_call(
+        tauri::async_runtime::spawn_blocking(move || {
+            // Both reads happen ON the pool: `mail_sidecar_session_ids` takes
+            // `mail.db`'s connection and `session_recency_rows_filtered` takes
+            // this one. A `None` mail service is not an error — it means no Mail
+            // Session can exist, so the exclusion is empty.
+            let excluded = mail
+                .as_ref()
+                .and_then(|mail| mail.mail_sidecar_session_ids().ok())
+                .unwrap_or_default();
+            session_recency_rows_filtered(&db, &excluded, mail.as_deref())
+        })
+        .await,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn session_recency_rows(db: &Db) -> Result<Vec<SessionRecency>, DbError> {
     db.session_recency()
+}
+
+/// The id-filtered recency read, and the shape every test of the exclusion calls
+/// directly. Includes the mail-workspace `cwd` backstop when `mail` is wired, so
+/// a test that passes only the id set still sees what the command returns.
+pub(crate) fn session_recency_rows_filtered(
+    db: &Db,
+    excluded: &std::collections::HashSet<String>,
+    mail: Option<&crate::mail::MailService>,
+) -> Result<Vec<SessionRecency>, DbError> {
+    let mut rows = db.session_recency()?;
+    if !excluded.is_empty() {
+        rows.retain(|r| !excluded.contains(&r.session_id));
+    }
+    if let Some(keys) = mail.and_then(|m| m.mail_workspace_cwd_keys()) {
+        let workspace_ids: std::collections::HashSet<String> = db
+            .session_cwds()?
+            .into_iter()
+            .filter(|(_, cwd)| keys.matches(cwd))
+            .map(|(id, _)| id)
+            .collect();
+        if !workspace_ids.is_empty() {
+            rows.retain(|r| !workspace_ids.contains(&r.session_id));
+        }
+    }
+    Ok(rows)
 }
 
 /// Rewrite the manual order of the given session ids in ONE transaction.

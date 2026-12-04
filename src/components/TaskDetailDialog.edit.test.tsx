@@ -52,6 +52,7 @@ vi.mock("../lib/tauri", async () => {
     linkSession: vi.fn(),
     getTask: vi.fn(),
     createTask: vi.fn(),
+    mailLinksForTask: vi.fn().mockResolvedValue([]),
   };
 });
 
