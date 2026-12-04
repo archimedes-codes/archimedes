@@ -85,3 +85,57 @@ export function setIfComposerUnchanged<State extends ComposerSeedSource>(
   if (!composerIsCurrent(token, get())) return;
   set(patch);
 }
+
+/**
+ * THE SECOND AXIS — which REQUEST is the user's newest intent.
+ *
+ * `composerTokenOf` answers "is this still the same composer opening", and for the
+ * three actions above that is the whole question: they act on the composer that was
+ * open when they started, so a composer that moved means the action is moot. It is
+ * NOT the whole question for a read-then-install (`editDraft`), because two of those
+ * can be in flight at once and NEITHER has installed anything yet — so both capture
+ * the SAME composer token, and the token cannot tell them apart. Guarded on the
+ * composer axis alone, the first read to land installs itself and bumps
+ * `composerSeed`, and the read the user asked for SECOND is then dropped as stale:
+ * "an old write clobbers a new draft" (the defect wave 8b closed) becomes "an old
+ * draft blocks a new choice" (thread `PRRT_kwDOUl7Qls6_fDPF`).
+ *
+ * So a read-then-install claims a REQUEST number before it awaits, and a request is
+ * current only while no newer one has been claimed. This is the list side's
+ * `listVersion` in the composer's dialect (see `lib/mailPaging`): coordinates say
+ * WHICH view, a version says which GENERATION of it, and neither substitutes for the
+ * other. Same here — hence `composerRequestIsCurrent` checking BOTH, and not one
+ * predicate replacing the other. Dropping the composer axis would let a read nobody
+ * is waiting for any more install over a composer the user opened after asking for
+ * it, which is wave 8b's bug arriving by a new route.
+ *
+ * THE COUNTER IS SCOPED TO READ-THEN-INSTALL ON PURPOSE. It is not bumped by
+ * `saveDraft`, `discardDraft`, `queueSend` or `openComposer`: two overlapping
+ * autosaves of the SAME composer must both be allowed to land (see the note above on
+ * a minted `draftId`), and an action that starts FROM the open composer is already
+ * ordered by the composer axis.
+ */
+export interface ComposerRequestSource extends ComposerSeedSource {
+  composerRequestId: number;
+}
+
+/** A read-then-install request: one composer opening, plus the request slot it holds. */
+export interface ComposerRequestToken extends ComposerToken {
+  readonly requestId: number;
+}
+
+/** Take both halves of the identity for a request that is about to `await`. Call
+ *  this AFTER claiming the request slot, so the token names the newest intent. */
+export function composerRequestTokenOf(
+  state: ComposerRequestSource,
+): ComposerRequestToken {
+  return { ...composerTokenOf(state), requestId: state.composerRequestId };
+}
+
+/** Whether `token` is still the newest request AND still holds its composer. */
+export function composerRequestIsCurrent(
+  token: ComposerRequestToken,
+  state: ComposerRequestSource,
+): boolean {
+  return token.requestId === state.composerRequestId && composerIsCurrent(token, state);
+}

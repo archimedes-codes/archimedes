@@ -40,6 +40,8 @@ import {
 } from "@/lib/mailDraftSeeds";
 import {
   composerIsCurrent,
+  composerRequestIsCurrent,
+  composerRequestTokenOf,
   composerTokenOf,
   setIfComposerUnchanged,
 } from "./mailComposerIdentity";
@@ -147,6 +149,23 @@ export interface MailState {
    * so a token that embedded it would misjudge an overlapping autosave.
    */
   composerSeed: number;
+  /**
+   * The request slot a read-then-install claims BEFORE it awaits, bumped by
+   * `editDraft` only.
+   *
+   * `composerSeed` identifies a composer OPENING, and two Edit-draft clicks that
+   * have not installed anything yet are inside the SAME opening — they hold the same
+   * seed, so the seed cannot say which of them the user asked for last. Without this
+   * second axis the first read to land installs itself, bumps the seed, and the draft
+   * the user clicked SECOND is dropped as stale (thread `PRRT_kwDOUl7Qls6_fDPF`).
+   *
+   * It is deliberately NOT bumped by `saveDraft` / `discardDraft` / `queueSend` /
+   * `openComposer`: those act on the composer that is already open and are ordered by
+   * the seed, and two overlapping autosaves of the SAME composer must both be allowed
+   * to land. `lib/mailPaging`'s `listVersion` is the same idea on the list side. The
+   * rule and both predicates live in `mailComposerIdentity`.
+   */
+  composerRequestId: number;
   loadedOnce: boolean;
 
   loadInitial: () => Promise<void>;
@@ -244,6 +263,7 @@ export const useMail = create<MailState>((set, get) => ({
   composerDraft: null,
   draftAgentNotice: false,
   composerSeed: 0,
+  composerRequestId: 0,
   loadedOnce: false,
 
   loadInitial: async () => {
@@ -575,8 +595,15 @@ export const useMail = create<MailState>((set, get) => ({
   // resolves what to hand it.
   editDraft: async (seed) => {
     const accountId = seed.accountId ?? get().activeAccountId ?? "";
+    // THIS read is now the newest Edit-draft intent, claimed BEFORE the await and
+    // before the token is taken, so the token names the slot this request holds. Two
+    // Edit-draft clicks in a row sit inside ONE composer opening and so share one
+    // `composerSeed`; without this slot the first read to land would bump the seed and
+    // the draft the user clicked second would be discarded as stale (see
+    // `composerRequestTokenOf`, thread `PRRT_kwDOUl7Qls6_fDPF`).
+    set({ composerRequestId: get().composerRequestId + 1 });
     // The composer identity this read is for, taken before the await below.
-    const token = composerTokenOf(get());
+    const token = composerRequestTokenOf(get());
     // Can the CALLER vouch for the body? The reading pane seeds from a full
     // `MailMessage` out of the local cache, so it can; the outbox seeds from an
     // `OutboxEntry`, which has no body field at all, so it cannot.
@@ -625,9 +652,16 @@ export const useMail = create<MailState>((set, get) => ({
     //
     // This site does not use `setIfComposerUnchanged` because its post-await step is
     // not a `set` — it routes through `openComposer`, which owns the identity
-    // defaults, `draftAgentNotice` and the `composerSeed` bump. The token is read
-    // from the same helper, which is the point: one rule, two shapes of use.
-    if (!composerIsCurrent(token, get())) return;
+    // defaults, `draftAgentNotice` and the `composerSeed` bump. The token is read from
+    // the same helper, which is the point: one rule, two shapes of use.
+    //
+    // TWO AXES, both required (thread `PRRT_kwDOUl7Qls6_fDPF`). The composer axis is
+    // wave 8b's: a read that resumes after the user moved to another composer may not
+    // install over it. The request axis is the one this thread asked for: a read that
+    // is no longer the newest Edit-draft may not install either, because the draft the
+    // user asked for LAST has to be the one that ends up on screen. Checking only the
+    // first was the bug; checking only the second would re-open it.
+    if (!composerRequestIsCurrent(token, get())) return;
     get().openComposer(
       identityId === undefined
         ? { ...resolved }

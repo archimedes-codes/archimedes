@@ -20,7 +20,17 @@
  * The invariant these tests hold, in one sentence: capture the composer's identity
  * BEFORE the await, and drop the write if it moved. Four ad-hoc guards would drift
  * again, so the tests are written against the shared helper's behaviour
- * (`composerIdentityOf` / `composerIsUnchanged` in `store/mailComposerIdentity.ts`).
+ * (`composerTokenOf` / `composerIsCurrent` / `setIfComposerUnchanged` in
+ * `store/mailComposerIdentity.ts`).
+ *
+ * ONE AXIS IS NOT ENOUGH FOR A READ-THEN-INSTALL. `editDraft` fetches a draft and
+ * then installs it, and two of those in flight at once have not installed anything
+ * yet, so they hold the SAME composer token and the token cannot rank them. Guarded
+ * on the composer alone, the older read lands, bumps `composerSeed`, and the draft the
+ * user asked for LAST is dropped — thread `PRRT_kwDOUl7Qls6_fDPF`. The `editDraft`
+ * cases below therefore pin BOTH axes: the newest request wins (`composerRequestId`),
+ * and a request that is no longer for the open composer still loses (the token). Each
+ * direction is only green while both guards are in place.
  *
  * WHY A SEPARATE FILE. `store/mail.test.ts` sits ~35 code lines under the 1,000-line
  * test gate (ADR 0112) and composer identity is its own subject, the same reason
@@ -132,6 +142,28 @@ function agentDraftReady() {
     textBody: "Sounds good!",
     htmlBody: null,
     identityId: "id_2",
+  };
+}
+
+/**
+ * A complete server copy of a draft, for the `editDraft` cases (which are the only
+ * ones where a FULL draft arrives back from the provider).
+ */
+function serverDraft(draftId: string, textBody: string): DraftInput {
+  return {
+    draftId,
+    accountId: "acc_1",
+    identityId: "id_1",
+    inReplyTo: null,
+    references: [],
+    threadId: "T_A",
+    to: [],
+    cc: [],
+    bcc: [],
+    subject: `Draft ${draftId}`,
+    textBody,
+    htmlBody: null,
+    attachmentBlobIds: [],
   };
 }
 
@@ -370,6 +402,130 @@ describe("useMail composer identity", () => {
 
       expect(useMail.getState().composerDraft?.draftId).toBe("M_A");
       expect(useMail.getState().composerDraft?.textBody).toBe("A's server copy");
+    });
+
+    /**
+     * REGRESSION (thread `PRRT_kwDOUl7Qls6_fDPF`) — the guard above was TOO strict,
+     * and the shape of the over-reach is the interesting part.
+     *
+     * Two Edit-draft clicks in a row (the buttons stay enabled during both reads, so
+     * this is ordinary double-clicking through a Drafts mailbox) both capture the
+     * SAME composer token: neither has installed anything yet, so nothing has bumped
+     * `composerSeed`. A's read lands first, `openComposer` installs A and bumps the
+     * seed, and B's read then fails the token check — so the draft the user asked for
+     * LAST is discarded and the one they asked for FIRST stays on screen. Fixing
+     * "an old write clobbers a new draft" had become "a new action is blocked by an
+     * old draft", and the user has to notice the wrong message and open the right one
+     * again.
+     *
+     * The fix is a second, independent axis: the latest Edit-draft REQUEST owns the
+     * composer, tracked separately from which composer is OPEN. A is therefore
+     * dropped rather than installed (it is not the newest intent, and installing it
+     * would re-seed the boxes to a draft the user has already replaced), and B lands.
+     */
+    it("honours the LAST Edit-draft click when both reads are in flight", async () => {
+      const first = deferred<DraftInput>();
+      const second = deferred<DraftInput>();
+      vi.mocked(mailGetDraft)
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+
+      const editingA = useMail.getState().editDraft({
+        draftId: "M_A",
+        accountId: "acc_1",
+        subject: "Draft A",
+      });
+      const editingB = useMail.getState().editDraft({
+        draftId: "M_B",
+        accountId: "acc_1",
+        subject: "Draft B",
+      });
+
+      // A finishes first. It is no longer the newest intent, so it does not get to
+      // install itself — no flash of the wrong draft, no re-seed to undo.
+      first.handle.resolve(serverDraft("M_A", "A's server copy"));
+      await editingA;
+      expect(useMail.getState().composerDraft).toBeNull();
+
+      second.handle.resolve(serverDraft("M_B", "B's server copy"));
+      await editingB;
+
+      const composer = useMail.getState().composerDraft as DraftInput;
+      expect(composer.draftId).toBe("M_B");
+      expect(composer.textBody).toBe("B's server copy");
+      // Both reads happened: the stale arm drops the STORE write, it does not cancel
+      // a round trip the provider is already serving.
+      expect(mailGetDraft).toHaveBeenCalledTimes(2);
+      expect(mailGetDraft).toHaveBeenNthCalledWith(1, "acc_1", "M_A");
+      expect(mailGetDraft).toHaveBeenNthCalledWith(2, "acc_1", "M_B");
+    });
+
+    /**
+     * The same two requests in the opposite landing order, which is the arm that
+     * keeps the fix from becoming "whoever lands last wins": A is the OLDER request,
+     * so it may not install over the draft the user asked for after it.
+     */
+    it("does not let the older read install over the newer choice when it lands last", async () => {
+      const first = deferred<DraftInput>();
+      const second = deferred<DraftInput>();
+      vi.mocked(mailGetDraft)
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+
+      const editingA = useMail.getState().editDraft({
+        draftId: "M_A",
+        accountId: "acc_1",
+        subject: "Draft A",
+      });
+      const editingB = useMail.getState().editDraft({
+        draftId: "M_B",
+        accountId: "acc_1",
+        subject: "Draft B",
+      });
+
+      second.handle.resolve(serverDraft("M_B", "B's server copy"));
+      await editingB;
+      expect(useMail.getState().composerDraft?.draftId).toBe("M_B");
+
+      first.handle.resolve(serverDraft("M_A", "A's server copy"));
+      await editingA;
+
+      const composer = useMail.getState().composerDraft as DraftInput;
+      expect(composer.draftId).toBe("M_B");
+      expect(composer.textBody).toBe("B's server copy");
+    });
+
+    /**
+     * THE HOLE THE FIX MUST NOT RE-OPEN. A newest-request rule on its own would let a
+     * read that nobody is waiting for any more install over a composer the user
+     * opened AFTER asking for it, which is wave 8b's defect arriving by a new route.
+     * The two axes are therefore both required: the request must still be the latest
+     * AND the composer must still be the one the request started for.
+     */
+    it("still drops the newest read when the user opened a composer after asking for it", async () => {
+      const pending = deferred<DraftInput>();
+      vi.mocked(mailGetDraft).mockReturnValue(pending.promise);
+
+      const editing = useMail.getState().editDraft({
+        draftId: "M_A",
+        accountId: "acc_1",
+        subject: "Draft A",
+      });
+      // The user stops waiting for the read and composes.
+      useMail.getState().openComposer({
+        subject: "Draft C",
+        textBody: "typed into C",
+      });
+      const seedAfterCompose = useMail.getState().composerSeed;
+
+      pending.handle.resolve(serverDraft("M_A", "A's server copy"));
+      await editing;
+
+      const composer = useMail.getState().composerDraft as DraftInput;
+      expect(composer.subject).toBe("Draft C");
+      expect(composer.textBody).toBe("typed into C");
+      expect(composer.draftId).toBeNull();
+      expect(useMail.getState().composerSeed).toBe(seedAfterCompose);
     });
   });
 
