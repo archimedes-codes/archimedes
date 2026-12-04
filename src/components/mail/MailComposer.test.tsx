@@ -98,6 +98,7 @@ describe("MailComposer autosave", () => {
     vi.mocked(mailSaveDraft).mockResolvedValue({
       draftEmailId: "M_saved",
       threadId: "T_saved",
+      cleanupWarning: null,
     } satisfies SavedDraft);
   });
 

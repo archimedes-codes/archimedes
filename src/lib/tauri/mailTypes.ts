@@ -186,6 +186,15 @@ export interface DraftInput {
 export interface SavedDraft {
   draftEmailId: string;
   threadId: string;
+  /**
+   * Set when the draft WAS saved and only the post-save cleanup is unresolved — the
+   * replacement exists but the superseded draft could not be confirmed as destroyed.
+   * A partial success has to be representable as DATA: while this arrived as an error
+   * instead, the new id was unreachable by any caller (`SavedDraft` is the success
+   * type) and the composer kept using the id of a draft that had just been destroyed,
+   * which every later save then refused.
+   */
+  cleanupWarning: string | null;
 }
 
 export type OutboxStatus =

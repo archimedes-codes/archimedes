@@ -228,6 +228,7 @@ impl JmapClient {
             (Some(id), Some(t)) => SavedDraft {
                 draft_email_id: id.into(),
                 thread_id: t.into(),
+                cleanup_warning: None,
             },
             _ => {
                 return Err(MailError::Protocol(format!(
@@ -247,11 +248,22 @@ impl JmapClient {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    return Err(MailError::Protocol(format!(
-                        "the replacement draft {} was created but the superseded draft \
-                         `{old}` could not be destroyed: {e}",
-                        saved.draft_email_id
-                    )));
+                    // The replacement was created and the destroy MAY have been
+                    // applied server-side — the response is what was lost. This is a
+                    // PARTIAL SUCCESS, not a failure: return the replacement id so the
+                    // caller can adopt the draft that actually exists, and carry the
+                    // unresolved cleanup with it. Returning `Err` here left the caller
+                    // holding the id of a draft that had just been destroyed, which
+                    // `require_destroyable_draft` then refused forever.
+                    return Ok(SavedDraft {
+                        cleanup_warning: Some(format!(
+                            "the replacement draft {} was saved, but the superseded draft \
+                             `{old}` could not be confirmed as destroyed: {e}. It may still \
+                             be in the Drafts mailbox as a sendable duplicate.",
+                            saved.draft_email_id
+                        )),
+                        ..saved
+                    });
                 }
             };
             // A refusal here is NOT noise: the superseded draft is still sitting in

@@ -6,6 +6,7 @@ pub mod auth;
 mod blobs;
 pub mod classify;
 pub mod db;
+pub mod drafts;
 pub mod error;
 pub mod jmap;
 pub mod provider;

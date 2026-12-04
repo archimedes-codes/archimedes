@@ -304,6 +304,20 @@ impl MailService {
     /// symlink or a `..`, and a Space row written by an older build may carry a
     /// non-canonical spelling — but returns the ROW's string, because that is the
     /// key every other reader matches on.
+    ///
+    /// The ORIGINAL spelling decides, and the lexically-collapsed spelling is used
+    /// ONLY when the original cannot be resolved at all. Trying both and taking the
+    /// first registered Space that matched either (what this did) is wrong whenever
+    /// the two spellings name different directories, which is exactly what a symlink
+    /// inside one registered Space pointing into another produces: `…/A/link/..`
+    /// resolves into Space B on the filesystem while collapsing its components names
+    /// Space A, and the loop returned whichever row `list_spaces` happened to yield
+    /// first. Preferring the resolved path keeps the answer about the directory the
+    /// caller actually named; the collapse stays as the fallback because a Windows
+    /// verbatim-prefixed path (see [`Self::collapse_relative_components`]) cannot be
+    /// resolved by `canonicalize` at all, and refusing an open Space for that reason
+    /// was wave 1's bug. When the original DOES resolve, a collapsed spelling that
+    /// disagrees is not a second opinion worth taking — it is the misfiling.
     fn require_registered_space(&self, space_path: &str) -> Result<String, MailError> {
         let index = self.space_index().ok_or_else(|| {
             MailError::InvalidInput(
@@ -316,24 +330,16 @@ impl MailService {
             .db
             .list_spaces()
             .map_err(|e| MailError::Db(e.to_string()))?;
-        // Canonicalize the COLLAPSED spelling, so a `.`/`..` under a verbatim prefix
-        // (see `collapse_relative_components`) does not hide an open Space, and keep
-        // the raw spelling as a second candidate for a row stored non-canonically.
-        let wanted = [
-            Self::collapse_relative_components(space_path),
-            PathBuf::from(space_path),
-        ];
-        let wanted: Vec<PathBuf> = wanted
-            .iter()
-            .filter_map(|candidate| std::fs::canonicalize(candidate).ok())
-            .collect();
+        let wanted: Option<PathBuf> = std::fs::canonicalize(space_path)
+            .ok()
+            .or_else(|| std::fs::canonicalize(Self::collapse_relative_components(space_path)).ok());
         for space in spaces {
             if space.path == space_path {
                 return Ok(space.path);
             }
             let same = std::fs::canonicalize(&space.path)
                 .ok()
-                .is_some_and(|have| wanted.contains(&have));
+                .is_some_and(|have| wanted.as_ref() == Some(&have));
             if same {
                 return Ok(space.path);
             }

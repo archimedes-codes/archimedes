@@ -462,6 +462,7 @@ export {
   mailMutateMessages,
   mailSaveDraft,
   mailDeleteDraft,
+  mailGetDraft,
   mailQueueSend,
   mailCancelSend,
   mailListOutbox,

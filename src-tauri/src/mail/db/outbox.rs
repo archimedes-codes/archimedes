@@ -33,19 +33,86 @@ impl MailDb {
         Ok(())
     }
 
-    /// Atomically transitions a `Queued` outbox entry to `Cancelled`. Returns
-    /// `true` iff the entry was still `Queued` and is now cancelled.
+    /// Atomically transitions an undo-window or failed outbox entry to
+    /// `Cancelled`. Returns `true` iff the entry was in one of those two states
+    /// and is now cancelled.
+    ///
+    /// `failed` is in the WHERE clause deliberately. A `failed` row used to have no
+    /// retirement path at all: `list_active_outbox` selects
+    /// `status IN ('queued','sending','failed')`, so the row survived every restart
+    /// with a live Retry button, and there was no way to say "I know — forget it".
+    /// Cancel is the right state for that (not DELETE): it keeps the audit trail of
+    /// a send the user chose not to pursue, and the draft it names is untouched.
+    /// `sending` stays OUT of the clause — a row mid-submission is not this call's
+    /// to stop, and cancelling it would race the provider call.
     pub fn cancel_outbox(&self, id: &str) -> Result<bool, MailError> {
         let conn = self.lock_conn();
         let changed = conn
             .execute(
                 "UPDATE mail_outbox
                  SET status = 'cancelled'
-                 WHERE id = ?1 AND status = 'queued'",
+                 WHERE id = ?1 AND status IN ('queued', 'failed')",
                 params![id],
             )
             .map_err(db_err)?;
         Ok(changed > 0)
+    }
+
+    /// Re-arms a `failed` entry for a user-initiated retry, IN PLACE: back to
+    /// `queued`, a fresh `send_at_ms` (so the undo window opens again), attempts
+    /// reset, error cleared.
+    ///
+    /// In place rather than as a second row because `queue_send` mints a fresh UUID
+    /// and nothing retired the failed row, so every Retry added a live row pointing
+    /// at the SAME `draftEmailId` while `submit_draft` creates a new
+    /// `EmailSubmission` per call — Retry could send the same message repeatedly,
+    /// and each duplicate kept its own Retry button. One row per draft in the
+    /// `failed` state is what makes the second send impossible by construction
+    /// instead of by convention.
+    ///
+    /// Returns `false` when the row is not `failed` (already re-armed, still in
+    /// flight, or gone) — the caller must not reset a row another worker owns.
+    pub fn requeue_failed_outbox_for_retry(
+        &self,
+        id: &str,
+        next_send_at_ms: i64,
+    ) -> Result<bool, MailError> {
+        let conn = self.lock_conn();
+        let changed = conn
+            .execute(
+                "UPDATE mail_outbox
+                 SET status = 'queued', send_at_ms = ?2, attempts = 0, last_error = NULL
+                 WHERE id = ?1 AND status = 'failed'",
+                params![id, next_send_at_ms],
+            )
+            .map_err(db_err)?;
+        Ok(changed > 0)
+    }
+
+    /// The live (not yet sent/cancelled) row that queues this draft, preferring the
+    /// most recently touched one. `queue_send` uses this to recognise that a draft
+    /// already has a row and re-arm it rather than queueing a second send of it.
+    pub fn find_live_outbox_for_draft(
+        &self,
+        account_id: &str,
+        draft_email_id: &str,
+    ) -> Result<Option<OutboxEntry>, MailError> {
+        let conn = self.lock_conn();
+        let row = conn
+            .query_row(
+                "SELECT id, account_id, draft_email_id, identity_id, subject, to_summary,
+                        send_at_ms, status, attempts, last_error, created_at_ms
+                 FROM mail_outbox
+                 WHERE account_id = ?1 AND draft_email_id = ?2
+                   AND status IN ('queued', 'sending', 'failed')
+                 ORDER BY created_at_ms DESC, id ASC
+                 LIMIT 1",
+                params![account_id, draft_email_id],
+                read_outbox_row,
+            )
+            .optional()
+            .map_err(db_err)?;
+        row.transpose()
     }
 
     pub fn due_outbox_entries(&self, now_ms: i64) -> Result<Vec<OutboxEntry>, MailError> {

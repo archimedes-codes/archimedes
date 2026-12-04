@@ -308,7 +308,7 @@ export default function MailReadingPane() {
     // draft composed a SECOND message (`inReplyTo: draft.id`, no `draftId`), whose
     // autosave minted a second draft and orphaned the first.
     if (latest.isDraft) {
-      editDraft(draftSeedFromMessage(latest));
+      void editDraft(draftSeedFromMessage(latest));
       return;
     }
     const to = latest.replyTo.length > 0 ? latest.replyTo : latest.from;
@@ -408,7 +408,7 @@ export default function MailReadingPane() {
             variant="ghost"
             size="sm"
             data-testid="mail-edit-draft"
-            onClick={() => latest && editDraft(draftSeedFromMessage(latest))}
+            onClick={() => latest && void editDraft(draftSeedFromMessage(latest))}
           >
             <Pencil className="size-3.5" />
             Edit draft

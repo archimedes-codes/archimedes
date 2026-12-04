@@ -171,6 +171,7 @@ impl MailProvider for FakeMailProvider {
                 .thread_id
                 .clone()
                 .unwrap_or_else(|| "th_draft_1".into()),
+            cleanup_warning: None,
         })
     }
 

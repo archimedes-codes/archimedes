@@ -14,6 +14,11 @@ use crate::mail::types::{MailIdentity, Mailbox, RawMailMessage, SearchHit};
 
 const MAX_SYNC_CHANGE_PAGES: usize = 5;
 
+/// How many times a bootstrap query walk may restart when `queryState` moves
+/// mid-paging. Bounded so a server that churns its state on every response costs
+/// a fixed number of pages instead of spinning.
+const MAX_QUERY_STATE_RESTARTS: usize = 2;
+
 fn rfc3339(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)
         .unwrap_or_default()
@@ -99,7 +104,14 @@ impl JmapClient {
     /// capped a query total, and conflating the two is what made bootstrap
     /// silently stop at one page. A server MAY clamp a `limit` it finds too large
     /// and echo the smaller value back (§5.5), so the total is requested and then
-    /// walked by `position` until a page comes back empty.
+    /// walked by `position` until a page comes back empty, and RE-WALKED from
+    /// position 0 if `queryState` changes mid-paging.
+    ///
+    /// The restart is what keeps a concurrent deletion from costing a conversation.
+    /// Another client deleting one message shifts every later `position` by one, and
+    /// a walk that only counts ids it has collected reads the shifted window and
+    /// silently misses a thread that never changed — a hole `Email/changes` cannot
+    /// fill, because as far as a delta sync is concerned nothing about it changed.
     async fn query_thread_ids(
         &self,
         acc: &str,
@@ -109,10 +121,16 @@ impl JmapClient {
         let want = (max_threads as usize).max(1);
         let mut ids = Vec::new();
         let mut position = 0usize;
-        // A non-empty page always advances `ids` by at least one, so `want`
-        // iterations is the worst case: the loop cannot spin on a server that
-        // ignores `position` and replays the same window.
-        for _ in 0..want {
+        // The `queryState` of the FIRST page, which every later page is compared
+        // against. `None` (a server that omits it) disables the check rather than
+        // making every page look changed.
+        let mut query_state: Option<String> = None;
+        let mut restarts = 0usize;
+        // A non-empty page always advances `ids` by at least one, and a restart is
+        // capped, so this page budget is a hard bound: the loop cannot spin on a
+        // server that ignores `position`, replays one window, or churns its state.
+        let page_budget = want.saturating_mul(1 + MAX_QUERY_STATE_RESTARTS);
+        for _ in 0..page_budget {
             if ids.len() >= want {
                 break;
             }
@@ -130,7 +148,31 @@ impl JmapClient {
                     "c1",
                 )])
                 .await?;
-            let page = string_list(&response_args(&r, "c1")?["ids"]);
+            let args = response_args(&r, "c1")?;
+            let state = args["queryState"].as_str().map(str::to_string);
+            if query_state
+                .as_deref()
+                .is_some_and(|have| state.as_deref().is_some_and(|now| now != have))
+            {
+                // The result set MOVED under the walk. `position` counts entries
+                // in a set this response no longer describes, so every id after
+                // this point would be read from the wrong offset — which is how one
+                // unchanged thread gets skipped while a deleted one is kept. The
+                // pages taken so far belong to the old state, so they are dropped
+                // and the whole window is re-walked against the new one.
+                if restarts >= MAX_QUERY_STATE_RESTARTS {
+                    break;
+                }
+                restarts += 1;
+                query_state = state;
+                ids.clear();
+                position = 0;
+                continue;
+            }
+            if query_state.is_none() {
+                query_state = state;
+            }
+            let page = string_list(&args["ids"]);
             if page.is_empty() {
                 break;
             }

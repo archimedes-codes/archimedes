@@ -725,6 +725,7 @@ pub fn run() {
             commands::mail::messages::mail_save_draft,
             commands::mail::messages::mail_delete_draft,
             commands::mail::messages::mail_queue_send,
+            commands::mail::messages::mail_get_draft,
             commands::mail::messages::mail_cancel_send,
             commands::mail::messages::mail_list_outbox,
             commands::mail::messages::mail_download_attachment,

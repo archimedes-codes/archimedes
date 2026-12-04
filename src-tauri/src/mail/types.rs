@@ -415,11 +415,25 @@ pub struct SearchHit {
 }
 
 /// Identifier pair returned after saving a draft on the provider.
+///
+/// `cleanup_warning` is how a PARTIAL success reaches the caller as data. JMAP
+/// drafts are immutable, so replacing one is two calls: create the replacement,
+/// then destroy the original. When the second call's outcome cannot be read — the
+/// response was lost, the connection died — the replacement EXISTS and the caller
+/// must adopt it, but it must also learn that the superseded draft may still be
+/// sitting in Drafts as a sendable duplicate. Returning a bare error made that
+/// combination unrepresentable (`SavedDraft` is the `Ok` type), so the id survived
+/// only as prose inside an error string and every caller kept using the id of a
+/// draft that had just been destroyed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedDraft {
     pub draft_email_id: String,
     pub thread_id: String,
+    /// Set when the draft WAS saved and only the post-save cleanup is unresolved.
+    /// `None` means the save is complete as far as this app can tell.
+    #[serde(default)]
+    pub cleanup_warning: Option<String>,
 }
 
 #[cfg(test)]

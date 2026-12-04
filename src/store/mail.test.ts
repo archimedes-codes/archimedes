@@ -30,6 +30,7 @@ vi.mock("@/lib/tauri", async () => {
     mailMutateMessages: vi.fn(),
     mailSaveDraft: vi.fn(),
     mailDeleteDraft: vi.fn(),
+    mailGetDraft: vi.fn(),
     mailQueueSend: vi.fn(),
     mailCancelSend: vi.fn(),
     mailListOutbox: vi.fn(),
@@ -52,6 +53,7 @@ import {
   mailMutateMessages,
   mailQueueSend,
   mailDeleteDraft,
+  mailGetDraft,
   mailSaveDraft,
   mailSaveSettings,
   mailSearch,
@@ -285,6 +287,7 @@ describe("useMail store", () => {
     vi.mocked(mailSaveDraft).mockResolvedValue({
       draftEmailId: "draft_1",
       threadId: "t1",
+      cleanupWarning: null,
     } satisfies SavedDraft);
     vi.mocked(mailQueueSend).mockResolvedValue(OUTBOX_1);
     vi.mocked(mailCancelSend).mockResolvedValue(true);
@@ -416,7 +419,11 @@ describe("useMail store", () => {
     expect(draft.subject).toBe("Draft subject");
 
     const saved = await useMail.getState().saveDraft(draft);
-    expect(saved).toEqual({ draftEmailId: "draft_1", threadId: "t1" });
+    expect(saved).toEqual({
+      draftEmailId: "draft_1",
+      threadId: "t1",
+      cleanupWarning: null,
+    });
     expect(useMail.getState().composerDraft?.draftId).toBe("draft_1");
 
     const queued = await useMail.getState().queueSend({
@@ -912,7 +919,29 @@ describe("useMail editDraft", () => {
     vi.mocked(mailSaveDraft).mockResolvedValue({
       draftEmailId: "draft_1",
       threadId: "t1",
+      cleanupWarning: null,
     } satisfies SavedDraft);
+    // The read-back FIX-1 added: `editDraft` now loads the stored draft BEFORE the
+    // composer is editable, so these cases have to answer that call. Left as a bare
+    // `vi.fn()` it returns `undefined`, and `editDraft` would fall through to its
+    // "the caller can vouch for the body" branch — the tests would still pass while
+    // exercising the FALLBACK, not the read-back they are meant to cover. The values
+    // mirror `makeDraftMessage()` so the assertions below are unchanged in meaning.
+    vi.mocked(mailGetDraft).mockResolvedValue({
+      draftId: "draft_77",
+      accountId: "acc_1",
+      identityId: "id_1",
+      inReplyTo: "<root@example.com>",
+      references: ["<root@example.com>"],
+      threadId: "t1",
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [{ name: "Dan", email: "dan@example.com" }],
+      bcc: [{ name: "Eve", email: "eve@example.com" }],
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+      htmlBody: "<p>still writing this</p>",
+      attachmentBlobIds: ["blob_1"],
+    } satisfies DraftInput);
   });
 
   /** A Drafts-mailbox row: `isDraft`, with a body, recipients and an attachment. */
@@ -944,10 +973,10 @@ describe("useMail editDraft", () => {
     };
   }
 
-  it("seeds the composer with the draft's contents and its own draftId", () => {
+  it("seeds the composer with the draft's contents and its own draftId", async () => {
     useMail.setState({ activeAccountId: "acc_1", identities: [IDENTITY_1] });
 
-    useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
+    await useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
 
     expect(useMail.getState().composerDraft).toEqual({
       draftId: "draft_77",
@@ -969,7 +998,7 @@ describe("useMail editDraft", () => {
     expect(useMail.getState().composerDraft?.draftId).not.toBeNull();
   });
 
-  it("bumps composerSeed, so the composer re-seeds its local fields", () => {
+  it("bumps composerSeed, so the composer re-seeds its local fields", async () => {
     // Wave 3 made `composerSeed` the ONLY thing the composer's re-sync effect
     // keys a draft switch on. An `editDraft` that set `composerDraft` directly
     // would show the PREVIOUS draft's text in the boxes while the store held
@@ -978,7 +1007,7 @@ describe("useMail editDraft", () => {
     useMail.getState().openComposer({ subject: "something else entirely" });
     const before = useMail.getState().composerSeed;
 
-    useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
+    await useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
 
     expect(useMail.getState().composerSeed).toBe(before + 1);
   });
@@ -997,11 +1026,11 @@ describe("useMail editDraft", () => {
     expect(useMail.getState().composerSeed).toBe(before);
   });
 
-  it("leaves the agent notice off for a draft the user is continuing", () => {
+  it("leaves the agent notice off for a draft the user is continuing", async () => {
     useMail.setState({ activeAccountId: "acc_1", identities: [IDENTITY_1] });
     useMail.setState({ draftAgentNotice: true });
 
-    useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
+    await useMail.getState().editDraft(draftSeedFromMessage(makeDraftMessage()));
 
     // The notice means "an agent wrote this, review it before sending". A draft
     // the user is editing themselves is not that, and leaving it on would train

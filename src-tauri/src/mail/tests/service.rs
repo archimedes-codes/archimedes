@@ -192,6 +192,7 @@ impl MailProvider for FakeMailProvider {
                 .clone()
                 .unwrap_or_else(|| format!("draft_{}", st.saved_drafts.len())),
             thread_id: draft.thread_id.clone().unwrap_or_else(|| "th_draft".into()),
+            cleanup_warning: None,
         })
     }
 

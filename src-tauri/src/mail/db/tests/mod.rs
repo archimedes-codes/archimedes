@@ -1,4 +1,13 @@
-//! Unit tests for `mail.db` (WAL, accounts, messages/FTS5, outbox, links, LRU).
+//! Unit tests for `mail.db` (WAL, accounts, messages/FTS5, links, LRU) — and the
+//! `mod` declarations of ADR 0113's mirror children.
+//!
+//! This file used to be `mail/db/tests.rs`. A `tests.rs` SIBLING is classified as
+//! PRODUCTION by the size ratchet (only a `tests/` DIRECTORY is the test class), so
+//! the file was ratcheted at 700 against a 1,000 test gate — and the outbox cases
+//! pushed it over. The documented shape is `mod tests;` + a `tests/` directory
+//! (`find src-tauri/src -name 'tests.rs'` is supposed to report 0 sites; this was one
+//! of them), so the move is the fix and the mirror child `tests/outbox.rs` is where
+//! the queue-row subject lives.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -12,6 +21,8 @@ use crate::mail::types::{
     MailSpaceLinkState, Mailbox, OutboxEntry, OutboxStatus, ProviderKind, SmartCategory,
     SpaceMailRule,
 };
+
+mod outbox;
 
 fn seed_account(db: &MailDb, id: &str) {
     db.upsert_account(&MailAccount {

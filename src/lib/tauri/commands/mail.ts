@@ -133,6 +133,26 @@ export async function mailSaveDraft(draft: DraftInput): Promise<SavedDraft> {
 }
 
 /**
+ * Load a stored draft's COMPLETE contents, by id — the read behind "Edit draft".
+ *
+ * This call exists because the alternative was destructive. The outbox's recovery
+ * path had only an `OutboxEntry` to seed the composer from, and that row carries no
+ * body: the composer opened empty, one keystroke autosaved the empty body against the
+ * real `draftId`, and the supersede path destroyed the draft it replaced. A draft has
+ * to be read back in full BEFORE the composer is editable.
+ *
+ * Returns a `DraftInput` — the same payload `mailSaveDraft` accepts — so the load,
+ * the edit and the write-back are one type and no server field can be dropped by a
+ * mapping. That is the difference between this and a bespoke "draft contents" shape.
+ */
+export async function mailGetDraft(
+  accountId: string,
+  draftEmailId: string,
+): Promise<DraftInput> {
+  return invoke<DraftInput>("mail_get_draft", { accountId, draftEmailId });
+}
+
+/**
  * Destroy a draft on the server — the DELETE behind the composer's "Discard".
  *
  * `accountId` is required because a draft id is only unique within one account and

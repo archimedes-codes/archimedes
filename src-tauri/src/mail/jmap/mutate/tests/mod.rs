@@ -9,7 +9,7 @@
 use super::super::client::test_support::*;
 use super::*;
 use wiremock::matchers::{body_string_contains, method as http_method, path};
-use wiremock::{Mock, MockServer};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn roles_response() -> Value {
     json!([["Mailbox/get", {"list": [
@@ -514,4 +514,150 @@ async fn delete_draft_surfaces_a_server_refusal() {
     };
     assert!(msg.contains("D77"), "the error must name the draft: {msg}");
     assert!(msg.contains("forbidden"), "{msg}");
+}
+
+/// A `destroy` whose RESPONSE never arrives: the request is sent, the server does
+/// the work, and the connection dies on the way back. Modelled the way the
+/// transport actually reports it — `send_authed` turns a non-success status into
+/// `MailError::Network`, which is exactly what a dropped response looks like.
+async fn destroy_response_lost_mock(server: &MockServer, draft_id: &str) {
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains(format!(
+            "\"destroy\":[\"{draft_id}\"]"
+        )))
+        .respond_with(ResponseTemplate::new(500).set_body_string("gateway blew up"))
+        .expect(1)
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+}
+
+/// THE BUG THIS CLOSES (round 2, P2). When the server created the replacement and
+/// destroyed the old draft but the destroy RESPONSE was lost, `save_draft` returned
+/// a bare error with the new id embedded in prose — and `SavedDraft` is the `Ok`
+/// type, so NO caller could adopt it. The composer therefore kept the `draftId` of
+/// a draft that had just been destroyed, `require_destroyable_draft` refused every
+/// later save naming it, and `handleSend` returned before `queueSend` whenever the
+/// composer was dirty. The user's message was unsaveable and unsendable.
+///
+/// Waves 1 and 4 chose to SURFACE a failed destroy rather than swallow it, and that
+/// instinct is kept — the replacement id and the cleanup problem now travel together
+/// as data (`SavedDraft::cleanup_warning`) instead of one destroying the other.
+#[tokio::test]
+async fn save_draft_returns_the_replacement_id_when_the_destroy_response_is_lost() {
+    let server = MockServer::start().await;
+    let c = client(&server, FakeTokens::new()).await;
+    roles_mock(&server).await;
+    probe_mock(
+        &server,
+        json!([{"id": "old", "mailboxIds": {"mb-d": true},
+                                "keywords": {"$draft": true}}]),
+    )
+    .await;
+    create_ok_mock(&server).await;
+    destroy_response_lost_mock(&server, "old").await;
+
+    let saved = c
+        .save_draft(&supersede_input(Some("old")))
+        .await
+        .unwrap_or_else(|e| {
+            panic!("a lost destroy response must not discard the replacement draft id: {e}")
+        });
+    assert_eq!(
+        (saved.draft_email_id.as_str(), saved.thread_id.as_str()),
+        ("e5", "t5"),
+        "the caller must be able to ADOPT the draft that actually exists"
+    );
+    let warning = saved
+        .cleanup_warning
+        .as_deref()
+        .expect("the un-cleaned-up supersede must still be reported");
+    assert!(
+        warning.contains("old"),
+        "the warning must name the draft that may still be sitting in Drafts: {warning}"
+    );
+}
+
+/// The consequence that actually mattered to the user: with the adopted id, the NEXT
+/// save is a legal supersede. With the id the old code left the caller holding, every
+/// later save was refused forever.
+#[tokio::test]
+async fn a_supersede_with_the_adopted_id_saves_after_a_lost_destroy_response() {
+    let server = MockServer::start().await;
+    let c = client(&server, FakeTokens::new()).await;
+    roles_mock(&server).await;
+    probe_mock(
+        &server,
+        json!([{"id": "old", "mailboxIds": {"mb-d": true},
+                                "keywords": {"$draft": true}}]),
+    )
+    .await;
+    create_ok_mock(&server).await;
+    destroy_response_lost_mock(&server, "old").await;
+    let saved = c
+        .save_draft(&supersede_input(Some("old")))
+        .await
+        .expect("first save yields the replacement");
+
+    // The adopted id is a real draft in the Drafts mailbox, so a second supersede
+    // against it passes the destroy gate and succeeds.
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("\"Email/get\""))
+        .respond_with(api_ok(json!([["Email/get", {
+            "list": [{"id": "e5", "mailboxIds": {"mb-d": true}, "keywords": {"$draft": true}}]
+        }, "c0"]])))
+        .mount(&server)
+        .await;
+    // The supersede of the ADOPTED id destroys cleanly, so the only lost response
+    // in this test is the first one.
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("\"destroy\":[\"e5\"]"))
+        .respond_with(api_ok(json!([["Email/set", {"destroyed": ["e5"]}, "c0"]])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let later = c
+        .save_draft(&supersede_input(Some(&saved.draft_email_id)))
+        .await
+        .expect("saving again with the adopted id must be accepted");
+    assert_eq!(later.draft_email_id, "e5");
+}
+
+/// The refusal branch is deliberately NOT converted to a partial success: a
+/// `notDestroyed` proves the OLD draft survived, so the caller's stored id is still
+/// a real draft and an error costs it nothing — while the duplicate is serious enough
+/// that the caller must stop, not carry on with a warning. Pinned so a later
+/// "simplification" that swallows it into `Ok` has to be a decision, not an accident.
+#[tokio::test]
+async fn a_refused_destroy_stays_an_error_because_the_old_draft_still_exists() {
+    let server = MockServer::start().await;
+    let c = client(&server, FakeTokens::new()).await;
+    roles_mock(&server).await;
+    probe_mock(
+        &server,
+        json!([{"id": "old", "mailboxIds": {"mb-d": true},
+                                "keywords": {"$draft": true}}]),
+    )
+    .await;
+    create_ok_mock(&server).await;
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("\"destroy\""))
+        .respond_with(api_ok(
+            json!([["Email/set", {"notDestroyed": {"old": {"type": "forbidden"}}}, "c0"]]),
+        ))
+        .mount(&server)
+        .await;
+
+    let err = c
+        .save_draft(&supersede_input(Some("old")))
+        .await
+        .expect_err("a refused destroy must stop the caller");
+    assert!(
+        matches!(err, MailError::Protocol(_)),
+        "expected Protocol, got {err:?}"
+    );
 }

@@ -765,3 +765,96 @@ fn link_mail_to_space_accepts_a_registered_space_canonicalize_cannot_resolve() {
         "the refusals must not have moved the link off the registered Space"
     );
 }
+
+/// Builds a `MailService` over a fresh Archimedes + mail DB pair.
+fn space_link_service(dir: &Path, db: Arc<Db>) -> (Arc<MailService>, Arc<Db>) {
+    let mail_db = Arc::new(MailDb::open(&dir.join("mail.db")).unwrap());
+    let svc = MailService::with_components(
+        mail_db,
+        Arc::new(FileSecretStore::new(dir.join("auth.json"))),
+        dir.join("blobs"),
+        dir.join("ws"),
+        Arc::new(NoopSink),
+        reqwest::Client::new(),
+    )
+    .with_archimedes_db(db.clone());
+    (Arc::new(svc), db)
+}
+
+/// THE BUG THIS CLOSES (round 2, P2). Wave 1 made the registered-Space check try
+/// BOTH the lexically-collapsed spelling and the raw spelling of a caller-supplied
+/// path, and return whichever registered Space matched FIRST in `list_spaces` order
+/// (`sort_order ASC, path ASC`). When a symlink inside one registered Space points
+/// into another registered Space, the two spellings name DIFFERENT Spaces, and the
+/// lexical one wins on string order rather than on meaning.
+///
+/// `/root/A/link/..` is the case: POSIX resolves `..` against the SYMLINK's real
+/// parent, so the path physically names Space B, while collapsing the components
+/// without touching the filesystem names Space A. `list_spaces` returns A first, so
+/// the link was misfiled onto A — the wrong Space, silently.
+///
+/// This is misfiling, not an authorization bypass: both candidates are registered
+/// Spaces the user already opened, so the security property the check exists for is
+/// not what breaks.
+#[test]
+fn link_mail_to_space_prefers_the_resolved_path_over_the_lexical_collapsing() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Db::open(&dir.path().join("archimedes.db")).unwrap());
+
+    // Two registered Space roots, alphabetically ordered so A is listed first —
+    // the order that made the lexical spelling win.
+    let (space_a, _) = seed_space_with_task(
+        &db,
+        &dir.path().join("root").join("A"),
+        None,
+        "Alpha task",
+        1,
+    );
+    let (space_b, _) = seed_space_with_task(
+        &db,
+        &dir.path().join("root").join("B"),
+        None,
+        "Bravo task",
+        1,
+    );
+    assert!(
+        space_a < space_b,
+        "the fixture depends on A sorting before B: {space_a} / {space_b}"
+    );
+
+    // A symlink INSIDE Space A pointing into Space B, so `A/link/..` resolves into B.
+    std::fs::create_dir_all(dir.path().join("root").join("B").join("inner")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        dir.path().join("root").join("B").join("inner"),
+        dir.path().join("root").join("A").join("link"),
+    )
+    .unwrap();
+
+    let (svc, _db) = space_link_service(dir.path(), db.clone());
+    seed_mail_account_and_thread(
+        svc.db(),
+        "th_sym",
+        "teammate@example.com",
+        "Which Space",
+        "body",
+    );
+
+    let messy = format!("{space_a}/link/..");
+    // The premise, checked rather than assumed: the two spellings disagree.
+    let resolved = std::fs::canonicalize(&messy).unwrap();
+    assert_eq!(
+        resolved.to_string_lossy().as_ref(),
+        space_b.as_str(),
+        "the premise is that the ORIGINAL path resolves into Space B"
+    );
+
+    let (link, _) = svc
+        .link_mail_to_space("acc_1", "th_sym", &messy, None, "About Bravo")
+        .expect("a registered Space resolves through a symlinked `..`");
+    assert_eq!(
+        link.space_path, space_b,
+        "`{messy}` names Space B on the filesystem, so it must land on B — not on \
+         whichever registered Space its lexically-collapsed spelling happens to match first"
+    );
+}

@@ -5,6 +5,7 @@ import {
   mailConnectApiToken,
   mailConnectFastmailOauth,
   mailDisconnectAccount,
+  mailGetDraft,
   mailGetSettings,
   mailGetThread,
   mailListAccounts,
@@ -150,7 +151,9 @@ export interface MailState {
    * boxes would keep showing whatever draft was open before while the store held
    * this one.
    */
-  editDraft: (seed: Partial<DraftInput> & { draftId: string }) => void;
+  editDraft: (
+    seed: Partial<DraftInput> & { draftId: string },
+  ) => Promise<void>;
   closeComposer: () => void;
   /**
    * Delete the server draft behind the open composer, then close it. Returns
@@ -506,13 +509,64 @@ export const useMail = create<MailState>((set, get) => ({
 
   closeComposer: () => set({ composerDraft: null, draftAgentNotice: false }),
 
-  // A one-line delegation, deliberately. Every field rule — the identity default,
-  // the `draftAgentNotice: false`, and above all the `composerSeed` bump that makes
-  // this read to the composer as a new draft instead of an edit of the open one — is
-  // `openComposer`'s, and duplicating the `set` here would put a second copy of that
-  // contract in the file to drift.
-  editDraft: (seed) => {
-    get().openComposer(seed);
+  // Opens a draft that already exists on the server — and loads it IN FULL first.
+  //
+  // THE BUG THIS CLOSES (round 2, highest damage). The outbox's "Edit draft" handed
+  // this an `OutboxEntry`-derived seed, and that row is a queue record with no body:
+  // the composer opened EMPTY, one keystroke autosaved the empty body against the real
+  // `draftId`, and the supersede path destroyed the draft it replaced. The user's
+  // message was destroyed on the recovery path offered after a failed send.
+  //
+  // So nothing is installed until the complete draft is in hand, and a draft that
+  // cannot be read is NOT opened — an empty composer holding a real `draftId` is the
+  // destructive state, so closing is the safe one. Field rules (identity default,
+  // `draftAgentNotice`, the `composerSeed` bump) stay `openComposer`'s; this only
+  // resolves what to hand it.
+  editDraft: async (seed) => {
+    const accountId = seed.accountId ?? get().activeAccountId ?? "";
+    // Can the CALLER vouch for the body? The reading pane seeds from a full
+    // `MailMessage` out of the local cache, so it can; the outbox seeds from an
+    // `OutboxEntry`, which has no body field at all, so it cannot.
+    const seedIsComplete = seed.textBody !== undefined;
+    let resolved: Partial<DraftInput>;
+    try {
+      const loaded = await mailGetDraft(accountId, seed.draftId);
+      if (!loaded || loaded.draftId !== seed.draftId) {
+        // A response that is not THIS draft is treated as a failure, not merged:
+        // opening the wrong draft under the id of the one being repaired means the
+        // first save overwrites a different message.
+        throw new Error(
+          `the draft \`${seed.draftId}\` could not be read back intact`,
+        );
+      }
+      resolved = loaded;
+    } catch (err) {
+      if (!seedIsComplete) {
+        // THE DESTRUCTIVE STATE IS AN EMPTY COMPOSER HOLDING A REAL `draftId`: the
+        // first autosave writes an empty body and the supersede destroys the real
+        // message. A draft that cannot be read and cannot be vouched for locally is
+        // therefore NOT opened — surfaced instead.
+        set({ error: describeIpcError(err) });
+        return;
+      }
+      // The reading pane's local copy is complete, so it still opens (an offline
+      // browse of a cached draft must keep working) with the failure surfaced. This
+      // cannot reproduce the bug: the destructive sequence needs a working provider
+      // for the autosave to land, and with one the read above would have succeeded.
+      set({ error: describeIpcError(err) });
+      resolved = seed;
+    }
+    // The outbox row's identity is the better answer when the stored draft names
+    // only a From address — losing it would resend from the default address.
+    // `undefined` is preserved rather than collapsed to `null` on purpose:
+    // `openComposer` only applies the default identity when the key is absent, and
+    // writing `null` here would pin a repaired draft to no identity at all.
+    const identityId = seed.identityId ?? resolved.identityId;
+    get().openComposer(
+      identityId === undefined
+        ? { ...resolved }
+        : { ...resolved, identityId },
+    );
   },
 
   // Discard = delete. `closeComposer` above is the KEEP half, and the X button in
@@ -547,6 +601,12 @@ export const useMail = create<MailState>((set, get) => ({
     set({ error: null });
     try {
       const saved = await mailSaveDraft(draft);
+      if (saved.cleanupWarning) {
+        // A PARTIAL success: this draft exists and is adoptable (the store takes the
+        // new id below), but the superseded one may still be in Drafts as a sendable
+        // duplicate. Reported, never silently dropped.
+        set({ error: saved.cleanupWarning });
+      }
       set((state) => ({
         // Persist the FULL draft argument, not just the minted ids. Writing only
         // { draftId, threadId } left the store copy holding the pre-edit

@@ -41,11 +41,32 @@ fn string_ids(v: &Value) -> Vec<String> {
 pub struct MockJmap {
     total: usize,
     page: usize,
+    /// How many `Email/query` responses have been produced. `Respond::respond`
+    /// takes `&self`, so the script's position is interior-mutable.
+    queries: std::sync::atomic::AtomicUsize,
+    /// Delete the OLDEST email after this many query responses (0 = never), which
+    /// is what shifts every later `position` and makes one unchanged thread
+    /// invisible to the walk.
+    delete_after_query: usize,
 }
 
 impl MockJmap {
     pub fn new(total: usize, page: usize) -> Self {
-        Self { total, page }
+        Self {
+            total,
+            page,
+            queries: std::sync::atomic::AtomicUsize::new(0),
+            delete_after_query: 0,
+        }
+    }
+
+    /// Simulates a SECOND CLIENT deleting a message mid-paging: after the nth
+    /// `Email/query` response, the oldest email is gone from the result set and
+    /// `queryState` moves on (RFC 8620 §5.1 — the state changes when the results
+    /// a `position` walks over are no longer the ones that were there before).
+    pub fn with_deletion_after_query(mut self, n: usize) -> Self {
+        self.delete_after_query = n;
+        self
     }
 
     /// Expands a `#ids` reference against the responses already produced, or
@@ -83,15 +104,26 @@ impl MockJmap {
         match name.as_str().unwrap_or("") {
             "Email/query" => {
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
+                // `served` counts the responses produced BEFORE this one, so a
+                // deletion scheduled after the nth response is already in force
+                // for response n+1.
+                let served = self
+                    .queries
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let deleted = self.delete_after_query > 0 && served >= self.delete_after_query;
+                let universe: Vec<String> = (1..=self.total)
+                    .map(|i| format!("e{i}"))
+                    .filter(|id| !(deleted && id == "e1"))
+                    .collect();
                 let take = args["limit"]
                     .as_u64()
                     .map_or(self.page, |l| (l as usize).min(self.page))
-                    .min(self.total.saturating_sub(position));
-                let page: Vec<String> = (0..take)
-                    .map(|i| format!("e{}", position + i + 1))
-                    .collect();
+                    .min(universe.len().saturating_sub(position));
+                let page: Vec<String> =
+                    universe.iter().skip(position).take(take).cloned().collect();
                 json!(["Email/query",
-                       {"queryState": "q1", "canCalculateChanges": true,
+                       {"queryState": if deleted { "q2" } else { "q1" },
+                        "canCalculateChanges": true,
                         "position": position, "ids": page}, id])
             }
             // A full fetch (bodies) versus a threadId-only lookup.

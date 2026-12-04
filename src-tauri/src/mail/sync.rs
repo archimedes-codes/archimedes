@@ -172,6 +172,16 @@ impl MailService {
 
     /// Enqueues a saved draft into the SQLite outbox with the Undo Send delay,
     /// wakes the outbox worker, and emits `mail:outbox-updated`.
+    ///
+    /// A draft that already has a live row is RE-ARMED IN PLACE rather than queued a
+    /// second time (see [`MailDb::requeue_failed_outbox_for_retry`]). That is the
+    /// Retry fix: minting a fresh UUID for every call left the failed row alive with
+    /// its own Retry button, and since `submit_draft` creates a new
+    /// `EmailSubmission` per call, pressing Retry twice sent the same message twice.
+    ///
+    /// A row that is `queued` or `sending` is NOT touched — that send is already in
+    /// flight and re-arming it would reset another worker's state — so a second call
+    /// for such a draft returns the existing row unchanged rather than racing it.
     pub fn queue_send(
         &self,
         account_id: &str,
@@ -187,6 +197,26 @@ impl MailService {
 
         let settings = self.db().get_settings()?;
         let created_at_ms = current_time_ms();
+        let send_at_ms = created_at_ms + i64::from(settings.undo_send_secs) * 1000;
+
+        if let Some(existing) = self
+            .db()
+            .find_live_outbox_for_draft(account_id, draft_email_id)?
+        {
+            if existing.status == OutboxStatus::Failed {
+                self.db()
+                    .requeue_failed_outbox_for_retry(&existing.id, send_at_ms)?;
+                if let Some(rearmed) = self.db().get_outbox_entry(&existing.id)? {
+                    self.outbox_notify().notify_one();
+                    self.emit_outbox_updated(&rearmed);
+                    return Ok(rearmed);
+                }
+            }
+            // Still queued or mid-flight: the send the caller is asking for is
+            // already scheduled. Hand back that row rather than queueing a duplicate.
+            return Ok(existing);
+        }
+
         let entry = OutboxEntry {
             id: format!("outbox_{}", uuid::Uuid::new_v4().simple()),
             account_id: account_id.to_string(),
@@ -194,7 +224,7 @@ impl MailService {
             identity_id: identity_id.to_string(),
             subject: subject.to_string(),
             to_summary: to_summary.to_string(),
-            send_at_ms: created_at_ms + i64::from(settings.undo_send_secs) * 1000,
+            send_at_ms,
             status: OutboxStatus::Queued,
             attempts: 0,
             last_error: None,
@@ -206,7 +236,9 @@ impl MailService {
         Ok(entry)
     }
 
-    /// Cancels a `Queued` outbox item before submission.
+    /// Cancels a `Queued` outbox item before submission, or RETIRES a `failed` one
+    /// so the warning can be dismissed. Returns `false` when the row was in neither
+    /// state (already sent, mid-submission, or gone).
     pub fn cancel_send(&self, outbox_id: &str) -> Result<bool, MailError> {
         let cancelled = self.db().cancel_outbox(outbox_id)?;
         if cancelled {

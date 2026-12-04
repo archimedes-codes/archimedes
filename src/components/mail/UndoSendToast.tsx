@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil, RotateCcw, RotateCw } from "lucide-react";
+import { Pencil, RotateCcw, RotateCw, X } from "lucide-react";
 import { useMail, draftSeedFromOutboxEntry } from "../../store/mail";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
@@ -31,10 +31,21 @@ import { Button } from "../ui/button";
  *
  * Retry re-queues the entry's OWN draft id, identity, subject and recipients — the
  * same `draftEmailId` the send was queued with, so this re-sends that message rather
- * than a freshly composed one, and the new row opens a fresh undo window. Edit draft
- * opens that same draft through `editDraft`, which is the recovery path when a retry
- * alone cannot help (a wrong recipient, a from-address the provider rejects): the
- * body was never lost, it is sitting in the draft the entry names.
+ * than a freshly composed one, and the re-armed row opens a fresh undo window. Edit
+ * draft opens that same draft through `editDraft`, which is the recovery path when a
+ * retry alone cannot help (a wrong recipient, a from-address the provider rejects):
+ * the body was never lost, it is sitting in the draft the entry names.
+ *
+ * Dismiss RETIRES the row. It used not to exist, and that was not a cosmetic gap:
+ * `cancel_outbox` was `WHERE status = 'queued'`, so a `failed` row had no retirement
+ * path whatsoever while `list_active_outbox` kept selecting it — an undismissable
+ * warning with a live send button on it, back every launch. `cancelSend` now accepts
+ * a `failed` row too and emits `cancelled`, which `applyOutboxEvent` treats as
+ * REMOVE, so the toast actually goes away.
+ *
+ * Retry is safe against double-sending because the backend re-arms the failed row in
+ * place rather than queueing a second one: one live row per draft is a property of
+ * the database, not of this component.
  */
 export default function UndoSendToast() {
   const outbox = useMail((s) => s.outbox);
@@ -114,10 +125,20 @@ export default function UndoSendToast() {
               type="button"
               variant="outline"
               size="xs"
-              onClick={() => editDraft(draftSeedFromOutboxEntry(entry))}
+              onClick={() => void editDraft(draftSeedFromOutboxEntry(entry))}
             >
               <Pencil className="size-3" />
               Edit draft
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={`Dismiss the failed send of ${entry.subject || "this message"}`}
+              onClick={() => void cancelSend(entry.id)}
+            >
+              <X className="size-3" />
+              Dismiss
             </Button>
           </div>
         </div>

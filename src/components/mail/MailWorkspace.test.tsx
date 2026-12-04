@@ -312,6 +312,7 @@ beforeEach(() => {
   vi.mocked(mailSaveDraft).mockResolvedValue({
     draftEmailId: "draft_1",
     threadId: "t1",
+    cleanupWarning: null,
   } satisfies SavedDraft);
   vi.mocked(mailQueueSend).mockResolvedValue(OUTBOX_1);
   vi.mocked(mailCancelSend).mockResolvedValue(true);

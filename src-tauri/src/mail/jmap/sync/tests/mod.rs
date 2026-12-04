@@ -403,3 +403,64 @@ async fn sync_changes_paginates_has_more_changes_and_search_clamps_limit() {
         SyncChangesOutcome::NeedsFullResync
     );
 }
+
+/// THE BUG THIS CLOSES (round 2, P2). The paging loop advanced `position` by the
+/// number of ids it had collected and never read `queryState`, so a message deleted
+/// from ANOTHER client between pages shifted every later position by one and an
+/// unchanged thread fell through the gap. `Email/changes` cannot restore it — from
+/// that sync's point of view it did not change — so the hole only closes when the
+/// thread's next message arrives (wave 2's membership backfill) or on a full resync.
+///
+/// The fixture deletes the oldest email after the FIRST query response, so page 2
+/// walks a universe that has shifted left by one: `e1 e2` then, at position 2,
+/// `e4` — skipping `e3`, which is still sitting in the mailbox.
+#[tokio::test]
+async fn bootstrap_re_queries_when_query_state_changes_mid_paging() {
+    let server = MockServer::start().await;
+    let c = mount_paging(&server, 2, MockJmap::new(4, 2).with_deletion_after_query(1)).await;
+
+    let d = c.bootstrap_sync(1_700_000_000_000, 4).await.unwrap();
+
+    let mut threads: Vec<&str> = d.thread_email_map.iter().map(|(t, _)| t.as_str()).collect();
+    threads.sort_unstable();
+    assert_eq!(
+        threads,
+        vec!["t2", "t3", "t4"],
+        "a shifted result set must not silently drop an unchanged thread (t3), \
+         and the thread the other client deleted (t1) must not be invented"
+    );
+
+    // And the detection is what did it: the walk restarts against the new state
+    // rather than continuing to count positions in a set that no longer matches.
+    let calls = recorded_method_calls(&server).await;
+    let positions: Vec<u64> = method_args(&calls, "Email/query")
+        .iter()
+        .map(|a| a["position"].as_u64().unwrap_or(u64::MAX))
+        .collect();
+    assert!(
+        positions.windows(2).any(|w| w[1] < w[0]),
+        "a changed queryState must send the walk back to an earlier position: {positions:?}"
+    );
+}
+
+/// The healthy path must not regress into a restart on every page: a server that
+/// keeps one `queryState` across the walk is the normal case, and re-walking from
+/// position 0 each time would turn a paged bootstrap into a quadratic one.
+#[tokio::test]
+async fn bootstrap_never_restarts_paging_when_query_state_is_stable() {
+    let server = MockServer::start().await;
+    let c = mount_paging(&server, 2, MockJmap::new(4, 2)).await;
+
+    let d = c.bootstrap_sync(1_700_000_000_000, 4).await.unwrap();
+    assert_eq!(d.thread_email_map.len(), 4);
+
+    let calls = recorded_method_calls(&server).await;
+    let positions: Vec<u64> = method_args(&calls, "Email/query")
+        .iter()
+        .map(|a| a["position"].as_u64().unwrap_or(u64::MAX))
+        .collect();
+    assert!(
+        positions.windows(2).all(|w| w[1] > w[0]),
+        "a stable queryState must page strictly forward: {positions:?}"
+    );
+}

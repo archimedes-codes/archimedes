@@ -651,6 +651,14 @@ const TAURI_PUBLIC_API = [
   // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
   // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
   "mailDeleteDraft",
+  // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
+  // saved body before the composer is editable, because seeding from the outbox row
+  // alone opened an empty composer whose first autosave destroyed the real draft.
+  // RUNTIME value returning `DraftInput`, so it enters BOTH lists like every other
+  // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
+  // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
+  // move a pinned name.
+  "mailGetDraft",
   "mailQueueSend",
   "mailCancelSend",
   "mailListOutbox",
@@ -884,6 +892,14 @@ const TAURI_RUNTIME_API = [
   // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
   // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
   "mailDeleteDraft",
+  // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
+  // saved body before the composer is editable, because seeding from the outbox row
+  // alone opened an empty composer whose first autosave destroyed the real draft.
+  // RUNTIME value returning `DraftInput`, so it enters BOTH lists like every other
+  // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
+  // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
+  // move a pinned name.
+  "mailGetDraft",
   "mailQueueSend",
   "mailCancelSend",
   "mailListOutbox",
@@ -1385,12 +1401,21 @@ describe("the scanner actually reads the tree", () => {
     // `draftSeedFromOutboxEntry` are `store/mail` exports, not barrel ones, and
     // `QueueSendParams` lives in the store too), so BOTH pinned API lists below are
     // untouched. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(91);
+    // 91 -> 92 for `src/store/mailDraftRepair.test.ts` (+1/+1, spreads
+    // `vi.importActual`): a NEW store test file, added because `store/mail.test.ts`
+    // sits 56 code lines under the 1,000-line test ratchet and draft REPAIR is its own
+    // subject. It mocks the barrel the documented way because repairing a draft is a
+    // `mailGetDraft` read. THIS commit also adds a barrel IPC wrapper
+    // (`mailGetDraft`, round-2 FIX-1), so BOTH pinned API lists above DO move — the
+    // wrapper is a RUNTIME value and enters both. No new TYPE name moves:
+    // `DraftInput` is already pinned, and `SavedDraft.cleanupWarning` (FIX-5) is a
+    // MEMBER of an already-pinned interface. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(92);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(90);
+    ).toBe(91);
   });
 });
 

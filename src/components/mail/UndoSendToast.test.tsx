@@ -14,10 +14,12 @@ vi.mock("@/lib/tauri", async () => {
     mailListThreads: vi.fn(),
     mailQueueSend: vi.fn(),
     mailCancelSend: vi.fn(),
+    mailGetDraft: vi.fn(),
     mailListOutbox: vi.fn(),
   };
 });
 
+import { mailCancelSend } from "../../lib/tauri";
 import { useMail } from "../../store/mail";
 import { resetStores } from "../../test/resetStores";
 import UndoSendToast from "./UndoSendToast";
@@ -213,5 +215,59 @@ describe("UndoSendToast surfaces every outbox state", () => {
 
     expect(screen.getByRole("button", { name: /^Undo$/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Retry/ })).toBeTruthy();
+  });
+});
+
+/**
+ * FIX-2 (round 2, P1 — Greptile labelled it P2). A `failed` row used to be an
+ * UNDISMISSABLE duplicate-send button. `queue_send` minted a fresh UUID and nothing
+ * retired the failed row, so every Retry added a live row pointing at the same
+ * `draftEmailId` while `submit_draft` creates a new `EmailSubmission` per call — the
+ * same message could be sent once per press — and `cancel_outbox` was
+ * `WHERE status = 'queued'`, so a failed row had no cancel path at all and survived
+ * every restart with its button on it.
+ *
+ * Backend half: a retry re-arms the failed row in place (one live row per draft,
+ * structurally) and `cancel_outbox` also accepts `failed`. Frontend half, here: the
+ * failure gets a Dismiss that calls it.
+ */
+describe("UndoSendToast failed row is retryable AND dismissible", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    useMail.setState({ activeAccountId: "acc_1" });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("offers a Dismiss that retires the failed row", async () => {
+    vi.mocked(mailCancelSend).mockResolvedValue(true);
+    useMail.setState({
+      outbox: [makeEntry({ status: "failed", lastError: "boom" })],
+    });
+    render(<UndoSendToast />);
+
+    const dismiss = screen.getByRole("button", { name: /dismiss/i });
+    fireEvent.click(dismiss);
+    await act(async () => {});
+
+    expect(mailCancelSend).toHaveBeenCalledWith("outbox_1");
+    expect(useMail.getState().outbox).toEqual([]);
+  });
+
+  it("renders Retry and Dismiss as distinct controls", () => {
+    useMail.setState({
+      outbox: [makeEntry({ status: "failed", lastError: "boom" })],
+    });
+    render(<UndoSendToast />);
+
+    // One button re-sends, the other retires. Collapsing them into one, or wiring
+    // Dismiss to the same call as Retry, is how a "dismiss" ends up sending.
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: /retry/i }),
+    ).not.toBe(screen.getByRole("button", { name: /dismiss/i }));
   });
 });

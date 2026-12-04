@@ -143,7 +143,7 @@ export default function MailThreadList() {
         // Without this the keyboard path — the normal way to move through a Drafts
         // mailbox — kept minting a second draft per press.
         if (latest.isDraft) {
-          state.editDraft(draftSeedFromMessage(latest));
+          void state.editDraft(draftSeedFromMessage(latest));
           return;
         }
         const to =
