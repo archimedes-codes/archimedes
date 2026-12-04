@@ -767,6 +767,13 @@ fn link_mail_to_space_accepts_a_registered_space_canonicalize_cannot_resolve() {
 }
 
 /// Builds a `MailService` over a fresh Archimedes + mail DB pair.
+///
+/// `#[cfg(unix)]` because its only caller is the path-precedence test below, which
+/// is itself Unix-only. Left ungated it is an unused function on a Windows compile,
+/// and `cargo clippy --all-targets -- -D warnings` — which CI runs on
+/// `windows-latest` — fails the build on `dead_code`. Gate the caller and this
+/// together; splitting them reddens Windows.
+#[cfg(unix)]
 fn space_link_service(dir: &Path, db: Arc<Db>) -> (Arc<MailService>, Arc<Db>) {
     let mail_db = Arc::new(MailDb::open(&dir.join("mail.db")).unwrap());
     let svc = MailService::with_components(
@@ -796,6 +803,38 @@ fn space_link_service(dir: &Path, db: Arc<Db>) -> (Arc<MailService>, Arc<Db>) {
 /// This is misfiling, not an authorization bypass: both candidates are registered
 /// Spaces the user already opened, so the security property the check exists for is
 /// not what breaks.
+///
+/// ## Why this is `#[cfg(unix)]`, and what Windows therefore does NOT cover
+///
+/// The symlink is load-bearing, not decoration, and that was tested rather than
+/// assumed. The obvious cross-platform stand-in — two REAL directories and a `..`,
+/// i.e. `{space_a}/real/..` — was built and run against the pre-fix implementation
+/// (the "try both spellings, take whichever registered Space matches first" loop,
+/// restored from `52fb5b73^`) to see whether it would catch the bug. It did not: it
+/// PASSES on the broken code. On a real directory `..` resolves to exactly the
+/// component the lexical collapse produces, so the two spellings agree by
+/// construction and the fixture cannot distinguish the two implementations — it
+/// asserts a property the bug never broke.
+///
+/// Making the two spellings name different directories requires a component whose
+/// resolution differs from its spelling. With plain directories that is impossible
+/// on any platform (the experiment above is the measurement); it takes a symlink —
+/// or a Windows junction, which `std` cannot create and which could not be verified
+/// from the Linux box that wrote this. Shipping the agreeing fixture as a Windows
+/// "test" would buy a green checkmark and zero coverage, which is worse than an
+/// honest gate.
+///
+/// So on Windows this precedence rule is NOT covered by a running test. What Windows
+/// does keep: the sibling test
+/// [`link_mail_to_space_accepts_a_registered_space_canonicalize_cannot_resolve`]
+/// runs on every platform and covers the OTHER half of the same function — the
+/// lexical-collapse fallback, whose real-world trigger (`\\?\` verbatim paths that
+/// `canonicalize` refuses to normalize) is a Windows-only condition reproduced by a
+/// missing intermediate segment — and `cargo clippy --all-targets` plus the Windows
+/// CI compile prove the code builds there. Closing the coverage gap for real needs a
+/// Windows fixture that can create a link without elevation (a junction via `mklink
+/// /J`), which is its own piece of work and belongs on a card, not smuggled in here.
+#[cfg(unix)]
 #[test]
 fn link_mail_to_space_prefers_the_resolved_path_over_the_lexical_collapsing() {
     let dir = TempDir::new().unwrap();
@@ -823,8 +862,10 @@ fn link_mail_to_space_prefers_the_resolved_path_over_the_lexical_collapsing() {
     );
 
     // A symlink INSIDE Space A pointing into Space B, so `A/link/..` resolves into B.
+    // No inner `#[cfg(unix)]` here: the whole test is Unix-only now (see the doc
+    // comment), and a per-line gate would re-create the half-gated shape that let a
+    // Windows run reach the assertions with no link at all.
     std::fs::create_dir_all(dir.path().join("root").join("B").join("inner")).unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(
         dir.path().join("root").join("B").join("inner"),
         dir.path().join("root").join("A").join("link"),
