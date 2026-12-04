@@ -2,9 +2,18 @@
 status: current
 last-verified: 2026-12-04
 verified-by: >-
-  web research against primary sources (W3C normative + Understanding docs, vendor theme docs and
-  shipped token files, six palette upstream specs) plus local measurement through
-  src/lib/paletteTestKit.ts across 13 readings, measured at HEAD 9ee79c22
+  ORIGINAL PASS: web research against primary sources (W3C normative + Understanding docs, vendor
+  theme docs and shipped token files, six palette upstream specs) plus local measurement through
+  src/lib/paletteTestKit.ts across 13 readings, measured at HEAD 9ee79c22.
+  AMENDMENT PASS, same date: this file landed byte-identical from the research session that produced
+  it and has been deliberately edited since, so its front-matter no longer claims one provenance.
+  Re-checked at the commit that records ADR 0131 — the accent decision this doc's §7 feeds — and what
+  was re-checked is locators and counts, not measurements: §6's two line-number anchors into
+  docs/features/palettes.md (both true at the 9ee79c22 pin; the accent bullet above them grew by a net
+  31 lines, so at the ADR 0131 record commit both old anchors pointed elsewhere), §6's
+  row count, the deleted docs/features/dracula-palette.md citation in Evidence, §8 item 4's count, and
+  §8 item 5, now resolved by ADR 0131. NOTHING in §2, §3, §4, §5, §7 or the Alucard table was
+  re-measured by the amendment — those figures remain the 9ee79c22 measurements above.
 task: tsk_c06189d2-5ccc-4c95-96ee-e144db89dcdf
 issue: https://github.com/archimedes-codes/archimedes/issues/246
 ---
@@ -302,16 +311,21 @@ of `SURFACE_TOKEN_PATTERN` and is graded nowhere (§5).
 
 ## 6. A related, verified doc-rot finding
 
-Three durable statements about borders are **false in the tree today**, and none of the three changes
-was recorded:
+**Five** durable statements are **false in the tree today**, and none of the five changes was recorded
+when this section was written. They split **three about borders** and **two about the accent** — and the
+accent pair is not a footnote, it is the evidence §7's decision rests on, so a fix that follows "the
+three stale border statements" literally leaves the two that mattered most. The split is named here so it
+survives the table, and the two **accent** rows carry a "**Fixed:**" clause in their "Reality now" cell
+recording what closed them (ADR 0131); the three **border** rows carry no such clause, because they are
+still open and §8 item 4 still asks for them.
 
 | Statement | Where | Reality now |
 |---|---|---|
-| "`--color-border` is 2.51 on panel and 2.05 on card… `#6272a4` clears the 3:1 UI floor on the page (3.03)" | `docs/features/palettes.md:116` | Dracula's border is `#343746`, which **is** `--color-card`: **1.000** on card, 1.208 on the slab, 1.339 on the page |
+| "`--color-border` is 2.51 on panel and 2.05 on card… `#6272a4` clears the 3:1 UI floor on the page (3.03)" | the Dracula **"Contrast ceilings"** bullet in `docs/features/palettes.md` — the bullet that opens "`--color-border` is 2.51 on panel and 2.05 on card — by spec instruction" | Dracula's border is `#343746`, which **is** `--color-card`: **1.000** on card, 1.208 on the slab, 1.339 on the page |
 | "`--color-popover-border` aliases `--color-border` (Comment `#6272a4`)" | `src/styles/dracula.css:87` | Alias survives; value is now `#343746` |
 | "in Dracula — **the only palette whose `--color-border` is opaque**" | `src/components/settings/primitives.tsx:32-33` | False twice: default dark's is opaque too, and Dracula's is the *card* step, not the page step |
-| "each Palette's light `--color-accent` **against its own page**: … everforest **3.13**" | `docs/features/palettes.md` | 3.13 is Everforest light's figure on **panel** (`#fdf6e3`); on its own **page** (`#efebd4`) it is **2.81**. The other five figures in that list are page values, so the list mixes two surfaces under one label |
-| "`SubagentDelegatingCard.tsx:438` renders the thinking level with `text-accent`, and that is the token's **ONLY** consumer in production" | `docs/features/palettes.md` | There are **two** non-test consumers, and the cited line has moved. Locate by `className: "text-accent"`, not by path:line |
+| "each Palette's light `--color-accent` **against its own page**: … everforest **3.13**" | the accent bullet in `docs/features/palettes.md`'s Open follow-ups (now the **CLOSED (ADR 0131)** bullet, which quotes the "3.13" it is retracting) | 3.13 is Everforest light's figure on **panel** (`#fdf6e3`); on its own **page** (`#efebd4`) it is **2.81**. The other five figures in that list are page values, so the list mixes two surfaces under one label. **Fixed:** the bullet was rewritten to grade the two planes the label actually sits on |
+| "`SubagentDelegatingCard.tsx:438` renders the thinking level with `text-accent`, and that is the token's **ONLY** consumer in production" | the same accent bullet in `docs/features/palettes.md`'s Open follow-ups | There are **two** non-test consumers, and the cited line has moved. Locate by `className: "text-accent"`, not by path:line. **Fixed:** ADR 0131 retired the role, both sites now use the neutral caption ladder, and neither is cited by line number |
 
 **Cause**, by blame: `c888a73b` ("loads of design fixes") moved every palette's border to a dark neutral
 — and moved `.theme-default-dark --color-border` from `rgba(255,255,255,0.1)` to `#161616`, creating the
@@ -324,6 +338,13 @@ shape: **nothing grades a border, so a border may be moved to invisibility with 
 
 ## 7. The accent, as the line item it turned out to be
 
+> **STATUS — this line item is decided.** §7's findings went to **ADR 0131,
+> `docs/decisions/0131-the-accent-is-not-a-text-colour.md`**, which **retired the accent-as-text role**
+> rather than re-tuning it, and re-hued the two role violations named in finding 3 below. The hexes and
+> ratios in this section are the measurements that decided it, taken before that change, and are left as
+> measured; §8 item 5 is closed by the same ADR. Where this section says a hue "sits at L\* …", that is
+> the value it had when it was still painted as text.
+>
 > **Read this first: "no light reading" is about this app's registry, not about the palette family.**
 > Six of the seven palettes ship a light reading *in this app*; Dracula does not, because
 > `palettes.ts` declares it `modes: ["dark"]`. That is a registration fact, not a fact about Dracula.
@@ -366,8 +387,16 @@ Re-measured at this HEAD with the kit's own resolver (accent on page / on panel)
    meanings of dynamic system colors… don't use the `separator` color as a text color.**"
 4. **Every system that ships accent-as-text holds it at L\* 40–46.** M3 `tertiary` = tone 40, L\* 40.0,
    6.15 on surface; Primer `fgColor-accent` L\* 45.9, 4.88–5.19; Fluent `colorBrandForeground1` L\* 44.9,
-   5.38; Bootstrap `{color}-text-emphasis` L\* 19.1, 13.51. **These six sit at L\* 58–68**, rose-pine at
-   94. **Dracula is the only one of the six that publishes a documented light variant — Alucard — and it
+   5.38; Bootstrap `{color}-text-emphasis` L\* 19.1, 13.51. **Four of these six sit at L\* 58–68**
+   (default 68.4, catppuccin 65.6, ayu 63.8, everforest 58.1), rose-pine sits at 94, and the sixth —
+   kanagawa `#4d699b` at **44.3** — lands **inside** the band. That is not a footnote to this finding,
+   it is its limit: kanagawa clears the hue test and still read **3.72** against its own page — and for
+   this reading that figure is also its composer plane, since `--color-composer` is declared `#dcd5ac`,
+   the page hex (the table at the head of this section grades it as "on page") — so the band is
+   necessary and not sufficient. What the band buys is a
+   legible **interactive** accent; it is not a licence to paint de-emphasised metadata, and both
+   consumers here were de-emphasis metadata.
+   **Dracula is the only one of the six that publishes a documented light variant — Alucard — and it
    re-darkens *every* hue into exactly that band** (verified against the official
    `dracula/dracula-theme` palette table, measured with this repo's own luminance maths):
 
@@ -397,7 +426,9 @@ Re-measured at this HEAD with the kit's own resolver (accent on page / on panel)
 "accent is never a text colour" is **false**. What is true is narrower and more useful: where an accent
 is text it is (a) at **L\* 40–46 in light mode**, (b) used for **interactive/emphatic** labels, not
 de-emphasised metadata, and (c) paired with an on-accent ink for the fill case. **This token violates
-all three.**
+(b) and (c) in every reading** — no consumer was interactive and there is no paired ink anywhere in the
+app — **and (a) in five of the six**; kanagawa is the exception that proves the shape of the rule, since
+it satisfies the hue band alone and still read 3.72.
 
 **Do not** let a sweep pattern-match on the old `#001d3d`: `--color-interaction-ask-surface` legitimately
 carries dark tints as *fills* (now `color-mix` per-palette), and `--color-accent` is in
@@ -433,9 +464,17 @@ Concretely, in priority order, as decisions for the next session — not a plan:
 3. **Grade the seam.** Add the missing gate: a border token's contrast against the surface it draws on.
    Cost measured: 39 seam/host pairs, **2 fail today** at 1.10. This is the gate whose absence let §6's
    regression through silently. Observe it failing first.
-4. **Fix the three stale doc statements** in §6, and record the `--color-border == --color-background`
+4. **Fix the remaining stale doc statements** in §6. The table carries **five** rows — three about
+   borders and two about the accent — and the split must be followed, not the total: the two **accent**
+   rows are closed by ADR 0131 (see §7's status note), the three **border** rows are still open here.
+   And record the
+   `--color-border == --color-background`
    equality in default dark, which appears **nowhere** in `docs/`.
-5. **Decide the accent's role, then its hexes.** The choice is *retire `text-accent`* (weight/icon, per
+5. **Decide the accent's role, then its hexes.** **This item is now decided: ADR 0131,
+   `docs/decisions/0131-the-accent-is-not-a-text-colour.md`, retired the accent-as-text role outright
+   rather than choosing between the two options below, and re-hued the two readings whose accent was not
+   a text hue in its own spec at all — so this line item is closed and the rest of this list is not.**
+   The choice was *retire `text-accent`* (weight/icon, per
    HIG and Dracula's own "Bold: strong emphasis") or *move it to L\* 40–46 per mode*. For default light,
    Alucard's own `#644ac9` is a measured candidate at **5.88 on `#f8f8f8`** — and it is the strongest
    single argument against the card's "maybe 4.5 is the wrong bar for this role" hypothesis: **the same
@@ -485,8 +524,9 @@ own text exempts non-required boundaries. A single number across both would be w
   about informal theme rejection during review (JetBrains' `platform-theme-colors.html` was
   unretrievable).
 - **`--color-sidebar`** is listed in ADR 0096's own census and has been **deleted** from the tree —
-  verified, 0 declarations in `theme.css`. `docs/features/palettes.md:105` still describes it in the
-  present tense. ADR 0096's "eight groups" is also stale (both default readings now declare five). Its
+  verified, 0 declarations in `theme.css`. The Dracula **"Token map"** bullet in
+  `docs/features/palettes.md` — the one that reads "`#282a36` — the page, AND the sidebar:
+  `--color-sidebar` is an alias of `--color-background`" — still describes it in the present tense. ADR 0096's "eight groups" is also stale (both default readings now declare five). Its
   "4 to 6 distinct hexes per reading" figures reproduce exactly, but the census **excluded `color-mix`
   values** — which removes `--color-chat`, the app's most-used surface, and `--color-inspector`. In
   `.theme-default-light` `--color-chat` composites to **exactly the page hex, 1.0000**; that pairing is
@@ -594,7 +634,9 @@ blog > community. Local claims cite `repo:path`, located by content, not by line
 `src/lib/{paletteCompleteness,themeTokens,slabFloatSeparation,fileIconContrast}.test.ts` ·
 `src/components/{MessageBubble,ToolCallCard,ChatStream,SubagentDelegatingCard,SubagentDetailHost,
 CodemodeCard,FileSummaryCard,DiffBlock,TaskNumberBadge}.tsx` ·
-`docs/decisions/{0027,0062,0071,0072,0096,0097,0105}-*.md` · `docs/features/{palettes,dracula-palette}.md` ·
+`docs/decisions/{0027,0062,0071,0072,0096,0097,0105}-*.md` · `docs/features/palettes.md` (whose **Dracula**
+section is that record now — the separate `docs/features/dracula-palette.md` this card first cited was
+folded into it and deleted) ·
 `docs/css-theme-tokens.md` · `docs/research/five-more-palettes-and-the-default-rename.md` ·
 commits `c888a73b`, `73b0bdd4` (blame only, no git mutation run).
 

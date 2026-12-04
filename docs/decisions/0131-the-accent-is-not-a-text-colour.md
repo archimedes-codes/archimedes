@@ -2,16 +2,6 @@
 status: accepted
 date: 2026-12-04
 superseded-by:
-task: tsk_c06189d2-5ccc-4c95-96ee-e144db89dcdf
-verified-by: >-
-  make palette-preview (scripts/palette-preview.mjs, which grades the REAL compiled
-  stylesheet in headless Chrome with alpha composited over the real ancestor backdrop),
-  run at this branch's fix commit — the commit that retired the two consumer sites and
-  re-hued the two role violations — and re-run at this commit for every figure published
-  in docs/features/palettes.md; plus npx vitest run src/lib/accentRole.test.ts for the
-  role gate, and the per-file re-count
-  grep -cE '^\s+expiresAt: 4\.5,$' src/lib/palettes/*.ts for the 97. Every path and
-  symbol cited below was grepped to exist at this commit.
 ---
 
 # The **accent** is not a **text colour** in this app: the role is **retired**, not re-tuned, and the two deciding surfaces are `--color-composer` and `--color-chat`
@@ -86,8 +76,13 @@ floors (dark's `color-foreground-subtle` sits at 4.29, not 2.55).
 below 4.5 in two readings — **everforest light ≈ 2.77** and **kanagawa light ≈ 3.31**, on the composer
 card — because it inherits the de-emphasis walls recorded above. That is *correct* for a de-emphasis
 tier. It is not a pass and must not be reported as one. The same label in the seven **dark** readings,
-where the role was never broken, reads 4.44 to 9.91 on the same two planes — so the wall is a property
-of the de-emphasis tier, not of light mode, and no re-tune of an accent was ever going to move it.
+where the role was never broken, reads 4.44 to 9.91 on the same two planes — **and the 4.44 is Default
+dark on the composer card, which does not clear 4.5.** Say it plainly, because it is this decision's
+best evidence: the reading that fails the bar is a **dark** one, in the mode nobody was complaining
+about, on a token that carries **no floor at all** in Default's own spec row. Six of the seven dark
+readings clear (dracula 7.95, catppuccin 9.91, ayu 6.84, rose-pine 6.78, kanagawa 9.59, everforest 6.51,
+all on the composer card) and Default's dark reading is the seventh. So the wall is a property of the
+**de-emphasis tier**, not of light mode, and no re-tune of an accent was ever going to move it.
 
 ## Why two hexes and not six
 
@@ -122,18 +117,32 @@ it is recorded here rather than left as a surprise:
 ## The survey that decided it
 
 The full evidence is **§7 of `docs/research/surface-separation-the-fallback-adr-0096-assumed-does-not-exist.md`**,
-which is on this branch and is the record; only the shape of the finding is repeated here.
+which is the record; only the shape of the finding is repeated here.
 
 Every design system that ships accent-as-text holds it at **L\* 40–46** in light mode and uses it for
 **interactive or emphatic** labels: M3's `tertiary` is tone 40, Primer's `fgColor-accent` and Fluent's
 `colorBrandForeground1` land in the same band, Bootstrap ships a separate `{color}-text-emphasis`. The
-six light accents here sit at L\* 58–68, rose-pine at 94, and both consumers are **de-emphasis**
-metadata sitting beside `text-foreground-subtle` siblings. The clinching case is Dracula's own official
-light variant, **Alucard**: its maintainers re-darkened *every* hue into that band (L\* 35.6–47.1), all
+six light accents here do **not** form one band, and the honest distribution is the stronger argument.
+Re-derived at this commit from the hexes the survey measured (the two re-hued readings at their
+**pre-change** value) with WCAG relative luminance → CIE L\*: **four of the six sit at L\* 58–68**
+(default `#bd93f9` 68.4, catppuccin `#dc8a78` 65.6, ayu `#22a4e6` 63.8, everforest `#3a94c5` 58.1),
+**rose-pine sits at 94.2** (`#f4ede8` — a background hex; the replacement `#d7827e` lands at 63.3, and
+catppuccin's `#209fb5` at 60.3, so post-change five of six are in the 58–68 range), and **kanagawa
+`#4d699b` sits at 44.3 — inside the industry band**. That last one is the case the generalisation would
+have hidden, so it is stated rather than smoothed over: kanagawa's accent is the one that satisfies the
+hue band, and it is **still retired**, because the label it painted read **3.72** on the composer card
+and **4.02** on the island, both under the 4.5 that band exists to buy. **The 40–46 band is a floor for
+an _interactive_ accent, not a licence to paint de-emphasised metadata with it** — and both consumers
+here were de-emphasis metadata sitting beside `text-foreground-subtle` siblings. Being dark enough is
+what earns an accent the right to be text *and interactive*; kanagawa had the first half only. The
+clinching case is Dracula's own official light variant, **Alucard**: its maintainers re-darkened *every*
+hue into that band (L\* 35.6–47.1), all
 seven clearing 4.5 on a light page — the same family, authored light, doing the thing this card was
 asking six other palettes to do. The research doc also reports the counter-evidence fairly: "the accent
 is never a text colour" is **false** in the industry; what is true is narrower — where an accent is
-text it is dark, interactive, and paired with an on-accent ink, and this token violated all three.
+text it is dark, interactive, and paired with an on-accent ink. This token violated the interactive and
+the paired-ink conditions in every reading, and the dark condition in five of the six — kanagawa being
+the one inside the band, retired anyway for the reason stated above.
 
 ## Alternatives considered and rejected
 
@@ -161,6 +170,19 @@ wrong trade.
 
 ## Does not re-decide, and does not do
 
+- **Does not permit a new accent-as-text consumer.** This decision retires the role; it does not pause
+  it. Nothing may paint `--color-accent` as text again, and `src/lib/accentRole.test.ts` refuses one by
+  name — the sweep walks every text file under `src/` with comments stripped and fails if the accent
+  text utility appears at any consumer site. Wanting the role back is **not a class to add and not an
+  exemption to file**: it is a decision that **supersedes this ADR**, and it has to argue against the
+  survey in §7 and against the 97 exemptions above before it argues against a red test.
+- **Does not ask anyone to delete a comment that names the retired utility.** A source comment that
+  quotes the retired name is expected to be **amended** so it states the retirement — keeping the name,
+  because a utility named only in a comment still ships in the bundle ("A build fact that outlives this
+  change" above) — and **not deleted**. Amending `src/styles/catppuccin.css`, `src/styles/dracula.css`
+  and `src/styles/everforest.css` to say "this name is retired, see ADR 0131" is this decision being
+  recorded, not this decision being violated. Deleting those comments is the wrong trade for the reason
+  already recorded: it buys nothing in the sheet and destroys the durable history.
 - **Does not re-decide the ladder.** ADR 0096 (design the ladder against Dracula; a palette that
   collapses a step degrades) and ADR 0105 (light ladders plateau; alpha refused on surfaces) stand
   untouched. This change moves **no surface token**.
@@ -172,6 +194,20 @@ wrong trade.
   family, and it stays on its own card.
 - **Does not widen `SURFACE_TOKEN_PATTERN`, `RAMP_BLOCKS`, or `MEANINGFUL_TOKENS`**, and does not add a
   general accent-equals-surface distinctness gate beyond the one the role test carries.
+
+## Verified by — the instruments, so the next reader does not re-spend them
+
+`make palette-preview` (`scripts/palette-preview.mjs`, which grades the REAL compiled stylesheet in
+headless Chrome with alpha composited over the real ancestor backdrop), run at the fix commit — the
+commit that retired the two consumer sites and re-hued the two role violations — and re-run at this
+commit for every figure published in `docs/features/palettes.md`; plus
+`npx vitest run src/lib/accentRole.test.ts` for the role gate, and the per-file re-count
+`grep -cE '^\s+expiresAt: 4\.5,$' src/lib/palettes/*.ts` for the 97. Every path and symbol cited in this
+file was grepped to exist at this commit. The L\* figures in "The survey that decided it" were
+re-derived from the declared hexes with WCAG relative luminance → CIE L\* rather than copied from the
+research doc's table, and they are what the survey paragraph states.
+
+Tracked on the board as `tsk_c06189d2-5ccc-4c95-96ee-e144db89dcdf` (the card this decision answers).
 
 ## Related
 
