@@ -444,7 +444,7 @@ async fn send_mail_and_submit_draft_are_never_registered_or_dispatchable() {
     for forbidden in ["send_mail", "submit_draft", "submit_mail_draft"] {
         assert!(
             !names.iter().any(|n| n == forbidden),
-            "ADR 0129 forbids exposing `{forbidden}` as a host tool"
+            "ADR 0131 forbids exposing `{forbidden}` as a host tool"
         );
     }
 

@@ -12,8 +12,8 @@
 //! it is ADR 0121's Search provider, and like `mark_done` it has no 0.7.0 ancestor, so
 //! the byte-identity rule reaches neither of the last two and they APPEND.
 //!
-//! The remaining eight are Mail Mode: six draft-only Mail verbs (ADR 0129) and two
-//! Tier-2 Space context/link verbs (ADR 0130). None has a 0.7.0 ancestor either, so
+//! The remaining eight are Mail Mode: six draft-only Mail verbs (ADR 0131) and two
+//! Tier-2 Space context/link verbs (ADR 0132). None has a 0.7.0 ancestor either, so
 //! the byte-identity rule reaches none of them and all eight APPEND after the ninth.
 //!
 //! # The seven texts are carried over VERBATIM, and that is a correctness rule
@@ -59,7 +59,7 @@ use serde_json::json;
 use crate::agent::harness::ToolSpec;
 
 /// The seven board / artifact verbs IN 0.7.0's `tool_specs()` order, then the eighth,
-/// the ninth, and the eight Mail Mode verbs of ADR 0129 / ADR 0130.
+/// the ninth, and the eight Mail Mode verbs of ADR 0131 / ADR 0132.
 ///
 /// The ORDER is load-bearing for one thing only — it is the order the composed
 /// advertised set puts them in, after the 19 engine specs. Keep the first seven stable

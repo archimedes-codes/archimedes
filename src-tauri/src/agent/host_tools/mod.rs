@@ -1,7 +1,7 @@
 //! The desktop's HOST TOOLS — the seventeen verbs the desktop owns: the nine
 //! board / artifact / Session / Search verbs (ADR 0102 / issue #183 D1's seven, plus
 //! `mark_done`, plus `specstream_search`), plus the eight Mail / Space-context verbs
-//! of ADR 0129 / ADR 0130.
+//! of ADR 0131 / ADR 0132.
 //!
 //! # What a host tool is, and why these seventeen are the ones
 //!
@@ -18,7 +18,7 @@
 //! only tenant" false, which is exactly what ADR 0121 predicted and what `CONTEXT.md`
 //! says to amend when it happens.
 //!
-//! The other eight are Mail Mode: six draft-only Mail verbs (ADR 0129 — their
+//! The other eight are Mail Mode: six draft-only Mail verbs (ADR 0131 — their
 //! substance is `MailService`, the Supervisor's second SQLite store and its only
 //! network egress, so none of them can be engine-side) and two Tier-2 Space-context
 //! verbs (`list_spaces_context`, `link_mail_to_space`). They join the same dispatch
@@ -89,7 +89,7 @@ mod tests;
 /// This is what rides `StartEnv::host_tools` on every Session's envelope, and the
 /// engine composes it onto its own 19 built-ins: nine core verbs (seven board /
 /// artifact, `mark_done`, `specstream_search`) plus the eight Mail / Space-context
-/// verbs of ADR 0129 / ADR 0130.
+/// verbs of ADR 0131 / ADR 0132.
 ///
 /// `pub` rather than `pub(crate)` for ONE reason outside the crate: an integration
 /// test that drives a real Worker has to build the SAME envelope production builds,

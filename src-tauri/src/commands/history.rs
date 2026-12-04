@@ -324,7 +324,7 @@ pub(crate) fn delete_session_core(
     db.delete_session(session_id)
 }
 
-/// Every non-subagent, non-Mail-Session session's recency as an explicit FIELD (ADR 0075, ADR 0130).
+/// Every non-subagent, non-Mail-Session session's recency as an explicit FIELD (ADR 0075, ADR 0132).
 #[tauri::command]
 pub async fn session_recency(
     state: State<'_, Arc<Db>>,

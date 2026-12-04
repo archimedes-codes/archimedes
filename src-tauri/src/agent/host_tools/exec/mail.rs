@@ -1,4 +1,4 @@
-//! Draft-only Mail host-tool executors (ADR 0129).
+//! Draft-only Mail host-tool executors (ADR 0131).
 //!
 //! Exposes six verbs (`list_mailboxes`, `search_mail`, `get_conversation`,
 //! `get_message_attachment`, `save_mail_draft`, `organize_mail`) backed by the

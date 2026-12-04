@@ -1,10 +1,10 @@
-//! Isolated Mail Sessions running in `<app_data_dir>/mail-workspace/` (ADR 0130).
+//! Isolated Mail Sessions running in `<app_data_dir>/mail-workspace/` (ADR 0132).
 //!
 //! Mail Sessions reuse the existing `fulcrum-harness` Worker process with:
 //! - a dedicated canonical `cwd` (`mail_service.mail_workspace_dir()`),
 //! - a Mail-specific system prompt on `StartMode::Fresh` treating
 //!   `<untrusted_email_content>` strictly as untrusted data and enforcing
-//!   draft-only semantics (ADR 0129),
+//!   draft-only semantics (ADR 0131),
 //! - a narrowed tool allowlist (`MAIL_SESSION_TOOLS`, intersected with
 //!   `settings.enabled_tools` per ADR 0127 on BOTH Fresh and Resume; no `bash`,
 //!   no filesystem tools, no `subagent`, and no `ask` tool),
@@ -249,7 +249,7 @@ impl SessionManager {
             .await
     }
 
-    /// Refuse to resume a CODING Session through the Mail resume path (ADR 0130).
+    /// Refuse to resume a CODING Session through the Mail resume path (ADR 0132).
     ///
     /// This path passes `workspace` — `mail-workspace/` — as the resume cwd, and
     /// `establish_worker_session` writes that cwd straight back through
@@ -640,7 +640,7 @@ mod tests {
         let _ = env.manager.close_session(&coding.session_id).await;
     }
 
-    /// ADR 0130's cross-resume guard, both directions.
+    /// ADR 0132's cross-resume guard, both directions.
     ///
     /// The two paths apply OPPOSITE overrides, so each one resuming the other's
     /// Session is a full inversion of Mail isolation: the coding path would give a

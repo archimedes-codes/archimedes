@@ -535,7 +535,7 @@ async fn session_recency_core_answers_the_rows_session_recency_rows_does() {
 
 mod triggers;
 
-/// The `session_recency` half of ADR 0130's crash-window backstop.
+/// The `session_recency` half of ADR 0132's crash-window backstop.
 ///
 /// `mail_sidecar_session_ids()` is the primary marker, and it is written by
 /// `record_mail_session` — a SECOND database, after the Worker session has already

@@ -409,7 +409,7 @@ impl MailService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(account_id);
-        // ADR 0130: a Mail Session is a row in `archimedes.db` AND a
+        // ADR 0132: a Mail Session is a row in `archimedes.db` AND a
         // `mail_sidecar` row here, and the two databases have no shared foreign
         // key. `delete_account` cascades ONLY the `mail.db` side, so without this
         // step the `archimedes.db` row survives with nothing left to mark it as a

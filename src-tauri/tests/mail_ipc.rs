@@ -303,7 +303,7 @@ async fn mail_ai_ipc_surface_and_detached_session_filtering_roundtrip() {
     }
 
     // Seed one coding session and one mail_sidecar session and verify BOTH list_sessions
-    // and session_recency exclude the mail_sidecar session over IPC (ADR 0130).
+    // and session_recency exclude the mail_sidecar session over IPC (ADR 0132).
     let db = app.handle.state::<Arc<Db>>().inner().clone();
     let mail = app.handle.state::<Arc<MailService>>().inner().clone();
     mail.db()

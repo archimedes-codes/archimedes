@@ -370,7 +370,7 @@ struct LiveWorkerSession {
     pending_modal_ids: StdMutex<HashSet<String>>,
 }
 
-/// Per-start overrides allowing isolated Mail Sessions (ADR 0130) to reuse
+/// Per-start overrides allowing isolated Mail Sessions (ADR 0132) to reuse
 /// `establish_worker_session` with a custom system prompt, narrowed tool
 /// allowlist, disabled subagents, and zero Space registration.
 struct SessionStartOverrides {
@@ -1937,7 +1937,7 @@ impl SessionManager {
         self.resume_native_session(session_id, cwd, sink).await
     }
 
-    /// Refuse to resume a Mail Session through the CODING resume path (ADR 0130).
+    /// Refuse to resume a Mail Session through the CODING resume path (ADR 0132).
     ///
     /// The two isolation properties a Mail Session has are its narrowed tool
     /// allowlist and its `skip_upsert_space`. Both are re-applied by

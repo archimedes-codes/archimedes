@@ -1,4 +1,4 @@
-//! The isolated `mail-workspace/` directory as a security boundary (ADR 0130).
+//! The isolated `mail-workspace/` directory as a security boundary (ADR 0132).
 //!
 //! A Mail Session's isolation story is its `cwd`: the narrowed tool allowlist is
 //! what it CANNOT do inside this directory, and the reason it must never be

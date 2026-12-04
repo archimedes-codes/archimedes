@@ -72,7 +72,7 @@ fn map_board_error(err: BoardError) -> MailError {
 ///     transient error, while the LINK row the caller already wrote would name a
 ///     non-Space. Refusing here, with `InvalidInput`, is the honest wire answer
 ///     for "that is not a folder".
-///   * **`canonical != canonical_mail_workspace` (ADR 0130).** `mail-workspace/`
+///   * **`canonical != canonical_mail_workspace` (ADR 0132).** `mail-workspace/`
 ///     is the isolated Mail Session cwd. Opening a CODING Session on it would
 ///     register it as a Space (`upsert_space`) and give it the full coding
 ///     toolset — the exact inversion of the isolation the Mail Session exists to
@@ -102,7 +102,7 @@ pub(crate) fn resolve_space_dir(mail: &MailService, raw_path: &str) -> Result<Pa
     {
         return Err(MailError::InvalidInput(
             "`spacePath` is the isolated mail-workspace directory, which is not a coding \
-             Space and must never be opened as one (ADR 0130)"
+             Space and must never be opened as one (ADR 0132)"
                 .to_string(),
         ));
     }

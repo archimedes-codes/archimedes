@@ -1,4 +1,4 @@
-//! The `MailService` verbs that reach into `archimedes.db` (ADR 0130).
+//! The `MailService` verbs that reach into `archimedes.db` (ADR 0132).
 //!
 //! Mail Mode owns TWO databases. `mail.db` holds the mail and the `mail_sessions`
 //! marker rows; `archimedes.db` holds the actual `sessions` rows those markers

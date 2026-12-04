@@ -303,7 +303,7 @@ fn resolve_space_dir_refuses_files_and_the_mail_workspace_and_canonicalizes() {
         Err(MailError::InvalidInput(_))
     ));
 
-    // 3. ADR 0130: `mail-workspace/` is the isolated Mail Session cwd, never a
+    // 3. ADR 0132: `mail-workspace/` is the isolated Mail Session cwd, never a
     //    coding Space.
     env.mail.canonical_mail_workspace().unwrap();
     let err = resolve_space_dir(&env.mail, &env.mail.mail_workspace_dir().to_string_lossy())

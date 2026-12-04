@@ -27,8 +27,8 @@ use crate::agent::host_tools::host_tool_specs;
 
 /// The seventeen host verbs: the seven that sat in 0.7.0's `tool_specs()`, then the
 /// two this repo wrote before Mail Mode (`mark_done`, `specstream_search`), then the
-/// eight Mail Mode verbs — six draft-only Mail verbs (ADR 0129) and two Tier-2 Space
-/// context/link verbs (ADR 0130).
+/// eight Mail Mode verbs — six draft-only Mail verbs (ADR 0131) and two Tier-2 Space
+/// context/link verbs (ADR 0132).
 ///
 /// Spelled as a literal ON PURPOSE. Deriving the expected set from
 /// `host_tool_specs()` would make the assertion tautological — it could only fail by
@@ -65,7 +65,7 @@ fn host_tool_specs_are_exactly_the_nine_host_verbs_in_order() {
             .collect::<Vec<_>>(),
         "the desktop contributes EXACTLY these seventeen specs — the seven of ADR 0102 \
          in 0.7.0's order, then the two this repo wrote (`mark_done`, then \
-         `specstream_search`), then the eight Mail Mode verbs of ADR 0129 / ADR 0130 — \
+         `specstream_search`), then the eight Mail Mode verbs of ADR 0131 / ADR 0132 — \
          because a drop here is a tool advertised to no one, an addition is a host \
          tool beyond the seventeen this repo has grounds for, and a \
          REORDER of the first seven moves the `<tools>` section a 0.7.0 Session was \

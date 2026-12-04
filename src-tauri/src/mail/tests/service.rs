@@ -1006,7 +1006,7 @@ async fn connect_api_token_rejects_empty_and_disconnect_cleans_up_account() {
     assert_eq!(events[0]["disconnected"], true);
 }
 
-/// ADR 0130's disconnect leak.
+/// ADR 0132's disconnect leak.
 ///
 /// `MailDb::delete_account` cascades `mail_sessions`; `archimedes.db` has no
 /// foreign key to it, and EVERY reader that hides a Mail Session reads the
