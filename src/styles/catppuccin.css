@@ -231,16 +231,22 @@
  *    the two light plateaux (3.25 / 3.49) and is recorded short on the three
  *    greys below them. Recorded as a departure because it is one.
  * 2. `--color-accent` IS ROSEWATER, not an accent the ramp could not use.
- *    `--color-accent` has ONE `text-accent` consumer and NO fill consumer at all
- *    (zero uses of the accent token as a background anywhere in `src/` — stated by
- *    count rather than by class name, because Tailwind v4 compiles a utility
- *    quoted in a comment into the shipped build); Lavender has five levels' worth
+ *    The claim this bullet used to make — that `--color-accent` had ONE `text-accent`
+ *    consumer and NO fill consumer at all — is no longer true of anything: ADR 0131
+ *    took the accent's text role away, the utility's last two consumer sites are gone, and
+ *    the name survives here as history of what the token was used for, not as a count
+ *    of anything live. The name is kept SPELLABLE on purpose: a utility named only in
+ *    a comment still compiles into the shipped build (Tailwind v4 scans comments), so
+ *    deleting it would change the sheet. What the token is for now: a FILL hue,
+ *    declared in every reading, with no consumer of its own today. The zero-fill
+ *    figure is still stated by count rather than by class name, for the same reason —
+ *    naming a fill utility here would mint it. Lavender has five levels' worth
  *    of job to do in the thinking ramp, where neighbours must be ≥ 25° apart in
  *    hue. With Lavender spent on the accent, the best ramp the remaining published
  *    hues allows separates two
  *    cool neighbours by 19.2° (Sky 189.2° → Teal 170.0°); spending the vestigial
- *    accent instead lifts the worst gap to 28.5°. A hue with one consumer lost to
- *    a family whose whole rationale is distinguishability.
+ *    accent instead lifts the worst gap to 28.5°. A hue whose only job was the
+ *    retired text role, spent on a family whose whole rationale is distinguishability.
  * 3. THE ANSI TABLE IS NOT OWNED. Catppuccin publishes NO ANSI hexes. The style
  *    guide GENERATES the brights from a formula over the named colours ("lightness
  *    × 0.94, chroma + 8, hue + 2" for the dark flavours) and maps black/white
@@ -459,9 +465,13 @@
    * reverse of Dracula's `primary-foreground`, which needed white because its
    * Purple is a mid-tone. */
   --color-primary-foreground: #1e1e2e;
-  /* Rosewater — departure 2. One `text-accent` consumer (13.86 on the page, 12.95
-   * on the slab), spent so the thinking ramp can keep Lavender and stay ≥ 25° between
-   * neighbours. */
+  /* Rosewater — departure 2. This used to record ONE `text-accent` consumer
+   * (13.86 on the page, 12.95 on the slab); that consumer count is zero now — ADR
+   * 0131 retired the accent's text role and both sites moved to the neutral caption
+   * ladder. The figures are kept as the measurement of what was given up, and the
+   * utility name stays spelled here because a name in a comment still compiles into
+   * the build. What the token is for now: a FILL hue, declared in every reading,
+   * spent so the thinking ramp can keep Lavender and stay ≥ 25° between neighbours. */
   --color-accent: #f5e0dc; /* Rosewater */
   /* status — the style guide's General Usage table assigns Success/Warnings/
    * Errors to Green/Yellow/Red outright, and unlike Dracula there is nothing to

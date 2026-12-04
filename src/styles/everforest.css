@@ -362,9 +362,13 @@
   --color-brand: #d699b6;
   --color-primary: #d699b6;
   --color-primary-foreground: #1e2326; /* dark ink, 6.87 on the fill; white on it is 3.50 the WRONG way */
-  /* blue — "Identifiers, Uncategorised Special Symbols, Info Messages". As TEXT
-   * (`text-accent`) it reaches 5.53 on the slab and 6.34 on the panel, so the role
-   * reads rather than being waved at. */
+  /* blue — "Identifiers, Uncategorised Special Symbols, Info Messages". The figures
+   * here were the argument for using it as TEXT (`text-accent`): 5.53 on the slab and
+   * 6.34 on the panel, which is why this hue carried the role when the role existed.
+   * ADR 0131 retired the role, so nothing paints this as text and "the role reads" is
+   * no longer true of it — the numbers stand as the record of the choice, and the
+   * utility name stays spelled here because a name in a comment still compiles into
+   * the build. What the token is for now: a FILL hue, declared in every reading. */
   --color-accent: #7fbbb3;
   --color-idle-task: #83c092; /* aqua */
   --color-idle-task-surface: color-mix(in oklab, #83c092 18%, transparent);

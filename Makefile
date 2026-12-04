@@ -86,17 +86,23 @@ HICOLOR_ICON_REL := .local/share/icons/hicolor/512x512/apps/archimedes.png
 # regenerates `dist/` itself and refuses to trust a stale one, so `dist/` being
 # gitignored costs nothing here.
 #
-# `PREVIEW_ARGS` stays EMPTY on purpose — never give it a `#`-bearing default. A `#` in
-# a variable ASSIGNMENT or a recipe line is stripped to end-of-line as a comment before
-# any shell runs, so a default like `--accent rose-pine light #d7827e` would ship
-# silently truncated. A `#` arriving via the command line survives, because make does
-# not re-parse command-line values for comments. When you pass one, QUOTE ONLY THE HEX
-# or backslash-escape it:
+# `PREVIEW_ARGS` stays EMPTY on purpose — never give it a `#`-bearing default. A `#`
+# written into a variable ASSIGNMENT in this file is stripped to end-of-line as a comment
+# when make parses it, so a default like `--accent rose-pine light #d7827e` would ship
+# silently truncated (measured: the value arrives as `--accent rose-pine light `).
+# A `#` arriving via the COMMAND LINE is a different story and the distinction matters,
+# because the usual explanation for the loss below is the wrong one: make does not
+# re-parse command-line values for comments, so the `#` reaches the recipe INTACT
+# (measured: `make -n` shows the full string, hex included). The truncation happens in
+# the SHELL that runs the recipe — this recipe expands `$(PREVIEW_ARGS)` UNQUOTED, and a
+# shell reading an unquoted `#` starts a comment there and drops the rest of the line.
+# Hence: quote ONLY THE HEX, or backslash-escape it.
 #   make palette-preview PREVIEW_ARGS="--accent rose-pine light '#d7827e'"   correct
 #   make palette-preview PREVIEW_ARGS="--accent rose-pine light \#d7827e"    correct
 #   make palette-preview PREVIEW_ARGS='--accent rose-pine light #d7827e'     hex GONE —
-#     your shell eats the outer single quotes, make then sees a bare `#` and drops the
-#     rest. The reflex answer is the one that fails.
+#     your shell eats the outer single quotes before make ever sees them, so the bare
+#     `#` lands in the recipe line unquoted and the SHELL drops the hex. The reflex
+#     answer — blaming make and quoting the whole value — is the one that fails.
 PREVIEW_SCRIPT := scripts/palette-preview.mjs
 PREVIEW_ARGS ?=
 

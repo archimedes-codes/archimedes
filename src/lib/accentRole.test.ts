@@ -36,6 +36,14 @@ import { describe, expect, it } from "vitest";
  * duplicate-hex combinations exist today, so one would need an 18-entry allow-list
  * on day one).
  *
+ * AND THE NEW ROLE IS UNGATED TOO, stated rather than left to be discovered: with
+ * the text role retired, the accent is understood as a FILL, and its contrast AS A
+ * FILL is gated by nothing in this suite — no assertion here compares the accent
+ * against a plane it is painted on. `scripts/palette-preview.mjs` is the tool that
+ * measures it (it renders the accent on both deciding planes and computes the two
+ * numbers); it is a harness to be LOOKED AT, not a gate, so a regression in
+ * accent-on-plane contrast lands red nowhere.
+ *
  * ---------------------------------------------------------------------------
  * THE TWO IDIOMS THIS FILE COPIES, and why they are not optional
  * ---------------------------------------------------------------------------
@@ -63,6 +71,25 @@ import { createSourceSweep } from "./sourceSweep";
 
 /** The utility whose text role is retired. Assembled from halves — see idiom (1). */
 const FORBIDDEN = "text-" + "accent";
+
+/**
+ * The three FILL utilities this gate deliberately does NOT gate, built from a
+ * prefix list plus a constructed tail for the SAME reason `FORBIDDEN` is
+ * constructed — idiom (1). The reason is not stylistic here: Tailwind v4 derives
+ * its sources from the CWD and scans every `.ts` under `src/`, THIS FILE INCLUDED,
+ * so a utility name spelled whole anywhere in it — in a `className`, in a string,
+ * or in a sentence of PROSE — is compiled into the SHIPPED stylesheet. A comment
+ * that spelled the three names to say "nothing uses these" would therefore be the
+ * one thing in the repo that uses them, and the sheet would ship three accent
+ * fills on the strength of the sentence denying them. Measured on the built sheet
+ * before the assertion in `it` 1 existed: all three utilities were present, from
+ * this file's prose alone, and all three are absent on `main`. `it` 1 asserts the
+ * names stay unspellable HERE, so the trap cannot reopen quietly.
+ */
+const ACCENT_TAIL = "accent";
+const UNGATED_FILL_UTILITIES = ["bg-", "border-", "ring-"].map(
+  (prefix) => prefix + ACCENT_TAIL,
+);
 
 /** See idiom (2). */
 const NODE_FS = "node:" + "fs";
@@ -306,10 +333,31 @@ describe("the accent role (--color-accent)", () => {
       // THIS file must not contain the name it gates on, or its own sweep cannot
       // pass and the gate needs a hole the size of the gate (`themeTokens.test.ts`
       // asserts the same about its own subject file, for the same reason).
+      const selfSource = readNamed("src/lib/accentRole.test.ts");
       expect(
-        namesAccentAsText(readNamed("src/lib/accentRole.test.ts")),
+        namesAccentAsText(selfSource),
         "this file must not contain the name it gates on, or its own sweep cannot pass",
       ).toBe(false);
+
+      // AND THE FILL NAMES MUST STAY UNSPELLABLE HERE — a different reader than this
+      // sweep, the same self-reference. Tailwind v4 scans every `.ts` under `src/`,
+      // this file included, and compiles any whole utility name it finds into the
+      // SHIPPED stylesheet, prose included. Spelling the three ungated fill
+      // utilities here to say they are unused would mint three accent fills in
+      // `dist/` from the sentence denying them, and would make a later `grep` for
+      // those names find a "consumer" that is this comment. Measured: all three were
+      // in the built sheet before this assertion existed, and all three are absent on
+      // `main`. See the comment on `UNGATED_FILL_UTILITIES`.
+      const spellableFills = UNGATED_FILL_UTILITIES.filter((name) =>
+        selfSource.includes(name),
+      );
+      expect(
+        spellableFills,
+        `this file spells ${spellableFills.join(", ")} whole — Tailwind's source scan ` +
+          `compiles it into the shipped stylesheet from this file's prose, which is the ` +
+          `silent drift this branch exists to close; build the name from a prefix and ` +
+          `the constructed ${ACCENT_TAIL} tail instead`,
+      ).toEqual([]);
 
       // THE BLIND SPOT, measured not assumed: the stripper cannot see a trailing
       // `// note`. That gap is only harmless while no trailing comment in the swept
@@ -341,9 +389,16 @@ describe("the accent role (--color-accent)", () => {
      * Zero consumer sites. Two exist on the base commit — a `className` entry in
      * `SubagentDelegatingCard.tsx`'s metadata parts and a `<span>` in
      * `SubagentDetailHost.tsx` — and retiring both is the change this fence is
-     * written around. `bg-accent` / `border-accent` / `ring-accent` are NOT gated:
-     * they have no consumers and no objection. And the sweep is the EXACT name, so
-     * `accent-primary` in `OnboardingWorkflowsStep.tsx` — the CSS `accent-color`
+     * written around. The three FILL utilities — the `bg-`, `border-` and `ring-`
+     * prefixes each carrying the tail assembled in `ACCENT_TAIL` — are NOT gated:
+     * they have no consumers and no objection. Their names are deliberately left
+     * unbuilt in this sentence, and that is the same idiom `FORBIDDEN` is built
+     * from for: Tailwind v4 scans this file as a source, so writing any one of the
+     * three whole HERE would compile that utility into the shipped sheet and make
+     * this very sentence the only thing in the repo that uses it — a "consumer" a
+     * later grep would find and read as evidence that accent fills are in use. The
+     * assertion above keeps that from reopening. And the sweep is the EXACT name,
+     * so `accent-primary` in `OnboardingWorkflowsStep.tsx` — the CSS `accent-color`
      * property, a different family that is not a token consumer — is not swept up. */
     const consumers = accentTextConsumersIn(files);
     expect(

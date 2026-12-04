@@ -32,12 +32,24 @@
  *      `dist/`, which IS ignored, so it perturbs nothing — verified by rebuilding with
  *      and without it and comparing bytes. Do not park a copy of `dist/` beside it.
  *      And NOTE, because it bit this file directly: Tailwind scans THIS script too, so
- *      any utility-looking string inside it — a comment or a CSS literal — ships in the
- *      app's stylesheet (measured: 4 utilities, 768 bytes, from one prose list of
- *      example class names and one collapsing-border property in the page's own CSS).
+ *      any utility name inside it that Tailwind can resolve — a comment or a CSS literal
+ *      included — ships in the app's stylesheet (measured: 4 utilities, 768 bytes, from
+ *      one prose list of example class names and one collapsing-border property in the
+ *      page's own CSS; re-measured today by injecting a probe name nothing else uses —
+ *      the `text-fuchsia-` prefix with a shade number that exists — which then appeared
+ *      as a real rule in the sheet, while the same prefix with an unresolvable shade
+ *      did not. That probe is why THIS sentence does not spell it: doing so would mint
+ *      it, which is the trap being described).
  *      E8 in miniature. Keep this file free of bare Tailwind utility names — including
  *      in the prose that warns about it, which is how this note had to be rewritten
- *      twice.
+ *      twice. MEASURED TODAY, because the claim needed checking: this file contributes
+ *      ZERO utilities the app does not already emit — deleting it from the tree and
+ *      rebuilding produces a BYTE-IDENTICAL sheet (177,534 bytes, 615 selectors, both
+ *      ways), i.e. every name it spells is already emitted from somewhere else. The
+ *      retired accent-as-text class is now assembled at runtime for that discipline
+ *      rather than for effect — see `RETIRED_TEXT_UTILITY` — and the claim that this
+ *      file was "the only thing keeping the utility in the sheet" is FALSE: the rule is
+ *      emitted by four comments under `src/styles/` and survives this file's removal.
  *  (c) VALUES ARE NOT ALL HEX. `--color-foreground` resolves to `oklch(…)`,
  *      `--color-foreground-subtle` to `oklab(… / 0.6)`, others to `color-mix(…)`. A
  *      naive hex parser calls those unresolvable; a parser that IGNORES alpha reported
@@ -54,7 +66,10 @@
  * `#` IN A HEX, WHEN YOU COME IN THROUGH MAKE: quote ONLY the hex
  * (`PREVIEW_ARGS="--accent rose-pine light '#d7827e'"`) or backslash-escape it
  * (`\#d7827e`). Outer single quotes are the one form that silently loses the value:
- * the shell eats them, make sees a bare `#`, and the rest of the line is gone.
+ * your shell eats them, make still passes the `#` through intact, and it is the
+ * SHELL that runs the recipe — which sees the hex unquoted — that treats the bare
+ * `#` as a comment and drops it. See the `PREVIEW_ARGS` note in the Makefile, which
+ * carries the same correction.
  *
  * No new dependency. Plain ESM, node builtins only.
  */
@@ -261,6 +276,26 @@ const esc = (s) =>
 const json = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
 
 /**
+ * The RETIRED text utility, assembled from halves so this file contributes no
+ * whole name for Tailwind's source scan to compile — the idiom
+ * `src/lib/accentRole.test.ts` uses for the name it gates on, and for the reason
+ * its header gives. The page below renders the PRE-FIX state, so the class has to
+ * appear on the graded labels; it appears at RUNTIME, in the generated HTML, and
+ * nowhere in this file's bytes.
+ *
+ * Stated honestly, because the obvious reason does not hold here and an inaccurate
+ * one becomes an argument later: this split does NOT remove the rule from the
+ * sheet. Measured — the sheet is byte-identical (177,534 bytes, 615 selectors)
+ * with this file present, with it rewritten as here, and with it deleted from the
+ * tree outright, because every utility name this file spells is already used by a
+ * real component. `.text-accent` is emitted by the four comments under
+ * `src/styles/` that record the role, and it stays emitted with this file gone. So
+ * the split is the discipline applied where it is free, not a fix; the harness
+ * still renders the "before" state correctly, which is what it is for.
+ */
+const RETIRED_TEXT_UTILITY = "text-" + "accent";
+
+/**
  * The two REAL ancestor chains, verbatim in their class strings.
  *
  * `data-probe` names each graded label for the in-page measurement, and
@@ -285,7 +320,7 @@ const markup = () => `
         <!-- THE GRADED LABEL. The real span's "hidden … sm:inline" is dropped: a
              responsive DISPLAY rule, with no bearing on ink or plane, that would make
              this probe measure a display:none element at a narrow viewport. -->
-        <span class="shrink-0 font-mono text-ui-xs text-accent" data-probe="label" data-role="sheet-header">thinking: high</span>
+        <span class="shrink-0 font-mono text-ui-xs ${RETIRED_TEXT_UTILITY}" data-probe="label" data-role="sheet-header">thinking: high</span>
       </div>
 
       <!-- SubagentDelegatingCard.tsx:494 — <div class="mt-1.5 … rounded-xl bg-composer p-1.5">.
@@ -303,7 +338,7 @@ const markup = () => `
               <!-- MutedCaption as="div" + the pushed className, exactly as metadataParts renders it. -->
               <span class="metadata flex min-w-0 items-center gap-1.5 truncate font-mono text-ui-xs text-foreground-subtlest">
                 <span class="flex shrink-0 items-center gap-1.5"><span class="text-foreground-subtle">claude-haiku</span></span>
-                <span class="flex shrink-0 items-center gap-1.5"><span class="opacity-50">&middot;</span><span class="text-accent" data-probe="label" data-role="directory-row">thinking: high</span></span>
+                <span class="flex shrink-0 items-center gap-1.5"><span class="opacity-50">&middot;</span><span class="${RETIRED_TEXT_UTILITY}" data-probe="label" data-role="directory-row">thinking: high</span></span>
                 <span class="flex shrink-0 items-center gap-1.5"><span class="opacity-50">&middot;</span><span class="text-foreground-subtle">12.4k tok</span></span>
               </span>
             </span>
@@ -646,12 +681,38 @@ ${PAGE_JS}
 const serve = (outPath) => {
   const root = DIST;
   const server = http.createServer((req, res) => {
-    const rel = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\/+/, "");
-    const target = path.resolve(root, rel === "" ? "palette-preview.html" : rel);
+    /* A malformed percent-escape (`/%zz`) makes decodeURIComponent THROW, and the
+     * file's own discipline is to refuse LOUDLY rather than crash: an uncaught
+     * exception here surfaces as a reset connection and, depending on the caller,
+     * can take the server down mid-session. Same for the read — `existsSync` and
+     * `readFileSync` are two calls, so anything that removes the file between them
+     * (a concurrent build wiping `dist/`) throws for the same reason. Both become a
+     * status code. */
+    let target;
+    try {
+      const rel = decodeURIComponent((req.url || "/").split("?")[0]).replace(/^\/+/, "");
+      target = path.resolve(root, rel === "" ? "palette-preview.html" : rel);
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" }).end("bad request: malformed percent-escape");
+      return;
+    }
     /* Confine to dist/. The sheet must be reachable at /assets/<hash>.css for the
      * page's own <link> to resolve, which is what makes the served page the same
-     * document as the file on disk. */
-    if (!target.startsWith(root + path.sep) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+     * document as the file on disk. The containment test is UNCHANGED and stays
+     * outside the try; only the `stat` is guarded, because the original read it
+     * after `existsSync` and a file removed in between (a concurrent build wiping
+     * `dist/`) threw. A file that cannot be statted is simply not there: 404. */
+    if (!target.startsWith(root + path.sep)) {
+      res.writeHead(404).end("not found");
+      return;
+    }
+    let stat;
+    try {
+      stat = fs.statSync(target);
+    } catch {
+      stat = null;
+    }
+    if (!stat || stat.isDirectory()) {
       res.writeHead(404).end("not found");
       return;
     }
@@ -660,8 +721,16 @@ const serve = (outPath) => {
       : target.endsWith(".html")
         ? "text/html; charset=utf-8"
         : "application/octet-stream";
+    let body;
+    try {
+      body = fs.readFileSync(target);
+    } catch (error) {
+      res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+      res.end(`cannot read ${path.relative(root, target)}: ${error.message}`);
+      return;
+    }
     res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
-    res.end(fs.readFileSync(target));
+    res.end(body);
   });
   server.listen(0, "127.0.0.1", () => {
     const { port } = server.address();
