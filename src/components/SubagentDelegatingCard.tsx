@@ -186,7 +186,7 @@ function SubagentRow({
     const formatted = formatThinkingIndicator(row.thinkingLevel);
     metadataParts.push({
       text: formatted ?? row.thinkingLevel,
-      className: "text-accent",
+      className: "text-foreground-subtle",
     });
   }
   if (tokens !== undefined && tokens > 0) {

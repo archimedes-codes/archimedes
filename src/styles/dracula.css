@@ -425,8 +425,17 @@
    * a `bg-menu` float, so it must read as raised above its own container.
    * Against the `#282a36` float it is 1.19. Its foreground is 6.33 here. */
   --color-secondary: #343746;
-  /* Purple. `text-accent` has one consumer and it was illegible under default dark
-   * at 1.07; Purple is 5.90 as text, so this palette fixes it by being itself. */
+  /* Purple. This is where the accent's retired text role was argued: `text-accent`
+   * had one consumer at the time and it was illegible under default dark at 1.07,
+   * and Purple is 5.90 as text, so this palette fixed the problem by being itself.
+   * ADR 0131 retired the role and that consumer with it — the count is zero, and the
+   * name stays spelled here as the record of what this hue was chosen against. It is
+   * kept for that record and for nothing else: a utility named inside a CSS comment
+   * contributes nothing to the build, because the shipped build takes no candidate from
+   * a `.css` file at all (the measurement is `src/styles/kanagawa.css`'s, and a build
+   * with all four such spellings neutralised is byte-identical; deleting this spelling
+   * changes nothing in `dist/`). What the token is for now: a FILL hue, declared in
+   * every reading. */
   --color-accent: #bd93f9;
   /* status — see departure 1: the syntax hues carry text, the Functional
    * palette carries fills, borders and focus. */
