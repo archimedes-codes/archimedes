@@ -431,6 +431,7 @@ function App() {
   const onboardingOpen = useOnboarding((s) => s.open);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
+  const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
   const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
   const returnToWorkspaceNonce = useAppMode((s) => s.returnToWorkspaceNonce);
   const mailAccountCount = useMail((s) => s.accounts.length);
@@ -530,14 +531,18 @@ function App() {
     // Mail-first launch impossible.
     if (!settingsLoaded || settings === null) return;
     launchModeApplied.current = true;
-    // Only ever move someone who has NOT chosen yet. `mode` starts at `"spaces"`,
-    // so this passes on a normal launch; if settings resolve after the person has
-    // already clicked into Mail, their click outranks the stored preference
-    // rather than being silently undone.
-    if (useAppMode.getState().mode !== "spaces") return;
+    // Only ever move someone who has NOT chosen yet — and the check is
+    // `modeChosen`, NOT `mode !== "spaces"`. `mode` BEGINS as `"spaces"`, so a
+    // Spaces click during the settings round trip leaves it unchanged and is
+    // invisible to a value test: the first version of this effect used
+    // `mode !== "spaces"` and silently undid exactly that click (Greptile's P2,
+    // reproduced red before this flag existed). `setMode` records the choice,
+    // `applyLaunchMode` does not, so a stored preference can never masquerade as
+    // one the person just made.
+    if (useAppMode.getState().modeChosen) return;
     const target = modeForLaunch(settings.primaryMode, settings.mailModeEnabled);
-    if (useAppMode.getState().mode !== target) setMode(target);
-  }, [settingsLoaded, settings, setMode]);
+    if (useAppMode.getState().mode !== target) applyLaunchMode(target);
+  }, [settingsLoaded, settings, applyLaunchMode]);
 
   // Turning Mail OFF while sitting in Mail moves you out of it.
   //
@@ -553,8 +558,10 @@ function App() {
       settings.primaryMode,
       settings.mailModeEnabled,
     );
-    if (next !== useAppMode.getState().mode) setMode(next);
-  }, [settings, setMode]);
+    // `applyLaunchMode`, not `setMode`: this move is the app cleaning up after a
+    // switch the person made in Settings, not a mode they navigated to.
+    if (next !== useAppMode.getState().mode) applyLaunchMode(next);
+  }, [settings, applyLaunchMode]);
 
   // The active **Session**'s `cwd` (= its **Space**'s folder), read through the
   // ONE module that owns that derivation — `ChatStream`'s `spacePath` (the

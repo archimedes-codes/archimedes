@@ -26,6 +26,29 @@ describe("useAppMode", () => {
     expect(useAppMode.getState().mode).toBe("spaces");
   });
 
+  it("setMode records a choice; applyLaunchMode does not", () => {
+    // The distinction the launch guard depends on. `mode` alone cannot tell
+    // "the user clicked Spaces" from "nobody clicked anything" — both read
+    // "spaces" — so the ACT of choosing is tracked separately.
+    expect(useAppMode.getState().modeChosen).toBe(false);
+
+    // The launch effect's path: moves the mode, records nothing, so a later
+    // guard still sees "not chosen".
+    useAppMode.getState().applyLaunchMode("mail");
+    expect(useAppMode.getState().mode).toBe("mail");
+    expect(useAppMode.getState().modeChosen).toBe(false);
+
+    // A deliberate navigation: records the choice.
+    useAppMode.getState().setMode("spaces");
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(useAppMode.getState().modeChosen).toBe(true);
+
+    // And it STAYS true — a choice made once must not decay back to "unchosen"
+    // by simply navigating again.
+    useAppMode.getState().setMode("mail");
+    expect(useAppMode.getState().modeChosen).toBe(true);
+  });
+
   it("sets and toggles mailSidecarOpen", () => {
     useAppMode.getState().setMailSidecarOpen(true);
     expect(useAppMode.getState().mailSidecarOpen).toBe(true);

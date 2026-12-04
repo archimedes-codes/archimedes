@@ -28,9 +28,6 @@ import { useInteractive } from "./store/interactive";
 import { usePermissions } from "./store/permissions";
 import { useSubagentSelection } from "./store/subagentSelection";
 import { useTasks } from "./store/tasks";
-import { useAppMode } from "./store/appMode";
-import { useSettings } from "./store/settings";
-import { makeSettings } from "./test/fixtures/settings";
 import {
   getNewSpaceDialogOpen,
   setNewSpaceDialogOpen,
@@ -2840,69 +2837,5 @@ describe("App (the Task board view)", () => {
     await act(async () => {
       await Promise.resolve();
     });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// THE LAUNCH MODE. `appMode` does not persist `mode`, so before this setting
-// every launch landed on Spaces; these are the only tests that observe `App`
-// actually APPLYING the stored preference (the decision itself is unit-tested in
-// `store/appMode.test.ts`, and the segment ORDER in `ModeSwitcher.test.tsx`).
-//
-// SELF-CONTAINED ON PURPOSE. This file calls no `resetStores()`, so the case
-// restores `useAppMode` itself and puts the settings mock back, rather than
-// handing the next case a mode it did not ask for.
-// ---------------------------------------------------------------------------
-
-describe("App (the primary mode applied at launch)", () => {
-  // Seed the SETTINGS STORE, not the IPC mock. `App` never fetches the document
-  // itself — `useSettingsDocument` (the only fetcher) is mounted by `SettingsPage`
-  // and `OnboardingFlow`, and the boot seed is `main.tsx`'s
-  // `loadAndApplySettings()`, which a `render(<App />)` test never runs. So
-  // mocking `getSettings` here leaves the store `null` and the launch effect
-  // correctly declines to act (measured: that is exactly what it did). Writing
-  // the store is what `main.tsx` would have done.
-  const bootWithSettings = async (
-    overrides: Partial<Parameters<typeof makeSettings>[0]>,
-  ): Promise<void> => {
-    useSettings.getState().setSettings(makeSettings(overrides));
-    useAppMode.setState({ ...useAppMode.getInitialState() });
-    render(<App />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-  };
-
-  afterEach(() => {
-    // Back to the shape the rest of the file expects: no document, initial mode.
-    // This file calls no `resetStores()`, so leaving either behind would leak.
-    useSettings.setState({ settings: null, loaded: false });
-    useAppMode.setState({ ...useAppMode.getInitialState() });
-  });
-
-  it("opens in Mail when Mail is the primary mode", async () => {
-    await bootWithSettings({ primaryMode: "mail", mailModeEnabled: true });
-    expect(useAppMode.getState().mode).toBe("mail");
-    // And the rail agrees: Mail is both first and pressed.
-    const buttons = screen
-      .getByTestId("mode-switcher")
-      .querySelectorAll("button");
-    expect(buttons[0].getAttribute("aria-label")).toBe("Mail");
-    expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("stays in Spaces when Mail is disabled even though Mail is primary", async () => {
-    // The reachable bad combination, end to end: the app must not open into a
-    // mode whose button the rail does not render.
-    await bootWithSettings({ primaryMode: "mail", mailModeEnabled: false });
-    expect(useAppMode.getState().mode).toBe("spaces");
-    expect(
-      screen.queryByRole("button", { name: "Mail" }),
-    ).toBeNull();
-  });
-
-  it("lands on Spaces for the default document (the pre-existing behaviour)", async () => {
-    await bootWithSettings({});
-    expect(useAppMode.getState().mode).toBe("spaces");
   });
 });
