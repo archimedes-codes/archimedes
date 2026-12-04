@@ -696,17 +696,17 @@
   --color-foreground-subtle: #5c5f77; /* Subtext 1: 5.53 on Base, 4.05 on the chrome band — recorded */
   --color-foreground-subtlest: #6c6f85; /* Subtext 0: 4.37 on Base, 3.20 on the chrome band — recorded */
   --color-foreground-inverse: #eff1f5; /* Base — the flavour's lightest */
-  /* accent — Mauve, the flavour's accent hue and its focus ring. 4.45 on the page,
-   * 4.79 on the Base plateau (it is also `--color-brand`/`--color-primary`, where
-   * Base ink on it reads 4.79), so unlike `default-dark`'s `#001d3d` (1.07 on that
-   * reading's page) the one
-   * `text-accent` consumer is legible here without a special case. */
+  /* brand / primary — Mauve, the flavour's accent hue and its focus ring. 4.45 on
+   * the page, 4.79 on the Base plateau (Base ink on it reads 4.79), so unlike
+   * `default-dark`'s `#001d3d` (1.07 on that reading's page) this pair carries ink
+   * as well as hue. These numbers grade THIS pair; `--color-accent` a few lines
+   * below is a different hue and is documented on its own declaration. */
   --color-brand: #8839ef;
   --color-primary: #8839ef;
   /* Base ink on a Latte accent too: Base on Mauve is 4.79 and Text on Mauve is
    * 1.47, so the "On Accent: Base" rule survives the flavour flip. */
   --color-primary-foreground: #eff1f5;
-  --color-accent: #dc8a78; /* Rosewater — see departure 2 in the header */
+  --color-accent: #209fb5; /* Sapphire — a LATTE syntax hue, published, declared by nothing else here. Was Rosewater #dc8a78, which the style guide documents as Cursor/Macros/color17 and whose General Usage table says "On Accent | Base" — a FILL, not an ink. Departure 2 stands unchanged: Lavender belongs to the thinking ramp, not the accent. */
   /* status — Latte's are DARK by design (it is a light flavour) and the style
    * guide names exactly one hue for each role, so the walls below are published
    * values against published values. Every number is the worst reading in its
