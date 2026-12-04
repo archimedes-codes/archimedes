@@ -171,7 +171,7 @@ export default function GeneralSection({
           </Select>
         }
       />
-      {/* Mail Mode's two controls (the bottom-left mode switcher).
+      {/* Mail Mode's two controls (the mode switcher at the top of the sidebar).
           `mailModeEnabled` is a VISIBILITY switch, not a disable: the account,
           its credentials and every synced message are untouched, and turning it
           back on restores the button exactly as it was. The description says so
@@ -180,7 +180,7 @@ export default function GeneralSection({
           mode, and a Space's linked-mail handoff all consult it. */}
       <SettingsRow
         label="Show Mail in the mode switcher"
-        description="Adds the Mail button to the switcher at the bottom of the sidebar. Accounts, messages and settings are untouched when this is off — it only hides the button, and turning it back on restores Mail exactly as it was."
+        description="Adds the Mail button to the mode switcher at the top of the sidebar. Accounts, messages and settings are untouched when this is off — it only hides the button, and turning it back on restores Mail exactly as it was."
         control={
           <Switch
             checked={settings.mailModeEnabled}

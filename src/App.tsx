@@ -736,7 +736,7 @@ function App() {
             </div>
             {/* No app control is here at all: the bar's only children are the logo
                 segment, the tabs and `WindowControls`. The Settings door lives in the
-                bottom-left mode switcher pill, and the pane collapse toggles are
+                top-of-sidebar mode switcher pill, and the pane collapse toggles are
                 retired entirely. */}
             <SpaceTabs />
           </>

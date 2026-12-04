@@ -58,3 +58,16 @@ The **Session list**'s command strip used to be a row of three commands (Skills,
 
 **What changes in tests.** The bottom-band geometry pins in `SpacesList.test.tsx` that previously asserted a standalone full-width `Settings` text row inside `SpacesList` are intentionally updated when the shared `ModeSwitcher` pill dock lands, while keeping the containment invariant (dock outside the scroller, permanently visible across modes and Settings).
 
+
+## Amendment (2026-12-04) — the pill dock moves to the TOP of the sidebar (same dock, same invariants)
+
+**AMENDED 2026-12-04 — POSITION only.** The unified pill dock is now the **first** child of `LeftSidebarShell`'s `aside`, so it renders directly under the `chrome-bar` (whose left segment is the `LEFT_PANE_WIDTH` logo cell and is a `data-tauri-drag-region`; the drag strip and the app icon live in `App`, ABOVE the `aside`). It is no longer the sidebar's footer.
+
+**This is NOT the alternative the 2026-12-03 amendment rejected, and the distinction matters.** That amendment rejected *splitting* navigation across two surfaces — "a top-of-sidebar mode switcher **and** a bottom-of-sidebar Settings row" — in favour of ONE unified dock. A single unified dock that happens to sit at the top is a different option, and it was never weighed. Nothing about the unification changes: still one dock, still `Spaces` | `Mail` | `Settings`, still ordered by **Primary mode** with Settings last.
+
+**Every structural invariant still holds, and two were re-verified rather than assumed:**
+- **No disappear-on-scroll defect.** Unchanged, because it was never about position. The dock is a SIBLING of the sidebar body and not a child of it, so it stays outside every mode's `overflow-y-auto` scroller wherever it sits in the column. Pinned by a new `LeftSidebarShell.test.tsx` case that asserts the sibling relationship explicitly, so a future refactor cannot move the dock INSIDE the body while still satisfying a mere "it is above the body" assertion.
+- **ADR 0038's `[data-window-control]` exemption still holds**, and it holds for a better reason than the one the previous amendment gave. It said the exemption was safe "because the dock stays at the bottom-left of the sidebar, nowhere near the top-right window controls" — a proximity argument, which this move weakens. The actual guarantee is structural and positional-agnostic: `WindowControls` is the only bearer of `[data-window-control]`, it lives in `chrome-bar`, and the dock lives in the `aside` below it, so no dock click is ever inside a window-control subtree. Verified by reading `WindowControls.tsx` rather than by the old distance claim.
+- **No `Back` button anywhere**, and the Settings gear's `aria-label`, `aria-pressed`, and `bg-caution` update cue are untouched.
+
+**What changes in code.** One JSX reorder in `LeftSidebarShell`. No component, prop, store, or setting changes; `ModeSwitcher` itself is untouched, which is why `ModeSwitcher.test.tsx` needed no edit — it asserts segment content and order, never position. Prose that said "bottom-left" / "bottom of the sidebar" was corrected in `GeneralSection` (including the **user-facing** Mail-toggle description), `types.ts`, `App.tsx`, and one test name. The two amendments above keep their original wording as the record of what was decided when.

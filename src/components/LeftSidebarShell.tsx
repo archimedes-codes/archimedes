@@ -34,7 +34,13 @@ export default function LeftSidebarShell({
       style={{ width: LEFT_PANE_WIDTH }}
       className="relative flex shrink-0 flex-col overflow-hidden bg-frame"
     >
-      <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+      {/* FIRST child, so the switcher sits directly under the chrome bar (the
+          drag region and app icon live in `App`, ABOVE this `aside`). Still a
+          SIBLING of the body div and never a child of it, which is what keeps it
+          outside every mode's `overflow-y-auto` scroller -- ADR 0095's
+          no-disappear-on-scroll guarantee, which the switcher's POSITION does not
+          affect and this ordering preserves. Pinned by
+          `LeftSidebarShell.test.tsx`. */}
       <ModeSwitcher
         mode={mode}
         currentView={currentView}
@@ -45,6 +51,7 @@ export default function LeftSidebarShell({
         onSelectMail={onSelectMail}
         onToggleSettings={onToggleSettings}
       />
+      <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </aside>
   );
 }

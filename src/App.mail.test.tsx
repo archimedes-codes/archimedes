@@ -174,7 +174,7 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
   // inherited from a fallback.
   const bootWithMail = () => bootWithSettings({ mailModeEnabled: true });
 
-  it("switches between Spaces and Mail via the bottom-left pill dock while keeping the Spaces state intact", async () => {
+  it("switches between Spaces and Mail via the pill dock at the top of the sidebar while keeping the Spaces state intact", async () => {
     await bootWithMail();
 
     act(() => {

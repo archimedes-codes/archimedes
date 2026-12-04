@@ -1603,7 +1603,7 @@ export interface AppSettings {
   /** Seconds between an attention trigger and the alert (default 15). Read at arm time: changing it does not re-time a countdown already running. */
   attentionAlertDelaySecs: number;
   /**
-   * Whether the **Mail** segment is offered in the bottom-left mode switcher.
+   * Whether the **Mail** segment is offered in the mode switcher at the top of the sidebar.
    * ON by default (`default = "default_true"`), so a `settings.json` written
    * before this key existed keeps showing the button the person is already
    * using — Mail Mode shipped in this release, and a plain `#[serde(default)]`
