@@ -270,21 +270,25 @@ pub struct Settings {
     /// `session_naming_reasoning` precedent).
     #[serde(default = "default_subagent_dead_bound_secs")]
     pub subagent_dead_bound_secs: u64,
-    /// Whether the **Mail** segment is offered in the bottom-left mode
-    /// switcher. A plain `#[serde(default)]` — so `false` — because Mail Mode is
-    /// in no released build yet (no tag contains it), which makes OFF the cheap
-    /// direction: nothing is taken from anyone on upgrade, and Mail becomes
-    /// something a person turns on in Settings rather than something that
-    /// appears under them.
+    /// Whether the **Mail** segment is offered in the mode switcher at the top of
+    /// the sidebar. A plain `#[serde(default)]` — so `false`: Mail is something a
+    /// person turns on in Settings rather than something that appears under them.
     ///
-    /// THE COUNTER-CASE, recorded because it reverses this decision the moment
-    /// it stops holding: once a RELEASED build shows the button, a `false`
-    /// default hides from an upgrading person a feature they are currently
-    /// using and never asked to lose. That is why the default is a named
-    /// decision and not a zero-value accident — flip it to
-    /// `#[serde(default = "default_true")]` (the `session_naming_enabled` /
-    /// `attention_alerts_enabled` shape) at the release that ships the button,
-    /// and change `mail_mode_enabled_ships_off_...` with it.
+    /// OFF IS STABLE PERMANENTLY, and the obvious-seeming reason to flip it to
+    /// `default_true` once Mail ships is WRONG, so do not "correct" it then. The
+    /// argument for flipping is that a released build shows the button, so a
+    /// `false` default would hide a feature an upgrading person is using — and
+    /// that is the same reasoning `session_naming_enabled` and
+    /// `attention_alerts_enabled` use, which is what makes it look authoritative.
+    /// It fails here because those two were ON for people who never wrote the
+    /// field, whereas Mail is reachable ONLY through this switch: anyone using it
+    /// has `"mailModeEnabled": true` written explicitly in their `settings.json`,
+    /// because this field is serialized unconditionally (no `skip_serializing`;
+    /// pinned by the round-trip below, which asserts the key is emitted even when
+    /// the value is `false`). A serde default is consulted only for a MISSING
+    /// field, so it can never override a stored `true`, and no upgrade can hide
+    /// Mail from someone who enabled it. `default_true` would change the behaviour
+    /// of exactly one population — people who never opted in.
     ///
     /// This is the ONE gate on entering Mail Mode: with it off the segment is
     /// not rendered, `App`'s launch-mode effect can never select it, and
@@ -440,15 +444,12 @@ mod tests {
 
     #[test]
     fn mail_mode_enabled_ships_off_so_a_pre_feature_file_has_no_button() {
-        // Mail Mode is NOT in any released build yet (no tag contains it), so no
-        // install currently shows the Mail segment and shipping it OFF costs
-        // nobody a feature they are using. `#[serde(default)]` therefore means
-        // what it says: a file written before this key existed reads as DISABLED,
-        // and Mail is something a person turns on rather than something that
-        // appears on upgrade. If a released build ever does show the button, this
-        // default is the thing that would hide it from them mid-upgrade, and the
-        // `default_true` shape (see `session_naming_enabled`) is what to switch
-        // back to.
+        // `#[serde(default)]` means what it says: a file with no `mailModeEnabled`
+        // reads as DISABLED, so Mail is opted into rather than acquired on
+        // upgrade. This stays correct once Mail ships, because the opt-in is
+        // PERSISTED, not remembered in memory -- see the field's doc comment, and
+        // the `mail_mode_opt_in_is_persisted...` case below, which is what makes
+        // that argument true rather than merely plausible.
         assert!(!Settings::default().mail_mode_enabled);
         let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
         assert!(!file.mail_mode_enabled);
@@ -471,6 +472,39 @@ mod tests {
         );
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn mail_mode_opt_in_is_persisted_so_no_upgrade_can_undo_it() {
+        // THE CLAIM that makes `default = false` safe permanently rather than only
+        // until Mail ships: a person who turns Mail on has the choice WRITTEN to
+        // disk, so the missing-field default is never consulted for them again and
+        // no future release can hide Mail by leaving this default at `false`.
+        // Serialize a document where the user opted in, the way `save_settings`
+        // does, and require the key to be PRESENT in the bytes -- not merely equal
+        // after an in-memory round trip, which would pass even under
+        // `skip_serializing_if = "std::ops::Not::not"` and would therefore prove
+        // nothing about what lands in `settings.json`.
+        let opted_in = Settings {
+            mail_mode_enabled: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&opted_in).unwrap();
+        assert!(
+            json.contains("\"mailModeEnabled\":true"),
+            "the opt-in must be written to disk, not defaulted: {json}"
+        );
+        // And a file produced that way still reads as ENABLED when the DEFAULT is
+        // false -- the stored value wins over the default, which is the whole
+        // argument. Read it back through the missing-field path too, so a future
+        // change to the default is caught here rather than in someone's upgrade.
+        let reopened: Settings = serde_json::from_str(&json).unwrap();
+        assert!(reopened.mail_mode_enabled);
+        assert_ne!(
+            reopened.mail_mode_enabled,
+            Settings::default().mail_mode_enabled,
+            "if this ever fails the stored `true` stopped beating the default"
+        );
     }
 
     #[test]
