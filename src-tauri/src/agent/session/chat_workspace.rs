@@ -11,12 +11,11 @@
 //! question "where is the Chat workspace, and is it created?" has one home — the
 //! [`crate::mail::workspace`] module is Mail's equivalent of it.
 //!
-//! # DESIGN (NOT YET IMPLEMENTED): `chat_workspace_cwd_keys`
+//! # The two spellings, and why a filter needs both
 //!
-//! Task 7's tenant filter needs to answer "is this stored Session row's `cwd` the
-//! Chat workspace?" WITHOUT creating anything, and it needs BOTH spellings. When
-//! that lands it must be a **non-creating** variant, mirroring Mail's
-//! [`crate::mail::workspace::WorkspaceCwdKeys`] two-spelling rule verbatim:
+//! [`chat_workspace_cwd_keys`] answers "is this stored Session row's `cwd` the Chat
+//! workspace?" WITHOUT creating anything, and it returns BOTH spellings, mirroring
+//! [`crate::mail::workspace::WorkspaceCwdKeys`]'s rule:
 //!
 //! * **canonical** — what `Db::record_session` actually stores, because
 //!   [`ensure_chat_workspace`] canonicalizes before the row is written. This is
@@ -28,7 +27,7 @@
 //!   only the canonical form hides nothing in exactly the window where hiding
 //!   matters (an unhidden Chat Session is a resumable Chat Session).
 //!
-//! Two constraints the Mail original states and this design inherits:
+//! Two constraints the Mail original states and this module inherits:
 //!   * it MUST NOT create the directory — a read path (a list filter, a recency
 //!     read) must not have the side effect of materializing a workspace;
 //!   * it returns `None` when the workspace cannot be canonicalized, and a
@@ -88,6 +87,45 @@ pub(crate) fn ensure_chat_workspace(app_data_dir: &Path) -> Result<PathBuf, Sess
     })
 }
 
+/// Both spellings a Chat row's `cwd` can carry, or `None` when the workspace does
+/// not resolve on disk — the tenant filter's `cwd_keys`, and the Chat mirror of
+/// [`crate::mail::workspace::MailService::mail_workspace_cwd_keys`].
+///
+/// NON-CREATING, deliberately: this is called from `list_sessions` and from the
+/// recency read, both of which run on the boot path, and a read path that
+/// materialized `chat-workspace/` would be creating a directory as a side effect of
+/// asking where it is. That is also why the canonical half is a bare
+/// `canonicalize` and not [`ensure_chat_workspace`].
+///
+/// `None` means **"no Chat Session was ever started here"**, not "exclude
+/// everything": the start path CREATES the directory, so an absent workspace cannot
+/// be any row's `cwd`. Both callers therefore hand it to `TenantFilter::cwd_keys`
+/// unchanged, where `None` (like `Some(vec![])`) excludes nobody — a filter that
+/// read an unreadable workspace as "hide it all" would empty the Spaces sidebar.
+///
+/// The `Vec` is the shape `TenantFilter::cwd_keys` takes, and both spellings go in
+/// it: the canonical one is what `ensure_chat_workspace` → `Db::record_session`
+/// stores, the raw one is the backstop for a row written between `create_dir_all`
+/// and `canonicalize`. Matching is the `cwd_matches` path-equality rule — the
+/// caller compares, and never canonicalizes the row's own `cwd`.
+pub(crate) fn chat_workspace_cwd_keys(app_data_dir: &Path) -> Option<Vec<String>> {
+    let canonical = std::fs::canonicalize(chat_workspace_dir(app_data_dir)).ok()?;
+    let raw = chat_workspace_dir(app_data_dir);
+    // Both spellings, canonical FIRST (the one a well-behaved row carries). A
+    // spelling that is not UTF-8 cannot be stored in a `sessions.cwd` TEXT column
+    // by `record_session` in the first place, so skipping one is not a hole.
+    let mut keys = Vec::with_capacity(2);
+    for path in [&canonical, raw.as_path()] {
+        if let Some(key) = path.to_str() {
+            let key = key.to_string();
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +177,79 @@ mod tests {
             ensure_chat_workspace(app_data.path()).expect("second call succeeds"),
             workspace,
             "a second call is the same canonical path, not a second directory"
+        );
+    }
+
+    #[test]
+    fn chat_workspace_cwd_keys_does_not_create_the_directory() {
+        let app_data = ScratchDir::in_env_temp("chat-session-", "appdata");
+        let configured = chat_workspace_dir(app_data.path());
+        assert!(
+            !configured.exists(),
+            "the fixture must start in the fresh-install state, or the absence the \
+             assertion below reads is not this function's doing"
+        );
+
+        // A fresh install has never started a Chat Session, so the workspace does
+        // not exist and there is nothing to exclude: `None`, the "no Chat Session
+        // was ever started here" spelling — NOT an empty key list a caller could
+        // misread as "hide everything".
+        assert_eq!(
+            chat_workspace_cwd_keys(app_data.path()),
+            None,
+            "an uncreated workspace answers None"
+        );
+
+        assert!(
+            !configured.exists(),
+            "a LIST filter calls this on the boot path; if asking where the workspace \
+             is created it, every boot would materialize `chat-workspace/`"
+        );
+
+        // And once it DOES exist, the same call reports it without changing it.
+        std::fs::create_dir_all(&configured).unwrap();
+        let keys = chat_workspace_cwd_keys(app_data.path()).expect("the workspace resolves");
+        assert!(!keys.is_empty());
+        assert!(
+            configured.is_dir(),
+            "creating it is `ensure_chat_workspace`'s job, and it was already a directory here"
+        );
+    }
+
+    #[test]
+    fn chat_workspace_cwd_keys_includes_the_canonical_and_the_raw_spelling() {
+        let app_data = ScratchDir::in_env_temp("chat-session-", "appdata");
+        let configured = chat_workspace_dir(app_data.path());
+        let canonical = ensure_chat_workspace(app_data.path()).expect("workspace created");
+
+        let keys = chat_workspace_cwd_keys(app_data.path()).expect("the workspace resolves");
+        assert!(
+            keys.iter().any(|k| k == configured.to_str().unwrap()),
+            "the RAW configured spelling must be a key — it is the backstop for a row \
+             written between `create_dir_all` and `canonicalize`: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|k| k == canonical.to_str().unwrap()),
+            "the CANONICAL spelling must be a key — it is what `record_session` \
+             stores for every well-behaved row: {keys:?}"
+        );
+        assert!(
+            keys.len() <= 2,
+            "two spellings at most, one per spelling: {keys:?}"
+        );
+        // The canonical one comes FIRST: it is the spelling a well-behaved row
+        // carries, so it is the one a reader comparing the list expects to see first.
+        assert_eq!(
+            keys[0],
+            canonical.to_str().unwrap(),
+            "canonical first: {keys:?}"
+        );
+        // PATH EQUALITY, never a prefix: a Space whose path merely starts with the
+        // workspace's spelling is a different directory (the `cwd_matches` rule).
+        let sub = canonical.join("subdir");
+        assert!(
+            !keys.iter().any(|k| Path::new(k) == sub.as_path()),
+            "a directory INSIDE the workspace is not the workspace: {keys:?}"
         );
     }
 }

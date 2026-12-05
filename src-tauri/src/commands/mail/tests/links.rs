@@ -225,13 +225,14 @@ async fn mail_open_space_session_starts_coding_session_records_handoff_and_escap
         .into_iter()
         .map(|s| s.session_id)
         .collect();
-    let excl = env.mail.mail_sidecar_session_ids().unwrap();
-    let recency: HashSet<_> =
-        session_recency_rows_filtered(&env.db, &excl, Some(env.mail.as_ref()))
-            .unwrap()
-            .into_iter()
-            .map(|r| r.session_id)
-            .collect();
+    // No Chat tenant is wired on this fixture's manager, so the chat workspace
+    // resolves to `None` and the Chat filter excludes nobody (it does not empty the
+    // list — the fail-OPEN spelling `TenantFilter::cwd_keys` documents).
+    let recency: HashSet<_> = session_recency_rows_filtered(&env.db, Some(env.mail.as_ref()), None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
     assert!(listed.contains(&res.session.session_id) && recency.contains(&res.session.session_id));
     let _ = env.sm.close_session(&res.session.session_id).await;
 }

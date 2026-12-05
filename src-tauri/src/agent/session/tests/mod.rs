@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 // mirror child AND a subject child at once). They build their own
 // `SessionManager` because `router.rs`'s `manager_seeded` is private to that
 // module's inline test block.
+mod chat_isolation;
 mod file_policy;
 mod parent_link;
 mod read_confinement;

@@ -53,7 +53,7 @@ use crate::agent::worker::client::WorkerInboundEvent;
 use crate::agent::worker::manager::WorkerManager;
 use crate::agent::worker::protocol::{StartEnv, StartMode};
 use crate::config::{load_settings, write_settings};
-use crate::storage::Db;
+use crate::storage::{apply_tenant_exclusions_by_cwd, Db, TenantFilter};
 use crate::types::{ContextUsage, SessionInfo};
 
 // The session-naming pass (the `agent_end` hook): the primitives AND the
@@ -925,6 +925,20 @@ impl SessionManager {
     /// Late-wire the desktop's [`crate::mail::MailService`] onto this manager.
     pub fn attach_mail_service(&self, mail: Arc<crate::mail::MailService>) {
         let _ = self.mail_service.set(mail);
+    }
+
+    /// Late-wire the app data dir the Chat tenant joins `chat-workspace/` onto
+    /// (ADR 0133).
+    ///
+    /// The `&self` mirror of `SessionManagerBuilder::with_chat_workspace`, and it
+    /// exists for the same reason [`Self::attach_mail_service`] does: the builder
+    /// cannot set a catalog, so a fixture that needs a model catalog builds the
+    /// manager through [`Self::new`] and late-wires everything else — and
+    /// `chat_app_data_dir` is a private field those fixtures cannot reach.
+    /// Production goes through the builder (`lib.rs`); this is the second door, not
+    /// a second owner.
+    pub fn attach_chat_workspace(&self, app_data_dir: PathBuf) {
+        let _ = self.chat_app_data_dir.set(app_data_dir);
     }
 
     // ── The per-session state accessors (finding 13's lock discipline) ─────
@@ -1832,31 +1846,49 @@ impl SessionManager {
         // two commands sit in different files and speak different wires, and the
         // error type is chosen by the WIRE, not by the file (ADR 0063).
         let mail_service = self.mail_service.get().cloned();
+        let chat_app_data = self.chat_app_data_dir();
         let rows = tauri::async_runtime::spawn_blocking(move || {
             let mut rows = db.list_sessions(include_archived)?;
-            let task_assistant_ids = db.task_assistant_session_ids().unwrap_or_default();
-            if !task_assistant_ids.is_empty() {
-                rows.retain(|r| !task_assistant_ids.contains(&r.id));
-            }
+            // ONE filter per narrowed tenant, and each tenant's filter carries TWO
+            // independent markers. The id list is the primary one — it is what
+            // `record_mail_session` / `record_chat_session` writes. The `cwd` test is
+            // the backstop for the window in which that record does not exist: a
+            // crash between `establish_worker_session` (which has already written the
+            // `sessions` row) and the marker write leaves a narrowed Session with NO
+            // marker row, and a narrowed Session visible in the sidebar is one that
+            // can be resumed with the full coding toolset. The `cwd` is set by the
+            // start path itself, so it is present in exactly that window. BOTH run,
+            // and that is why `TenantFilter` has two fields rather than one.
+            //
+            // The Task Assistant filter has `cwd_keys: None` because the tenant has
+            // no private directory — it runs IN a real Space, so excluding by `cwd`
+            // there would hide the user's own work.
+            let mut filters = vec![TenantFilter {
+                session_ids: db.task_assistant_session_ids().unwrap_or_default(),
+                cwd_keys: None,
+            }];
             if let Some(mail) = mail_service {
-                // TWO independent filters, and BOTH run. The id list is the
-                // primary one — it is what `record_mail_session` writes. The
-                // `cwd` test is the backstop for the window in which that record
-                // does not exist: a crash between `establish_worker_session` (which
-                // has already written the `sessions` row) and `record_mail_session`
-                // leaves a Mail Session with NO `mail_sidecar` row, and a Mail
-                // Session visible in the sidebar is a Mail Session that can be
-                // resumed with the full coding toolset. The `cwd` is set by the
-                // start path itself, so it is present in exactly that window.
-                let sidecar_ids = mail.mail_sidecar_session_ids().unwrap_or_default();
-                let workspace_keys = mail.mail_workspace_cwd_keys();
-                rows.retain(|r| {
-                    !sidecar_ids.contains(&r.id)
-                        && !workspace_keys
-                            .as_ref()
-                            .is_some_and(|keys| keys.matches(&r.cwd))
+                // Both spellings of the mail workspace, from the module that OWNS
+                // them (`mail::workspace`), in the `Vec<String>` form the filter
+                // takes. A `None` — the workspace does not resolve on disk — means "no
+                // Mail Session was ever started here", and the filter excludes nobody.
+                filters.push(TenantFilter {
+                    session_ids: mail.mail_sidecar_session_ids().unwrap_or_default(),
+                    cwd_keys: mail.mail_workspace_cwd_key_list(),
                 });
             }
+            if let Some(app_data) = chat_app_data.as_deref() {
+                filters.push(TenantFilter {
+                    session_ids: db.chat_session_ids().unwrap_or_default(),
+                    cwd_keys: chat_workspace::chat_workspace_cwd_keys(app_data),
+                });
+            }
+            apply_tenant_exclusions_by_cwd(
+                &mut rows,
+                &filters,
+                |row| row.id.as_str(),
+                |row| row.cwd.as_str(),
+            );
             Ok::<_, crate::storage::DbError>(rows)
         })
         .await
@@ -1973,7 +2005,8 @@ impl SessionManager {
     /// Returns [`SessionError::NotResumable`] when the stored row is
     /// missing (the UI shows the history-only banner instead).
     ///
-    /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`].
+    /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`],
+    /// and its siblings for the Task Assistant and Chat tenants.
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -1988,6 +2021,7 @@ impl SessionManager {
         })?;
         self.assert_not_mail_session(session_id).await?;
         self.assert_not_task_assistant_session(session_id).await?;
+        self.assert_not_chat_session(session_id).await?;
         self.resume_native_session(session_id, cwd, sink).await
     }
 

@@ -27,7 +27,7 @@
 //! `commands/chat.rs` (part B) reaches these methods through the managed
 //! `SessionManager` like every other command does.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::agent::errors::SessionError;
@@ -36,7 +36,7 @@ use crate::agent::policy::{AccessPolicy, FilePolicy};
 use crate::config::load_settings;
 use crate::types::SessionInfo;
 
-use super::chat_workspace::ensure_chat_workspace;
+use super::chat_workspace::{chat_workspace_cwd_keys, ensure_chat_workspace};
 use super::{SessionManager, SessionStartOverrides};
 
 /// Exact tool allowlist for Chat Sessions.
@@ -186,6 +186,24 @@ impl SessionManager {
         self.chat_app_data_dir.get().cloned()
     }
 
+    /// The Chat workspace's two `cwd` spellings, for a
+    /// [`crate::storage::TenantFilter::cwd_keys`] built OUTSIDE `agent/session/`.
+    ///
+    /// `chat_workspace_cwd_keys` is a private sibling of this module, so the two
+    /// list filters — `SessionManager::list_sessions` (which is inside, and calls the
+    /// function directly) and `commands/history.rs::session_recency_rows_filtered`
+    /// (which is not) — need one door, and this is it. `pub(crate)` for the same
+    /// reason [`Self::chat_app_data_dir`] is: the app resolves the data directory
+    /// exactly once and nothing else may.
+    ///
+    /// `None` means the same thing it means in
+    /// [`super::chat_workspace::chat_workspace_cwd_keys`]: no Chat Session was ever
+    /// started here, so the filter excludes NOBODY — never "exclude everything".
+    pub(crate) fn chat_workspace_cwd_keys(&self) -> Option<Vec<String>> {
+        let app_data = self.chat_app_data_dir()?;
+        super::chat_workspace::chat_workspace_cwd_keys(&app_data)
+    }
+
     /// Starts a fresh Chat Session in `<app_data_dir>/chat-workspace/`.
     ///
     /// The four narrowing overrides are the tenant, and each one closes a
@@ -237,7 +255,8 @@ impl SessionManager {
         // The marker write happens AFTER the Worker exists, for the reason
         // `mail_session.rs` states: the marker is what hides the session, and a
         // session with no marker row is a session the filters must still catch by
-        // its `cwd` (Task 7's filter carries that backstop). It is blocking SQLite
+        // its `cwd` (the tenant filter's `cwd_keys` backstop carries it, on both the
+        // list and the recency side). It is blocking SQLite
         // on a tokio worker, so it takes the pool.
         let session_id = info.session_id.clone();
         tauri::async_runtime::spawn_blocking(move || -> Result<(), SessionError> {
@@ -314,22 +333,46 @@ impl SessionManager {
 
     /// Refuse to resume a CODING Session through the Chat resume path.
     ///
-    /// Unlike Mail's guard, this one accepts ONE marker (the `chat_sessions` row)
-    /// and no `cwd` backstop: the reciprocal direction (the coding resume refusing
-    /// a Chat id, and the `cwd` backstop for a Chat session whose marker write
-    /// never landed) belongs to the coding path and Task 7's tenant filter, and
-    /// neither exists yet. The window this leaves is narrow and it is the crash
-    /// window only — a Chat Session started but never recorded — and it costs a
-    /// Chat resume, not a person's Session.
+    /// TWO markers, and EITHER one is enough: the `chat_sessions` row, or a stored
+    /// row whose `cwd` IS the chat workspace. The reciprocal guard on the coding path
+    /// (`isolation.rs::assert_not_chat_session`) reads the same pair, and it has to —
+    /// the marker is written AFTER the Worker session exists, so a crash between
+    /// `establish_worker_session` and `record_chat_session` leaves a genuine Chat
+    /// Session with no row. Read from this side, that row is a Chat session that must
+    /// STILL resume as Chat: resuming it through the coding path instead would hand it
+    /// `bash`, `write`, `edit` and `codemode` and register `chat-workspace/` — the
+    /// directory its `Sandboxed` reads were confined TO — as a Space.
+    ///
+    /// A row carrying NEITHER marker is refused, which is what keeps this from
+    /// degenerating into "resume anything in the chat area". This is Mail's
+    /// two-marker rule (`mail_session.rs`), not a narrower one.
     async fn assert_is_chat_session(&self, session_id: &str) -> Result<(), SessionError> {
         let db = self.driver.db.clone().ok_or_else(|| {
             SessionError::Io("a Chat session requires an attached database".to_string())
         })?;
+        // Resolved on the pool with the reads: the key lookup is a `canonicalize`.
+        let app_data = self.chat_app_data_dir();
         let id = session_id.to_string();
         let recorded = tauri::async_runtime::spawn_blocking(move || {
-            db.chat_session_ids()
-                .map(|ids| ids.contains(&id))
-                .map_err(|e| SessionError::Io(format!("read chat sessions: {e}")))
+            let ids = db
+                .chat_session_ids()
+                .map_err(|e| SessionError::Io(format!("read chat sessions: {e}")))?;
+            if ids.contains(&id) {
+                return Ok(true);
+            }
+            // The backstop: the `cwd` the START path wrote, present in exactly the
+            // window the marker is missing. A missing row is not an error here — no
+            // row means no tenant evidence at all, and the caller refuses that.
+            let Some(row) = db
+                .session(&id)
+                .map_err(|e| SessionError::Io(format!("read session row: {e}")))?
+            else {
+                return Ok(false);
+            };
+            let Some(keys) = app_data.as_deref().and_then(chat_workspace_cwd_keys) else {
+                return Ok(false);
+            };
+            Ok(keys.iter().any(|key| Path::new(key) == Path::new(&row.cwd)))
         })
         .await
         .map_err(|join| SessionError::Io(join.to_string()))??;
@@ -659,10 +702,14 @@ mod tests {
             "`shell` stays the USER'S setting — the allowlist already has no shell tool"
         );
 
-        // NOTE (Task 7): this test deliberately does NOT assert that
-        // `list_sessions(true)` excludes the id. That filter — `chat_session_ids()`
-        // and the `cwd` backstop wired into `list_sessions` — is Task 7's, and it
-        // does not exist at this commit.
+        // WHY this test does NOT assert that `list_sessions(true)` excludes the id:
+        // the filter lives on the `SessionManager` and the fixture here builds one
+        // without a model catalog, so the parity assertion belongs to the command
+        // fixtures that DO wire one — `commands/chat.rs`'s
+        // `chat_lifecycle_and_recency_filtering_parity` (both reads) and
+        // `chat_workspace_cwd_hides_a_session_whose_marker_was_never_written` (the
+        // `cwd` backstop). Duplicating it here would test the same filter through a
+        // manager that cannot start one of the two tenants it compares.
         let _ = env.manager.close_session(&info.session_id).await;
     }
 
