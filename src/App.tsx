@@ -472,6 +472,19 @@ function App() {
    *  ENABLED sees the segment appear when settings land rather than at frame zero.
    *  If the two ever move apart again, `fixtures.test.ts` reddens. */
   const mailEnabled = settings?.mailModeEnabled ?? false;
+  /** Whether the Chat segment exists at all. `true` while settings are still
+   *  loading, because the rule the line above states is "the fallback AGREES
+   *  with the backend's shipped default" — not "the fallback is `false`". Chat's
+   *  default is the opposite of Mail's (`default = "default_true"`, since Chat
+   *  needs no credentials), so mirroring the DISCIPLINE means `?? true` here, and
+   *  the asymmetry is pinned on both sides: `chat_enabled` in `settings_types.rs`
+   *  and the `expect(settings.chatEnabled).toBe(true)` in `fixtures.test.ts`.
+   *  The accepted cost is that same mirror image: an install that has explicitly
+   *  switched Chat OFF sees the segment for the boot window and then loses it,
+   *  exactly the window the Mail cases measure — Spaces stays rendered and
+   *  enabled throughout, and the disable-resets-mode effect below moves anyone who
+   *  walked in out as soon as settings land. */
+  const chatEnabled = settings?.chatEnabled ?? true;
   const spacesCount = useSessions((s) => s.spaces.length);
   const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
   const hasSelectedSubagent = useSubagents((s) =>
@@ -558,7 +571,11 @@ function App() {
     // `applyLaunchMode` does not, so a stored preference can never masquerade as
     // one the person just made.
     if (useAppMode.getState().modeChosen) return;
-    const target = modeForLaunch(settings.primaryMode, settings.mailModeEnabled);
+    const target = modeForLaunch(
+      settings.primaryMode,
+      settings.mailModeEnabled,
+      settings.chatEnabled,
+    );
     if (useAppMode.getState().mode !== target) applyLaunchMode(target);
   }, [settingsLoaded, settings, applyLaunchMode]);
 
@@ -575,6 +592,7 @@ function App() {
       useAppMode.getState().mode,
       settings.primaryMode,
       settings.mailModeEnabled,
+      settings.chatEnabled,
     );
     // `applyLaunchMode`, not `setMode`: this move is the app cleaning up after a
     // switch the person made in Settings, not a mode they navigated to.
@@ -821,6 +839,7 @@ function App() {
             currentView={view}
             primaryMode={primaryMode}
             mailEnabled={mailEnabled}
+            chatEnabled={chatEnabled}
             unreadMailCount={unreadMailCount}
             onSelectSpaces={() => {
               setMode("spaces");
@@ -830,6 +849,7 @@ function App() {
               setMode("mail");
               if (view === "settings") setView("workspace");
             }}
+            onSelectChat={() => setMode("chat")}
             onToggleSettings={() =>
               setView((current) =>
                 current === "settings" ? "workspace" : "settings",
