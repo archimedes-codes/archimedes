@@ -194,9 +194,9 @@ describe("attention arm/disarm (the ADR 0039 IPC boundary)", () => {
     mockedInvoke.mockReset();
   });
 
-  it("invokes `attention_arm` with the `delaySecs`/`title`/`body`/`clickToken` argument keys", async () => {
+  it("invokes `attention_arm` with the `delaySecs`/`title`/`body`/`clickToken`/`sound` argument keys", async () => {
     mockedInvoke.mockResolvedValue(undefined);
-    await attentionArm(15, "Archimedes", "b", "tok");
+    await attentionArm(15, "Archimedes", "b", "tok", "pop");
     // Same trap as `list_space_listing` above: Tauri maps the camelCase arg KEY
     // to the snake_case Rust parameter (`delaySecs` here → `delay_secs`,
     // `clickToken` → `click_token`, both in
@@ -207,6 +207,7 @@ describe("attention arm/disarm (the ADR 0039 IPC boundary)", () => {
       title: "Archimedes",
       body: "b",
       clickToken: "tok",
+      sound: "pop",
     });
   });
 
@@ -215,12 +216,38 @@ describe("attention arm/disarm (the ADR 0039 IPC boundary)", () => {
     // `min`-capped, never defaulted — so a falsy-guarded wrapper (`delaySecs ||
     // undefined`) would turn the shortest possible alert into no alert.
     mockedInvoke.mockResolvedValue(undefined);
-    await attentionArm(0, "Archimedes", "b", "tok");
+    await attentionArm(0, "Archimedes", "b", "tok", "pop");
     expect(mockedInvoke).toHaveBeenCalledWith("attention_arm", {
       delaySecs: 0,
       title: "Archimedes",
       body: "b",
       clickToken: "tok",
+      sound: "pop",
+    });
+  });
+
+  it("forwards an unrecognisable or empty `sound` verbatim (no defaulting here)", async () => {
+    // The refusal for an unknown id and any clamp live in Rust and in the
+    // renderer's cue table, NOT in this wrapper — `attentionArm` passes the id
+    // through exactly as it arrived, so `"PoP"` and `""` must reach `invoke`
+    // unchanged (the same no-mutation rule the `delaySecs: 0` case pins for
+    // the delay).
+    mockedInvoke.mockResolvedValue(undefined);
+    await attentionArm(15, "Archimedes", "b", "tok", "PoP");
+    await attentionArm(15, "Archimedes", "b", "tok", "");
+    expect(mockedInvoke).toHaveBeenNthCalledWith(1, "attention_arm", {
+      delaySecs: 15,
+      title: "Archimedes",
+      body: "b",
+      clickToken: "tok",
+      sound: "PoP",
+    });
+    expect(mockedInvoke).toHaveBeenNthCalledWith(2, "attention_arm", {
+      delaySecs: 15,
+      title: "Archimedes",
+      body: "b",
+      clickToken: "tok",
+      sound: "",
     });
   });
 

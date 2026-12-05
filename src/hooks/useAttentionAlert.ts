@@ -58,6 +58,11 @@ const logFailure = (e: unknown) => console.error("attention alert failed:", e);
  * backend's `default_attention_delay_secs`. */
 const DEFAULT_DELAY_SECS = 15;
 
+/** The alert sound used when the settings document has no value for it (a
+ * pre-feature `settings.json` read through a stale frontend). Mirrors the
+ * backend's `default_attention_sound`. */
+const DEFAULT_ALERT_SOUND = "pop";
+
 /**
  * Issue ONE pass's command. The pass path is the ONLY one that can arm (the
  * activity path can only ever disarm or do nothing), and it arms at most once:
@@ -67,6 +72,7 @@ const DEFAULT_DELAY_SECS = 15;
 function runPass(
   effect: AttentionEffect,
   delaySecs: number,
+  sound: string,
   ctx: AttentionLabelContext,
 ): void {
   if (effect.type === "none") return;
@@ -75,13 +81,15 @@ function runPass(
     return;
   }
   const { title, body, click_token } = attentionAlertText(effect.trigger, ctx);
-  // The delay travels with the arm and is then FORGOTTEN here: Rust owns the
-  // clock, so a later settings change must not re-time a running countdown.
+  // The delay and the sound travel with the arm and are then FORGOTTEN here:
+  // Rust owns the clock, so a later settings change must neither re-time a
+  // running countdown nor re-voice it — the pick for a countdown already
+  // running stays the one it was armed with.
   // The token travels too and is likewise forgotten — Rust carries it through
   // the notification and hands it back on a body click, which is the only way
   // the renderer learns which Session the click named (ADR 0039: no renderer
   // state survives the countdown).
-  void attentionArm(delaySecs, title, body, click_token).catch(logFailure);
+  void attentionArm(delaySecs, title, body, click_token, sound).catch(logFailure);
 }
 
 /**
@@ -319,6 +327,7 @@ export function useAttentionAlert(): void {
   // lost while the document is in flight.
   const enabled = settings?.attentionAlertsEnabled === true;
   const delaySecs = settings?.attentionAlertDelaySecs ?? DEFAULT_DELAY_SECS;
+  const sound = settings?.attentionAlertSound ?? DEFAULT_ALERT_SOUND;
 
   const prevRef = useRef<AttentionSnapshot | null>(null);
   const memoryRef = useRef<AttentionMemory>({
@@ -399,17 +408,18 @@ export function useAttentionAlert(): void {
     for (const [id, entry] of Object.entries(subagentEntries)) {
       parents[id] = entry.parentSessionId;
     }
-    runPass(effect, delaySecs, {
+    runPass(effect, delaySecs, sound, {
       sessions: [...sessions, ...historySessions],
       parents,
     });
-    // The dep array is EXACTLY the three values the rule reads. The label's
+    // The dep array is EXACTLY the four values the rule reads (the enabled flag,
+    // the delay and the sound, on top of the snapshot). The label's
     // sources are deliberately absent: an effect always runs with the closure of
     // the render whose deps changed, and any write to `sessions` / `historySessions`
     // / `entries` re-renders this component anyway (all three are selected), so
     // the label is never stale — while adding them would run an extra pass for a
     // value no rule reads (e.g. a re-titled stored session).
-  }, [snapshot, enabled, delaySecs]);
+  }, [snapshot, enabled, delaySecs, sound]);
 
   useEffect(() => {
     const onActivity = (event: Event) => {
