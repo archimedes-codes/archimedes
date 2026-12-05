@@ -121,9 +121,131 @@ pub fn delivery_trace(outcome: &Outcome) -> String {
     }
 }
 
+/// The cue the renderer is asked to play for this delivery, or `None` when there
+/// will be no sound at all: a refused send showed no banner, so a noise with no
+/// banner is a lie about an event.
+///
+/// The id itself travels VERBATIM — which of the five ids is playable is the
+/// renderer's vocabulary, not this crate's (ADR 0133 D3), and Rust's one
+/// judgement is `"system"` in [`bus::alert_hints`].
+///
+/// PURE, like [`delivery_trace`], so the decision is testable with no bus and no
+/// window — and it is the transport's knowledge, not the renderer's, that decides
+/// it: the focus drop happens here, and the renderer has heard nothing since it
+/// handed over a delay and some text.
+///
+/// The named lifetime is load-bearing, not style: with two input borrows and one
+/// output borrow there is nothing to elide from, and `&'a str` on `sound` (not on
+/// `outcome`) states where the returned id actually comes from. Verified: the
+/// un-annotated form is E0106.
+pub fn cue_for<'a>(outcome: &Outcome, sound: &'a str) -> Option<&'a str> {
+    match outcome {
+        Outcome::Refused(_) => None,
+        Outcome::Accepted { .. } | Outcome::HandedOff => Some(sound),
+    }
+}
+
+/// The debug line for ONE cue emit.
+///
+/// It says an EVENT was emitted and that whether it reached anyone is not knowable
+/// here, and it must not be read as a sound having played: the emit is a `let _ =`
+/// on a channel with no acknowledgement on the other end, and ADR 0103's discipline
+/// about what each [`Outcome`] is evidence of is what keeps "the sound played" out
+/// of the wording — that sentence is the one this feature can never earn, on any
+/// platform. Hence `reached` and not `heard`/`played`, which is also what makes the
+/// claim assertable: a forbidden word is testable, an affirmative position is not.
+///
+/// PURE for the same reason as [`delivery_trace`].
+pub fn cue_trace(sound: &str) -> String {
+    format!(
+        "attention: cue EVENT EMITTED for sound id `{sound}` — whether it reached \
+             the user is not knowable here"
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{delivery_trace, Outcome};
+    use super::{cue_for, cue_trace, delivery_trace, Outcome};
+
+    // ---- the cue the renderer is asked to play (a decision, not a sound) ----
+
+    /// A refused send showed no banner, so it gets no cue: a noise with no
+    /// banner is a lie about an event. Pinned for EVERY id in the dropdown,
+    /// including the two that mean "no sound" on their own — the refusal wins
+    /// over the id, because the id is the renderer's vocabulary and the refusal
+    /// is the transport's knowledge.
+    #[test]
+    fn a_refused_delivery_gets_no_cue_for_any_id() {
+        let outcome = Outcome::Refused("no notification server".into());
+        for sound in ["system", "none", "pop", "", "PoP"] {
+            assert_eq!(
+                cue_for(&outcome, sound),
+                None,
+                "a send that showed nothing must not make a noise (id {sound:?})"
+            );
+        }
+    }
+
+    /// A send that was not refused returns the id VERBATIM — every character of
+    /// it, untrimmed, uncased, unvalidated — for both non-refused variants.
+    /// Which id names a playable clip is the renderer's business (D3), so the
+    /// empty string and a mis-cased `"PoP"` travel exactly as `"pop"` does; and
+    /// `"system"` travels too, because the ONE judgement Rust makes about the id
+    /// (suppress the server or not) happens in `bus::alert_hints`, not here.
+    #[test]
+    fn a_delivery_that_was_not_refused_carries_the_id_verbatim() {
+        for outcome in [Outcome::Accepted { id: 7 }, Outcome::HandedOff] {
+            for sound in ["system", "none", "pop", "", "PoP"] {
+                assert_eq!(
+                    cue_for(&outcome, sound),
+                    Some(sound),
+                    "{sound:?} must survive a {outcome:?} unchanged"
+                );
+            }
+        }
+    }
+
+    /// The cue line says an EVENT was emitted and that whether it reached anyone
+    /// is not knowable here — and it must not read as a sound having played.
+    ///
+    /// The forbidden substrings are the two words this feature can never earn;
+    /// the same shape as `delivery_trace`'s own anti-claims, and for the same
+    /// reason: an affirmative position is not assertable, a missing word is.
+    #[test]
+    fn the_cue_line_names_an_emit_and_never_a_sound_that_played() {
+        let line = cue_trace("pop");
+
+        assert!(line.starts_with("attention:"), "{line}");
+        assert!(line.contains("EVENT"), "the emit is what happened: {line}");
+        assert!(
+            line.contains("not knowable"),
+            "the line admits what it cannot know: {line}"
+        );
+        assert!(line.contains("pop"), "the id is in the line: {line}");
+
+        let lowered = line.to_lowercase();
+        for forbidden in ["played", "heard"] {
+            assert!(
+                !lowered.contains(forbidden),
+                "no line may claim a sound reached anyone's ears (found \
+                 {forbidden:?}): {line}"
+            );
+        }
+    }
+
+    /// The empty id still produces a line (the emit happened; the renderer
+    /// decides that no clip plays), and the line still carries no alert text —
+    /// the id is the only field it can name.
+    #[test]
+    fn the_cue_line_names_only_the_id() {
+        let line = cue_trace("");
+        assert!(line.starts_with("attention:"), "{line}");
+        assert!(line.contains("EVENT"), "{line}");
+        assert!(
+            line.contains("not knowable"),
+            "the line admits what it cannot know: {line}"
+        );
+    }
 
     // The dropped-signal line belongs to the bus transport, which exists on no
     // other target — so both the import and its test carry the SAME gate as the

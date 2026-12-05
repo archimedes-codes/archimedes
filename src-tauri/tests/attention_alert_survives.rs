@@ -62,7 +62,7 @@
 use std::time::Duration;
 
 use archimedes_lib::attention::delivery::bus::{
-    pending_tokens, session_bus_delivery, token_of, track_alert,
+    alert_hints, pending_tokens, session_bus_delivery, token_of, track_alert,
 };
 use archimedes_lib::attention::delivery::Outcome;
 use archimedes_lib::attention::AlertText;
@@ -120,6 +120,9 @@ fn one_alert_on_the_long_lived_connection_survives_three_seconds() {
         title: "Archimedes — manual check".into(),
         body: "This alert should STILL be on screen 3 s from now".into(),
         click_token: token.into(),
+        // The shipped default, so this check exercises the same hint the app
+        // sends in production (`suppress-sound: true`; ADR 0133).
+        sound: "pop".into(),
     };
     let outcome = session_bus_delivery(&alert);
     let id = match outcome {
@@ -229,6 +232,9 @@ fn a_body_click_arrives_as_an_action_invoked_we_act_on() {
         title: "Archimedes — manual click check".into(),
         body: format!("CLICK ME — the app_name is `{entry}`"),
         click_token: token.clone(),
+        // The shipped default, so this manual check clicks the alert production
+        // would actually have shown (same hints, same server-sound suppression).
+        sound: "pop".into(),
     };
 
     // Sent the way production sends it (one connection, `["default", ""]`, the
@@ -296,7 +302,13 @@ fn send_as_app(entry: &str, alert: &AlertText) -> u32 {
     // not a call. `action()` and not the deprecated `actions()`, as in `bus`.
     notification.action("default", "");
 
-    let hints = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
+    // The same hints production sends, derived from THIS alert's own `sound` id —
+    // the helper's contract is to repeat the production payload apart from the app
+    // name, and the hint map is part of that payload now (ADR 0133). Repeating it
+    // by hand as an empty map would make this manual check click an alert the app
+    // no longer sends: an unsuppressed one, audible from the server as well as from
+    // the app's own cue.
+    let hints = alert_hints(&alert.sound);
     let connection = zbus::blocking::Connection::session()
         .expect("no session bus — these checks need a desktop session");
     let reply = connection
