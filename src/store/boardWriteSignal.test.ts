@@ -9,6 +9,7 @@ import {
   subscribeBoardWrite,
 } from "./boardWriteSignal";
 import { useSessions } from "./sessions";
+import { useTaskAssistant } from "./taskAssistant";
 import { resetStores } from "../test/resetStores";
 import type { AcpSessionUpdate, SessionInfo } from "../lib/tauri";
 
@@ -41,8 +42,8 @@ const stripJsComments = (source: string): string =>
  *
  * ## Why this file mocks NOTHING (and must not start)
  *
- * The module reads store STATE (`useSessions.getState()` for the park's Space) and
- * calls no IPC wrapper, so there is no seam to fake — the reading
+ * The module reads store STATE (`useSessions.getState()` and `useTaskAssistant.getState()`
+ * for the park's Space) and calls no IPC wrapper, so there is no seam to fake — the reading
  * `advanceAdvice.test.ts` gives for its own file. A `vi.mock("../lib/tauri")` here
  * would be theatre (`../lib/tauri` is reached with `import type`, which
  * `verbatimModuleSyntax` compiles to nothing) AND it would move the
@@ -93,6 +94,13 @@ const stripJsComments = (source: string): string =>
  *     run before a second frame can arrive no matter which of the two statements is
  *     first. Deleting after leaves the pair parked behind a thrown listener, so the
  *     second frame re-raises — a second tick, a second notification, a second throw.
+ *  10. **Drop the Task Assistant fallback from `spaceOfWriter`** (return the walk's result
+ *     alone) → the two sidecar cases go red with `expected +0 to be 1`: a sidecar id is
+ *     filtered out of `list_sessions`, so the walk is silent and the park records `null`.
+ *     Measured, not reasoned — run with the fallback deleted and only those two fail.
+ *  11. **Consult the sidecar maps BEFORE the walk** → ONLY the precedence case goes red,
+ *     for the same reason as 9: every other case has one source or the other, never both,
+ *     so only a case that seeds both can see which order ran.
  */
 
 /** A `SessionInfo` with the fields this module's walk reads. */
@@ -597,6 +605,93 @@ describe("the Space is resolved AT PARK", () => {
     expect(boardWriteTick("/w/beta")).toBe(1);
     expect(boardWriteTick("/w/alpha")).toBe(1);
     expect(notify).toHaveBeenCalledTimes(2);
+    off();
+  });
+
+  it("a Task Assistant sidecar session raises the Space its OWN active record names", () => {
+    // THE BOARD'S OWN WRITER. The per-Space Task Assistant sidecar is mounted by
+    // `components/TasksBoard.tsx`, its allowlist is `TASK_ASSISTANT_TOOLS`
+    // (`src-tauri/src/agent/session/task_assistant.rs`: `create_task`, `edit_task`,
+    // `move_task`, `write_artifact`), and `src-tauri/src/agent/session/mod.rs`'s
+    // `list_sessions` RETAINS OUT its ids (`db.task_assistant_session_ids()`) — so a
+    // sidecar id is in NONE of the three lists `sessionFieldOf` walks, and a walk-only
+    // resolver parks `null` and raises nothing for the one Session whose entire job is
+    // writing this board. Seed ONLY the sidecar store, so the sessions lists are empty
+    // and this case is red on a resolver that walks them alone.
+    useTaskAssistant.setState({ activeSessionBySpace: { "/w/alpha": "ta_1" } });
+    const notify = vi.fn();
+    const off = subscribeBoardWrite(notify);
+
+    noteBoardWriteFrame("ta_1", announce("c1", "create_task"));
+    expect(boardWriteTick("/w/alpha")).toBe(0);
+
+    noteBoardWriteFrame("ta_1", settle("c1"));
+
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it("a sidecar session that is no longer the ACTIVE one still resolves from its Space's list", () => {
+    // The second map is not decoration. `sendPrompt` runs on
+    // `activeSessionBySpace[spacePath]`, but `activeSessionBySpace` moves on a RESUME,
+    // so a turn already in flight when the user resumes another sidecar session has
+    // frames still arriving for an id that is no longer any Space's active one. Its
+    // `sessionsBySpace` record (`TaskAssistantSessionRecord.spacePath`) is the only
+    // thing that still names its Space.
+    useTaskAssistant.setState({
+      activeSessionBySpace: { "/w/beta": "ta_fresh" },
+      sessionsBySpace: {
+        "/w/alpha": [{ sessionId: "ta_1", spacePath: "/w/alpha", createdAt: 1, title: null }],
+      },
+    });
+    const notify = vi.fn();
+    const off = subscribeBoardWrite(notify);
+
+    noteBoardWriteFrame("ta_1", announce("c1", "edit_task"));
+    noteBoardWriteFrame("ta_1", settle("c1"));
+
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+    expect(boardWriteTick("/w/beta")).toBe(0);
+    expect(notify).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it("a real Session row still wins over a sidecar record for the same id", () => {
+    // THE ORDER: three-list walk FIRST, sidecar second. `list_sessions`' filter makes an
+    // id that is BOTH a Session row and a sidecar record unreachable in production, so
+    // this pins the precedence rather than a symptom — the walk is current truth (a live
+    // row beats a stored record) and the sidecar map is the fallback that only speaks
+    // when the walk is silent. Delete the `??` and this case goes red.
+    liveSession("dup", "/w/alpha");
+    useTaskAssistant.setState({ activeSessionBySpace: { "/w/beta": "dup" } });
+    const notify = vi.fn();
+    const off = subscribeBoardWrite(notify);
+
+    noteBoardWriteFrame("dup", announce("c1", "create_task"));
+    noteBoardWriteFrame("dup", settle("c1"));
+
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+    expect(boardWriteTick("/w/beta")).toBe(0);
+    off();
+  });
+
+  it("an id in no list and no sidecar map still parks null and raises nothing", () => {
+    // The fallback is ADDITIVE, and this is the case that proves it did not widen the
+    // `null` park into a guess: a Mail Session's `cwd` is the mail workspace directory
+    // and its id is filtered out of the walk too, and there is deliberately NO third
+    // lookup for it — `useMail` has no per-Space map, and the board a Mail Session
+    // writes is named by a model-supplied `space_path` in the result payload this module
+    // refuses to read. A Subagent id (`store/subagents.ts`, `SubagentEntry` carries no
+    // `cwd`) lands here for the same reason. Both stay documented residuals.
+    const notify = vi.fn();
+    const off = subscribeBoardWrite(notify);
+
+    noteBoardWriteFrame("ghost", announce("c1", "create_task"));
+    noteBoardWriteFrame("ghost", settle("c1"));
+
+    expect(boardWriteTick("/w/alpha")).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
     off();
   });
 

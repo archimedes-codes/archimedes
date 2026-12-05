@@ -1,6 +1,7 @@
 import type { AcpSessionUpdate } from "../lib/tauri";
 import { sessionFieldOf } from "../lib/sessionLookup";
 import { useSessions } from "./sessions";
+import { useTaskAssistant } from "./taskAssistant";
 
 /**
  * The **board-write signal** — "a board verb just RAN in this Space, so a board
@@ -19,9 +20,10 @@ import { useSessions } from "./sessions";
  * exist yet, and a value both can see without either owning the other. A `useState`
  * in either half is invisible to the other; a module `let` is visible to both.
  *
- * It sits under `store/` and not `lib/` for one mechanical reason: it reads
- * `useSessions` to resolve the Space a write happened in, and
- * `lib/layerBoundary.test.ts` forbids a runtime edge from `lib/` up into `store/`.
+ * It sits under `store/` and not `lib/` for one mechanical reason: it reads store
+ * state (`useSessions`, and `useTaskAssistant` for the sidecar fallback) to resolve the
+ * Space a write happened in, and `lib/layerBoundary.test.ts` forbids a runtime edge
+ * from `lib/` up into `store/`.
  *
  * ## Why the tick is PER-SPACE, and why it is a PRIMITIVE
  *
@@ -190,8 +192,8 @@ const ticks = new Map<string, number>();
 
 /** Announced board writes waiting for their terminal frame, keyed by
  *  `parkKey(sessionId, toolCallId)` → the Space the write was announced in, or `null`
- *  when no Session row named one. Resolved at PARK, so the value is a plain
- *  `string | null` (the header's three reasons).
+ *  when neither lookup in `spaceOfWriter` named one. Resolved at PARK, so the value is a
+ *  plain `string | null` (the header's three reasons).
  *
  *  A `let` rather than a `const` so the test-only reset below can swap in a fresh map
  *  instead of calling the map's `clear` — that keeps the "the bound is evict-oldest,
@@ -223,6 +225,50 @@ const parkKey = (sessionId: string, toolCallId: string): string =>
  *  `attentionFocusSignal.ts` uses — so a listener that unsubscribes during the
  *  notification cannot skip its neighbour. */
 const listeners = new Set<() => void>();
+
+/** Resolve the Space a board write happened in, for the Session that wrote it.
+ *
+ *  TWO lookups, in this order, and the order is the contract:
+ *
+ *  1. **The three-list walk** (`sessionFieldOf` over live → history → archived) — every
+ *     ordinary Session, and it wins because a live row is current truth.
+ *  2. **The Task Assistant sidecar maps**, as a fallback. A sidecar Session is INVISIBLE
+ *     to the walk by design: `SessionManager::list_sessions` retains OUT
+ *     `db.task_assistant_session_ids()`, so a sidecar id is in none of the three lists.
+ *     And the sidecar is the ONE writer this feature exists for — its allowlist
+ *     (`TASK_ASSISTANT_TOOLS`) is `create_task` / `edit_task` / `move_task` /
+ *     `write_artifact`, and `components/TasksBoard.tsx` mounts it beside the board it
+ *     writes — so a walk-only resolver parks `null` and the human using the board's own
+ *     assistant sees nothing repaint until the turn settles. `activeSessionBySpace` is
+ *     read first (the id `sendPrompt` is driving), then every Space's `sessionsBySpace`
+ *     record, whose `spacePath` is the field that names the owner directly. The second
+ *     map is not decoration: `activeSessionBySpace` moves on a RESUME while a turn is
+ *     still in flight, and then the record is all that is left.
+ *
+ *  A Mail Session deliberately gets NO third lookup. Its id is filtered out of the walk too,
+ *  but unlike the sidecar there is nothing to resolve it FROM: `useMail` / `store/mailAi.ts`
+ *  hold no per-Space map (`activeMailSessionId` is one id), and the Session's `cwd` is
+ *  `mail_service.mail_workspace_dir()` — a directory no board can ever be keyed on, since the
+ *  walk's `cwd` values are Space paths. The board a Mail Session writes is named only by a
+ *  model-supplied `space_path` in a result payload this module refuses to read (see the payload
+ *  section). It stays a documented residual in `docs/features/task-board-known-gaps.md` §2 item
+ *  3, as does a Subagent's write.
+ *
+ *  Both maps are read through `getState()` at PARK, so the Space the write is credited to
+ *  never moves between the two frames — the rule the park-time lookup exists for. */
+function spaceOfWriter(sessionId: string): string | null {
+  const fromWalk = sessionFieldOf(useSessions.getState(), sessionId, "cwd");
+  if (fromWalk) return fromWalk;
+
+  const assistant = useTaskAssistant.getState();
+  for (const [spacePath, activeId] of Object.entries(assistant.activeSessionBySpace)) {
+    if (activeId === sessionId) return spacePath;
+  }
+  for (const [spacePath, rows] of Object.entries(assistant.sessionsBySpace)) {
+    if (rows.some((row) => row.sessionId === sessionId)) return spacePath;
+  }
+  return null;
+}
 
 /** Raise "Space <spacePath> changed" — called from OUTSIDE React, on a live frame. */
 export function raiseBoardWrite(spacePath: string): void {
@@ -301,7 +347,7 @@ export function noteBoardWriteFrame(sessionId: string, update: AcpSessionUpdate)
   // so such a rule would delete the entry it just wrote and lose the write on every
   // retry path that replays `acc.tool_calls`.
   if (typeof update.title === "string" && BOARD_WRITE_TOOLS.includes(update.title)) {
-    const spacePath = sessionFieldOf(useSessions.getState(), sessionId, "cwd");
+    const spacePath = spaceOfWriter(sessionId);
     parked.set(parkKey(sessionId, update.toolCallId), spacePath ?? null);
     // BOUND THE MAP BY EVICTING THE OLDEST, AT PARK. `Map` iterates in insertion
     // order, so the first key IS the oldest. The bound lives here and not in the
