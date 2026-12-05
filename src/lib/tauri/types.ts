@@ -2080,6 +2080,11 @@ export interface AttentionAlertClickedPayload {
   token: string;
 }
 
+/** The `attention-alert-sound` payload: the logical preset id, verbatim from `settings.json`. Not text — nothing here trims, caps, or validates it (ADR 0133). */
+export interface AttentionAlertSoundPayload {
+  sound: string;
+}
+
 
 // ---------------------------------------------------------------------------
 // Provider auth + budget (the LiteLLM connection suite, #126 / #127 / #132)
