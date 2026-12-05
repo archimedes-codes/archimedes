@@ -621,6 +621,21 @@ async fn a_chat_session_never_advertises_bash_write_codemode_or_subagent() {
          (the same `advertised_specs()` value, one step closer to the registry) and \
          not on a section that does not exist for this tenant: {prompt}"
     );
+    // WHAT THIS ONE ASSERTION COVERS, because it is easy to under-read it. The
+    // bypass it pins is the WHOLE of `build_main_prompt`, and `<tools>`,
+    // `<skills>` and `<project_context>` are all three produced by that one
+    // function — so this assertion already establishes that the other two are
+    // absent too. Asserting `!prompt.contains("<skills>")` and
+    // `!prompt.contains("<project_context>")` directly would be VACUOUS here, not
+    // additional coverage: this fixture's cwd carries no `AGENTS.md` and its
+    // pinned `HOME` no skill catalog, so both sections are absent even when the
+    // main prompt IS composed. Verified by mutation, not by reading — removing
+    // `system_prompt: Some(build_chat_system_prompt())` makes seq 0 the main
+    // prompt WITH a `<tools>` section (which reddens the assertion above), and
+    // that mutated prompt still contains neither `<skills>` nor
+    // `<project_context>`. A pin that passes on the thing it does not actually
+    // exercise is worse than no pin, so the coverage is this sentence plus the
+    // `<tools>` assertion, and `chat_session.rs`'s doc-comment now points here.
 
     // ── The tenant's envelope, at the seam. ──
     assert!(

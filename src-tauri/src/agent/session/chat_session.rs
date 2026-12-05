@@ -127,12 +127,18 @@ pub fn effective_chat_session_tools(settings_enabled: &[String]) -> Vec<String> 
 ///
 /// NOTE, and it is incidental rather than designed: a session that carries a
 /// custom `system_prompt` bypasses the engine's `build_main_prompt` entirely, so
-/// a Chat session gets **no `<skills>` section and no `<project_context>`**. That
-/// is desirable — it removes the channel by which a skill file or a checked-in
-/// `AGENTS.md` could say "run this shell command" to a tenant that has no shell —
-/// but nothing pins it, so a change to how the engine composes an overridden
-/// prompt would silently re-open it. It is also why the Resume path passes
-/// `system_prompt: None`: the transcript carries the prompt the start wrote.
+/// a Chat session gets **no `<skills>` section and no `<project_context>`** (and
+/// no `<tools>` either). That is desirable — it removes the channel by which a
+/// skill file or a checked-in `AGENTS.md` could say "run this shell command" to a
+/// tenant that has no shell. It IS pinned, at the level that matters: all three
+/// sections are produced by that one function, and
+/// `a_chat_session_never_advertises_bash_write_codemode_or_subagent` asserts the
+/// seq-0 row carries none of them — mutation-verified, removing this
+/// `system_prompt: Some(…)` puts the main prompt in that row and reddens it. What
+/// is NOT pinned is each section individually: an assertion on `<skills>` alone
+/// would pass vacuously in a fixture with no skill catalog. It is also why the
+/// Resume path passes `system_prompt: None`: the transcript carries the prompt the
+/// start wrote.
 pub(crate) fn build_chat_system_prompt() -> String {
     String::from(
         "You are the Archimedes Chat surface: a conversational assistant, NOT a coding \

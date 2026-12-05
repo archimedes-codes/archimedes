@@ -51,6 +51,11 @@ function makeRecord(
   return { sessionId, createdAt: 1000, title };
 }
 
+/** An empty transcript page, for the cases that only care about the CALLS. */
+function emptyPage(_sessionId: string): tauri.HistoryPage {
+  return { rows: [], hasMore: false, todos: null };
+}
+
 describe("useChat", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -145,6 +150,43 @@ describe("useChat", () => {
     expect(useChat.getState().activeSessionId).toBe("chat_old");
     expect(useChat.getState().resumedHistory["chat_old"]).toHaveLength(2);
     expect(useChat.getState().loading).toBe(false);
+  });
+
+  it("resumeSession on the ALREADY-ACTIVE session is a no-op", async () => {
+    // A Chat session lives in NONE of `useSessions`' three lists (that is the
+    // isolation ADR 0133 D5 exists for), so the generic "is this id already
+    // open?" guard the coding surface has does not answer for Chat. Without this
+    // guard, re-clicking the rail's active row runs `chat_resume_session` again,
+    // and the engine's `attach` has no already-attached check: it spawns a SECOND
+    // Worker onto the same id and drops the first handle without `send_close`, so
+    // that child's exit fires `session-stalled` on the very session the person is
+    // looking at. The rail has no `active ===` guard of its own (its
+    // `aria-pressed` is cosmetic), so the store is the only place that can refuse.
+    mockResume.mockResolvedValueOnce(makeSessionInfo("chat_live"));
+    mockLoadHistory.mockResolvedValue(emptyPage("chat_live"));
+    await useChat.getState().resumeSession("chat_live");
+    expect(mockResume).toHaveBeenCalledTimes(1);
+
+    // Same id again: no second command, no second history read.
+    await useChat.getState().resumeSession("chat_live");
+    expect(mockResume).toHaveBeenCalledTimes(1);
+    expect(mockLoadHistory).toHaveBeenCalledTimes(1);
+    expect(useChat.getState().activeSessionId).toBe("chat_live");
+    expect(useChat.getState().error).toBeNull();
+  });
+
+  it("resumeSession on a DIFFERENT id while one is active still resumes", async () => {
+    // The guard must not become "resume is disabled once anything is active" —
+    // walking the rail is the only way to reach an older Chat transcript.
+    mockResume
+      .mockResolvedValueOnce(makeSessionInfo("chat_a"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_b"));
+    mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
+    await useChat.getState().resumeSession("chat_a");
+    await useChat.getState().resumeSession("chat_b");
+    expect(mockResume).toHaveBeenCalledTimes(2);
+    expect(mockResume).toHaveBeenLastCalledWith("chat_b");
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
   });
 
   it("sendPrompt is optimistic and does not await send_prompt", async () => {

@@ -226,18 +226,18 @@ refresh-	src-tauri/src/agent/session/mod.rs
 router-todos-	src-tauri/src/agent/session/router.rs
 crashsel-	src-tauri/src/agent/session/router.rs
 crashlog-test-	src-tauri/src/agent/crashlog.rs
-# The Chat Client Mode's private workspace (the third narrowed session tenant). The
-# prefix is LIVE in this table BEFORE its minter exists: `chat-session-` dirs are
-# minted by `src-tauri/src/agent/session/chat_workspace.rs`, which lands in Task 5
-# of the Chat plan, and the row ships in Task 2 with the `chat_sessions` table so the
-# first run that MINTS the name is not the run that has to explain it. The census is a
-# whole-temp-dir DELTA and a NEW prefix is exactly what it catches, so an unattributed
-# `chat-session-*` dir would report UNATTRIBUTED — which this header defines as "NEW,
-# which is exactly what this guard is for" — and a correctly-guarded dir would read as
-# a leak. Naming a file that does not exist yet costs nothing: `attribute()` prints the
-# owner for a human hunting a leak and never opens it, and no test in
-# `check-temp-dir-census.test.sh` stats an owner path (verified: grepping that file for
-# an existence probe over the table's owners is empty).
+# The Chat Client Mode's private workspace (the third narrowed session tenant).
+# `chat-session-` dirs are minted by the TESTS in
+# `src-tauri/src/agent/session/chat_workspace.rs` (and its sibling
+# `chat_session.rs` / `tests/chat_isolation.rs` scratch fixtures); the PRODUCTION
+# path creates `chat-workspace/` under the app data dir and mints no temp dir at
+# all, so a `chat-session-*` dir on disk means a test process, not the app. The
+# row shipped in Task 2, BEFORE its minter existed, precisely so the first run that
+# minted the name would not also have to explain it: the census is a whole-temp-dir
+# DELTA and a NEW prefix is exactly what it catches, so an unattributed
+# `chat-session-*` dir would report UNATTRIBUTED — which this header defines as
+# "NEW, which is exactly what this guard is for" — and a correctly-guarded dir
+# would read as a leak.
 chat-session-	src-tauri/src/agent/session/chat_workspace.rs
 # (T8b/S8b.4-part-3) `debuglog-test-` row removed — `debuglog.rs` moved to
 # `archimedes-codes/fulcrum` and the desktop mints no `debuglog-test-*` dir.

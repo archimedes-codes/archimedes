@@ -93,6 +93,20 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     resumeSession: async (sessionId) => {
+      // REFUSE to resume the session that is already active. The engine's
+      // `attach` has no already-attached check — it spawns, `send_start`s and
+      // `insert`s over the map entry — so a second resume of the same id puts a
+      // SECOND Worker on it and drops the first `WorkerHandle` without
+      // `send_close`; when that orphan's stdin closes its exit is read as a crash
+      // and fires `session-stalled` on the very session the person is looking at.
+      // The coding surface is protected here by "is this id already open?", which
+      // tests membership in `useSessions`' three lists — and a Chat session is in
+      // NONE of them by design (ADR 0133 D5), so that guard cannot answer for
+      // Chat. `ChatSidebar` deliberately has no `active ===` guard of its own
+      // (its `aria-pressed` is cosmetic), so the store is the only place that can
+      // refuse. A DIFFERENT id still resumes: walking the rail is the only way to
+      // reach an older Chat transcript.
+      if (get().activeSessionId === sessionId) return;
       setError(null);
       setLoading(true);
       try {
