@@ -281,12 +281,17 @@ interface InteractiveState {
    *
    * The durable fact is `sessions.ready`, and the board read carries it — so this
    * map is not the store of the claim, it is the RENDER HALF of it, and it exists
-   * for one reason: `useTaskBoardAutoRefresh` re-reads the board only on
-   * `inTurn`'s FALLING edge. Without a slot the bell would therefore stay lit for
-   * the whole of the next turn, and `cardMarkOf` ranks `ready` ABOVE `running` —
-   * the "running but ready" pair the owner rejected on a real board. The
-   * `beginTurn` clear bridges exactly that gap, and the next settle's read confirms
-   * it, because the Rust-side turn-start clear has already zeroed the column.
+   * for one reason: `useTaskBoardAutoRefresh` re-reads the board only when the
+   * in-turn COUNT falls or when the board-write tick moves (`store/boardWriteSignal`),
+   * so a turn that settles nothing and runs no board verb repaints nothing. Without
+   * a slot the bell would therefore stay lit for the whole of such a turn — and while
+   * it is lit the card shows the running dot rather than the bell, because
+   * `cardMarkOf` tests `running` BEFORE `ready` (`sessionStatusRollup.ts` returns
+   * `running` and never reaches the `ready` test). The bell shows again the moment the
+   * rollup stops being `running`, and THAT is the "running but ready" pair the owner
+   * rejected on a real board. The `beginTurn` clear bridges exactly that gap, and the
+   * next read — whichever trigger fires it, the count's fall or the board-write tick —
+   * confirms it, because the Rust-side turn-start clear has already zeroed the column.
    *
    * Deriving `ready && !inTurn` instead is worse than wrong: it makes the mark
    * vanish while a turn runs and REAPPEAR when it settles, which is the opposite of
@@ -398,7 +403,7 @@ interface InteractiveState {
    * `ready: true`, and relights a bell the user has just been told is gone —
    * `loadEpoch` in `tasks.ts` cannot catch that, because it rejects a read superseded
    * by ANOTHER read and starting a turn is not a read. [`readyFence`] carries the
-   * whole argument and the mid-turn consequence the owner accepted.
+   * whole argument and what the mid-turn raise changed about its consequence.
    *
    * ## The three writers of this map, all of them deliberate
    *
@@ -408,8 +413,8 @@ interface InteractiveState {
    *     auto-refresh, for Sessions that were never opened.
    *  2. **[`clearReady`]**, from `sessions.ts`'s `beginTurn` — the OPTIMISTIC
    *     clear. The column is already zeroed in Rust by then, but no read is
-   *     scheduled until the turn's falling edge, so without it the card wears a
-   *     bell through the whole turn that disproves it.
+   *     scheduled until the in-turn count falls or the board-write tick moves, so
+   *     without it a turn that does neither wears a bell through all of it.
    *  3. **`dismissSession`** — the same optimistic withdrawal when a Session's
    *     Worker goes away, so a dismissed Session's bell does not survive until
    *     that Space's next board read, which can be minutes.
@@ -536,16 +541,35 @@ const keyIsInSpace = (key: string, spacePath: string): boolean =>
  * need a key per card, and a withdrawal is handed a SESSION id — it can name the
  * cards only through a link list it may be about to delete.
  *
- * ## The consequence, stated plainly
+ * ## The consequence, stated plainly (and REVISED by the mid-turn raise)
  *
- * A `mark_done` that lands MID-turn is not painted until the turn settles: the read
- * that would carry it was dispatched before the clear, so it is dropped. That is the
- * owner's ruling — `cardMarkOf` ranks `ready` above `running`, so a mid-turn bell
- * would hide the running dot, and "the bell waits for the settle" is the pairing
- * that was asked for. The durable claim is never lost, only its paint: the
- * falling-edge read carries it. The same rule delays a bell on an UNRELATED card
- * when a turn starts or a Session is dismissed mid-read, which is bounded by that
- * turn and errs toward not showing a bell that may be a lie.
+ * This section used to say a `mark_done` that lands MID-turn is not painted until the
+ * turn settles, and argued it from the owner's pairing of the bell with the settle.
+ * **That is now OVERTURNED, and the rejection is written down here rather than
+ * deleted.** A mid-turn `mark_done` raises the board-write tick
+ * (`store/boardWriteSignal`), the hook's `refresh` is dispatched AFTER the `beginTurn`
+ * that raised the fence, so its ticket is the current one, `ticket < readyFence` is
+ * false, and `applyReadyMarks` ACCEPTS it: the bell CAN light mid-turn now. What the
+ * fence has always gated is a read dispatched BEFORE the last withdrawal, and nothing
+ * about that rule moved — the mid-turn read is simply no longer such a read.
+ *
+ * The old argument leaned on a premise the source refutes as well: it claimed
+ * `cardMarkOf` ranks `ready` above `running`, so a mid-turn bell would hide the
+ * running dot. `sessionStatusRollup.ts` tests `sessionStatus === "running"` and
+ * RETURNS before it ever tests `ready`, so `running` wins and no bell can hide it.
+ * Both halves of the old paragraph are gone; what survives is the fence itself, whose
+ * remaining job is the mid-read withdrawal: a bell on an UNRELATED card still waits
+ * out a `beginTurn` or a `dismissSession` that lands while a read is in flight,
+ * bounded by that turn, erring toward not showing a bell that may be a lie.
+ *
+ * And the decision the next reader will reach for: `beginTurn`'s optimistic
+ * `clearReady` **STAYS**. It is not made redundant by the tick — the two point in
+ * opposite directions. The tick makes a write visible SOONER; the clear exists so a
+ * bell from the previous turn does not survive INTO the next one. Rust has already
+ * zeroed the column by then, so the clear is not correcting the data, it is painting
+ * the answer early: whether the next read comes from a count fall or from a tick, it
+ * arrives seconds-to-minutes after the user started the turn, and the bell would be on
+ * screen for all of that interval. No refresh frequency fixes that.
  *
  * ## Why a module `let` and NOT store state
  *
@@ -625,7 +649,8 @@ export const useInteractive = create<InteractiveState>((set) => ({
     // ticket is older than the fence started before an optimistic withdrawal, so its
     // payload is out of date about a fact the user has already been told. Dropping
     // the feed WRITES NOTHING, which is the safe direction: it can never unlight a
-    // bell that is on screen, and the falling-edge read repaints everything.
+    // bell that is on screen, and the next read — the in-turn count's fall or the
+    // board-write tick, whichever comes first — repaints everything.
     //
     // The test is `ticket < fence`, NOT `ticket <= fence`. A ticket taken AFTER the
     // last withdrawal is current and must paint: `beginTurn` raises the fence to N+1
@@ -830,9 +855,10 @@ export const useInteractive = create<InteractiveState>((set) => ({
       delete todos[sessionId];
       // THE THIRD WRITER of the ready slot: a Session whose Worker goes away stops
       // lighting the cards that link it. This is OPTIMISTIC and it is not redundant
-      // with the next board read — `useTaskBoardAutoRefresh` only schedules a read on
-      // a turn's FALLING edge, so without this a dismissed Session's bell survived
-      // until someone happened to re-read that Space, which can be minutes.
+      // with the next board read — `useTaskBoardAutoRefresh` schedules a read on the
+      // in-turn count's fall or on the board-write tick, and a close with no board verb
+      // behind it may wait on the former, so without this a dismissed Session's bell
+      // survived until someone happened to re-read that Space, which can be minutes.
       //
       // It does NOT restore on a close any more, and that is a change with the word.
       // `sessionLifecycle`'s `onSessionClosed` used to re-apply the carried board

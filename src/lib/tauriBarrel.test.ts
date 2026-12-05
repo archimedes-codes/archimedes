@@ -1463,7 +1463,19 @@ describe("the scanner actually reads the tree", () => {
     // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
     // are STORE fields, not barrel ones), so BOTH pinned API lists above are
     // untouched. NO mocker is REMOVED.
-    // 96 -> 97 and 95 -> 96 for `src/hooks/useAttentionAlertSound.ts`'s test file
+    // 96 -> 97 for `src/App.boardWrite.test.tsx` (+1/+1, spreads `vi.importActual`):
+    // the mid-turn board-write raiser's wiring file. It mounts `App`, walks into the
+    // Tasks view and pushes a real `tool_call` / `tool_call_update` pair through the
+    // callback `App` handed `listenSessionUpdate`, because the seam that raises
+    // `store/boardWriteSignal` is `App`'s own `createBatchedSessionUpdate` callback and
+    // no component test can see it. It carries `App.workflows.test.tsx`'s WHOLE boot
+    // mock list for the reason that file's header gives: this factory spreads
+    // `importActual`, so an un-mocked boot fetch or `listen*` reaches the real
+    // `invoke`/`listen()` and rejects in jsdom. It adds NO new `listen*` registration
+    // to `App.tsx` and NO barrel IPC wrapper and NO wire type (the raiser is a
+    // `store/boardWriteSignal` export, not a barrel one), so BOTH pinned API lists
+    // above are untouched. NO mocker is REMOVED.
+    // 97 -> 98 and 96 -> 97 for `src/hooks/useAttentionAlertSound.ts`'s test file
     // (+1/+1, spreads `vi.importActual`), ADR 0133 (2026-12-05): the new
     // app-scoped Attention-alert CUE listener (`useAttentionAlertSound`), which
     // registers `listenAttentionAlertSound` and hands the payload's preset id to
@@ -1476,12 +1488,20 @@ describe("the scanner actually reads the tree", () => {
     // is TYPE-ONLY and enters `TAURI_PUBLIC_API` alone), and `lib/alertSound.ts` is
     // deliberately NOT a barrel export (the `attentionFocusSignal.ts` precedent), so
     // it adds no name to either list. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(97);
+    //
+    // WHY THIS READS 98/97 AND NEITHER BRANCH'S 97/96 IS A TYPO: `main` (PR #249)
+    // and ADR 0133 each added exactly ONE mocker, independently, off the same
+    // 96/95 base, and each wrote its own clause saying so. Both prose clauses above
+    // are kept because each is the record of a different file's reason to exist.
+    // Taking either branch's 97 would be a green build pinning a FALSE count — the
+    // failure mode this pin exists to catch. 96 + 1 + 1 = 98 mockers, 95 + 1 + 1 =
+    // 97 of them spreading `importActual`.
+    expect(mockers).toHaveLength(98);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(96);
+    ).toBe(97);
   });
 });
 

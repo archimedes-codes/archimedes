@@ -239,8 +239,9 @@ describe("the board wires the ready mark to its cards", () => {
   it("a card the board read reports ready shows the glyph", async () => {
     // THE end-to-end line: `sessions.ready` → `get_board` → the board feed → the
     // board's per-card read → the glyph. The read lands WHILE the board is up,
-    // which is what the auto-refresh does on a turn's falling edge, so the mark
-    // appearing is the live path and not a mount-time accident.
+    // which is what the auto-refresh does on the in-turn count's fall and on the
+    // board-write tick, so the mark appearing is the live path and not a
+    // mount-time accident.
     seedBoard(cardWith("t1", 1, "doing", ["sess_1"]));
     render(<TasksBoard />);
     await waitFor(() => expect(cards()).toHaveLength(1));
@@ -391,10 +392,13 @@ describe("the board wires the ready mark to its cards", () => {
     // typing a follow-up prompt while the board is open.
     //
     // The clear `beginTurn` performs is OPTIMISTIC and it is load-bearing, not
-    // redundant with the Rust-side one: `useTaskBoardAutoRefresh` only re-reads the
-    // board on `inTurn`'s FALLING edge, so nothing would repaint during the turn,
-    // and `cardMarkOf` ranks `ready` ABOVE `running` — the card would wear a bell
-    // for the whole of the turn that disproves it.
+    // redundant with the Rust-side one: `useTaskBoardAutoRefresh` re-reads the board
+    // on the in-turn COUNT's fall and on the board-write tick, so a turn that does
+    // neither would repaint nothing during its run, and `cardMarkOf` tests `running`
+    // BEFORE `ready` (`sessionStatusRollup.ts` returns `running` before it reaches
+    // the `ready` test) — so the stale bell is hidden while the rollup says `running`
+    // and shows again the moment it stops saying it. Either way the card would wear a
+    // bell for the whole of the turn that disproves it.
     seedBoard(cardWith("t1", 1, "doing", ["sess_1"]));
     markSessionReady("sess_1");
     render(<TasksBoard />);
@@ -411,12 +415,12 @@ describe("the board wires the ready mark to its cards", () => {
 
   it("the mark does NOT come back when the turn settles", async () => {
     // THE OTHER HALF, and the reason the optimistic clear is not a lie the settle
-    // exposes. The auto-refresh fires `refresh` on `inTurn`'s falling edge; by then
-    // the Rust turn-start clear has already zeroed the column, so the read the
-    // settle triggers answers `ready: false` and confirms the clear rather than
-    // undoing it. A `ready && !inTurn` DERIVATION would restore the bell here —
-    // which is the behaviour the owner rejected — and this case is what stops that
-    // shape being "simplified" back in.
+    // exposes. The auto-refresh fires `refresh` on the in-turn COUNT's falling edge
+    // (and on the board-write tick); by then the Rust turn-start clear has already
+    // zeroed the column, so the read the settle triggers answers `ready: false` and
+    // confirms the clear rather than undoing it. A `ready && !inTurn` DERIVATION would
+    // restore the bell here — which is the behaviour the owner rejected — and this case
+    // is what stops that shape being "simplified" back in.
     seedBoard(cardWith("t1", 1, "doing", ["sess_1"]));
     markSessionReady("sess_1");
     render(<TasksBoard />);

@@ -141,8 +141,11 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
 
       // Unawaited: Rust `send_prompt` resolves only when the turn settles, and
       // does not echo a `user_message_chunk` back to the frontend. Settling
-      // calls `turnCompleted`, whose falling `inTurn` edge also triggers
+      // calls `turnCompleted`, whose falling in-turn-count edge also triggers
       // `useTaskBoardAutoRefresh` so newly created/edited cards paint on the board.
+      // (That hook now has a SECOND, earlier trigger — the board-write tick, which
+      // fires mid-turn the moment a board verb's terminal frame lands — so the
+      // settle edge is the backstop here and not the only path.)
       void sendPrompt(sessionId, trimmed)
         .then((stopReason) => {
           useSessions.getState().turnCompleted(sessionId, stopReason);
