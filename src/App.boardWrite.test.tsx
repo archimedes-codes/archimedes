@@ -70,19 +70,30 @@ const stripJsComments = (source: string): string =>
  * source-level pin at the bottom catches the same deletion in a way that survives a
  * refactor of the callback.
  *
- * THE READ HALF IS NOT HERE, and that is a fact about the wave rather than a gap in
- * this file: turning a tick into a `get_board` is the CONSUMER's job
- * (`hooks/useTaskBoardAutoRefresh` subscribing to `boardWriteTick`), and
- * `components/TasksBoardAutoRefresh.test.tsx` owns it — its
- * `a board write repaints MID-TURN, while another turn is still open` case raises the
- * signal and asserts the second card appears with TWO `get_board` calls and
- * `loading === false`. Asserting a board RE-READ from here would double-count that
- * read the moment both halves are integrated (two subscribers, two debounced reads,
- * three `get_board` calls for a board this file can only ever see at one) and would
- * assert a consumer this file does not own. What IS asserted about the read is the
- * half that is stable either way: the board is mounted, its mount read is the single
- * read for the Space before any frame arrives, and nothing the frames do reads a
- * DIFFERENT Space.
+ * THE READ HALF IS HERE TOO, as of the integration — and this paragraph used to say
+ * the opposite, so the correction is written down rather than deleted. It once claimed
+ * a board RE-READ could not be asserted from this file because it would double-count
+ * the read `components/TasksBoardAutoRefresh.test.tsx` owns. That was true while the
+ * two halves were separate waves and nothing subscribed; it stopped being true the
+ * moment both halves landed in one tree. `the frame pair on the live seam re-reads the
+ * MOUNTED board (the card's done-when, end to end)` below pushes a real frame pair
+ * through the callback `<App />` handed `listenSessionUpdate` and asserts the further
+ * `get_board` for the right Space — the seam-to-read leg neither of the other two
+ * files can reach (`store/boardWriteSignal.test.ts` stops at the tick;
+ * `TasksBoardAutoRefresh.test.tsx` proves the tick → read leg but raises the signal by
+ * CALLING `raiseBoardWrite` itself, so it never pushes a frame). Two proven halves and
+ * no seam-to-read proof is how "looks configured, does nothing" ships.
+ *
+ * The double-count worry was also checked rather than assumed. `raiseBoardWrite`
+ * notifies EVERY listener and each mounted surface schedules its OWN debounce, so the
+ * honest number is "one read per mounted board surface" — and `<App />` in the Tasks
+ * view renders exactly ONE (`view === "board"` mounts `<TasksBoard />`; the only other
+ * consumer, `<WorkflowsCanvas />`, sits under `view === "workflows"`, a different arm
+ * of the same ternary). This file's instrument subscriber counts notifications and
+ * reads nothing, so the total is ONE mount read plus ONE tick-caused read. What stays
+ * true from the original paragraph: the consumer's own behaviour — debounce coalescing,
+ * the no-blank rule, the unmounted board, the per-Space key — is
+ * `TasksBoardAutoRefresh.test.tsx`'s subject and is not re-proved here.
  *
  * ## Why the test holds a subscriber
  *
