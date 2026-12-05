@@ -1495,12 +1495,29 @@ describe("the scanner actually reads the tree", () => {
     // barrel's OWN surface is UNCHANGED by this commit: the surface adds no IPC
     // wrapper and no wire type, it consumes the three `chat_*` wrappers Task 3 landed,
     // so both pinned API lists below are untouched.
-    expect(mockers).toHaveLength(98);
+    // 98 -> 99 (2026-12-05, "feat: mount the Chat mode in App") for
+    // `src/App.chat.test.tsx`, ONE new mocker: the file that pins `App`'s three
+    // `mode === "chat"` arms. It needs the seam for the reason every `App*.test.tsx`
+    // mocker does — its factory spreads `vi.importActual`, so a boot fetch or `listen*`
+    // left un-mocked reaches the real `invoke`, and the boot `Promise.all` rejection is
+    // swallowed by `App`'s own `.catch`, which reddens EVERY case in the file looking
+    // unrelated (the trap that file's header records, and the reason its factory is
+    // `App.mail.test.tsx`'s wholesale rather than a narrowed list). Its three `chat_*`
+    // wrappers are the only additions to that list: `ChatWorkspace`'s mount effect calls
+    // `chat_list_sessions`, and an un-mocked one rejects and paints its sentence over
+    // the surface under test. It SPREADS `vi.importActual`, so the spread half moves
+    // 97 -> 98 and the one wholesale replacement is STILL
+    // `hooks/useWindowMaximized.test.ts`. NO mocker is REMOVED — `App.mail.test.tsx`
+    // and `App.workflows.test.tsx` keep their mocks, and this commit adds NO test file
+    // anywhere else. The barrel's OWN surface is UNCHANGED: mounting the mode consumes
+    // the three `chat_*` wrappers Task 3 landed and adds no IPC wrapper and no wire
+    // type, so both pinned API lists below are untouched.
+    expect(mockers).toHaveLength(99);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(97);
+    ).toBe(98);
   });
 });
 

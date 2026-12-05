@@ -41,6 +41,7 @@ import LeftSidebarShell from "./components/LeftSidebarShell";
 import MailSidebar from "./components/mail/MailSidebar";
 import MailEventBridge from "./components/mail/MailEventBridge";
 import MailWorkspace from "./components/mail/MailWorkspace";
+import ChatWorkspace from "./components/chat/ChatWorkspace";
 import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
@@ -739,6 +740,32 @@ function App() {
               </div>
             </div>
           </>
+        ) : mode === "chat" ? (
+          // The Chat mode's chrome: the logo cell (the sidebar is permanent, so the
+          // segment is that width in EVERY mode) and a label. NO action buttons, and
+          // that is the design and not a gap — the Mail arm's three buttons drive a
+          // search field, a composer and a sync, and Chat has none of those surfaces.
+          // A `SpaceTabs` copy would be the third wrong option: a Chat session belongs
+          // to no **Space**, so there is nothing to tab between here.
+          <>
+            <div
+              style={{ width: LEFT_PANE_WIDTH }}
+              className="flex h-full shrink-0 items-center pl-5"
+            >
+              <img
+                src="/app-icon-large.png"
+                alt="Archimedes"
+                className="h-4 w-4 rounded-sm object-contain select-none pointer-events-none"
+                draggable={false}
+              />
+            </div>
+            <div
+              data-testid="chat-chrome-header"
+              className="flex h-full min-w-0 flex-1 items-center gap-2 px-2"
+            >
+              <span className="text-ui-sm font-medium text-foreground">Chat</span>
+            </div>
+          </>
         ) : (
           <>
             <div
@@ -858,6 +885,15 @@ function App() {
           >
             {mode === "mail" ? (
               <MailSidebar />
+            ) : mode === "chat" ? (
+              // NO sidebar content for Chat, and the SHELL above stays mounted:
+              // ADR 0094 makes the flanking panes permanent with no collapse
+              // affordance, so the pane is here and simply has nothing of the coding
+              // surface to show — `SpacesList` lists Spaces and Sessions, and a Chat
+              // session belongs to neither. Chat's own history rail is INSIDE
+              // `ChatWorkspace` (`chat/ChatSidebar`), which is why the empty cell
+              // costs nothing.
+              null
             ) : (
               <SpacesList
                 embedded
@@ -875,6 +911,21 @@ function App() {
             <SettingsPage onReturnToWorkspace={() => setView("workspace")} />
           ) : mode === "mail" ? (
             <MailWorkspace />
+          ) : mode === "chat" ? (
+            // THE THIRD CLIENT MODE's content arm (ADR 0133). It takes NO props and
+            // NO `chatEnabled` — this arm IS the gate, and the segment that can reach
+            // it is already absent when the setting is off.
+            //
+            // ORDER IS A DECISION: the mode tests sit BEFORE the view tests, so
+            // **mode outranks view**. Sitting in Chat with the Tasks or Workflows door
+            // pressed renders Chat, exactly as it already renders Mail — a door that
+            // names a coding-surface view has no business repainting the Chat column.
+            // The `view` is NOT reset by the mode switch (it is `App` state, and the
+            // door is still pressed when you come back to Spaces), so what hides the
+            // board here is this arm's PRECEDENCE and nothing else. Do not "fix" it by
+            // moving the arm below the view arms: that would let a coding view win over
+            // the Client Mode the person is standing in. `App.chat.test.tsx` pins it.
+            <ChatWorkspace />
           ) : view === "board" ? (
             // The Task board, in place of the chat column AND the Side pane (spec
             // §3: the board replaces the right pane). It unmounts NEITHER pane:
