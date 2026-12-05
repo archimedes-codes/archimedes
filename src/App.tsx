@@ -18,9 +18,10 @@ import {
 import { createBatchedSessionUpdate } from "./lib/batchSessionUpdates";
 import { INTERACTIVE_EVENTS } from "./lib/ipc/events";
 import { onSessionClosed } from "./store/sessionLifecycle";
-// The auto-advance chain's CLAIM seam — see the `createBatchedSessionUpdate` call below
-// for why it hangs off the batcher and not off a store action.
+// TWO consumers of the same seam, and the same reason for both — see the
+// `createBatchedSessionUpdate` call below.
 import { consumeAdvanceAdvice } from "./store/taskLaunch";
+import { noteBoardWriteFrame } from "./store/boardWriteSignal";
 import { discardSessionMessages, useSessions } from "./store/sessions";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
@@ -121,12 +122,26 @@ function App() {
     // would look configured and do nothing, which is the failure this whole line of work
     // exists to remove. The launch is `void`ed inside `consumeAdvanceAdvice` (the
     // `ask`-gate deadlock that file records), so this stays fire-and-forget.
+    //
+    // THE SAME SEAM ALSO RAISES THE BOARD-WRITE SIGNAL, and for the reason that has
+    // already been argued once above rather than restated: this is the one place every
+    // live `session-update` passes through, so the second consumer — the mid-turn "a
+    // board verb just RAN in this Space" tick `store/boardWriteSignal` carries and
+    // `hooks/useTaskBoardAutoRefresh` turns into a re-read — is offered the same items
+    // here and nowhere else. A seam in a store action would never see the settling
+    // `tool_call_update` the recogniser waits for, and the board would repaint on the
+    // turn's settle edge alone: configured, silent, and green in every mocked test.
+    // It is a second STATEMENT in this existing callback rather than a new argument to
+    // `createBatchedSessionUpdate` or a new `listen*` registration, so the batcher
+    // module does not change and the ordering rule it documents (after `apply`, so the
+    // frame is already in the store) is inherited rather than duplicated.
     const batchedSessionUpdate = createBatchedSessionUpdate(
       (items) => useSessions.getState().applySessionUpdates(items),
       (fn) => requestAnimationFrame(fn),
       (items) => {
         for (const item of items) {
           consumeAdvanceAdvice(item.sessionId, item.update);
+          noteBoardWriteFrame(item.sessionId, item.update);
         }
       },
     );

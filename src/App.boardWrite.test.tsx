@@ -1,0 +1,522 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+
+import App from "./App";
+import {
+  getBoard,
+  listenSessionUpdate,
+  listSessions,
+  listSpaces,
+  sessionRecency,
+  type SessionUpdatePayload,
+  type StageDto,
+  type StageWithTasks,
+  type TaskCardView,
+  type TaskRow,
+} from "./lib/tauri";
+import {
+  boardWriteTick,
+  resetBoardWriteSignal,
+  subscribeBoardWrite,
+} from "./store/boardWriteSignal";
+import { useSessions } from "./store/sessions";
+import { useTasks } from "./store/tasks";
+import { resetStores } from "./test/resetStores";
+import { setNewSpaceDialogOpen } from "./lib/newSpaceDialogState";
+import { setAttentionFocusRequest } from "./lib/attentionFocusSignal";
+
+// Node's `fs` through a COMPUTED specifier — this app ships no `@types/node`, so a
+// bare `import "node:fs"` does not typecheck. The idiom `store/tasks.test.ts`,
+// `lib/tauriBoundary.test.ts` and `store/boardReadyMarks.test.ts` use, borrowed here
+// for the ONE assertion below that can only be made against `App`'s SOURCE.
+const NODE_FS = "node:" + "fs";
+const { readFileSync } = (await import(NODE_FS)) as {
+  readFileSync: (path: string, encoding: string) => string;
+};
+
+/** Strip JS comments before scanning — the helper those files use. A symbol that
+ *  appears only in a doc-comment is PROSE about the raise, not the raise. */
+const stripJsComments = (source: string): string =>
+  source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .filter((line) => !/^\s*\/\//.test(line))
+    .join("\n");
+
+/**
+ * THE LIVE FRAME SEAM RAISES THE BOARD-WRITE SIGNAL — `App.tsx`'s third
+ * `createBatchedSessionUpdate` argument offers every item of every batch to
+ * `store/boardWriteSignal`'s `noteBoardWriteFrame`, beside the `mark_done` claim seam
+ * that was already there.
+ *
+ * ## What this file pins, and what it deliberately does NOT
+ *
+ * The defect this line of work removes is a board that silently does nothing: the
+ * model's `create_task` lands in the database and the card appears only when the
+ * board is remounted. `hooks/useTaskBoardAutoRefresh` already closes the SETTLE half
+ * of that gap; the mid-turn half needs a raiser, and the raiser needs the one place
+ * every live `session-update` actually passes through — `App.tsx`'s batcher callback
+ * (`lib/batchSessionUpdates.ts` explains why the seam is there and not in a store
+ * action: the plural `applySessionUpdates` is the live reducer and the singular
+ * action's only production caller is `addSystemLine`, so a seam in the singular
+ * action would never see a live `tool_call_update` while every mocked test stayed
+ * green).
+ *
+ * So the subject here is WIRING, and the assertion is made at the seam's own output:
+ * the signal. A frame pair pushed through the callback a rendered `<App />` handed to
+ * `listenSessionUpdate` must raise exactly one tick for the Space the Session lives
+ * in. Delete `noteBoardWriteFrame(` from `App.tsx` and the first case below goes red
+ * with the tick at 0, which is the mutation this file exists to catch — and the
+ * source-level pin at the bottom catches the same deletion in a way that survives a
+ * refactor of the callback.
+ *
+ * THE READ HALF IS NOT HERE, and that is a fact about the wave rather than a gap in
+ * this file: turning a tick into a `get_board` is the CONSUMER's job
+ * (`hooks/useTaskBoardAutoRefresh` subscribing to `boardWriteTick`), and
+ * `components/TasksBoardAutoRefresh.test.tsx` owns it — its
+ * `a board write repaints MID-TURN, while another turn is still open` case raises the
+ * signal and asserts the second card appears with TWO `get_board` calls and
+ * `loading === false`. Asserting a board RE-READ from here would double-count that
+ * read the moment both halves are integrated (two subscribers, two debounced reads,
+ * three `get_board` calls for a board this file can only ever see at one) and would
+ * assert a consumer this file does not own. What IS asserted about the read is the
+ * half that is stable either way: the board is mounted, its mount read is the single
+ * read for the Space before any frame arrives, and nothing the frames do reads a
+ * DIFFERENT Space.
+ *
+ * ## Why the test holds a subscriber
+ *
+ * `raiseBoardWrite` returns immediately when `listeners.size === 0` — "nobody is
+ * listening means both no work and no memory", the cost argument in the signal's own
+ * header. So a raise is OBSERVABLE ONLY behind a subscriber, and the subscriber is
+ * the instrument, not the subject: it is the same `useSyncExternalStore` listener the
+ * hook installs, and `resetBoardWriteSignal()` clears it between cases so it cannot
+ * leak into the next one.
+ *
+ * ## THE BOOT MOCK IS THE TRAP IN THIS FILE'S SHAPE
+ *
+ * Copied whole from `App.workflows.test.tsx`, for the reason that file's own header
+ * gives: the factory spreads `importActual`, so a boot fetch NOT listed below
+ * resolves to the real wrapper, which calls `invoke`, which rejects in jsdom; the
+ * boot `Promise.all` then rejects, its `.catch` swallows the reason, and every case
+ * here goes red looking unrelated. This file adds NO new `listen*` registration to
+ * `App.tsx` and needs no new mock for the same reason.
+ */
+vi.mock("./lib/tauri", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("./lib/tauri");
+  const ok = <T,>(value: T) => vi.fn().mockResolvedValue(value);
+  return {
+    ...actual,
+    // The boot trio + the badge read. All four are required by the `importActual`
+    // spread, not by this view's own rendering.
+    listSessions: ok([]),
+    listSpaces: ok([]),
+    sessionRecency: ok([]),
+    taskNumbers: ok([]),
+    // The catalogs the permanent pane and the chat composer fetch on mount.
+    listSkills: ok([]),
+    listAgentDefinitionsForSpace: ok([]),
+    listAgentDefinitionReports: ok([]),
+    listMcpServersEffective: ok([]),
+    listSpaceListing: ok({ entries: [], truncated: false }),
+    listCompletionEntries: ok({ entries: [], truncated: false }),
+    listModels: ok([]),
+    listTools: ok([]),
+    getSettings: ok({}),
+    saveSettings: ok(undefined),
+    startSession: ok({
+      sessionId: "new1",
+      cwd: "/tmp/ws",
+      capabilities: {},
+      archived: false,
+    }),
+    loadHistory: ok({ rows: [], hasMore: false, todos: null }),
+    // The canvas (and the board, which the round-trip case visits) read the board on
+    // MOUNT, so `getBoard` must be mocked or the store's `load` rejects in jsdom.
+    getBoard: ok([]),
+    getBoardStrict: ok(false),
+    setBoardStrict: ok(false),
+    getAutoGuards: ok({ maxSteps: null, ceilingUsd: null }),
+    setAutoGuards: ok({ maxSteps: null, ceilingUsd: null }),
+    createStage: ok([]),
+    renameStage: ok([]),
+    setStageSkill: ok([]),
+    setStageNext: ok([]),
+    setStageAuto: ok([]),
+    setStagePromptPrefix: ok([]),
+    reorderStages: ok([]),
+    deleteStage: ok([]),
+    writeArtifact: ok([]),
+    getArtifact: ok(null),
+    createTask: ok({}),
+    getTask: ok(null),
+    editTask: ok({}),
+    moveTask: ok({ onEnter: "none", boostNote: null }),
+    reorderTasks: ok(undefined),
+    linkSession: ok(undefined),
+    startTaskSession: ok({
+      sessionId: "new1",
+      cwd: "/tmp/ws",
+      capabilities: {},
+      archived: false,
+    }),
+    sendPrompt: ok("end_turn"),
+    setSessionConfigOption: ok([]),
+    readClipboardImage: ok(null),
+    readFileBytes: ok(null),
+    // Every `listen*` registration resolves a no-op unlisten, and the two attention
+    // commands answer — un-mocked, either reaches a real `invoke` in jsdom.
+    listenSessionUpdate: ok(() => {}),
+    listenSessionClosed: ok(() => {}),
+    listenSessionStalled: ok(() => {}),
+    listenSessionTitled: ok(() => {}),
+    listenPermissionRequest: ok(() => {}),
+    listenInteractiveRequest: ok(() => {}),
+    listenInteractiveRequestClose: ok(() => {}),
+    listenInteractiveEvent: ok(() => {}),
+    listenSubagentSessionStarted: ok(() => {}),
+    listenSubagentClosed: ok(() => {}),
+    listenAttentionAlertClicked: ok(() => {}),
+    raiseAttentionWindow: ok(undefined),
+    listenWindowState: ok(() => {}),
+    // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root outside
+    // the mode/view ternary). Required for the same reason as the boot trio above:
+    // this factory spreads `importActual`, so an un-mocked `listen*` reaches the
+    // REAL `listen()`, which rejects in jsdom — green-but-noisy, per test.
+    listenMailSyncUpdated: ok(() => {}),
+    listenMailAccountStatus: ok(() => {}),
+    listenMailOutboxUpdated: ok(() => {}),
+    listenMailDraftReady: ok(() => {}),
+    attentionArm: ok(undefined),
+    attentionDisarm: ok(undefined),
+    externalOpen: ok(undefined),
+    getWindowState: ok({
+      isTiled: false,
+      isMaximized: false,
+      isFullscreen: false,
+      native: false,
+    }),
+  };
+});
+
+// `App` renders `WindowControls`, which calls `getCurrentWindow()` on every render; in
+// jsdom `window.__TAURI_INTERNALS__` is undefined and the render throws without this.
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: vi.fn(),
+    toggleMaximize: vi.fn(),
+    close: vi.fn(),
+    isMaximized: vi.fn().mockResolvedValue(false),
+    isFullscreen: vi.fn().mockResolvedValue(false),
+    onResized: vi.fn().mockResolvedValue(() => {}),
+    onMoved: vi.fn().mockResolvedValue(() => {}),
+    outerPosition: { get: vi.fn().mockResolvedValue({ x: 0, y: 0 }) },
+    outerSize: { get: vi.fn().mockResolvedValue({ width: 800, height: 600 }) },
+  }),
+  currentMonitor: vi.fn().mockResolvedValue(null),
+}));
+
+const SPACE = "/tmp/ws";
+/** A Space NO frame in this file names, so a raise aimed at the wrong Space is
+ *  visible as a non-zero tick here rather than as an absence over `SPACE`. */
+const OTHER_SPACE = "/tmp/other";
+
+const stage = (slug: string, sortOrder: number): StageDto => ({
+  spacePath: SPACE,
+  slug,
+  label: slug[0]!.toUpperCase() + slug.slice(1),
+  sortOrder,
+  onEnter: "none",
+  onEnterSkill: null,
+  nextSlugs: null,
+  auto: false,
+  promptPrefix: null,
+});
+
+const task = (id: string, number: number): TaskRow => ({
+  id,
+  spacePath: SPACE,
+  number,
+  title: `Card ${number}`,
+  body: null,
+  specPath: null,
+  stageSlug: "backlog",
+  sortOrder: number - 1,
+  createdAt: 1,
+  updatedAt: 1,
+  archived: false,
+});
+
+const card = (id: string, number: number): TaskCardView => ({
+  task: task(id, number),
+  sessions: [],
+  costUsd: null,
+  artifactKeys: [],
+  ready: false,
+  readySessions: [],
+});
+
+const board = (): StageWithTasks[] => [
+  { stage: stage("backlog", 0), tasks: [card("t1", 1)] },
+];
+
+/** Longer than the hook's 350 ms debounce, so a raise that WAS meant to schedule a
+ *  read has definitely been given its window. REAL timers throughout — the idiom
+ *  `components/TasksBoardAutoRefresh.test.tsx` states for the same reason: `waitFor`
+ *  and friends spin on the real clock, and faking it turns a wait into a timeout. */
+const LONGER_THAN_DEBOUNCE_MS = 1200;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Drain the batcher: the seam runs inside ONE `requestAnimationFrame`, so the push
+ *  above does not reach `apply` and the callback until a real frame has fired. The
+ *  wait is 50 ms and not 0 because jsdom's `pretendToBeVisual` clock fires `rAF` on a
+ *  ~16 ms tick — a `setTimeout(0)` resolves FIRST, the batch is still pending, and the
+ *  assertion below reads a tick of 0 for a raise that simply has not run yet. */
+const drainFrame = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
+/** Render, let the boot trio land, give the app an ACTIVE Space whose board loads, and
+ *  walk through the sidebar's `Tasks` door so a real board is on screen.
+ *
+ *  The order is the point, not ceremony (the same reason `App.test.tsx`'s helper gives):
+ *  the boot effect calls `setSpaces([])`, which rewrites `activeSpacePath`
+ *  unconditionally, so a seed placed before the drain is erased by the boot effect
+ *  rather than by the click. The `getBoard` arm is armed BEFORE the render so the
+ *  board's mount fetch finds a real column set. */
+async function bootedOnBoard(): Promise<{
+  /** How many times the signal notified since boot. */
+  notified: () => number;
+  /** The `session-update` callback THIS render registered. */
+  onSessionUpdate: (payload: SessionUpdatePayload) => void;
+}> {
+  // THE INSTRUMENT, and it is load-bearing for every case in this file rather than a
+  // convenience for the first one: `raiseBoardWrite` bails while `listeners.size === 0`,
+  // so with no subscriber the tick is 0 no matter what the seam does — which would make
+  // the two NEGATIVE cases below pass for a reason that has nothing to do with the
+  // frames. A subscriber is what turns "the tick is 0" into a claim.
+  let notified = 0;
+  subscribeBoardWrite(() => {
+    notified += 1;
+  });
+  vi.mocked(getBoard).mockResolvedValue(board());
+  render(<App />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  act(() => {
+    useSessions.setState({
+      sessions: [
+        {
+          sessionId: "s1",
+          cwd: SPACE,
+          capabilities: {},
+          archived: false,
+        },
+      ],
+      spaces: [
+        { path: SPACE, createdAt: 1, lastOpenedAt: 1, trusted: false },
+      ],
+      activeSessionId: "s1",
+      activeSpacePath: SPACE,
+    });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+  await drainFrame();
+  expect(screen.getByTestId("tasks-board")).toBeTruthy();
+  return { notified: () => notified, onSessionUpdate: sessionUpdateCallback() };
+}
+
+/** Capture the `session-update` callback the LAST render registered — the exact
+ *  function the webview invokes per event. `App.test.tsx`'s idiom (`:1290`, `:1607`),
+ *  and the reason it is the LAST call: this file never clears mocks, so a previous
+ *  case's render pushed its own callback first. */
+function sessionUpdateCallback(): (payload: SessionUpdatePayload) => void {
+  const calls = vi.mocked(listenSessionUpdate).mock.calls;
+  return calls[calls.length - 1][0];
+}
+
+/** THE REAL FRAME PAIR a board verb produces, exactly as the pinned crate's
+ *  `normalize.rs` emits it: `tool_execution_start` carries the `title` and
+ *  `status: "in_progress"` and NO output, `tool_execution_end` carries
+ *  `status: "completed"`, the final `rawOutput`, and NO `title`.
+ *
+ *  Both frames are pushed because NO single frame carries both halves — no arm of
+ *  `normalize.rs` emits a frame with a `title` AND a settling `status` (the name is
+ *  at `:517-534`, the terminal status at `:549-557`). A test built on a single frame
+ *  holding both would prove a path that never occurs, and the recogniser that passes
+ *  it would be dead against a real Session.
+ *
+ *  `details: null` is KEPT, and kept null, deliberately: the recogniser is forbidden
+ *  to read `rawOutput` or `details` (the write answer is a bare `TaskRow`, not the
+ *  `TaskCardView` the board renders) and the assertions below never touch either
+ *  field, so any richer `details` would be pure fixture-maintenance liability — it
+ *  could redden this file through the card's `normalizeToolOutput` render path for a
+ *  reason that has nothing to do with the trigger. */
+const announceFrame = (title: string): SessionUpdatePayload => ({
+  sessionId: "s1",
+  update: {
+    sessionUpdate: "tool_call",
+    toolCallId: "c1",
+    title,
+    status: "in_progress",
+    rawInput: { space_path: SPACE, title: "x" },
+  },
+});
+
+const terminalFrame = (): SessionUpdatePayload => ({
+  sessionId: "s1",
+  update: {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "c1",
+    status: "completed",
+    rawOutput: { content: [], details: null, isError: false },
+  },
+});
+
+beforeEach(() => {
+  // `useTasks` and `useSessions` are module-global singletons, so a board left behind
+  // by the case that opened it survives into the next — the documented flakiness
+  // source `src/test/resetStores.ts` exists to end. The store's own `reset()` is the
+  // only thing that reaches its module-scope load epoch.
+  resetStores();
+  useTasks.getState().reset();
+  // THE TICK IS MODULE-SCOPED TOO: `ticks`, `parked` and `listeners` are module
+  // `let`s that `resetStores()` cannot reach (its own header states that a module
+  // `let` is not store state), and THIS file raises them. Both resets are the house
+  // pattern `src/store/tasksRefresh.test.ts` and `boardWriteSignal.test.ts` use.
+  resetBoardWriteSignal();
+  setNewSpaceDialogOpen(false);
+  setAttentionFocusRequest(null);
+  vi.mocked(listSessions).mockResolvedValue([]);
+  vi.mocked(listSpaces).mockResolvedValue([]);
+  vi.mocked(sessionRecency).mockResolvedValue([]);
+  vi.mocked(getBoard).mockClear();
+  vi.mocked(getBoard).mockResolvedValue([]);
+});
+
+describe("the live frame seam raises the board-write signal", () => {
+  it("the frame pair a board verb emits raises ONE tick for its Space, and the announcement alone raises nothing", async () => {
+    const { notified, onSessionUpdate } = await bootedOnBoard();
+
+    // The board's MOUNT read is the only read on record before any frame arrives.
+    expect(getBoard).toHaveBeenCalledTimes(1);
+    expect(getBoard).toHaveBeenCalledWith(SPACE);
+    expect(boardWriteTick(SPACE)).toBe(0);
+
+    // FRAME ONE — the announcement. It names a board verb, so it PARKS; it carries no
+    // settling `status`, so reading the board here would be a read taken BEFORE the
+    // write committed, which is the stale-board symptom this branch exists to remove.
+    act(() => {
+      onSessionUpdate(announceFrame("create_task"));
+    });
+    await drainFrame();
+
+    expect(boardWriteTick(SPACE)).toBe(0);
+    expect(notified()).toBe(0);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    // FRAME TWO — the terminal frame for the SAME `toolCallId`, no `title`. This is the
+    // settle of the write, and it is what raises.
+    act(() => {
+      onSessionUpdate(terminalFrame());
+    });
+    await drainFrame();
+
+    expect(boardWriteTick(SPACE)).toBe(1);
+    expect(notified()).toBe(1);
+    // And the raise is PER-SPACE: the Space nobody wrote in is untouched, and no read
+    // anywhere in the app was aimed at a Space other than the one the write landed in.
+    expect(boardWriteTick(OTHER_SPACE)).toBe(0);
+    expect(
+      vi.mocked(getBoard).mock.calls.every((args) => args[0] === SPACE),
+    ).toBe(true);
+    // The board is still mounted and still showing its columns — a raise must not
+    // blank the surface it is refreshing.
+    expect(screen.getByTestId("tasks-board")).toBeTruthy();
+
+    // Past the debounce window: nothing about the raise turns into a STORM. Whatever
+    // the consumer schedules, the seam itself raised exactly once for one write.
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+    expect(boardWriteTick(SPACE)).toBe(1);
+    expect(notified()).toBe(1);
+    expect(
+      vi.mocked(getBoard).mock.calls.every((args) => args[0] === SPACE),
+    ).toBe(true);
+  });
+
+  it("a replayed terminal frame does not raise twice for one write", async () => {
+    // `parked.delete` comes BEFORE the raise, so a duplicated `tool_execution_end` (the
+    // harness replays `acc.tool_calls` on some retry paths) is one read and not two.
+    const { onSessionUpdate } = await bootedOnBoard();
+
+    act(() => {
+      onSessionUpdate(announceFrame("create_task"));
+    });
+    await drainFrame();
+    act(() => {
+      onSessionUpdate(terminalFrame());
+      onSessionUpdate(terminalFrame());
+    });
+    await drainFrame();
+
+    expect(boardWriteTick(SPACE)).toBe(1);
+  });
+
+  it("the same pair for a NON-board tool raises nothing", async () => {
+    // `bash` changes no row, so `BOARD_WRITE_TOOLS` must not name it and the parked
+    // map must never see it. The count that matters here is the TICK's, not the read's:
+    // a raise for a `bash` frame is an extra `get_board` per shell command.
+    const { onSessionUpdate } = await bootedOnBoard();
+
+    act(() => {
+      onSessionUpdate(announceFrame("bash"));
+    });
+    await drainFrame();
+    act(() => {
+      onSessionUpdate(terminalFrame());
+    });
+    await drainFrame();
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    expect(boardWriteTick(SPACE)).toBe(0);
+    expect(
+      vi.mocked(getBoard).mock.calls.every((args) => args[0] === SPACE),
+    ).toBe(true);
+  });
+
+  it("a Session with no Space row raises nothing (the total `null` park)", async () => {
+    // The Space is resolved AT PARK. A frame whose `sessionId` matches no row has no
+    // Space to repaint, and its terminal frame is a silent no-op rather than a read
+    // aimed at `undefined`.
+    const { onSessionUpdate } = await bootedOnBoard();
+
+    act(() => {
+      onSessionUpdate({ ...announceFrame("create_task"), sessionId: "no-such-session" });
+    });
+    await drainFrame();
+    act(() => {
+      onSessionUpdate({ ...terminalFrame(), sessionId: "no-such-session" });
+    });
+    await drainFrame();
+
+    expect(boardWriteTick(SPACE)).toBe(0);
+  });
+
+  it("`App.tsx` raises the signal from its own source (the pin a refactor cannot lose)", () => {
+    // THE PIN AGAINST THE SILENT NO-OP. A board repaint that quietly does nothing is
+    // the exact failure this line of work exists to remove, and the shape of that
+    // failure is a callback that stops calling the raiser during a refactor while
+    // every other test stays green. Mirrors
+    // `store/boardReadyMarks.test.ts`'s `tasks.ts writes the slot through the ACTION
+    // and never pokes the map`: a comment-stripped SOURCE scan, because a symbol that
+    // appears only in prose is not a call.
+    const src = stripJsComments(readFileSync("src/App.tsx", "utf8"));
+    expect(src).toContain("noteBoardWriteFrame(");
+  });
+});
