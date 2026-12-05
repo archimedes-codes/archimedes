@@ -290,8 +290,8 @@ interface InteractiveState {
    * `running` and never reaches the `ready` test). The bell shows again the moment the
    * rollup stops being `running`, and THAT is the "running but ready" pair the owner
    * rejected on a real board. The `beginTurn` clear bridges exactly that gap, and the
-   * next settle's read confirms it, because the Rust-side turn-start clear has already
-   * zeroed the column.
+   * next read — whichever trigger fires it, the count's fall or the board-write tick —
+   * confirms it, because the Rust-side turn-start clear has already zeroed the column.
    *
    * Deriving `ready && !inTurn` instead is worse than wrong: it makes the mark
    * vanish while a turn runs and REAPPEAR when it settles, which is the opposite of

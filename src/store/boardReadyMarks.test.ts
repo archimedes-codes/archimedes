@@ -371,8 +371,8 @@ describe("dismissSession withdraws a ready card", () => {
   it("a dismissed Session on a ready card clears the mark", () => {
     // The THIRD writer of the slot, and the reason the feed keeps a Session → cards
     // index: without it a dismissed Session's bell survives until that Space's next
-    // board read, and the auto-refresh only schedules one when a turn was running,
-    // so it can be minutes.
+    // board read, and no read is scheduled until the in-turn count falls or the
+    // board-write tick moves, so it can be minutes.
     useInteractive.getState().applyReadyMarks(SPACE, readyTicket(), [
       { taskId: "t1", ready: true, readySessions: ["sess_1"] },
     ]);
