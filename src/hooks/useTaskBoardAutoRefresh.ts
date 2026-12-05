@@ -69,9 +69,11 @@ import { useTasks } from "../store/tasks";
  *
  * It is mounted by the surfaces that SHOW a board (`TasksBoard`, `WorkflowsCanvas`) and
  * not by `App`. That is a cost decision with a real reason behind it: `get_board` is not
- * a pure read — it seeds the five default stages for a Space that has none (ADR 0090's
- * lazy seeding) — so a hook at `App` level would turn every prompt in the app into a
- * stage-seeding write. Mounted on the surface, an unmounted board fires nothing, and the
+ * a pure read — ADR 0090's lazy seed WRITES stage rows: the `DEFAULT_STAGES` defaults
+ * for a Space that has none, plus ADR 0124's Archive fixture, which
+ * `seed_archive_stage` inserts on EVERY board read and not only the first — so a hook at
+ * `App` level would turn every prompt in the app into a stage-seeding write. Mounted on
+ * the surface, an unmounted board fires nothing, and the
  * next mount reads fresh anyway. The tick costs the same way: `raiseBoardWrite` returns
  * immediately when nobody is subscribed, so a board that is closed does zero tick work
  * either.
