@@ -60,6 +60,8 @@ use crate::types::{ContextUsage, SessionInfo};
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
+mod chat_session;
+mod chat_workspace;
 mod host_dispatch;
 mod isolation;
 mod mail_session;
@@ -819,6 +821,23 @@ pub struct SessionManager {
     app_handle: Arc<OnceLock<tauri::AppHandle>>,
     /// The desktop's `MailService` facade for Supervisor-side mail host tools.
     pub(super) mail_service: Arc<OnceLock<Arc<crate::mail::MailService>>>,
+    /// The app data dir the Chat tenant's `chat-workspace/` is joined onto —
+    /// THE SAME `app_data_dir` the two fields above are handed, because the Chat
+    /// workspace lives beside the crash logs and the one diagnostics log, and the
+    /// design's point is that the app resolves `dirs::data_dir()` exactly ONCE
+    /// (`lib.rs`'s `setup()`); a second resolution in a tenant is a defect, not a
+    /// convenience.
+    ///
+    /// Late-wired by `SessionManagerBuilder::with_chat_workspace` for the same
+    /// two reasons the other two directories are late-wired: a tenant that
+    /// resolved a data dir itself could neither be tested over a temp dir nor be
+    /// kept out of the data-dir-resolving business. `None` (never set — every
+    /// fixture that does not set it) means the Chat surface is unavailable, and
+    /// `start_chat_session` refuses with `FolderMissing` rather than guessing a
+    /// path. The reader is [`SessionManager::chat_app_data_dir`], declared in
+    /// `chat_session.rs` (the tenant that owns it), so this file carries the
+    /// field and nothing else.
+    chat_app_data_dir: Arc<OnceLock<PathBuf>>,
 }
 
 /// ONE session's Supervisor-side state: the four per-session registries the
@@ -894,6 +913,7 @@ impl SessionManager {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             app_handle: Arc::new(OnceLock::new()),
             mail_service: Arc::new(OnceLock::new()),
+            chat_app_data_dir: Arc::new(OnceLock::new()),
         }
     }
 

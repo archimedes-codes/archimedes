@@ -208,6 +208,11 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
             // half-logs). A separate field from `crash_log_dir` on purpose — the
             // two share a VALUE, not a MEANING.
             .with_diagnostics_dir(app_data_dir.clone())
+            // The Chat tenant's workspace parent (ADR 0133): the SAME
+            // `app_data_dir` again — `chat-workspace/` is joined onto it by
+            // `agent/session/chat_workspace.rs`. This is a third USE of the one
+            // value `setup()` resolved, never a second `dirs::data_dir()` call.
+            .with_chat_workspace(app_data_dir.clone())
             .with_subagent_manager(Arc::new(SubagentSessionManager::new()))
             .with_mail_service(mail_service.clone())
             .with_dead_bound_secs(
