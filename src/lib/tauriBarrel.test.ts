@@ -1474,12 +1474,33 @@ describe("the scanner actually reads the tree", () => {
     // `vi.importActual` half stays 95. Both API lists DO move — the three wrappers are
     // RUNTIME values and enter both, while the one wire type, `ChatSessionRecord`, is
     // TYPE-ONLY and enters `TAURI_PUBLIC_API` alone.
-    expect(mockers).toHaveLength(96);
+    // 96 -> 98 for the Chat surface (the store and the workspace), TWO new mockers:
+    // `src/store/chat.test.ts` and `src/components/chat/ChatWorkspace.test.tsx`. Each
+    // needs the seam for its own reason and neither can borrow the other's mock
+    // across a module boundary. The store's whole subject is WHICH wrapper is called
+    // with WHAT (`chat_start_session` takes no argument at all, and the optimistic
+    // `sendPrompt` must be observable while the command is STILL in flight), which is
+    // an assertion about a call and needs a spy rather than a real `invoke`. The
+    // workspace mounts the real surface over the real stores, so an un-mocked
+    // `chat_list_sessions` rejects in jsdom and writes its sentence into the store's
+    // `error` cell that the render then paints — the noisy-green shape the seam exists
+    // to refuse. BOTH spread `vi.importActual`, so the spread half moves 95 -> 97 and
+    // the one wholesale replacement is STILL `hooks/useWindowMaximized.test.ts`.
+    // The feature's THIRD new test file, `src/components/chat/ChatSidebar.test.tsx`,
+    // is NOT a mocker: the rail reads its list from `useChat` and dispatches two store
+    // actions, so every case is a store/prop assertion and the actions are replaced
+    // with `vi.fn()`s on the store instead — the shape `MailSessionSidecar.test.tsx`
+    // uses for the same kind of component, and the same reading
+    // `workflowEdgeWrite.test.ts` and `TaskCardReady.test.tsx` carry above. The
+    // barrel's OWN surface is UNCHANGED by this commit: the surface adds no IPC
+    // wrapper and no wire type, it consumes the three `chat_*` wrappers Task 3 landed,
+    // so both pinned API lists below are untouched.
+    expect(mockers).toHaveLength(98);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(95);
+    ).toBe(97);
   });
 });
 
