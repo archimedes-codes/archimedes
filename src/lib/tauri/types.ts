@@ -481,9 +481,11 @@ export interface AdvanceVerdict {
  * WHY THE DECISION IS IN RATHER THAN DERIVED HERE, stated once because the whole
  * architecture follows from it: at settle time the renderer CANNOT answer "did this
  * Session claim?". `beginTurn` withdraws the claimant, the ready-mark feed drops
- * anything older than the last clear (so a `markDone` that lands MID-turn is not
- * painted until the turn settles), there is no board slice at all in the chain's
- * primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
+ * anything older than the last clear (a `markDone` that lands MID-turn CAN now be
+ * painted before the turn settles — the tick-triggered `refresh` is dispatched AFTER
+ * the ready-fence was raised, so its ticket is the current one; `store/interactive.ts`
+ * owns that argument and it is not restated here), there is no board slice at all in
+ * the chain's primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
  * crates.io-pinned. Rust answers it because `sessions.ready` is its own column — and it
  * answers it from the DATABASE rather than the slice, which is the defect that left
  * `workflow_runs` holding zero rows against 456 Sessions in a week.

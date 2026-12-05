@@ -1,7 +1,7 @@
 ---
 status: live
 last-verified: 2026-11-30
-verified-by: read against this tree at the head of `feature/mark-done-host-verb` (**PR (#222)** — the squash is that branch's only `main`-reachable form, so this stamp names the PR where it once named a rev) — `src-tauri/src/agent/host_tools/specs.rs` (**EIGHT** specs, `mark_done` the eighth, with `{"properties":{},"required":[]}`), `src-tauri/src/agent/host_tools/exec/session.rs` (`mark_done` — the frame's origin id as its subject, the Subagent refusal), `src-tauri/src/agent/host_tools/tests/surface.rs` (`no_host_tool_spec_names_read_or_subagent`, `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`), `src-tauri/src/agent/host_tools/tests/verbs.rs` (the five `mark_done_*` pins), `src-tauri/src/storage/db/mod.rs` (the **20th** `gate` — `sessions` / `ready`, no `DEFAULT`, `backfill_session_ready` on the SAME transaction as the `ALTER`), `src-tauri/src/storage/db/migrations.rs::backfill_session_ready`, `src-tauri/src/storage/db/sessions.rs::set_session_ready`, `src-tauri/src/storage/db/board.rs` + `storage/db/rows.rs` (`TaskCardView.ready` — the per-card `OR`, DERIVED as `!ready_sessions.is_empty()` — and `TaskCardView.readySessions`, the claimants), `src-tauri/src/storage/db/tests/rows.rs` (`the_task_card_view_wire_keys_are_frozen`, SIX card keys, MOVED here from `tests/board.rs`), `src-tauri/src/agent/session/mod.rs` (`send_prompt_with_images` → `set_session_ready(…, Some(false))`), `src/store/interactive.ts` (`ReadyCardEntry`, `readyCardKey`, `readyFence` + `readyTicket` + `raiseReadyFence`, `applyReadyMarks`, `clearReady`), `src/store/sessions.ts` (`beginTurn`), `src/store/tasks.ts` (`refresh` — the board feed), `src/lib/sessionStatusRollup.ts` (`cardMarkOf`), `components/TaskCard.tsx` (the one mark), `hooks/useTaskBoardAutoRefresh.ts` (the falling-edge trigger). DELETED and confirmed gone — `lib/readyMarker.ts`, `READY_MARKER_TEXT`, `isReadyMarker`, `boardAssertsReady`; `grep -rn` over `src/` gives **0** hits for all four, and this stamp names the shipped mechanism in their place because the previous one named only the deleted ones. Rust and TypeScript read, not executed — no test in this repo reads `docs/`, so the greps above ARE the instrument. RE-STAMPED 2026-11-30. Read this clause as an EXPLANATION of the two readings in the line above, not as an edit to them — it moved NEITHER. `specs.rs` now carries NINE specs and the composed census now asserts **28** and is renamed, and the line above still reads **EIGHT** specs and still names `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`. That is deliberate. That line is a dated reading of the tree it names, both of its figures were true there, and rewriting them would destroy a true record to make a stamp read tidily; the stamp's job is to say what moved and where, so here it says so instead. What this branch moved is in the BODY and only there — the `host_tool_specs()` figure (**eight** → nine) and the composed census (**27** → **28**), at each of the two places those counts stand (§ "Why it was a convention for so long, and why it is a tool now" and the closing counts paragraph of the 2026-11-26 Amendment). The figures behind that move, re-read at this tree — `specs.rs` carries NINE `ToolSpec` literals (`mark_done` the eighth in order, `specstream_search` the ninth, `specstream_search` being ADR 0121's desktop-owned **Search provider**), `host_tool_specs()` in `host_tools/mod.rs` returns `specs::specs()` unchanged so it returns nine, `const HOST_TOOL_NAMES` in `agent/host_tools/tests/surface.rs` is spelled `[&str; 9]`, and the composed census there asserts **28** (the engine's **19**, unchanged, plus the nine). The composed-census test the line above names **no longer exists in the tree** — `specstream_search` landed after it and it is now `the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wrote`, and this doc records that current name HERE and nowhere else in itself; its sibling disjointness pin is `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` over that same `HOST_TOOL_NAMES`, with `host_tool_specs_are_exactly_the_nine_host_verbs_in_order` pinning the order (the two new verbs APPEND, so no 0.7.0 name moved). NOTHING above is wrong at the tree it names — the PR (#222) head really did hold eight specs, a `{"properties":{},"required":[]}` on `mark_done` and five `mark_done_*` pins in `tests/verbs.rs` — and the two READINGS above that decayed BEFORE this branch are recorded here rather than swept, because `mark_done` gained its one optional `outcome` key in `ec5f4f37`, an ancestor of `main`, which makes the empty-`properties` literal and the "five pins" reading stale at `main` (ten `mark_done_*` pins now) as well as here. Re-read, not executed — the greps and the symbol names ARE the instrument.
+verified-by: read against this tree at the head of `feature/mark-done-host-verb` (**PR (#222)** — the squash is that branch's only `main`-reachable form, so this stamp names the PR where it once named a rev) — `src-tauri/src/agent/host_tools/specs.rs` (**EIGHT** specs, `mark_done` the eighth, with `{"properties":{},"required":[]}`), `src-tauri/src/agent/host_tools/exec/session.rs` (`mark_done` — the frame's origin id as its subject, the Subagent refusal), `src-tauri/src/agent/host_tools/tests/surface.rs` (`no_host_tool_spec_names_read_or_subagent`, `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`), `src-tauri/src/agent/host_tools/tests/verbs.rs` (the five `mark_done_*` pins), `src-tauri/src/storage/db/mod.rs` (the **20th** `gate` — `sessions` / `ready`, no `DEFAULT`, `backfill_session_ready` on the SAME transaction as the `ALTER`), `src-tauri/src/storage/db/migrations.rs::backfill_session_ready`, `src-tauri/src/storage/db/sessions.rs::set_session_ready`, `src-tauri/src/storage/db/board.rs` + `storage/db/rows.rs` (`TaskCardView.ready` — the per-card `OR`, DERIVED as `!ready_sessions.is_empty()` — and `TaskCardView.readySessions`, the claimants), `src-tauri/src/storage/db/tests/rows.rs` (`the_task_card_view_wire_keys_are_frozen`, SIX card keys, MOVED here from `tests/board.rs`), `src-tauri/src/agent/session/mod.rs` (`send_prompt_with_images` → `set_session_ready(…, Some(false))`), `src/store/interactive.ts` (`ReadyCardEntry`, `readyCardKey`, `readyFence` + `readyTicket` + `raiseReadyFence`, `applyReadyMarks`, `clearReady`), `src/store/sessions.ts` (`beginTurn`), `src/store/tasks.ts` (`refresh` — the board feed), `src/lib/sessionStatusRollup.ts` (`cardMarkOf`), `components/TaskCard.tsx` (the one mark), `hooks/useTaskBoardAutoRefresh.ts` (the falling-edge trigger). DELETED and confirmed gone — `lib/readyMarker.ts`, `READY_MARKER_TEXT`, `isReadyMarker`, `boardAssertsReady`; `grep -rn` over `src/` gives **0** hits for all four, and this stamp names the shipped mechanism in their place because the previous one named only the deleted ones. Rust and TypeScript read, not executed — no test in this repo reads `docs/`, so the greps above ARE the instrument. RE-STAMPED 2026-11-30. Read this clause as an EXPLANATION of the two readings in the line above, not as an edit to them — it moved NEITHER. `specs.rs` now carries NINE specs and the composed census now asserts **28** and is renamed, and the line above still reads **EIGHT** specs and still names `the_composed_advertised_set_is_the_twenty_six_names_plus_mark_done`. That is deliberate. That line is a dated reading of the tree it names, both of its figures were true there, and rewriting them would destroy a true record to make a stamp read tidily; the stamp's job is to say what moved and where, so here it says so instead. What this branch moved is in the BODY and only there — the `host_tool_specs()` figure (**eight** → nine) and the composed census (**27** → **28**), at each of the two places those counts stand (§ "Why it was a convention for so long, and why it is a tool now" and the closing counts paragraph of the 2026-11-26 Amendment). The figures behind that move, re-read at this tree — `specs.rs` carries NINE `ToolSpec` literals (`mark_done` the eighth in order, `specstream_search` the ninth, `specstream_search` being ADR 0121's desktop-owned **Search provider**), `host_tool_specs()` in `host_tools/mod.rs` returns `specs::specs()` unchanged so it returns nine, `const HOST_TOOL_NAMES` in `agent/host_tools/tests/surface.rs` is spelled `[&str; 9]`, and the composed census there asserts **28** (the engine's **19**, unchanged, plus the nine). The composed-census test the line above names **no longer exists in the tree** — `specstream_search` landed after it and it is now `the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wrote`, and this doc records that current name HERE and nowhere else in itself; its sibling disjointness pin is `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` over that same `HOST_TOOL_NAMES`, with `host_tool_specs_are_exactly_the_nine_host_verbs_in_order` pinning the order (the two new verbs APPEND, so no 0.7.0 name moved). NOTHING above is wrong at the tree it names — the PR (#222) head really did hold eight specs, a `{"properties":{},"required":[]}` on `mark_done` and five `mark_done_*` pins in `tests/verbs.rs` — and the two READINGS above that decayed BEFORE this branch are recorded here rather than swept, because `mark_done` gained its one optional `outcome` key in `ec5f4f37`, an ancestor of `main`, which makes the empty-`properties` literal and the "five pins" reading stale at `main` (ten `mark_done_*` pins now) as well as here. Re-read, not executed — the greps and the symbol names ARE the instrument. Amended 2026-12-05 by the live-refresh run (**ADR 0134**), which touched FOUR passages of the BODY and no reading in this stamp — the pointer at `task-board-known-gaps` §2 item 3 (now marked CLOSED there), the two bullets of the section "The board must be able to see it", the fence-consequence paragraph, and the `beginTurn` bullet. The stamp's own readings above were NOT re-run and none moved. What the run changed in this doc's truth is one thing — `useTaskBoardAutoRefresh` now has TWO triggers through one debounce, the count's fall AND the board-write tick raised off the live frame pair by `store/boardWriteSignal`, so the sentences that said the board re-reads only at a settle, and that a mid-turn `mark_done` waits for the settle to be painted, are OVERTURNED, while the fence itself did not move (it gates a read dispatched BEFORE the last withdrawal). The `cardMarkOf` ranking this doc used to quote as its reason is refuted by the shipped function, which tests `sessionStatus === "running"` and RETURNS before it tests `ready` — measured by reading `src/lib/sessionStatusRollup.ts`, and `bash scripts/check-file-size.sh` and `pnpm test` (277 files) were green with the correction. No new Tauri event, and the bullet that says so is KEPT for that reason. No test reads `docs/`, so the greps and the symbol names remain the instrument.
 ---
 
 # The session `ready` marker
@@ -226,12 +226,17 @@ is **structural in Rust**: `board.rs` folds the list and derives the `bool` from
 2. **`beginTurn`, in the renderer** — `src/store/sessions.ts` calls
    `useInteractive.getState().clearReady(sessionId)`. The column is already `0` by the
    time this runs, so this write changes no truth; it changes **when the card stops
-   lying**. `useTaskBoardAutoRefresh` re-reads the board only on `inTurn`'s **falling
-   edge**, so with the Rust clear alone the bell would be worn for the entire turn that
-   disproves it — and `cardMarkOf` ranks `ready` ABOVE `running`, which is exactly the
-   "running but ready" pair the owner rejected on a real board. The optimistic clear
-   bridges the gap between the column being cleared and the board being read again, and
-   the next settle's read confirms it.
+   lying**. `useTaskBoardAutoRefresh` re-reads the board on a trigger, and a trigger —
+   the tick or the count's fall — lands seconds-to-minutes after the user started the
+   turn, so with the Rust clear alone the bell would be worn for all of that interval.
+   **Two premises this bullet used to carry are corrected above** (the read is no
+   longer settle-only, and `cardMarkOf` tests `running` and RETURNS before it ever
+   tests `ready`, so `running` wins and no bell hides it) — and the correction does not
+   retire this writer, because the clear and the tick point in OPPOSITE directions: the
+   tick makes a write visible SOONER, the clear exists so a bell from the PREVIOUS turn
+   does not survive INTO the next one, and no refresh frequency fixes that. The
+   optimistic clear bridges the gap between the column being cleared and the board
+   being read again, and the next read — whichever trigger fires it — confirms it.
 
 A third writer, `dismissSession`, withdraws the mark when a Session's Worker goes away,
 so a dismissed Session's bell does not wait for that Space's next read (which can be
@@ -282,16 +287,33 @@ So the slot has a monotonic counter, `readyFence` (a module `let` in
 when they withdraw nothing, because the fence's question is "could a read in flight
 already know what the user has just been told?", and it cannot.
 
-**The accepted consequence, which is a product decision and not an artefact:** a
-`mark_done` that lands MID-turn is not painted until the turn settles, because the read
-that would carry it was dispatched before the clear. The owner chose this explicitly —
-`cardMarkOf` ranks `ready` ABOVE `running`, so a mid-turn bell would hide the running dot,
-and "the bell waits for the settle" is the pairing wanted on a real board. The durable
-claim is never lost, only its paint: the falling-edge read carries it
-(`the falling-edge read after the turn lights the bell the mid-turn claim earned`).
-Dropping a feed **writes nothing**, so it can never unlight a bell already on screen, and
-it gates the ready slot ONLY — column paint still goes through `loadEpoch`
-(`the fence gates the ready slot ONLY — a dropped feed still paints the columns`).
+**The accepted consequence — stated as it was accepted, then corrected, because both of its
+reasons are now false.** This paragraph used to say a `mark_done` that lands MID-turn is not
+painted until the turn settles, because the read that would carry it was dispatched before the
+clear, and it rested on two premises. **Neither survives.** (1) `useTaskBoardAutoRefresh` now has
+a **mid-turn** trigger (ADR 0134): a `mark_done` raises the board-write tick, the `refresh` it
+schedules is dispatched AFTER the `beginTurn` that raised the fence, so its ticket is the current
+one, `ticket < readyFence` is false, and the bell **can** light mid-turn. (2) The owner's pairing
+argument quoted `cardMarkOf` as ranking `ready` ABOVE `running`; the shipped function tests
+`sessionStatus === "running"` and RETURNS before it ever tests `ready`, so `running` wins and no
+bell can hide the running dot. What the fence has always gated is a read dispatched BEFORE the last
+withdrawal, and nothing about that rule moved — the mid-turn read simply stopped being such a read.
+The durable claim is never lost, only its paint, and the paint now arrives on whichever trigger
+fires first: the tick, or the count's fall.
+
+**On the cited case's TITLE, which is retained on purpose.**
+`boardReadyMarks.test.ts`'s `the falling-edge read after the turn lights the bell the mid-turn
+claim earned` is quoted verbatim here, and the title still says "the falling-edge read" while the
+case's own body now names BOTH triggers. The title is kept rather than renamed for two reasons:
+this doc cites it by exact string (a rename breaks the citation in the other direction), and the
+case's subject is the FENCE, which did not move — a read dispatched before the withdrawal is still
+dropped and the bell still waits for the next read, whatever fires that read. The in-test comment
+above its body carries the current wording, so title and body agree on what the case pins; this
+paragraph is the doc-side half of that agreement.
+
+What the fence still buys, unchanged: dropping a feed **writes nothing**, so it can never unlight a
+bell already on screen, and it gates the ready slot ONLY — column paint still goes through
+`loadEpoch` (`the fence gates the ready slot ONLY — a dropped feed still paints the columns`).
 
 ## The restart boundary — CLOSED, and what closing it cost
 
@@ -381,18 +403,28 @@ records it.
 ## The board must be able to see it: the refresh
 
 A mark whose value is immediacy is broken if the board cannot see a model's write.
-`docs/features/task-board-known-gaps.md` **§2** records that a card the model writes
+`docs/features/task-board-known-gaps.md` **§2** recorded that a card the model writes
 is invisible until the board remounts (`useTasks.load` had only mount/Space-change
-call sites). Shipped with the mark, in the same branch:
+call sites); that item is now marked CLOSED and amended in place, and ADR 0134 is its
+record. Shipped with the mark, in the same branch:
 
 - `useTasks.refresh(spacePath)` — the **silent** re-read. Same read, same
   `loadEpoch`, same in-flight position merge, and **no `loading` write at any point**
   and no error write. A background refresh that sets `loading` is a board that
   flashes blank on every settle.
-- `useTaskBoardAutoRefresh(spacePath)` (`src/hooks/`) — fires on the **falling edge
-  of `inTurn`** (the settle signal), debounced at 350 ms per Space, cancelled on
-  Space change and unmount. Mounted by **both** `TasksBoard` and `WorkflowsCanvas`.
-- No new Tauri event: the frontend already receives what a settle needs.
+- `useTaskBoardAutoRefresh(spacePath)` (`src/hooks/`) — fires on the **fall of the
+  in-turn count** (the settle signal, and ANY decrease counts: one of two open turns
+  ending is news), debounced at 350 ms per Space, cancelled on Space change and
+  unmount. Mounted by **both** `TasksBoard` and `WorkflowsCanvas`. Since ADR 0134 it
+  has a **second** trigger through the SAME debounce — the board-write tick — so a
+  mid-turn raise and a settle inside one beat are ONE `get_board`, not two.
+- No new Tauri event: the frontend already receives what a settle needs. **That
+  remains true and this branch adds none.** The board now ALSO repaints **mid-turn**,
+  on a tick raised off the live `session-update` frame pair
+  (`store/boardWriteSignal`, consumed by `useSyncExternalStore`) — the same
+  **trigger-free** shape: no new event, no new `listen*` wrapper, nothing on the wire
+  that was not already arriving. What the tick adds is a *reading* of frames the
+  renderer already had, not a new channel.
 
 ## How the model is told: the tool description
 

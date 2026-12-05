@@ -1448,12 +1448,24 @@ describe("the scanner actually reads the tree", () => {
     // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
     // are STORE fields, not barrel ones), so BOTH pinned API lists above are
     // untouched. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(96);
+    // 96 -> 97 for `src/App.boardWrite.test.tsx` (+1/+1, spreads `vi.importActual`):
+    // the mid-turn board-write raiser's wiring file. It mounts `App`, walks into the
+    // Tasks view and pushes a real `tool_call` / `tool_call_update` pair through the
+    // callback `App` handed `listenSessionUpdate`, because the seam that raises
+    // `store/boardWriteSignal` is `App`'s own `createBatchedSessionUpdate` callback and
+    // no component test can see it. It carries `App.workflows.test.tsx`'s WHOLE boot
+    // mock list for the reason that file's header gives: this factory spreads
+    // `importActual`, so an un-mocked boot fetch or `listen*` reaches the real
+    // `invoke`/`listen()` and rejects in jsdom. It adds NO new `listen*` registration
+    // to `App.tsx` and NO barrel IPC wrapper and NO wire type (the raiser is a
+    // `store/boardWriteSignal` export, not a barrel one), so BOTH pinned API lists
+    // above are untouched. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(97);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(95);
+    ).toBe(96);
   });
 });
 
