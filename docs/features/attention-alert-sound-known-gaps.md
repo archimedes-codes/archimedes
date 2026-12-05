@@ -31,7 +31,11 @@ verified-by: >-
   `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tauri-utils-2.10.1/src/mime_type.rs`.
   The magic bytes were read with `xxd -p -l 3` on the three shipped files, and the clip durations
   were re-read with `ffprobe` at 0.132 / 0.999 / 0.162 s (the §4 table's numbers, so that note is
-  no longer stale). NO packaged build was launched, NO `pnpm tauri dev` session was driven, and
+  no longer stale). §5a's renderer probe ran a `WebKit2.WebView` under Python introspection against
+  `libwebkit2gtk-4.1.so.0` — the same `.so` `ldd target/debug/archimedes` resolves — with
+  `pactl list sink-inputs` polled every 20 ms, and its engine claims were re-read from the pinned
+  `wry` 0.57.0 / `tauri-runtime-wry` 2.12.1 sources named in that section. NO packaged build was
+  launched, NO `pnpm tauri dev` session was driven, and
   there is no macOS or Windows host on this machine — everything below that says "not measured"
   means exactly that.
 ---
@@ -72,6 +76,14 @@ anywhere** — not in WebKit's docs, not in tauri's, and there is no macOS host 
 ask. If it does not resume, then on macOS 14+ an Attention alert whose window has been idle long
 enough to be suspended shows a banner and makes no sound, which is precisely the failure ADR 0133
 exists to prevent.
+
+**One half of this is settled, and it is not the half above.** The prior question — may a webview
+play a sound nobody gestured for, which is exactly what every cue is — is answered *yes* on all three
+platforms by the pinned wry 0.57.0, which sets the engine's autoplay policy to allow-without-gesture
+whenever its `autoplay` attribute holds, and that attribute **defaults to `true`** and is never
+cleared anywhere in the Tauri stack. See §5a for the measurement on Linux and the exact source
+readings for macOS and Windows. What remains open here is suspension, which is a different mechanism:
+an engine that is *allowed* to play and a process that is *asleep* are separate questions.
 
 *Mitigation if nobody can test it:* set `backgroundThrottling: "none"` in the window config. Tauri
 documents that setting as **macOS/iOS-only** (tauri #5250) — it is a no-op on Linux and Windows, so
@@ -241,30 +253,37 @@ this machine, so nothing here claims the cue was audible in the app.** Recorded 
 ```sh
 # Terminal A: watch what the notification server is actually sent.
 dbus-monitor "interface='org.freedesktop.Notifications'" > /tmp/attention-sound.dbus.log &
-# Terminal B: watch for the cue's own stream. A cue played by the renderer shows up as
-# media.name = "Playback Stream"; the server's own cue shows as media.name = "quickshell".
-watch -n 0.2 'pactl list sink-inputs | grep -E "Index|media.name"'
+# Terminal B: watch for the cue's own stream, WITH timestamps so a stream can be attributed to a
+# send. A cue played by the renderer shows up as media.name = "Playback Stream"; the server's own
+# cue shows as media.name = "quickshell". Poll fast — the `pop` cue is ~0.16 s, so `watch -n 0.2`
+# is at the edge of resolving it.
+while :; do date +%H:%M:%S.%3N; pactl list sink-inputs | grep media.name; sleep 0.05; done
 # Then: `pnpm tauri dev`, unfocus the window, let a Session pause past the delay.
 ```
 
-The `media.name` split is the discriminator — it separates "our clip played" from "the server played
-its own thing". `Playback Stream` is the label the recipe says to look for; **no renderer stream was
-observed on this box**, because no app run happened (§4 opening paragraph) — the only client stream
-measured here was the `ffplay` control of §2, which labels itself `ffplay`. Try all five settings,
-one alert each, window unfocused:
+The `media.name` split separates "our clip played" from "the server played its own thing" — **but on
+its own it is not enough, and §5a proves why**: a `Playback Stream` appears from merely constructing
+an `Audio` element, and even when `play()` is *refused*. Presence alone can read as success when
+nothing was heard. **Confirm the length too** — the numbers in the table below are the corrected
+ones from §5a (the clip's `ffprobe` length plus the decoder's ~2-frame padding), and an idle element
+sits far above all three.
+
+Try all five settings, one alert each, window unfocused:
 
 | Alert sound | Expect in the bus log | Expect in the sink log |
 |---|---|---|
 | `System default` | **no** `suppress-sound` key in the `Notify` hints | the server's own stream (`media.name = "quickshell"` here) — nothing of ours |
 | `None` | `suppress-sound = true` | **nothing at all** — this is the row that must be silent |
-| `Message pop` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~0.13 s |
-| `Chime` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~1.0 s |
-| `Alert` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~0.16 s |
+| `Message pop` | `suppress-sound = true` | `media.name = "Playback Stream"`, **~0.16 s** |
+| `Chime` | `suppress-sound = true` | `media.name = "Playback Stream"`, **~1.07 s** |
+| `Alert` | `suppress-sound = true` | `media.name = "Playback Stream"`, **~0.22 s** |
 
-The three durations are the ones `public/sounds/README.md` records for the shipped encodings
-(0.132 s / 0.999 s / 0.162 s). They were re-read with `ffprobe` on 2026-12-05 and all three still
-match those numbers exactly; `ffprobe` ran here as part of the §3a pass, so this note no longer
-records it as un-re-measurable.
+The three durations are §5a's measured WebKit figures, **not** `public/sounds/README.md`'s
+0.132 / 0.999 / 0.162 s: WebKit reports each clip ~46–51 ms (about two MP3 frames) longer than
+`ffprobe`, so comparing what you see against the README numbers would have you looking for a stream
+~30 ms shorter than the one that actually arrives. The README values are correct as `ffprobe` values
+— they were re-read with `ffprobe` on 2026-12-05 and still match exactly — they are just not the
+number this probe sees.
 
 A `quickshell` stream on any row but `System default` means the server ignored the suppression and
 the user hears two sounds. A `Playback Stream` on `None` means the cue is playing when it must not.
@@ -302,7 +321,82 @@ What was present on this box, confirmed installed: PipeWire **1.6.12** with `pip
 (`libwebkit2gtk-4.1.so.0.24.6`), and the GStreamer plugins `libgstlibav.so`, `libgstmpg123.so`,
 `libgstvorbis.so` in `/usr/lib64/gstreamer-1.0/`. `ffplay`/`ffmpeg`/`ffprobe` are present;
 **`mpg123` is not installed as a CLI** — the `mpg123` above is the GStreamer plugin. That list says
-the decoders exist here; it does not say the webview used one, which is §4's unfinished run.
+the decoders exist here; **§5a is the measurement that the engine actually uses one**, on the same
+`libwebkit2gtk-4.1` the app links.
+
+## 5a. The renderer half HAS been probed on this box's own WebKit — and §4's discriminator is wrong
+
+Added 2026-12-05. §5 said the decoders are installed but nothing showed the webview **using** one,
+and §4's table tells a person to look for `media.name = "Playback Stream"` as the sign our clip
+played. A probe against the same library the app links settles the first and **invalidates the
+second**.
+
+The instrument: a `WebKit2.WebView` under Python introspection, loading a page that runs the same
+`new Audio(url).play()` `playAlertCue` runs, with `pactl list sink-inputs` polled every 20 ms. It is
+the right library and not a look-alike: `ldd target/debug/archimedes` resolves
+**`libwebkit2gtk-4.1.so.0`**, the same `.so` this probe loads, and `cargo tree` shows the GTK 3 /
+WebKit2GTK 4.1 stack (`gtk 0.18.2`, `wry 0.57.0`), so this is the app's engine, minus Tauri.
+
+### The discriminator in §4 produces a false positive
+
+| Page | `play()` outcome | Sink streams seen |
+|---|---|---|
+| no `Audio` object at all | not attempted | none |
+| `new Audio(url)` constructed, **`play()` never called** | — | `pulsesink probe` ~19 ms + **`Playback Stream` ~2200 ms** |
+| `play()` under WebKit's DEFAULT policy (`ALLOW_WITHOUT_SOUND`) | **`NotAllowedError`** | `pulsesink probe` + `Playback Stream` (same pair) |
+| `play()` with `autoplay = ALLOW` | **`RESOLVED`** | `pulsesink probe` + `Playback Stream` ~164 ms |
+
+A `Playback Stream` appears from **constructing the element alone**, and it appears when `play()` was
+**refused**. So the §4 table's "Expect `Playback Stream`" cannot distinguish "our clip played" from
+"the page opened an audio element", and a run that reads that row as success can be fooled. The
+`pulsesink probe` stream is WebKit's GStreamer sink probe and is a second such artefact. **The
+discriminator that does work is the stream's visible length**, because only a real decode runs for
+the clip's own duration:
+
+| Clip | `ffprobe` | `HTMLAudioElement.duration` | sink visible |
+|---|---|---|---|
+| `pop.mp3` | 0.132 s | 0.183 s | ~164 ms |
+| `chime.mp3` | 0.999 s | 1.045 s | ~1066 ms |
+| `alert.mp3` | 0.162 s | 0.209 s | ~220 ms |
+
+The idle element's stream sat at ~2200 ms in the runs where it appeared and is unrelated to clip
+length, so any of the three lengths above is a real cue. **WebKit reports each duration ~46–51 ms
+longer than `ffprobe`** — about two MP3 frames at 44.1 kHz (2 × 26.1 ms), which is the decoder's
+padding, and the `Xing` frame count is what `ffprobe` uses here. So §4's expected durations must be
+read as **~0.16 s / ~1.07 s / ~0.22 s**, not the README's 0.132 / 0.999 / 0.162; a person comparing
+against the README numbers would be looking for a stream ~30 ms shorter than the one that arrives.
+
+### Autoplay is allowed by the pinned stack, on all three platforms
+
+Under WebKit's own default policy (`autoplay = ALLOW_WITHOUT_SOUND`) the call **rejects with
+`NotAllowedError`** — which matters because `playAlertCue` calls `play()` with no user gesture, and
+the alert fires precisely when nobody is touching the window. What makes the cue work anyway:
+
+- **Linux/BSD:** wry 0.57.0 sets `WebsitePolicies::autoplay(AutoplayPolicy::Allow)` whenever
+  `WebViewAttributes.autoplay`, and `autoplay` **defaults to `true`** in wry's own `Default` impl.
+  With that policy set, the same page resolves. Three links in that chain were checked rather than
+  assumed: `WebViewBuilder::new_with_web_context` starts from `..Default::default()` (wry `src/lib.rs`,
+  the `PendingWebview` path Tauri uses); `tauri-runtime-wry` 2.12.1's builder chain calls
+  `.with_focused`/`.with_transparent`/`.with_background_throttling` and **never `.with_autoplay`**;
+  and `tauri-runtime` 2.12.1's own `WebviewAttributes` has **no `autoplay` field at all**, so there is
+  nothing for a Tauri config to set it from. `grep -rn autoplay` across `tauri`, `tauri-runtime` and
+  `tauri-utils` finds only a display-name `Permission` variant. So the default survives into the app
+  and no user-facing setting can turn it off — which is worth knowing, because it means the cue has
+  no engine-side failure mode on Linux.
+- **Windows:** `--autoplay-policy=no-user-gesture-required` is appended under the same flag.
+- **macOS:** `setMediaTypesRequiringUserActionForPlayback(None)` under the same flag.
+
+That is a source reading for macOS/Windows (no host for either, §7) and a **run** for Linux. So the
+gesture question — "can a webview play a sound nobody asked for?" — is answered yes on this engine,
+and it is the reason the cue is not silently dead on arrival.
+
+### What this still does not prove
+
+The probe loaded the clip over `file://`. The app loads it from the embedded frontend's custom
+protocol, so **§6's bundle MIME-sniffing risk is untouched by this**, and the app's real path also
+runs the focus drop, the `attention-alert-sound` event, and the listener — none of which the probe
+exercised. This closes "can this engine decode and play our shipped MP3 at all", which is §5's
+question. §4's app run remains the open one.
 
 ## 6. The bundle serves the clip by content sniffing, not by extension
 
