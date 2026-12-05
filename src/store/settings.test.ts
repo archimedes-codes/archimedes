@@ -53,6 +53,7 @@ const FULL_SETTINGS: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
 };

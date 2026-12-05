@@ -1610,6 +1610,8 @@ export interface AppSettings {
   attentionAlertsEnabled: boolean;
   /** Seconds between an attention trigger and the alert (default 15). Read at arm time: changing it does not re-time a countdown already running. */
   attentionAlertDelaySecs: number;
+  /** Attention alert sound: `"system" | "none" | "pop" | "chime" | "alert"`, plus any other string a hand-edited `settings.json` holds (read verbatim; anything unrecognisable plays nothing). Default `"pop"`. */
+  attentionAlertSound: string;
   /**
    * Whether the **Mail** segment is offered in the mode switcher at the top of the sidebar.
    * ON by default (`default = "default_true"`), so a `settings.json` written

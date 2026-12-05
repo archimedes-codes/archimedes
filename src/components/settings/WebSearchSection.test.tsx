@@ -63,6 +63,7 @@ const mockSettings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
 };
