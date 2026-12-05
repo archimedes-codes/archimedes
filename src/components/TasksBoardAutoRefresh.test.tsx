@@ -4,6 +4,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import TasksBoard from "./TasksBoard";
 import { useTasks } from "../store/tasks";
 import { useSessions } from "../store/sessions";
+import {
+  boardWriteTick,
+  raiseBoardWrite,
+  resetBoardWriteSignal,
+} from "../store/boardWriteSignal";
 import { resetStores } from "../test/resetStores";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import {
@@ -50,8 +55,12 @@ import {
  *    crash reads as a fall too — which is right, a dead Worker ended the turn.
  *
  * So the falling edge of `useSessions.inTurn` IS the settle signal that reaches the
- * renderer, and `store/taskLaunch`'s own comment names it: "`turnCompleted` is the
- * ONLY frontend path that clears `inTurn`".
+ * renderer — and as of the mid-turn raise it is NO LONGER THE ONLY trigger: the
+ * board-write tick (see `store/boardWriteSignal`) repaints the same board while a
+ * turn is still open, and the edge is now ANY decrease of the in-turn COUNT, so a
+ * fall from two open turns to one repaints too. `store/taskLaunch`'s own comment
+ * still names the settle: "`turnCompleted` is the ONLY frontend path that clears
+ * `inTurn`".
  *
  * ## What the board must NOT do while it re-reads
  *
@@ -163,6 +172,29 @@ const runAndSettleTurn = (sessionId: string) => {
   });
 };
 
+/** Open a turn and LEAVE it open — the shape a mid-turn board write lives inside. */
+const openTurn = (sessionId: string) => {
+  act(() => {
+    useSessions.getState().beginTurn(sessionId);
+  });
+};
+
+/** Settle an open turn without opening it here (the pair of `openTurn`). */
+const settleTurn = (sessionId: string) => {
+  act(() => {
+    useSessions.getState().turnCompleted(sessionId, "end_turn");
+  });
+};
+
+/** Raise the board-write signal OUTSIDE React, the way the batched `session-update`
+ *  seam does (`noteBoardWriteFrame` → `raiseBoardWrite` on a terminal tool frame).
+ *  `act` so the `useSyncExternalStore` listeners it wakes flush synchronously. */
+const raise = (spacePath: string) => {
+  act(() => {
+    raiseBoardWrite(spacePath);
+  });
+};
+
 // REAL timers throughout. `waitFor` spins on the real clock, so faking it here turns
 // every wait into a 20 s timeout; the debounce is 350 ms, so a `waitFor` with a 2 s
 // ceiling covers it with room, and the "only one read" case asserts a COUNT after a
@@ -177,6 +209,11 @@ beforeEach(() => {
   resetStores();
   useTasks.getState().reset();
   clearSkillCatalogCache();
+  // THE TICK IS MODULE-SCOPED: `resetStores()` cannot reach a module `let` (its own
+  // header says so), and THIS file raises the signal, so without this the isolation
+  // inside the file would depend on case order. The rule `boardWriteSignal.ts` states
+  // for every file that can raise.
+  resetBoardWriteSignal();
   useSessions.setState({ activeSpacePath: SPACE });
   vi.mocked(getBoard).mockReset();
 });
@@ -330,6 +367,242 @@ describe("the board re-reads itself when a turn settles", () => {
     });
 
     expect(getBoard).toHaveBeenCalledTimes(1);
+  });
+
+  // -------------------------------------------------------------------------
+  // THE MID-TURN TRIGGER (the board-write tick) AND THE 2→1 FALL.
+  //
+  // Everything above is the settle half, which shipped first. These seven cases are
+  // the second trigger (`store/boardWriteSignal`'s tick, raised from the batched
+  // `session-update` seam) and the widening of the settle edge from the fall of the
+  // whole `inTurn` map to ANY decrease of its count.
+  // -------------------------------------------------------------------------
+
+  it("a board write repaints MID-TURN, while another turn is still open", async () => {
+    // THE NON-VACUITY CASE FOR THE TICK, and the case the pre-change hook CANNOT
+    // pass: two turns are open and neither has fallen, so `inTurn`'s boolean never
+    // moved and the old selector had nothing to react to. The model's `create_task`
+    // terminal frame raises the tick; that alone must produce the read.
+    vi.mocked(getBoard)
+      .mockResolvedValueOnce(boardWith(1))
+      .mockResolvedValueOnce(boardWith(1, 2));
+    openTurn("a");
+    openTurn("b");
+
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    raise(SPACE);
+
+    await waitFor(() => expect(renderedCards()).toBe(2), SETTLE_WAIT);
+    expect(getBoard).toHaveBeenCalledTimes(2);
+    // And the repaint is the SILENT one: `refresh`, never `load`.
+    expect(useTasks.getState().loading).toBe(false);
+  });
+
+  it("a fall from TWO in-turn Sessions to ONE repaints (the 2 to 1 case)", async () => {
+    // THE MUTATION PROOF against the header's deleted argument. The old docblock
+    // claimed a 2→1 fall need not fire because "the debounce would collapse a
+    // 2→1→0 into one read anyway" — which only holds when the last fall arrives, and
+    // a Session that parks on a permission request never settles. One of two open
+    // turns ends; that IS a settle for the board and must read.
+    //
+    // Replace the count selector with the old `anyInTurn` boolean and this reddens:
+    // the boolean is `true` before and `true` after, so no edge exists.
+    vi.mocked(getBoard)
+      .mockResolvedValueOnce(boardWith(1))
+      .mockResolvedValueOnce(boardWith(1, 2));
+    openTurn("a");
+    openTurn("b");
+
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    settleTurn("a");
+
+    await waitFor(() => expect(renderedCards()).toBe(2), SETTLE_WAIT);
+    expect(getBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it("a board write for ANOTHER Space does not read this Space", async () => {
+    // The tick is per-Space and the read is per-Space: a write that landed in a
+    // Space this board is not showing is none of its business. This is the case the
+    // primitive-per-Space snapshot in `boardWriteSignal` exists to make cheap.
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+
+    raise("/w/other");
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    expect(getBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("a board write with NO Space open reads nothing", async () => {
+    // `boardWriteTick(null)` is 0 by contract, so there is no edge to see, and
+    // `refresh(null)` is not a thing. The same guard the settle path leans on.
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+
+    act(() => {
+      useSessions.setState({ activeSpacePath: null });
+    });
+    raise(SPACE);
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    expect(getBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("the tick does not fire a second read on MOUNT", async () => {
+    // A mount is not a tick. The board's own mount `load` is this Space's read, and
+    // the tick effect must add nothing to it — including for a Space whose tick is
+    // already > 0 when the board first appears (that is the switch case below).
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    render(<TasksBoard />);
+
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    expect(getBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("switching INTO a Space whose tick is ALREADY > 0 adds no tick read", async () => {
+    // THE CASE WITH TEETH, and the shape that gives them. A write lands in B while
+    // the user is looking at A, so B's tick is 1 the moment B is opened. The tick
+    // effect must SEED its ref with the tick it is looking at on a Space change —
+    // a Space switch is not an edge — otherwise the stale ref (A's value, 0) differs
+    // from B's live tick (1) and the switch fires a read on top of the mount read
+    // this Space was going to get anyway.
+    //
+    // MUTATION PROOF: drop the `spaceRef` re-seed and this reddens with TWO calls
+    // for B. It is written with B's mount read held OPEN (not resolved) so the tick
+    // read cannot hide behind the store's epoch, and it is deliberately NOT the
+    // "raise for A, then switch" shape, which is green either way: B's tick would be
+    // 0, the `tick === 0` bail fires before the ref is consulted, and the Space-change
+    // effect cancels A's timer besides. A case that cannot fail is worse than none.
+    const BETA = "/w/beta";
+    let resolveBeta: ((columns: StageWithTasks[]) => void) | null = null;
+    vi.mocked(getBoard).mockImplementation((spacePath: string) =>
+      spacePath === SPACE
+        ? Promise.resolve(boardWith(1))
+        : new Promise<StageWithTasks[]>((resolve) => {
+            resolveBeta = resolve;
+          }),
+    );
+
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    expect(boardWriteTick(SPACE)).toBe(0);
+
+    // A write lands in the Space the user is ABOUT to open.
+    raise(BETA);
+    expect(boardWriteTick(BETA)).toBe(1);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    // Switch, with B's mount read still in flight.
+    act(() => {
+      useSessions.setState({ activeSpacePath: BETA });
+    });
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    const readsForBeta = vi
+      .mocked(getBoard)
+      .mock.calls.filter(([spacePath]) => spacePath === BETA).length;
+    expect(readsForBeta).toBe(1);
+
+    // Let the held read settle so nothing is left dangling for the next case.
+    await act(async () => {
+      resolveBeta?.(boardWith(1));
+      await sleep(0);
+    });
+  });
+
+  it("RETURNING to a Space whose tick is > 0 adds no tick read (the A→B→A round trip)", async () => {
+    // The round trip the header's seed argument is about: a write lands in A (A's tick
+    // is now 1), the user leaves for B and comes back. A's tick has not gone anywhere —
+    // it is 1 and it stays 1 — so the tick effect must treat the arrival as a re-seed
+    // and not as an edge, and the ONLY read returning to A costs is the mount `load`
+    // the board always pays.
+    //
+    // MUTATION TESTED, WITH AN HONEST CAVEAT. Deleting the `spaceRef` branch outright
+    // reddens the case above (`switching INTO a Space whose tick is ALREADY > 0`), so
+    // the branch has a guard. This case additionally pins the round-trip read COUNT,
+    // which no other case here does. It does NOT distinguish the seed VALUE: seeding
+    // the ref with `0` instead of the tick in front of it keeps all fifteen cases
+    // green, measured. The reason is structural — the effect's dep array is
+    // `[tick, spacePath]`, so it cannot re-run with an unchanged `tick` on an
+    // unchanged Space, and a `0` seed therefore never survives to be compared against
+    // a standing non-zero tick. The `0` seed is still the WRONG value (a future dep
+    // change would make every return to a raised Space fire), so the seed stays the
+    // live tick; but do not cite this file as the reason.
+    const BETA = "/w/beta";
+    vi.mocked(getBoard).mockImplementation((spacePath: string) =>
+      Promise.resolve(spacePath === SPACE ? boardWith(1) : boardWith(3)),
+    );
+
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    // A write lands HERE, so this Space's tick moves to 1 and the mid-turn read fires.
+    raise(SPACE);
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+    expect(boardWriteTick(SPACE)).toBe(1);
+    expect(getBoard).toHaveBeenCalledTimes(2);
+
+    // Away and back. Neither leg is an edge.
+    act(() => {
+      useSessions.setState({ activeSpacePath: BETA });
+    });
+    await act(async () => {
+      await sleep(0);
+    });
+    act(() => {
+      useSessions.setState({ activeSpacePath: SPACE });
+    });
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    // Three reads for A, all accounted for: the mount `load`, the mid-turn refresh the
+    // raise earned, and the mount `load` that returning to a board always does. The
+    // switch back adds NO fourth for the tick, and B's own mount read is not A's.
+    const readsForAlpha = vi
+      .mocked(getBoard)
+      .mock.calls.filter(([spacePath]) => spacePath === SPACE).length;
+    expect(readsForAlpha).toBe(3);
+  });
+
+  it("a mid-turn raise and a settle inside one beat cause ONE read", async () => {    // ONE debounce, TWO triggers. The tick and the count fall are the same news
+    // ("this Space is stale") arriving twice, and the brief's cost argument for the
+    // extra trigger is exactly that both paths share one timer: a burst of raises
+    // and settles costs ONE `get_board`, not one per trigger.
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    openTurn("a");
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    raise(SPACE);
+    settleTurn("a");
+
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+
+    expect(getBoard).toHaveBeenCalledTimes(2);
   });
 });
 
