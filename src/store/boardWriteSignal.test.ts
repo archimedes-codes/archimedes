@@ -21,11 +21,12 @@ const { readFileSync } = (await import(NODE_FS)) as {
   readFileSync: (path: string, encoding: string) => string;
 };
 
-/** Strip JS comments before scanning — the helper `boardReadyMarks.test.ts:594`
- *  uses. A word that appears only in a doc-comment is PROSE about a read, not a
- *  read: this module's header is REQUIRED to name `details` and `rawOutput` (it has
- *  to explain why it refuses them), so a bare grep over the raw file is non-empty BY
- *  DESIGN and proves nothing. */
+/** Strip JS comments before scanning — the helper `boardReadyMarks.test.ts`'s
+ *  `stripJsComments` uses (cited by symbol, per `docs/agents/test-counts-and-splits.md`:
+ *  a `file:line` citation decays as the file moves). A word that appears only in a
+ *  doc-comment is PROSE about a read, not a read: this module's header is REQUIRED to
+ *  name `details` and `rawOutput` (it has to explain why it refuses them), so a bare
+ *  grep over the raw file is non-empty BY DESIGN and proves nothing. */
 const stripJsComments = (source: string): string =>
   source
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -516,6 +517,42 @@ describe("the Space is resolved AT PARK", () => {
     off();
   });
 
+  it("the SAME toolCallId in TWO Sessions raises each Space for its OWN write", () => {
+    // THE KEY IS `(sessionId, toolCallId)`, NOT a bare `toolCallId`. `lib/attention.ts`
+    // states why: *"Some OpenAI-compatible gateways index tool-call ids per response
+    // (`call_0`, `call_1`), so an id CAN recur across turns … Nothing here may assume a
+    // gate id is globally unique."* Every other consumer scopes it —
+    // `lib/transcript/reducer.ts` keys it inside a per-Session array and
+    // `lib/chatSessionDerivations.ts` correlates by `(source, toolCallId)` — so this
+    // module may not be the one place that reads it globally. A bare-id map fails this
+    // case BOTH ways: B's park overwrites A's, so A's terminal frame raises `/w/beta`
+    // (a read for the wrong Space) and B's then finds nothing parked (a missed read for
+    // the right one).
+    useSessions.setState({
+      sessions: [sessionRow("sA", "/w/alpha"), sessionRow("sB", "/w/beta")],
+    });
+    const notify = vi.fn();
+    const off = subscribeBoardWrite(notify);
+
+    // Two Sessions, one gateway, the SAME id `call_0` on both.
+    noteBoardWriteFrame("sA", announce("call_0", "create_task"));
+    noteBoardWriteFrame("sB", announce("call_0", "create_task"));
+    expect(boardWriteTick("/w/alpha")).toBe(0);
+    expect(boardWriteTick("/w/beta")).toBe(0);
+
+    // A's terminal frame belongs to A's Space, and it settles A's park only.
+    noteBoardWriteFrame("sA", settle("call_0"));
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+    expect(boardWriteTick("/w/beta")).toBe(0);
+
+    // B's terminal frame still finds B's park: A's settle cannot have consumed it.
+    noteBoardWriteFrame("sB", settle("call_0"));
+    expect(boardWriteTick("/w/beta")).toBe(1);
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(2);
+    off();
+  });
+
   it("a row that MOVES Spaces between the two frames still raises the Space it was announced in", () => {
     // THE CASE THAT MAKES PARK-TIME RESOLUTION LOAD-BEARING, and the one a raise-time
     // lookup cannot pass: a resume can move a Session to a different Space (and a close
@@ -640,7 +677,7 @@ describe("the module's shape, pinned at the source", () => {
     // The hot path allocates no promise.
     expect(code).not.toMatch(/export async function noteBoardWriteFrame/);
     // The tag gate is the first statement of the recogniser — a compile gate, not a
-    // speed filter (`advanceAdvice.ts:191` opens the same way).
+    // speed filter (`store/advanceAdvice.ts`'s `readAdvanceAdvice` opens the same way).
     expect(code).toMatch(
       /noteBoardWriteFrame\([^)]*\)\s*:\s*void\s*\{\s*(\/\/[^\n]*\n\s*)*if \(update\.sessionUpdate !== "tool_call" && update\.sessionUpdate !== "tool_call_update"\)/,
     );

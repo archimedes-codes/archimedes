@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import App from "./App";
 import {
@@ -606,15 +606,23 @@ describe("the live frame seam raises the board-write signal", () => {
     expect(useTasks.getState().loading).toBe(false);
 
     // PAST THE DEBOUNCE: exactly ONE further read, and it is aimed at the Space the
-    // write landed in. ≈550 ms of wall clock after the terminal frame (the 50 ms frame
-    // drain plus this 500 ms), so the card's "~350 ms" window is comfortably covered.
-    // THIS is the assertion that carries the case: with `noteBoardWriteFrame` deleted
-    // from `App.tsx` the seam never raises, the hook never schedules, and this fails
-    // reading ONE — the mount `load` and nothing else.
+    // write landed in. THIS is the assertion that carries the case: with
+    // `noteBoardWriteFrame` deleted from `App.tsx` the seam never raises, the hook never
+    // schedules, and this fails reading ONE — the mount `load` and nothing else.
+    //
+    // `waitFor` and not a bare count after a fixed sleep, because a fixed sleep is a
+    // timing margin in disguise: the 500 ms below sat ~550 ms of wall clock against a
+    // 350 ms debounce (a 1.57x margin) and an event loop starved by an oversubscribed
+    // machine — this file measured 10 s at 1x and 83 s at 8x — can read `1` and redden
+    // a case whose logic is fine. `waitFor` polls until the read lands, so the margin is
+    // the timeout and not a constant. THE CLAIM IS NOT WEAKENED: it still asserts the
+    // EXACT count (2, i.e. the mount `load` plus ONE refresh), and the "exactly one, no
+    // storm" half stays a DIRECT assertion after a further 1200 ms below, where the
+    // window is already 3.4x the debounce.
     await act(async () => {
       await sleep(500);
     });
-    expect(getBoard).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(2), { timeout: 10000 });
     expect(vi.mocked(getBoard).mock.calls[1]?.[0]).toBe(SPACE);
     // And the cause of that read is the tick, not a turn settling: nothing in this
     // case ever calls `turnCompleted`, so the in-turn COUNT only ever ROSE (0 → 2) and

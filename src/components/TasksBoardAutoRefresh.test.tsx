@@ -32,8 +32,9 @@ import {
  * Space change. Remove the settle trigger from `useTaskBoardAutoRefresh` and the
  * case goes red with ONE card on screen — that is the mutation the branch was
  * required to prove, and the reason this file exists separately from
- * `TasksBoard.test.tsx` (which is at 914 code lines against a 1,000 test gate and
- * whose subject is the board's anatomy, not its refresh scheduling).
+ * `TasksBoard.test.tsx` (which is at 998 code lines against a 1,000 test gate —
+ * re-measured with the ratchet's own instrument, `grep -vcE '^[[:space:]]*(//|\*|/\*|$)'`
+ * — and whose subject is the board's anatomy, not its refresh scheduling).
  *
  * ## Why the trigger is a turn SETTLE and what that claim rests on
  *

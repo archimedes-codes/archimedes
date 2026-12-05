@@ -64,6 +64,22 @@ import { useSessions } from "./sessions";
  * the "looks configured, does nothing" failure. Hence the two-state machine: park on
  * the name, raise on that id's terminal frame.
  *
+ * ## The park key is `(sessionId, toolCallId)`, never a bare `toolCallId`
+ *
+ * The pair, not the id, is what `parked` is keyed on (`parkKey` below). The reason is
+ * recorded in `src/lib/attention.ts`: *"Some OpenAI-compatible gateways index tool-call
+ * ids per response (`call_0`, `call_1`), so an id CAN recur across turns … Nothing here
+ * may assume a gate id is globally unique."* Every other consumer of the id scopes it —
+ * `src/lib/transcript/reducer.ts` keys tool calls inside a per-Session array and
+ * `src/lib/chatSessionDerivations.ts` correlates by `(source, toolCallId)` — so this
+ * module scopes it the same way, over the two parameters the recogniser is already
+ * handed. Keyed on the id alone, Session A parking `call_0` in `/w/alpha` would be
+ * overwritten by Session B parking the same `call_0` in `/w/beta`: A's terminal frame
+ * would then raise **`/w/beta`**'s tick (a read for the wrong Space) and B's would find
+ * nothing parked (a missed read for the right one). Both halves of that are pinned by
+ * `the SAME toolCallId in TWO Sessions raises each Space for its OWN write` in
+ * `boardWriteSignal.test.ts`.
+ *
  * ## Why the recogniser keys on the tool NAME and never on the result payload
  *
  * The obvious refinement — "check `details` to see whether the write actually
@@ -135,13 +151,21 @@ import { useSessions } from "./sessions";
  * these modules hold. Clearing `listeners` here is this module's own addition, and the
  * reason it needs one is the instrument in `src/App.boardWrite.test.tsx`: a test that
  * subscribes a counting listener and leaves it installed notifies every later case in
- * the file. The files that can raise: the production raiser `src/App.tsx` (through the
- * recogniser below), and three test files — `src/store/boardWriteSignal.test.ts` (the
- * unit tests, which raise directly), `src/components/TasksBoardAutoRefresh.test.tsx`
+ * the file. THE FILES THAT **DO** RAISE TODAY are the production raiser `src/App.tsx`
+ * (through the recogniser below) and three test files — `src/store/boardWriteSignal.test.ts`
+ * (the unit tests, which raise directly), `src/components/TasksBoardAutoRefresh.test.tsx`
  * (which calls `raiseBoardWrite` itself rather than pushing a frame, so the tick → read
  * leg can be tested without a seam), and `src/App.boardWrite.test.tsx` (which pushes
  * real frame pairs through `App.tsx`'s callback and holds a subscriber). All three call
- * `resetBoardWriteSignal()` in a file-level `beforeEach`.
+ * `resetBoardWriteSignal()` in a file-level `beforeEach`. That list is complete for what
+ * raises NOW and is NOT a promise about the future: ANY test file that renders `<App />`
+ * registers the very batcher callback that calls `noteBoardWriteFrame` — as
+ * `src/App.test.tsx`, `src/App.workflows.test.tsx`, `src/App.mail.test.tsx` and
+ * `src/App.updateCheck.test.tsx` all do today, none of them resetting — so such a file
+ * CAN raise without ever importing this module, and must call `resetBoardWriteSignal()`
+ * in a file-level `beforeEach` before it pushes a board-verb frame. Vitest isolates per
+ * file, so the exposure is intra-file; it is dormant in those four only because none of
+ * them pushes a frame yet.
  */
 
 /** The board verbs whose execution changes what `get_board` returns. Reads are absent
@@ -164,14 +188,33 @@ const MAX_PARKED_CALLS = 256;
 /** Raised ticks, per Space. A `number` and never `undefined` — see the header. */
 const ticks = new Map<string, number>();
 
-/** Announced board writes waiting for their terminal frame: `toolCallId` → the Space
- *  the write was announced in, or `null` when no Session row named one. Resolved at
- *  PARK, so the value is a plain `string | null` (the header's three reasons).
+/** Announced board writes waiting for their terminal frame, keyed by
+ *  `parkKey(sessionId, toolCallId)` → the Space the write was announced in, or `null`
+ *  when no Session row named one. Resolved at PARK, so the value is a plain
+ *  `string | null` (the header's three reasons).
  *
  *  A `let` rather than a `const` so the test-only reset below can swap in a fresh map
  *  instead of calling the map's `clear` — that keeps the "the bound is evict-oldest,
  *  never a bulk clear" rule greppable as a single literal. */
 let parked = new Map<string, string | null>();
+
+/** The PARK KEY: `(sessionId, toolCallId)` as one composite string.
+ *
+ *  A bare `toolCallId` is NOT a key. `lib/attention.ts` states it plainly: *"Some
+ *  OpenAI-compatible gateways index tool-call ids per response (`call_0`, `call_1`), so
+ *  an id CAN recur across turns … Nothing here may assume a gate id is globally
+ *  unique."* Every other consumer scopes it — `lib/transcript/reducer.ts` keys tool
+ *  calls inside a per-Session array and `lib/chatSessionDerivations.ts` correlates by
+ *  `(source, toolCallId)` — so this map is scoped the same way, over the pair the
+ *  recogniser already has as parameters. Keyed on the id alone, Session A's park in
+ *  `/w/alpha` would be overwritten by Session B's park of the same id in `/w/beta`, and
+ *  A's terminal frame would then raise `/w/beta`'s tick (a read for the wrong Space)
+ *  while B's found nothing parked (a missed read for the right one).
+ *
+ *  `NUL` as the separator because it cannot appear in a Session id or a tool-call id,
+ *  so no pair can collide with a different pair by string concatenation. */
+const parkKey = (sessionId: string, toolCallId: string): string =>
+  `${sessionId}\u0000${toolCallId}`;
 
 /** The `useSyncExternalStore` listeners. Iterated as a COPY — the shape
  *  `attentionFocusSignal.ts` uses — so a listener that unsubscribes during the
@@ -246,7 +289,7 @@ export function noteBoardWriteFrame(sessionId: string, update: AcpSessionUpdate)
   // retry path that replays `acc.tool_calls`.
   if (typeof update.title === "string" && BOARD_WRITE_TOOLS.includes(update.title)) {
     const spacePath = sessionFieldOf(useSessions.getState(), sessionId, "cwd");
-    parked.set(update.toolCallId, spacePath ?? null);
+    parked.set(parkKey(sessionId, update.toolCallId), spacePath ?? null);
     // BOUND THE MAP BY EVICTING THE OLDEST, AT PARK. `Map` iterates in insertion
     // order, so the first key IS the oldest. The bound lives here and not in the
     // terminal arm because a map that fills from announcements alone cannot be
@@ -266,16 +309,21 @@ export function noteBoardWriteFrame(sessionId: string, update: AcpSessionUpdate)
     return;
   }
 
-  // RAISE. Only a settling `status` means the write has happened, and only an id this
-  // module parked means the write was a board verb. The DELETE comes FIRST so that a
-  // replayed or duplicated terminal frame cannot raise twice for one write. A
-  // `null` Space (the Session had no row at park time) raises nothing.
+  // RAISE. Only a settling `status` means the write has happened, and only a pair this
+  // module parked means the write was a board verb. The DELETE comes FIRST as defensive
+  // ordering for the throwing-listener path: `raiseBoardWrite` fans out to listeners
+  // synchronously, so if one throws, having already deleted leaves the entry gone (the
+  // next frame for this pair raises nothing) where deleting after would leave it parked
+  // and re-raisable. It does NOT protect against a replayed or duplicated terminal
+  // frame — the fan-out is synchronous, so the delete has run before any second frame
+  // can arrive either way. A `null` Space (the Session had no row at park time) raises
+  // nothing.
   if (
     (update.status === "completed" || update.status === "failed") &&
-    parked.has(update.toolCallId)
+    parked.has(parkKey(sessionId, update.toolCallId))
   ) {
-    const spacePath = parked.get(update.toolCallId);
-    parked.delete(update.toolCallId);
+    const spacePath = parked.get(parkKey(sessionId, update.toolCallId));
+    parked.delete(parkKey(sessionId, update.toolCallId));
     if (typeof spacePath === "string") raiseBoardWrite(spacePath);
   }
 

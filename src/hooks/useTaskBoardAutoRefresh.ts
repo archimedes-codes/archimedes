@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { boardWriteTick, subscribeBoardWrite } from "../store/boardWriteSignal";
-import { useSessions } from "../store/sessions";
+import { type SessionsState, useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 
 /**
@@ -82,8 +82,11 @@ import { useTasks } from "../store/tasks";
  * than the pathological one: the auto-advance chain (`store/workflowChain`) launches a
  * Session per Stage, and the queue flusher can settle several Sessions inside one beat.
  * The timer is keyed on the Space so a Space switch cannot leave a pending read aimed at
- * the Space the user just left — and the store's epoch would drop that read anyway,
- * which is the second net under the first.
+ * the Space the user just left. Nothing else catches that read: `readBoard` bumps the
+ * store's `loadEpoch` at ENTRY, so a refresh dispatched AFTER the new Space's mount read
+ * holds the NEWER ticket and PAINTS — the epoch drops a read only when a LATER-STARTING
+ * read supersedes it, not the other way round. This cancel is therefore the ONLY net on
+ * a stale-Space refresh, not the cheap half of a two-net pair.
  *
  * ## Why the SILENT read
  *
@@ -103,6 +106,25 @@ import { useTasks } from "../store/tasks";
  *  the gap. Deliberately NOT a "refresh interval": there is no polling here, one timer
  *  per burst and then silence. */
 const BOARD_AUTO_REFRESH_DEBOUNCE_MS = 350;
+
+/** How many Sessions are in-turn, right now — the value TRIGGER 2 does edge detection
+ *  on. A named module-scope `const` and not an inline arrow at the call site: zustand v5
+ *  wraps `getSnapshot` in `useCallback([api, selector])`, so a fresh arrow per render
+ *  hands `useSyncExternalStore` a NEW snapshot function every render, which re-arms the
+ *  store-consistency passive effect for nothing (an extra O(|inTurn|) walk per board
+ *  render — no render storm, the value is a primitive, but no reason to pay it either).
+ *  The same stable-identity rule the header states for `subscribeBoardWrite`.
+ *
+ *  A COUNT looped over the map rather than `Object.keys(...).length`: a key whose value
+ *  is `false` is not in turn, and a DELETE (what `handleSessionClosed` writes) lowers
+ *  the count, so a close is still a settle. */
+const selectInTurnCount = (state: SessionsState): number => {
+  let n = 0;
+  for (const sessionId in state.inTurn) {
+    if (state.inTurn[sessionId]) n += 1;
+  }
+  return n;
+};
 
 /** A board surface re-reads its Space's board when a board write lands in it or when a
  *  burst of turns settles — whichever news arrives first, once per beat either way. */
@@ -134,13 +156,7 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
   // two open turns ending IS news for the board. A RISE still fires nothing (a turn
   // START has written nothing yet), and a key DELETE — what `handleSessionClosed` does
   // to `inTurn` — lowers the count, so a close is still a settle.
-  const inTurnCount = useSessions((s) => {
-    let n = 0;
-    for (const sessionId in s.inTurn) {
-      if (s.inTurn[sessionId]) n += 1;
-    }
-    return n;
-  });
+  const inTurnCount = useSessions(selectInTurnCount);
 
   // The previous render's count. A REF and not state — this is edge detection, and a
   // second render for the sake of remembering is a re-render that buys nothing.
@@ -213,6 +229,13 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
     // It is NOT the Space-switch protection — the branch above is, and a test that
     // claims otherwise is vacuous.
     if (tick === 0) return;
+    // Load-bearing ONLY under React StrictMode. `main.tsx` ships the tree inside
+    // `<StrictMode>`, which double-invokes effects on mount, and without this guard the
+    // second invocation would see the same non-zero tick and schedule a second read for
+    // one raise. Outside StrictMode it changes nothing — removing it leaves every
+    // hook-side test green, because RTL's `reactStrictMode` option defaults to `false`
+    // while the shipped app does not — so do NOT "simplify" it away on the strength of
+    // the suite: the production tree is the environment that needs it.
     if (tick === lastTickRef.current) return;
     lastTickRef.current = tick;
 
@@ -223,9 +246,11 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
   }, [tick, spacePath]);
 
   // The Space changed: a read still pending for the PREVIOUS Space is aimed at a board
-  // the user is no longer looking at. The store's epoch would drop its answer anyway,
-  // and the mount read of the new Space is already in flight — so cancelling is the
-  // cheap half, not the load-bearing one.
+  // the user is no longer looking at. The store's epoch does NOT catch it — `readBoard`
+  // bumps `loadEpoch` at ENTRY, so a refresh dispatched after the new Space's mount read
+  // holds the newest ticket and paints; the epoch only drops a read that a LATER-STARTING
+  // read supersedes. This cancel is therefore the load-bearing net for a stale-Space
+  // refresh, and the mount read of the new Space is a separate, already-in-flight read.
   useEffect(() => {
     const pending = timer.current;
     if (pending !== null && pending.space !== spacePath) {
