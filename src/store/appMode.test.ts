@@ -3,11 +3,59 @@ import {
   modeAfterSettingsChange,
   modeForLaunch,
   useAppMode,
+  type AppMode,
 } from "./appMode";
 import { resetStores } from "../test/resetStores";
 
+/**
+ * The MEMBER PIN for the `AppMode` union — the compile-time ratchet
+ * `src/lib/appView.test.ts:32-56` holds over `AppView` and `AppMode` did NOT
+ * have.
+ *
+ * WHY THIS EXISTS. `AppMode` had NO member pin anywhere in the tree (no
+ * `satisfies Record<AppMode, true>`, unlike `AppView`'s), so widening it from
+ * two members to three was caught only where a widened type happens to be
+ * REQUIRED — and nowhere else. The one that matters is
+ * `ModeSwitcher`'s column count, which was a BINARY ternary
+ * (`segments.length === 2 ? "grid-cols-2" : "grid-cols-3"`): a fourth member
+ * would have rendered four buttons in a three-column grid, a wrapped row with an
+ * empty cell, with a green `tsc` and a plausible DOM. That is a green-build
+ * blind spot, and a member pin is the cheap fix for it.
+ *
+ * `ALL_MODES` is typed `Record<AppMode, true>` and spells all three arms, so
+ * BOTH directions fail to compile: add a member and this object is missing a key;
+ * drop or rename one and its key here is excess. `appView.test.ts` is the
+ * pattern this copies, and its header carries the longer argument.
+ *
+ * The runtime assertions below are the trivial half, kept because a file with
+ * zero `it` blocks is a file vitest reports as failed, not as passed.
+ */
+const ALL_MODES = {
+  spaces: true,
+  mail: true,
+  chat: true,
+} satisfies Record<AppMode, true>;
+
+const MODE_NAMES = Object.keys(ALL_MODES).sort();
+
 beforeEach(() => {
   resetStores();
+});
+
+describe("the AppMode union", () => {
+  it("enumerates the three modes the switcher renders", () => {
+    // Spelled out as a sorted list rather than only a length, so a failure names
+    // the member that appeared or vanished instead of reporting `3 !== 4`.
+    expect(MODE_NAMES).toEqual(["chat", "mail", "spaces"]);
+  });
+
+  it("has exactly three members", () => {
+    // The count is the second half of the pin above: `ALL_MODES` is
+    // `satisfies Record<AppMode, true>`, so a widened union is a COMPILE error
+    // here, and this assertion is the runtime record of how many members that
+    // compile-time object spells.
+    expect(MODE_NAMES).toHaveLength(3);
+  });
 });
 
 describe("useAppMode", () => {
@@ -90,48 +138,80 @@ describe("useAppMode", () => {
 
 describe("modeForLaunch — which mode a launch opens in", () => {
   it("opens in Mail when Mail is primary and enabled", () => {
-    expect(modeForLaunch("mail", true)).toBe("mail");
+    expect(modeForLaunch("mail", true, true)).toBe("mail");
+  });
+
+  it("opens in Chat when Chat is primary and enabled", () => {
+    // The third mode is a first-class launch target, not a special case bolted
+    // onto the Mail rule.
+    expect(modeForLaunch("chat", true, true)).toBe("chat");
   });
 
   it("opens in Spaces when Spaces is primary, and Mail is enabled", () => {
-    expect(modeForLaunch("spaces", true)).toBe("spaces");
+    expect(modeForLaunch("spaces", true, true)).toBe("spaces");
   });
 
   it("opens in Spaces when Mail is DISABLED even though Mail is primary", () => {
     // The reachable bad state: pick Mail as primary, then turn Mail off. Opening
     // in Mail would land the person in a mode with NO segment in the switcher,
     // i.e. no way back to Spaces from the rail. The toggle outranks the order.
-    expect(modeForLaunch("mail", false)).toBe("spaces");
+    expect(modeForLaunch("mail", false, true)).toBe("spaces");
+  });
+
+  it("opens in Spaces when Chat is DISABLED even though Chat is primary", () => {
+    // The GENERALISED half of the same rule, pinned for the second mode: a
+    // disabled mode wins over a `primaryMode` naming it, for both of them.
+    expect(modeForLaunch("chat", true, false)).toBe("spaces");
   });
 
   it("opens in Spaces while settings are still loading (both undefined)", () => {
     // `settings === null` before `get_settings` resolves. Spaces is what every
     // launch did before this setting existed, so the loading state must not
     // flash a different mode.
-    expect(modeForLaunch(undefined, undefined)).toBe("spaces");
-    expect(modeForLaunch("mail", undefined)).toBe("mail");
+    expect(modeForLaunch(undefined, undefined, undefined)).toBe("spaces");
+    expect(modeForLaunch("mail", undefined, undefined)).toBe("mail");
+    expect(modeForLaunch("chat", undefined, undefined)).toBe("chat");
     // An unknown `primaryMode` from a hand-edited settings.json is read VERBATIM
-    // by the backend (no clamping layer), so the use site treats anything that
-    // is not exactly "mail" as Spaces rather than trusting the type.
-    expect(modeForLaunch("anything-else" as never, true)).toBe("spaces");
+    // by the backend (no clamping layer), so the use site treats anything
+    // OUTSIDE the three known values as Spaces rather than trusting the type.
+    expect(modeForLaunch("anything-else" as never, true, true)).toBe("spaces");
   });
 });
 
-describe("modeAfterSettingsChange — leaving Mail when Mail is switched off", () => {
+describe("modeAfterSettingsChange — leaving a mode when its feature is switched off", () => {
   it("holds the mode when Mail is still enabled", () => {
-    expect(modeAfterSettingsChange("mail", "mail", true)).toBe("mail");
-    expect(modeAfterSettingsChange("spaces", "mail", true)).toBe("spaces");
+    expect(modeAfterSettingsChange("mail", "mail", true, true)).toBe("mail");
+    expect(modeAfterSettingsChange("spaces", "mail", true, true)).toBe("spaces");
+  });
+
+  it("holds the mode when Chat is still enabled", () => {
+    expect(modeAfterSettingsChange("chat", "chat", true, true)).toBe("chat");
+    expect(modeAfterSettingsChange("spaces", "chat", true, true)).toBe("spaces");
   });
 
   it("moves out of Mail when Mail becomes disabled", () => {
     // The store would otherwise keep reading "mail" while the segment is gone,
     // so closing Settings would render the Mail pane with no way to leave it.
-    expect(modeAfterSettingsChange("mail", "spaces", false)).toBe("spaces");
-    expect(modeAfterSettingsChange("mail", "mail", false)).toBe("spaces");
+    expect(modeAfterSettingsChange("mail", "spaces", false, true)).toBe("spaces");
+    expect(modeAfterSettingsChange("mail", "mail", false, true)).toBe("spaces");
+  });
+
+  it("moves out of Chat when Chat becomes disabled — the rule is not Mail-specific", () => {
+    // The pre-existing rule read `current !== "mail"`, so a widened union would
+    // have left a person sitting in Chat with no Chat segment to click. Same
+    // trap, second mode.
+    expect(modeAfterSettingsChange("chat", "spaces", true, false)).toBe("spaces");
+    expect(modeAfterSettingsChange("chat", "chat", true, false)).toBe("spaces");
+  });
+
+  it("leaves an unaffected mode alone when the OTHER mode is switched off", () => {
+    expect(modeAfterSettingsChange("chat", "spaces", false, true)).toBe("chat");
+    expect(modeAfterSettingsChange("mail", "spaces", true, false)).toBe("mail");
   });
 
   it("is a no-op in Spaces, so it cannot disturb an unrelated settings save", () => {
-    expect(modeAfterSettingsChange("spaces", "spaces", false)).toBe("spaces");
-    expect(modeAfterSettingsChange("spaces", "mail", undefined)).toBe("spaces");
+    expect(modeAfterSettingsChange("spaces", "spaces", false, false)).toBe("spaces");
+    expect(modeAfterSettingsChange("spaces", "mail", undefined, undefined)).toBe("spaces");
   });
 });
+

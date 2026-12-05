@@ -80,6 +80,7 @@ function settingsFixture(overrides: Partial<AppSettings> = {}): AppSettings {
     attentionAlertDelaySecs: 15,
     mailModeEnabled: true,
     primaryMode: "spaces",
+    chatEnabled: true,
     ...overrides,
   };
 }
@@ -184,6 +185,7 @@ describe("loadAndApplySettings", () => {
       attentionAlertDelaySecs: 15,
       mailModeEnabled: true,
       primaryMode: "spaces",
+      chatEnabled: true,
     });
     stubMatchMedia(true); // OS is dark → "system" resolves to default-dark
     const settings = await loadAndApplySettings();

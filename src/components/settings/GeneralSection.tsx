@@ -37,6 +37,29 @@ interface GeneralSectionProps {
  */
 const ATTENTION_DELAYS: number[] = [5, 15, 30, 60];
 
+/** The three modes the Primary mode select can hold, in the order the rows lists them. */
+const PRIMARY_MODES = ["spaces", "mail", "chat"] as const;
+
+/**
+ * The no-clamping rule, expressed as a RENDER/SAVE clamp rather than a
+ * correction: a hand-edited `settings.json` is a real producer and the backend
+ * reads `primaryMode` VERBATIM, so a value outside the three must not fail the
+ * load. What it does is make the control show what the app will actually DO
+ * (`modeForLaunch` treats anything outside the three as Spaces) instead of
+ * Radix's empty placeholder, and it keeps a click from saving a value nothing
+ * can interpret.
+ *
+ * Widened from the `=== "mail" ? "mail" : "spaces"` ternary this row used to
+ * carry, which was correct while two modes existed and would otherwise have
+ * silently rewritten a saved `primaryMode: "chat"` back to Spaces the first time
+ * the row was touched.
+ */
+function clampPrimaryMode(value: string): AppSettings["primaryMode"] {
+  return (PRIMARY_MODES as readonly string[]).includes(value)
+    ? (value as AppSettings["primaryMode"])
+    : "spaces";
+}
+
 /** The General section: the MCP mention toggle / session naming / attention alerts / tools. */
 export default function GeneralSection({
   settings,
@@ -190,13 +213,13 @@ export default function GeneralSection({
         }
       />
       {/* Which mode is FIRST in the switcher and which one a launch OPENS in.
-          Settings is always the third button and is deliberately not a choice
+          Settings is always the LAST button and is deliberately not a choice
           here — it is not a workspace mode.
-          Rendered only while Mail is enabled: with Mail hidden there is exactly
-          one mode and nothing to choose, and leaving a dead control behind would
-          imply the ordering still does something. The STORED value survives
-          untouched, so re-enabling Mail restores the person's choice. */}
-      {settings.mailModeEnabled && (
+          Rendered while EITHER optional mode is enabled: with one mode there is
+          nothing to order, so a row with a single choice would be a dead control
+          implying the ordering still does something. The STORED value survives
+          untouched, so hiding the row cannot reset the person's choice. */}
+      {(settings.mailModeEnabled || settings.chatEnabled) && (
         <SettingsRow
           label="Primary mode"
           description="Which mode opens first and appears leftmost in the switcher. Settings always stays on the right."
@@ -204,12 +227,13 @@ export default function GeneralSection({
             // The `Select` shape the "Delay before alerting" row uses, and the
             // same no-clamping rule: a hand-edited `primaryMode` is read
             // verbatim, so the value is rendered as stored and a value outside
-            // the two known modes would otherwise render an empty trigger.
-            // Anything but exactly `"mail"` behaves as Spaces.
+            // the three known modes would otherwise render an empty trigger.
+            // Anything outside those three behaves as Spaces — the direction
+            // `modeForLaunch` takes.
             <Select
-              value={settings.primaryMode === "mail" ? "mail" : "spaces"}
+              value={clampPrimaryMode(settings.primaryMode)}
               onValueChange={(value) =>
-                onSave({ primaryMode: value === "mail" ? "mail" : "spaces" })
+                onSave({ primaryMode: clampPrimaryMode(value) })
               }
             >
               <SelectTrigger aria-label="Primary mode" className="w-48">
@@ -218,6 +242,7 @@ export default function GeneralSection({
               <SelectContent>
                 <SelectItem value="spaces">Spaces</SelectItem>
                 <SelectItem value="mail">Mail</SelectItem>
+                <SelectItem value="chat">Chat</SelectItem>
               </SelectContent>
             </Select>
           }

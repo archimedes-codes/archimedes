@@ -11,9 +11,12 @@ export interface LeftSidebarShellProps {
   primaryMode: AppMode;
   /** Forwarded to `ModeSwitcher`: whether the Mail segment exists at all. */
   mailEnabled: boolean;
+  /** Forwarded to `ModeSwitcher`: whether the Chat segment exists at all. */
+  chatEnabled: boolean;
   unreadMailCount?: number;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
+  onSelectChat: () => void;
   onToggleSettings: () => void;
   children: ReactNode;
 }
@@ -23,9 +26,11 @@ export default function LeftSidebarShell({
   currentView,
   primaryMode,
   mailEnabled,
+  chatEnabled,
   unreadMailCount,
   onSelectSpaces,
   onSelectMail,
+  onSelectChat,
   onToggleSettings,
   children,
 }: LeftSidebarShellProps) {
@@ -46,9 +51,11 @@ export default function LeftSidebarShell({
         currentView={currentView}
         primaryMode={primaryMode}
         mailEnabled={mailEnabled}
+        chatEnabled={chatEnabled}
         unreadMailCount={unreadMailCount}
         onSelectSpaces={onSelectSpaces}
         onSelectMail={onSelectMail}
+        onSelectChat={onSelectChat}
         onToggleSettings={onToggleSettings}
       />
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>

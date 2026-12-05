@@ -65,6 +65,7 @@ const mockSettings: AppSettings = {
   attentionAlertDelaySecs: 15,
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
 };
 
 describe("WebSearchSection", () => {

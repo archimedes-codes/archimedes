@@ -72,6 +72,7 @@ const settings: AppSettings = {
   attentionAlertDelaySecs: 15,
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
 };
 
 /** Render the section standalone — pure props, no store, no boot. */

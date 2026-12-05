@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Code2, Mail, SettingsIcon } from "lucide-react";
+import { Code2, Mail, MessageSquare, SettingsIcon } from "lucide-react";
 import type { AppView } from "../lib/appView";
 import type { AppMode } from "../store/appMode";
 import {
@@ -11,13 +11,19 @@ import { cn } from "./lib/utils";
 export interface ModeSwitcherProps {
   mode: AppMode;
   currentView: AppView;
-  /** The mode rendered FIRST and (via `App`) opened in. Settings is always third. */
+  /** The mode rendered FIRST and (via `App`) opened in. Settings is always LAST. */
   primaryMode: AppMode;
   /** Whether the Mail segment is offered at all (`settings.mailModeEnabled`). */
   mailEnabled: boolean;
+  /** Whether the Chat segment is offered at all (`settings.chatEnabled`).
+   *  REQUIRED rather than defaulted, for the reason the two props above are: a
+   *  default here is a second copy of the backend's `default_true`, and the
+   *  settings document is the only source that should decide. */
+  chatEnabled: boolean;
   unreadMailCount?: number;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
+  onSelectChat: () => void;
   onToggleSettings: () => void;
 }
 
@@ -30,7 +36,7 @@ const SEGMENT_INACTIVE =
 /** One rendered segment. `key` doubles as the accessible name so the label, the
  *  title and the test id can never drift apart from each other. */
 type Segment = {
-  key: "spaces" | "mail" | "settings";
+  key: "spaces" | "mail" | "chat" | "settings";
   label: string;
   active: boolean;
   onClick: () => void;
@@ -42,9 +48,11 @@ export default function ModeSwitcher({
   currentView,
   primaryMode,
   mailEnabled,
+  chatEnabled,
   unreadMailCount,
   onSelectSpaces,
   onSelectMail,
+  onSelectChat,
   onToggleSettings,
 }: ModeSwitcherProps) {
   const updatePending = useSyncExternalStore(
@@ -53,16 +61,20 @@ export default function ModeSwitcher({
   );
   const spacesActive = currentView !== "settings" && mode === "spaces";
   const mailActive = currentView !== "settings" && mode === "mail";
+  const chatActive = currentView !== "settings" && mode === "chat";
   const settingsActive = currentView === "settings";
   const hasUnreadMail = (unreadMailCount ?? 0) > 0;
 
-  // ORDER IS THE SETTING. The primary mode is first, the other workspace mode
-  // second, Settings THIRD AND LAST always — it is not a workspace mode, so
-  // `primaryMode` cannot select it and no setting can move it.
+  // ORDER IS THE SETTING. THE RULE, spelled out: the `primaryMode` segment goes
+  // FIRST, and the remaining workspace modes follow in the FIXED ORDER
+  // `spaces, mail, chat` with the primary removed. So `primaryMode === "mail"`
+  // is Mail, Spaces, Chat; `"chat"` is Chat, Spaces, Mail; `"spaces"` is Spaces,
+  // Mail, Chat. Settings is LAST in every configuration — it is not a workspace
+  // mode, so `primaryMode` cannot select it and no setting can move it.
   //
-  // The two workspace segments are emitted in `primaryMode` order rather than
-  // being reordered by CSS, so DOM order matches the visual order for keyboard
-  // focus and for a screen reader.
+  // The workspace segments are emitted in that order rather than being
+  // reordered by CSS, so DOM order matches the visual order for keyboard focus
+  // and for a screen reader.
   const spaces: Segment = {
     key: "spaces",
     label: "Spaces",
@@ -88,6 +100,16 @@ export default function ModeSwitcher({
       </span>
     ),
   };
+  // No unread dot here, and that is deliberate rather than an omission: the
+  // badge idiom belongs to Mail, which has a real inbox to be unread from. Chat
+  // has no unread concept, and an empty placeholder would invite one.
+  const chat: Segment = {
+    key: "chat",
+    label: "Chat",
+    active: chatActive,
+    onClick: onSelectChat,
+    icon: <MessageSquare className="size-4" />,
+  };
   const settings: Segment = {
     key: "settings",
     label: "Settings",
@@ -107,15 +129,30 @@ export default function ModeSwitcher({
     ),
   };
 
-  // A disabled Mail is ABSENT, not disabled-looking: a segment that cannot be
-  // entered has no business occupying space in the switcher, and dropping it
-  // lets the grid fall back to two equal columns. `primaryMode` is then ignored
-  // for ordering — with one workspace mode there is nothing to order.
-  const workspace: Segment[] = mailEnabled
-    ? primaryMode === "mail"
-      ? [mail, spaces]
-      : [spaces, mail]
-    : [spaces];
+  // The fixed order, then the primary moved to the front. A DISABLED mode is
+  // ABSENT, not disabled-looking: a segment that cannot be entered has no
+  // business occupying space in the switcher, and dropping it lets the grid
+  // recompute its columns.
+  //
+  // The primary is moved by PARTITION and not by `sort`: an `Array#sort`
+  // comparator has to be a consistent ordering, and "this one element is less
+  // than everything" is not one — what it produces is implementation-defined.
+  // A partition states the rule and cannot drift with the engine.
+  //
+  // A `primaryMode` naming a mode that is not in the list (it is disabled, or it
+  // is a hand-edited value outside the three) matches nothing here, which is the
+  // correct outcome: with one workspace mode there is nothing to order.
+  const inFixedOrder = [spaces, mail, chat].filter((segment) =>
+    segment.key === "mail"
+      ? mailEnabled
+      : segment.key === "chat"
+        ? chatEnabled
+        : true,
+  );
+  const workspace: Segment[] = [
+    ...inFixedOrder.filter((segment) => segment.key === primaryMode),
+    ...inFixedOrder.filter((segment) => segment.key !== primaryMode),
+  ];
   const segments: Segment[] = [...workspace, settings];
 
   return (
@@ -126,10 +163,18 @@ export default function ModeSwitcher({
       <div
         className={cn(
           "grid w-full gap-1 rounded-full bg-surface p-1",
-          // Two segments when Mail is hidden, three when it is not — the column
-          // count follows the SEGMENTS actually rendered, so the pill never
-          // leaves an empty third cell where the button used to be.
-          segments.length === 2 ? "grid-cols-2" : "grid-cols-3",
+          // The column count follows the segments ACTUALLY RENDERED, so the pill
+          // never leaves an empty cell where a button used to be. This was the
+          // BINARY `segments.length === 2 ? "grid-cols-2" : "grid-cols-3"`,
+          // which could only ever answer "two" or "three" — a third workspace
+          // mode therefore produced four buttons in a three-column grid, a
+          // wrapped row with an empty cell, with a green build and a correct
+          // DOM. The count is a count now.
+          segments.length === 2
+            ? "grid-cols-2"
+            : segments.length === 3
+              ? "grid-cols-3"
+              : "grid-cols-4",
         )}
       >
         {segments.map((segment) => (

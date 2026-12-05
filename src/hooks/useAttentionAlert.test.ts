@@ -96,6 +96,7 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
   attentionAlertDelaySecs: 15,
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
   ...over,
 });
 

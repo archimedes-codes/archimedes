@@ -90,10 +90,10 @@ describe("GeneralSection — the Mail Mode toggle", () => {
 });
 
 describe("GeneralSection — the Primary mode select", () => {
-  it("shows the stored mode and offers exactly Spaces and Mail", () => {
-    // `mailModeEnabled: true` because the select is RENDERED ONLY while Mail is
-    // enabled (the "is ABSENT when Mail is disabled" case below is that claim's
-    // pin), and the shipped default is now OFF.
+  it("shows the stored mode and offers exactly Spaces, Mail and Chat", () => {
+    // `mailModeEnabled: true` because the row renders when EITHER optional mode
+    // is enabled and the shipped default is Mail OFF, and the case below pins
+    // that gate; spelling it here keeps the case about the OPTIONS.
     renderSection({ mailModeEnabled: true });
     const trigger = screen.getByRole("combobox", { name: "Primary mode" });
     expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
@@ -102,7 +102,7 @@ describe("GeneralSection — the Primary mode select", () => {
     fireEvent.click(trigger);
     expect(
       screen.getAllByRole("option").map((o) => o.textContent ?? ""),
-    ).toEqual(["Spaces", "Mail"]);
+    ).toEqual(["Spaces", "Mail", "Chat"]);
   });
 
   it("shows Mail when Mail is the stored primary", () => {
@@ -114,6 +114,15 @@ describe("GeneralSection — the Primary mode select", () => {
     ).toBe("Mail");
   });
 
+  it("shows Chat when Chat is the stored primary", () => {
+    renderSection({ mailModeEnabled: true, primaryMode: "chat" });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Primary mode" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Chat");
+  });
+
   it("emits the chosen mode", () => {
     const onSave = renderSection({ mailModeEnabled: true });
     fireEvent.click(screen.getByRole("combobox", { name: "Primary mode" }));
@@ -121,29 +130,49 @@ describe("GeneralSection — the Primary mode select", () => {
     expect(onSave).toHaveBeenCalledWith({ primaryMode: "mail" });
   });
 
-  it("is ABSENT when Mail is disabled — one mode left is not a choice", () => {
+  it("emits chat when Chat is chosen", () => {
+    const onSave = renderSection({ mailModeEnabled: true });
+    fireEvent.click(screen.getByRole("combobox", { name: "Primary mode" }));
+    fireEvent.click(screen.getByRole("option", { name: "Chat" }));
+    expect(onSave).toHaveBeenCalledWith({ primaryMode: "chat" });
+  });
+
+  it("renders while Chat alone is enabled — one optional mode left is still a choice", () => {
+    // The gate widened from `mailModeEnabled` to "either mode is on". With Mail
+    // off and Chat on (Chat ships ON), there are two workspace modes to order,
+    // so the row is live rather than dead.
+    renderSection({ mailModeEnabled: false, chatEnabled: true });
+    expect(screen.getByRole("combobox", { name: "Primary mode" })).toBeTruthy();
+  });
+
+  it("is ABSENT only when BOTH optional modes are off — one mode left is not a choice", () => {
     // And its absence must not silently reset anything: the stored value survives
     // because hiding the row never emits a patch.
-    const onSave = renderSection({ mailModeEnabled: false });
+    const onSave = renderSection({ mailModeEnabled: false, chatEnabled: false });
     expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("keeps a stored primaryMode while Mail is hidden, so re-enabling restores the choice", () => {
-    // The reachable round trip: pick Mail as primary, then hide Mail. The section
-    // reads `primaryMode` straight from the document, so re-enabling re-renders
-    // MAIL-first rather than silently resetting the person to Spaces.
-    const onSave = renderSection({ mailModeEnabled: false, primaryMode: "mail" });
+  it("keeps a stored primaryMode while the row is hidden, so re-enabling restores the choice", () => {
+    // The reachable round trip: pick Mail as primary, then hide both optional
+    // modes. The section reads `primaryMode` straight from the document, so
+    // re-enabling re-renders MAIL-first rather than silently resetting the person
+    // to Spaces.
+    const onSave = renderSection({
+      mailModeEnabled: false,
+      chatEnabled: false,
+      primaryMode: "mail",
+    });
     expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
     // Hiding the row emitted nothing, which is what preserves the value.
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("renders a stored mode outside the two as Spaces, not an empty select", () => {
+  it("renders a stored mode outside the three as Spaces, not an empty select", () => {
     // The no-clamping rule: the backend reads `primaryMode` VERBATIM, so a
-    // hand-edited value reaches the UI. Anything but exactly "mail" behaves as
-    // Spaces (the direction `modeForLaunch` takes), and the control must show
-    // what the app will DO rather than Radix's empty placeholder.
+    // hand-edited value reaches the UI. Anything outside the three known modes
+    // behaves as Spaces (the direction `modeForLaunch` takes), and the control
+    // must show what the app will DO rather than Radix's empty placeholder.
     renderSection({
       mailModeEnabled: true,
       primaryMode: "Spaces" as AppSettings["primaryMode"],
@@ -153,6 +182,18 @@ describe("GeneralSection — the Primary mode select", () => {
         .getByRole("combobox", { name: "Primary mode" })
         .querySelector("[data-slot=select-value]")?.textContent,
     ).toBe("Spaces");
+  });
+
+  it("does not rewrite a stored chat primary just by rendering the row", () => {
+    // The regression the widened clamp pins: the old
+    // `=== "mail" ? "mail" : "spaces"` clamp rendered a saved `"chat"` as SPACES,
+    // so the first click on the row silently changed the person's setting.
+    renderSection({ mailModeEnabled: true, primaryMode: "chat" });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Primary mode" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Chat");
   });
 });
 

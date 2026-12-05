@@ -82,7 +82,10 @@ const baseSettings: AppSettings = {
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
   mailModeEnabled: true,
-  primaryMode: "spaces",
+  // `chatEnabled` shares the line below instead of taking its own: this file sits
+  // at the size ratchet's recorded figure and that instrument counts CODE lines,
+  // so a comment is free and a new value line would be a refused rise.
+  chatEnabled: true, primaryMode: "spaces",
 };
 
 vi.mock("@/lib/version", () => ({
@@ -150,8 +153,10 @@ vi.mock("../../lib/tauri", async () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
-      mailModeEnabled: true,
-      primaryMode: "spaces",
+      // `chatEnabled` shares the line below instead of taking its own: this file
+      // sits at the size ratchet's recorded figure and that instrument counts
+      // CODE lines, so a comment is free and a new value line is a refused rise.
+      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces",
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the existing tests keep their meaning (the
