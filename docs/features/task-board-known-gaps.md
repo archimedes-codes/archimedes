@@ -800,8 +800,10 @@ card stays a two-line summary by construction.
 of this family, and it is now **closed** (see that item's amendment and ADR 0133): a card a harness
 tool creates or an artifact a tool writes **reaches the board within one debounce of the write
 landing** — the mid-turn tick fires the same silent `refresh` the settle used to be the only route
-to — and the residual is the dropped-batch case §2 item 3 names, plus the cross-Space write and the
-`codemode` script write that item spells out with its mechanism. The data was always reachable; what
+to — and the residuals are the five §2 item 3 enumerates, each with its mechanism there: the
+dropped-batch case that item names, the cross-Space write, the `codemode` script write, the
+Subagent write (a child's frames park, but its `sessionId` resolves to no row), and the unmounted
+board, which is ADR 0090's cost side rather than a gap. The data was always reachable; what
 was missing was a trigger, and the trigger turned out to be a **name** on a frame rather than a
 payload — the four `details` keys in §2 item 3 are still unread, and still deliberately so.
 
