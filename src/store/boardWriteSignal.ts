@@ -85,8 +85,8 @@ import { useSessions } from "./sessions";
  * The obvious refinement — "check `details` to see whether the write actually
  * changed a row" — is not available, and the reason is a type identity. The board
  * read answers `TaskCardView` (`src/lib/tauri/types.ts`), which wraps a `TaskRow` and
- * adds `sessions`, `costUsd`, `artifactKeys` and `ready`; a host write verb answers
- * the bare storage `TaskRow`, which has NO such fields, and
+ * adds `sessions`, `costUsd`, `artifactKeys`, `ready` and `readySessions`; a host write
+ * verb answers the bare storage `TaskRow`, which has NO such fields, and
  * `agent/host_tools/tests/shape.rs`'s
  * `a_write_answer_reports_the_row_without_artifact_keys` pins exactly that absence
  * (`row.get("artifactKeys").is_none()`) as the write answer's shape. So the payload a
@@ -266,7 +266,7 @@ export function resetBoardWriteSignal(): void {
  *  THE HOT PATH: this runs for every item of every batched frame, on the order of a
  *  thousand times a second on a high thinking level. It is therefore a plain function
  *  and not `async` (an `async` function allocates a promise per call no matter how
- *  early it returns — the rule `store/taskLaunch.ts` states about `readAdvanceAdvice`).
+ *  early it returns — the rule `store/taskLaunch.ts` states about `consumeAdvanceAdvice`).
  *  What a frame costs depends on which arm it reaches, and there are three: a frame
  *  that is not `tool_*` bails on ONE string compare and touches nothing; a `tool_*`
  *  frame whose `title` names a board verb takes the PARK arm and does a `Map.set`; and

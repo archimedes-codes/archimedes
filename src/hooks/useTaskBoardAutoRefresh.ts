@@ -214,11 +214,19 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
   useEffect(() => {
     // THE LOAD-BEARING GUARD, and it is this first branch, not the bail below. A Space
     // change is NOT a tick: seed both refs with what is in front of us and read
-    // nothing. The seed value is the CURRENT tick and not `0`, because after a write
-    // lands in Space A and the user goes A→B→A, A's tick is still > 0 — a `0` seed
-    // would make the next arrival look like an edge and fire a spurious read on every
-    // return to A. With the correct seed the effect sees `tick === lastTickRef.current`,
-    // fires nothing, and the mount `load` of the new Space is that Space's read.
+    // nothing — the return to A fires nothing because THIS branch returns, not because
+    // any tick comparison came out equal. The seed VALUE is still the CURRENT tick and
+    // not `0`, but the reason is LATENT, not a today-symptom: the dep array is
+    // `[tick, spacePath]` and this branch returns unconditionally on a Space change, so
+    // the return-to-A leg never compares the seed at all and a `0` seed keeps every case
+    // in `TasksBoardAutoRefresh.test.tsx` green — the note on `RETURNING to a Space whose
+    // tick is > 0 adds no tick read` records that measurement and will not be restated
+    // here. What a `0` seed does cost is today's StrictMode double mount: the SECOND
+    // invocation of this effect falls through to the `tick !== lastTickRef.current`
+    // comparison below and schedules a FIRST read for a tick that PREDATES the mount;
+    // without StrictMode it fires nothing. And it turns into a real bug the moment the
+    // dep array or this early-return shape changes, which is why the seed stays the live
+    // tick.
     if (spaceRef.current !== spacePath) {
       spaceRef.current = spacePath;
       lastTickRef.current = tick;
