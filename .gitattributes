@@ -37,6 +37,7 @@
 # binary that happens to look textual cannot be line-ending-mangled.
 *.png binary
 *.xcf binary
+*.mp3 binary
 
 # Text, named so the intent survives a heuristic change.
 *.svg text eol=lf
