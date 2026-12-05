@@ -1,0 +1,314 @@
+---
+status: live
+last-verified: 2026-12-05
+verified-by: >-
+  Measured on this box (Fedora Workstation 45, `niri` session, Wayland, PipeWire 1.6.12) on
+  2026-12-05, NOT copied from the plan or from ADR 0133. The notification server was identified
+  live, not assumed: `gdbus call --session --dest org.freedesktop.Notifications --object-path
+  /org/freedesktop/Notifications --method
+  org.freedesktop.Notifications.GetServerInformation` answers
+  `('quickshell', 'quickshell', '', '1.2')`, and the owner of that bus name is pid 2441, whose
+  cmdline is `qs -p /run/user/1000/dms-shell/13e2e34644f9af14` (quickshell, launched by
+  `dms run --session`). Every hint row below was captured with `dbus-monitor` on the WHOLE
+  session bus — no match rule, because a match rule filters signals only and would have dropped
+  the `Notify` method calls themselves — and each row was confirmed present on the bus by its
+  `dict entry` before any conclusion was drawn from it. The audio half was read from
+  `pactl list sink-inputs` (`media.name`), with `ffplay` on a shipped clip as the positive
+  control that the instrument sees a client stream at all. Read in full in this tree:
+  `src-tauri/src/attention/delivery/bus.rs` (`alert_payload`, `alert_hints`,
+  `session_bus_delivery`, `production`), `src-tauri/src/attention/delivery/plugin.rs` (the cue
+  emit and the comment on the absent `.sound()`), `src-tauri/src/attention/delivery/mod.rs`
+  (`cue_for`, `cue_trace`), `src-tauri/tests/attention_alert_click.rs` (the `alert_hints` data
+  pin and the `a{sv}` signature pin), `src-tauri/tests/attention_alert_survives.rs` (the three
+  ignored manual checks), `src/lib/alertSound.ts`, `src/hooks/useAttentionAlertSound.ts`,
+  `src/components/settings/GeneralSection.tsx` (`ALERT_SOUNDS`, the `Alert sound` row),
+  `src/lib/ipc/events.ts` (`attentionAlertSound`), `public/sounds/README.md`, ADR 0133, and the
+  sibling `docs/features/attention-alert-click-known-gaps.md`. In the pinned crate:
+  `tauri-utils` 2.10.1 at
+  `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tauri-utils-2.10.1/src/mime_type.rs`.
+  The magic bytes were read with `xxd -p -l 3` on the three shipped files. NO packaged build was
+  launched, NO `pnpm tauri dev` session was driven, and there is no macOS or Windows host on this
+  machine — everything below that says "not measured" means exactly that.
+---
+
+# Attention alert sound — known gaps
+
+Accepted, unfixed limits and deliberately-unverified scope in the **alert cue**: the
+`attentionAlertSound` setting, the `suppress-sound` hint that goes out with every alert but
+`"system"`, the `attention-alert-sound` event Rust emits after a non-refused delivery,
+`src/lib/alertSound.ts` playing `/sounds/<id>.mp3` with `new Audio()`, and the three CC0 clips in
+`public/sounds/`. They live here because the roadmap file that recorded them is deleted on ship and
+`docs/roadmap/` is gitignored, so nothing in it is recoverable afterwards. The decision is
+[ADR 0133](../decisions/0133-the-attention-cue-is-played-by-the-app-not-the-notification-server.md);
+the click route that shares this notification has its own file,
+`docs/features/attention-alert-click-known-gaps.md`, and this one says nothing about it.
+
+Read this before concluding that the cue is audible, that `None` is silent, or that anything here
+works on macOS or Windows. **The bar for this feature is not "the sound was heard" — it is "what
+could not be heard from this box is written down instead of claimed."**
+
+## 1. The cue depends on a live renderer, and on macOS that is an open question
+
+The sound is played by the webview (`playAlertCue` → `new Audio(url).play()`), because ADR 0133
+decided the app plays the clip rather than the notification server. That makes an audible alert
+contingent on a renderer that is awake enough to run a callback and decode an MP3. A suspended or
+dead web process means **no cue at all even though the banner appeared** — the banner is the
+server's, the cue is the renderer's, and they fail independently.
+
+**Windows is documented-safe.** Audible pages are exempt from background and intensive throttling in
+Chromium, and `WebviewWindow::hide()` does not set `ICoreWebView2Controller.IsVisible` (tauri
+#16618), so a hidden window is still a visible page as far as the engine is concerned. That is a
+reading of documentation, not a run — see §6.
+
+**macOS is unverified, and the risk is specific.** WebKit enables RunningBoard throttling and, on
+macOS 14+, `WKInactiveSchedulingPolicySuspend`, which can suspend the WebContent process outright.
+**Whether a native→web event (`app.emit`) resumes a suspended WebContent process is not documented
+anywhere** — not in WebKit's docs, not in tauri's, and there is no macOS host in this repository to
+ask. If it does not resume, then on macOS 14+ an Attention alert whose window has been idle long
+enough to be suspended shows a banner and makes no sound, which is precisely the failure ADR 0133
+exists to prevent.
+
+*Mitigation if nobody can test it:* set `backgroundThrottling: "none"` in the window config. Tauri
+documents that setting as **macOS/iOS-only** (tauri #5250) — it is a no-op on Linux and Windows, so
+it is a targeted fix for the one platform that is unverified rather than a global change. Not
+applied here: it would be a shipped configuration change bought with an untested premise in the
+other direction, on a platform nobody on this project has run.
+
+## 2. Linux was verified on ONE server, and that server ignores two of the three hints
+
+Everything measured here ran against one notification daemon: **quickshell 1.2** (the DMS shell, on
+`niri`, Wayland). Identified live, not assumed — `GetServerInformation` answers
+`('quickshell', 'quickshell', '', '1.2')` and the bus name's owner is the `qs` process.
+
+The Desktop Notifications Specification names `sound-file`, `sound-name` and `suppress-sound` and
+**declines to say what a server must do with any of them**. A server that honours `sound-file` is
+conformant; a server that ignores it is conformant. So the rows below are a property of this daemon,
+and the sentence has to stay in the file.
+
+What was measured, on that server, with the hint's arrival on the bus confirmed for each row. The
+instrument is `pactl list sink-inputs` polled in a tight loop, timestamped, so each window is
+attributable to the send that caused it (one poll is one `pactl` round trip, ~10 ms here, so a
+"visible" length is the window in which the sink input was present, accurate to about that):
+
+| Send (`notify-send -a archimedes-probe`) | Hint reached the bus | Sink input |
+|---|---|---|
+| no hints | — (`urgency`, `sender-pid` only) | `media.name = "quickshell"`, visible 376 ms |
+| `--hint=boolean:suppress-sound:true` | yes: `string "suppress-sound"` / `variant boolean true` | **none — silence** |
+| `--hint=boolean:suppress-sound:true --hint=string:sound-file:…/pop.mp3` | both, as dict entries | **none — silence** |
+| `--hint=string:sound-file:…/pop.mp3` | yes: `string "sound-file"` / `variant string "/home/daniel/…/pop.mp3"` | `media.name = "quickshell"`, visible 383 ms |
+| positive control: `ffplay` plays `pop.mp3` directly | n/a | `media.name = "ffplay"`, visible 121 ms — the instrument sees a client stream, and 121 ms against the clip's recorded 0.132 s says the clock is honest |
+
+Verbatim from the capture, the two rows that decide the design:
+
+```text
+method call … interface=org.freedesktop.Notifications; member=Notify
+   string "archimedes-probe"
+   uint32 0
+   string ""
+   string "probe2 suppress true"
+   string "body2"
+   array [
+   ]
+   array [
+      dict entry(
+         string "suppress-sound"
+         variant             boolean true
+      )
+      dict entry(
+         string "urgency"
+         variant             byte 1
+      )
+      dict entry(
+         string "sender-pid"
+         variant             int64 1894928
+      )
+   ]
+   int32 -1
+method return … reply_serial=9
+   uint32 82
+```
+
+```text
+   array [
+      dict entry(
+         string "sound-file"
+         variant             string "/home/daniel/Coding/Archimedes/archimedes/public/sounds/pop.mp3"
+      )
+      …
+   ]
+```
+
+So on this daemon: **`suppress-sound` is honoured and `sound-file` is ignored** — the same
+server-owned stream appears with `sound-file` as without it, at essentially the same length, and
+adding it to a suppressed alert changes nothing. `sound-name` was measured the same way when ADR 0133
+was written (its table: `sound-name:bell` → the same ~310 ms stream as no hints at all) and is not
+re-measured in the table above; treat that row as the ADR's, not as this file's. Another server may
+behave differently in either direction, and on a server that honours `sound-file` the behaviour of
+`suppress-sound` alongside it is that server's choice.
+
+**`notify-send` on this box wants `string:`, not `str:`.** `--hint=str:suppress-sound:true` exits 1
+with `Invalid hint type "str". Valid types are int, double, string and byte.` and sends nothing —
+observed directly, and the capture for that send contains no `Notify` call at all. ADR 0133 records
+the same trap costing a whole probe run: a pass that used `str:` throughout reported silence for
+every row, which reads as "the server ignored the hint" when in fact **no hint ever arrived**.
+Confirm the hint is in your own `dbus-monitor` capture — as a `dict entry` inside the `Notify` call —
+before believing any result about it. Also note the daemon's own stream is attributed
+`media.name = "quickshell"`, not to the sending app id, so a stream's label does not identify its
+sender; its *presence* does mean something played.
+
+## 3. `suppress-sound` for the five presets is proven at the data level, not by an app run
+
+§2 proves what **a hand-sent hint** does to the server. It does **not** prove what the app sends,
+because driving the app into a real Attention alert was not done here (§4). The claim
+"`system` sends no hint and the other four send `suppress-sound: true`" rests on the merged
+data-level pin in `src-tauri/tests/attention_alert_click.rs`:
+
+- `only_system_sends_no_hint_and_every_other_id_suppresses_the_server_sound` calls `alert_hints`
+  directly and asserts the empty map for `"system"` and exactly one key,
+  `suppress-sound → Bool(true)`, for `"none"`, `"pop"`, `""` and `"PoP"` — so `"none"` is
+  suppressed and is NOT folded into `"system"`, which ADR 0133 requires.
+- `the_hint_map_serialises_as_a_dictionary_and_not_a_pair_array` pins the signature to `a{sv}`,
+  because a `Vec<(&str, Value)>` would serialise as `a(sv)`, make the whole `Notify` body
+  `(susssasa(sv)i)`, and get the call rejected — no alert at all, on every Linux desktop, with no
+  other test in the file noticing.
+
+Both are ordinary passing tests, so this claim is as strong as a unit test gets. What is **not**
+proven is the last hop: that a real alert emitted by the running app carries that map. The three
+pieces are separately true and were never observed end-to-end from the app.
+
+## 4. The end-to-end desktop check was NOT run — the recipe is for a human
+
+What cannot be done unattended is driving the app into a real Attention alert: that needs a live
+`pnpm tauri dev` window and a Session genuinely paused past the delay. **No such run happened on
+this machine, so nothing here claims the cue was audible in the app.** Recorded verbatim instead:
+
+```sh
+# Terminal A: watch what the notification server is actually sent.
+dbus-monitor "interface='org.freedesktop.Notifications'" > /tmp/attention-sound.dbus.log &
+# Terminal B: watch for the cue's own stream. A cue played by the renderer shows up as
+# media.name = "Playback Stream"; the server's own cue shows as media.name = "quickshell".
+watch -n 0.2 'pactl list sink-inputs | grep -E "Index|media.name"'
+# Then: `pnpm tauri dev`, unfocus the window, let a Session pause past the delay.
+```
+
+The `media.name` split is the discriminator — it separates "our clip played" from "the server played
+its own thing". `Playback Stream` is the label the recipe says to look for; **no renderer stream was
+observed on this box**, because no app run happened (§4 opening paragraph) — the only client stream
+measured here was the `ffplay` control of §2, which labels itself `ffplay`. Try all five settings,
+one alert each, window unfocused:
+
+| Alert sound | Expect in the bus log | Expect in the sink log |
+|---|---|---|
+| `System default` | **no** `suppress-sound` key in the `Notify` hints | the server's own stream (`media.name = "quickshell"` here) — nothing of ours |
+| `None` | `suppress-sound = true` | **nothing at all** — this is the row that must be silent |
+| `Message pop` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~0.13 s |
+| `Chime` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~1.0 s |
+| `Alert` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~0.16 s |
+
+The three durations are the ones `public/sounds/README.md` records for the shipped encodings
+(0.132 s / 0.999 s / 0.162 s); they were not re-measured here, because `ffprobe` on this box joins
+`pactl` in hanging under this harness.
+
+A `quickshell` stream on any row but `System default` means the server ignored the suppression and
+the user hears two sounds. A `Playback Stream` on `None` means the cue is playing when it must not.
+The Settings row's **Play preview** button plays the same file through the same lookup, so it is a
+faster check of "can this machine decode this clip at all" — but it proves nothing about the alert
+path, which is the one with the focus drop and the event in it.
+
+Three `#[ignore]`d manual checks in `src-tauri/tests/attention_alert_survives.rs` cover what a
+person can drive from a terminal without the app: `one_alert_on_the_long_lived_connection_survives_three_seconds`
+(the connection half), `a_body_click_arrives_as_an_action_invoked_we_act_on` (the click half), and
+`a_production_alert_leaves_the_notification_server_silent` (**the server-silence half** — one alert
+with the shipped default id, plus the sink watcher, so a human can see whether the server obeyed the
+hint). They are `#[ignore]`d and stay `#[ignore]`d: `cargo test --test attention_alert_survives`
+reports `3 ignored; 0 passed`, which is the honest result for a check whose witness is a screen and
+an audio stream. A test that "passed" without a desktop would be asserting nothing.
+
+## 5. The preview plays our file — with no PipeWire/Pulse or a stripped GStreamer there is no decoder
+
+`playAlertCue` hands the URL to `new Audio()` and swallows the rejection at `debug` level
+(`src/lib/alertSound.ts`). That is the right behaviour for a cosmetic miss and the wrong behaviour
+for verification: on a machine with no PipeWire/Pulse, or a WebKitGTK built without an MP3 decoder,
+**the cue is silently absent** — no error the user sees, no log line that says more than
+`attention cue playback failed:`.
+
+What was present on this box, confirmed installed: PipeWire **1.6.12** with `pipewire-pulse`
+(`pactl info` reports `PulseAudio (on PipeWire 1.6.12)`), WebKitGTK
+(`libwebkit2gtk-4.1.so.0.24.6`), and the GStreamer plugins `libgstlibav.so`, `libgstmpg123.so`,
+`libgstvorbis.so` in `/usr/lib64/gstreamer-1.0/`. `ffplay`/`ffmpeg`/`ffprobe` are present;
+**`mpg123` is not installed as a CLI** — the `mpg123` above is the GStreamer plugin. That list says
+the decoders exist here; it does not say the webview used one, which is §4's unfinished run.
+
+## 6. The bundle serves the clip by content sniffing, not by extension
+
+In a packaged build the asset comes from the embedded frontend, not from disk, and Tauri derives its
+MIME type **from the bytes** (`tauri_utils::mime_type::MimeType::parse`, pinned at tauri-utils
+2.10.1), falling back to `text/html` when the sniffer does not recognise the file. A clip whose magic
+the sniffer does not know is therefore **served as HTML and never decodes** — while working
+correctly under `tauri dev`, where Vite serves `public/` from real disk with a real `audio/mpeg`.
+That is the one failure mode here that is unique to shipping, and it is invisible to every dev-mode
+check.
+
+The first three bytes of each shipped clip, read with `xxd -p -l 3`:
+
+| Clip | First 3 bytes | Size | Recognised as |
+|---|---|---|---|
+| `public/sounds/pop.mp3` | `494433` (`ID3`) | 2 233 B | MP3 — an `ID3` tag is a recognised magic |
+| `public/sounds/chime.mp3` | `494433` (`ID3`) | 12 341 B | MP3 |
+| `public/sounds/alert.mp3` | `494433` (`ID3`) | 3 487 B | MP3 |
+
+All three carry an `ID3` header, which the sniffer's MP3 matcher recognises explicitly: `infer`
+0.22.0 (`src/matchers/audio.rs`, reached through `tauri-utils`) accepts
+`buf[0] == 0x49 && buf[1] == 0x44 && buf[2] == 0x33` (`ID3v2`, i.e. exactly the `494433` above) or
+the frame-sync heads `FF FB` / `FF F3` / `FF F2`. **This was checked by magic-byte inspection and by
+reading the pinned sniffer — NOT by launching a packaged build**, because no packaged build was run
+on this machine. A re-encode that drops the `ID3` tag and lands on an unrecognised head would
+silently break the cue in the shipped app only.
+
+## 7. macOS and Windows notifications are silent by design, and the plugin cannot express a custom sound
+
+On both non-Linux routes the alert goes out through `tauri-plugin-notification`, and
+`src-tauri/src/attention/delivery/plugin.rs` **deliberately never calls `.sound()`** — it reads like
+an omission and is not one:
+
+- **Windows:** `winrt_notification::Sound` has five values a name can parse to
+  (`Default|IM|Mail|Reminder|SMS`, plus the loopable `Alarm*`/`Call*` set). Anything else —
+  `"Chime"` among them — is a parse error that `.ok()` turns into `None`, which the XML writer
+  renders as `<audio silent="true"/>`. **Passing a nice sound name on Windows does not pick a
+  different sound, it mutes the toast.**
+- **macOS:** no `.sound()` call means `notify-rust` passes `None` to `mac-notification-sys`'s
+  `maybe_sound`, which writes `""`, which fails `notify.m`'s
+  `if (options[@"sound"] && ![options[@"sound"] isEqualToString:@""])` guard, leaving `soundName`
+  `nil` = no sound.
+
+So on both platforms the notification is silent, and **the app's cue is the only sound an Attention
+alert makes there** — which makes §1's macOS suspension question the highest-value open item in this
+file. **No macOS or Windows run was performed on this machine.** There is no macOS host, and the
+mingw target only type-checks the plugin half; it does not run a toast. Every sentence in this
+section is a source reading of the pinned crates, and must be cited as one.
+
+## 8. Blind spots inherited from ADR 0038 / ADR 0040, now with a sound attached
+
+These were recorded for the banner; the cue inherits each of them, and a wrong one of these is now
+audible rather than merely invisible.
+
+- **The focus drop is window-level while a pause is session-level.** ADR 0038's own words: the
+  common case is the dropped one. If the app window holds focus when the countdown expires the alert
+  is dropped silently — no banner, no cue — even though the user may be looking at another Space,
+  another monitor, or the wrong half of the same window.
+- **Exactly one alert app-wide** (ADR 0040): with several Spaces waiting, only the highest-ranked is
+  announced, and the rest are displaced rather than queued. With the cue, "displaced" now also means
+  "never heard", which is easier to miss than an unseen banner.
+- **A reload wipes the renderer's announced set**, so a Session that already alerted can alert
+  again after a reload — and now makes noise doing it. Rust's de-duplication is not the renderer's
+  memory, and ADR 0039 already accepts the reload case; the cue sharpens it from "a second banner" to
+  "a second sound".
+
+## 9. Licence, in one line
+
+All three clips are **CC0 1.0** — Kenney *Interface Sounds (1.0)* (`pop.mp3` ← `drop_001`,
+`alert.mp3` ← `error_001`) and Robin Lamb *UI Sound Effects* (`chime.mp3` ← `Ding`) — peak-matched to
+about −1.5 dBFS and re-encoded from Ogg to MP3; full provenance, verbatim licence strings, the
+transformations applied to each file, and the rejected sources are in
+[`public/sounds/README.md`](../../public/sounds/README.md), and the summary rows are in
+`LICENSES.md`.

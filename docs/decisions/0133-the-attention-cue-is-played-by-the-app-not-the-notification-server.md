@@ -150,7 +150,7 @@ re-derive that ladder to know the same thing.
 sound either platform makes for an Attention alert, and it is the only one this app controls. The
 paragraph above is a source reading, not a run: no check in this repository drives a macOS or a
 Windows desktop, and that gap is recorded in
-`docs/features/attention-alert-click-known-gaps.md` rather than closed here.
+`docs/features/attention-alert-sound-known-gaps.md` rather than closed here.
 
 **The cue plays on a desktop whose notification server plays no sound at all.** That is the point,
 not a side effect: the sound no longer depends on the daemon, its theme, its sound theme, or whether

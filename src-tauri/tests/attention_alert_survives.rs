@@ -1,6 +1,7 @@
-//! The MANUAL Linux checks behind a clickable Attention alert: a real alert on a
-//! real desktop session, then a look at what the process is still holding and at
-//! what the desktop reported back when the alert was clicked.
+//! The MANUAL Linux checks behind a clickable, audible Attention alert: a real alert
+//! on a real desktop session, then a look at what the process is still holding, at
+//! what the desktop reported back when the alert was clicked, and at whether the
+//! notification server stayed quiet.
 //!
 //! ```text
 //! cd src-tauri && cargo test --test attention_alert_survives -- --ignored --nocapture
@@ -8,19 +9,22 @@
 //!
 //! # Why a person has to run these
 //!
-//! Two claims the design rests on cannot be observed from inside a test binary on
-//! this machine, and both are about what the DESKTOP does rather than what our
+//! Three claims the design rests on cannot be observed from inside a test binary on
+//! this machine, and all three are about what the DESKTOP does rather than what our
 //! code returns:
 //!
 //!   1. that an alert sent on a connection the process keeps for its whole life
 //!      STAYS on screen — the premise that replaced the retention store;
 //!   2. that a click on that alert's body reaches our subscription as an
 //!      `ActionInvoked` naming the id we were given, and so becomes an
-//!      `attention-alert-clicked` event.
+//!      `attention-alert-clicked` event;
+//!   3. that the notification server OBEYS the `suppress-sound` hint the alert goes
+//!      out with, so the app's own clip is the only sound the desktop makes for it
+//!      (ADR 0133 — the whole reason the app plays the cue itself).
 //!
 //! Each check below proves ONE of them and says which in its name, its `#[ignore]`
-//! reason and its doc comment. Neither is asserted, and the reason is the same for
-//! both: the witness lives outside the process. A test cannot see a banner, and
+//! reason and its doc comment. None is asserted, and the reason is the same for
+//! all three: the witness lives outside the process. A test cannot see a banner, and
 //! `ActionInvoked`/`NotificationClosed` are not broadcast to everyone — the daemon
 //! emits a close AT a destination (measured during the ADR 0038 investigation:
 //! `Sender=:1.17 Destination=:1.31`), so a subscription is not a trustworthy
@@ -50,6 +54,12 @@
 //! real alert would have done. The click check needs the same care for a different
 //! reason — an unresolvable sender may render no interactive banner at all, and a
 //! click that was never possible proves nothing about a click that is.
+//!
+//! A third check joins them for ADR 0133
+//! ([`a_production_alert_leaves_the_notification_server_silent`], `THE
+//! SERVER-SILENCE HALF`): the app plays the cue itself and tells the server to be
+//! quiet, and whether the server OBEYED is a desktop fact, not a return value. Its
+//! discriminator is the audio stream, documented in that check's own comment.
 
 // The gate is the SAME expression as the `notify-rust`/`zbus` dependency gate in
 // `Cargo.toml` and as `attention::delivery`'s: on any other target there is no
@@ -279,6 +289,90 @@ fn a_body_click_arrives_as_an_action_invoked_we_act_on() {
          and there is no macOS or Windows host here. The connection half is \
          `one_alert_on_the_long_lived_connection_survives_three_seconds`."
     );
+}
+
+/// THE SERVER-SILENCE HALF: an alert sent with the shipped default sound id leaves
+/// the notification server with NO audio stream of its own, so the app's own cue is
+/// the only sound the desktop makes for it.
+///
+/// This is ADR 0133's inversion checked on a real desktop: the app plays the clip
+/// itself and tells the server to be quiet, and the whole design rests on the server
+/// OBEYING that instruction. What the process can assert is only that the send was
+/// accepted; whether anything was audible is a person's observation, and the
+/// instrument for it is the audio stream, not the log (ADR 0133: no log line may
+/// say a sound played, and none here says the opposite either).
+///
+/// # How to read it, and what the discriminator is
+///
+/// Open a second terminal BEFORE running this and watch the streams:
+///
+/// ```text
+/// watch -n 0.2 'pactl list sink-inputs | grep -E "Index|media.name"'
+/// ```
+///
+/// A cue played by a CLIENT shows up under its own `media.name` (this box's
+/// positive control, `ffplay pop.mp3`, appears as `media.name = "ffplay"`; a
+/// renderer's clip appears as `media.name = "Playback Stream"`). The SERVER's own
+/// cue appears as `media.name = "quickshell"` on this box — the daemon's own name,
+/// not the sender's, which is why the stream's presence and not its label decides
+/// the question here: with the hint set this alert carries, NO stream should appear
+/// at all.
+///
+/// Measured on this box before this check was written (`notify-send` with the same
+/// hint shapes, bus-captured so the hint's arrival on the bus was confirmed):
+/// no hints → a `quickshell` stream for ~0.38 s; `suppress-sound:true` → no stream;
+/// `sound-file:` a shipped clip → the same `quickshell` stream, i.e. the hint is
+/// ignored. So the row that matters below is: a production alert must look like the
+/// SECOND row. If a `quickshell` stream appears, the server ignored the suppression
+/// and the user hears the server's cue AND this app's clip.
+///
+/// Run it with:
+/// `cargo test --test attention_alert_survives -- --ignored --nocapture`
+#[test]
+#[ignore = "PROVES THE SERVER-SILENCE HALF: sends one alert with the shipped default sound \
+            id and shows a person whether the notification server stayed quiet — run with \
+            `cargo test --test attention_alert_survives -- --ignored --nocapture`"]
+fn a_production_alert_leaves_the_notification_server_silent() {
+    let server = server_name();
+
+    // The shipped default id, spelled literally here: `"pop"` is the serde
+    // missing-field default for `Settings::attention_alert_sound`
+    // (`config/settings_types.rs`, `default_attention_sound`), which is the id
+    // that rides an alert when the person never touched the dropdown. A test
+    // binary has no settings document to read, so the value the app would have
+    // produced is what is handed over.
+    let alert = AlertText {
+        title: "Archimedes — server-silence check".into(),
+        body: "Watch the sink-input watcher: NO stream should appear for this alert".into(),
+        click_token: "manual-server-silence-half".into(),
+        sound: "pop".into(),
+    };
+    let hints = alert_hints(&alert.sound);
+    let outcome = session_bus_delivery(&alert);
+    if !matches!(outcome, Outcome::Accepted { .. }) {
+        panic!(
+            "the alert was not accepted ({outcome:?}) — a send that never happened says \
+             nothing about whether the server would have stayed quiet"
+        );
+    }
+
+    println!("server: {server}");
+    println!("hints this alert went out with: {hints:?}");
+    println!(
+        "WATCH THE WATCHER for the next ~2 s: `media.name = \"{server}\"` (or any \
+         server-owned name) means the server played its own cue DESPITE the hint, and \
+         the user hears it on top of this app's clip. Nothing at all is the expected \
+         result."
+    );
+    println!(
+        "what this does NOT prove: not that this app's cue AUDIBLY played — that needs \
+         the real app (`pnpm tauri dev`, unfocused window, a Session genuinely paused \
+         past the delay), because a test binary has no webview and no `public/sounds/` \
+         server. The recipe and the five settings to try are \
+         `docs/features/attention-alert-sound-known-gaps.md`."
+    );
+
+    std::thread::sleep(WATCH);
 }
 
 /// Send `alert` with `app_name` forced to `entry`, on the SAME connection
