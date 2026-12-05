@@ -427,8 +427,11 @@ describe("dismissSession withdraws a ready card", () => {
  *     `loadEpoch` cannot catch that — it rejects a read superseded by ANOTHER read,
  *     and a turn is not a read. The ready fence is a counter a read tickets at
  *     DISPATCH time; `readyFence` in `interactive.ts` owns the argument, including
- *     the mid-turn consequence the owner accepted (a bell earned mid-turn waits for
- *     the settle, because `cardMarkOf` ranks `ready` above `running`).
+ *     the mid-turn consequence — REVISED by the board-write tick, and the revision is
+ *     written down THERE rather than here: a bell earned mid-turn waits for the NEXT
+ *     read (the tick or the count's fall), not for the settle, and no bell can hide
+ *     the running dot because `cardMarkOf` tests `running` BEFORE `ready`
+ *     (`sessionStatusRollup.ts` returns `running` and never reaches the `ready` test).
  */
 describe("a clear withdraws the claimant and not the card (P1 #1)", () => {
   it("a turn on the NON-claiming Session leaves the claiming Session's bell lit", async () => {

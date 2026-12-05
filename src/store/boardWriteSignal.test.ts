@@ -83,6 +83,9 @@ const stripJsComments = (source: string): string =>
  *     raises nothing.
  *  7. **Widen the raise to the announcement (drop the status gate)** → the
  *     `status: "in_progress"` case goes red: a pre-write frame repaints the board.
+ *  8. **Iterate the live `Set` in the fan-out (`for (const fn of listeners)`)** → the
+ *     copy-iteration case goes red: the deleted neighbour is skipped and a listener
+ *     that subscribed DURING the fan-out is notified for a raise that predates it.
  */
 
 /** A `SessionInfo` with the fields this module's walk reads. */
@@ -206,6 +209,47 @@ describe("raiseBoardWrite / boardWriteTick", () => {
     raiseBoardWrite("/w/alpha");
     expect(notify).not.toHaveBeenCalled();
     expect(boardWriteTick("/w/alpha")).toBe(0);
+  });
+
+  it("a listener that unsubscribes ANOTHER mid-notification does not skip it (fan-out walks a COPY)", () => {
+    // THE COPY-ITERATION CLAIM, pinned. `raiseBoardWrite` walks `[...listeners]`, not
+    // the live `Set`, and the difference is exactly this shape. A `Set`'s iterator
+    // visits entries in insertion order and SKIPS one that has been deleted before the
+    // cursor reaches it, so a non-copying `for (const fn of listeners)` would drop
+    // `second` for good the moment `first` unsubscribed it: one board write, one board
+    // that never repaints, and no error anywhere to say so. It would also VISIT a
+    // listener that ARRIVES during the fan-out, notifying a subscriber about a raise
+    // that was already running before it asked to hear about one. Over the copy both
+    // are impossible — the snapshot is taken before the first call — so every listener
+    // that was subscribed when the raise began is notified exactly once, and one that
+    // was added inside the fan-out is not.
+    const seen: string[] = [];
+    // The late listener's unsubscribe goes into an ARRAY rather than a `let`: a `let`
+    // assigned only inside the callback is narrowed by control-flow analysis to its
+    // initial value at the cleanup line, and `tsc` (which `pnpm build` runs over the
+    // test files too) then calls the optional call a `never`.
+    const lateOffs: Array<() => void> = [];
+    let offSecond = (): void => {};
+
+    const offFirst = subscribeBoardWrite(() => {
+      seen.push("first");
+      offSecond();
+      lateOffs.push(subscribeBoardWrite(() => seen.push("late")));
+    });
+    offSecond = subscribeBoardWrite(() => seen.push("second"));
+
+    raiseBoardWrite("/w/alpha");
+
+    // The neighbour is NOT skipped, and it is notified in its own insertion slot.
+    expect(seen).toEqual(["first", "second"]);
+    // The late arrival is NOT notified for the raise that predated it.
+    expect(seen).not.toContain("late");
+    // And the raise COMPLETED — the tick is written before the fan-out, so this reads
+    // 1 only if the loop ran to the end without throwing out of it.
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+
+    offFirst();
+    for (const offLate of lateOffs) offLate();
   });
 
   it("BOARD_WRITE_TOOLS names the five writes and none of the reads", () => {

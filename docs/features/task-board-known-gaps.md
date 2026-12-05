@@ -427,9 +427,12 @@ the effect** — an effect that precedes the routing cannot discriminate the rou
    the repaint is MID-TURN) and the **fall of the in-turn count** (the renderer's own settle,
    widened from "the whole map falls" to ANY decrease) — and it reads through `store/tasks.ts`'s
    `refresh`, the silent half that writes no `loading`. It is mounted by the two surfaces that
-   show a board (`TasksBoard`, `WorkflowsCanvas`) and pinned by
-   `TasksBoardAutoRefresh.test.tsx`'s `a card the model writes appears WITHOUT a remount`, with
-   the frame-pair-to-read leg pinned end to end by `App.boardWrite.test.tsx`'s
+   show a board (`TasksBoard`, `WorkflowsCanvas`). Each leg has its own pin: the SETTLE leg
+   (`beginTurn` + `turnCompleted`, no remount) is `TasksBoardAutoRefresh.test.tsx`'s
+   `a card the model writes appears WITHOUT a remount`; the TICK leg — a board write that repaints
+   while two other turns are still open, so no count has fallen — is that file's
+   `a board write repaints MID-TURN, while another turn is still open`, and the frame-pair-to-read
+   leg is pinned end to end by `App.boardWrite.test.tsx`'s
    `the frame pair on the live seam re-reads the MOUNTED board (the card's done-when, end to end)`.
    The decision, the shape it took and the three it refused are **ADR 0133**.
 

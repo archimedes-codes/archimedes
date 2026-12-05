@@ -108,15 +108,40 @@ import { useSessions } from "./sessions";
  * nothing here is stored: no `STORAGE_KEY`, no `localStorage`, no seeding at import.
  * A board repaint restored on launch would name a write that already happened.
  *
+ * ## WHO RAISES IT AND WHO READS IT, TODAY (both halves are in production)
+ *
+ *  - **The raiser** is `src/App.tsx`: the post-`apply` observer it hands
+ *    `createBatchedSessionUpdate` — the same callback that already carries the
+ *    `mark_done` claim seam — calls `noteBoardWriteFrame` once per batched item, so a
+ *    board verb's terminal frame raises on a live frame, mid-turn.
+ *  - **The consumer** is `src/hooks/useTaskBoardAutoRefresh.ts`, which reads the tick
+ *    as `useSyncExternalStore(subscribeBoardWrite, () => boardWriteTick(spacePath), …)`
+ *    and turns it into the silent `refresh` (its own header names the settle as the
+ *    second trigger of the same debounce).
+ *
+ * The "one module-scope `let`, two halves that cannot see each other through React"
+ * argument at the top of this header is therefore not hypothetical: both halves ship,
+ * in different files, and neither owns the other.
+ *
  * ⚠ **THE STATE IS MODULE-SCOPED**: `ticks`, `parked` and `listeners` outlive every
  * component and every test case, and `resetStores()` cannot reach them (its own
  * header states that a module `let` is not store state). Every test file that can
- * raise MUST call `resetBoardWriteSignal()` in a FILE-LEVEL `beforeEach` — the rule
- * `attentionFocusSignal.ts` states for its own module-scope value. The files that can
- * raise it: `src/store/boardWriteSignal.test.ts` today (this module ships DARK —
- * nothing raises it from production code until the raiser lands at the batch seam,
- * and nothing subscribes until the hook does), and the seam file that raises it once
- * that lands.
+ * raise MUST call `resetBoardWriteSignal()` in a FILE-LEVEL `beforeEach`.
+ * `attentionFocusSignal.ts` is the precedent for the HALF of that rule that is
+ * genuinely shared — a module-scoped value outside React's reach that a test has to
+ * put back by hand — and it is deliberately NOT cited for the rest: that module has no
+ * `resetX()` export and clears no listener set, and `src/test/resetStores.ts`'s own
+ * header states plainly that `resetModuleFlags()` does NOT cover the `listeners` sets
+ * these modules hold. Clearing `listeners` here is this module's own addition, and the
+ * reason it needs one is the instrument in `src/App.boardWrite.test.tsx`: a test that
+ * subscribes a counting listener and leaves it installed notifies every later case in
+ * the file. The files that can raise: the production raiser `src/App.tsx` (through the
+ * recogniser below), and three test files — `src/store/boardWriteSignal.test.ts` (the
+ * unit tests, which raise directly), `src/components/TasksBoardAutoRefresh.test.tsx`
+ * (which calls `raiseBoardWrite` itself rather than pushing a frame, so the tick → read
+ * leg can be tested without a seam), and `src/App.boardWrite.test.tsx` (which pushes
+ * real frame pairs through `App.tsx`'s callback and holds a subscriber). All three call
+ * `resetBoardWriteSignal()` in a file-level `beforeEach`.
  */
 
 /** The board verbs whose execution changes what `get_board` returns. Reads are absent
