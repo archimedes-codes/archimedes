@@ -211,8 +211,11 @@ let parked = new Map<string, string | null>();
  *  A's terminal frame would then raise `/w/beta`'s tick (a read for the wrong Space)
  *  while B's found nothing parked (a missed read for the right one).
  *
- *  `NUL` as the separator because it cannot appear in a Session id or a tool-call id,
- *  so no pair can collide with a different pair by string concatenation. */
+ *  `NUL` as the separator because no producer in this tree emits one in either a
+ *  Session id or a tool-call id, so no pair can collide with a different pair by
+ *  string concatenation. That is an assertion about the producers and not a proof
+ *  about the alphabet: nothing here validates or parses either id, so a future
+ *  producer that did emit a NUL would break the pairing. */
 const parkKey = (sessionId: string, toolCallId: string): string =>
   `${sessionId}\u0000${toolCallId}`;
 
@@ -254,14 +257,24 @@ export function resetBoardWriteSignal(): void {
 }
 
 /** Offer one live frame from one Session. Raises if it completes a board write.
- *  Cheap, silent, synchronous, never throws.
+ *  Cheap, silent, synchronous. It THROWS NOTHING OF ITS OWN, and it deliberately has
+ *  no `try` around the fan-out, so a listener that throws propagates out of this
+ *  function and out of the batcher observer that calls it — the rule
+ *  `lib/batchSessionUpdates.ts` states for the observer. Pinned by the throwing-listener
+ *  case in `boardWriteSignal.test.ts`.
  *
  *  THE HOT PATH: this runs for every item of every batched frame, on the order of a
  *  thousand times a second on a high thinking level. It is therefore a plain function
  *  and not `async` (an `async` function allocates a promise per call no matter how
- *  early it returns — the rule `store/taskLaunch.ts` states about `readAdvanceAdvice`),
- *  its first bail is ONE string compare for a non-`tool_*` frame, and it touches no
- *  `Map` at all until a `title` matches a board verb. */
+ *  early it returns — the rule `store/taskLaunch.ts` states about `readAdvanceAdvice`).
+ *  What a frame costs depends on which arm it reaches, and there are three: a frame
+ *  that is not `tool_*` bails on ONE string compare and touches nothing; a `tool_*`
+ *  frame whose `title` names a board verb takes the PARK arm and does a `Map.set`; and
+ *  a `tool_*` frame carrying a settling `status` takes the RAISE arm's guard, which
+ *  costs one `parkKey` concatenation and one `Map.has` WHETHER OR NOT the title is a
+ *  board verb — the `title` gate sits in the PARK arm, which returns, so it does not
+ *  shelter the raise arm from that cost. A board verb is therefore not what puts a
+ *  frame on the map, and there is no title fast path in front of the raise. */
 export function noteBoardWriteFrame(sessionId: string, update: AcpSessionUpdate): void {
   // The tag gate is REQUIRED for the code to typecheck, not a filter for speed.
   // `AcpSessionUpdate` is a discriminated union of eight members and `title`,
@@ -314,10 +327,12 @@ export function noteBoardWriteFrame(sessionId: string, update: AcpSessionUpdate)
   // ordering for the throwing-listener path: `raiseBoardWrite` fans out to listeners
   // synchronously, so if one throws, having already deleted leaves the entry gone (the
   // next frame for this pair raises nothing) where deleting after would leave it parked
-  // and re-raisable. It does NOT protect against a replayed or duplicated terminal
-  // frame — the fan-out is synchronous, so the delete has run before any second frame
-  // can arrive either way. A `null` Space (the Session had no row at park time) raises
-  // nothing.
+  // and re-raisable. Pinned by
+  // `boardWriteSignal.test.ts`'s "a listener that THROWS takes the raise down with it"
+  // case, which goes red when these two statements are swapped. It does NOT protect
+  // against a replayed or duplicated terminal frame — the fan-out is synchronous, so the
+  // delete has run before any second frame can arrive either way. A `null` Space (the
+  // Session had no row at park time) raises nothing.
   if (
     (update.status === "completed" || update.status === "failed") &&
     parked.has(parkKey(sessionId, update.toolCallId))

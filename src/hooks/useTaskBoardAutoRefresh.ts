@@ -231,11 +231,15 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
     if (tick === 0) return;
     // Load-bearing ONLY under React StrictMode. `main.tsx` ships the tree inside
     // `<StrictMode>`, which double-invokes effects on mount, and without this guard the
-    // second invocation would see the same non-zero tick and schedule a second read for
-    // one raise. Outside StrictMode it changes nothing — removing it leaves every
-    // hook-side test green, because RTL's `reactStrictMode` option defaults to `false`
-    // while the shipped app does not — so do NOT "simplify" it away on the strength of
-    // the suite: the production tree is the environment that needs it.
+    // second invocation would schedule a FIRST read for a tick that PREDATES this mount
+    // whenever the tick is already > 0 when the surface mounts — a raise that happened
+    // before the board existed, or one from a previous visit to this Space. StrictMode
+    // double-invokes on MOUNT only, so a raise heard while mounted is not followed by a
+    // re-invocation and this is the only window the guard closes. Outside StrictMode it
+    // changes nothing — removing it leaves every hook-side test green, because RTL's
+    // `reactStrictMode` option defaults to `false` while the shipped app does not — so
+    // do NOT "simplify" it away on the strength of the suite: the production tree is the
+    // environment that needs it.
     if (tick === lastTickRef.current) return;
     lastTickRef.current = tick;
 

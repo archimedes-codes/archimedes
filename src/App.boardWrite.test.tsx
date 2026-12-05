@@ -460,8 +460,12 @@ describe("the live frame seam raises the board-write signal", () => {
   });
 
   it("a replayed terminal frame does not raise twice for one write", async () => {
-    // `parked.delete` comes BEFORE the raise, so a duplicated `tool_execution_end` (the
-    // harness replays `acc.tool_calls` on some retry paths) is one read and not two.
+    // A duplicated `tool_execution_end` (the harness replays `acc.tool_calls` on some
+    // retry paths) is one read and not two, because the fan-out is SYNCHRONOUS: the
+    // `parked.delete` has already run by the time the second frame is offered, so the
+    // entry is gone either way. NOT an ordering-dependent guarantee — see the RAISE arm
+    // in `store/boardWriteSignal.ts`, which says what the delete-first ordering does
+    // cover (a throwing listener) and pins it in `boardWriteSignal.test.ts`.
     const { onSessionUpdate } = await bootedOnBoard();
 
     act(() => {
@@ -631,8 +635,10 @@ describe("the live frame seam raises the board-write signal", () => {
     expect(notified()).toBe(1);
 
     // AND NO STORM: the debounce is one timer per burst, and one parked id raises once
-    // (`parked.delete` precedes the raise), so nothing else arrives for the rest of the
-    // open turns. The count for THIS Space is the whole story — no other Space is read.
+    // — the entry is off `parked` by the time any further frame for the pair arrives,
+    // and since the fan-out is synchronous that is not order-dependent — so nothing
+    // else arrives for the rest of the open turns. The count for THIS Space is the
+    // whole story — no other Space is read.
     await act(async () => {
       await sleep(LONGER_THAN_DEBOUNCE_MS);
     });
@@ -643,7 +649,18 @@ describe("the live frame seam raises the board-write signal", () => {
     expect(boardWriteTick(SPACE)).toBe(1);
     expect(screen.getByTestId("tasks-board")).toBeTruthy();
     expect(useTasks.getState().loading).toBe(false);
-  });
+    // THE PER-CASE CEILING (the third `it` argument, 40_000, the shape
+    // `SessionConfigSelect.test.ts` and `SettingsPage.test.tsx` already use and the
+    // `vite.config.ts` `testTimeout` comment names as its precedent). The shared
+    // default is 20_000, and this case's PATHOLOGICAL path costs up to ~12.7 s of
+    // deliberately real wall clock — the 500 ms pre-roll, the `waitFor`'s full 10 s
+    // when the debounced read is slow to land, and the 1200 ms no-storm window above.
+    // This file's own recorded measurement is 10 s at 1x contention and 83 s at 8x, so
+    // on an oversubscribed CI box that path can cross 20 s and redden with a TIMEOUT —
+    // the exact symptom this case's `waitFor` was introduced to end, arriving as a
+    // false red instead of a flake. The headroom is for the SLEEPING, not the logic:
+    // every assertion in this case is an exact count and none of them relaxes.
+  }, 40_000);
 
   it("`App.tsx` raises the signal from its own source (the pin a refactor cannot lose)", () => {
     // THE PIN AGAINST THE SILENT NO-OP. A board repaint that quietly does nothing is

@@ -724,10 +724,15 @@ const readBoard = async (
   // last; without this guard it would repaint the new tab's columns with the old
   // tab's board. Same shape as the `reorderEpoch` counters in `sessions.ts`.
   //
-  // SHARED between both volumes ON PURPOSE, and it is the counter that makes a
-  // background refresh safe against a Space switch: a refresh dispatched for the
-  // Space the user just left loses its ticket to the mount read of the Space they
-  // arrived at, and is dropped.
+  // SHARED between both volumes ON PURPOSE, but it is NOT what makes a background
+  // refresh safe against a Space switch. The increment below runs at ENTRY, before
+  // the `await`, so the epoch drops a read only when a LATER-STARTING read supersedes
+  // it — and a refresh dispatched for the Space the user just left, arriving AFTER the
+  // mount read of the Space they landed on, holds the NEWER ticket, passes the
+  // `epoch !== loadEpoch` check below, and PAINTS the old Space's slice. The net on
+  // that refresh is the `spacePath` cancel effect in `hooks/useTaskBoardAutoRefresh.ts`,
+  // which that hook declares load-bearing; the argument lives there and is not
+  // restated here.
   loadEpoch += 1;
   const epoch = loadEpoch;
   // The READY FENCE ticket, sampled here and not inside `feedReadyMarks`: it has to

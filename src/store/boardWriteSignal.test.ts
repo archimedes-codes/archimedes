@@ -87,6 +87,12 @@ const stripJsComments = (source: string): string =>
  *  8. **Iterate the live `Set` in the fan-out (`for (const fn of listeners)`)** → the
  *     copy-iteration case goes red: the deleted neighbour is skipped and a listener
  *     that subscribed DURING the fan-out is notified for a raise that predates it.
+ *  9. **Move the `parked.delete` to AFTER the raise** → ONLY the throwing-listener case
+ *     goes red, and that is the whole point of writing it: every other terminal-frame
+ *     case stays green either way, because the fan-out is synchronous and the delete has
+ *     run before a second frame can arrive no matter which of the two statements is
+ *     first. Deleting after leaves the pair parked behind a thrown listener, so the
+ *     second frame re-raises — a second tick, a second notification, a second throw.
  */
 
 /** A `SessionInfo` with the fields this module's walk reads. */
@@ -293,7 +299,10 @@ describe("the recogniser: the pair, end to end", () => {
     expect(notify).toHaveBeenCalledTimes(1);
 
     // A THIRD terminal frame for the same id (a replayed batch, a re-delivered
-    // event) raises nothing, because the delete happened before the raise.
+    // event) raises nothing: the fan-out is synchronous, so the `parked.delete` in the
+    // raise arm has already run before this frame is offered and the id is not parked.
+    // Not an ordering-dependent claim — the delete-first ordering covers the throwing
+    // listener path, which the last case in this `describe` pins.
     noteBoardWriteFrame("s1", settle("c1"));
     expect(boardWriteTick("/w/alpha")).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
@@ -350,11 +359,49 @@ describe("the recogniser: the pair, end to end", () => {
     expect(boardWriteTick("/w/alpha")).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
 
-    // The delete happened FIRST, so a `completed` after the `failed` is a second
-    // terminal frame for an id that is no longer parked.
+    // A `completed` after the `failed` is a second terminal frame for an id that is no
+    // longer parked: the fan-out is synchronous, so the delete in the first raise has
+    // run before this frame arrives. Nothing here depends on the delete coming first —
+    // see the RAISE arm in `store/boardWriteSignal.ts` for what that ordering is for.
     noteBoardWriteFrame("s1", settle("c1", "completed"));
     expect(boardWriteTick("/w/alpha")).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it("a listener that THROWS takes the raise down with it, and the pair cannot re-raise behind it", () => {
+    // THE ONE PATH THE DELETE-FIRST ORDERING IN THE RAISE ARM ACTUALLY COVERS. The
+    // fan-out is synchronous and there is deliberately no `try` around it, so a
+    // listener that throws makes `noteBoardWriteFrame` itself throw out of the batcher
+    // observer — that is the consequence this case asserts, not a claim that the call
+    // is safe. What the ordering buys is the STATE at the moment of the throw: the
+    // parked entry is already gone, so the pair is spent and a second terminal frame
+    // for the same `(sessionId, toolCallId)` finds nothing and raises nothing.
+    // Deleting AFTER the raise would leave it parked behind the throw, and this case
+    // goes red on the second frame: tick 2, a second notification, and a second throw.
+    liveSession("s1", "/w/alpha");
+    const boom = new Error("listener exploded");
+    let notified = 0;
+    const off = subscribeBoardWrite(() => {
+      notified += 1;
+      throw boom;
+    });
+
+    noteBoardWriteFrame("s1", announce("c1", "create_task"));
+    expect(notified).toBe(0);
+
+    // THE THROW PROPAGATES. There is no `try` in the fan-out, so the caller of the
+    // observer sees it — and the tick is ALREADY 1, because `raiseBoardWrite` writes
+    // it before it notifies.
+    expect(() => noteBoardWriteFrame("s1", settle("c1"))).toThrow(boom);
+    expect(notified).toBe(1);
+    expect(boardWriteTick("/w/alpha")).toBe(1);
+
+    // THE SPENT PAIR. The entry was deleted BEFORE the fan-out ran, so this second
+    // terminal frame matches nothing: no raise, no notification, no second throw.
+    expect(() => noteBoardWriteFrame("s1", settle("c1"))).not.toThrow();
+    expect(notified).toBe(1);
+    expect(boardWriteTick("/w/alpha")).toBe(1);
     off();
   });
 });
