@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 // module's inline test block.
 mod file_policy;
 mod parent_link;
+mod read_confinement;
 
 #[test]
 fn mint_session_id_format() {
