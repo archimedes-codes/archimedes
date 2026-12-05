@@ -3,7 +3,10 @@ status: live
 last-verified: 2026-12-05
 verified-by: >-
   Measured on this box (Fedora Workstation 45, `niri` session, Wayland, PipeWire 1.6.12) on
-  2026-12-05, NOT copied from the plan or from ADR 0133. The notification server was identified
+  2026-12-05, NOT copied from the plan or from ADR 0133. §1–§9 as originally written came from the
+  `notify-send`/`dbus-monitor` probe; §3a and the §4 note on the ignored check were added later the
+  same day by sending real alerts through `session_bus_delivery` itself with the sink watcher
+  attached, one send per watcher window. The notification server was identified
   live, not assumed: `gdbus call --session --dest org.freedesktop.Notifications --object-path
   /org/freedesktop/Notifications --method
   org.freedesktop.Notifications.GetServerInformation` answers
@@ -26,9 +29,11 @@ verified-by: >-
   sibling `docs/features/attention-alert-click-known-gaps.md`. In the pinned crate:
   `tauri-utils` 2.10.1 at
   `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tauri-utils-2.10.1/src/mime_type.rs`.
-  The magic bytes were read with `xxd -p -l 3` on the three shipped files. NO packaged build was
-  launched, NO `pnpm tauri dev` session was driven, and there is no macOS or Windows host on this
-  machine — everything below that says "not measured" means exactly that.
+  The magic bytes were read with `xxd -p -l 3` on the three shipped files, and the clip durations
+  were re-read with `ffprobe` at 0.132 / 0.999 / 0.162 s (the §4 table's numbers, so that note is
+  no longer stale). NO packaged build was launched, NO `pnpm tauri dev` session was driven, and
+  there is no macOS or Windows host on this machine — everything below that says "not measured"
+  means exactly that.
 ---
 
 # Attention alert sound — known gaps
@@ -176,6 +181,57 @@ Both are ordinary passing tests, so this claim is as strong as a unit test gets.
 proven is the last hop: that a real alert emitted by the running app carries that map. The three
 pieces are separately true and were never observed end-to-end from the app.
 
+### 3a. The transport half of that hop HAS been observed — through the production function
+
+Added 2026-12-05. §3 was written as though the map Rust builds had only ever been asserted inside a
+unit test. It has since been sent for real, on this box, through `session_bus_delivery` — the same
+function the app calls — with the sink-input watcher of §2 running alongside (50 ms polls, one
+`pactl` round trip each). Two runs, and every send below is timestamped from the shell so a stream
+is attributable to the send that caused it rather than to whichever row the reader expects:
+
+- **Run 1** — one watcher window, four sends ~5 s apart at `07:20:52.467`, `07:20:57.563`,
+  `07:21:02.620`, `07:21:12.517`. Streams appeared at `07:20:52.622` (399 ms, `quickshell`) and
+  `07:21:13.196` (112 ms, `ffplay`) and **nowhere else in the window**. The production `pop` alert
+  was sent inside the ~20 s gap between those two streams (the timestamp is the shell's, printed
+  before the send, so the send itself lands a second or two later — still well inside the gap).
+- **Run 2** — one send per watcher window, `system` then `none`, to remove even the ordering
+  argument. Same result: a `quickshell` stream for `system`, nothing for `none`.
+
+| Send | How it was sent | `alert_hints` returned | Sink input |
+|---|---|---|---|
+| `sound: "system"` | `session_bus_delivery` (run 2, isolated) | `{}` — no key at all | **`media.name = "quickshell"`**, ~0.42 s |
+| `sound: "none"` | `session_bus_delivery` (run 2, isolated) | `{suppress-sound: Bool(true)}` | **none — silence** |
+| `sound: "pop"` (the shipped default) | `session_bus_delivery` (run 1, row 3) | `{suppress-sound: Bool(true)}` | **none — silence** |
+| no hints at all | `notify-send` (run 1, row 1) | — | `media.name = "quickshell"`, ~0.40 s |
+| `suppress-sound:true` | `notify-send` (run 1, row 2) | — | **none — silence** |
+| control: `ffplay public/sounds/pop.mp3` | run 1, row 4 | n/a | `media.name = "ffplay"`, ~0.11 s |
+
+The control row is what makes the two silent rows mean anything: the instrument sees a short client
+stream when one exists, and 0.11 s against the clip's 0.132 s says the clock resolves this cue's own
+length. The `system` row is the positive control *for the send* — an alert with no hint does make the
+server play, so silence on the other two rows is the hint working and not a notification that never
+reached anyone. Every send was `Accepted` (run 2 answered `id` 143 and 144; run 1's `pop` send goes
+through a check that panics on a non-`Accepted` outcome, so its acceptance is asserted, not
+assumed). The
+watcher polls every 50 ms, so a "visible" length here is the presence window ±~50 ms, which is why
+the `system` row reads ~0.42 s against §2's 376–383 ms for the same server cue: the same stream,
+measured the same way, and both longer than the 0.311 s file because of when the polls land.
+
+This closes the transport half of §3 and the server half of §4's table. It says **nothing** about the
+renderer: a test binary has no webview, so whether `new Audio("/sounds/pop.mp3")` audibly plays is
+still unobserved (§1, §4, §5). What is now measured rather than pinned is the half that was the
+design's actual risk — that the suppression rides the real payload and that the server obeys it.
+
+Two facts that fell out of the `system` row and are worth having in writing:
+
+- **`System default` is audibly NOT silent on this box**, through the production path, not just
+  through `notify-send`. That is the measurement behind ADR 0133's "omitting the hint is not the
+  silent option", now confirmed against our own payload.
+- **The shipped `"pop"` default therefore changes what an existing user hears on upgrade**: from
+  quickshell's own `message.oga` (~0.31 s) to this app's 0.132 s clip. The `serde` default is
+  `"pop"` by decision (`config/settings_types.rs`, `default_attention_sound`), and this row is the
+  evidence that the decision has an audible consequence rather than a nominal one.
+
 ## 4. The end-to-end desktop check was NOT run — the recipe is for a human
 
 What cannot be done unattended is driving the app into a real Attention alert: that needs a live
@@ -206,8 +262,9 @@ one alert each, window unfocused:
 | `Alert` | `suppress-sound = true` | `media.name = "Playback Stream"`, ~0.16 s |
 
 The three durations are the ones `public/sounds/README.md` records for the shipped encodings
-(0.132 s / 0.999 s / 0.162 s); they were not re-measured here, because `ffprobe` on this box joins
-`pactl` in hanging under this harness.
+(0.132 s / 0.999 s / 0.162 s). They were re-read with `ffprobe` on 2026-12-05 and all three still
+match those numbers exactly; `ffprobe` ran here as part of the §3a pass, so this note no longer
+records it as un-re-measurable.
 
 A `quickshell` stream on any row but `System default` means the server ignored the suppression and
 the user hears two sounds. A `Playback Stream` on `None` means the cue is playing when it must not.
@@ -223,6 +280,14 @@ with the shipped default id, plus the sink watcher, so a human can see whether t
 hint). They are `#[ignore]`d and stay `#[ignore]`d: `cargo test --test attention_alert_survives`
 reports `3 ignored; 0 passed`, which is the honest result for a check whose witness is a screen and
 an audio stream. A test that "passed" without a desktop would be asserting nothing.
+
+**The server-silence half of that list HAS now been run**, on 2026-12-05, with the watcher of §2
+attached: it printed `hints {"suppress-sound": Bool(true)}`, the send was `Accepted`, and **no sink
+input appeared** — the §3a result, reached through the shipped check rather than a hand-written one.
+That closes nothing in the table above (the table's rows are about the *app*), and it does not make
+the check non-ignored: the witness is still a person's ears and a `pactl` output, neither of which
+the binary can read. What it establishes is that the check itself runs and says the expected thing on
+this desktop.
 
 ## 5. The preview plays our file — with no PipeWire/Pulse or a stripped GStreamer there is no decoder
 
