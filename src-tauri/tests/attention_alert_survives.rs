@@ -311,12 +311,20 @@ fn a_body_click_arrives_as_an_action_invoked_we_act_on() {
 /// ```
 ///
 /// A cue played by a CLIENT shows up under its own `media.name` (this box's
-/// positive control, `ffplay pop.mp3`, appears as `media.name = "ffplay"`; a
-/// renderer's clip appears as `media.name = "Playback Stream"`). The SERVER's own
-/// cue appears as `media.name = "quickshell"` on this box — the daemon's own name,
-/// not the sender's, which is why the stream's presence and not its label decides
-/// the question here: with the hint set this alert carries, NO stream should appear
-/// at all.
+/// positive control, `ffplay pop.mp3`, appears as `media.name = "ffplay"`). The
+/// SERVER's own cue appears as `media.name = "quickshell"` on this box — the
+/// daemon's own name, not the sender's, which is why the stream's presence and
+/// not its label decides the question here: with the hint set this alert carries,
+/// NO stream should appear at all.
+///
+/// Note what that means for a renderer stream, since a person running the app
+/// rather than this binary will see one: `media.name = "Playback Stream"` is NOT
+/// evidence a cue played. Measured on this box, WebKitGTK 4.1 opens that stream
+/// from merely CONSTRUCTING an `Audio` element and opens it even when `play()` is
+/// refused with `NotAllowedError` — see
+/// `docs/features/attention-alert-sound-known-gaps.md` §5a, which also gives the
+/// durations to compare against. For THIS check the question is unaffected: a
+/// test binary has no webview, so any stream at all here is the server's.
 ///
 /// Measured on this box before this check was written (`notify-send` with the same
 /// hint shapes, bus-captured so the hint's arrival on the bus was confirmed):
