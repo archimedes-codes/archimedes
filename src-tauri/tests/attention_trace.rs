@@ -39,6 +39,13 @@ const SECRET_BODY: &str = "api-server needs your answer — TRACE-MUST-NOT-LEAK"
 /// where the line is built — `no_trace_line_carries_the_token` in
 /// `tests/attention_alert_click.rs` and the `body_chars=` claim in section 5.)
 const TRACE_TOKEN: &str = "ses-TRACE-TOKEN-MUST-NOT-LEAK";
+/// The cue id every `arm` in this test passes, for the same reason and with the
+/// same claim as the token above: `sound` is an `arm` argument the countdown
+/// carries inside the `AlertText` and never narrates, so it adds no line to the
+/// nine-line timeline pinned at the bottom. (The lines that DO speak of a cue
+/// belong to the transport — `cue_trace` — and are pinned where they are built,
+/// in `attention::delivery`'s inline tests.)
+const TRACE_SOUND: &str = "pop";
 
 /// Let the spawned countdown task reach its next await point (the paused clock
 /// never advances on its own here — the same helper `attention.rs`'s tests use).
@@ -93,6 +100,7 @@ async fn the_countdown_logs_every_decision_it_makes() {
             SECRET_TITLE.into(),
             SECRET_BODY.into(),
             TRACE_TOKEN.into(),
+            TRACE_SOUND.into(),
         )
         .expect("a runtime exists under #[tokio::test]");
     settle().await;
@@ -102,6 +110,7 @@ async fn the_countdown_logs_every_decision_it_makes() {
             SECRET_TITLE.into(),
             SECRET_BODY.into(),
             TRACE_TOKEN.into(),
+            TRACE_SOUND.into(),
         )
         .expect("a runtime exists under #[tokio::test]");
     settle().await;
@@ -125,6 +134,7 @@ async fn the_countdown_logs_every_decision_it_makes() {
             SECRET_TITLE.into(),
             SECRET_BODY.into(),
             TRACE_TOKEN.into(),
+            TRACE_SOUND.into(),
         )
         .expect("a runtime exists under #[tokio::test]");
     settle().await;
@@ -140,6 +150,7 @@ async fn the_countdown_logs_every_decision_it_makes() {
             SECRET_TITLE.into(),
             SECRET_BODY.into(),
             TRACE_TOKEN.into(),
+            TRACE_SOUND.into(),
         )
         .expect("a runtime exists under #[tokio::test]");
     settle().await;
@@ -163,6 +174,7 @@ async fn the_countdown_logs_every_decision_it_makes() {
                 SECRET_TITLE.into(),
                 SECRET_BODY.into(),
                 TRACE_TOKEN.into(),
+                TRACE_SOUND.into(),
             )
             .expect_err("a caller with no runtime is refused, not panicked")
     })

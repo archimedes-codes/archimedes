@@ -44,11 +44,21 @@ pub mod delivery;
 /// also NOT text: it goes nowhere near the title/body caps or the empty-body
 /// refusal (`commands::attention::alert_text` never sees it), and an empty token
 /// is a legal token, not a refusal.
+///
+/// `sound` is the preset id the renderer chose for this alert's cue, and it is
+/// in the same register: OPAQUE, stored and handed on VERBATIM, never parsed,
+/// trimmed, capped, validated or logged. It is NOT text either — it goes nowhere
+/// near the title/body caps or the empty-body refusal
+/// (`commands::attention::alert_text` never sees it) — and an empty sound is a
+/// legal sound, not a refusal. Which ids name a playable clip is the renderer's
+/// vocabulary; Rust derives exactly one fact from it (see
+/// `delivery::bus::alert_hints`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertText {
     pub title: String,
     pub body: String,
     pub click_token: String,
+    pub sound: String,
 }
 
 /// The seam answering "is the main window the focused window?" — a real one
@@ -114,6 +124,10 @@ impl AttentionTimer {
     /// timer, because it belongs to the arming: a countdown that loses the slot
     /// takes its token down with it.
     ///
+    /// `sound` rides the same way and is read by nothing here either: which id
+    /// names a playable clip is the renderer's vocabulary, and the transport
+    /// derives its one fact from it (`delivery::bus::alert_hints`).
+    ///
     /// `Err(`[`NoRuntime`]`)` when the current thread has no tokio runtime to
     /// hold the countdown; see the guard inside.
     pub fn arm(
@@ -122,6 +136,7 @@ impl AttentionTimer {
         title: String,
         body: String,
         click_token: String,
+        sound: String,
     ) -> Result<(), NoRuntime> {
         // A spawn needs a runtime, and `arm` is sync so it cannot build one: the
         // ONLY caller today is the `async` command, which always runs inside
@@ -177,6 +192,7 @@ impl AttentionTimer {
                 title,
                 body,
                 click_token,
+                sound,
             });
         });
         let old = self
@@ -260,6 +276,10 @@ mod tests {
                 "Archimedes".into(),
                 "api-server finished — waiting for you".into(),
                 "tok-1".into(),
+                // Deliberately an id this crate does not recognise, in a case it
+                // does not recognise: the countdown carries the cue id VERBATIM
+                // and has no vocabulary to normalise one with.
+                "Chime".into(),
             )
             // These tests are `#[tokio::test]`, so a runtime exists and every
             // one of them arms exactly as it did before the guard was added.
@@ -284,6 +304,9 @@ mod tests {
                 title: "Archimedes".into(),
                 body: "api-server finished — waiting for you".into(),
                 click_token: "tok-1".into(),
+                // The cue id rides with its OWN arming unchanged — untrimmed,
+                // uncased, unvalidated, exactly as the renderer sent it.
+                sound: "Chime".into(),
             }]
         );
 
@@ -306,6 +329,7 @@ mod tests {
                 "Archimedes".into(),
                 "api-server needs your answer".into(),
                 "tok-1".into(),
+                "pop".into(),
             )
             .expect("a runtime exists under #[tokio::test]");
         settle().await;
@@ -332,6 +356,7 @@ mod tests {
                 "Archimedes".into(),
                 "api-server needs your answer".into(),
                 "tok-1".into(),
+                "pop".into(),
             )
             .expect("a runtime exists under #[tokio::test]");
         settle().await;
@@ -360,6 +385,7 @@ mod tests {
                 "A".into(),
                 "first".into(),
                 "tok-A".into(),
+                "none".into(),
             )
             .expect("a runtime exists under #[tokio::test]");
         settle().await;
@@ -369,6 +395,12 @@ mod tests {
                 "B".into(),
                 "second".into(),
                 "tok-B".into(),
+                // The cue id rides with its OWN arming for the same reason the
+                // token does: the countdown that lost the slot takes its sound
+                // down with it, so an alert never plays the clip the pause it
+                // replaced had asked for. It differs from A's on purpose, so a
+                // surviving `sound` from the displaced arming would be visible.
+                "pop".into(),
             )
             .expect("a runtime exists under #[tokio::test]");
         settle().await;
@@ -385,6 +417,7 @@ mod tests {
                 // alert never echoes a Session id that belonged to the pause it
                 // replaced.
                 click_token: "tok-B".into(),
+                sound: "pop".into(),
             }],
             "only the last armed countdown survives"
         );
@@ -410,6 +443,7 @@ mod tests {
                 "Archimedes".into(),
                 "api-server finished — waiting for you".into(),
                 "tok-1".into(),
+                "pop".into(),
             ),
             Err(NoRuntime),
             "a caller with no runtime gets a refusal it can report, not a panic"

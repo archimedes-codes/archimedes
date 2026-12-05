@@ -57,6 +57,7 @@ import { SpaceCwdProvider } from "./components/SpaceCwd";
 import { cn } from "./components/lib/utils";
 import { useAttentionAlert } from "./hooks/useAttentionAlert";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
+import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
 import {
   getAutoCheck,
@@ -82,6 +83,16 @@ function App() {
   // the workspace, so a pause still alerts while the Settings page is open (the
   // workspace unmounts there).
   useAttentionAlert();
+
+  // The Attention alert's AUDIBLE cue (ADR 0133): Rust emits
+  // `attention-alert-sound` when the alert survived the focus drop, and the app
+  // plays the chosen clip because the notification server was told to be quiet.
+  // VIEW-INDEPENDENT for the SAME reason as the hook above and the click
+  // listener below — mounted with the app, not with the workspace, which every
+  // non-workspace view UNMOUNTS: an alert legitimately fires while the Settings
+  // page is open (the workspace is unmounted there), and a cue listener inside
+  // the view ternary would not exist at the moment the alert arrives.
+  useAttentionAlertSound();
 
   // The ⌘N / ⌘O chords (app commands, so app-scoped). SAME reason as the hook
   // above: the pane that used to own this listener (`SpacesList`) sat inside the

@@ -188,6 +188,8 @@ vi.mock("./lib/tauri", async () => {
     listenSubagentSessionStarted: ok(() => {}),
     listenSubagentClosed: ok(() => {}),
     listenAttentionAlertClicked: ok(() => {}),
+    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed). This file arrived on `main` from PR #249 with all of `App.workflows.test.tsx`'s boot mocks but written before ADR 0133 landed, so the cue listener was the one it could not have carried.
+    listenAttentionAlertSound: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
     // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root outside

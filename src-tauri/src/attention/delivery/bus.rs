@@ -238,9 +238,11 @@ pub fn signal_of(message: &zbus::message::Message) -> Option<Signal> {
 pub fn alert_payload(text: &AlertText) -> notify_rust::Notification {
     // The notification the plugin builds on this platform and nothing more:
     // the same app name (`notify_rust`'s default, the executable's), the same
-    // `auto_icon`, no hints, the server's own timeout. Moving off the plugin
-    // must not change WHICH app the desktop resolves the alert to — that
-    // resolution is the difference between a banner and silence (ADR 0038).
+    // `auto_icon`, no hints on the notification itself, the server's own timeout.
+    // Moving off the plugin must not change WHICH app the desktop resolves the
+    // alert to — that resolution is the difference between a banner and silence
+    // (ADR 0038). (The `Notify` call's hint MAP is a separate argument and comes
+    // from [`alert_hints`] at send time — it is not part of this struct.)
     let mut notification = notify_rust::Notification::new();
     notification.summary(&text.title);
     notification.body(&text.body);
@@ -253,6 +255,30 @@ pub fn alert_payload(text: &AlertText) -> notify_rust::Notification {
     // this call alone produces the contract's `["default", ""]`.
     notification.action(DEFAULT_ACTION, "");
     notification
+}
+
+/// The freedesktop hints this alert carries. `"system"` sends NOTHING, which is
+/// the spec's "server decides" and today's shipped behaviour; every other id —
+/// including `"none"` and any unrecognisable string — sends
+/// `suppress-sound: true`, because the app plays its own cue and an unsuppressed
+/// preset would be heard twice. Omitting the hint is NOT silent: it means "server
+/// default", a different choice from `none` (measured on quickshell 1.2:
+/// `sound-file` and `sound-name` are ignored entirely, `suppress-sound` is
+/// honoured).
+///
+/// A `HashMap` and not a `Vec<(&str, Value)>`: the `Notify` hints argument is
+/// `a{sv}` and only a map serialises to that. A `Vec` would be a wrong-signature
+/// call no local test can see.
+///
+/// `pub` so the pin in `tests/attention_alert_click.rs` can read it as data AND
+/// ask what it serialises as; nothing else builds hints by hand.
+pub fn alert_hints(
+    sound: &str,
+) -> std::collections::HashMap<&'static str, zbus::zvariant::Value<'static>> {
+    if sound == "system" {
+        return std::collections::HashMap::new();
+    }
+    std::collections::HashMap::from([("suppress-sound", zbus::zvariant::Value::Bool(true))])
 }
 
 /// Send one alert on the process-lifetime connection.
@@ -269,12 +295,13 @@ pub fn alert_payload(text: &AlertText) -> notify_rust::Notification {
 pub fn session_bus_delivery(text: &AlertText) -> Outcome {
     let notification = alert_payload(text);
     let (destination, path, interface) = BUS;
-    // `auto_icon()` sets no hint and nothing else here does, so the hint set
-    // is EMPTY — an empty map is the faithful payload, not a shortcut. (The
-    // plugin filters its one `SoundName` hint into `("sound-name", …)`; we
-    // send no hint, so there is nothing to filter and no conversion to
-    // hand-build.)
-    let hints = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
+    // The hints this alert goes out with, derived from the alert's own `sound` id
+    // by [`alert_hints`]: `suppress-sound: true` for every id but `"system"`, and
+    // nothing for `"system"`. The map is no longer empty (it used to be, which was
+    // the faithful payload when the app made no sound of its own); ADR 0133 decided
+    // the app plays the cue, so the server is told to be quiet — see `alert_hints`
+    // for the measurement that decided it and for why the container is a `HashMap`.
+    let hints = alert_hints(&text.sound);
 
     let Some(connection) = connection() else {
         return Outcome::Refused("no session bus connection".into());
@@ -568,6 +595,17 @@ pub fn production<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Delivery {
         // later than the line below regardless.
         if let Some(connection) = connection() {
             start_signal_thread(app.clone(), &connection);
+        }
+        // The cue, on a send that was not refused (ADR 0133): the renderer cannot
+        // decide this itself, because the focus drop happens HERE — it has heard
+        // nothing since it handed over a delay and some text. The id goes out
+        // verbatim and the line below admits what it cannot know.
+        if let Some(sound) = super::cue_for(&outcome, &text.sound) {
+            let _ = app.emit(
+                "attention-alert-sound",
+                serde_json::json!({ "sound": sound }),
+            );
+            debuglog::log(&super::cue_trace(sound));
         }
         debuglog::log(&super::delivery_trace(&outcome));
     })

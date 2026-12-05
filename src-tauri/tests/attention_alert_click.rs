@@ -43,13 +43,20 @@
     not(any(target_os = "macos", target_os = "android", target_os = "ios"))
 ))]
 
+use std::collections::HashMap;
+
 use archimedes_lib::attention::delivery::bus::{
-    alert_payload, on_signal, pending_tokens, token_of, track_alert, untrack_alert, Signal,
-    SignalOutcome,
+    alert_hints, alert_payload, on_signal, pending_tokens, token_of, track_alert, untrack_alert,
+    Signal, SignalOutcome,
 };
 use archimedes_lib::attention::delivery::{delivery_trace, Outcome};
 use archimedes_lib::attention::AlertText;
 use archimedes_lib::commands::window_state::raise_trace;
+// `zvariant` is NOT a dependency of this crate (`grep -c zvariant src-tauri/Cargo.toml
+// Cargo.toml` is 0), so the path goes through `zbus`, which re-exports it — a bare
+// `zvariant::Type` is E0433. Both names are used: `Value` to read the hint's payload
+// as data, `Type` to ask what the whole map serialises AS.
+use zbus::zvariant::{Type, Value};
 
 /// Every line the raise writes sits under this prefix (the same greppable-prefix
 /// convention `attention: focus probe: ` uses). Pinned here rather than repeated
@@ -57,11 +64,16 @@ use archimedes_lib::commands::window_state::raise_trace;
 const RAISE_PREFIX: &str = "attention: raise: ";
 
 /// An alert with an unmistakable token, so a swap or a truncation is visible.
-fn alert(title: &str, body: &str, token: &str) -> AlertText {
+///
+/// The `sound` is threaded rather than defaulted because the hint tests below ask
+/// about several ids, and `"system"` — the one id that sends no hint — is the
+/// interesting case.
+fn alert(title: &str, body: &str, token: &str, sound: &str) -> AlertText {
     AlertText {
         title: title.into(),
         body: body.into(),
         click_token: token.into(),
+        sound: sound.into(),
     }
 }
 
@@ -80,12 +92,20 @@ fn alert(title: &str, body: &str, token: &str) -> AlertText {
 /// two spellings: the frontend listens for `attention-alert-clicked` and Rust
 /// emits it, and a one-sided rename of this pair would leave the feature
 /// silently dead.
+///
+/// NOTE: `alert_payload` composes the notification, and it is NOT the whole wire
+/// any more. The `Notify` call's HINT map is built separately at send time by
+/// [`alert_hints`] from the alert's `sound` id — it used to be empty (which is
+/// what this section used to say) and now carries `suppress-sound` for every id
+/// but `"system"`. Both halves are pinned here: this test the actions, the two
+/// `alert_hints` tests below the hints.
 #[test]
 fn the_alert_declares_exactly_the_default_action_and_nothing_else() {
     let text = alert(
         "Archimedes",
         "api-server finished — waiting for you",
         "ses-1",
+        "pop",
     );
     let notification = alert_payload(&text);
 
@@ -107,7 +127,12 @@ fn the_alert_declares_exactly_the_default_action_and_nothing_else() {
 #[test]
 fn the_token_is_not_part_of_the_alert_the_server_renders() {
     let token = "ses-TOKEN-MUST-NOT-BE-RENDERED";
-    let text = alert("Archimedes", "api-server finished — waiting for you", token);
+    let text = alert(
+        "Archimedes",
+        "api-server finished — waiting for you",
+        token,
+        "pop",
+    );
     let notification = alert_payload(&text);
 
     assert_eq!(notification.summary, "Archimedes");
@@ -116,6 +141,88 @@ fn the_token_is_not_part_of_the_alert_the_server_renders() {
         !notification.actions.iter().any(|a| a.contains(token)),
         "the token is not smuggled into the actions list: {:?}",
         notification.actions
+    );
+}
+
+// ---- the hints (the wire contract for the SOUND) ---------------------------
+
+/// `"system"` is the ONLY id that sends no hint, and every other id — including
+/// `"none"`, the empty string, and an id this crate would not recognise — sends
+/// exactly one hint, `suppress-sound: true`.
+///
+/// Pinned as data because this is the whole sound contract on the Linux route and
+/// nothing else cross-checks it. The reason is the measurement in ADR 0133: on the
+/// notification server that was actually probed, `sound-file` and `sound-name` are
+/// ignored entirely and only `suppress-sound` is honoured — so an UNSUPPRESSED
+/// alert would be heard twice (the server's own fixed cue plus this app's clip),
+/// and an ABSENT hint is not silence, it is "server default", which is audible.
+/// That is also why `"none"` must NOT be folded into `"system"`: they are two
+/// different requests to the server.
+#[test]
+fn only_system_sends_no_hint_and_every_other_id_suppresses_the_server_sound() {
+    let system = alert_hints("system");
+    assert!(
+        system.is_empty(),
+        "`\"system\"` is the spec's \"server decides\" and today's shipped \
+         behaviour: no hint at all, got {system:?}"
+    );
+
+    for sound in ["none", "pop", "", "PoP"] {
+        let hints = alert_hints(sound);
+        assert_eq!(
+            hints.len(),
+            1,
+            "id {sound:?} sends exactly one hint, got {hints:?}"
+        );
+        assert_eq!(
+            hints.get("suppress-sound"),
+            Some(&Value::Bool(true)),
+            "id {sound:?} must silence the server with `suppress-sound: true`, \
+             got {hints:?}"
+        );
+        // The key spelling is part of the contract: the spec's hint is named
+        // `suppress-sound`, and a near-miss key is silently ignored by a server.
+        let mut keys: Vec<&str> = hints.keys().copied().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["suppress-sound"],
+            "no second hint rides along with id {sound:?}"
+        );
+    }
+}
+
+/// The half the data test above CANNOT see: the map's D-Bus signature.
+///
+/// The `Notify` method's hints argument is `a{sv}` — an array of string→variant
+/// DICT entries. `zvariant` 5 implements `Type` for a map, which gives that, but a
+/// `Vec<(&str, Value)>` is a plain array of struct and serialises as `a(sv)`, which
+/// makes the WHOLE `Notify` body `(susssasa(sv)i)` instead of the spec's
+/// `(susssasa{sv}i)`. A server rejects the call on a signature mismatch, so the
+/// alert does not merely lose its sound — no alert appears at all, on every Linux
+/// desktop, and no other test in this file would notice (the hint tests above never
+/// touch a bus). Hence the signature itself is pinned.
+///
+/// `zbus::zvariant` and not `zvariant`: the latter is not a dependency of this
+/// crate, it is reached through `zbus`'s re-export.
+#[test]
+fn the_hint_map_serialises_as_a_dictionary_and_not_a_pair_array() {
+    // Bound at the type `alert_hints` RETURNS, so the signature pinned below is
+    // the signature of what actually goes on the wire and not of a lookalike.
+    let hints: HashMap<&str, Value> = alert_hints("pop");
+
+    assert_eq!(
+        <HashMap<&str, Value> as Type>::SIGNATURE,
+        "a{sv}",
+        // The `{{`/`}}` below are escapes, not prose: this is a format string and
+        // the D-Bus signature's braces would otherwise read as placeholders.
+        "the Notify hints argument is `a{{sv}}`; a `Vec<(&str, Value)>` would be \
+         `a(sv)` and the server would reject the Notify call"
+    );
+    assert_eq!(
+        hints.len(),
+        1,
+        "the value whose signature was just pinned is the one a real id produces"
     );
 }
 

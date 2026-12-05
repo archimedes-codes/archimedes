@@ -41,7 +41,9 @@ import {
  *    sides derive from, not a grep.
  */
 
-/** The 13 Tauri event names, in the order the wrappers appear in `src/lib/`. */
+/** The Tauri event names, in the order the wrappers appear in `src/lib/`.
+ *  (No count here on purpose: the number has gone stale every time a name was
+ *  added, and the sorted-set comparison below is what actually pins the set.) */
 const TAURI_EVENT_NAMES = [
   "session-update",
   "session-closed",
@@ -57,6 +59,9 @@ const TAURI_EVENT_NAMES = [
   // The alert's body click (the notification side emits it; the renderer's
   // listener consumes it). Kebab-case like the eleven above it.
   "attention-alert-clicked",
+  // Rust decided the alert survived while the window was unfocused; the app
+  // owns the noise (ADR 0133). Kebab-case like its neighbours.
+  "attention-alert-sound",
   "update://progress",
   "mail:sync-updated",
   "mail:account-status",
@@ -78,6 +83,7 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["subagentClosed", "subagent-closed"],
     ["windowStateChanged", "window-state-changed"],
     ["attentionAlertClicked", "attention-alert-clicked"],
+    ["attentionAlertSound", "attention-alert-sound"],
     ["mailSyncUpdated", "mail:sync-updated"],
     ["mailAccountStatus", "mail:account-status"],
     ["mailOutboxUpdated", "mail:outbox-updated"],
@@ -150,7 +156,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(18);
+    expect(names).toHaveLength(19);
     expect(interactive).toHaveLength(5);
   });
 });

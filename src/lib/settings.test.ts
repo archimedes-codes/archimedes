@@ -78,6 +78,7 @@ function settingsFixture(overrides: Partial<AppSettings> = {}): AppSettings {
     sessionNamingReasoning: null,
     attentionAlertsEnabled: true,
     attentionAlertDelaySecs: 15,
+    attentionAlertSound: "pop",
     mailModeEnabled: true,
     primaryMode: "spaces",
     ...overrides,
@@ -182,6 +183,7 @@ describe("loadAndApplySettings", () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      attentionAlertSound: "pop",
       mailModeEnabled: true,
       primaryMode: "spaces",
     });

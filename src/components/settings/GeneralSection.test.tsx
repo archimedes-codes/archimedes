@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import GeneralSection from "./GeneralSection";
+import { alertSoundUrl, playAlertCue } from "@/lib/alertSound";
 import type { AppSettings } from "@/lib/tauri";
 import { makeSettings } from "@/test/fixtures/settings";
 
@@ -19,6 +20,20 @@ import { makeSettings } from "@/test/fixtures/settings";
  * attention alerts) are NOT re-tested here; only the row ORDER is, because that is
  * this component's own layout claim.
  */
+
+// The cue module is imported by `GeneralSection` BY PATH (`@/lib/alertSound` — it
+// is deliberately not a barrel export, per the `attentionFocusSignal.ts`
+// precedent), so this file mocks it by path too. `alertSoundUrl` stays REAL on
+// purpose: the preview button's `disabled` rule is a claim about the real preset
+// map (an id with no shipped clip has nothing to preview), and a stubbed lookup
+// would make that case pass for the wrong reason. Only `playAlertCue` — the side
+// effect a test cannot hear — is replaced.
+vi.mock("@/lib/alertSound", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/alertSound")>(
+    "@/lib/alertSound",
+  );
+  return { ...actual, playAlertCue: vi.fn() };
+});
 
 const renderSection = (settings: Partial<AppSettings> = {}) => {
   const onSave = vi.fn();
@@ -170,6 +185,12 @@ describe("GeneralSection — the Mail rows' position", () => {
     // this case, so the ordering assertions do not silently pass on a -1.
     renderSection({ mailModeEnabled: true });
     expect(rowIndex("Delay before alerting")).toBeGreaterThanOrEqual(0);
+    // The Alert sound row sits with the alert rows it configures (ADR 0133), and
+    // it must stay ABOVE the Mail rows, which the assertions below pin.
+    expect(rowIndex("Alert sound")).toBeGreaterThan(rowIndex("Delay before alerting"));
+    expect(rowIndex("Alert sound")).toBeLessThan(
+      rowIndex("Show Mail in the mode switcher"),
+    );
     expect(rowIndex("Delay before alerting")).toBeLessThan(
       rowIndex("Show Mail in the mode switcher"),
     );
@@ -177,6 +198,102 @@ describe("GeneralSection — the Mail rows' position", () => {
       rowIndex("Primary mode"),
     );
     expect(rowIndex("Primary mode")).toBeLessThan(rowIndex("Enabled tools"));
+  });
+});
+
+describe("GeneralSection — the Alert sound select (ADR 0133)", () => {
+  it("shows Message pop from the default document, and offers exactly the five labels in order", () => {
+    // `"pop"` is both the `AppSettings` serde default and `makeSettings`'s value,
+    // so an untouched document reads "Message pop" — the shipped behaviour is an
+    // audible cue, and the order here is the order the person reads.
+    renderSection();
+    const trigger = screen.getByRole("combobox", { name: "Alert sound" });
+    expect(
+      trigger.querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Message pop");
+    fireEvent.click(trigger);
+    expect(
+      screen.getAllByRole("option").map((o) => o.textContent ?? ""),
+    ).toEqual(["System default", "None", "Message pop", "Chime", "Alert"]);
+  });
+
+  it("emits ONLY attentionAlertSound on change, and plays the picked cue immediately", () => {
+    // Two claims, one interaction: the patch carries no sibling field (the delay
+    // and the master switch must not be re-sent), and the pick is HEARD at the
+    // moment it is made rather than at the next alert.
+    const onSave = renderSection();
+    fireEvent.click(screen.getByRole("combobox", { name: "Alert sound" }));
+    fireEvent.click(screen.getByRole("option", { name: "Chime" }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ attentionAlertSound: "chime" });
+    expect(playAlertCue).toHaveBeenCalledTimes(1);
+    expect(playAlertCue).toHaveBeenCalledWith("chime");
+  });
+
+  it("plays the STORED clip when Preview is pressed, without saving anything", () => {
+    const onSave = renderSection({ attentionAlertSound: "alert" });
+    fireEvent.click(screen.getByRole("button", { name: "Play preview" }));
+    expect(playAlertCue).toHaveBeenCalledTimes(1);
+    expect(playAlertCue).toHaveBeenCalledWith("alert");
+    // Preview is a listen, not a write: nothing reaches the document.
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("renders a stored id outside the five as stored, not as an empty trigger", () => {
+    // The no-clamping rule, same shape as the delay row's: a hand-edited
+    // `settings.json` is a real producer, and Radix renders the PLACEHOLDER for a
+    // value with no matching item — an empty control would misrepresent what is
+    // saved. `"bell"` has no clip and no label, and the row still says `bell`.
+    renderSection({ attentionAlertSound: "bell" });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Alert sound" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("bell");
+  });
+
+  it('disables Preview for `none` and says so, rather than doing nothing silently', () => {
+    // `alertSoundUrl("none")` is `undefined` — no clip shipped for it — so the
+    // button is disabled and its label explains the silence. The same holds for
+    // `system`, whose sound belongs to the notification server, not to us.
+    for (const sound of ["none", "system"]) {
+      renderSection({ attentionAlertSound: sound });
+      const button = screen.getByRole("button", { name: "No sound to preview" });
+      expect(button.hasAttribute("disabled")).toBe(true);
+      cleanup();
+      renderSection({ attentionAlertSound: sound });
+      expect(
+        screen.queryByRole("button", { name: "Play preview" }),
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('disables Preview for an id outside the five too — the lookup is the ONE rule', () => {
+    // `"bell"` is not a preset the UI offers, but it is what the document holds,
+    // and `alertSoundUrl` is the SAME lookup `playAlertCue` consults. The row must
+    // NOT grow a second, divergent copy of "is there a clip for this?" — so an id
+    // with no shipped clip gets the disabled button, exactly as `none` does,
+    // instead of an enabled button that silently does nothing.
+    renderSection({ attentionAlertSound: "bell" });
+    expect(alertSoundUrl("bell")).toBeUndefined();
+    const button = screen.getByRole("button", { name: "No sound to preview" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(playAlertCue).not.toHaveBeenCalled();
+  });
+
+  it("says the app plays the cue and that the preview is the shipped file", () => {
+    // The copy is the interface: the person needs to know the sound arrives even
+    // though the window is unfocused (ADR 0133's whole reason) and that what they
+    // preview is what an alert will play.
+    renderSection();
+    const trigger = screen.getByRole("combobox", { name: "Alert sound" });
+    const row = trigger.closest(".border-t");
+    expect(row).toBeTruthy();
+    const text = row!.textContent ?? "";
+    expect(text).toContain("plays");
+    expect(text).toContain("preview");
   });
 });
 

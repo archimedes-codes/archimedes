@@ -15,6 +15,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { IPC_EVENTS } from "../ipc/events";
 import type {
   AttentionAlertClickedPayload,
+  AttentionAlertSoundPayload,
   InteractiveEventPayload,
   InteractiveRequestClosePayload,
   InteractiveRequestPayload,
@@ -159,6 +160,22 @@ export async function listenAttentionAlertClicked(
 ): Promise<() => void> {
   return listen<AttentionAlertClickedPayload>(
     IPC_EVENTS.attentionAlertClicked,
+    (event) => callback(event.payload),
+  );
+}
+
+/**
+ * Rust decided an Attention alert survived the focus drop and the app owns the
+ * noise (ADR 0133): the notification side was told to be quiet, so the cue is
+ * played here from the preset id in the payload. The id is verbatim from
+ * `settings.json` — this wrapper validates nothing, and `lib/alertSound.ts` is
+ * the half that has no entry for an id it never shipped a clip for.
+ */
+export async function listenAttentionAlertSound(
+  callback: (payload: AttentionAlertSoundPayload) => void,
+): Promise<() => void> {
+  return listen<AttentionAlertSoundPayload>(
+    IPC_EVENTS.attentionAlertSound,
     (event) => callback(event.payload),
   );
 }

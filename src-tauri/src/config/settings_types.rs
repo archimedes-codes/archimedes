@@ -4,7 +4,7 @@
 //! the crate for ONE production reason — `harness/launch.rs` named `Settings` outside any
 //! `#[cfg(test)]` block (`override_layer` took `Option<&Settings>`, `packaged_settings`
 //! built one) — and a crate file cannot name a desktop type. ADR 0122 then measured that
-//! the crate reads exactly ONE of `Settings`' 24 fields (`agent_overrides`) and the seam
+//! the crate reads exactly ONE of `Settings`' 27 fields (`agent_overrides`) and the seam
 //! was narrowed to the `HashMap<String, AgentOverrideFields>` it always actually read.
 //! Nothing in the crate names either type now, so the only thing still publishing them was
 //! a version pin — and that pin made every new desktop setting cost a `cargo publish`, a
@@ -13,8 +13,8 @@
 //!
 //! THE CONTRACT THIS FILE MUST NOT MOVE. The field set, the field ORDER and every serde
 //! attribute are what `src/lib/tauri/types.ts`'s `AppSettings` and the `settings.json` on
-//! existing users' disks are written against: 24 fields, 23 serialized camelCase keys
-//! (`subagent_models` is `skip_serializing`), 22 of them REQUIRED by `AppSettings`
+//! existing users' disks are written against: 27 fields, 26 serialized camelCase keys
+//! (`subagent_models` is `skip_serializing`), 25 of them REQUIRED by `AppSettings`
 //! (`subagentDeadBoundSecs` is serialized but read in Rust only, at `lib.rs:173`, and has
 //! no TS counterpart). `config.rs`'s `settings_round_trip_with_the_new_fields` pins the
 //! serialized key set; `tests/fulcrum_seams.rs` pins the values that cross the IPC
@@ -70,6 +70,13 @@ fn default_theme() -> String {
 /// `String` would mean the EMPTY string, which is neither mode.
 fn default_primary_mode() -> String {
     "spaces".to_string()
+}
+
+/// The serde missing-field default for `attention_alert_sound`: `"pop"`. A named
+/// function for the same reason as `default_primary_mode` — `#[serde(default)]` on a
+/// `String` would mean the EMPTY string, which is no preset at all.
+fn default_attention_sound() -> String {
+    "pop".to_string()
 }
 
 /// The serde missing-field default for a `true`-by-default bool (the shape of
@@ -256,6 +263,27 @@ pub struct Settings {
     /// sanity ceiling in `commands::attention`.
     #[serde(default = "default_attention_delay_secs")]
     pub attention_alert_delay_secs: u64,
+    /// The clip an Attention alert plays: `"system" | "none" | "pop" | "chime" |
+    /// "alert"`, plus any other string a hand-edited `settings.json` holds. A
+    /// permissive string read VERBATIM — the `primary_mode` rule: the judgement
+    /// (what an unrecognisable id plays) lives at the USE site, so a typo in
+    /// `settings.json` cannot fail the whole settings load.
+    ///
+    /// `"pop"` is the default, and that IS a deliberate change for existing users:
+    /// the alert is NOT silent today on Linux — an empty hint map means "server
+    /// default", so the desktop's own notification sound plays — so upgrading
+    /// replaces whatever the desktop was cueing with one clip every install shares.
+    /// That is acceptable because an alert nobody hears is the failure this feature
+    /// exists to fix: one consistent cue beats a cue that may be nothing.
+    ///
+    /// This DEPARTS from `mail_mode_enabled`'s "a default must not change anyone's
+    /// behaviour" rule, and the two are not the same case: `mailModeEnabled` gates
+    /// a SURFACE reachable only through that switch, so anyone using Mail already
+    /// wrote the field and no default can surprise them. The sound is applied to an
+    /// event every user already receives, so there is no population that merely
+    /// "never opted in" — the only question is which clip they hear.
+    #[serde(default = "default_attention_sound")]
+    pub attention_alert_sound: String,
     /// The ADR 0055 **Dead bound**: SECONDS a **Subagent session** may stay
     /// silent with no tool execution outstanding before it is reaped as Dead.
     /// It bounds UNEXPLAINED SILENCE **as the Supervisor observes it** (the gap
@@ -368,6 +396,7 @@ impl Default for Settings {
             session_naming_reasoning: None,
             attention_alerts_enabled: true,
             attention_alert_delay_secs: default_attention_delay_secs(),
+            attention_alert_sound: default_attention_sound(),
             subagent_dead_bound_secs: default_subagent_dead_bound_secs(),
             mail_mode_enabled: false,
             primary_mode: default_primary_mode(),
@@ -535,5 +564,35 @@ mod tests {
         // so a typo in `settings.json` cannot fail the whole load.
         let junk: Settings = serde_json::from_str(r#"{ "primaryMode": "Mail" }"#).unwrap();
         assert_eq!(junk.primary_mode, "Mail");
+    }
+
+    #[test]
+    fn attention_sound_defaults_to_pop_and_is_read_verbatim() {
+        // `"system" | "none" | "pop" | "chime" | "alert"`. The DEFAULT is `"pop"`
+        // deliberately, and it is a CHANGE for existing users: the alert is not
+        // silent today on Linux (an empty hint map means "server default"), so
+        // every upgrade swaps the desktop's own cue for one shared clip — see the
+        // field's doc comment for why that is the acceptable direction.
+        assert_eq!(Settings::default().attention_alert_sound, "pop");
+        // A pre-feature file (the field simply absent) reads as `"pop"`, NOT as
+        // the empty string `#[serde(default)]` on a `String` would give.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(file.attention_alert_sound, "pop");
+        let settings = Settings {
+            attention_alert_sound: "chime".to_string(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"attentionAlertSound\":\"chime\""),
+            "camelCase key: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        // Read VERBATIM — the `primary_mode` no-clamping rule: the judgement about
+        // what an unrecognisable id plays lives at the USE site, so a typo in
+        // `settings.json` cannot fail the whole load.
+        let junk: Settings = serde_json::from_str(r#"{ "attentionAlertSound": "Pop" }"#).unwrap();
+        assert_eq!(junk.attention_alert_sound, "Pop");
     }
 }
