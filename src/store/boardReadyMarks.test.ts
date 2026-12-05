@@ -264,10 +264,10 @@ describe("the board feed writes the ready slot", () => {
 
   it("a `refresh` feeds the marks too, not only a `load`", async () => {
     // The two volumes of ONE read, and the auto-refresh rides the quiet one:
-    // `useTaskBoardAutoRefresh` fires `refresh` on `inTurn`'s falling edge, so the
-    // mark a `mark_done` writes mid-turn reaches the board through `refresh` and
-    // nothing else. A feed hung only off `load` would leave the bell dark until a
-    // remount.
+    // `useTaskBoardAutoRefresh` fires `refresh` on the in-turn count's falling edge
+    // and on the board-write tick, so the mark a `mark_done` writes mid-turn reaches
+    // the board through `refresh` and nothing else. A feed hung only off `load` would
+    // leave the bell dark until a remount.
     readAnswers(
       columnsOf(SPACE, card(SPACE, "t1", 1, ["sess_1"], false)),
       columnsOf(SPACE, card(SPACE, "t1", 1, ["sess_1"], true)),
@@ -554,18 +554,24 @@ describe("a read older than the last clear paints nothing (P1 #2)", () => {
   });
 
   it("the falling-edge read after the turn lights the bell the mid-turn claim earned", async () => {
-    // THE CONSEQUENCE, stated as a test: a `mark_done` that lands mid-turn is not
-    // painted until the settle. The durable claim is never lost — only its paint —
-    // and this is what `readyFence` trades away, on the owner's instruction that the
-    // bell must not outrank a running dot.
+    // THE CONSEQUENCE OF THE FENCE, stated as a test — with one word of it now
+    // historical. A read dispatched BEFORE `beginTurn` is dropped, so the bell this
+    // claim earned waits for the NEXT read. What has since changed is when that next
+    // read is: `useTaskBoardAutoRefresh` now fires on the in-turn count's fall AND on
+    // the board-write tick, so a mid-turn `mark_done` raises the tick and repaints
+    // without waiting for the turn (see the hook and `readyFence`'s revised section).
+    // This case is about the FENCE, which did not move: a pre-withdrawal read is still
+    // dropped. The durable claim is never lost — only its paint. (The case's TITLE
+    // keeps the older wording because `docs/features/session-ready-marker.md` cites it
+    // verbatim; the sentence above is the current truth.)
     readAnswers(columnsOf(SPACE, card(SPACE, "t1", 1, ["sess_1"], true)));
     const pending = useTasks.getState().load(SPACE);
     useSessions.getState().beginTurn("sess_1");
     await pending;
     expect(marked(SPACE, "t1")).toBe(false);
 
-    // The settle's read (what `useTaskBoardAutoRefresh` fires on the falling edge)
-    // tickets AFTER the clear, so it lands.
+    // The read that follows the clear (the hook fires it on the count's fall or on the
+    // tick) tickets AFTER the clear, so it lands.
     await useTasks.getState().refresh(SPACE);
     expect(marked(SPACE, "t1")).toBe(true);
   });

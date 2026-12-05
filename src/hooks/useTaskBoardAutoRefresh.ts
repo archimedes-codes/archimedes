@@ -1,19 +1,39 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { boardWriteTick, subscribeBoardWrite } from "../store/boardWriteSignal";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 
 /**
- * Re-read the **Task board** when a **turn settles** — the repaint gap §2 item 3 of
- * `docs/features/task-board-known-gaps.md` records ("a card the model writes is
+ * Re-read the **Task board** when this Space goes **stale** — the repaint gap §2 item 3
+ * of `docs/features/task-board-known-gaps.md` records ("a card the model writes is
  * invisible until the board is remounted").
  *
- * ## Why this trigger, and not an event
+ * ## Two triggers, one read
  *
  * There is no task/board Tauri event, and this adds none — the desktop emits
  * `interactive-request`, `permission-request` and `window-state-changed` plus the
  * session/interactive/subagent frames, and a new one would be a Rust change on a
- * branch that is TypeScript-only by design. The candidates the frontend ALREADY
- * receives were checked against the Rust rather than assumed:
+ * branch that is TypeScript-only by design. **That conclusion stands unchanged: this
+ * file listens to two things the frontend already has and introduces no event.** The
+ * two:
+ *
+ *  1. **The board-write tick** (`store/boardWriteSignal`) — raised from the batched
+ *     `session-update` seam when a board verb's TERMINAL frame lands, so a card the
+ *     model just created repaints MID-TURN instead of waiting for the turn. This is
+ *     the trigger that made the settle a COUNT (see below): with a mid-turn signal,
+ *     "the burst is over" is no longer the only moment worth reading at, so there is
+ *     nothing left to protect by holding out for zero.
+ *  2. **The settle of a turn** — the FALL of the in-turn count, which catches every
+ *     stale-board cause the tick cannot see: a write made by a tool the recogniser
+ *     does not know, a write whose terminal frame never arrived (the batch was
+ *     dropped, per `lib/batchSessionUpdates`), and the whole close/crash path.
+ *
+ * Both go through ONE per-Space debounce, so the extra trigger costs no extra reads
+ * in the common case: a mid-turn raise and a settle inside the same beat coalesce
+ * into one `get_board` (`a mid-turn raise and a settle inside one beat cause ONE
+ * read` in `TasksBoardAutoRefresh.test.tsx`).
+ *
+ * ### Why the settle is listened to rather than an event
  *
  *  - **`agent_settled` is the engine's settle frame and the desktop deliberately does
  *    not forward it.** `router.rs`'s `WorkerInboundEvent::Event` arm states it:
@@ -31,7 +51,8 @@ import { useTasks } from "../store/tasks";
  *    *"`turnCompleted` is the ONLY frontend path that clears `inTurn`"*.
  *    `handleSessionClosed` clears the same flag through the close contract's spread, so
  *    a close or a crash is a fall too — correct, since a dead Worker ended the turn and
- *    any card it wrote should show.
+ *    any card it wrote should show. It is the renderer's own settle, but it is no
+ *    longer the ONLY thing this hook reads on: the tick above is the other.
  *
  * So the flag is read rather than an event listened for, and that is also why the hook
  * watches the FLAG and not the `turnCompleted` action: the action is not the only
@@ -51,7 +72,9 @@ import { useTasks } from "../store/tasks";
  * a pure read — it seeds the five default stages for a Space that has none (ADR 0090's
  * lazy seeding) — so a hook at `App` level would turn every prompt in the app into a
  * stage-seeding write. Mounted on the surface, an unmounted board fires nothing, and the
- * next mount reads fresh anyway.
+ * next mount reads fresh anyway. The tick costs the same way: `raiseBoardWrite` returns
+ * immediately when nobody is subscribed, so a board that is closed does zero tick work
+ * either.
  *
  * ## The debounce, and why it is per-Space
  *
@@ -71,61 +94,79 @@ import { useTasks } from "../store/tasks";
  * every turn. `refresh` never writes the flag; see its declaration in `store/tasks`.
  */
 
-/** How long to hold a board re-read after the last settle, in ms.
+/** How long to hold a board re-read after the last sign of staleness, in ms.
  *
  *  Long enough to swallow a batch (the auto-advance chain and the prompt-queue flusher
- *  both settle several Sessions inside a few frames), short enough that a card the model
- *  wrote feels like it arrived rather than appeared on the next visit — which is the
- *  whole point of the gap. Deliberately NOT a "refresh interval": there is no polling
- *  here, one timer per burst and then silence. */
+ *  both settle several Sessions inside a few frames, and a single `create_task` can
+ *  raise the tick on the same beat), short enough that a card the model wrote feels
+ *  like it arrived rather than appeared on the next visit — which is the whole point of
+ *  the gap. Deliberately NOT a "refresh interval": there is no polling here, one timer
+ *  per burst and then silence. */
 const BOARD_AUTO_REFRESH_DEBOUNCE_MS = 350;
 
-/** A board surface re-reads its Space's board after each burst of settled turns. */
+/** A board surface re-reads its Space's board when a board write lands in it or when a
+ *  burst of turns settles — whichever news arrives first, once per beat either way. */
 export function useTaskBoardAutoRefresh(spacePath: string | null): void {
+  // TRIGGER 1 — the mid-turn tick. `useSyncExternalStore` over the module-scope signal
+  // in `store/boardWriteSignal` (the in-house shape is
+  // `settings/UpdateSection.tsx`, three such reads over one module signal). The
+  // snapshot is a per-Space `number`, so it is a PRIMITIVE: a snapshot returning a
+  // fresh reference makes React re-render forever (the rule `useActiveSpaceCwd.ts` and
+  // `lib/sessionLookup.ts` both record), and `subscribeBoardWrite` is a module
+  // function, so its identity is stable across renders — which the same rule requires.
+  const tick = useSyncExternalStore(
+    subscribeBoardWrite,
+    () => boardWriteTick(spacePath),
+    () => boardWriteTick(spacePath),
+  );
+
+  // TRIGGER 2 — the settle, as a COUNT of in-turn Sessions rather than a boolean.
   // ONE subscription to the map the settle writes, through a selector that returns a
-  // PRIMITIVE: "is any Session in a turn". A selector returning a fresh object or array
-  // would re-render forever (the rule `useActiveSpaceCwd.ts` and `lib/sessionLookup.ts`
-  // record), and the only fact this hook needs is whether the count moved off zero.
+  // PRIMITIVE (the same forever-render rule as above).
   //
-  // THE EDGE IS THE FALL OF THE WHOLE MAP, and the reason a count is the right shape:
-  // a fall from 2 to 1 (one of two concurrent turns settling, the other still running)
-  // does NOT fire, and that is deliberate. The board is re-read once the last turn
-  // clears, which is when the burst of tool writes is over — and the debounce would
-  // collapse a 2→1→0 into one read anyway, so the count and a per-session edge set cost
-  // the same and answer the same question with less bookkeeping.
-  const anyInTurn = useSessions((s) => {
+  // A COUNT and the edge is ANY DECREASE, not the fall of the whole map. The header
+  // used to argue a 2→1 fall need not fire because "the debounce would collapse a
+  // 2→1→0 into one read anyway" — that argument is REJECTED, and the rejection is
+  // written down here rather than deleted: it only holds when the LAST fall arrives,
+  // and it does not always arrive. A Session that parks on a permission request, or a
+  // batch whose second turn outlives the first by minutes, leaves the board showing a
+  // world from before the first turn's writes for as long as that Session runs. One of
+  // two open turns ending IS news for the board. A RISE still fires nothing (a turn
+  // START has written nothing yet), and a key DELETE — what `handleSessionClosed` does
+  // to `inTurn` — lowers the count, so a close is still a settle.
+  const inTurnCount = useSessions((s) => {
+    let n = 0;
     for (const sessionId in s.inTurn) {
-      if (s.inTurn[sessionId]) return true;
+      if (s.inTurn[sessionId]) n += 1;
     }
-    return false;
+    return n;
   });
 
-  // The previous render's value. A REF and not state — this is edge detection, and a
+  // The previous render's count. A REF and not state — this is edge detection, and a
   // second render for the sake of remembering is a re-render that buys nothing.
-  const wasInTurn = useRef(anyInTurn);
+  const wasInTurnCount = useRef(inTurnCount);
+
+  // The LAST Space the tick effect below ran for, and the tick it saw there. Two refs'
+  // worth of state a `useEffect` cannot otherwise have: an effect cannot see the
+  // PREVIOUS render's `spacePath`, and without it a Space switch cannot be told apart
+  // from a tick moving. See the effect for why that distinction is load-bearing.
+  const spaceRef = useRef<string | null>(null);
+  const lastTickRef = useRef(0);
 
   // The Space the pending timer is aimed at, so a Space switch can cancel it. A ref
   // because a change here must not re-run the effect below (the effect's subject is
-  // `anyInTurn` and `spacePath`, and a timer id in the dep array would reschedule the
+  // `inTurnCount` and `spacePath`, and a timer id in the dep array would reschedule the
   // debounce on every unrelated re-render).
   const timer = useRef<{
     id: ReturnType<typeof setTimeout>;
     space: string;
   } | null>(null);
 
-  useEffect(() => {
-    const was = wasInTurn.current;
-    wasInTurn.current = anyInTurn;
-    // ONLY the fall. A rise is a turn STARTING: nothing has been written yet, and a
-    // read on the rise would fire on every prompt the user sends before the model has
-    // had a chance to call a tool. A level (no turn anywhere) is not an edge either.
-    if (!was || anyInTurn) return;
-
-    const space = spacePath;
-    // No Space selected, no board, no read. A background Session's settle must not
-    // fire a `get_board` for a Space nobody has chosen.
-    if (space === null) return;
-
+  // THE ONE DEBOUNCE BOTH TRIGGERS GO THROUGH. Both paths mean the same thing — "this
+  // Space is stale" — and the cost argument for adding the tick at all is that they
+  // share this timer: a raise and a settle inside one beat are ONE `get_board`, not
+  // two. There is deliberately no second timer.
+  const scheduleRefresh = (space: string) => {
     if (timer.current !== null) clearTimeout(timer.current.id);
     const id = setTimeout(() => {
       timer.current = null;
@@ -135,7 +176,51 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
       void useTasks.getState().refresh(space);
     }, BOARD_AUTO_REFRESH_DEBOUNCE_MS);
     timer.current = { id, space };
-  }, [anyInTurn, spacePath]);
+  };
+
+  useEffect(() => {
+    const was = wasInTurnCount.current;
+    wasInTurnCount.current = inTurnCount;
+    // ONLY A FALL. A rise is a turn STARTING: nothing has been written yet, and a read
+    // on the rise would fire on every prompt the user sends before the model has had a
+    // chance to call a tool. A level (no turn anywhere, or the same number everywhere)
+    // is not an edge either.
+    if (inTurnCount >= was) return;
+
+    const space = spacePath;
+    // No Space selected, no board, no read. A background Session's settle must not
+    // fire a `get_board` for a Space nobody has chosen.
+    if (space === null) return;
+
+    scheduleRefresh(space);
+  }, [inTurnCount, spacePath]);
+
+  useEffect(() => {
+    // THE LOAD-BEARING GUARD, and it is this first branch, not the bail below. A Space
+    // change is NOT a tick: seed both refs with what is in front of us and read
+    // nothing. The seed value is the CURRENT tick and not `0`, because after a write
+    // lands in Space A and the user goes A→B→A, A's tick is still > 0 — a `0` seed
+    // would make the next arrival look like an edge and fire a spurious read on every
+    // return to A. With the correct seed the effect sees `tick === lastTickRef.current`,
+    // fires nothing, and the mount `load` of the new Space is that Space's read.
+    if (spaceRef.current !== spacePath) {
+      spaceRef.current = spacePath;
+      lastTickRef.current = tick;
+      return;
+    }
+    // A Space that has never been raised has nothing to report, and this also stops
+    // the very first comparison (ref seeded at `0`, tick `0`) from reading as a change.
+    // It is NOT the Space-switch protection — the branch above is, and a test that
+    // claims otherwise is vacuous.
+    if (tick === 0) return;
+    if (tick === lastTickRef.current) return;
+    lastTickRef.current = tick;
+
+    const space = spacePath;
+    if (space === null) return;
+
+    scheduleRefresh(space);
+  }, [tick, spacePath]);
 
   // The Space changed: a read still pending for the PREVIOUS Space is aimed at a board
   // the user is no longer looking at. The store's epoch would drop its answer anyway,
