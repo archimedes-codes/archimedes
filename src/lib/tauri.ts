@@ -175,6 +175,12 @@ export type {
   TaskNumberRow,
   TaskBadge,
   TaskAssistantSessionRecord,
+  // (ADR 0133) The Chat tenant's marker row. TYPE-ONLY — it vanishes at runtime, so
+  // `TAURI_RUNTIME_API` does NOT gain it (the `AccessRule`/`AccessDirection`
+  // precedent, and the `TaskAssistantSessionRecord` line immediately above it, whose
+  // shape this one copies MINUS `spacePath` for the reason the type's own doc gives).
+  // Its three wrappers enter BOTH lists below.
+  ChatSessionRecord,
   MoveTaskOutcome,
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes.
   // TYPE-ONLY — they vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them
@@ -414,6 +420,16 @@ export {
   taskAssistantResumeSession,
   taskAssistantListSessions,
 } from "./tauri/commands/taskAssistant";
+
+// (ADR 0133) The Chat Client Mode's three session commands. Each one is registered in
+// `src-tauri/src/lib.rs`'s `generate_handler!` in THIS commit, and the literal
+// `invoke("chat_…")` inside each wrapper is that registration's only consumer —
+// `scripts/check-commands.sh` reddens either half alone.
+export {
+  chatStartSession,
+  chatResumeSession,
+  chatListSessions,
+} from "./tauri/commands/chat";
 
 export {
   listSkills,

@@ -316,6 +316,18 @@ const TAURI_PUBLIC_API = [
   "attentionDisarm",
   "authMcpServer",
   "cancelSession",
+  // (ADR 0133) The Chat Client Mode — the third narrowed session tenant. The three
+  // command wrappers are RUNTIME values and enter BOTH lists; the one TYPE name they
+  // traffic in, `ChatSessionRecord`, is TYPE-ONLY and lives HERE alone (the
+  // `AccessRule`/`AccessDirection` precedent, and the `TaskAssistantSessionRecord`
+  // whose shape it mirrors). They land in the SAME commit as their
+  // `generate_handler!` entries and their `src/lib/tauri.ts` re-export lines, because
+  // `scripts/check-commands.sh` reddens a registration with no wrapper and a wrapper
+  // with no registration — and it has no allowlist arm in either direction.
+  "ChatSessionRecord",
+  "chatStartSession",
+  "chatResumeSession",
+  "chatListSessions",
   "CloseReasonStr",
   "closeSession",
   "compactSession",
@@ -701,6 +713,13 @@ const TAURI_RUNTIME_API = [
   "attentionDisarm",
   "authMcpServer",
   "cancelSession",
+  // (ADR 0133) The Chat Client Mode's three session wrappers — all three are RUNTIME
+  // values, so all three enter here alongside `TAURI_PUBLIC_API`, in the same commit
+  // as their `generate_handler!` entries (the gate reddens either half alone). The
+  // TYPE they answer with, `ChatSessionRecord`, stays in `TAURI_PUBLIC_API` alone.
+  "chatStartSession",
+  "chatResumeSession",
+  "chatListSessions",
   "closeSession",
   "compactSession",
   // (Task board, ADR 0090) The board wrappers. The SIX companion type names
@@ -1448,6 +1467,13 @@ describe("the scanner actually reads the tree", () => {
     // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
     // are STORE fields, not barrel ones), so BOTH pinned API lists above are
     // untouched. NO mocker is REMOVED.
+    // (ADR 0133 — the Chat Client Mode's IPC surface) This commit lands the three
+    // `chat_*` commands, their three wrappers and their `generate_handler!` entries,
+    // and it adds NO test file at all: the wrappers' tests ARE the two pinned API
+    // lists above plus `scripts/check-commands.sh`, so the census stays 96 and the
+    // `vi.importActual` half stays 95. Both API lists DO move — the three wrappers are
+    // RUNTIME values and enter both, while the one wire type, `ChatSessionRecord`, is
+    // TYPE-ONLY and enters `TAURI_PUBLIC_API` alone.
     expect(mockers).toHaveLength(96);
     expect(
       mockers.filter((f) =>

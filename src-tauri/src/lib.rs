@@ -700,6 +700,17 @@ pub fn run() {
             commands::task_assistant::task_assistant_start_session,
             commands::task_assistant::task_assistant_resume_session,
             commands::task_assistant::task_assistant_list_sessions,
+            // (ADR 0133) The third narrowed session tenant: the Chat Client Mode's
+            // own two session commands plus its marker-row list. Same managed
+            // `Arc<dyn EventSink>` + `Arc<SessionManager>` pair as the Task
+            // Assistant above (`start_chat_session` takes NO path — the tenant owns
+            // its cwd), and `chat_list_sessions` takes `Arc<Db>` alone. All three
+            // land in THIS commit together with their `src/lib/tauri/commands/
+            // chat.ts` wrappers, because `scripts/check-commands.sh` reddens either
+            // half alone.
+            commands::chat::chat_start_session,
+            commands::chat::chat_resume_session,
+            commands::chat::chat_list_sessions,
             commands::skills::list_skills,
             commands::skill_remotes::list_skill_remotes,
             commands::skill_remotes::install_skill_remote,

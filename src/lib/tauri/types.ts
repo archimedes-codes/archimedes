@@ -628,6 +628,24 @@ export interface TaskAssistantSessionRecord {
   title: string | null;
 }
 
+/** One recorded **Chat** session (ADR 0133) — the third narrowed session tenant's
+ *  marker row, joined with any generated title.
+ *
+ *  Deliberately WITHOUT a `spacePath`, and that absence is the shape of the answer: a
+ *  Task Assistant session runs IN a Space, so the Space is what lists it, while a Chat
+ *  session runs in its own private `chat-workspace/` directory and belongs to no Space.
+ *  `chat_list_sessions` is therefore app-wide, like `taskNumbers`, and takes no argument.
+ *
+ *  Rust twin: `pub struct ChatSessionRecord` (`storage/db/chat_sessions.rs`),
+ *  `#[serde(rename_all = "camelCase")]`, declaration order `session_id`, `created_at`,
+ *  `title` — mirrored here in the same order. `title` is nullable because the read
+ *  LEFT JOINs `sessions` (the marker is the durable fact, the title the decoration). */
+export interface ChatSessionRecord {
+  sessionId: string;
+  createdAt: number;
+  title: string | null;
+}
+
 
 /** A card's Session link: which Session the card owns, and the stage it was in
  *  when linked (so a later drag knows which stage to compact from). */
