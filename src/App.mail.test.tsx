@@ -46,6 +46,8 @@ vi.mock("./lib/tauri", async () => {
     listenSubagentSessionStarted: ok(() => {}),
     listenSubagentClosed: ok(() => {}),
     listenAttentionAlertClicked: ok(() => {}),
+    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed).
+    listenAttentionAlertSound: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
     attentionArm: ok(undefined),

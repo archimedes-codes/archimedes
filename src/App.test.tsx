@@ -207,6 +207,8 @@ vi.mock("./lib/tauri", async () => {
     // `raiseAttentionWindow` resolves `undefined` (the real wrapper returns
     // `Promise<void>`), and the unlisten is a no-op function.
     listenAttentionAlertClicked: vi.fn().mockResolvedValue(() => {}),
+    // ADR 0133's cue listener — mounted at the `App` root, so it needs a mock in the SAME commit (AGENTS.md's rule for this file).
+    listenAttentionAlertSound: vi.fn().mockResolvedValue(() => {}),
     raiseAttentionWindow: vi.fn().mockResolvedValue(undefined),
     // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root
     // OUTSIDE the mode/view ternary so they survive a trip to Spaces or Settings).

@@ -8,7 +8,7 @@
 3323	src-tauri/src/agent/session/tests/mod.rs
 2494	src-tauri/tests/worker_e2e.rs
 2090	src/components/settings/SettingsPage.test.tsx
-1845	src/App.test.tsx
+1846	src/App.test.tsx
 1760	src/components/ChatStream.test.tsx
 1559	src/lib/paletteCompleteness.test.ts
 1487	src-tauri/tests/ipc.rs

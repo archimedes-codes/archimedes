@@ -265,6 +265,11 @@ const TAURI_PUBLIC_API = [
   // `AccessRule`/`AccessDirection` precedent); its wrapper
   // `listenAttentionAlertClicked` DOES, among the `listen*` entries below.
   "AttentionAlertClickedPayload",
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` payload — the
+  // logical preset id Rust hands the renderer. TYPE-ONLY: it vanishes at
+  // runtime, so `TAURI_RUNTIME_API` does NOT gain it; its wrapper
+  // `listenAttentionAlertSound` DOES, among the `listen*` entries below.
+  "AttentionAlertSoundPayload",
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes, added ON
   // PURPOSE per the header above. TYPE-ONLY — they vanish at runtime, so
   // `TAURI_RUNTIME_API` does NOT gain them (the `AccessRule`/`AccessDirection`
@@ -399,6 +404,11 @@ const TAURI_PUBLIC_API = [
   // traffics in, `AttentionAlertClickedPayload`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
   "listenAttentionAlertClicked",
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` listener — a
+  // RUNTIME value (a function), so it enters BOTH lists; the payload type it
+  // traffics in, `AttentionAlertSoundPayload`, is TYPE-ONLY and lives in
+  // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
+  "listenAttentionAlertSound",
   "listenInteractiveEvent",
   "listenInteractiveRequest",
   "listenInteractiveRequestClose",
@@ -748,6 +758,11 @@ const TAURI_RUNTIME_API = [
   // traffics in, `AttentionAlertClickedPayload`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
   "listenAttentionAlertClicked",
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` listener — a
+  // RUNTIME value (a function), so it enters BOTH lists; the payload type it
+  // traffics in, `AttentionAlertSoundPayload`, is TYPE-ONLY and lives in
+  // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
+  "listenAttentionAlertSound",
   "listenInteractiveEvent",
   "listenInteractiveRequest",
   "listenInteractiveRequestClose",
@@ -1448,12 +1463,25 @@ describe("the scanner actually reads the tree", () => {
     // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
     // are STORE fields, not barrel ones), so BOTH pinned API lists above are
     // untouched. NO mocker is REMOVED.
-    expect(mockers).toHaveLength(96);
+    // 96 -> 97 and 95 -> 96 for `src/hooks/useAttentionAlertSound.ts`'s test file
+    // (+1/+1, spreads `vi.importActual`), ADR 0133 (2026-12-05): the new
+    // app-scoped Attention-alert CUE listener (`useAttentionAlertSound`), which
+    // registers `listenAttentionAlertSound` and hands the payload's preset id to
+    // `lib/alertSound.ts`'s `playAlertCue`. It mocks the barrel the documented way
+    // because its registration IS a barrel wrapper, and it spreads `importActual`
+    // like every sibling hook test. BOTH census numbers move for the ONE reason
+    // this pin allows — a new test file — and nothing else moves here: the wrapper
+    // and the payload type this commit adds to the barrel are pinned in the two
+    // API lists above (the wrapper is a RUNTIME value and enters both; the payload
+    // is TYPE-ONLY and enters `TAURI_PUBLIC_API` alone), and `lib/alertSound.ts` is
+    // deliberately NOT a barrel export (the `attentionFocusSignal.ts` precedent), so
+    // it adds no name to either list. NO mocker is REMOVED.
+    expect(mockers).toHaveLength(97);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(95);
+    ).toBe(96);
   });
 });
 
