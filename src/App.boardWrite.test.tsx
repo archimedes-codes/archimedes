@@ -508,6 +508,124 @@ describe("the live frame seam raises the board-write signal", () => {
     expect(boardWriteTick(SPACE)).toBe(0);
   });
 
+  it("the frame pair on the live seam re-reads the MOUNTED board (the card's done-when, end to end)", async () => {
+    // THE END-TO-END CASE — the half the other two files are structurally unable to
+    // reach, and the card's own `done-when`: with the board open, a Session in that
+    // Space calls `create_task`, and a `get_board` fires within ~350 ms of that tool
+    // call's TERMINAL frame arriving, while another Session's turn is still open.
+    //
+    // The wave integrated both halves — the seam that raises (`App.tsx` →
+    // `noteBoardWriteFrame`) and the consumer that reads (`TasksBoard` →
+    // `useTaskBoardAutoRefresh` → `boardWriteTick`) — but neither file crosses the
+    // middle: `App.boardWrite.test.tsx`'s other cases stop at the TICK because, when
+    // they were written, nothing subscribed; `TasksBoardAutoRefresh.test.tsx` proves
+    // the tick → read leg but raises the signal by CALLING `raiseBoardWrite` itself,
+    // so it never pushes a real frame. Two proven halves and no seam-to-read proof is
+    // exactly how "looks configured, does nothing" ships, so this case pins the whole
+    // chain through the mounted board: a real frame pair on the callback `<App />`
+    // handed to `listenSessionUpdate` in, one further `get_board` for the right Space
+    // out. Delete `noteBoardWriteFrame(` from `App.tsx` and this goes red holding ONE
+    // read — the mount `load` — which is the mutation the case exists to catch.
+    //
+    // THE COUNT IS ONE, and it is one for a reason, not by assumption. `raiseBoardWrite`
+    // notifies EVERY listener and each mounted surface schedules its OWN debounce, so
+    // the honest number is "one per mounted board surface". `<App />` in the Tasks view
+    // renders exactly one: `view === "board"` mounts `<TasksBoard />`, and the only
+    // other consumer of `useTaskBoardAutoRefresh` — `<WorkflowsCanvas />`, under
+    // `view === "workflows"` — is a DIFFERENT arm of the same ternary and is not
+    // rendered. This file's own instrument subscriber counts notifications and reads
+    // nothing, so it cannot add a read. One raise, one tick, one timer, one `get_board`.
+    const { notified, onSessionUpdate } = await bootedOnBoard();
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    // TWO SESSIONS IN TURN, the second a DIFFERENT Session in the same Space, and
+    // NEITHER is ever settled. Two jobs. (1) The card's `done-when` asks for the
+    // repaint "while another Session's turn is still open", which is the mid-turn case
+    // the settle trigger cannot serve. (2) It makes the read's cause unambiguous:
+    // `useTaskBoardAutoRefresh` schedules on a FALL of the in-turn COUNT, nothing here
+    // ever calls `turnCompleted`, and a RISE fires nothing by design — so the tick is
+    // the ONLY thing in this case that can produce a second `get_board`. A case that
+    // settled a turn alongside would pass with the seam deleted, which is the trap.
+    act(() => {
+      useSessions.setState({
+        sessions: [
+          { sessionId: "s1", cwd: SPACE, capabilities: {}, archived: false },
+          { sessionId: "s2", cwd: SPACE, capabilities: {}, archived: false },
+        ],
+      });
+    });
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+      useSessions.getState().beginTurn("s2");
+    });
+    await drainFrame();
+
+    // A rise in the count is not news ("a turn START has written nothing yet"), so the
+    // board still sits on its single mount read.
+    expect(getBoard).toHaveBeenCalledTimes(1);
+    expect(boardWriteTick(SPACE)).toBe(0);
+
+    // FRAME ONE — the announcement, `title: "create_task"`, `status: "in_progress"`.
+    // It PARKS and raises nothing, and the board must therefore still not be re-read:
+    // a read taken here would be taken BEFORE the write committed.
+    act(() => {
+      onSessionUpdate(announceFrame("create_task"));
+    });
+    await drainFrame();
+    expect(boardWriteTick(SPACE)).toBe(0);
+    expect(getBoard).toHaveBeenCalledTimes(1);
+
+    // FRAME TWO — the terminal frame for the SAME `toolCallId` (the SAME `c1` the
+    // other cases use; the id's VALUE is irrelevant, its identity across the pair is
+    // the whole mechanism). This raises, and the debounce opens.
+    act(() => {
+      onSessionUpdate(terminalFrame());
+    });
+    await drainFrame();
+
+    // MID-WINDOW (≈50 ms after the raise, inside the 350 ms debounce): the read has
+    // NOT fired yet — so the read below cannot be an accident of timing, it is the
+    // timer the raise armed. And the board is still the board: the refresh is SILENT
+    // (`store/tasks`'s `refresh` never writes `loading`), so the card the user was
+    // looking at never leaves and no spinner replaces it.
+    expect(getBoard).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("tasks-board")).toBeTruthy();
+    expect(screen.queryAllByTestId("task-card-slot")).toHaveLength(1);
+    expect(screen.queryByText("Loading the task board…")).toBeNull();
+    expect(useTasks.getState().loading).toBe(false);
+
+    // PAST THE DEBOUNCE: exactly ONE further read, and it is aimed at the Space the
+    // write landed in. ≈550 ms of wall clock after the terminal frame (the 50 ms frame
+    // drain plus this 500 ms), so the card's "~350 ms" window is comfortably covered.
+    // THIS is the assertion that carries the case: with `noteBoardWriteFrame` deleted
+    // from `App.tsx` the seam never raises, the hook never schedules, and this fails
+    // reading ONE — the mount `load` and nothing else.
+    await act(async () => {
+      await sleep(500);
+    });
+    expect(getBoard).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(getBoard).mock.calls[1]?.[0]).toBe(SPACE);
+    // And the cause of that read is the tick, not a turn settling: nothing in this
+    // case ever calls `turnCompleted`, so the in-turn COUNT only ever ROSE (0 → 2) and
+    // the settle trigger is provably inert here.
+    expect(boardWriteTick(SPACE)).toBe(1);
+    expect(notified()).toBe(1);
+
+    // AND NO STORM: the debounce is one timer per burst, and one parked id raises once
+    // (`parked.delete` precedes the raise), so nothing else arrives for the rest of the
+    // open turns. The count for THIS Space is the whole story — no other Space is read.
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+    expect(
+      vi.mocked(getBoard).mock.calls.filter(([spacePath]) => spacePath === SPACE),
+    ).toHaveLength(2);
+    expect(getBoard).toHaveBeenCalledTimes(2);
+    expect(boardWriteTick(SPACE)).toBe(1);
+    expect(screen.getByTestId("tasks-board")).toBeTruthy();
+    expect(useTasks.getState().loading).toBe(false);
+  });
+
   it("`App.tsx` raises the signal from its own source (the pin a refactor cannot lose)", () => {
     // THE PIN AGAINST THE SILENT NO-OP. A board repaint that quietly does nothing is
     // the exact failure this line of work exists to remove, and the shape of that
