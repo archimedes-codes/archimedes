@@ -13,7 +13,7 @@
 //!
 //! THE CONTRACT THIS FILE MUST NOT MOVE. The field set, the field ORDER and every serde
 //! attribute are what `src/lib/tauri/types.ts`'s `AppSettings` and the `settings.json` on
-//! existing users' disks are written against: 24 fields, 23 serialized camelCase keys
+//! existing users' disks are written against: 25 fields, 24 serialized camelCase keys
 //! (`subagent_models` is `skip_serializing`), 22 of them REQUIRED by `AppSettings`
 //! (`subagentDeadBoundSecs` is serialized but read in Rust only, at `lib.rs:173`, and has
 //! no TS counterpart). `config.rs`'s `settings_round_trip_with_the_new_fields` pins the
@@ -311,6 +311,26 @@ pub struct Settings {
     /// cannot fail the whole settings load.
     #[serde(default = "default_primary_mode")]
     pub primary_mode: String,
+    /// Whether the Chat segment is offered at all. Defaults to **`true`**.
+    ///
+    /// Deliberately the OPPOSITE default from `mail_mode_enabled`, which shipped
+    /// `false` because Mail is unusable without live JMAP credentials and a
+    /// button into an unconfigured feature is a trap. Chat needs nothing: its
+    /// workspace directory is `create_dir_all`'d on first use and its tool
+    /// allowlist is fixed. A feature that ships switched off is a feature that
+    /// did not ship.
+    ///
+    /// The `true` default is safe for the reason `mail_mode_enabled`'s `false`
+    /// is: a serde default is consulted ONLY for a missing key, so anyone who
+    /// turns Chat off has `"chatEnabled": false` written to disk — and this
+    /// field carries no `skip_serializing_if`, so the off-switch persists.
+    ///
+    /// The Rust half of D7. Read by the derived `Serialize` / `Deserialize` on
+    /// a `pub` struct in a `pub mod`, so it is not dead code even though no
+    /// Rust code branches on it yet — the TypeScript mirror is a separate
+    /// commit (Task 3), and serde's named default fills the gap in either order.
+    #[serde(default = "default_true")]
+    pub chat_enabled: bool,
 }
 
 impl Settings {
@@ -371,6 +391,9 @@ impl Default for Settings {
             subagent_dead_bound_secs: default_subagent_dead_bound_secs(),
             mail_mode_enabled: false,
             primary_mode: default_primary_mode(),
+            // `true` — the opposite of `mail_mode_enabled` above, for the
+            // reasons on the field: Chat needs no credentials to be useful.
+            chat_enabled: true,
         }
     }
 }
@@ -472,6 +495,61 @@ mod tests {
         );
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn chat_enabled_ships_on_so_a_pre_feature_file_has_the_chat_segment() {
+        // The OPPOSITE default from `mail_mode_enabled` above, and deliberately
+        // so. Mail shipped `false` because it is unreachable without live JMAP
+        // credentials — a button into an unconfigured feature is a trap. Chat
+        // needs nothing: its workspace directory is `create_dir_all`'d on first
+        // use and its tool allowlist is fixed. A feature that ships switched
+        // off is a feature that did not ship.
+        assert!(Settings::default().chat_enabled);
+        // THE case the default exists for: a `settings.json` written before
+        // Chat existed has no `chatEnabled` key, and it must still get the
+        // segment.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(file.chat_enabled);
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.chat_enabled);
+        // And an explicit `false` is honoured — this is a visibility switch the
+        // user may turn OFF, not a constant.
+        let off: Settings = serde_json::from_str(r#"{ "chatEnabled": false }"#).unwrap();
+        assert!(!off.chat_enabled);
+    }
+
+    #[test]
+    fn chat_enabled_round_trips_in_camel_case() {
+        // The wire key is `chatEnabled` (`#[serde(rename_all = "camelCase")]` on
+        // the struct), and the field carries NO `skip_serializing_if`, so the
+        // user's choice is WRITTEN to disk rather than re-derived from the
+        // default on every load. That matters precisely because the default is
+        // `true`: a `skip`-ed `false` would come back as `true` on the next
+        // launch and the switch would be un-persistable.
+        let settings = Settings {
+            chat_enabled: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"chatEnabled\":false"),
+            "camelCase key, and the OFF value must survive the save: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        assert!(
+            !back.chat_enabled,
+            "the stored `false` beats the `true` default"
+        );
+        // The `true` direction is emitted too (no conditional serialization).
+        let on = Settings::default();
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(
+            json.contains("\"chatEnabled\":true"),
+            "camelCase key: {json}"
+        );
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), on);
     }
 
     #[test]

@@ -196,6 +196,9 @@ impl SessionManager {
             enabled_tools: Some(effective_mail_tools(&settings.enabled_tools)),
             subagent_enabled: false,
             skip_upsert_space: true,
+            // Mail keeps the user's file policy: the mail allowlist carries no
+            // file tool at all, so there is nothing to tighten.
+            file_policy: None,
         };
         let info = self
             .establish_worker_session(workspace, None, overrides, sink)
@@ -244,6 +247,9 @@ impl SessionManager {
             enabled_tools: Some(effective_mail_tools(&settings.enabled_tools)),
             subagent_enabled: false,
             skip_upsert_space: true,
+            // The resume re-applies exactly what the start applied — and the
+            // start applied no policy change.
+            file_policy: None,
         };
         self.resume_worker_session(session_id, workspace, overrides, sink)
             .await

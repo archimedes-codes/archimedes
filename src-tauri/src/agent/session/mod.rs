@@ -380,6 +380,16 @@ struct SessionStartOverrides {
     enabled_tools: Option<Vec<String>>,
     subagent_enabled: bool,
     skip_upsert_space: bool,
+    /// A tenant's file-policy tightening. `None` ⇒ `settings.file_policy` verbatim.
+    ///
+    /// THE SECURITY-RELEVANT HALF OF A TENANT. `establish_worker_session` used
+    /// to put `settings.file_policy` on the wire unconditionally, and
+    /// `FilePolicy::default()` is `Allow` in all three directions — so a tenant
+    /// that keeps `read` could read `~/.ssh/id_rsa` with no prompt. This field
+    /// is the seam that lets a tenant narrow that; `None` keeps every existing
+    /// tenant (main, Mail, Task Assistant) byte-identical, which is what
+    /// `the_main_session_still_carries_the_settings_file_policy` pins.
+    file_policy: Option<crate::agent::policy::FilePolicy>,
 }
 
 impl SessionStartOverrides {
@@ -389,6 +399,9 @@ impl SessionStartOverrides {
             enabled_tools: None,
             subagent_enabled: true,
             skip_upsert_space: false,
+            // The MAIN session is the user's own session: the user's policy,
+            // unmodified. Only a narrowed tenant names a tightening.
+            file_policy: None,
         }
     }
 }
@@ -1617,7 +1630,21 @@ impl SessionManager {
         // is what `subagent_flow` reads to build each child's five — so a push
         // that refreshes the parent's copy reaches the NEXT dispatch's child.
         let env = env.with_desktop_config(crate::agent::worker::protocol::DesktopConfig {
-            file_policy: settings.file_policy.clone(),
+            // A tenant's `file_policy` override REPLACES the user's policy for
+            // that session; `None` — every tenant that exists today — passes
+            // `settings.file_policy` through verbatim.
+            //
+            // KNOWN WINDOW (ADR 0133): this is the START envelope only.
+            // `push_config_update` (`session/router.rs:771`) pushes
+            // `settings.file_policy.clone()` (`router.rs:788`) to EVERY live
+            // Worker on every `save_settings`, so a Chat session started with
+            // a tightened policy reverts to the user's global policy the moment
+            // anyone saves Settings mid-session. Closing (or pinning) that is
+            // Task 9's job; the push path is deliberately not re-plumbed here.
+            file_policy: overrides
+                .file_policy
+                .clone()
+                .unwrap_or_else(|| settings.file_policy.clone()),
             web: settings.web.clone(),
             mcp_servers: settings.mcp_servers.clone(),
             agent_overrides: settings.agent_overrides.clone(),

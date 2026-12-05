@@ -174,6 +174,9 @@ impl SessionManager {
             enabled_tools: Some(effective_task_assistant_tools(&settings.enabled_tools)),
             subagent_enabled: false,
             skip_upsert_space: true,
+            // The Task Assistant keeps the user's file policy (its allowlist
+            // carries no file tool).
+            file_policy: None,
         };
         let info = self
             .establish_worker_session(cwd, None, overrides, sink)
@@ -224,6 +227,8 @@ impl SessionManager {
             enabled_tools: Some(effective_task_assistant_tools(&settings.enabled_tools)),
             subagent_enabled: false,
             skip_upsert_space: true,
+            // The resume re-applies exactly what the start applied.
+            file_policy: None,
         };
         self.resume_worker_session(session_id, cwd, overrides, sink)
             .await
