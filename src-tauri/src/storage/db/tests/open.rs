@@ -1215,6 +1215,10 @@ fn the_three_task_tables_are_in_schema_and_have_no_gate_entry() {
         "CREATE TABLE IF NOT EXISTS task_sessions",
         "CREATE TABLE IF NOT EXISTS task_artifacts",
         "CREATE TABLE IF NOT EXISTS workflow_runs",
+        // The Chat tenant's marker table rides the same idempotent batch, so it
+        // is subject to the same two halves of this pin: exactly ONE `CREATE
+        // TABLE`, and no `gate` call may name it.
+        "CREATE TABLE IF NOT EXISTS chat_sessions",
     ] {
         assert_eq!(
             SCHEMA.matches(statement).count(),
@@ -1232,7 +1236,13 @@ fn the_three_task_tables_are_in_schema_and_have_no_gate_entry() {
     // `db/mod.rs` kept, so the parent is still the file whose gate surface this
     // counts. `migrations.rs` holds the four gate DATA STEPS and calls no gate.
     let source = include_str!("../mod.rs");
-    for table in ["tasks", "task_sessions", "task_artifacts", "workflow_runs"] {
+    for table in [
+        "tasks",
+        "task_sessions",
+        "task_artifacts",
+        "workflow_runs",
+        "chat_sessions",
+    ] {
         let gated = format!("gate(&mut conn, \"{table}\"");
         assert_eq!(
             source.matches(&gated).count(),
