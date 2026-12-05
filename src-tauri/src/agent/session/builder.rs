@@ -221,6 +221,19 @@ impl SessionManagerBuilder {
             if let Some(mail) = self.mail_service {
                 let _ = sm.mail_service.set(mail);
             }
+            // The Chat tenant's workspace parent (ADR 0133). THIS line is what makes
+            // `with_chat_workspace` mean anything: `start_chat_session` resolves
+            // `chat-workspace/` through `SessionManager::chat_app_data_dir`, and an
+            // unset `OnceLock` there is a `FolderMissing` refusal — so a `build()`
+            // that reads every other directory field and skips this one ships an app
+            // where the Chat surface cannot start a session at all. Every unit
+            // fixture escaped that because it goes through `attach_chat_workspace`
+            // (the door that exists precisely because the builder cannot set a
+            // catalog), so no test exercised the production leg until
+            // `build_installs_the_chat_workspace_directory_it_is_given`.
+            if let Some(dir) = self.chat_app_data_dir {
+                sm.attach_chat_workspace(dir);
+            }
 
             let _ = sm.worker_manager.set(wm.clone());
             if let Some(m) = sm.subagent_manager.get() {
