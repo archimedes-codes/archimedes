@@ -30,9 +30,22 @@ export const ALERT_SOUND_FILES: Record<string, string> = {
 };
 
 /** The asset for a preset id, or `undefined` for anything not shipped — the
- *  same lookup the preview button uses to decide it has nothing to preview. */
+ *  same lookup the preview button uses to decide it has nothing to preview.
+ *
+ *  The `hasOwnProperty` guard is load-bearing, not hygiene. The id arrives
+ *  VERBATIM from `settings.json` (no validation on the whole path), so
+ *  `{"attentionAlertSound": "constructor"}` is a real value, and a bare
+ *  `ALERT_SOUND_FILES[id]` answers a key inherited from `Object.prototype` with
+ *  a FUNCTION — truthy, so `playAlertCue` would build `new Audio("function
+ *  Object() { [native code] }")` and, worse, `GeneralSection`'s
+ *  `alertSoundUrl(...) === undefined` test would ENABLE the Preview button for a
+ *  preset that has no sound, breaking the one promise that button makes: its
+ *  enabled state and "pressing it does nothing" must never disagree.
+ *  `Object.hasOwn` would read better but this project targets ES2020. */
 export function alertSoundUrl(id: string): string | undefined {
-  return ALERT_SOUND_FILES[id];
+  return Object.prototype.hasOwnProperty.call(ALERT_SOUND_FILES, id)
+    ? ALERT_SOUND_FILES[id]
+    : undefined;
 }
 
 /** Fire-and-forget. `factory` is injectable so the test can assert without a decoder. A rejected

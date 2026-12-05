@@ -63,6 +63,29 @@ describe("alertSoundUrl — the lookup, verbatim", () => {
   ])("yields undefined for %s (%s)", (id) => {
     expect(alertSoundUrl(id)).toBeUndefined();
   });
+
+  // `Object.prototype` keys are NOT shipped clips, and they are reachable: the id
+  // is read VERBATIM from `settings.json` (D3 — no validation anywhere on the
+  // path), so `{"attentionAlertSound": "constructor"}` is a value a hand-edited
+  // file really can hold. A bare `MAP[id]` answers with the inherited function,
+  // which is truthy — so `playAlertCue` would hand `new Audio(...)` the string
+  // `"function Object() { [native code] }"` AND, worse, `GeneralSection`'s
+  // `alertSoundUrl(...) === undefined` test would ENABLE the Preview button and
+  // label it `Play preview` for a preset that has no sound at all. That is the
+  // one thing this module's own header promises it never does: the button's
+  // enabled state and "pressing it does nothing" must never disagree.
+  it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+    "yields undefined for the inherited Object.prototype key %r",
+    (id) => {
+      expect(alertSoundUrl(id)).toBeUndefined();
+    },
+  );
+
+  it("does not treat an inherited key as playable in playAlertCue", () => {
+    const factory = vi.fn();
+    playAlertCue("constructor", factory as never);
+    expect(factory).not.toHaveBeenCalled();
+  });
 });
 
 describe("playAlertCue — fire-and-forget, and never a reason to disturb the chat", () => {
