@@ -54,12 +54,15 @@ vi.mock("../lib/tauri", async () => {
 const arm = vi.mocked(attentionArm);
 const disarm = vi.mocked(attentionDisarm);
 
-/** Every arm assertion below is 4-ARG: `(delaySecs, title, body, clickToken)`.
- * The 4th argument is the id a body click navigates to, and it is the SAME id
- * the body's sentence names — for a CHILD's gate that is the PARENT (`main1`
- * here, never `sub1`), because the snapshot re-keys a child's gate onto its
- * parent. Pinning it at the hook boundary is what makes "click a child's
- * question → land on the parent" a tested guarantee rather than a comment. */
+/** Every arm assertion below is 5-ARG: `(delaySecs, title, body, clickToken,
+ * sound)`. The 4th argument is the id a body click navigates to, and it is the
+ * SAME id the body's sentence names — for a CHILD's gate that is the PARENT
+ * (`main1` here, never `sub1`), because the snapshot re-keys a child's gate onto
+ * its parent. Pinning it at the hook boundary is what makes "click a child's
+ * question → land on the parent" a tested guarantee rather than a comment. The
+ * 5th is the alert's preset id, forwarded VERBATIM (no defaulting, no case
+ * folding here) and, like the delay, CAPTURED AT ARM TIME: a later settings
+ * change must not re-voice a countdown already running. */
 
 // ------------------------------------------------------------- fixtures
 
@@ -269,7 +272,7 @@ describe("useAttentionAlert — arming", () => {
     mountRunning("s1");
     act(() => useSessions.getState().turnCompleted("s1", "end_turn"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 finished — waiting for you", "s1");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 finished — waiting for you", "s1", "pop");
     expect(disarmsAfterBoot()).toBe(0);
   });
 
@@ -278,7 +281,7 @@ describe("useAttentionAlert — arming", () => {
     renderHook(() => useAttentionAlert());
     act(() => addGate("s1", "g1"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "Refactor auth needs your answer", "s1");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "Refactor auth needs your answer", "s1", "pop");
   });
 
   it("passes the configured delay through to Rust unchanged", async () => {
@@ -286,7 +289,43 @@ describe("useAttentionAlert — arming", () => {
     mountRunning("s1");
     act(() => useSessions.getState().turnCompleted("s1", "end_turn"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(60, "Archimedes", "s1 finished — waiting for you", "s1");
+    expect(arm).toHaveBeenCalledWith(60, "Archimedes", "s1 finished — waiting for you", "s1", "pop");
+  });
+
+  it("arms with the sound the settings document names, forwarded verbatim", async () => {
+    // The id is whatever the user picked in Settings → General; the hook does
+    // not validate, lower-case or map it (the refusal and the clamp live in
+    // Rust and in the renderer's cue table).
+    useSettings.setState({ settings: settingsFixture({ attentionAlertSound: "chime" }) });
+    mountRunning("s1");
+    act(() => useSessions.getState().turnCompleted("s1", "end_turn"));
+    await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
+    expect(arm).toHaveBeenCalledWith(
+      15,
+      "Archimedes",
+      "s1 finished — waiting for you",
+      "s1",
+      "chime",
+    );
+  });
+
+  it("arms with the default `pop` when the settings document has no sound field", async () => {
+    // A pre-feature `settings.json` read through this frontend has no value for
+    // the key, and the hook supplies `DEFAULT_ALERT_SOUND` rather than
+    // forwarding `undefined` (which Rust would reject as a missing argument).
+    const { attentionAlertSound, ...withoutSound } = settingsFixture();
+    void attentionAlertSound;
+    useSettings.setState({ settings: withoutSound as AppSettings });
+    mountRunning("s1");
+    act(() => useSessions.getState().turnCompleted("s1", "end_turn"));
+    await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
+    expect(arm).toHaveBeenCalledWith(
+      15,
+      "Archimedes",
+      "s1 finished — waiting for you",
+      "s1",
+      "pop",
+    );
   });
 
   it("prefers waiting over settled when both land in one pass", async () => {
@@ -296,7 +335,7 @@ describe("useAttentionAlert — arming", () => {
       useSessions.getState().turnCompleted("s1", "end_turn");
     });
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1", "pop");
   });
 
   it("never arms for a stalled session's fall (a crash did not finish)", async () => {
@@ -371,6 +410,7 @@ describe("useAttentionAlert — arming", () => {
       // The CHILD's gate carries the PARENT's token — the click lands on the
       // Session the user knows, not on the child id they have never seen.
       "main1",
+      "pop",
     );
   });
 });
@@ -415,7 +455,7 @@ describe("useAttentionAlert — a child's gate IS its parent's pause (the snapsh
     // which `spent` has never seen — arms on the same pass.
     act(() => answer("sub1", "call_0"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "main1 needs your answer", "main1");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "main1 needs your answer", "main1", "pop");
   });
 
   it("orders a parent's own gates fully ahead of its children's, whichever store key was inserted first", async () => {
@@ -477,6 +517,7 @@ describe("useAttentionAlert — a child's gate IS its parent's pause (the snapsh
       // The CHILD's gate carries the PARENT's token — the click lands on the
       // Session the user knows, not on the child id they have never seen.
       "main1",
+      "pop",
     );
     // And the armed trigger really is a live candidate of that parent: closing
     // the gate retires the countdown exactly once.
@@ -527,12 +568,12 @@ describe("useAttentionAlert — a child's gate IS its parent's pause (the snapsh
       addGate("B", "gB");
     });
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "main1 needs your answer", "main1");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "main1 needs your answer", "main1", "pop");
     // The ladder underneath still holds: answering the winner hands the slot to
     // B's question (one command — `arm` subsumes the owed `disarm`).
     act(() => answer("sub1", "gS"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "B needs your answer", "B");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "B needs your answer", "B", "pop");
     expect(disarmsAfterBoot()).toBe(0);
   });
 
@@ -549,12 +590,12 @@ describe("useAttentionAlert — a child's gate IS its parent's pause (the snapsh
       addGate("B", "call_0");
     });
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "main1 needs your answer", "main1");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "main1 needs your answer", "main1", "pop");
     // Answering the child's gate must not count as answering B's identically
     // named one: B's question arms next.
     act(() => answer("sub1", "call_0"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "B needs your answer", "B");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "B needs your answer", "B", "pop");
   });
 });
 
@@ -614,10 +655,30 @@ describe("useAttentionAlert — an armed countdown survives unrelated writes", (
     renderHook(() => useAttentionAlert());
     act(() => addGate("s1", "g1"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1", "pop");
     // The evidence is untouched — the gate is still open — only the setting moved.
     act(() =>
       useSettings.setState({ settings: settingsFixture({ attentionAlertDelaySecs: 60 }) }),
+    );
+    expect(arm).toHaveBeenCalledTimes(1);
+    expect(disarmsAfterBoot()).toBe(0);
+  });
+
+  it("does not re-arm or re-time a live countdown when the sound setting changes", async () => {
+    // Same contract as the delay, one field over: the sound travels with the
+    // `arm` and is then FORGOTTEN by the renderer (captured at arm time), so
+    // moving the pick mid-countdown must leave the running countdown alone —
+    // no second `attentionArm` (which would restart Rust's timer) and no
+    // `attentionDisarm`. A later arm carries the new sound; this one keeps the
+    // old one.
+    useSessions.setState({ sessions: [row("s1")], activeSessionId: "s1" });
+    renderHook(() => useAttentionAlert());
+    act(() => addGate("s1", "g1"));
+    await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1", "pop");
+    // The evidence is untouched — the gate is still open — only the pick moved.
+    act(() =>
+      useSettings.setState({ settings: settingsFixture({ attentionAlertSound: "chime" }) }),
     );
     expect(arm).toHaveBeenCalledTimes(1);
     expect(disarmsAfterBoot()).toBe(0);
@@ -700,7 +761,7 @@ describe("useAttentionAlert — activity signals", () => {
       addGate("other", "g9");
     });
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "other needs your answer", "other");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "other needs your answer", "other", "pop");
   });
 
   it("ignores a pointerdown inside the window controls (the chrome exemption)", async () => {
@@ -753,7 +814,7 @@ describe("useAttentionAlert — a spent pause must not mute the pause underneath
     renderHook(() => useAttentionAlert());
     act(() => addGate("B", "g1"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "B needs your answer", "B");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "B needs your answer", "B", "pop");
 
     // The user comes back and types: the countdown is disarmed and that pause is
     // SPENT. The gate itself stays open — that is the steady state.
@@ -764,7 +825,7 @@ describe("useAttentionAlert — a spent pause must not mute the pause underneath
     // gate vetoes the snapshot, A's alert is lost permanently.
     act(() => useSessions.getState().turnCompleted("A", "end_turn"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "A finished — waiting for you", "A");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "A finished — waiting for you", "A", "pop");
   });
 });
 
@@ -810,7 +871,7 @@ describe("useAttentionAlert — the announced pauses are a SET, not a slot", () 
     // 3. B's run finishes: a NEW pause, so it arms (notification #2 — correct).
     act(() => useSessions.getState().turnCompleted("B", "end_turn"));
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
-    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "B finished — waiting for you", "B");
+    expect(arm).toHaveBeenLastCalledWith(15, "Archimedes", "B finished — waiting for you", "B", "pop");
 
     // 4. B's countdown elapses. Announcing B must ADD to the record, not replace
     //    A's — and A's gate is still open, so A must stay muted.
@@ -839,7 +900,7 @@ describe("useAttentionAlert — the snapshot reaches the rule", () => {
       }),
     );
     await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1");
+    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "s1 needs your answer", "s1", "pop");
   });
 
   it("labels the alert from the title when there is one, else the folder name", async () => {
@@ -855,7 +916,13 @@ describe("useAttentionAlert — the snapshot reaches the rule", () => {
     // the click navigates by id, never by the text the user read. (The plan
     // named `"widgets"` here — a label, not an id; `attentionAlertText` derives
     // the token from `trigger.sessionId`, so `"s1"` is the only correct value.)
-    expect(arm).toHaveBeenCalledWith(15, "Archimedes", "widgets finished — waiting for you", "s1");
+    expect(arm).toHaveBeenCalledWith(
+      15,
+      "Archimedes",
+      "widgets finished — waiting for you",
+      "s1",
+      "pop",
+    );
   });
 });
 
@@ -924,6 +991,7 @@ describe("useAttentionAlert — a stalled PARENT re-times its children's countdo
         // The parked child re-arms with the PARENT's token every time — the
         // re-timing is a delay problem, never a wrong-destination one.
         "main1",
+        "pop",
       ]),
     );
     expect(disarmsAfterBoot()).toBe(0);
