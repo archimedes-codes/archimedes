@@ -113,6 +113,34 @@ describe("ChatSidebar", () => {
     expect(startSession).not.toHaveBeenCalled();
   });
 
+  it("New chat keeps the LEFT chat attached, so clicking back into it issues no resume", () => {
+    // Leaving a chat does not close its Worker — the rail has no close verb and
+    // neither has the store — so the id stays ATTACHED. If the click cleared the
+    // attached set along with the active id, clicking the row again would be the
+    // one path that puts a SECOND Worker onto a live session (the engine's
+    // `attach` has no already-attached check and drops the displaced handle
+    // without `send_close`, whose exit fires `session-stalled`). The store owns
+    // the refusal; the rail's job is to not erase the evidence for it.
+    const resumeSession = vi.fn().mockResolvedValue(undefined);
+    useChat.setState({
+      activeSessionId: "chat_live",
+      attachedSessionIds: ["chat_live"],
+      sessions: [record("chat_live", "Live")],
+      resumeSession,
+    });
+
+    render(<ChatSidebar />);
+    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().attachedSessionIds).toContain("chat_live");
+
+    // And back into the same row: the rail dispatches its one store action, and
+    // the store is what turns it into a no-op (pinned in `store/chat.test.ts`).
+    fireEvent.click(screen.getByText("Live"));
+    expect(resumeSession).toHaveBeenCalledWith("chat_live");
+  });
+
   it("says so when there is no history yet", () => {
     render(<ChatSidebar />);
 

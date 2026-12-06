@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, SquareIcon } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
@@ -26,6 +26,15 @@ import { Button } from "../ui/button";
 export default function ChatComposer() {
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sendPrompt = useChat((s) => s.sendPrompt);
+  // `loading` is the store's "a `chat_start_session` / `chat_resume_session` is in
+  // flight" flag, and it locks the composer for the same reason `inTurn` does: a
+  // submit inside that window targets the WRONG session. A resume has not
+  // switched `activeSessionId` yet, so the optimistic line and the `send_prompt`
+  // land on the chat the person just walked away from; a start in flight has no
+  // id at all yet, which is how one conversation used to be split across two
+  // freshly minted chats. `store/chat.ts` shares one in-flight start promise to
+  // make the second case harmless, but the front door is still this flag.
+  const isLoading = useChat((s) => s.loading);
   // The turn lock is the session store's, keyed on the CHAT session id — the
   // ground truth for "a turn is in flight" (`beginTurn` sets it, `turnCompleted`
   // clears it). A stale `idle` from the previous turn must not unlock the send
@@ -40,9 +49,20 @@ export default function ChatComposer() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useAutoGrowComposer(textareaRef, draft);
 
+  // The Stop action, via the STORE rather than a direct `cancelSession` call: the
+  // id it cancels is then `useChat`'s own `activeSessionId`, which is the only
+  // chat id this surface is allowed to interrupt.
+  const cancelTurn = useChat((s) => s.cancelTurn);
+
+  const stop = () => {
+    // Fire-and-forget like `submit`. A failed Stop is recorded in the store's
+    // `error` by `cancelTurn` itself, so the button does not swallow it here.
+    void cancelTurn();
+  };
+
   const submit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || inTurn) return;
+    if (!trimmed || inTurn || isLoading) return;
     setDraft("");
     // Fire-and-forget by contract: `sendPrompt` resolves once the optimistic
     // half has landed, and the turn itself settles on its own.
@@ -71,13 +91,42 @@ export default function ChatComposer() {
       />
       <div className="mt-1 flex items-center gap-2">
         <MutedCaption className="min-w-0 flex-1 truncate">
-          {inTurn ? "Working…" : "Enter to send · Shift+Enter for a new line"}
+          {inTurn
+            ? "Working…"
+            : isLoading
+              ? "Opening the chat…"
+              : "Enter to send · Shift+Enter for a new line"}
         </MutedCaption>
+        {inTurn ? (
+          // THE STOP CONTROL, and why it exists on this surface at all. The send
+          // button is disabled for the whole turn and the Escape handler that
+          // interrupts a turn on the coding surface lives in `ChatStream`, which
+          // Chat mode does not mount — so without this button a long answer could
+          // only be interrupted by quitting the app. Rendered ONLY while a turn is
+          // in flight (the same `inTurn` that locks the send), because
+          // `cancel_session` against an idle session is a command at nothing and a
+          // permanently visible control would be the one button here that does
+          // nothing. `aria-label` is a fixed string, not a template: the test finds
+          // it by name, and a screen-reader user needs the same name every time it
+          // appears. The shape is `SubagentComposer`'s Stop button — ghost, icon-sm,
+          // `SquareIcon` — beside the send button it replaces nothing.
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Stop generating"
+            title="Stop generating"
+            onClick={stop}
+            className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+          >
+            <SquareIcon className="size-3.5" />
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="icon-md"
           aria-label="Send message"
-          disabled={inTurn || draft.trim() === ""}
+          disabled={inTurn || isLoading || draft.trim() === ""}
           onClick={submit}
           className="bg-primary text-primary-foreground"
         >

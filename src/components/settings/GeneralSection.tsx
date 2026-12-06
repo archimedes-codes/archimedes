@@ -292,6 +292,48 @@ export default function GeneralSection({
           />
         }
       />
+      {/* Chat Mode's switch — the Mail row's mirror image, deliberately placed
+          beside it so the two OPTIONAL workspace modes read as the pair they are
+          and the Primary mode select below them reads as the thing that orders
+          them.
+
+          The direction is the opposite of Mail's and the copy says why:
+          `chatEnabled` is the backend's `default = "default_true"`. Mail is
+          unusable without live JMAP credentials, so a button into an
+          unconfigured feature is a trap and its switch ships off; Chat needs
+          nothing (its workspace is created on first use, its allowlist is
+          fixed), and a feature that ships switched off is a feature that did
+          not ship. `src/test/fixtures/settings.ts` carries the same pair of
+          defaults, so this row's prose and the fixture agree.
+
+          Like Mail's, this is a VISIBILITY switch and not a disable — the
+          description says so because "turn off Chat" reads alarmingly like
+          "delete Chat". The sessions and their transcripts are untouched, and
+          turning it back on restores the segment exactly as it was.
+
+          It is also the ONE gate on entering Chat Mode, in the same sense the
+          Mail row is for Mail: `ModeSwitcher` renders the segment from this
+          flag and `App`'s content arm below it is reached only through that
+          segment. What happens to the RUNNING mode when it is switched off from
+          here is NOT this row's business — `modeForLaunch` /
+          `modeAfterSettingsChange` (`src/store/appMode.ts`) hold that a
+          DISABLED MODE BEATS a `primaryMode` that names it, and `App`'s effect
+          applies that, so flipping this while Chat is primary moves the person
+          to Spaces rather than stranding them in a mode whose button is gone.
+          That is why this row saves ONLY `chatEnabled` and never rewrites
+          `primaryMode`: the stored choice survives, and re-enabling Chat puts it
+          back to work. */}
+      <SettingsRow
+        label="Show Chat in the mode switcher"
+        description="Adds the Chat button to the mode switcher at the top of the sidebar. On by default, unlike Mail: Mail needs live JMAP credentials before its button is worth showing, and Chat needs nothing. Chat sessions and their transcripts are untouched when this is off — it only hides the button, and turning it back on restores Chat exactly as it was."
+        control={
+          <Switch
+            checked={settings.chatEnabled}
+            aria-label="Show Chat in the mode switcher"
+            onCheckedChange={(checked) => onSave({ chatEnabled: checked })}
+          />
+        }
+      />
       {/* Which mode is FIRST in the switcher and which one a launch OPENS in.
           Settings is always the LAST button and is deliberately not a choice
           here — it is not a workspace mode.

@@ -82,6 +82,8 @@ vi.mock("./lib/tauri", async () => {
     listenSubagentSessionStarted: ok(() => {}),
     listenSubagentClosed: ok(() => {}),
     listenAttentionAlertClicked: ok(() => {}),
+    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed). This file arrived on `feature/chat` copied from `App.mail.test.tsx` before PR #250 landed, so the cue listener is the one boot mock it could not have carried.
+    listenAttentionAlertSound: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
     attentionArm: ok(undefined),
@@ -363,5 +365,53 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
       screen.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed"),
     ).toBe("true");
     expect(screen.getByTestId("tasks-board")).toBeTruthy();
+  });
+
+  it("leaves Settings and shows Chat when Chat is clicked with Settings open", async () => {
+    // THE DEFECT. The content ternary tests `view === "settings"` BEFORE it tests
+    // `mode`, so the SettingsPage arm SHADOWS the `mode === "chat"` arm (and the
+    // `mode === "mail"` arm) while Settings is open. `onSelectChat` used to be the only
+    // mode callback that did not reset the view, so clicking Chat moved `mode` to
+    // `"chat"` and the ternary still painted SettingsPage — the click read as nothing.
+    // Both halves, per this file's rule: Chat IS on screen and the Settings surface is
+    // NOT. (The `mode`-outranks-`view` claim the case above pins is about `board`/
+    // `workflows`, which the mode arms DO beat; Settings is the one view the mode arms
+    // lose to, which is exactly why leaving it has to be the callback's job.)
+    await bootWithChat();
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    ).toBeTruthy();
+
+    await clickMode("Chat");
+
+    expect(useAppMode.getState().mode).toBe("chat");
+    expect(screen.getByTestId("chat-workspace")).toBeTruthy();
+    expect(
+      screen.queryByRole("navigation", { name: "Settings sections" }),
+    ).toBeNull();
+    expect(screen.queryByTestId("settings-content")).toBeNull();
+  });
+
+  it("leaves Settings and shows Spaces when Spaces is clicked with Settings open (the sibling Chat must match)", async () => {
+    // THE ASYMMETRY, PINNED FROM THE OTHER SIDE. This direction already worked, and it
+    // is the shape `onSelectChat` was brought in line with. Without this case, a future
+    // edit that moved the reset out of `onSelectSpaces`/`onSelectMail` would re-create
+    // the same dead click on the other two segments while every Chat case stayed green.
+    await bootWithChat();
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    ).toBeTruthy();
+
+    await clickMode("Spaces");
+
+    expect(useAppMode.getState().mode).toBe("spaces");
+    expect(screen.getByTestId("space-tabs")).toBeTruthy();
+    expect(
+      screen.queryByRole("navigation", { name: "Settings sections" }),
+    ).toBeNull();
   });
 });

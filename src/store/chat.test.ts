@@ -18,6 +18,10 @@ vi.mock("../lib/tauri", async () => {
     chatListSessions: vi.fn(),
     loadHistory: vi.fn(),
     sendPrompt: vi.fn(),
+    // The Stop control's command. Listed so the `stopSession` cases see the call
+    // instead of reaching a real `invoke` in jsdom; adding a NAME to an existing
+    // factory changes no census (the pin counts FILES that mock the barrel).
+    cancelSession: vi.fn(),
   };
 });
 
@@ -30,6 +34,7 @@ const mockResume = vi.mocked(tauri.chatResumeSession);
 const mockList = vi.mocked(tauri.chatListSessions);
 const mockLoadHistory = vi.mocked(tauri.loadHistory);
 const mockSendPrompt = vi.mocked(tauri.sendPrompt);
+const mockCancel = vi.mocked(tauri.cancelSession);
 
 function makeSessionInfo(sessionId: string): tauri.SessionInfo {
   return {
@@ -189,6 +194,222 @@ describe("useChat", () => {
     expect(useChat.getState().activeSessionId).toBe("chat_b");
   });
 
+  it("selecting A → B → A does NOT re-attach a second Worker onto A", async () => {
+    // THE GUARD THE ACTIVE-ID CHECK CANNOT GIVE. Leaving a chat does not close
+    // its Worker, so after selecting B the active id is B and selecting A passes
+    // the `activeSessionId === sessionId` check above and calls
+    // `chat_resume_session` a SECOND time. The engine's `attach` has no
+    // already-attached check — it spawns, `send_start`s and `insert`s over the
+    // map entry — so a second Worker lands on A's id and the displaced handle is
+    // dropped without `send_close`, whose exit then fires `session-stalled` on
+    // the session the person is looking at. So the store tracks ATTACHED ids
+    // separately from the SELECTED one, and an already-attached id is only
+    // switched to (no resume, no history read — the transcript is already in
+    // `useSessions.messages[id]`).
+    mockResume
+      .mockResolvedValueOnce(makeSessionInfo("chat_a"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_b"));
+    mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
+
+    await useChat.getState().resumeSession("chat_a");
+    await useChat.getState().resumeSession("chat_b");
+    expect(mockResume).toHaveBeenCalledTimes(2);
+
+    // Back to A: NO third command and NO third history read.
+    await useChat.getState().resumeSession("chat_a");
+
+    expect(mockResume).toHaveBeenCalledTimes(2);
+    // The two attaches are the ONLY `chat_resume_session` calls in the walk —
+    // the third click is a switch, so it issued nothing.
+    expect(mockResume.mock.calls).toEqual([["chat_a"], ["chat_b"]]);
+    expect(mockLoadHistory).toHaveBeenCalledTimes(2);
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+    expect(useChat.getState().loading).toBe(false);
+    expect(useChat.getState().error).toBeNull();
+  });
+
+  it("a NEVER-ATTACHED chat still resumes normally after the A → B → A walk", async () => {
+    // The attached set must not become "resume is disabled once anything has
+    // been attached" — walking the rail to a chat that has no Worker is the only
+    // way to reach an older transcript.
+    mockResume
+      .mockResolvedValueOnce(makeSessionInfo("chat_a"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_b"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_c"));
+    mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
+
+    await useChat.getState().resumeSession("chat_a");
+    await useChat.getState().resumeSession("chat_b");
+    await useChat.getState().resumeSession("chat_a");
+    await useChat.getState().resumeSession("chat_c");
+
+    expect(mockResume).toHaveBeenCalledTimes(3);
+    expect(mockResume).toHaveBeenLastCalledWith("chat_c");
+    expect(mockLoadHistory).toHaveBeenCalledTimes(3);
+    expect(useChat.getState().activeSessionId).toBe("chat_c");
+  });
+
+  it("a STARTED chat is attached: New chat then re-selecting it does not re-attach", async () => {
+    // `startSession` starts a Worker exactly like `resumeSession` does, so the
+    // id it mints is attached too. "New chat" clears `activeSessionId` and must
+    // NOT forget it — going back to that chat would otherwise be the one path
+    // that double-attaches a Worker onto a session nobody closed.
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_started"));
+    mockList.mockResolvedValueOnce([makeRecord("chat_started")]);
+
+    await useChat.getState().startSession();
+    expect(useChat.getState().attachedSessionIds).toContain("chat_started");
+
+    // "New chat" (what `ChatSidebar`'s button writes).
+    useChat.setState({ activeSessionId: null });
+
+    await useChat.getState().resumeSession("chat_started");
+
+    expect(mockResume).not.toHaveBeenCalled();
+    expect(mockLoadHistory).not.toHaveBeenCalled();
+    expect(useChat.getState().activeSessionId).toBe("chat_started");
+  });
+
+  it("a STALLED chat is re-resumed: the attached registry must not block recovery", async () => {
+    // THE COST OF THE GUARD, and the reason it cannot be a plain set-membership
+    // test. Before the registry existed, a chat whose Worker CRASHED was
+    // recovered by clicking it again — that second `chat_resume_session` was the
+    // accidental respawn. Making the registry append-only without this escape
+    // would turn every Chat Worker crash into a permanently dead chat: the
+    // transcript stays readable, but nothing can ever run on that id again, and
+    // the Chat surface mounts no `SessionStalledBanner` and has no Resume button
+    // to offer the person instead.
+    //
+    // So "attached" means "attached AND STILL ALIVE", and liveness is read from
+    // `useSessions.stalled` — the map `App`'s `session-stalled` listener fills by
+    // id (ADR 0025). A Chat id is in none of the three SESSION lists by design,
+    // but `stalled` is keyed by id alone, so it answers for tenant sessions too.
+    mockResume
+      .mockResolvedValueOnce(makeSessionInfo("chat_a"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_b"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_a"));
+    mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
+
+    await useChat.getState().resumeSession("chat_a");
+    await useChat.getState().resumeSession("chat_b");
+    // A's Worker dies while the person is looking at B.
+    useSessions.getState().markStalled("chat_a", 1_700_000_000_000, null);
+
+    await useChat.getState().resumeSession("chat_a");
+
+    // THE RESPAWN HAPPENS: a third command, for A.
+    expect(mockResume).toHaveBeenCalledTimes(3);
+    expect(mockResume.mock.calls[2]).toEqual(["chat_a"]);
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+    expect(useChat.getState().error).toBeNull();
+    // AND the stall is cleared by the resume that fixed it, exactly the way
+    // `sessions.ts`'s own `resumeSession` clears it — otherwise the flag would
+    // stay set, every later click would re-resume, and this escape hatch would
+    // re-open the double-attach hole it exists to avoid.
+    expect(useSessions.getState().stalled["chat_a"]).toBeUndefined();
+
+    // And the recovered chat is attached again, so the NEXT click is a switch.
+    await useChat.getState().resumeSession("chat_b");
+    await useChat.getState().resumeSession("chat_a");
+    expect(mockResume).toHaveBeenCalledTimes(3);
+  });
+
+  it("two prompts fired before the start resolves share ONE new chat", async () => {
+    // THE OVERLAP THAT SPLIT A TRANSCRIPT. `sendPrompt` starts a session when
+    // `activeSessionId` is still null, and the FIRST start is still in flight
+    // while the second send runs — so a naive read of the field mints a SECOND
+    // Chat and the two messages land in two different sessions (one half of the
+    // conversation on each). The composer's `loading` lock is the front door;
+    // this is the store's own guarantee underneath it, because a store action is
+    // callable from anywhere.
+    const starts: Array<(info: tauri.SessionInfo) => void> = [];
+    mockStart.mockImplementation(
+      () =>
+        new Promise<tauri.SessionInfo>((resolve) => {
+          starts.push(resolve);
+        }),
+    );
+    mockList.mockResolvedValue([]);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    const first = useChat.getState().sendPrompt("first");
+    const second = useChat.getState().sendPrompt("second");
+
+    // Exactly ONE start was ever attempted, and it is still in flight.
+    expect(starts).toHaveLength(1);
+    starts[0]!(makeSessionInfo("chat_shared"));
+    await Promise.all([first, second]);
+
+    expect(mockStart).toHaveBeenCalledTimes(1);
+    expect(useChat.getState().activeSessionId).toBe("chat_shared");
+    expect(mockSendPrompt).toHaveBeenCalledTimes(2);
+    expect(mockSendPrompt).toHaveBeenNthCalledWith(1, "chat_shared", "first");
+    expect(mockSendPrompt).toHaveBeenNthCalledWith(2, "chat_shared", "second");
+    // Both lines in ONE transcript — no second session, no split half.
+    expect(useSessions.getState().messages["chat_shared"]).toHaveLength(2);
+  });
+
+  it("a failed shared start is not cached: the next prompt tries again", async () => {
+    // The in-flight promise is SHARED, so a rejected one must be dropped when it
+    // settles — a permanently cached failure would leave the composer firing a
+    // dead promise forever and the person could never start a chat again without
+    // remounting the app.
+    mockStart.mockRejectedValueOnce({ kind: "command", message: "no models configured" });
+    await useChat.getState().sendPrompt("try one");
+    expect(useChat.getState().activeSessionId).toBeNull();
+
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_second_try"));
+    mockList.mockResolvedValueOnce([]);
+    mockSendPrompt.mockResolvedValueOnce("end_turn");
+    await useChat.getState().sendPrompt("try two");
+
+    expect(mockStart).toHaveBeenCalledTimes(2);
+    expect(mockSendPrompt).toHaveBeenCalledWith("chat_second_try", "try two");
+  });
+
+  it("re-reads the session list when the turn settles, so the rail shows the title", async () => {
+    // `startSession` refreshes the list BEFORE any prompt exists, so the row it
+    // paints has no title yet — and `session-titled` afterwards updates only
+    // `useSessions`' three lists, which deliberately exclude Chat ids (ADR 0135
+    // D5). The rail would therefore read "Untitled" until the surface remounted.
+    // The cheap honest fix is a re-read at the settle: the title is generated off
+    // the FIRST prompt, so by the time the turn settles it exists in the database
+    // `chat_list_sessions` LEFT JOINs.
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_titled"));
+    // NOT `mockResolvedValueOnce`: the start's refresh AND the settle's refresh
+    // both read the list, and the pin below is exactly that second read.
+    mockList.mockResolvedValue([makeRecord("chat_titled", "Explain CAP theorem")]);
+    mockSendPrompt.mockResolvedValueOnce("end_turn");
+
+    await useChat.getState().sendPrompt("Explain CAP theorem");
+    await vi.waitFor(() => {
+      expect(useSessions.getState().inTurn["chat_titled"]).toBe(false);
+    });
+
+    // Once from `startSession`, once more now the turn settled.
+    expect(mockList).toHaveBeenCalledTimes(2);
+    expect(useChat.getState().sessions[0]?.title).toBe("Explain CAP theorem");
+  });
+
+  it("does NOT re-read the list after a FAILED settle (a refresh would clear the error line)", async () => {
+    // `loadSessions` clears `error` on success — that is its contract. Running it
+    // after a failed send would therefore erase the sentence the person needs to
+    // read, so the settle refresh rides the SUCCESS arm only.
+    useChat.setState({ activeSessionId: "chat_live" });
+    mockSendPrompt.mockRejectedValueOnce({
+      kind: "command",
+      message: "session is closed",
+    });
+
+    await useChat.getState().sendPrompt("still there?");
+    await vi.waitFor(() => {
+      expect(useSessions.getState().inTurn["chat_live"]).toBe(false);
+    });
+
+    expect(mockList).not.toHaveBeenCalled();
+    expect(useChat.getState().error).toContain("session is closed");
+  });
+
   it("sendPrompt is optimistic and does not await send_prompt", async () => {
     // Rust's `send_prompt` resolves only when the TURN settles, so awaiting it
     // here would freeze the composer for the whole turn and the user's own line
@@ -296,6 +517,47 @@ describe("useChat", () => {
     expect(useChat.getState().error).toContain("session is closed");
   });
 
+  it("cancelTurn cancels the ACTIVE chat's in-flight turn", async () => {
+    // The Chat surface has no Escape handler — `ChatStream`, which owns that key,
+    // is not mounted in Chat mode — so the composer's Stop button is the ONLY way
+    // to interrupt a long answer. It goes through the store so the id it cancels
+    // is the store's own `activeSessionId` and not a value a component happens to
+    // have rendered.
+    useChat.setState({ activeSessionId: "chat_live" });
+
+    await useChat.getState().cancelTurn();
+
+    // One argument, the session id: `cancel_session` resolves the agent's open
+    // prompt with `stopReason: "cancelled"` and KEEPS the Worker, so the chat
+    // stays promptable — which is why this is `cancelSession` and not
+    // `closeSession`.
+    expect(mockCancel).toHaveBeenCalledTimes(1);
+    expect(mockCancel).toHaveBeenCalledWith("chat_live");
+    expect(useChat.getState().error).toBeNull();
+  });
+
+  it("cancelTurn with no active chat issues no IPC", async () => {
+    // The no-session frame renders no Stop button, so this is the defensive half:
+    // `cancel_session` with no id would be a command against nothing.
+    await useChat.getState().cancelTurn();
+
+    expect(mockCancel).not.toHaveBeenCalled();
+    expect(useChat.getState().error).toBeNull();
+  });
+
+  it("a failed cancelTurn lands in error and does not throw", async () => {
+    // The click is `void`-ed by the button's handler, so a rejection here would be
+    // an unhandled rejection rather than anything the person could read.
+    useChat.setState({ activeSessionId: "chat_live" });
+    mockCancel.mockRejectedValueOnce({
+      kind: "command",
+      message: "no turn in flight",
+    });
+
+    await expect(useChat.getState().cancelTurn()).resolves.toBeUndefined();
+    expect(useChat.getState().error).toContain("no turn in flight");
+  });
+
   it("clearError blanks the error line", async () => {
     mockStart.mockRejectedValueOnce({ kind: "command", message: "boom" });
     await useChat.getState().startSession();
@@ -310,6 +572,7 @@ describe("useChat", () => {
     // `activeSessionId` standing.
     useChat.setState({
       activeSessionId: "chat_dirty",
+      attachedSessionIds: ["chat_dirty"],
       sessions: [makeRecord("chat_dirty", "Dirty")],
       resumedHistory: { chat_dirty: [{ kind: "user", text: "x", at: 1 }] },
       loading: true,
@@ -320,6 +583,10 @@ describe("useChat", () => {
 
     expect(useChat.getState()).toEqual(useChat.getInitialState());
     expect(useChat.getState().activeSessionId).toBeNull();
+    // The attached registry is a data field like any other, so `resetStores()`
+    // has to blank it too — a `[]` left over from another file would make a
+    // later file's `resumeSession` skip its resume and read as a broken test.
+    expect(useChat.getState().attachedSessionIds).toEqual([]);
     expect(useChat.getState().sessions).toEqual([]);
     expect(useChat.getState().resumedHistory).toEqual({});
     expect(useChat.getState().loading).toBe(false);

@@ -668,7 +668,10 @@ mod tests {
         // The `true` direction is emitted too (no conditional serialization).
         let on = Settings::default();
         let json = serde_json::to_string(&on).unwrap();
-        assert!(json.contains("\"chatEnabled\":true"), "camelCase key: {json}");
+        assert!(
+            json.contains("\"chatEnabled\":true"),
+            "camelCase key: {json}"
+        );
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), on);
     }
 }

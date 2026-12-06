@@ -18,6 +18,10 @@ vi.mock("../../lib/tauri", async () => {
     chatListSessions: vi.fn(),
     loadHistory: vi.fn(),
     sendPrompt: vi.fn(),
+    // The Stop control's command. Listed so the case that clicks Stop sees the
+    // call instead of reaching a real `invoke`; it does NOT move the mocker
+    // census, which counts FILES that mock the barrel, not names inside a factory.
+    cancelSession: vi.fn(),
   };
 });
 
@@ -31,6 +35,7 @@ import ChatWorkspace from "./ChatWorkspace";
 const mockStart = vi.mocked(tauri.chatStartSession);
 const mockList = vi.mocked(tauri.chatListSessions);
 const mockSendPrompt = vi.mocked(tauri.sendPrompt);
+const mockCancelSession = vi.mocked(tauri.cancelSession);
 
 function makeSessionInfo(sessionId: string): tauri.SessionInfo {
   return {
@@ -71,6 +76,10 @@ describe("ChatWorkspace", () => {
     vi.clearAllMocks();
     resetStores();
     mockList.mockResolvedValue([]);
+    // `vi.clearAllMocks()` clears the implementation too, and the Stop handler
+    // chains `.catch` on the returned promise — a bare `vi.fn()` returns
+    // `undefined` there and the click would throw.
+    mockCancelSession.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -269,6 +278,79 @@ describe("ChatWorkspace", () => {
       shiftKey: false,
     });
     expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("the composer is locked while a start or a resume is in flight", async () => {
+    // `loading` is the store's own "a `chat_start_session` / `chat_resume_session`
+    // is in flight" flag. A submit during that window targets the WRONG session:
+    // a resume has not switched `activeSessionId` yet, so the optimistic line and
+    // the `send_prompt` go to the chat the person just walked AWAY from, and a
+    // start in flight mints a second chat. The store shares one start promise to
+    // make the second harmless; the composer is what stops the first.
+    useChat.setState({ activeSessionId: "chat_old", loading: true });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    fireEvent.change(screen.getByRole("textbox", { name: /Chat/ }), {
+      target: { value: "typed during the resume" },
+    });
+    const send = screen.getByRole("button", { name: /Send/ });
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Chat/ }), {
+      key: "Enter",
+      shiftKey: false,
+    });
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    expect(mockStart).not.toHaveBeenCalled();
+  });
+
+  it("offers Stop while a turn is in flight, and it cancels the CHAT session", async () => {
+    // A long answer otherwise has no off switch on this surface: the send button
+    // is disabled for the whole turn, and the Escape handler that the coding
+    // surface has lives in `ChatStream`, which Chat mode does not mount at all
+    // (that is the whole reason this surface exists). So Stop is the only
+    // interruption available, and it has to be reachable exactly when the composer
+    // is locked.
+    useChat.setState({ activeSessionId: "chat_3", loading: false });
+    useSessions.setState({ inTurn: { chat_3: true } });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const stop = screen.getByRole("button", { name: "Stop generating" });
+    fireEvent.click(stop);
+
+    // `cancelSession` takes the session id and nothing else (it resolves the
+    // agent's open prompt with `stopReason: "cancelled"` and KEEPS the Worker, so
+    // the chat stays promptable afterwards — unlike `closeSession`).
+    expect(mockCancelSession).toHaveBeenCalledWith("chat_3");
+  });
+
+  it("offers no Stop control while idle", async () => {
+    // A Stop with no turn in flight would fire `cancel_session` at an idle
+    // session for no reason, and a permanently visible control would be the one
+    // button on the surface that does nothing.
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+    expect(mockCancelSession).not.toHaveBeenCalled();
+  });
+
+  it("offers no Stop control when the turn belongs to ANOTHER session", async () => {
+    // `inTurn` is keyed by id and the composer reads it for the CHAT id, so a
+    // coding session's running turn must not summon a Stop button here — pressing
+    // it would cancel the chat that is not running.
+    useChat.setState({ activeSessionId: "chat_3", loading: false });
+    useSessions.setState({ inTurn: { "coding-session": true } });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+    expect(mockCancelSession).not.toHaveBeenCalled();
   });
 
   it("renders the store's error line when a read fails", async () => {

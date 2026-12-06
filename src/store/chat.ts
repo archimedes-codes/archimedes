@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { describeIpcError } from "../lib/ipcError";
 import type { Message } from "../lib/sessionTypes";
 import {
+  cancelSession,
   chatListSessions,
   chatResumeSession,
   chatStartSession,
@@ -39,6 +40,29 @@ export const mergeChatTranscript = mergeMailTranscript;
 
 export interface ChatState {
   activeSessionId: string | null;
+  /** Every Chat id whose Worker this store has already started or resumed.
+   *
+   *  THE SELECTED CHAT AND AN ATTACHED CHAT ARE DIFFERENT FACTS, and conflating
+   *  them is the A → B → A defect. Leaving a chat does not close its Worker —
+   *  this surface has no close verb and the rail has no close button — so after
+   *  selecting B the active id is B and re-selecting A passes the
+   *  `activeSessionId === sessionId` check in `resumeSession` and would call
+   *  `chat_resume_session` a second time. The engine's `attach` has no
+   *  already-attached check: it spawns, `send_start`s and `insert`s over the map
+   *  entry, so a SECOND Worker lands on A's id and the displaced handle is
+   *  dropped without `send_close`, whose exit is then read as a crash and fires
+   *  `session-stalled` on the session the person is looking at. The coding
+   *  surface gets this guard for free from "is the id already open?", which tests
+   *  membership in `useSessions`' three lists — and a Chat id is in NONE of them
+   *  by design (ADR 0135 D5), so the membership answer cannot stand in here and
+   *  the tenant has to hold its own registry.
+   *
+   *  An APPEND-ONLY array (never mutated in place, so `getInitialState()` — and
+   *  with it `resetStores()` — still describes an empty registry). It is never
+   *  emptied by navigation: "New chat" clears `activeSessionId` and must NOT
+   *  forget these ids, or walking back into a chat becomes the one path that
+   *  double-attaches a Worker onto a session nobody closed. */
+  attachedSessionIds: readonly string[];
   sessions: ChatSessionRecord[];
   resumedHistory: Record<string, Message[]>;
   loading: boolean;
@@ -48,6 +72,14 @@ export interface ChatState {
   startSession: () => Promise<string | null>;
   resumeSession: (sessionId: string) => Promise<void>;
   sendPrompt: (text: string) => Promise<void>;
+  /** Interrupt the ACTIVE chat's in-flight turn (`cancel_session`).
+   *
+   *  The Chat surface has no Escape handler — that key belongs to `ChatStream`,
+   *  which Chat mode deliberately does not mount — so without this verb a long
+   *  answer could only be interrupted by quitting the app. The id comes from the
+   *  store rather than the caller, so a component cannot cancel a session the
+   *  tenant does not own. */
+  cancelTurn: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -55,8 +87,38 @@ export const useChat = create<ChatState>((set, get) => {
   const setLoading = (value: boolean) => set({ loading: value });
   const setError = (error: string | null) => set({ error });
 
+  /** THE ONE IN-FLIGHT START, shared by every concurrent caller.
+   *
+   *  `sendPrompt` mints the session when `activeSessionId` is still `null`, and
+   *  the FIRST prompt of a fresh chat is exactly when two submits can overlap:
+   *  both read the field before the first `chat_start_session` resolves, and each
+   *  starts its own chat — the transcript then splits across two sessions and the
+   *  rail shows two rows for one conversation. Sharing the promise makes the
+   *  second caller await the FIRST chat instead.
+   *
+   *  A closure `let` rather than a state field, for the same five reasons
+   *  `store/sessions.ts` gives for its own (`inFlightToggles`,
+   *  `newSessionInFlight`, …): it is a transient promise, not observable state —
+   *  putting a `Promise` in the store would re-render every subscriber for a
+   *  value nothing renders. It therefore survives `resetStores()`, which cannot
+   *  reach a `let`; that is safe here because the `finally` below clears it on
+   *  EVERY arm (success and failure alike), so no promise — and in particular no
+   *  rejected one — is ever left standing for the next caller to inherit. */
+  let startInFlight: Promise<string | null> | null = null;
+
+  /** Record that a chat now has a live Worker behind it. Idempotent, and it
+   *  returns the SAME array when the id is already listed (no re-render for a
+   *  no-op write). */
+  const markAttached = (sessionId: string) =>
+    set((state) =>
+      state.attachedSessionIds.includes(sessionId)
+        ? {}
+        : { attachedSessionIds: [...state.attachedSessionIds, sessionId] },
+    );
+
   return {
     activeSessionId: null,
+    attachedSessionIds: [],
     sessions: [],
     resumedHistory: {},
     loading: false,
@@ -72,41 +134,97 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     startSession: async () => {
-      setError(null);
-      setLoading(true);
+      // ONE start at a time, whoever asks. `sendPrompt` below is the caller that
+      // makes this load-bearing (two prompts fired before the first resolves),
+      // but the guard is on the ACTION so a second `ChatSidebar`-style caller
+      // cannot walk past it either.
+      if (startInFlight) return startInFlight;
+
+      const start = (async () => {
+        setError(null);
+        setLoading(true);
+        try {
+          const info = await chatStartSession();
+          // The Worker is now live on this id, so the id is ATTACHED — not merely
+          // selected. Without this, "New chat" and then clicking the fresh row
+          // would resume it a second time onto its own running Worker.
+          set({ activeSessionId: info.sessionId });
+          markAttached(info.sessionId);
+          // The refresh is best-effort: the session EXISTS once the command
+          // resolved, so a failed re-read must not throw the fresh id away.
+          const sessions = await chatListSessions().catch(
+            () => get().sessions,
+          );
+          set({ sessions });
+          return info.sessionId;
+        } catch (err) {
+          setError(describeIpcError(err));
+          return null;
+        } finally {
+          setLoading(false);
+        }
+      })();
+
+      startInFlight = start;
       try {
-        const info = await chatStartSession();
-        set({ activeSessionId: info.sessionId });
-        // The refresh is best-effort: the session EXISTS once the command
-        // resolved, so a failed re-read must not throw the fresh id away.
-        const sessions = await chatListSessions().catch(
-          () => get().sessions,
-        );
-        set({ sessions });
-        return info.sessionId;
-      } catch (err) {
-        setError(describeIpcError(err));
-        return null;
+        return await start;
       } finally {
-        setLoading(false);
+        // Cleared on EVERY arm — a REJECTED start must not be the promise every
+        // later caller awaits, or the surface could never start a chat again.
+        if (startInFlight === start) startInFlight = null;
       }
     },
 
     resumeSession: async (sessionId) => {
-      // REFUSE to resume the session that is already active. The engine's
-      // `attach` has no already-attached check — it spawns, `send_start`s and
-      // `insert`s over the map entry — so a second resume of the same id puts a
-      // SECOND Worker on it and drops the first `WorkerHandle` without
-      // `send_close`; when that orphan's stdin closes its exit is read as a crash
-      // and fires `session-stalled` on the very session the person is looking at.
-      // The coding surface is protected here by "is this id already open?", which
-      // tests membership in `useSessions`' three lists — and a Chat session is in
-      // NONE of them by design (ADR 0135 D5), so that guard cannot answer for
-      // Chat. `ChatSidebar` deliberately has no `active ===` guard of its own
-      // (its `aria-pressed` is cosmetic), so the store is the only place that can
-      // refuse. A DIFFERENT id still resumes: walking the rail is the only way to
-      // reach an older Chat transcript.
+      // REFUSE to attach a Worker onto a chat that already has one. Two states
+      // answer that, and BOTH are needed:
+      //
+      //  • the id is the SELECTED one (`activeSessionId`) — the case the original
+      //    guard caught: re-clicking the rail's active row;
+      //  • the id is ATTACHED but not selected (`attachedSessionIds`) — the
+      //    A → B → A walk. Leaving a chat does not close its Worker, so the
+      //    active-id check alone lets a second `chat_resume_session` through for
+      //    a chat that is still live behind the rail.
+      //
+      // The engine's `attach` has no already-attached check — it spawns,
+      // `send_start`s and `insert`s over the map entry — so a second resume of
+      // the same id puts a SECOND Worker on it and drops the first `WorkerHandle`
+      // without `send_close`; when that orphan's stdin closes its exit is read as
+      // a crash and fires `session-stalled` on the very session the person is
+      // looking at. The coding surface is protected here by "is this id already
+      // open?", which tests membership in `useSessions`' three lists — and a Chat
+      // session is in NONE of them by design (ADR 0135 D5), so that guard cannot
+      // answer for Chat. `ChatSidebar` deliberately has no `active ===` guard of
+      // its own (its `aria-pressed` is cosmetic), so the store is the only place
+      // that can refuse. A chat that was NEVER attached still resumes: walking
+      // the rail is the only way to reach an older Chat transcript.
       if (get().activeSessionId === sessionId) return;
+      if (get().attachedSessionIds.includes(sessionId)) {
+        // THE ONE CASE THE REGISTRY MUST NOT BLOCK: a chat whose Worker has DIED.
+        // Before this registry existed, clicking a crashed chat was the accidental
+        // respawn — it issued a fresh `chat_resume_session` and got a new Worker.
+        // A registry that only ever grows would turn every Chat Worker crash into
+        // a permanently unrunnable chat, and the Chat surface cannot compensate:
+        // it mounts no `SessionStalledBanner` (that lives in `ChatStream`, which
+        // Chat mode deliberately does not mount), so there is no Resume button to
+        // offer instead. So "attached" means "attached AND STILL ALIVE", and
+        // liveness is read from `useSessions.stalled` — the map `App`'s
+        // `session-stalled` listener fills BY ID (ADR 0025), so it answers for a
+        // tenant id even though that id is in none of the three SESSION lists.
+        if (useSessions.getState().stalled[sessionId] === undefined) {
+          // The Worker is already running for this id, so this is a SWITCH and
+          // nothing else: no `chat_resume_session` (that is the double-attach) and
+          // no `loadHistory` either — the transcript is already in
+          // `useSessions.messages[sessionId]`, filled by `App`'s view-independent
+          // `listenSessionUpdate`, and the resumed page from the first attach is
+          // still in `resumedHistory[sessionId]`. Re-reading it would only risk
+          // replacing a longer live transcript with the older page.
+          set({ activeSessionId: sessionId });
+          return;
+        }
+        // STALLED: fall through and re-attach. `markAttached` is idempotent, so
+        // the registry does not grow a second entry for the same id.
+      }
       setError(null);
       setLoading(true);
       try {
@@ -120,6 +238,16 @@ export const useChat = create<ChatState>((set, get) => {
             [sessionId]: hydrated,
           },
         }));
+        markAttached(sessionId);
+        // The re-spawn cleared the condition, so the flag goes with it — the
+        // mirror of what `sessions.ts`'s own `resumeSession` does inside its
+        // multi-field `set`. This is load-bearing and not tidiness: the STALLED
+        // branch above reads this very flag, so a resume that left it set would
+        // re-attach on EVERY later click and re-open the double-attach defect the
+        // registry exists to close. Guarded so a healthy resume writes no state.
+        if (useSessions.getState().stalled[sessionId] !== undefined) {
+          useSessions.getState().clearStalled(sessionId);
+        }
       } catch (err) {
         setError(describeIpcError(err));
       } finally {
@@ -152,12 +280,53 @@ export const useChat = create<ChatState>((set, get) => {
       void sendPrompt(sessionId, trimmed)
         .then((stopReason) => {
           useSessions.getState().turnCompleted(sessionId, stopReason);
+          // REFRESH THE RAIL, and why this is a re-read rather than an event
+          // subscription. The rail's rows come from `chat_list_sessions`, and the
+          // title a row shows is the nullable `sessions` column that read LEFT
+          // JOINs in. `startSession` refreshed the list BEFORE any prompt existed,
+          // so the row it painted had no title; and the engine's `session-titled`
+          // event updates only `useSessions`' three lists, which deliberately
+          // exclude Chat ids (ADR 0135 D5) — so nothing would ever repaint it and
+          // the rail read "Untitled" until the surface remounted. Subscribing to
+          // `session-titled` here is the other answer and it is the LARGER change:
+          // `ChatWorkspace` has no title event today, so it would mean a new
+          // listener, a new subscription lifecycle and a new store field, when one
+          // extra read of a list this surface already reads twice does the job.
+          // The title is generated off the FIRST prompt, so by the time a turn
+          // settles it exists in the database — the settle is exactly the moment a
+          // re-read starts paying for itself.
+          //
+          // SUCCESS ARM ONLY: `loadSessions` CLEARS `error` on success, so running
+          // it after a failed send would wipe the sentence the person needs to
+          // read. Best-effort in every other way — the turn already settled, so a
+          // failed re-read must not reach the caller.
+          void get().loadSessions();
         })
         .catch((err: unknown) => {
           // Settle the turn anyway: a stuck `inTurn` locks the composer forever.
           useSessions.getState().turnCompleted(sessionId, "end_turn");
           setError(describeIpcError(err));
         });
+    },
+
+    cancelTurn: async () => {
+      // The id is read HERE, at click time, exactly the way
+      // `store/sessions.ts`'s `stopSession` reads `inTurn` at click time: a value
+      // threaded through from a render could be a tick stale, and the command
+      // takes an id it cannot second-guess.
+      const sessionId = get().activeSessionId;
+      if (!sessionId) return;
+      try {
+        // `cancelSession` (NOT `closeSession`): the agent resolves the open prompt
+        // with `stopReason: "cancelled"` and the Worker is KEPT, so the chat stays
+        // promptable. The pending `sendPrompt` promise then resolves on its own and
+        // its `.then` settles `inTurn` through `turnCompleted`, so this action
+        // writes no turn bookkeeping itself — clearing `inTurn` here would only
+        // unlock the composer a beat before the turn actually stopped.
+        await cancelSession(sessionId);
+      } catch (err) {
+        setError(describeIpcError(err));
+      }
     },
 
     clearError: () => setError(null),

@@ -902,7 +902,17 @@ function App() {
               setMode("mail");
               if (view === "settings") setView("workspace");
             }}
-            onSelectChat={() => setMode("chat")}
+            onSelectChat={() => {
+              setMode("chat");
+              // THE SAME TWO-LINE SHAPE as the two callbacks above, and it fixes a dead
+              // click. The content ternary tests `view === "settings"` FIRST, so the
+              // `SettingsPage` arm SHADOWS the `mode === "chat"` arm (just as it shadows
+              // `mode === "mail"`): with Settings open, `setMode("chat")` alone moves the
+              // mode and leaves SettingsPage on screen, so the segment reads as doing
+              // nothing. Leaving Settings is therefore the callback's job, exactly as it
+              // is for Spaces and Mail. `App.chat.test.tsx` pins both directions.
+              if (view === "settings") setView("workspace");
+            }}
             onToggleSettings={() =>
               setView((current) =>
                 current === "settings" ? "workspace" : "settings",
@@ -942,15 +952,28 @@ function App() {
             // NO `chatEnabled` — this arm IS the gate, and the segment that can reach
             // it is already absent when the setting is off.
             //
-            // ORDER IS A DECISION: the mode tests sit BEFORE the view tests, so
-            // **mode outranks view**. Sitting in Chat with the Tasks or Workflows door
-            // pressed renders Chat, exactly as it already renders Mail — a door that
-            // names a coding-surface view has no business repainting the Chat column.
-            // The `view` is NOT reset by the mode switch (it is `App` state, and the
-            // door is still pressed when you come back to Spaces), so what hides the
-            // board here is this arm's PRECEDENCE and nothing else. Do not "fix" it by
-            // moving the arm below the view arms: that would let a coding view win over
-            // the Client Mode the person is standing in. `App.chat.test.tsx` pins it.
+            // ORDER IS A DECISION, AND IT IS PRECISE: this arm sits AFTER
+            // `view === "settings"` and BEFORE the `view === "board"` /
+            // `"workflows"` arms. So **mode outranks the coding doors but not
+            // Settings**, and both halves are deliberate.
+            //
+            // outranks the doors — sitting in Chat with Tasks or Workflows pressed
+            // renders Chat, exactly as it already renders Mail; a door that names a
+            // coding-surface view has no business repainting the Chat column. The
+            // `view` is NOT reset by the mode switch (it is `App` state, and the door
+            // is still pressed when you come back to Spaces), so what hides the board
+            // here is this arm's PRECEDENCE and nothing else. Do not "fix" it by
+            // moving the arm below the view arms: that would let a coding view win
+            // over the Client Mode the person is standing in.
+            //
+            // loses to Settings — and that is why `onSelectChat` resets the view
+            // rather than relying on precedence the way it relies on this arm for the
+            // doors. Settings is a full-width overlay, not a coding door: it is
+            // rendered instead of the whole content column, and it is the one thing a
+            // person expects a mode click to leave. `App.chat.test.tsx` pins both
+            // halves — the door case and the Settings case — because the asymmetry
+            // between them is the decision, and a comment that claimed one rule for
+            // both would have been the trap that made `onSelectChat` forget the reset.
             <ChatWorkspace />
           ) : view === "board" ? (
             // The Task board, in place of the chat column AND the Side pane (spec

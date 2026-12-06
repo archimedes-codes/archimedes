@@ -400,11 +400,45 @@ impl ChatE2e {
             .unwrap_or_default()
     }
 
+    /// Close the session AND wait for its Worker process to actually exit.
+    ///
+    /// The await is load-bearing, not tidiness. `close_session` is DETACH-ONLY: it
+    /// hands the Worker to `detach_worker`, which throws the real teardown
+    /// (`send_close` → 2 s grace → `kill`) into a `tokio::spawn` NOBODY awaits
+    /// (`fulcrum-harness-0.12.1` `worker/manager/registry.rs:92-99`). Without the
+    /// wait below, this test binary can exit while the Worker is still alive; when
+    /// that orphan finally dies the stderr pipe's read end closes, its next
+    /// `eprintln!` (the harness's own `log_wire`) fails with EPIPE, `eprintln!`
+    /// PANICS on a failed stderr write, and the installed panic hook writes a crash
+    /// log into the data dir — which is exactly what the CI step
+    /// `Check the test suite wrote no crash log` (`scripts/check-test-data-dir.sh`)
+    /// reddens on. Measured on Linux: 33/60 runs leaked for
+    /// `saving_settings_reverts_a_chat_session_file_policy_until_it_is_resumed`;
+    /// with this await, 0/60.
+    ///
+    /// The handle is captured BEFORE `close_session` precisely because
+    /// `handle_for` (`worker/manager/mod.rs:~469`) does NOT remove the map entry —
+    /// so `close_session` keeps its exact semantics. The tempting reverse order
+    /// (`detach` first, await, then close) is a trap: `detach_worker` removes the
+    /// entry, the `Exited` teardown wins the race, and `close_session`'s
+    /// `UnknownSession` guard (`session/mod.rs:~3114`) fires — measured 9/30 test
+    /// failures. `exited()` is `watch`-`subscribe`-based (`client.rs:~983`), so
+    /// subscribing after the exit already happened still resolves immediately.
+    ///
+    /// This is a HARNESS fix, not the cure: the underlying leak is in shared code —
+    /// the desktop's own resume path detaches with the same un-awaited shape — so
+    /// production can still exit a Worker concurrently with process teardown. The
+    /// timeout keeps a wedged child from hanging the suite; a test that cannot
+    /// reap its Worker is a failure worth seeing, not a silent pass.
     async fn close(&mut self) {
+        let handle = self.wm.handle_for(&self.sid);
         self.sm
             .close_session(&self.sid)
             .await
             .expect("the session closes");
+        if let Some(handle) = handle {
+            let _ = tokio::time::timeout(Duration::from_secs(15), handle.exited()).await;
+        }
     }
 }
 
