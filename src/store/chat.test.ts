@@ -461,12 +461,11 @@ describe("useChat", () => {
     expect(useChat.getState().workspaceDir).toBe("/app-data/chat-workspace");
   });
 
-  it("locks the composer across the eviction re-read (no send into the wrong chat)", async () => {
-    // THE WINDOW THE RE-READ OPENS. The click and the `activeSessionId` write are
-    // separated by a `load_history` round trip, so without `loading` a prompt fired
-    // during that window would go to the chat the person just left -- the exact
-    // hazard `ChatComposer`'s `loading` lock exists to close, reached by a route
-    // the overlapping-start fix never covered.
+  it("selects the chat BEFORE the eviction re-read, so no send targets the old chat", async () => {
+    // THE FIRST OF THE TWO HAZARDS IN THE ROUND TRIP. The selection must land
+    // BEFORE the `load_history` await, so a prompt fired mid-read -- a slow disk,
+    // a busy Worker -- goes to the chat the person clicked and not to the one they
+    // just left. `loading` is the composer's lock across the same window.
     mockStart.mockResolvedValueOnce(makeSessionInfo("chat_w"));
     mockList.mockResolvedValueOnce([]);
     await useChat.getState().startSession();
@@ -482,16 +481,87 @@ describe("useChat", () => {
     mockLoadHistory.mockImplementationOnce(() => page.promise);
 
     const inFlight = useChat.getState().resumeSession("chat_w");
-    // Mid-flight: the lock is held.
+    // Mid-flight: the selection has ALREADY moved, and the composer is locked.
+    expect(useChat.getState().activeSessionId).toBe("chat_w");
     expect(useChat.getState().loading).toBe(true);
 
     page.resolve({ rows: [], hasMore: false, todos: null });
     await inFlight;
 
-    // And it is released on the SUCCESS arm -- the arm a `catch`-only reset would
-    // have missed, leaving the composer locked on a chat that is now usable.
+    // And the lock is released on the SUCCESS arm -- the arm a `catch`-only reset
+    // would have missed, leaving the composer locked on a chat that is now usable.
     expect(useChat.getState().loading).toBe(false);
     expect(useChat.getState().activeSessionId).toBe("chat_w");
+  });
+
+  it("an older re-read cannot undo a newer rail click", async () => {
+    // THE SECOND HAZARD, and the one that points the OTHER way. Chat A needs the
+    // eviction re-read; while that round trip is open the person clicks chat B,
+    // which is a plain switch and lands at once. If A's response then writes
+    // `activeSessionId` unconditionally, A reappears under a person who selected B,
+    // and their next prompt goes to the wrong conversation.
+    //
+    // Selecting before the read is what closes it -- and note the shape of the
+    // remaining late write: it is `resumedHistory[sessionId]`, keyed by the id it
+    // fetched, so the late page is still CORRECT DATA for its own key and the two
+    // reads commute. That is why the assertion below is "B is still selected" and
+    // NOT "A's page was thrown away".
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_a"));
+    mockList.mockResolvedValueOnce([]);
+    await useChat.getState().startSession();
+    useSessions.setState((st) => ({
+      messages: { ...st.messages, chat_a: [{ kind: "user", text: "a", at: 1 }] },
+    }));
+    useSessions.getState().turnCompleted("chat_a", "end_turn");
+
+    // Chat B comes from the rail, so it keeps a DURABLE page in `resumedHistory`
+    // and therefore never needs the re-read: its switch is synchronous.
+    mockResume.mockResolvedValueOnce(makeSessionInfo("chat_b"));
+    mockLoadHistory.mockImplementationOnce((id: string) =>
+      Promise.resolve({
+        rows: [userRow(id, 1, "the older page")],
+        hasMore: false,
+        todos: null,
+      }),
+    );
+    await useChat.getState().resumeSession("chat_b");
+    expect(useChat.getState().resumedHistory.chat_b).toBeDefined();
+
+    // ADR 0073 sweeps both live arms; B's durable page and A's need survive it.
+    releaseUnseenTranscripts("other");
+    useChat.setState({ activeSessionId: null });
+
+    // A's read is held open; B's click happens inside that window.
+    const pageA = deferred<tauri.HistoryPage>();
+    let loadCalls = 0;
+    mockLoadHistory.mockImplementation((id: string) => {
+      loadCalls += 1;
+      return id === "chat_a"
+        ? pageA.promise
+        : Promise.resolve(emptyPage(id));
+    });
+
+    const readingA = useChat.getState().resumeSession("chat_a");
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+
+    const switchingB = useChat.getState().resumeSession("chat_b");
+    await switchingB;
+    // B is on screen while A's read is still in flight.
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+
+    pageA.resolve({
+      rows: [userRow("chat_a", 9, "the late page")],
+      hasMore: false,
+      todos: null,
+    });
+    await readingA;
+
+    // THE PIN: the late response must not steal the selection back.
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+    // And its page is still cached, because it is keyed by its own id.
+    expect(useChat.getState().resumedHistory.chat_a).toBeDefined();
+    // Only A needed a read; B's durable page meant no round trip for it.
+    expect(loadCalls).toBe(1);
   });
 
   it("two prompts fired before the start resolves share ONE new chat", async () => {

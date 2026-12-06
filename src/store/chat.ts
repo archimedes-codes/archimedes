@@ -302,21 +302,40 @@ export const useChat = create<ChatState>((set, get) => {
           if (liveGone && pageGone && hadContent) {
             // Re-read the transcript WITHOUT touching the Worker — no
             // `chat_resume_session`, so no second `attach` on a live id. On
-            // failure fall through to the plain switch: an empty transcript is
-            // worse than before, but a stuck `error` line on a chat you are merely
-            // browsing is worse than that, and the switch itself must not fail.
+            // failure fall through: the switch below is then a no-op write,
+            // because the selection was already claimed above. An empty transcript
+            // is worse than before, but a stuck `error` line on a chat you are
+            // merely browsing is worse than that, and the switch must not fail.
             //
-            // `loading` is set across the await, and that is load-bearing. The
-            // click and the `activeSessionId` write are separated by a round trip,
-            // so a prompt fired in that window would land on the chat the person
-            // just left — the same hazard the overlapping-start fix closed,
-            // reached by a different route. `ChatComposer` locks on `loading`.
+            // CLAIM THE SELECTION BEFORE THE ROUND TRIP. Two hazards live in the
+            // gap between the click and the write, and they point in OPPOSITE
+            // directions, which is why writing the id after the `await` cannot fix
+            // both:
+            //
+            //  • a prompt fired during the read targets the chat the person just
+            //    LEFT, because the write has not landed yet;
+            //  • a SECOND rail click during the read is CLOBBERED when the older
+            //    request returns and writes its own id back over the newer one.
+            //
+            // Selecting first closes both: the id is correct for the whole window,
+            // and nothing after the `await` touches `activeSessionId`. The only
+            // post-await write is `resumedHistory[sessionId]`, KEYED BY THE ID IT
+            // FETCHED, so a late response is still correct data for its own key and
+            // concurrent reads commute — which is also why no "do I still own the
+            // selection?" guard is wanted here: the page is worth caching even when
+            // the person has already moved on.
+            //
+            // The transcript is briefly EMPTY, and that is the honest render: both
+            // arms are known-missing at this point — that is exactly what
+            // `liveGone && pageGone` asserts — so the alternative was showing the
+            // PREVIOUS chat's messages while this one's loaded. `loading` locks the
+            // composer for the duration.
+            set({ activeSessionId: sessionId });
             setLoading(true);
             try {
               const page = await loadHistory(sessionId);
               const hydrated = page.rows.flatMap((row) => rowToMessages(row));
               set((state) => ({
-                activeSessionId: sessionId,
                 resumedHistory: {
                   ...state.resumedHistory,
                   [sessionId]: hydrated,
