@@ -491,3 +491,28 @@ Two rules apply to every entry here:
   and so cannot poll for a change; a caller asserting the SETTLED state can. **Generalise carefully:
   a drain orders microtasks and the production read is a real Tauri IPC promise, so only a wait on
   the observable consequence orders the macrotask case.**
+- **`src-tauri/src/commands/update_release_notes.rs::a_slow_response_times_out_to_no_body_within_the_bound`
+  flakes on a wall-clock bound, and it needs an owner — not a drive-by fix.** It fails the elapsed
+  assertion, `assert!(elapsed < Duration::from_secs(9), "the fetch must give up near the 5 s bound,
+  took {elapsed:?}")`, which sits 3 lines behind a 5 s fetch bound against a mock that answers at
+  10 s. **One observation: CI run `47612966985` (macOS, `push`), job `145966585664`,** step
+  `cargo test (data dir redirected via HOME)`, `test result: FAILED. 1318 passed; 1 failed; 1
+  ignored`. Cite the run ID, not the SHA, per the squash-orphan rule.
+  **The load signature is the same-SHA split this file already treats as proof:** the `pull_request`
+  run at the *identical* commit, `47612971548`, passed the macOS leg outright, and
+  `gh run rerun 47612966985 --failed` went green on the first attempt (new job `145971443049`).
+  **And the diff-reachability check is clean, which is the check the header tells you to run
+  first:** at that commit the branch's whole diff does not touch the file — `git diff --name-only
+  <merge-base> HEAD` has no `update_release_notes` entry, and the file is byte-identical to
+  `origin/main`. A branch that cannot reach the file did not break the test.
+  **The tell that it is a load flake and not a logic bug is WHICH assertion fires.** The line above
+  the bound, `assert_eq!(got, None, "a response past the bound must not be used")`, did NOT fail —
+  the fetcher gave up correctly and returned no body, which is the behaviour under test. Only the
+  wall-clock bound tripped, so a 5 s timeout on a loaded runner took more than 9 s of elapsed
+  wall time. **So read a red here as "the runner was slow", never as "the timeout is broken"**, and
+  do not go widening the bound to make it green: that deletes the only thing the test asserts.
+  **The honest fix is to stop measuring wall time against a fixed margin** (drive the clock, or
+  assert the bound on a fake timer rather than on `Instant::now`), which is a test-design change
+  with an owner missing, not a threshold edit. The elapsed figure from the failed attempt was NOT
+  captured — `--log-failed` returns the newest attempt, so it rotated away the moment the rerun
+  finished. **Re-run the job before investigating.**
