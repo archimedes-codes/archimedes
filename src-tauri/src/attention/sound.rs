@@ -34,16 +34,29 @@ const ALERT_MP3: &[u8] = include_bytes!("../../../public/sounds/alert.mp3");
 static FALLBACK_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn fallback_sound_cache_dir() -> std::io::Result<PathBuf> {
-    if let Some(dir) = FALLBACK_DIR.get() {
-        return Ok(dir.path().to_path_buf());
-    }
+fn create_private_fallback_dir() -> std::io::Result<tempfile::TempDir> {
     let created = tempfile::Builder::new()
         .prefix("archimedes-sounds-")
         .tempdir()?;
     ensure_private_dir(created.path())?;
-    let dir = FALLBACK_DIR.get_or_init(|| created);
+    Ok(created)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn resolve_fallback_sound_cache_dir(
+    slot: &OnceLock<tempfile::TempDir>,
+) -> std::io::Result<PathBuf> {
+    if let Some(dir) = slot.get() {
+        return Ok(dir.path().to_path_buf());
+    }
+    let created = create_private_fallback_dir()?;
+    let dir = slot.get_or_init(|| created);
     Ok(dir.path().to_path_buf())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn fallback_sound_cache_dir() -> std::io::Result<PathBuf> {
+    resolve_fallback_sound_cache_dir(&FALLBACK_DIR)
 }
 
 #[cfg(target_os = "linux")]
@@ -273,8 +286,13 @@ mod tests {
 
     #[test]
     fn fallback_sound_cache_dir_is_private_and_stable() {
-        let d1 = fallback_sound_cache_dir().unwrap();
-        let d2 = fallback_sound_cache_dir().unwrap();
+        // Use a test-local `OnceLock` instead of the process-global
+        // `FALLBACK_DIR` static: Rust never runs `Drop` on `static` items at
+        // exit, so populating `FALLBACK_DIR` in a test leaks an
+        // `archimedes-sounds-*` directory in `/tmp` past process exit.
+        let slot = OnceLock::new();
+        let d1 = resolve_fallback_sound_cache_dir(&slot).unwrap();
+        let d2 = resolve_fallback_sound_cache_dir(&slot).unwrap();
         assert_eq!(d1, d2);
         assert!(d1.is_dir());
         #[cfg(unix)]
@@ -283,6 +301,8 @@ mod tests {
             let mode = std::fs::symlink_metadata(&d1).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700);
         }
+        drop(slot);
+        assert!(!d1.exists(), "fallback TempDir should clean up on drop");
     }
 
     #[cfg(unix)]
