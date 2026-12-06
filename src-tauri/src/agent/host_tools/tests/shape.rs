@@ -307,6 +307,17 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     // The write verbs' `details.task` is that SAME key list MINUS `artifactKeys` —
     // the fixture documents both arms ("the write verbs' `TaskRow` is this DTO minus
     // `artifactKeys`"), so the narrower set is pinned too rather than inferred.
+    //
+    // THE NARROWER ARM GAINED `tags` AND THE WIDER ONE DID NOT, and the asymmetry is
+    // real, not an oversight in this pin. `row_result` serialises the storage
+    // [`TaskRow`] DIRECTLY, so the `tags` column crosses the host wire on a write
+    // answer for free; the two read arms answer with the explicit DTOs
+    // (`BoardRow` / `TaskDetail`), which are re-stated field-by-field in
+    // `exec/board.rs` and do NOT carry `tags` yet. Re-stating it there is the host
+    // verb's job (the `tag_task` subject), not this column's — so until then a
+    // model reading the board through `list_board`/`get_task` sees no tags while a
+    // model that just wrote them sees them. This pin records the truth at this HEAD
+    // rather than pretending the two arms agree.
     let created = run(
         &db,
         None,
@@ -328,6 +339,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
         "createdAt",
         "updatedAt",
         "archived",
+        "tags",
     ]);
     assert_eq!(
         keys_of(&details_of(&created, "create_task")["task"]),
@@ -336,7 +348,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     );
     write_keys.sort();
     write_keys.dedup();
-    assert_eq!(write_keys.len(), 11, "the narrower arm is 11 keys, not 12");
+    assert_eq!(write_keys.len(), 12, "the narrower arm is 12 keys, not 11");
 }
 
 /// The key set of a JSON object, sorted, for the equality assertions above.

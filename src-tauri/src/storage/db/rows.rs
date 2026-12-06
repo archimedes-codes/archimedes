@@ -407,18 +407,30 @@ pub struct TaskRow {
     /// state to represent, and an `Option` here would invent one (the same
     /// argument `set_stage_auto`'s parameter makes for the `auto` flag).
     pub archived: bool,
+    /// The card's tags, comma-joined in insertion order — the PARSED form of
+    /// the `tasks.tags` cell, possibly EMPTY (`""` for a card with no tags),
+    /// and a plain `String` and NOT an `Option<String>` so the TS side needs no
+    /// null check. The cell itself is NULL for an empty list; the wire always
+    /// carries a string. Grammar, encoding and the refusing setter live in
+    /// [`super::tags`] — a tag is a KEY, so writes go through
+    /// [`Db::set_task_tags`], which refuses and never cleans.
+    pub tags: String,
 }
 
 /// The ONE `tasks` SELECT list every read uses — see [`SESSION_COLUMNS`].
 ///
-/// The eleventh entry is an EXPRESSION and not a column name, and it is LAST on
-/// purpose: `TASK_COLUMNS.join(", ")` is interpolated into three reads
-/// (`get_board`, `list_tasks`, `get_task`) and `task_row_from` reads positions
-/// `0..=10`, so appending is the only edit that moves no existing index — the same
-/// convention `STAGE_COLUMNS` followed for `next_outcomes` and the board's link
-/// statement followed for `ready`. See [`TaskRow::archived`] for why the value is
-/// derived here rather than stored on the row (ADR 0124).
-pub(super) const TASK_COLUMNS: [&str; 11] = [
+/// The eleventh entry is an EXPRESSION and not a column name, and it sits BEFORE
+/// the twelfth on purpose: `TASK_COLUMNS.join(", ")` is interpolated into three
+/// reads (`get_board`, `list_tasks`, `get_task`) and `task_row_from` reads
+/// positions `0..=11`, so appending is the only edit that moves no existing
+/// index — the same convention `STAGE_COLUMNS` followed for `next_outcomes` and
+/// the board's link statement followed for `ready`. See [`TaskRow::archived`]
+/// for why the eleventh's value is derived here rather than stored on the row
+/// (ADR 0124). The TWELFTH is `tags`, the storage column whose grammar and
+/// encoding live in [`super::tags`]; it must stay LAST — `task_row_from` reads
+/// the derived expression at position 10, and inserting before it would read
+/// `tags` as an integer.
+pub(super) const TASK_COLUMNS: [&str; 12] = [
     "id",
     "space_path",
     "number",
@@ -435,9 +447,13 @@ pub(super) const TASK_COLUMNS: [&str; 11] = [
     // `the_derived_archived_expression_and_the_slug_const_agree`, not a source-text
     // grep (AGENTS.md: a pin that passes on the broken thing is worse than no pin).
     "(stage_slug = 'archive') AS archived",
+    // TWELFTH and LAST: the storage column, read at position 11. Appending after
+    // the derived expression is the only edit that moves no existing index —
+    // see the const's doc.
+    "tags",
 ];
 
-pub(super) const TASK_ROW_FIELDS: usize = 11;
+pub(super) const TASK_ROW_FIELDS: usize = 12;
 // Compile-time arity tie ONLY — see SESSION_ROW_FIELDS for the honest scope.
 const _: [(); TASK_COLUMNS.len()] = [(); TASK_ROW_FIELDS];
 
@@ -465,6 +481,13 @@ pub(super) fn task_row_from(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         // change that made the expression non-numeric is a loud
         // `InvalidColumnType`, not a silent mis-map.
         archived: row.get::<_, i64>(10)? != 0,
+        // TWELFTH and LAST — position 11, AFTER the derived expression at 10.
+        // The cell is NULLABLE and the public field is a plain `String`: the
+        // parsed form, comma-joined, possibly empty, so the TS side needs no
+        // null check. `parse_tags` is LENIENT (a hand-edited cell must not
+        // crash a board read) — the same leniency `lenient_next_outcomes` gives
+        // `stages.next_outcomes`' JSON, one subject over.
+        tags: super::Db::parse_tags(row.get::<_, Option<String>>(11)?.as_deref()).join(","),
     })
 }
 
@@ -611,7 +634,7 @@ pub struct StageWithTasks {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskCardView {
-    /// The card — the UNCHANGED 10-field [`TaskRow`].
+    /// The card — the TWELVE-field [`TaskRow`], `tags` included.
     pub task: TaskRow,
     /// Linked Sessions, OLDEST FIRST (what `Db::task_sessions` publishes).
     pub sessions: Vec<TaskSessionRow>,

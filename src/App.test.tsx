@@ -2464,7 +2464,9 @@ describe("App (the Task board view)", () => {
               // baselined file growing by one code line, while `archived` is REQUIRED on
               // the wire type (ADR 0124, derived in the read from `stage_slug`). A `//`
               // line is not a code line, so the note is affordable and the field is not.
-              updatedAt: 1, archived: false,
+              // `tags` rides the same line for the same reason: REQUIRED on the wire
+              // type, the parsed cell, `""` for a card with no tags.
+              updatedAt: 1, archived: false, tags: "",
             },
             sessions: [
               { taskId: "tsk_x", sessionId: "s1", stageSlug: "backlog" },

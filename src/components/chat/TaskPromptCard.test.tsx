@@ -16,6 +16,7 @@ const SAMPLE_TASK: TaskRow = {
   createdAt: 1,
   updatedAt: 2,
   archived: false,
+  tags: "",
 };
 
 describe("splitTaskBlock & TaskPromptCard", () => {

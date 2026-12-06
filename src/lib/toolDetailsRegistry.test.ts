@@ -1376,9 +1376,11 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     registerKeys: ["task"],
     payload: {
       // The `get_task` shape, because it is the wider of the two: the write verbs'
-      // `TaskRow` is this DTO minus `artifactKeys` (a write touched no artifact, so
-      // its answer says nothing about them). A `null` here would be the wrong
-      // fixture — `artifactKeys` is `Vec<String>`, so an artifact-less card is `[]`.
+      // `TaskRow` is this DTO minus `artifactKeys` PLUS `tags` (a write touched no
+      // artifact, so its answer says nothing about them; `row_result` serialises the
+      // storage row directly, so the `tags` column rides it for free). A `null` here
+      // would be the wrong fixture — `artifactKeys` is `Vec<String>`, so an
+      // artifact-less card is `[]`.
       task: {
         id: "tsk_1a2b",
         spacePath: "/w/alpha",
@@ -1394,8 +1396,9 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
         // The twelfth key, same as the `board` row above and for the same reason
         // (ADR 0124: derived from `stage_slug`, always emitted). The narrower arm the
         // comment above names — the write verbs' `TaskRow` — is this SAME list MINUS
-        // `artifactKeys`, so `archived` rides in BOTH arms; `shape.rs` pins the
-        // narrower set at eleven keys including it.
+        // `artifactKeys` PLUS `tags`, so `archived` rides in BOTH arms and `tags` only
+        // in the write one; `shape.rs` pins the narrower set at TWELVE keys including
+        // both, and says why the two arms do not agree.
         archived: false,
       },
     },

@@ -188,6 +188,15 @@ pub enum BoardError {
     /// `create_task` / `edit_task` refuse a title that cleans to nothing.
     #[error("task title is empty after trimming")]
     EmptyTitle,
+
+    /// `set_task_tags` refuses a tag outside `[a-z0-9][a-z0-9-]{0,39}` — a tag
+    /// is a KEY, so the rule REFUSES and never cleans (the same rule
+    /// `BadArtifactKey` states for artifact keys). The sentence is mirrored
+    /// byte-identically by the `TasksError` fold in
+    /// `agent/board_error_map.rs` — that file's own rule: "the wire message is
+    /// written HERE, in one place".
+    #[error("tag {tag:?} is not a tag — lowercase a-z, digits and hyphens, 1-40 characters")]
+    BadTaskTag { tag: String },
 }
 
 impl From<BoardError> for HostToolError {
@@ -210,7 +219,8 @@ impl From<BoardError> for HostToolError {
             | BoardError::StageSlugTaken { .. }
             | BoardError::EmptyStageSlug
             | BoardError::SelfLoop { .. }
-            | BoardError::EdgeOutcomeCount { .. } => HostToolError::Invalid { message: sentence },
+            | BoardError::EdgeOutcomeCount { .. }
+            | BoardError::BadTaskTag { .. } => HostToolError::Invalid { message: sentence },
         }
     }
 }

@@ -132,6 +132,7 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   archived: false,
+  tags: "",
 });
 
 const card = (id: string, number: number, stageSlug: string): TaskCardView => ({

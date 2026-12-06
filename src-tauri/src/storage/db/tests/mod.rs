@@ -107,6 +107,10 @@ mod spaces;
 // why they carry subject names and not the production file's name.
 mod stage_lifecycle;
 mod stage_setters;
+// The card-tag subject (the `tags` column's predicate + setter) is its own
+// production sibling (`db/tags.rs`), so it gets its own same-named child — the
+// mirror rule names the file, not the verb.
+mod tags;
 mod task_assistant;
 mod tasks;
 // The generic narrowed-tenant exclusion is its own production sibling

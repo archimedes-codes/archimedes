@@ -167,8 +167,10 @@ const task = (id: string, number: number, stageSlug: string, title = `T${number}
   // `archived` shares the line below so this file's CODE-LINE count does not move: it
   // is BASELINED at its exact count and the ratchet refuses a single new line. The
   // field is REQUIRED on the wire type and DERIVED in the read from `stage_slug`
-  // (ADR 0124); `false` is what every card outside the Archive carries.
-  updatedAt: 1, archived: false,
+  // (ADR 0124); `false` is what every card outside the Archive carries. `tags` rides
+  // the same line for the same reason — the parsed cell, `""` for a card with no
+  // tags (the storage column is NULL for the empty list; the wire is never null).
+  updatedAt: 1, archived: false, tags: "",
 });
 
 /** A board card as the wire shape actually carries it (issue #174): the row under
@@ -1435,14 +1437,15 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
     // ratchet refuses a baselined file growing by even one line, and the same
     // economy is what puts two fields on one line in `App.test.tsx`.
     const FROZEN_CARD_KEYS = ["task", "sessions", "costUsd", "artifactKeys", "ready", "readySessions"];
-    // BYTE-IDENTICAL to `FROZEN_TASK_KEYS` in that same Rust test — the ELEVEN-field
+    // BYTE-IDENTICAL to `FROZEN_TASK_KEYS` in that same Rust test — the TWELVE-field
     // `TaskRow`, which the wrapper adds nothing to. That is what keeps
     // `get_task`/`create_task`/`edit_task` (all plain `TaskRow`) telling the truth.
-    // ELEVEN since ADR 0124's `archived` landed; it is LAST in both languages (the Rust
-    // field order and the `TASK_COLUMNS` expression both append it), and the
-    // declaration-order assertion below is what pins that. `"archived"` shares
-    // `"updatedAt"`'s line so this file's CODE-LINE count does not move — the same
-    // economy that puts `"ready"` and `"readySessions"` on one line above.
+    // TWELVE since the `tags` column landed; it is LAST in both languages (the Rust
+    // field order and the `TASK_COLUMNS` column both append it), and the
+    // declaration-order assertion below is what pins that. `"tags"` shares
+    // `"updatedAt", "archived",`'s line so this file's CODE-LINE count does not move
+    // — the file is BASELINED at its exact count, the same economy that puts
+    // `"ready"` and `"readySessions"` on one line above.
     const FROZEN_TASK_KEYS = [
       "id",
       "spacePath",
@@ -1453,7 +1456,7 @@ describe("the board's wire shape — the Rust↔TS drift pin (issue #174)", () =
       "stageSlug",
       "sortOrder",
       "createdAt",
-      "updatedAt", "archived",
+      "updatedAt", "archived", "tags",
     ];
     // BYTE-IDENTICAL to `FROZEN_LINK_KEYS` in that same Rust test
     // (`src-tauri/src/storage/db/tests/rows.rs::the_task_card_view_wire_keys_are_frozen`),

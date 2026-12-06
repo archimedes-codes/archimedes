@@ -76,6 +76,7 @@ const task = (
   createdAt: 1,
   updatedAt: 1,
   archived: false,
+  tags: "",
   ...over,
 });
 

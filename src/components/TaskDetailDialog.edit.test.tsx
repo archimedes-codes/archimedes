@@ -71,6 +71,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_600_000,
     archived: false,
+    tags: "",
     ...overrides,
   };
 }

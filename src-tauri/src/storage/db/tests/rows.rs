@@ -291,7 +291,7 @@ fn task_row_from_maps_the_select_const_columns_in_order() {
          columns — a column added to the const list without a matching field in \
          task_row_from is the drift this guard exists to catch"
     );
-    const EXPECTED_TASK_COLUMNS: [&str; 11] = [
+    const EXPECTED_TASK_COLUMNS: [&str; 12] = [
         "id",
         "space_path",
         "number",
@@ -303,6 +303,7 @@ fn task_row_from_maps_the_select_const_columns_in_order() {
         "created_at",
         "updated_at",
         "(stage_slug = 'archive') AS archived",
+        "tags",
     ];
     assert_eq!(
         TASK_COLUMNS.as_slice(),
@@ -510,12 +511,13 @@ fn the_task_card_view_wire_keys_are_frozen() {
         "ready",
         "readySessions",
     ];
-    // The TS mirror of these ELEVEN is `export interface TaskRow` in the same file.
-    // `archived` is the eleventh and it is LAST, matching the Rust field order and the
-    // `TASK_COLUMNS` expression appended last — the TS-side mirror test
-    // (`src/store/tasks.test.ts`) pins this list's DECLARATION order too, so a name
-    // added anywhere but the end reddens that file and not this one.
-    const FROZEN_TASK_KEYS: [&str; 11] = [
+    // The TS mirror of these TWELVE is `export interface TaskRow` in the same file.
+    // `archived` is the eleventh and `tags` the twelfth, and BOTH are LAST in their
+    // order — `tags` matching the Rust field order and the `TASK_COLUMNS` column
+    // appended last — because the TS-side mirror test (`src/store/tasks.test.ts`)
+    // pins this list's DECLARATION order too, so a name added anywhere but the end
+    // reddens that file and not this one.
+    const FROZEN_TASK_KEYS: [&str; 12] = [
         "id",
         "spacePath",
         "number",
@@ -527,6 +529,7 @@ fn the_task_card_view_wire_keys_are_frozen() {
         "createdAt",
         "updatedAt",
         "archived",
+        "tags",
     ];
     // The TS mirror of these THREE is `export interface TaskSessionRow` in the
     // SAME file (`src/lib/tauri/types.ts`), spelled byte-identically by its
@@ -548,6 +551,7 @@ fn the_task_card_view_wire_keys_are_frozen() {
             created_at: 0,
             updated_at: 0,
             archived: false,
+            tags: String::new(),
         },
         sessions: vec![TaskSessionRow {
             task_id: "tsk_frozen".to_string(),
@@ -590,8 +594,19 @@ fn the_task_card_view_wire_keys_are_frozen() {
     expected_task_keys.sort_unstable();
     assert_eq!(
         task_keys, expected_task_keys,
-        "`task` is the UNCHANGED eleven-field `TaskRow` in camelCase — the wrapper adds \
+        "`task` is the UNCHANGED twelve-field `TaskRow` in camelCase — the wrapper adds \
          nothing to it, which is what keeps get_task/create_task/edit_task honest"
+    );
+    // `tags` is a REQUIRED wire key and PRESENT when the card has none: the
+    // storage column is NULLABLE, but the public field is a plain `String` (the
+    // parsed form, possibly empty), so serde always emits the key and the TS
+    // side needs no null check. A `skip_serializing_if` on it would re-open the
+    // optional-field shape the list above refuses.
+    assert_eq!(
+        task.get("tags").and_then(serde_json::Value::as_str),
+        Some(""),
+        "`tags` rides the wire as a REQUIRED string — empty for a card with no tags, \
+         never absent and never `null`"
     );
 
     // The THIRD list: the nested link the chip actually reads. `sessions[0]` is

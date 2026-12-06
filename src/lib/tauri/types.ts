@@ -620,6 +620,22 @@ export interface TaskRow {
    *  pin)` in `src/store/tasks.test.ts` pins DECLARATION order, so a name added anywhere
    *  but the end reddens that file. Rust twin: `pub archived: bool`. */
   archived: boolean;
+  /** The card's tags, comma-joined in insertion order — the PARSED form of the
+   *  nullable `tasks.tags` column, possibly EMPTY (`""` for a card with no tags).
+   *
+   *  A plain `string` and NOT `string | null`, and that is deliberate: the column
+   *  is NULL for an empty list, but the storage layer publishes the PARSED form as a
+   *  plain `String`, so the TS side needs no null check. An optional field here would
+   *  compile against every fixture and render nothing when real data arrives — the
+   *  silent-green shape `archived`'s doc above names.
+   *
+   *  LAST, for the same reason `archived` is: the Rust field order and the
+   *  `TASK_COLUMNS` column both append it, and the declaration-order pin in
+   *  `src/store/tasks.test.ts` reddens on a name added anywhere but the end. Rust
+   *  twin: `pub tags: String` in `src-tauri/src/storage/db/rows.rs`. Grammar and
+   *  encoding live in `src-tauri/src/storage/db/tags.rs` — a tag is a KEY, so
+   *  writes refuse and never clean. */
+  tags: string;
 }
 
 /** One recorded per-Space Task Assistant sidecar session. */

@@ -134,8 +134,10 @@ const task = (id: string, number: number): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
-  // and `false` is every card outside the Archive.
+  // and `false` is every card outside the Archive. `tags` is the parsed cell, `""`
+  // for a card with no tags.
   archived: false,
+  tags: "",
 });
 
 const card = (id: string, number: number): TaskCardView => ({
