@@ -11,7 +11,6 @@ import {
   mailListAccounts,
   mailListMailboxes,
   mailListOutbox,
-  mailMutateMessages,
   mailQueueSend,
   mailDeleteDraft,
   mailSaveDraft,
@@ -47,9 +46,9 @@ import {
 } from "./mailComposerIdentity";
 import { ACCOUNT_VIEW_CLEARED, planAccountLoss } from "./mailAccountLoss";
 import {
-  applyOptimisticMutation,
   defaultMailSettings,
   executeOptimisticMutation,
+  markThreadReadOnView,
   normalizeDomain,
   type MailActionNotice,
 } from "./mailOptimistic";
@@ -489,42 +488,9 @@ export const useMail = create<MailState>((set, get) => ({
     try {
       const detail = await mailGetThread(activeAccountId, threadId);
       if (get().activeThreadId !== threadId) return;
-      const markReadOnView = get().settings?.markReadOnView ?? true;
-      const unreadIds =
-        markReadOnView && detail
-          ? detail.messages
-              .filter((m) => !m.isSeen && !m.isDraft)
-              .map((m) => m.id)
-          : [];
-      if (detail && unreadIds.length > 0) {
-        const cur = get();
-        const patch = applyOptimisticMutation(
-          {
-            threads: cur.threads,
-            searchResults: cur.searchResults,
-            mailboxes: cur.mailboxes,
-            activeMailboxId: cur.activeMailboxId,
-            activeThreadId: threadId,
-            activeThread: detail,
-          },
-          threadId,
-          { kind: "markSeen", seen: true },
-        );
-        set({
-          threads: patch.threads,
-          searchResults: patch.searchResults,
-          mailboxes: patch.mailboxes,
-          activeThread: patch.activeThread,
-        });
-        void mailMutateMessages(activeAccountId, unreadIds, {
-          kind: "markSeen",
-          seen: true,
-        }).catch(() => {
-          // Best-effort server sync for mark-read-on-view; next sync reconciles.
-        });
-      } else {
-        set({ activeThread: detail });
-      }
+      // The mark-read rule lives in `markThreadReadOnView`, because the optimistic
+      // path that installs a neighbour displays a thread too.
+      markThreadReadOnView(get, set, activeAccountId, threadId, detail);
     } catch (err) {
       set({ error: describeIpcError(err) });
     }

@@ -275,6 +275,16 @@ async fn push_config_update_routes_chat_policy_to_chat_and_global_policy_to_codi
     let env = setup_env();
     let space_dir = ScratchDir::in_env_temp("chat-settings-", "space");
 
+    let initial = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &initial).unwrap();
+
     let chat_info = env
         .manager
         .start_chat_session(&env.sink)
@@ -390,6 +400,46 @@ async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled
         chat_env.file_policy.shell,
         AccessPolicy::Ask,
         "disabling `allow_shell` must not relax the pushed `shell` axis to Allow"
+    );
+
+    let _ = env.manager.close_session(&chat_info.session_id).await;
+}
+
+#[tokio::test]
+async fn push_config_update_keeps_inactive_chat_axes_allow_when_verbs_were_not_enabled_at_start() {
+    let env = setup_env();
+    let chat_info = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("chat started with default read-only tools");
+
+    let next = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    assert_eq!(env.manager.push_config_update(&next).await, 1);
+
+    let chat_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
+    assert_eq!(chat_env.file_policy.reads, AccessPolicy::Ask);
+    assert_eq!(
+        chat_env.file_policy.writes,
+        AccessPolicy::Allow,
+        "live worker has no write/edit tools so writes must stay Allow to avoid pre-dispatch prompt hangs"
+    );
+    assert_eq!(
+        chat_env.file_policy.shell,
+        AccessPolicy::Allow,
+        "live worker has no bash tool so shell must stay Allow to avoid pre-dispatch prompt hangs"
     );
 
     let _ = env.manager.close_session(&chat_info.session_id).await;

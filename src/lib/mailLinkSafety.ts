@@ -1,3 +1,5 @@
+import { getDomain } from "tldts";
+
 export type EmailLinkWarningKind =
   | "label_domain_mismatch"
   | "punycode_domain"
@@ -34,28 +36,6 @@ export interface PlainTextSegment {
   text: string;
   href: string | null;
 }
-
-const MULTI_PART_PUBLIC_SUFFIXES = new Set([
-  "co.uk",
-  "org.uk",
-  "gov.uk",
-  "ac.uk",
-  "com.au",
-  "net.au",
-  "org.au",
-  "co.nz",
-  "co.jp",
-  "com.br",
-  "com.mx",
-  "co.za",
-  "com.sg",
-  "com.hk",
-  "co.in",
-  "co.kr",
-  "com.tw",
-  "com.cn",
-  "co.il",
-]);
 
 /** Common web TLDs used only to recognise bare domain claims inside visible link text. */
 const COMMON_WEB_TLDS = new Set([
@@ -103,19 +83,37 @@ function normalizeHost(raw: string): string {
 }
 
 /**
- * Best-effort registrable domain (eTLD+1) for sender comparison and mismatch checks.
+ * Registrable domain (eTLD+1) using the full Mozilla Public Suffix List (both
+ * ICANN and Private sections via `tldts`).
+ *
+ * Including Private domains (`allowPrivateDomains: true`) treats shared-hosting
+ * suffixes (`github.io`, `pages.dev`, `fly.dev`, `s3.amazonaws.com`, …) as
+ * public suffixes so each tenant gets its own registrable domain (`a.github.io`
+ * vs `b.github.io`, `bank.co.at` vs `attacker.co.at`, `foo.com.pl` vs
+ * `bar.com.pl`) instead of collapsing unrelated tenants onto the landlord.
+ * Returns `null` for IPs and bare public suffixes (e.g. `co.at`, `github.io`).
  */
 export function rootDomainOf(host: string | null | undefined): string | null {
   if (!host) return null;
   const clean = normalizeHost(host);
   if (!clean || isIpHost(clean)) return null;
-  const parts = clean.split(".").filter(Boolean);
-  if (parts.length < 2) return clean;
-  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-  if (parts.length >= 3 && MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo)) {
-    return `${parts[parts.length - 3]}.${lastTwo}`;
-  }
-  return lastTwo;
+  return getDomain(clean, { allowPrivateDomains: true });
+}
+
+/**
+ * Whether two hosts share the same registrable owner, for the "Matches sender" badge.
+ */
+function sameOwner(destHost: string, senderHost: string): boolean | null {
+  const dest = normalizeHost(destHost);
+  const sender = normalizeHost(senderHost);
+  if (!dest || !sender) return null;
+  if (dest === sender) return true;
+  // A sub-domain of the sender's own host is that same owner however deep it sits.
+  if (dest.endsWith(`.${sender}`)) return true;
+  const destRoot = rootDomainOf(dest);
+  const senderRoot = rootDomainOf(sender);
+  if (!destRoot || !senderRoot) return null;
+  return destRoot === senderRoot;
 }
 
 function isIpHost(host: string): boolean {
@@ -265,7 +263,13 @@ export function inspectEmailLink(
     if (claimed) {
       const actualRoot = rootDomainOf(host);
       const claimedRoot = rootDomainOf(claimed);
-      if (actualRoot && claimedRoot && actualRoot !== claimedRoot) {
+      // Fail closed when either side has no registrable root (bare public
+      // suffix, IP host, etc.) by comparing the normalized hosts directly.
+      const mismatch =
+        actualRoot && claimedRoot
+          ? actualRoot !== claimedRoot
+          : host !== claimed;
+      if (mismatch) {
         warnings.push({
           kind: "label_domain_mismatch",
           label: `Text says ${claimed}`,
@@ -277,11 +281,7 @@ export function inspectEmailLink(
 
   let matchesSender: boolean | null = null;
   if (host && senderDomain) {
-    const destRoot = rootDomainOf(host);
-    const senderRoot = rootDomainOf(senderDomain);
-    if (destRoot && senderRoot) {
-      matchesSender = destRoot === senderRoot;
-    }
+    matchesSender = sameOwner(host, senderDomain);
   }
 
   return {

@@ -150,28 +150,52 @@ pub struct ChatSettings {
 }
 
 impl ChatSettings {
-    /// Effective `FilePolicy` sent to a Chat Worker.
+    /// Effective `FilePolicy` sent to a Chat Worker for the given live tool set.
     ///
     /// `reads` always uses `self.file_policy.reads` because read tools are
-    /// always enabled. `writes` and `shell` ALWAYS use the configured tier,
-    /// whatever `allow_file_edits` / `allow_shell` say. The invariant:
-    /// **a disabled verb is off the session's tool allowlist, so a confined
-    /// value on its axis is inert at start — and relaxing it is a widening on
-    /// push.** A disabled verb never reaches the engine's pre-dispatch
-    /// permission gate, precisely because it is not in `enabled_tools`, so
-    /// there is nothing to prompt (or hang in tests) for at start. But
-    /// `send_config_update` carries no `enabled_tools` field: a Worker started
-    /// while `allow_shell` was on still holds `bash` after the toggle is
-    /// switched off, and this value IS pushed to that live Worker. Returning
-    /// `Allow` for a disabled verb would therefore leave the tool in hand while
-    /// its axis silently becomes unrestricted — a live privilege widening.
-    pub fn effective_file_policy(&self) -> FilePolicy {
+    /// always enabled. For `writes` and `shell`, `fulcrum-harness` evaluates the
+    /// pre-dispatch `FilePolicy` gate BEFORE `is_tool_enabled`, so a confined
+    /// tier (`Ask` / `Sandboxed`) on a verb the Worker does NOT advertise would
+    /// block waiting on a permission prompt (or hang in tests) for a disabled
+    /// tool. Passing `AccessPolicy::Allow` for any inactive verb lets
+    /// `is_tool_enabled` reject it immediately without prompting.
+    ///
+    /// * When `enabled_tools` is `None` (no live Worker allowlist supplied),
+    ///   activity follows `self.allow_file_edits` / `self.allow_shell`.
+    /// * When `enabled_tools` is `Some(tools)` (at start/resume, or when pushing
+    ///   a config update to a live Worker whose `enabled_tools` are fixed for
+    ///   its lifetime), activity follows whether the Worker actually holds
+    ///   `write`/`edit` or `bash`. That prevents BOTH hazards: a Worker without
+    ///   `bash` never hangs on a permission prompt, and a Worker started WITH
+    ///   `bash` never widens to `Allow` when `allow_shell` is toggled off
+    ///   mid-session.
+    pub fn effective_file_policy_for_tools(&self, enabled_tools: Option<&[String]>) -> FilePolicy {
+        let (writes_active, shell_active) = match enabled_tools {
+            Some(tools) => (
+                tools.iter().any(|t| t == "write" || t == "edit"),
+                tools.iter().any(|t| t == "bash"),
+            ),
+            None => (self.allow_file_edits, self.allow_shell),
+        };
         FilePolicy {
             reads: self.file_policy.reads,
-            writes: self.file_policy.writes,
-            shell: self.file_policy.shell,
+            writes: if writes_active {
+                self.file_policy.writes
+            } else {
+                AccessPolicy::Allow
+            },
+            shell: if shell_active {
+                self.file_policy.shell
+            } else {
+                AccessPolicy::Allow
+            },
             rules: Vec::new(),
         }
+    }
+
+    /// Effective `FilePolicy` derived solely from this `ChatSettings` snapshot.
+    pub fn effective_file_policy(&self) -> FilePolicy {
+        self.effective_file_policy_for_tools(None)
     }
 }
 
@@ -970,5 +994,64 @@ mod tests {
         );
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ordered);
+    }
+
+    #[test]
+    fn chat_effective_file_policy_gates_writes_and_shell_on_active_tools() {
+        let disabled = ChatSettings::default();
+        assert_eq!(
+            disabled.effective_file_policy(),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Allow,
+                shell: AccessPolicy::Allow,
+                rules: Vec::new(),
+            }
+        );
+
+        let enabled = ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        };
+        assert_eq!(
+            enabled.effective_file_policy(),
+            FilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
+
+        // Live worker allowlist overrides the settings toggles: a worker holding
+        // `write` + `bash` keeps its confined axes even when toggles are off,
+        // while a worker holding only `read` stays `Allow` on writes/shell even
+        // when toggles are turned on.
+        let with_tools = vec!["read".to_string(), "write".to_string(), "bash".to_string()];
+        assert_eq!(
+            disabled.effective_file_policy_for_tools(Some(&with_tools)),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
+        let read_only = vec!["read".to_string()];
+        assert_eq!(
+            enabled.effective_file_policy_for_tools(Some(&read_only)),
+            FilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Allow,
+                shell: AccessPolicy::Allow,
+                rules: Vec::new(),
+            }
+        );
     }
 }

@@ -11,7 +11,6 @@ import {
 } from "../lib/tauri";
 import {
   fetchThreadPage,
-  listIsCurrent,
   listTokenOf,
   loadedRangeLimit,
   threadPageState,
@@ -280,12 +279,156 @@ export interface OptimisticMutationStoreState extends MailOptimisticSnapshot {
   loading: boolean;
   error: string | null;
   actionNotice: MailActionNotice | null;
+  /**
+   * Read by `markThreadReadOnView`. The real store carries it (`mail.ts`), and
+   * this interface is the slice both that helper and `executeOptimisticMutation`
+   * are handed, so the helper's `settings?.markReadOnView` read has to be
+   * expressible here — a `MailSettings` field is deliberately NOT added to
+   * `MailSettings` itself, which several test files hand-write in full.
+   */
+  settings: MailSettings | null;
+}
+
+/**
+ * Install a freshly loaded thread as the open one, honouring `markReadOnView`.
+ *
+ * THE INVARIANT: a conversation the reading pane has just DISPLAYED has been
+ * viewed. Two paths display one: `selectThread`, and the optimistic mutation that
+ * removes the open thread and shows its neighbour in the same tick. The mark-read
+ * rule used to live only in the first, so the second — a thread the user is
+ * looking at — stayed unread: bold in the list, its mailbox badge never clearing,
+ * and unread again after the next sync reconciled the provider, which had never
+ * been told. That is why this lives here rather than in either call site: a rule
+ * about what "viewed" means has to be stated once for every path that views.
+ *
+ * The server write is fire-and-forget with a swallowing `catch`, exactly as
+ * `selectThread` has always done it. Marking read is a courtesy to the provider,
+ * not a user-visible action with an undo: the local state is already correct, a
+ * failed write is reconciled by the next sync, and surfacing an error banner for
+ * it would report a failure the user cannot see or act on.
+ */
+export function markThreadReadOnView(
+  get: () => OptimisticMutationStoreState,
+  set: (patch: Partial<OptimisticMutationStoreState>) => void,
+  accountId: string,
+  threadId: string,
+  detail: MailThreadDetail | null,
+): void {
+  const markReadOnView = get().settings?.markReadOnView ?? true;
+  const unreadIds =
+    markReadOnView && detail
+      ? detail.messages.filter((m) => !m.isSeen && !m.isDraft).map((m) => m.id)
+      : [];
+  if (!detail || unreadIds.length === 0) {
+    set({ activeThread: detail });
+    return;
+  }
+  const cur = get();
+  const patch = applyOptimisticMutation(
+    {
+      threads: cur.threads,
+      searchResults: cur.searchResults,
+      mailboxes: cur.mailboxes,
+      activeMailboxId: cur.activeMailboxId,
+      activeThreadId: threadId,
+      activeThread: detail,
+    },
+    threadId,
+    { kind: "markSeen", seen: true },
+  );
+  set({
+    threads: patch.threads,
+    searchResults: patch.searchResults,
+    mailboxes: patch.mailboxes,
+    activeThread: patch.activeThread,
+  });
+  void mailMutateMessages(accountId, unreadIds, {
+    kind: "markSeen",
+    seen: true,
+  }).catch(() => {
+    // Best-effort server sync for mark-read-on-view; next sync reconciles.
+  });
+}
+
+interface PendingOptimisticOp {
+  opId: number;
+  targetThreadId: string | null;
+  mutation: MailMutation;
+}
+
+interface ViewBaseSnapshot {
+  threads: MailThreadSummary[];
+  searchResults: MailThreadSummary[] | null;
+  mailboxes: Mailbox[];
+  activeMailboxId: string | null;
+}
+
+interface ViewPendingState {
+  base: ViewBaseSnapshot;
+  ops: PendingOptimisticOp[];
+  hadSuccess: boolean;
+  lastOptimisticVersion: number;
+  pendingMarkReadThreadId: string | null;
+}
+
+let nextOpId = 1;
+const pendingByView = new Map<string, ViewPendingState>();
+
+/**
+ * Clear module-scoped optimistic mutation bookkeeping between tests.
+ * Called from `resetStores()` so in-flight ledgers never leak across cases.
+ */
+export function resetMailOptimisticState(): void {
+  pendingByView.clear();
+  nextOpId = 1;
+  nextNoticeId = 1;
+}
+
+function viewKeyOf(
+  accountId: string | null,
+  mailboxId: string | null,
+  smartFilter: MailSmartFilter,
+): string {
+  return `${accountId ?? ""}\0${mailboxId ?? ""}\0${smartFilter}`;
+}
+
+function replayPendingOps(
+  base: ViewBaseSnapshot,
+  ops: readonly PendingOptimisticOp[],
+  activeThreadId: string | null,
+  activeThread: MailThreadDetail | null,
+): MailOptimisticSnapshot {
+  let acc: MailOptimisticSnapshot = {
+    threads: base.threads,
+    searchResults: base.searchResults,
+    mailboxes: base.mailboxes,
+    activeThreadId,
+    activeThread,
+  };
+  for (const op of ops) {
+    const next = applyOptimisticMutation(
+      { ...acc, activeMailboxId: base.activeMailboxId },
+      op.targetThreadId,
+      op.mutation,
+    );
+    acc = {
+      threads: next.threads,
+      searchResults: next.searchResults,
+      mailboxes: next.mailboxes,
+      activeThreadId: next.activeThreadId,
+      activeThread: next.activeThread,
+    };
+  }
+  return acc;
 }
 
 /**
  * Shared optimistic mutation executor for `mutateSelected` and `mutateThread`:
- * applies the optimistic patch synchronously, resolves email ids if needed,
- * sends the provider mutation, reconciles the loaded range, and rolls back on error.
+ * applies the optimistic patch synchronously, tracks overlapping in-flight ops
+ * per view (`accountId` + `mailboxId` + `smartFilter`), resolves email ids if
+ * needed, sends the provider mutation, reconciles the loaded range once the
+ * view's pending queue drains, and replays only surviving ops on rollback
+ * without overwriting an unrelated thread selection the user navigated to.
  */
 export async function executeOptimisticMutation(
   get: () => OptimisticMutationStoreState,
@@ -300,15 +443,51 @@ export async function executeOptimisticMutation(
   const { activeAccountId } = state;
   if (!activeAccountId) return;
 
-  const snapshot: MailOptimisticSnapshot = {
-    threads: state.threads,
-    searchResults: state.searchResults,
-    mailboxes: state.mailboxes,
-    activeThreadId: state.activeThreadId,
-    activeThread: state.activeThread,
+  const vKey = viewKeyOf(
+    activeAccountId,
+    state.activeMailboxId,
+    state.smartFilter,
+  );
+  const nextVersion = state.listVersion + 1;
+  const existing = pendingByView.get(vKey);
+  let entry: ViewPendingState;
+  if (existing && existing.lastOptimisticVersion === state.listVersion) {
+    entry = existing;
+    entry.lastOptimisticVersion = nextVersion;
+  } else {
+    entry = {
+      base: {
+        threads: state.threads,
+        searchResults: state.searchResults,
+        mailboxes: state.mailboxes,
+        activeMailboxId: state.activeMailboxId,
+      },
+      ops: [],
+      hadSuccess: false,
+      lastOptimisticVersion: nextVersion,
+      pendingMarkReadThreadId: null,
+    };
+    pendingByView.set(vKey, entry);
+  }
+
+  const op: PendingOptimisticOp = {
+    opId: nextOpId++,
+    targetThreadId: params.targetThreadId,
+    mutation: params.mutation,
   };
+  entry.ops.push(op);
+
+  const preOpActiveThreadId = state.activeThreadId;
+  const preOpActiveThread = state.activeThread;
   const patch = applyOptimisticMutation(
-    { ...snapshot, activeMailboxId: state.activeMailboxId },
+    {
+      threads: state.threads,
+      searchResults: state.searchResults,
+      mailboxes: state.mailboxes,
+      activeThreadId: state.activeThreadId,
+      activeThread: state.activeThread,
+      activeMailboxId: state.activeMailboxId,
+    },
     params.targetThreadId,
     params.mutation,
   );
@@ -318,7 +497,7 @@ export async function executeOptimisticMutation(
   set({
     error: null,
     loading: false,
-    listVersion: state.listVersion + 1,
+    listVersion: nextVersion,
     threads: patch.threads,
     searchResults: patch.searchResults,
     mailboxes: patch.mailboxes,
@@ -329,13 +508,26 @@ export async function executeOptimisticMutation(
 
   const token = listTokenOf(get());
   const limit = loadedRangeLimit(get().threadOffset);
-  try {
-    const emailIds = await params.resolveEmailIds(activeAccountId);
-    if (emailIds.length === 0) {
-      if (listIsCurrent(token, get())) set({ ...snapshot });
-      return;
-    }
-    await mailMutateMessages(activeAccountId, emailIds, params.mutation);
+
+  const viewMatchesEntry = (cur: OptimisticMutationStoreState): boolean =>
+    pendingByView.get(vKey) === entry &&
+    cur.activeAccountId === activeAccountId &&
+    cur.activeMailboxId === token.mailboxId &&
+    cur.smartFilter === token.smartFilter &&
+    cur.listVersion === entry.lastOptimisticVersion;
+
+  const reconcileViewFromServer = async (
+    reconcileVersion: number,
+    markReadThreadId: string | null,
+  ): Promise<void> => {
+    const atStart = get();
+    const sameViewAtStart =
+      atStart.activeAccountId === activeAccountId &&
+      atStart.activeMailboxId === token.mailboxId &&
+      atStart.smartFilter === token.smartFilter &&
+      atStart.listVersion === reconcileVersion;
+    const targetActiveId = sameViewAtStart ? atStart.activeThreadId : null;
+
     const [mailboxes, threads, refreshedThread] = await Promise.all([
       mailListMailboxes(activeAccountId),
       fetchThreadPage(
@@ -345,32 +537,154 @@ export async function executeOptimisticMutation(
         0,
         limit,
       ),
-      expectedActiveThreadId
-        ? mailGetThread(activeAccountId, expectedActiveThreadId)
+      targetActiveId
+        ? mailGetThread(activeAccountId, targetActiveId)
         : Promise.resolve(null),
     ]);
+    const cur = get();
     if (
-      !listIsCurrent(token, get()) ||
-      get().activeThreadId !== expectedActiveThreadId
+      cur.activeAccountId !== activeAccountId ||
+      cur.activeMailboxId !== token.mailboxId ||
+      cur.smartFilter !== token.smartFilter ||
+      cur.listVersion !== reconcileVersion
     ) {
       return;
     }
+    const activeUnchanged = cur.activeThreadId === targetActiveId;
     set({
       mailboxes,
       threads,
       ...threadPageState(threads, 0, limit),
-      ...(expectedActiveThreadId ? { activeThread: refreshedThread } : {}),
+      ...(activeUnchanged && targetActiveId
+        ? { activeThread: refreshedThread }
+        : {}),
     });
-  } catch (err) {
-    if (listIsCurrent(token, get())) {
-      set({
-        ...snapshot,
-        actionNotice:
-          get().actionNotice?.id === notice.id ? null : get().actionNotice,
-        error: describeIpcError(err),
-      });
-    } else {
-      set({ error: describeIpcError(err) });
+    // Only apply `markReadOnView` when an optimistic mutation removed the
+    // previously active thread and revealed a replacement neighbour. Leaving
+    // this ungated would immediately re-mark a thread read after the user
+    // explicitly clicked "Mark unread" (`markSeen: false`).
+    if (
+      activeUnchanged &&
+      markReadThreadId &&
+      targetActiveId === markReadThreadId &&
+      refreshedThread
+    ) {
+      markThreadReadOnView(
+        get,
+        set,
+        activeAccountId,
+        targetActiveId,
+        refreshedThread,
+      );
     }
+  };
+
+  const rollbackOp = async (errorMessage: string | null): Promise<void> => {
+    const idx = entry.ops.findIndex((item) => item.opId === op.opId);
+    if (idx >= 0) entry.ops.splice(idx, 1);
+
+    const cur = get();
+    if (!viewMatchesEntry(cur)) {
+      if (entry.ops.length === 0 && pendingByView.get(vKey) === entry) {
+        pendingByView.delete(vKey);
+      }
+      if (errorMessage !== null) {
+        set({ error: errorMessage });
+      }
+      return;
+    }
+
+    // Preserve the user's current selection if they navigated elsewhere while
+    // this mutation was in flight; restore the pre-op selection only when they
+    // are still sitting on the selection this failed op produced.
+    const sameSelection = cur.activeThreadId === expectedActiveThreadId;
+    const seedActiveId = sameSelection
+      ? preOpActiveThreadId
+      : cur.activeThreadId;
+    const seedActiveThread = sameSelection
+      ? preOpActiveThread
+      : cur.activeThread;
+
+    const rebuilt = replayPendingOps(
+      entry.base,
+      entry.ops,
+      seedActiveId,
+      seedActiveThread,
+    );
+    set({
+      ...rebuilt,
+      ...(errorMessage !== null
+        ? {
+            actionNotice:
+              cur.actionNotice?.id === notice.id ? null : cur.actionNotice,
+            error: errorMessage,
+          }
+        : {}),
+    });
+
+    if (entry.ops.length === 0) {
+      const shouldReconcile = entry.hadSuccess;
+      const reconcileVersion = entry.lastOptimisticVersion;
+      const markReadTarget = entry.pendingMarkReadThreadId;
+      pendingByView.delete(vKey);
+      if (shouldReconcile) {
+        try {
+          await reconcileViewFromServer(reconcileVersion, markReadTarget);
+        } catch {
+          // Preserve the rollback error already surfaced above; next sync reconciles.
+        }
+      }
+    }
+  };
+
+  try {
+    const emailIds = await params.resolveEmailIds(activeAccountId);
+    if (emailIds.length === 0) {
+      await rollbackOp(null);
+      return;
+    }
+    await mailMutateMessages(activeAccountId, emailIds, params.mutation);
+  } catch (err) {
+    await rollbackOp(describeIpcError(err));
+    return;
+  }
+
+  // Mutation succeeded on the server: remove from pending queue and fold into
+  // the view's base snapshot so any sibling rollback keeps this committed change.
+  const idx = entry.ops.findIndex((item) => item.opId === op.opId);
+  if (idx >= 0) entry.ops.splice(idx, 1);
+  entry.hadSuccess = true;
+  if (patch.removedActive && expectedActiveThreadId) {
+    entry.pendingMarkReadThreadId = expectedActiveThreadId;
+  }
+  const folded = applyOptimisticMutation(
+    {
+      ...entry.base,
+      activeThreadId: null,
+      activeThread: null,
+    },
+    op.targetThreadId,
+    op.mutation,
+  );
+  entry.base = {
+    threads: folded.threads,
+    searchResults: folded.searchResults,
+    mailboxes: folded.mailboxes,
+    activeMailboxId: entry.base.activeMailboxId,
+  };
+
+  if (entry.ops.length > 0) {
+    return;
+  }
+
+  const reconcileVersion = entry.lastOptimisticVersion;
+  const markReadTarget = entry.pendingMarkReadThreadId;
+  if (pendingByView.get(vKey) === entry) {
+    pendingByView.delete(vKey);
+  }
+  try {
+    await reconcileViewFromServer(reconcileVersion, markReadTarget);
+  } catch (err) {
+    set({ error: describeIpcError(err) });
   }
 }

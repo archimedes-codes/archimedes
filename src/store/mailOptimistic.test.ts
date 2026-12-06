@@ -1,7 +1,34 @@
-import { describe, expect, it } from "vitest";
-import type { MailThreadDetail, MailThreadSummary, Mailbox } from "../lib/tauri";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  MailMessage,
+  MailThreadDetail,
+  MailThreadSummary,
+  Mailbox,
+} from "../lib/tauri";
+
+vi.mock("@/lib/tauri", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
+  return {
+    ...actual,
+    mailListThreads: vi.fn(),
+    mailGetThread: vi.fn(),
+    mailListMailboxes: vi.fn(),
+    mailMutateMessages: vi.fn(),
+  };
+});
+
+import {
+  mailGetThread,
+  mailListMailboxes,
+  mailListThreads,
+  mailMutateMessages,
+} from "../lib/tauri";
+import { resetStores } from "../test/resetStores";
+import { useMail } from "./mail";
 import {
   applyOptimisticMutation,
+  defaultMailSettings,
   normalizeDomain,
   senderDomainOf,
 } from "./mailOptimistic";
@@ -138,5 +165,347 @@ describe("mailOptimistic", () => {
     expect(read.threads[0]!.unreadCount).toBe(0);
     expect(read.mailboxes[0]!.unreadThreads).toBe(0);
     expect(read.noticeMessage).toBe("Marked as read");
+  });
+});
+
+/**
+ * A promise plus a handle to settle it from the test, so a case can hold an IPC
+ * call open while it moves the selection underneath it — the shape of the
+ * rollback bug pinned below. The `let resolve: ((v: T) => void) | null` form does
+ * not compile under `tsc` (an assignment inside the executor contributes nothing
+ * to narrowing); a mutable handle object sidesteps that entirely.
+ */
+function deferred<T>() {
+  const handle = { resolve: (_value: T): void => {}, reject: (_e: unknown): void => {} };
+  const promise = new Promise<T>((resolve, reject) => {
+    handle.resolve = resolve;
+    handle.reject = reject;
+  });
+  return { promise, handle };
+}
+
+/** Let every queued microtask run, so an in-flight mutation resumes past its await. */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
+}
+
+function makeMessage(over: Partial<MailMessage> = {}): MailMessage {
+  return {
+    id: "m1",
+    accountId: "acc_1",
+    threadId: "t1",
+    mailboxIds: ["mb_inbox"],
+    from: [{ name: "Carol", email: "carol@example.com" }],
+    to: [{ name: "Alice", email: "alice@fastmail.com" }],
+    cc: [],
+    bcc: [],
+    replyTo: [],
+    subject: "Subject",
+    receivedAt: 1_700_000_000_000,
+    sentAt: 1_700_000_000_000,
+    preview: "Snippet",
+    textBody: "Snippet",
+    htmlBodySanitized: null,
+    hasRemoteImages: false,
+    isSeen: false,
+    isFlagged: false,
+    isDraft: false,
+    smartCategory: "people",
+    authResults: null,
+    listUnsubscribe: null,
+    messageId: null,
+    inReplyTo: [],
+    references: [],
+    attachments: [],
+    ...over,
+  };
+}
+
+function detail(id: string, messageOver: Partial<MailMessage> = {}): MailThreadDetail {
+  const summary = thread(id);
+  return { summary, messages: [makeMessage({ id: `m_${id}`, threadId: id, ...messageOver })] };
+}
+
+/**
+ * `executeOptimisticMutation` is the shared engine behind `mutateSelected` and
+ * `mutateThread`, and it had NO test of its own — every case here drives it
+ * through the real store, because the defect lives in the interaction between the
+ * snapshot it takes and what the user does while the IPC call is open.
+ */
+describe("executeOptimisticMutation rollback", () => {
+  const T1 = thread("t1", { unreadCount: 1 });
+  const T2 = thread("t2", { unreadCount: 1 });
+  const T9 = thread("t9", { unreadCount: 1 });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    vi.mocked(mailListThreads).mockResolvedValue([T1, T2, T9]);
+    vi.mocked(mailListMailboxes).mockResolvedValue([INBOX]);
+    // Keyed by id, so `selectThread("t9")` and the replacement-thread fetch each
+    // get a detail whose own summary names the thread it stands for.
+    vi.mocked(mailGetThread).mockImplementation(async (_accountId, threadId) =>
+      detail(threadId),
+    );
+    vi.mocked(mailMutateMessages).mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [
+        {
+          id: "acc_1",
+          provider: "fastmailJmap",
+          authKind: "oauth",
+          email: "alice@fastmail.com",
+          displayName: "Alice",
+          jmapAccountId: "u1",
+          status: "idle",
+          lastError: null,
+          lastSyncedAt: 1_700_000_000_000,
+          credentialBackend: "keyring",
+        },
+      ],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      mailboxes: [INBOX],
+      threads: [T1, T2, T9],
+      threadOffset: 3,
+      settings: defaultMailSettings(),
+      activeThreadId: "t1",
+      activeThread: detail("t1"),
+    });
+  });
+
+  it("does not yank the reader back to the old selection when a late failure rolls back", async () => {
+    // THE BUG. The `catch` restored the whole snapshot, `activeThreadId` and
+    // `activeThread` included. `selectThread` changes the selection WITHOUT
+    // bumping `listVersion`, so `listIsCurrent` still answered "current" after the
+    // user navigated, and a mutation that failed ten seconds late silently dragged
+    // the reader back onto the thread they had already left — undoing a click the
+    // user had already acted on. The list half must still roll back; the SELECTION
+    // half must not.
+    const gate = deferred<void>();
+    vi.mocked(mailMutateMessages).mockImplementation(async () => {
+      await gate.promise;
+      throw new Error("provider offline");
+    });
+
+    const inflight = useMail.getState().mutateThread(T1, { kind: "archive" });
+    await flush();
+    // The optimistic patch has landed: t1 is gone and selection advanced to t2.
+    expect(useMail.getState().activeThreadId).toBe("t2");
+
+    // The user navigates elsewhere while the call is still open.
+    await useMail.getState().selectThread("t9");
+    expect(useMail.getState().activeThreadId).toBe("t9");
+
+    gate.handle.resolve(undefined);
+    await inflight;
+
+    expect(useMail.getState().activeThreadId).toBe("t9");
+    expect(useMail.getState().activeThread?.summary.id).toBe("t9");
+    // The failure is still surfaced, and the list half still rolls back.
+    expect(useMail.getState().error).toContain("provider offline");
+    expect(useMail.getState().threads.map((t) => t.id)).toContain("t1");
+    expect(useMail.getState().actionNotice).toBeNull();
+  });
+
+  it("still rolls the list half back when the user never moved", async () => {
+    vi.mocked(mailMutateMessages).mockRejectedValue(new Error("provider offline"));
+
+    await useMail.getState().mutateThread(T1, { kind: "setFlagged", flagged: true });
+
+    expect(useMail.getState().threads.find((t) => t.id === "t1")?.isFlagged).toBe(
+      false,
+    );
+    expect(useMail.getState().activeThreadId).toBe("t1");
+    expect(useMail.getState().error).toContain("provider offline");
+    expect(useMail.getState().actionNotice).toBeNull();
+  });
+
+  it("marks the replacement conversation read when markReadOnView is on", async () => {
+    // Archiving the open thread displays its NEIGHBOUR, and the reading pane shows
+    // it — so it is "viewed" exactly as much as one reached through `selectThread`.
+    // `markReadOnView` lived only in `selectThread`, so this path showed an unread
+    // conversation and left it unread (bold in the list, badge never clearing).
+    vi.mocked(mailGetThread).mockResolvedValue(detail("t2"));
+
+    await useMail.getState().mutateThread(T1, { kind: "archive" });
+
+    expect(mailGetThread).toHaveBeenCalledWith("acc_1", "t2");
+    expect(mailMutateMessages).toHaveBeenCalledWith("acc_1", ["m_t2"], {
+      kind: "markSeen",
+      seen: true,
+    });
+    expect(useMail.getState().activeThread?.summary.unreadCount).toBe(0);
+    expect(useMail.getState().activeThread?.messages[0]?.isSeen).toBe(true);
+    expect(useMail.getState().error).toBeNull();
+  });
+
+  it("leaves the replacement conversation unread when markReadOnView is off", async () => {
+    useMail.setState({
+      settings: { ...defaultMailSettings(), markReadOnView: false },
+    });
+    vi.mocked(mailGetThread).mockResolvedValue(detail("t2"));
+
+    await useMail.getState().mutateThread(T1, { kind: "archive" });
+
+    expect(mailGetThread).toHaveBeenCalledWith("acc_1", "t2");
+    // The archive itself still goes to the provider; only the mark-read is skipped.
+    expect(mailMutateMessages).toHaveBeenCalledWith("acc_1", ["m_t1"], {
+      kind: "archive",
+    });
+    expect(mailMutateMessages).not.toHaveBeenCalledWith("acc_1", ["m_t2"], {
+      kind: "markSeen",
+      seen: true,
+    });
+    expect(useMail.getState().activeThread).toEqual(detail("t2"));
+  });
+
+  it("keeps the active thread unread when marking it unread with markReadOnView on", async () => {
+    const readT1 = thread("t1", { unreadCount: 0 });
+    const readDetail1: MailThreadDetail = {
+      summary: readT1,
+      messages: [makeMessage({ id: "m_t1", threadId: "t1", isSeen: true })],
+    };
+    const unreadDetail1: MailThreadDetail = {
+      summary: thread("t1", { unreadCount: 1 }),
+      messages: [makeMessage({ id: "m_t1", threadId: "t1", isSeen: false })],
+    };
+    useMail.setState({
+      threads: [readT1, T2, T9],
+      activeThreadId: "t1",
+      activeThread: readDetail1,
+      settings: { ...defaultMailSettings(), markReadOnView: true },
+    });
+    vi.mocked(mailListThreads).mockResolvedValue([T1, T2, T9]);
+    vi.mocked(mailGetThread).mockResolvedValue(unreadDetail1);
+
+    await useMail.getState().mutateSelected(["m_t1"], {
+      kind: "markSeen",
+      seen: false,
+    });
+
+    expect(mailMutateMessages).toHaveBeenCalledTimes(1);
+    expect(mailMutateMessages).toHaveBeenCalledWith("acc_1", ["m_t1"], {
+      kind: "markSeen",
+      seen: false,
+    });
+    expect(mailMutateMessages).not.toHaveBeenCalledWith("acc_1", ["m_t1"], {
+      kind: "markSeen",
+      seen: true,
+    });
+    expect(useMail.getState().activeThread?.summary.unreadCount).toBe(1);
+    expect(useMail.getState().activeThread?.messages[0]?.isSeen).toBe(false);
+  });
+
+  it("rolls back only the failed op when overlapping mutations run and the sibling succeeds", async () => {
+    const gateA = deferred<void>();
+    const gateB = deferred<void>();
+    vi.mocked(mailMutateMessages).mockImplementation(async (_acc, ids) => {
+      if (ids.includes("m_t1")) {
+        await gateA.promise;
+        throw new Error("archive failed");
+      }
+      await gateB.promise;
+    });
+    const flaggedT2 = thread("t2", { unreadCount: 1, isFlagged: true });
+    vi.mocked(mailListThreads).mockResolvedValue([T1, flaggedT2, T9]);
+
+    const opA = useMail.getState().mutateThread(T1, { kind: "archive" });
+    const opB = useMail
+      .getState()
+      .mutateThread(T2, { kind: "setFlagged", flagged: true });
+    await flush();
+
+    // Both optimistic updates are visible while in flight.
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t2", "t9"]);
+    expect(useMail.getState().threads.find((t) => t.id === "t2")?.isFlagged).toBe(
+      true,
+    );
+
+    // A fails while B is still in flight: T1 comes back, B's star on T2 survives.
+    gateA.handle.resolve(undefined);
+    await opA;
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t1", "t2", "t9"]);
+    expect(useMail.getState().threads.find((t) => t.id === "t2")?.isFlagged).toBe(
+      true,
+    );
+    expect(useMail.getState().error).toContain("archive failed");
+
+    // B then succeeds and reconciles cleanly with the server.
+    gateB.handle.resolve(undefined);
+    await opB;
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t1", "t2", "t9"]);
+    expect(useMail.getState().threads.find((t) => t.id === "t2")?.isFlagged).toBe(
+      true,
+    );
+  });
+
+  it("rolls back both overlapping mutations cleanly when both fail", async () => {
+    const gateA = deferred<void>();
+    const gateB = deferred<void>();
+    vi.mocked(mailMutateMessages).mockImplementation(async (_acc, ids) => {
+      if (ids.includes("m_t1")) {
+        await gateA.promise;
+        throw new Error("archive failed");
+      }
+      await gateB.promise;
+      throw new Error("star failed");
+    });
+
+    const opA = useMail.getState().mutateThread(T1, { kind: "archive" });
+    const opB = useMail
+      .getState()
+      .mutateThread(T2, { kind: "setFlagged", flagged: true });
+    await flush();
+
+    gateA.handle.resolve(undefined);
+    await opA;
+    // After A fails, T1 is back while B's in-flight star remains.
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t1", "t2", "t9"]);
+    expect(useMail.getState().threads.find((t) => t.id === "t2")?.isFlagged).toBe(
+      true,
+    );
+
+    gateB.handle.resolve(undefined);
+    await opB;
+    // After B also fails, both changes are rolled back cleanly.
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t1", "t2", "t9"]);
+    expect(useMail.getState().threads.find((t) => t.id === "t2")?.isFlagged).toBe(
+      false,
+    );
+    expect(useMail.getState().error).toContain("star failed");
+  });
+
+  it("keeps a sibling op that succeeded first when an earlier overlapping op fails later", async () => {
+    const gateA = deferred<void>();
+    const gateB = deferred<void>();
+    vi.mocked(mailMutateMessages).mockImplementation(async (_acc, ids) => {
+      if (ids.includes("m_t1")) {
+        await gateA.promise;
+        throw new Error("archive failed");
+      }
+      await gateB.promise;
+    });
+    const flaggedT2 = thread("t2", { unreadCount: 1, isFlagged: true });
+    vi.mocked(mailListThreads).mockResolvedValue([T1, flaggedT2, T9]);
+
+    const opA = useMail.getState().mutateThread(T1, { kind: "archive" });
+    const opB = useMail
+      .getState()
+      .mutateThread(T2, { kind: "setFlagged", flagged: true });
+    await flush();
+
+    // B succeeds first while A is still in flight.
+    gateB.handle.resolve(undefined);
+    await opB;
+
+    // A then fails: T1 is restored, while B's committed star on T2 is preserved.
+    gateA.handle.resolve(undefined);
+    await opA;
+    expect(useMail.getState().threads.map((t) => t.id)).toEqual(["t1", "t2", "t9"]);
+    expect(useMail.getState().threads.find((t) => t.id === "t2")?.isFlagged).toBe(
+      true,
+    );
+    expect(useMail.getState().error).toContain("archive failed");
   });
 });

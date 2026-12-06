@@ -317,6 +317,15 @@ export default function MailThreadList() {
                   data-testid={`mail-thread-row-${thread.id}`}
                   onClick={() => void selectThread(thread.id)}
                   onKeyDown={(event) => {
+                    // Only keys the ROW itself received. The quick-action buttons
+                    // below live inside this element, and a key they receive
+                    // bubbles here too: `preventDefault()` on a Space keydown is
+                    // what cancels a button's activation, so an unconditional
+                    // handler here made every quick action unreachable by
+                    // keyboard — Space did nothing and Enter opened the row
+                    // instead of pressing the button. A focused child is not the
+                    // row being activated, so its keys are left alone.
+                    if (event.target !== event.currentTarget) return;
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       void selectThread(thread.id);

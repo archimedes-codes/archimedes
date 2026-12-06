@@ -110,4 +110,112 @@ describe("mailLinkSafety", () => {
       { text: ".", href: null },
     ]);
   });
+
+  /**
+   * FIX B (P2 SECURITY): full Mozilla Public Suffix List (ICANN + Private).
+   *
+   * Reducing hosts to their last two labels makes `a.github.io` and
+   * `b.github.io` look like one organisation, and `bank.co.at` / `attacker.co.at`
+   * or `foo.com.pl` / `bar.com.pl` likewise — turning "Matches sender" into a
+   * badge a phisher can obtain on any shared hoster or unlisted ccTLD.
+   */
+  it("resolves registrable domains across multi-label ccTLDs and private hosting suffixes", () => {
+    expect(rootDomainOf("bank.co.at")).toBe("bank.co.at");
+    expect(rootDomainOf("attacker.co.at")).toBe("attacker.co.at");
+    expect(rootDomainOf("foo.com.pl")).toBe("foo.com.pl");
+    expect(rootDomainOf("bar.com.pl")).toBe("bar.com.pl");
+    expect(rootDomainOf("a.github.io")).toBe("a.github.io");
+    expect(rootDomainOf("b.github.io")).toBe("b.github.io");
+    expect(rootDomainOf("sub.a.github.io")).toBe("a.github.io");
+    expect(rootDomainOf("app.fly.dev")).toBe("app.fly.dev");
+    expect(rootDomainOf("evil.pages.dev")).toBe("evil.pages.dev");
+    expect(rootDomainOf("deploy.s3.amazonaws.com")).toBe(
+      "deploy.s3.amazonaws.com",
+    );
+    // A host sitting directly ON a public suffix has no registrable owner.
+    expect(rootDomainOf("github.io")).toBeNull();
+    expect(rootDomainOf("co.at")).toBeNull();
+  });
+
+  it("does not call sibling tenants on shared hosting or multi-label ccTLDs a sender match", () => {
+    const coTenant = inspectEmailLink(
+      "https://b.github.io/deploy",
+      "Deploy the app",
+      "a.github.io",
+    );
+    expect(coTenant.matchesSender).toBe(false);
+    expect(coTenant.warnings).toEqual([]);
+
+    const coTenantCctld = inspectEmailLink(
+      "https://attacker.co.at/verify",
+      "Verify account",
+      "bank.co.at",
+    );
+    expect(coTenantCctld.matchesSender).toBe(false);
+
+    const coTenantPl = inspectEmailLink(
+      "https://bar.com.pl/login",
+      "Sign in",
+      "foo.com.pl",
+    );
+    expect(coTenantPl.matchesSender).toBe(false);
+  });
+
+  it("flags label_domain_mismatch for deceptive links targeting shared hosting or bare suffixes", () => {
+    const paypalToGithubPages = inspectEmailLink(
+      "https://phisher.github.io/login",
+      "https://paypal.com/signin",
+      "paypal.com",
+    );
+    expect(paypalToGithubPages.matchesSender).toBe(false);
+    expect(paypalToGithubPages.warnings.map((w) => w.kind)).toContain(
+      "label_domain_mismatch",
+    );
+
+    const siblingGithubPages = inspectEmailLink(
+      "https://evil.github.io/login",
+      "https://alice.github.io/docs",
+      "alice.github.io",
+    );
+    expect(siblingGithubPages.matchesSender).toBe(false);
+    expect(siblingGithubPages.warnings.map((w) => w.kind)).toContain(
+      "label_domain_mismatch",
+    );
+
+    // Even when the destination is a bare public suffix (`rootDomainOf === null`),
+    // mismatch detection falls back to normalized host comparison instead of skipping.
+    const paypalToBareSuffix = inspectEmailLink(
+      "https://github.io/login",
+      "https://paypal.com/signin",
+      "paypal.com",
+    );
+    expect(paypalToBareSuffix.warnings.map((w) => w.kind)).toContain(
+      "label_domain_mismatch",
+    );
+  });
+
+  it("still matches a genuine sub-domain or the sender's own host", () => {
+    expect(
+      inspectEmailLink(
+        "https://secure.example.org/pay",
+        "Pay the invoice",
+        "example.org",
+      ).matchesSender,
+    ).toBe(true);
+    // The tenant's OWN host (and its subdomains) still match even under a shared suffix.
+    expect(
+      inspectEmailLink(
+        "https://a.github.io/settings",
+        "Open settings",
+        "a.github.io",
+      ).matchesSender,
+    ).toBe(true);
+    expect(
+      inspectEmailLink(
+        "https://docs.a.github.io/guide",
+        "Read docs",
+        "a.github.io",
+      ).matchesSender,
+    ).toBe(true);
+  });
 });

@@ -300,15 +300,17 @@ impl SessionManager {
             SessionError::Io("a Chat session requires an attached database".to_string())
         })?;
         let settings = load_settings(&self.config_dir);
+        let enabled_tools =
+            effective_chat_session_tools_for(&settings.enabled_tools, &settings.chat);
+        let file_policy = settings
+            .chat
+            .effective_file_policy_for_tools(Some(&enabled_tools));
         let overrides = SessionStartOverrides {
             system_prompt: Some(build_chat_system_prompt_for(&settings.chat)),
-            enabled_tools: Some(effective_chat_session_tools_for(
-                &settings.enabled_tools,
-                &settings.chat,
-            )),
+            enabled_tools: Some(enabled_tools),
             subagent_enabled: settings.chat.allow_subagents,
             skip_upsert_space: true,
-            file_policy: Some(settings.chat.effective_file_policy()),
+            file_policy: Some(file_policy),
             default_model: settings.chat.default_model.clone(),
             default_thinking_level: settings.chat.default_thinking_level.clone(),
             mcp_enabled: settings.chat.allow_mcp,
@@ -367,18 +369,20 @@ impl SessionManager {
             })?;
         let workspace = Self::prepare_chat_workspace(app_data).await?;
         let settings = load_settings(&self.config_dir);
+        let enabled_tools =
+            effective_chat_session_tools_for(&settings.enabled_tools, &settings.chat);
+        let file_policy = settings
+            .chat
+            .effective_file_policy_for_tools(Some(&enabled_tools));
         let overrides = SessionStartOverrides {
             // The transcript carries the system prompt (seq 0), so a resume must
             // NOT re-send one — `resume_task_assistant_session` is the same.
             system_prompt: None,
-            enabled_tools: Some(effective_chat_session_tools_for(
-                &settings.enabled_tools,
-                &settings.chat,
-            )),
+            enabled_tools: Some(enabled_tools),
             subagent_enabled: settings.chat.allow_subagents,
             skip_upsert_space: true,
             // The resume re-applies the Chat file policy from Settings → Chat.
-            file_policy: Some(settings.chat.effective_file_policy()),
+            file_policy: Some(file_policy),
             default_model: None,
             default_thinking_level: None,
             mcp_enabled: settings.chat.allow_mcp,
@@ -468,12 +472,18 @@ impl SessionManager {
     }
 
     pub(super) fn file_policy_for_push(
+        &self,
         session_id: &str,
         chat_ids: &HashSet<String>,
         settings: &Settings,
     ) -> FilePolicy {
         if chat_ids.contains(session_id) {
-            settings.chat.effective_file_policy()
+            let enabled_tools = self
+                .with_session(session_id, |s| s.enabled_tools.clone())
+                .flatten();
+            settings
+                .chat
+                .effective_file_policy_for_tools(enabled_tools.as_deref())
         } else {
             settings.file_policy.clone()
         }
@@ -789,13 +799,13 @@ mod tests {
         );
         assert_eq!(
             fresh_env.file_policy.writes,
-            AccessPolicy::Sandboxed,
-            "`writes` is the configured tier even with `allow_file_edits` false: a disabled verb is off the allowlist, so a confined axis is inert here and non-widening on push"
+            AccessPolicy::Allow,
+            "`writes` is `Allow` when `write`/`edit` are not enabled so `is_tool_enabled` rejects without hanging on a permission prompt"
         );
         assert_eq!(
             fresh_env.file_policy.shell,
-            AccessPolicy::Ask,
-            "`shell` is the configured tier even with `allow_shell` false: a disabled verb is off the allowlist, so a confined axis is inert here and non-widening on push"
+            AccessPolicy::Allow,
+            "`shell` is `Allow` when `bash` is not enabled so `is_tool_enabled` rejects without hanging on a permission prompt"
         );
 
         // WHY this test does NOT assert that `list_sessions(true)` excludes the id:
@@ -873,13 +883,13 @@ mod tests {
         );
         assert_eq!(
             resume_env.file_policy.writes,
-            AccessPolicy::Sandboxed,
-            "the resume re-applies `effective_file_policy()` writes"
+            AccessPolicy::Allow,
+            "the resume keeps `writes` at `Allow` while `write`/`edit` are disabled"
         );
         assert_eq!(
             resume_env.file_policy.shell,
-            AccessPolicy::Ask,
-            "the resume re-applies `effective_file_policy()` shell"
+            AccessPolicy::Allow,
+            "the resume keeps `shell` at `Allow` while `bash` is disabled"
         );
 
         let _ = env.manager.close_session(&info.session_id).await;

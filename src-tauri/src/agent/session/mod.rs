@@ -843,6 +843,11 @@ pub(crate) struct SessionState {
     /// frontend reads it via `stalled_info`). Retained for the process
     /// lifetime — see the `sessions` field's doc.
     stalled: Option<StalledInfo>,
+    /// The `enabled_tools` allowlist the live Worker was started/resumed with
+    /// (`None` = all tools). Fixed for the Worker's lifetime (`send_config_update`
+    /// carries no `enabled_tools`), so `push_config_update` consults it when
+    /// computing a live Chat session's effective `FilePolicy`.
+    pub(super) enabled_tools: Option<Vec<String>>,
 }
 impl SessionManager {
     /// The configured config directory (useful for tests and diagnostics).
@@ -1757,6 +1762,7 @@ impl SessionManager {
                 model: env.model.clone(),
                 thinking_level: env.thinking.clone(),
             });
+            row.enabled_tools = env.enabled_tools.clone();
             row.live = Some(LiveWorkerSession {
                 cwd: cwd.clone(),
                 close_kind: Arc::new(StdMutex::new(None)),

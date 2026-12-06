@@ -21,7 +21,25 @@
 //! programs a session launches; the scrub that strips AppImage vars lives in the
 //! engine crate and is not extended here.
 
+use std::sync::OnceLock;
+
 use crate::config::LinuxSettings;
+
+/// Env var names that [`apply_saved`] actually exported at startup (never any
+/// pre-existing user shell overrides). Read by `commands/update.rs` on in-app
+/// relaunch so reverting a Linux compat toggle in Settings takes effect cleanly.
+static APPLIED_VARS: OnceLock<Vec<&'static str>> = OnceLock::new();
+
+/// Env var names [`apply_saved`] set on this process, or `&[]` if none were set.
+pub fn applied_vars() -> &'static [&'static str] {
+    APPLIED_VARS.get().map(Vec::as_slice).unwrap_or(&[])
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn record_applied(slot: &OnceLock<Vec<&'static str>>, planned: &[(&'static str, &'static str)]) {
+    let names = planned.iter().map(|(name, _)| *name).collect();
+    let _ = slot.set(names);
+}
 
 /// The env vars to set, as `(name, value)`. PURE: `is_set` is the environment
 /// probe, so every rule above is testable without touching the real env.
@@ -71,9 +89,11 @@ pub fn apply_saved() {
     let Ok(doc) = serde_json::from_str::<Doc>(&raw) else {
         return;
     };
-    for (name, value) in plan(&doc.linux, &|k| std::env::var_os(k).is_some()) {
+    let planned = plan(&doc.linux, &|k| std::env::var_os(k).is_some());
+    for &(name, value) in &planned {
         std::env::set_var(name, value);
     }
+    record_applied(&APPLIED_VARS, &planned);
 }
 
 #[cfg(test)]
@@ -145,5 +165,20 @@ mod tests {
     #[test]
     fn unrecognised_values_mean_the_default() {
         assert!(plan(&linux("X11", "bogus", false), &none_set).is_empty());
+    }
+
+    #[test]
+    fn record_applied_captures_only_app_set_var_names_not_user_overrides() {
+        let slot: OnceLock<Vec<&'static str>> = OnceLock::new();
+        let set = |k: &str| k == "GDK_BACKEND";
+        let planned = plan(&linux("x11", "shm", true), &set);
+        record_applied(&slot, &planned);
+        assert_eq!(
+            slot.get().map(Vec::as_slice).unwrap_or(&[]),
+            &[
+                "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+                "WEBKIT_DISABLE_COMPOSITING_MODE",
+            ]
+        );
     }
 }

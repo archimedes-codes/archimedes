@@ -654,6 +654,7 @@ impl SessionManager {
                 row.live = None;
                 row.config_state = None;
                 row.naming = None;
+                row.enabled_tools = None;
             });
         } else {
             self.remove_session(session_id);
@@ -787,7 +788,7 @@ impl SessionManager {
                 // A row with no live Worker (already reaped) — skip.
                 continue;
             };
-            let policy = Self::file_policy_for_push(&id, &chat_ids, settings);
+            let policy = self.file_policy_for_push(&id, &chat_ids, settings);
             if handle
                 .send_config_update(
                     Some(policy.clone()),

@@ -1575,12 +1575,16 @@ describe("the scanner actually reads the tree", () => {
     // merge and these are what it reported. That is this pin's own rule — a census
     // computed from a clause rather than from the sweep is a green build asserting a
     // count nobody counted.
-    expect(mockers).toHaveLength(101);
+    // `src/store/mailOptimistic.test.ts` now mocks `@/lib/tauri` (spreading
+    // `vi.importActual`) to exercise `executeOptimisticMutation` rollback and
+    // overlapping-mutation behavior directly through `useMail`: 101 → 102
+    // mockers, 100 → 101 spreading `vi.importActual`.
+    expect(mockers).toHaveLength(102);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(100);
+    ).toBe(101);
   });
 });
 
