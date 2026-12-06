@@ -87,13 +87,23 @@ function userRow(
 /** A promise plus its resolver, so a test can hold a `loadHistory` open and
  *  observe the window while it is open.
  *
+ *  A named interface as well as a helper, because a test that queues several
+ *  deferreds needs to annotate a `Record` of them, and `Record<string,
+ *  deferred<T>>` is a type error ("'deferred' refers to a value, but is being
+ *  used as a type here") -- `tsc` catches it, `vitest` does not type-check.
+ *
  *  A helper rather than a bare `let release: Fn | null = null` assigned inside the
  *  executor: TypeScript narrows that `let` back to `never` at the call site,
  *  because it cannot see the assignment through the callback, and the call then
  *  fails `tsc` with "Type 'never' has no call signatures" (which `pnpm build`
  *  catches and `vitest` does not -- it does not type-check). The definite
  *  assignment here keeps the property typed as a function. */
-function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (v: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
   let resolve!: (v: T) => void;
   const promise = new Promise<T>((r) => {
     resolve = r;
@@ -562,6 +572,160 @@ describe("useChat", () => {
     expect(useChat.getState().resumedHistory.chat_a).toBeDefined();
     // Only A needed a read; B's durable page meant no round trip for it.
     expect(loadCalls).toBe(1);
+  });
+
+  it("two cold rail clicks: the LAST click wins, not the last to resolve", async () => {
+    // THE SAME DEFECT AS THE EVICTION RE-READ, ON THE PATH EVERY OLDER CHAT TAKES.
+    // A cold rail click re-attaches: `chat_resume_session` spawns a Worker and
+    // THEN `load_history` runs, and `activeSessionId` is written only after both.
+    // Two clicks therefore race, and the winner is whichever Worker spawns FASTER
+    // -- so clicking A and then B can land on A.
+    //
+    // A is the slow one here, which is the case that loses: B is what the person
+    // asked for last, and A is the stale request.
+    mockList.mockResolvedValueOnce([]);
+    const slowA = deferred<tauri.SessionInfo>();
+    const fastB = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation((id: string) =>
+      id === "chat_a" ? slowA.promise : fastB.promise,
+    );
+    const pages: Record<string, Deferred<tauri.HistoryPage>> = {
+      chat_a: deferred<tauri.HistoryPage>(),
+      chat_b: deferred<tauri.HistoryPage>(),
+    };
+    mockLoadHistory.mockImplementation((id: string) => pages[id].promise);
+
+    const readingA = useChat.getState().resumeSession("chat_a");
+    const readingB = useChat.getState().resumeSession("chat_b");
+
+    // B finishes FIRST (its Worker spawned fast), A second.
+    fastB.resolve(makeSessionInfo("chat_b"));
+    pages.chat_b.resolve({ rows: [], hasMore: false, todos: null });
+    await readingB;
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+
+    slowA.resolve(makeSessionInfo("chat_a"));
+    pages.chat_a.resolve({ rows: [], hasMore: false, todos: null });
+    await readingA;
+
+    // THE PIN: the older request must not steal the selection back.
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+    // But BOTH chats are genuinely attached -- two Workers really do exist now --
+    // and both pages are real data for their own keys, so neither is thrown away.
+    expect(useChat.getState().attachedSessionIds).toEqual(
+      expect.arrayContaining(["chat_a", "chat_b"]),
+    );
+    expect(useChat.getState().resumedHistory.chat_a).toBeDefined();
+    expect(useChat.getState().resumedHistory.chat_b).toBeDefined();
+  });
+
+  it("stays loading until EVERY overlapping resume settles", async () => {
+    // `loading` is one boolean for the whole tenant, so the first caller to
+    // settle must not unlock the composer while a second resume is still
+    // spawning. An early unlock lets a prompt through into a chat whose Worker
+    // is not up yet -- and when the selection has also not landed, that prompt
+    // mints a brand-new chat instead of resuming the one that was clicked.
+    mockList.mockResolvedValueOnce([]);
+    const slowA = deferred<tauri.SessionInfo>();
+    const fastB = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation((id: string) =>
+      id === "chat_a" ? slowA.promise : fastB.promise,
+    );
+    const pages: Record<string, Deferred<tauri.HistoryPage>> = {
+      chat_a: deferred<tauri.HistoryPage>(),
+      chat_b: deferred<tauri.HistoryPage>(),
+    };
+    mockLoadHistory.mockImplementation((id: string) => pages[id].promise);
+
+    const readingA = useChat.getState().resumeSession("chat_a");
+    const readingB = useChat.getState().resumeSession("chat_b");
+
+    fastB.resolve(makeSessionInfo("chat_b"));
+    pages.chat_b.resolve({ rows: [], hasMore: false, todos: null });
+    await readingB;
+    // A is still spawning, so the composer stays locked.
+    expect(useChat.getState().loading).toBe(true);
+
+    slowA.resolve(makeSessionInfo("chat_a"));
+    pages.chat_a.resolve({ rows: [], hasMore: false, todos: null });
+    await readingA;
+    expect(useChat.getState().loading).toBe(false);
+  });
+
+  it("rolls the selection back when the resume fails", async () => {
+    // THE COST OF CLAIMING THE SELECTION UP FRONT. The id now moves BEFORE
+    // `chat_resume_session` runs, so a rejected resume would otherwise leave the
+    // transcript pane showing a chat whose Worker never started -- and a prompt
+    // typed into it would go to a dead id. Roll it back to whatever was selected
+    // before the click.
+    useChat.setState({ activeSessionId: "chat_home" });
+    mockResume.mockRejectedValueOnce({ kind: "command", message: "spawn failed" });
+
+    await useChat.getState().resumeSession("chat_gone");
+
+    expect(useChat.getState().activeSessionId).toBe("chat_home");
+    expect(useChat.getState().error).toContain("spawn failed");
+    // The composer must not stay locked on the failed attempt either.
+    expect(useChat.getState().loading).toBe(false);
+  });
+
+  it("does NOT roll back over a newer click when an older resume fails", async () => {
+    // THE TOKEN'S ONLY JOB. A's resume fails after B has been clicked and has
+    // settled. Rolling A's failure back to `previousSessionId` would put the
+    // selection back to before A -- silently undoing the B the person chose. So
+    // the rollback is conditional on still owning the newest token.
+    mockList.mockResolvedValueOnce([]);
+    const slowA = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation((id: string) =>
+      id === "chat_a"
+        ? slowA.promise.then(() => {
+            throw { kind: "command", message: "A exploded late" };
+          })
+        : Promise.resolve(makeSessionInfo(id)),
+    );
+    mockLoadHistory.mockImplementation((id: string) =>
+      Promise.resolve(emptyPage(id)),
+    );
+
+    const failingA = useChat.getState().resumeSession("chat_a");
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+
+    // B is clicked while A is in flight, and B is healthy.
+    await useChat.getState().resumeSession("chat_b");
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+
+    slowA.resolve(makeSessionInfo("chat_a"));
+    await failingA;
+
+    // A failed, but its rollback must not undo B.
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+    expect(useChat.getState().error).toContain("A exploded late");
+    expect(useChat.getState().loading).toBe(false);
+  });
+
+  it("a double-click on a cold rail row spawns ONE Worker", async () => {
+    // THE GUARD THAT THE UP-FRONT CLAIM ADDS. Both anti-double-attach guards read
+    // state that the cold path writes only at the END: `activeSessionId` and
+    // `attachedSessionIds`. So while a slow `chat_resume_session` was in flight, a
+    // second click saw NEITHER and re-entered the cold path -- a second `attach`
+    // on a live id, the exact defect the registry exists to close, reachable by
+    // double-clicking a rail row. Claiming the selection first makes the second
+    // click hit the `activeSessionId === sessionId` early return.
+    mockList.mockResolvedValueOnce([]);
+    const spawn = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation(() => spawn.promise);
+    mockLoadHistory.mockImplementation((id: string) =>
+      Promise.resolve(emptyPage(id)),
+    );
+
+    const first = useChat.getState().resumeSession("chat_cold");
+    const second = useChat.getState().resumeSession("chat_cold");
+    await second;
+    spawn.resolve(makeSessionInfo("chat_cold"));
+    await first;
+
+    expect(mockResume).toHaveBeenCalledTimes(1);
+    expect(useChat.getState().attachedSessionIds).toEqual(["chat_cold"]);
   });
 
   it("two prompts fired before the start resolves share ONE new chat", async () => {

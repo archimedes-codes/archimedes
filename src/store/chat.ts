@@ -135,6 +135,52 @@ export const useChat = create<ChatState>((set, get) => {
    *  rejected one — is ever left standing for the next caller to inherit. */
   let startInFlight: Promise<string | null> | null = null;
 
+  /** THE MONOTONICALLY RISING RESUME TOKEN, and the reason `loading` is counted.
+   *
+   *  A rail click can take TWO round trips before the transcript is on screen
+   *  (`chat_resume_session` spawns a Worker, then `load_history` reads the page;
+   *  the already-attached path takes one). `activeSessionId` must therefore be
+   *  written by the MOST RECENT CLICK and not by whichever request happens to
+   *  resolve last — otherwise clicking A and then B lands on A whenever A's Worker
+   *  spawns slower, and the next prompt goes to a chat nobody picked.
+   *
+   *  Each call takes a token at its START and claims the selection only while its
+   *  own token is still the newest. A stale request still caches its page — the
+   *  write is keyed by its own id, so it is correct data for its own key and
+   *  concurrent reads commute — it simply no longer wins the selection.
+   *
+   *  A closure `let` for the same reasons as `startInFlight`: a counter is
+   *  transient bookkeeping, not anything a component renders. */
+  let resumeToken = 0;
+
+  /** HOW MANY resumes are in flight. `loading` is ONE boolean for the whole
+   *  tenant, so a plain set/clear would let the FIRST settle unlock the composer
+   *  while a second resume is still spawning — and a prompt through that gap
+   *  targets a chat whose Worker is not up yet. Counted, so the lock lifts only
+   *  when the LAST one settles. */
+  let resumesInFlight = 0;
+
+  /** Take the tenant-wide loading lock for one resume and return its release.
+   *
+   *  A pair of functions rather than `setLoading(true/false)` at the two ends of
+   *  a `try`, because `loading` is a SINGLE boolean shared by every chat: with a
+   *  plain set/clear, the first resume to settle would unlock the composer while a
+   *  second is still spawning a Worker, and a prompt through that gap targets a
+   *  chat that cannot answer it yet. */
+  const acquireResume = () => {
+    resumesInFlight += 1;
+    setLoading(true);
+    let released = false;
+    return () => {
+      // Double-release would drive the counter negative and unlock a lock some
+      // other resume still holds, so the release is idempotent by construction.
+      if (released) return;
+      released = true;
+      resumesInFlight -= 1;
+      if (resumesInFlight === 0) setLoading(false);
+    };
+  };
+
   /** Record that a chat now has a live Worker behind it. Idempotent, and it
    *  returns the SAME array when the id is already listed (no re-render for a
    *  no-op write). */
@@ -245,6 +291,13 @@ export const useChat = create<ChatState>((set, get) => {
       // that can refuse. A chat that was NEVER attached still resumes: walking
       // the rail is the only way to reach an older Chat transcript.
       if (get().activeSessionId === sessionId) return;
+      // THE TOKEN, taken before anything is awaited. Every write of
+      // `activeSessionId` below happens at a call's START, so the newest click
+      // always wins the selection outright; the token is what the FAILURE arm
+      // needs, because rolling the selection back must not clobber a click that
+      // arrived while this request was in flight.
+      const token = ++resumeToken;
+      const previousSessionId = get().activeSessionId;
       if (get().attachedSessionIds.includes(sessionId)) {
         // THE ONE CASE THE REGISTRY MUST NOT BLOCK: a chat whose Worker has DIED.
         // Before this registry existed, clicking a crashed chat was the accidental
@@ -331,7 +384,7 @@ export const useChat = create<ChatState>((set, get) => {
             // PREVIOUS chat's messages while this one's loaded. `loading` locks the
             // composer for the duration.
             set({ activeSessionId: sessionId });
-            setLoading(true);
+            const releaseReRead = acquireResume();
             try {
               const page = await loadHistory(sessionId);
               const hydrated = page.rows.flatMap((row) => rowToMessages(row));
@@ -346,11 +399,10 @@ export const useChat = create<ChatState>((set, get) => {
               /* fall through to the switch */
             } finally {
               // Runs on the success arm too — a `return` inside `try` still runs
-              // `finally` — so `loading` cannot be left set and lock the composer
-              // on a chat that is now perfectly usable. Putting this in `catch`
-              // instead would be the original bug wearing a different hat: the
-              // success path returns and the composer stays locked forever.
-              setLoading(false);
+              // `finally` — so the lock cannot be left held and freeze the
+              // composer on a chat that is now perfectly usable. Putting this in
+              // `catch` instead would be the original bug wearing a different hat.
+              releaseReRead();
             }
           }
           // The Worker is already running for this id, so this is a SWITCH and
@@ -365,7 +417,15 @@ export const useChat = create<ChatState>((set, get) => {
         // the registry does not grow a second entry for the same id.
       }
       setError(null);
-      setLoading(true);
+      // CLAIM THE SELECTION UP FRONT — the same fix as the re-read branch above,
+      // applied to the path EVERY OLDER CHAT TAKES. This is the common case, not
+      // the rare one: `chat_resume_session` spawns a Worker and THEN `load_history`
+      // reads the page, so the window is hundreds of milliseconds wide. Writing the
+      // id after both would let whichever request RESOLVES LAST win the selection,
+      // which is whichever Worker spawns faster — clicking A and then B could land
+      // on A, and the next prompt would go to a chat nobody picked.
+      set({ activeSessionId: sessionId });
+      const releaseResume = acquireResume();
       try {
         const info = await chatResumeSession(sessionId);
         // The tenant's own folder, for the transcript's relative paths. Read from
@@ -375,8 +435,9 @@ export const useChat = create<ChatState>((set, get) => {
         rememberWorkspace(info.cwd);
         const page = await loadHistory(sessionId);
         const hydrated = page.rows.flatMap((row) => rowToMessages(row));
+        // Keyed by this call's own id, so a response that arrives after the person
+        // has clicked elsewhere is still correct data for its own key.
         set((state) => ({
-          activeSessionId: sessionId,
           resumedHistory: {
             ...state.resumedHistory,
             [sessionId]: hydrated,
@@ -394,8 +455,26 @@ export const useChat = create<ChatState>((set, get) => {
         }
       } catch (err) {
         setError(describeIpcError(err));
+        // ROLL THE CLAIM BACK — this is the price of claiming the selection
+        // before the round trip. The pane is already showing `sessionId`, so a
+        // resume that failed must not leave the person typing into a chat whose
+        // Worker never spawned.
+        //
+        // CONDITIONAL ON STILL OWNING THE TOKEN, and that condition is the whole
+        // reason the token exists: if a NEWER click arrived while this request was
+        // in flight, restoring `previousSessionId` would silently undo the chat
+        // the person chose most recently — which is the defect this commit exists
+        // to remove, reintroduced through the failure arm.
+        if (token === resumeToken) {
+          set({ activeSessionId: previousSessionId });
+        }
       } finally {
-        setLoading(false);
+        // The counted release, NOT `setLoading(false)`: an unconditional clear
+        // would both unlock a composer another resume still holds and leave the
+        // counter above zero for every later call, since the counter — like
+        // `startInFlight` — is closure state `resetStores()` cannot reach. It
+        // stays balanced because this arm runs on success and failure alike.
+        releaseResume();
       }
     },
 
