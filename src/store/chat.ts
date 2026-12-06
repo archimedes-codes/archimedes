@@ -305,6 +305,13 @@ export const useChat = create<ChatState>((set, get) => {
             // failure fall through to the plain switch: an empty transcript is
             // worse than before, but a stuck `error` line on a chat you are merely
             // browsing is worse than that, and the switch itself must not fail.
+            //
+            // `loading` is set across the await, and that is load-bearing. The
+            // click and the `activeSessionId` write are separated by a round trip,
+            // so a prompt fired in that window would land on the chat the person
+            // just left — the same hazard the overlapping-start fix closed,
+            // reached by a different route. `ChatComposer` locks on `loading`.
+            setLoading(true);
             try {
               const page = await loadHistory(sessionId);
               const hydrated = page.rows.flatMap((row) => rowToMessages(row));
@@ -318,6 +325,13 @@ export const useChat = create<ChatState>((set, get) => {
               return;
             } catch {
               /* fall through to the switch */
+            } finally {
+              // Runs on the success arm too — a `return` inside `try` still runs
+              // `finally` — so `loading` cannot be left set and lock the composer
+              // on a chat that is now perfectly usable. Putting this in `catch`
+              // instead would be the original bug wearing a different hat: the
+              // success path returns and the composer stays locked forever.
+              setLoading(false);
             }
           }
           // The Worker is already running for this id, so this is a SWITCH and

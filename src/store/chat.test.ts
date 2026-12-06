@@ -84,6 +84,23 @@ function userRow(
   };
 }
 
+/** A promise plus its resolver, so a test can hold a `loadHistory` open and
+ *  observe the window while it is open.
+ *
+ *  A helper rather than a bare `let release: Fn | null = null` assigned inside the
+ *  executor: TypeScript narrows that `let` back to `never` at the call site,
+ *  because it cannot see the assignment through the callback, and the call then
+ *  fails `tsc` with "Type 'never' has no call signatures" (which `pnpm build`
+ *  catches and `vitest` does not -- it does not type-check). The definite
+ *  assignment here keeps the property typed as a function. */
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 describe("useChat", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -442,6 +459,39 @@ describe("useChat", () => {
     mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
     await useChat.getState().resumeSession("chat_b");
     expect(useChat.getState().workspaceDir).toBe("/app-data/chat-workspace");
+  });
+
+  it("locks the composer across the eviction re-read (no send into the wrong chat)", async () => {
+    // THE WINDOW THE RE-READ OPENS. The click and the `activeSessionId` write are
+    // separated by a `load_history` round trip, so without `loading` a prompt fired
+    // during that window would go to the chat the person just left -- the exact
+    // hazard `ChatComposer`'s `loading` lock exists to close, reached by a route
+    // the overlapping-start fix never covered.
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_w"));
+    mockList.mockResolvedValueOnce([]);
+    await useChat.getState().startSession();
+    useSessions.setState((st) => ({
+      messages: { ...st.messages, chat_w: [{ kind: "user", text: "hi", at: 1 }] },
+    }));
+    useSessions.getState().turnCompleted("chat_w", "end_turn");
+    releaseUnseenTranscripts("other");
+    useChat.setState({ activeSessionId: null });
+
+    // A `loadHistory` we control the timing of, so the window is observable.
+    const page = deferred<tauri.HistoryPage>();
+    mockLoadHistory.mockImplementationOnce(() => page.promise);
+
+    const inFlight = useChat.getState().resumeSession("chat_w");
+    // Mid-flight: the lock is held.
+    expect(useChat.getState().loading).toBe(true);
+
+    page.resolve({ rows: [], hasMore: false, todos: null });
+    await inFlight;
+
+    // And it is released on the SUCCESS arm -- the arm a `catch`-only reset would
+    // have missed, leaving the composer locked on a chat that is now usable.
+    expect(useChat.getState().loading).toBe(false);
+    expect(useChat.getState().activeSessionId).toBe("chat_w");
   });
 
   it("two prompts fired before the start resolves share ONE new chat", async () => {
