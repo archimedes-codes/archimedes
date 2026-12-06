@@ -643,32 +643,46 @@ mod tests {
         let pre_feature: Settings = serde_json::from_str("{}").unwrap();
         assert!(pre_feature.attention_alerts_enabled);
         assert_eq!(pre_feature.attention_alert_delay_secs, 15);
+        assert_eq!(pre_feature.attention_alert_sound, "pop");
         assert!(Settings::default().attention_alerts_enabled);
         assert_eq!(Settings::default().attention_alert_delay_secs, 15);
-        // A first-run file (no file at all) is WRITTEN with both keys present.
+        assert_eq!(Settings::default().attention_alert_sound, "pop");
+        // A first-run file (no file at all) is WRITTEN with all three keys present.
         let fresh = tempfile::tempdir().unwrap();
         let defaults = load_settings(fresh.path());
         assert!(defaults.attention_alerts_enabled);
         assert_eq!(defaults.attention_alert_delay_secs, 15);
+        assert_eq!(defaults.attention_alert_sound, "pop");
         let written = fs::read_to_string(fresh.path().join("settings.json")).unwrap();
-        for key in ["\"attentionAlertsEnabled\"", "\"attentionAlertDelaySecs\""] {
+        for key in [
+            "\"attentionAlertsEnabled\"",
+            "\"attentionAlertDelaySecs\"",
+            "\"attentionAlertSound\"",
+        ] {
             assert!(written.contains(key), "missing {key} in {written}");
         }
-        // Both explicit values round-trip through the real file in camelCase
-        // (`write_settings` → `load_settings`): an OFF switch and a non-default
-        // delay must survive verbatim, with no clamping or normalizing.
+        // All three explicit values round-trip through the real file in
+        // camelCase (`write_settings` → `load_settings`): an OFF switch, a
+        // non-default delay and a non-default sound must survive verbatim, with
+        // no clamping or normalizing.
         let settings = Settings {
             attention_alerts_enabled: false,
             attention_alert_delay_secs: 60,
+            attention_alert_sound: "none".to_string(),
             ..Settings::default()
         };
         let dir = tempfile::tempdir().unwrap();
         write_settings(dir.path(), &settings).unwrap();
         let raw = fs::read_to_string(dir.path().join("settings.json")).unwrap();
         assert!(raw.contains("\"attentionAlertDelaySecs\": 60"), "got {raw}");
+        assert!(
+            raw.contains("\"attentionAlertSound\": \"none\""),
+            "got {raw}"
+        );
         let back = load_settings(dir.path());
         assert!(!back.attention_alerts_enabled);
         assert_eq!(back.attention_alert_delay_secs, 60);
+        assert_eq!(back.attention_alert_sound, "none");
         assert_eq!(back, settings);
         // A hand-edited value outside the Settings select's four options is
         // read VERBATIM — there is no clamping layer here by design (the only
@@ -678,6 +692,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hand_edited.attention_alert_delay_secs, 90);
+        // The sound follows the SAME verbatim rule: a hand-edited value the
+        // Settings select never offers is preserved, not normalised or dropped.
+        let hand_sound: Settings =
+            serde_json::from_str(r#"{ "attentionAlertSound": "Pop" }"#).unwrap();
+        assert_eq!(hand_sound.attention_alert_sound, "Pop");
     }
 
     #[test]
@@ -1424,6 +1443,9 @@ mod tests {
             session_naming_reasoning: Some("minimal".to_string()),
             attention_alerts_enabled: false,
             attention_alert_delay_secs: 60,
+            // A NON-default value, so a dropped serialization is caught by the
+            // key list below rather than passing on the default.
+            attention_alert_sound: "chime".to_string(),
             subagent_dead_bound_secs: 300,
             mcp_mentions_enabled: true,
             file_policy: FilePolicy {
@@ -1471,6 +1493,7 @@ mod tests {
             "\"sessionNamingReasoning\"",
             "\"attentionAlertsEnabled\"",
             "\"attentionAlertDelaySecs\"",
+            "\"attentionAlertSound\"",
             "\"subagentDeadBoundSecs\"",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");

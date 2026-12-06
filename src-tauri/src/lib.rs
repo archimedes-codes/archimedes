@@ -208,7 +208,7 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
             // half-logs). A separate field from `crash_log_dir` on purpose — the
             // two share a VALUE, not a MEANING.
             .with_diagnostics_dir(app_data_dir.clone())
-            // The Chat tenant's workspace parent (ADR 0133): the SAME
+            // The Chat tenant's workspace parent (ADR 0135): the SAME
             // `app_data_dir` again — `chat-workspace/` is joined onto it by
             // `agent/session/chat_workspace.rs`. This is a third USE of the one
             // value `setup()` resolved, never a second `dirs::data_dir()` call.
@@ -700,7 +700,7 @@ pub fn run() {
             commands::task_assistant::task_assistant_start_session,
             commands::task_assistant::task_assistant_resume_session,
             commands::task_assistant::task_assistant_list_sessions,
-            // (ADR 0133) The third narrowed session tenant: the Chat Client Mode's
+            // (ADR 0135) The third narrowed session tenant: the Chat Client Mode's
             // own two session commands plus its marker-row list. Same managed
             // `Arc<dyn EventSink>` + `Arc<SessionManager>` pair as the Task
             // Assistant above (`start_chat_session` takes NO path — the tenant owns

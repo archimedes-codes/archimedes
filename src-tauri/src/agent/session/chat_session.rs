@@ -1,4 +1,4 @@
-//! Isolated Chat Sessions running in `<app_data_dir>/chat-workspace/` (ADR 0133).
+//! Isolated Chat Sessions running in `<app_data_dir>/chat-workspace/` (ADR 0135).
 //!
 //! A Chat Session is the THIRD narrowed session tenant — beside the Task Assistant
 //! sidecar and the Mail sidecar — and it reuses their machinery verbatim: the same
@@ -57,7 +57,7 @@ use super::{SessionManager, SessionStartOverrides};
 /// - `ask` — an unmounted `AskQuestionCard` would deadlock the Chat surface (the
 ///   same reason Mail excludes it), not a privilege concern.
 ///
-/// `reads` are additionally confined by the tenant's `FilePolicy` (ADR 0133): the
+/// `reads` are additionally confined by the tenant's `FilePolicy` (ADR 0135): the
 /// four read tools survive, but a beyond-boundary read is denied.
 pub const CHAT_SESSION_TOOLS: &[&str] = &[
     // Read-only inspection, confined to the boundary by the tenant's file policy.
@@ -70,7 +70,7 @@ pub const CHAT_SESSION_TOOLS: &[&str] = &[
     "fetch_content",
     "get_search_content",
     "specstream_search",
-    // Board (owner's call, ADR 0133 D2). `write_artifact` writes a SQLite row,
+    // Board (owner's call, ADR 0135 D2). `write_artifact` writes a SQLite row,
     // never a file; `mark_done` advances a real card and is called out there.
     "list_board",
     "get_task",
@@ -237,7 +237,7 @@ impl SessionManager {
             enabled_tools: Some(effective_chat_session_tools(&settings.enabled_tools)),
             subagent_enabled: false,
             skip_upsert_space: true,
-            // THE SECURITY-RELEVANT HALF (ADR 0133 D1): the four read tools
+            // THE SECURITY-RELEVANT HALF (ADR 0135 D1): the four read tools
             // survive the allowlist, so a `read` of `~/.ssh/id_rsa` has to be
             // refused by the POLICY, not by the tool list. `writes` and `shell`
             // are deliberately the USER'S values — `write` / `edit` / `bash` are
@@ -287,7 +287,7 @@ impl SessionManager {
     /// person's real Session into `chat-workspace/` and narrow it to the Chat
     /// allowlist.
     ///
-    /// A resume that forgot `file_policy` is the exact regression ADR 0133 D1
+    /// A resume that forgot `file_policy` is the exact regression ADR 0135 D1
     /// exists to prevent: the transcript survives a resume but the START
     /// envelope's policy does not, so the second half of a Chat Session's life
     /// would run under the user's global (default all-`Allow`) policy with `read`
@@ -696,7 +696,7 @@ mod tests {
         assert_eq!(
             fresh_env.file_policy.reads,
             AccessPolicy::Sandboxed,
-            "the tenant tightens READS (ADR 0133 D1) — the settings seeded `Allow`, so \
+            "the tenant tightens READS (ADR 0135 D1) — the settings seeded `Allow`, so \
              `Sandboxed` can only come from the tenant"
         );
         assert_eq!(
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(
             resume_env.file_policy.reads,
             AccessPolicy::Sandboxed,
-            "ADR 0133 D1: a resume that forgot the policy would run the second half of \
+            "ADR 0135 D1: a resume that forgot the policy would run the second half of \
              the session under the user's global policy with `read` in hand"
         );
         assert_eq!(

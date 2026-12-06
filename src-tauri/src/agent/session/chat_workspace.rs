@@ -1,4 +1,4 @@
-//! The Chat Client Mode's private `chat-workspace/` directory (ADR 0133).
+//! The Chat Client Mode's private `chat-workspace/` directory (ADR 0135).
 //!
 //! A Chat Session runs in ONE shared directory under the app data dir, the same
 //! shape Mail's `mail-workspace/` has (ADR 0132): the tenant's isolation story

@@ -81,6 +81,7 @@ const baseSettings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  attentionAlertSound: "pop",
   mailModeEnabled: true,
   // `chatEnabled` shares the line below instead of taking its own: this file sits
   // at the size ratchet's recorded figure and that instrument counts CODE lines,
@@ -153,6 +154,7 @@ vi.mock("../../lib/tauri", async () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      attentionAlertSound: "pop",
       // `chatEnabled` shares the line below instead of taking its own: this file
       // sits at the size ratchet's recorded figure and that instrument counts
       // CODE lines, so a comment is free and a new value line is a refused rise.

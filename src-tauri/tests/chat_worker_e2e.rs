@@ -1,4 +1,4 @@
-//! (ADR 0133, Task 9) End-to-end pins that a Chat session cannot reach the machine.
+//! (ADR 0135, Task 9) End-to-end pins that a Chat session cannot reach the machine.
 //!
 //! A Chat session is the third narrowed session tenant, and it is the first whose
 //! safety claim is a PRODUCT PROMISE rather than an internal detail: the card says
@@ -760,7 +760,7 @@ async fn a_chat_session_cannot_call_a_tool_that_is_not_advertised() {
 ///
 /// So the honest guarantee is: **a Chat session's reads are confined to the chat
 /// workspace AND THE AGENT'S OWN SKILL/AGENT DEFINITION DIRECTORIES** — the agent's
-/// configuration, not the user's data. ADR 0133 must NOT promise "reads cannot leave
+/// configuration, not the user's data. ADR 0135 must NOT promise "reads cannot leave
 /// the chat folder". (`session/tests/read_confinement.rs` pins this at the engine
 /// symbols; `write_roots` by contrast is the canonical cwd ONLY, so a `write` cannot
 /// follow a `read` out of the workspace.)
@@ -972,7 +972,7 @@ async fn a_chat_session_starts_no_subagent_even_when_asked_for_tools() {
 /// and phase C pins the recovery, so the window has a stated extent rather than
 /// being a surprise.
 ///
-/// Why pinning beats closing here, for ADR 0133 to carry: the reverted state is
+/// Why pinning beats closing here, for ADR 0135 to carry: the reverted state is
 /// DEGRADED, NOT CATASTROPHIC. The push hands the session the user's OWN global
 /// file policy — the one the user chose and can see in Settings — and it restores
 /// none of the removed verbs: still no `bash`, no `write`, no `codemode`, no
@@ -1024,7 +1024,7 @@ async fn saving_settings_reverts_a_chat_session_file_policy_until_it_is_resumed(
     assert_eq!(
         h.live_reads_policy(),
         AccessPolicy::Allow,
-        "THE PINNED WINDOW (ADR 0133): a mid-session `save_settings` overwrites a \
+        "THE PINNED WINDOW (ADR 0135): a mid-session `save_settings` overwrites a \
          live Chat session's read confinement with the user's global policy — the \
          push mirrors both the Worker and the registry's stored copy and consults \
          neither tenant. Degraded, not catastrophic: the allowlist still has no \

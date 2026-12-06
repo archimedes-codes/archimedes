@@ -1,6 +1,6 @@
 pub mod agents;
 pub mod attention;
-// The Chat Client Mode's three session commands (ADR 0133). Alphabetical: `chat`
+// The Chat Client Mode's three session commands (ADR 0135). Alphabetical: `chat`
 // sorts before `clipboard` (`h` < `l`).
 pub mod chat;
 pub mod clipboard;

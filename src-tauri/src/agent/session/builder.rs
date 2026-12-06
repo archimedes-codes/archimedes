@@ -76,7 +76,7 @@ pub struct SessionManagerBuilder {
     batched: Option<Arc<crate::storage::BatchingPersistence>>,
     /// The desktop's `MailService` facade for Supervisor-side mail host tools.
     mail_service: Option<Arc<MailService>>,
-    /// The app data dir the Chat tenant joins `chat-workspace/` onto (ADR 0133).
+    /// The app data dir the Chat tenant joins `chat-workspace/` onto (ADR 0135).
     /// `lib.rs` passes the SAME `app_data_dir` it passes to `with_crash_log_dir`
     /// and `with_diagnostics_dir` — one `dirs::data_dir()` resolution per process,
     /// and this line is the third USE of it, never a second resolution.
@@ -221,7 +221,7 @@ impl SessionManagerBuilder {
             if let Some(mail) = self.mail_service {
                 let _ = sm.mail_service.set(mail);
             }
-            // The Chat tenant's workspace parent (ADR 0133). THIS line is what makes
+            // The Chat tenant's workspace parent (ADR 0135). THIS line is what makes
             // `with_chat_workspace` mean anything: `start_chat_session` resolves
             // `chat-workspace/` through `SessionManager::chat_app_data_dir`, and an
             // unset `OnceLock` there is a `FolderMissing` refusal — so a `build()`

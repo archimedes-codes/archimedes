@@ -64,6 +64,7 @@ const baseSettings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
   chatEnabled: true,
@@ -128,6 +129,7 @@ vi.mock("../../lib/tauri", async () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      attentionAlertSound: "pop",
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the tier is offered; the grey-out test

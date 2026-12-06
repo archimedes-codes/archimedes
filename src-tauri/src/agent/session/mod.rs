@@ -928,7 +928,7 @@ impl SessionManager {
     }
 
     /// Late-wire the app data dir the Chat tenant joins `chat-workspace/` onto
-    /// (ADR 0133).
+    /// (ADR 0135).
     ///
     /// The `&self` mirror of `SessionManagerBuilder::with_chat_workspace`, and it
     /// exists for the same reason [`Self::attach_mail_service`] does: the builder
@@ -1668,7 +1668,7 @@ impl SessionManager {
             // that session; `None` — every tenant that exists today — passes
             // `settings.file_policy` through verbatim.
             //
-            // KNOWN WINDOW (ADR 0133): this is the START envelope only.
+            // KNOWN WINDOW (ADR 0135): this is the START envelope only.
             // `push_config_update` (`session/router.rs:771`) pushes
             // `settings.file_policy.clone()` (`router.rs:788`) to EVERY live
             // Worker on every `save_settings`, so a Chat session started with

@@ -251,7 +251,7 @@ mod tests {
         let store = Arc::new(FileSecretStore::new(dir.path().join("auth.json")));
         let blobs = dir.path().join("mail-blobs");
         let mail_workspace = dir.path().join("mail-workspace");
-        // The Chat tenant's parent dir (ADR 0133). `chat-workspace/` is joined onto
+        // The Chat tenant's parent dir (ADR 0135). `chat-workspace/` is joined onto
         // it by the tenant and created by its START path, so this fixture hands over
         // the parent and nothing else — the same value `lib.rs` passes to
         // `with_chat_workspace`, which is the same `app_data_dir` it passes here.

@@ -114,7 +114,7 @@ mod tests {
 
         let mut sm = SessionManager::new(dir.path().to_path_buf());
         sm.attach_db(db.clone());
-        // The Chat tenant's parent dir (ADR 0133): `chat-workspace/` is joined onto
+        // The Chat tenant's parent dir (ADR 0135): `chat-workspace/` is joined onto
         // it by the tenant, so this fixture hands over the parent — the same value
         // `lib.rs` passes to `with_chat_workspace`.
         sm.attach_chat_workspace(dir.path().to_path_buf());

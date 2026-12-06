@@ -1,5 +1,5 @@
 /**
- * Chat Client Mode session commands (ADR 0133) — the third narrowed session tenant.
+ * Chat Client Mode session commands (ADR 0135) — the third narrowed session tenant.
  *
  * Neither session command takes a path: a Chat Session owns its cwd
  * (`<app_data_dir>/chat-workspace/`), so the tenant decides where it runs and the

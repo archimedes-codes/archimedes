@@ -328,7 +328,7 @@ pub(crate) fn delete_session_core(
 }
 
 /// Every non-subagent, non-narrowed-tenant session's recency as an explicit FIELD
-/// (ADR 0075, ADR 0132, ADR 0133).
+/// (ADR 0075, ADR 0132, ADR 0135).
 #[tauri::command]
 pub async fn session_recency(
     state: State<'_, Arc<Db>>,

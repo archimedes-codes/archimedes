@@ -1,4 +1,4 @@
-//! The per-TENANT read confinement Chat relies on (ADR 0133).
+//! The per-TENANT read confinement Chat relies on (ADR 0135).
 //!
 //! Chat's whole security story is one clause of one engine function: the
 //! tenant starts with `FilePolicy { reads: Sandboxed, .. }` and the engine's
@@ -16,7 +16,7 @@
 //! to the chat workspace AND THE AGENT'S OWN SKILL/AGENT DEFINITION
 //! DIRECTORIES. That is the agent's configuration, not the user's data, and it
 //! is an acceptable boundary — but it is NOT "nothing but the chat folder", and
-//! ADR 0133 must not promise "reads cannot leave the chat folder". Tightening
+//! ADR 0135 must not promise "reads cannot leave the chat folder". Tightening
 //! it further needs an engine release.
 //!
 //! The read/write asymmetry is deliberate and load-bearing for the same
@@ -119,7 +119,7 @@ fn sandboxed_reads_allow_in_boundary_and_deny_beyond() {
 /// dirs the ones under test so the assertion does not read the developer's
 /// configuration.
 ///
-/// THIS IS WHY ADR 0133 CANNOT PROMISE "reads cannot leave the chat folder":
+/// THIS IS WHY ADR 0135 CANNOT PROMISE "reads cannot leave the chat folder":
 /// the engine computes the read roots from `space_cwd` alone and there is no
 /// field to narrow them. See this file's module docs for the full statement.
 #[test]
@@ -171,7 +171,7 @@ fn the_read_boundary_includes_the_skill_and_agent_discovery_roots() {
         write_roots(cwd.path()),
         vec![canonical_cwd],
         "`write_roots` is the canonical cwd ONLY — the deliberate read/write \
-         asymmetry ADR 0133 repeats"
+         asymmetry ADR 0135 repeats"
     );
 }
 

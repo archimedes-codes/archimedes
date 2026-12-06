@@ -131,6 +131,11 @@ export type {
   // (the `AccessRule`/`AccessDirection` precedent); its wrapper
   // `listenAttentionAlertClicked` below DOES.
   AttentionAlertClickedPayload,
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` payload.
+  // TYPE-ONLY — it vanishes at runtime, so `TAURI_RUNTIME_API` does NOT gain it
+  // (the same precedent as the line above); its wrapper
+  // `listenAttentionAlertSound` below DOES.
+  AttentionAlertSoundPayload,
   // (issue #126 / #127 / #132) The provider-auth wire types. TYPE-ONLY — they
   // vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them (the
   // `AccessRule`/`AccessDirection` precedent); they enter `TAURI_PUBLIC_API`
@@ -175,7 +180,7 @@ export type {
   TaskNumberRow,
   TaskBadge,
   TaskAssistantSessionRecord,
-  // (ADR 0133) The Chat tenant's marker row. TYPE-ONLY — it vanishes at runtime, so
+  // (ADR 0135) The Chat tenant's marker row. TYPE-ONLY — it vanishes at runtime, so
   // `TAURI_RUNTIME_API` does NOT gain it (the `AccessRule`/`AccessDirection`
   // precedent, and the `TaskAssistantSessionRecord` line immediately above it, whose
   // shape this one copies MINUS `spacePath` for the reason the type's own doc gives).
@@ -421,7 +426,7 @@ export {
   taskAssistantListSessions,
 } from "./tauri/commands/taskAssistant";
 
-// (ADR 0133) The Chat Client Mode's three session commands. Each one is registered in
+// (ADR 0135) The Chat Client Mode's three session commands. Each one is registered in
 // `src-tauri/src/lib.rs`'s `generate_handler!` in THIS commit, and the literal
 // `invoke("chat_…")` inside each wrapper is that registration's only consumer —
 // `scripts/check-commands.sh` reddens either half alone.
@@ -524,6 +529,11 @@ export {
   // wrapper in this file, and the reason `ipc/events.ts` now counts twelve
   // Tauri names from here rather than eleven.
   listenAttentionAlertClicked,
+  // (attention-alert cue, ADR 0133) The alert's audible cue: Rust emits this
+  // when the alert survived the focus drop, and the renderer plays the chosen
+  // clip. A RUNTIME value, so it enters both pinned API lists in
+  // `tauriBarrel.test.ts`, as the wrapper above does.
+  listenAttentionAlertSound,
   listenMailSyncUpdated,
   listenMailAccountStatus,
   listenMailOutboxUpdated,

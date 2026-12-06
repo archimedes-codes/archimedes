@@ -33,9 +33,12 @@ import type { SessionInfo } from "../lib/tauri";
  *
  * The DURABLE clear is Rust's — `send_prompt_with_images` zeroes `sessions.ready` at
  * turn start — and the board read carries that. `beginTurn`'s clear is OPTIMISTIC and
- * is not made redundant by it: `useTaskBoardAutoRefresh` re-reads the board only on
- * `inTurn`'s FALLING edge, so nothing repaints during a turn, and `cardMarkOf` ranks
- * `ready` ABOVE `running`. Without the optimistic half a card wears a bell for the
+ * is not made redundant by it: `useTaskBoardAutoRefresh` re-reads the board on the
+ * in-turn COUNT's fall and on the board-write tick, so a turn that does neither
+ * repaints nothing during its run, and `cardMarkOf` tests `running` BEFORE `ready`
+ * (`sessionStatusRollup.ts` returns `running` before it reaches the `ready` test), so
+ * the stale bell is hidden while the rollup says `running` and shows again the moment
+ * it stops saying it. Without the optimistic half a card wears a bell for the
  * whole of the turn that disproves it. The settle's read then CONFIRMS the clear
  * rather than undoing it, which `the mark does NOT come back when the turn settles`
  * is the pin for.

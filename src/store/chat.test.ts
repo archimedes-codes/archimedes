@@ -154,7 +154,7 @@ describe("useChat", () => {
 
   it("resumeSession on the ALREADY-ACTIVE session is a no-op", async () => {
     // A Chat session lives in NONE of `useSessions`' three lists (that is the
-    // isolation ADR 0133 D5 exists for), so the generic "is this id already
+    // isolation ADR 0135 D5 exists for), so the generic "is this id already
     // open?" guard the coding surface has does not answer for Chat. Without this
     // guard, re-clicking the rail's active row runs `chat_resume_session` again,
     // and the engine's `attach` has no already-attached check: it spawns a SECOND

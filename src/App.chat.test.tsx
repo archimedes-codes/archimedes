@@ -111,7 +111,7 @@ vi.mock("./lib/tauri", async () => {
     listenMailAccountStatus: ok(() => {}),
     listenMailOutboxUpdated: ok(() => {}),
     listenMailDraftReady: ok(() => {}),
-    // THE THREE CHAT WRAPPERS (ADR 0133). `chatListSessions` is the one the mount
+    // THE THREE CHAT WRAPPERS (ADR 0135). `chatListSessions` is the one the mount
     // effect calls; the other two are here so a case that starts or resumes a chat
     // does not reach a real `invoke`. A Chat session record is the marker row plus
     // its nullable title.

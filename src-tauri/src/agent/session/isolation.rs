@@ -1,6 +1,6 @@
 //! Cross-resume isolation guards for the coding-session resume path.
 //!
-//! Mail Sessions (ADR 0132), Task Assistant sessions and Chat Sessions (ADR 0133)
+//! Mail Sessions (ADR 0132), Task Assistant sessions and Chat Sessions (ADR 0135)
 //! run with narrowed tool allowlists and `skip_upsert_space: true`. None of the three
 //! may be resumed through `SessionManager::resume_session` (which applies the full
 //! coding toolset and registers the cwd as a Space).
@@ -86,7 +86,7 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Refuse to resume a Chat Session through the coding resume path (ADR 0133).
+    /// Refuse to resume a Chat Session through the coding resume path (ADR 0135).
     ///
     /// The mirror of [`SessionManager::resume_chat_session`]'s own guard, and the
     /// direction that costs the user more: the coding path applies the FULL toolset

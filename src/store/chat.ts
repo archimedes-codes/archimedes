@@ -14,7 +14,7 @@ import { mergeMailTranscript } from "./mailAi";
 import { useSessions } from "./sessions";
 
 /**
- * The Chat Client Mode's store (ADR 0133) — the third narrowed session tenant.
+ * The Chat Client Mode's store (ADR 0135) — the third narrowed session tenant.
  *
  * Shaped like `store/taskAssistant.ts` with the `spacePath` keying REMOVED: a
  * Chat session owns its own cwd (`<app_data_dir>/chat-workspace/`) and belongs to
@@ -101,7 +101,7 @@ export const useChat = create<ChatState>((set, get) => {
       // and fires `session-stalled` on the very session the person is looking at.
       // The coding surface is protected here by "is this id already open?", which
       // tests membership in `useSessions`' three lists — and a Chat session is in
-      // NONE of them by design (ADR 0133 D5), so that guard cannot answer for
+      // NONE of them by design (ADR 0135 D5), so that guard cannot answer for
       // Chat. `ChatSidebar` deliberately has no `active ===` guard of its own
       // (its `aria-pressed` is cosmetic), so the store is the only place that can
       // refuse. A DIFFERENT id still resumes: walking the rail is the only way to

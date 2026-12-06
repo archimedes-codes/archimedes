@@ -2660,12 +2660,16 @@ export const useSessions = create<SessionsState>((set, get) => ({
     // `sessions.ready` at turn start (Task 4), so by the time this line runs the
     // column that carries the claim is already `0` and the next board read will say
     // so. What is here is the RENDER half, and it exists because of one scheduling
-    // fact: `useTaskBoardAutoRefresh` re-reads the board only on `inTurn`'s FALLING
-    // edge. Nothing repaints during a turn, so a bell left in the slot would be worn
-    // for the whole of the turn that disproves it — and `cardMarkOf` ranks `ready`
-    // ABOVE `running`, which is exactly the "running but ready" card the owner
-    // rejected on a real board. This call bridges the gap between the column being
-    // cleared and the board being read again.
+    // fact: `useTaskBoardAutoRefresh` re-reads the board on the FALLING edge of the
+    // in-turn COUNT and on the board-write tick — so a turn that runs without settling
+    // a turn or running a board verb repaints nothing, and a bell left in the slot
+    // would be worn for the whole of the turn that disproves it. (What the card WEARS
+    // during that turn is the rollup's question, not this one's: `cardMarkOf` tests
+    // `running` BEFORE `ready` — `sessionStatusRollup.ts` returns `running` and never
+    // reaches the `ready` test — so a card whose rollup is running shows the dot, and
+    // the stale bell shows again the moment the rollup stops being running, which is
+    // exactly the "running but ready" pair the owner rejected.) This call bridges the
+    // gap between the column being cleared and the board being read again.
     //
     // Why the mark is an explicit slot and not a derivation: `ready && !inTurn` makes
     // it vanish for the duration of a turn and REAPPEAR when the turn settles, which

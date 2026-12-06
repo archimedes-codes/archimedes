@@ -100,6 +100,7 @@ const APP_SETTINGS_FIELDS = [
   "sessionNamingReasoning",
   "attentionAlertsEnabled",
   "attentionAlertDelaySecs",
+  "attentionAlertSound",
   "mailModeEnabled",
   "primaryMode",
   "chatEnabled",
@@ -151,6 +152,7 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     expect(settings.mcpMentionsEnabled).toBe(false);
     expect(settings.attentionAlertsEnabled).toBe(true);
     expect(settings.attentionAlertDelaySecs).toBe(15);
+    expect(settings.attentionAlertSound).toBe("pop");
     // Mail Mode ships with the button HIDDEN and Spaces first — the two values a
     // real pre-key `settings.json` reads as (a plain `#[serde(default)]` = `false`,
     // and `default_primary_mode`). A fixture drifting from either would make a

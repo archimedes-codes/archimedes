@@ -24,7 +24,7 @@ import MessageList from "./MessageList";
 const NO_MESSAGES: Message[] = [];
 
 /**
- * The Chat Client Mode's surface (ADR 0133) — session rail, transcript, composer.
+ * The Chat Client Mode's surface (ADR 0135) — session rail, transcript, composer.
  *
  * WHY THIS IS NOT `ChatStream`. `ChatStream.tsx:60` reads
  * `useSessions((s) => s.activeSessionId)` and `lib/chatSessionDerivations.sessionKindDerivations`

@@ -1,4 +1,4 @@
-//! The per-TENANT `file_policy` seam (ADR 0133).
+//! The per-TENANT `file_policy` seam (ADR 0135).
 //!
 //! `establish_worker_session` is the ONE production `StartEnv` construction,
 //! and until this seam it put `settings.file_policy` on the wire

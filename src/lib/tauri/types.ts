@@ -481,9 +481,11 @@ export interface AdvanceVerdict {
  * WHY THE DECISION IS IN RATHER THAN DERIVED HERE, stated once because the whole
  * architecture follows from it: at settle time the renderer CANNOT answer "did this
  * Session claim?". `beginTurn` withdraws the claimant, the ready-mark feed drops
- * anything older than the last clear (so a `markDone` that lands MID-turn is not
- * painted until the turn settles), there is no board slice at all in the chain's
- * primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
+ * anything older than the last clear (a `markDone` that lands MID-turn CAN now be
+ * painted before the turn settles — the tick-triggered `refresh` is dispatched AFTER
+ * the ready-fence was raised, so its ticket is the current one; `store/interactive.ts`
+ * owns that argument and it is not restated here), there is no board slice at all in
+ * the chain's primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
  * crates.io-pinned. Rust answers it because `sessions.ready` is its own column — and it
  * answers it from the DATABASE rather than the slice, which is the defect that left
  * `workflow_runs` holding zero rows against 456 Sessions in a week.
@@ -628,7 +630,7 @@ export interface TaskAssistantSessionRecord {
   title: string | null;
 }
 
-/** One recorded **Chat** session (ADR 0133) — the third narrowed session tenant's
+/** One recorded **Chat** session (ADR 0135) — the third narrowed session tenant's
  *  marker row, joined with any generated title.
  *
  *  Deliberately WITHOUT a `spacePath`, and that absence is the shape of the answer: a
@@ -1628,6 +1630,8 @@ export interface AppSettings {
   attentionAlertsEnabled: boolean;
   /** Seconds between an attention trigger and the alert (default 15). Read at arm time: changing it does not re-time a countdown already running. */
   attentionAlertDelaySecs: number;
+  /** Attention alert sound: `"system" | "none" | "pop" | "chime" | "alert"`, plus any other string a hand-edited `settings.json` holds (read verbatim; anything unrecognisable plays nothing). Default `"pop"`. */
+  attentionAlertSound: string;
   /**
    * Whether the **Mail** segment is offered in the mode switcher at the top of the sidebar.
    * ON by default (`default = "default_true"`), so a `settings.json` written
@@ -2111,6 +2115,11 @@ export interface WindowFrameState {
  *  click raises the window, then names the Session to open). */
 export interface AttentionAlertClickedPayload {
   token: string;
+}
+
+/** The `attention-alert-sound` payload: the logical preset id, verbatim from `settings.json`. Not text — nothing here trims, caps, or validates it (ADR 0135). */
+export interface AttentionAlertSoundPayload {
+  sound: string;
 }
 
 

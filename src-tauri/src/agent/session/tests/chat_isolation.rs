@@ -1,4 +1,4 @@
-//! The Chat tenant's cross-resume isolation (ADR 0133), and the guard pair that
+//! The Chat tenant's cross-resume isolation (ADR 0135), and the guard pair that
 //! makes it true.
 //!
 //! The two resume paths apply OPPOSITE overrides, so each one resuming the other's

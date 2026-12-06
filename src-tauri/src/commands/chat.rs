@@ -1,6 +1,6 @@
 //! Chat Client Mode session lifecycle IPC commands.
 //!
-//! The third narrowed session tenant (ADR 0133) beside the Task Assistant sidecar
+//! The third narrowed session tenant (ADR 0135) beside the Task Assistant sidecar
 //! above and the Mail sidecar in `mail/ai.rs`, and it reaches its tenant through the
 //! SAME managed `SessionManager` those two do. What differs is only what the wire
 //! carries: a Chat Session owns its cwd (`<app_data_dir>/chat-workspace/`), so
