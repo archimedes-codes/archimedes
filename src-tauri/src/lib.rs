@@ -19,6 +19,7 @@ pub mod commands;
 // place the crate's seams are named.
 pub use commands::key_focus::ProductionWorkerFactory;
 pub mod config;
+pub mod linux_env;
 pub mod mail;
 pub mod navigation_guard;
 pub mod open;
@@ -426,6 +427,11 @@ pub fn run_worker() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Linux compatibility env vars (Settings → General). GTK / WebKitGTK read them
+    // once during `Builder::build`, so they are exported FIRST, while still
+    // single-threaded. See `linux_env` for the precedence rules.
+    #[cfg(target_os = "linux")]
+    linux_env::apply_saved();
     // The Supervisor's crash hook (ADR 0025 Task 6 — the Task-2 shared
     // hook, tag `"supervisor"`): a Supervisor panic STILL kills the app
     // (it IS the app — the `release` profile's `panic = "unwind"` only

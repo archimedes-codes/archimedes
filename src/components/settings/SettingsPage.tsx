@@ -315,6 +315,7 @@ export default function SettingsPage({
       models={models}
       tools={tools}
       onSave={update}
+      platform={platform}
       onToggleTool={toggleTool}
       onRunOnboarding={() => {
         onReturnToWorkspace();

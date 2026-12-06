@@ -7,7 +7,7 @@
 2007	src-tauri/src/agent/session/naming.rs
 1519	src-tauri/src/agent/session/mod.rs
 1372	src/store/sessions.ts
-1300	src-tauri/src/config.rs
+1301	src-tauri/src/config.rs
 1203	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
 1116	src-tauri/src/agent/session/router.rs

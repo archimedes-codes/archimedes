@@ -153,25 +153,23 @@ impl ChatSettings {
     /// Effective `FilePolicy` sent to a Chat Worker.
     ///
     /// `reads` always uses `self.file_policy.reads` because read tools are
-    /// always enabled. `writes` and `shell` apply `self.file_policy`'s tier
-    /// only when the corresponding capability (`allow_file_edits` /
-    /// `allow_shell`) is enabled; when disabled, those verbs are off the
-    /// allowlist, and passing `Ask` on the wire would make the engine's
-    /// pre-dispatch permission gate prompt (or hang in tests) for a disabled
-    /// tool before `is_tool_enabled` can refuse it.
+    /// always enabled. `writes` and `shell` ALWAYS use the configured tier,
+    /// whatever `allow_file_edits` / `allow_shell` say. The invariant:
+    /// **a disabled verb is off the session's tool allowlist, so a confined
+    /// value on its axis is inert at start — and relaxing it is a widening on
+    /// push.** A disabled verb never reaches the engine's pre-dispatch
+    /// permission gate, precisely because it is not in `enabled_tools`, so
+    /// there is nothing to prompt (or hang in tests) for at start. But
+    /// `send_config_update` carries no `enabled_tools` field: a Worker started
+    /// while `allow_shell` was on still holds `bash` after the toggle is
+    /// switched off, and this value IS pushed to that live Worker. Returning
+    /// `Allow` for a disabled verb would therefore leave the tool in hand while
+    /// its axis silently becomes unrestricted — a live privilege widening.
     pub fn effective_file_policy(&self) -> FilePolicy {
         FilePolicy {
             reads: self.file_policy.reads,
-            writes: if self.allow_file_edits {
-                self.file_policy.writes
-            } else {
-                AccessPolicy::Allow
-            },
-            shell: if self.allow_shell {
-                self.file_policy.shell
-            } else {
-                AccessPolicy::Allow
-            },
+            writes: self.file_policy.writes,
+            shell: self.file_policy.shell,
             rules: Vec::new(),
         }
     }
@@ -179,6 +177,49 @@ impl ChatSettings {
 
 fn default_theme() -> String {
     "dark".to_string()
+}
+
+/// Linux-only compatibility switches (Settings → General, shown on Linux only).
+///
+/// These become process env vars (`GDK_BACKEND`, `WEBKIT_*`) that GTK / WebKitGTK
+/// read ONCE at startup, so the values are applied by `crate::linux_env` before
+/// Tauri initialises and a change needs a restart. Permissive strings read
+/// VERBATIM (the `primary_mode` rule): anything unrecognised means the default,
+/// judged at the use site, so a typo cannot fail the whole settings load.
+///
+/// * `display_backend`: `"auto"` | `"x11"` (`GDK_BACKEND=x11`, i.e. XWayland).
+/// * `webkit_renderer`: `"default"` | `"shm"` (`WEBKIT_DMABUF_RENDERER_FORCE_SHM`)
+///   | `"disable-dmabuf"` (`WEBKIT_DISABLE_DMABUF_RENDERER`). ONE choice, because
+///   the two DMABUF variables are hierarchical, never both (README → Linux
+///   Rendering).
+/// * `disable_compositing`: `WEBKIT_DISABLE_COMPOSITING_MODE=1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxSettings {
+    #[serde(default = "default_display_backend")]
+    pub display_backend: String,
+    #[serde(default = "default_webkit_renderer")]
+    pub webkit_renderer: String,
+    #[serde(default)]
+    pub disable_compositing: bool,
+}
+
+fn default_display_backend() -> String {
+    "auto".to_string()
+}
+
+fn default_webkit_renderer() -> String {
+    "default".to_string()
+}
+
+impl Default for LinuxSettings {
+    fn default() -> Self {
+        Self {
+            display_backend: default_display_backend(),
+            webkit_renderer: default_webkit_renderer(),
+            disable_compositing: false,
+        }
+    }
 }
 
 /// The serde missing-field default for `primary_mode`: `"spaces"`. A named
@@ -485,6 +526,10 @@ pub struct Settings {
     /// `None` preserves pre-feature `primaryMode`-first ordering.
     #[serde(default)]
     pub mode_order: Option<Vec<String>>,
+    /// Linux-only compatibility env vars (see [`LinuxSettings`]). LAST, matching
+    /// `AppSettings.linux` in `src/lib/tauri/types.ts`.
+    #[serde(default)]
+    pub linux: LinuxSettings,
 }
 
 impl Settings {
@@ -551,6 +596,7 @@ impl Default for Settings {
             primary_mode: default_primary_mode(),
             chat: ChatSettings::default(),
             mode_order: None,
+            linux: LinuxSettings::default(),
         }
     }
 }
@@ -868,6 +914,39 @@ mod tests {
         }
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn linux_settings_default_to_no_overrides_and_round_trip_in_camel_case() {
+        let def = LinuxSettings::default();
+        assert_eq!(def.display_backend, "auto");
+        assert_eq!(def.webkit_renderer, "default");
+        assert!(!def.disable_compositing);
+        // A pre-feature file, and a partial `linux` block, both fall back per field.
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.linux, def);
+        let partial: Settings =
+            serde_json::from_str(r#"{ "linux": { "displayBackend": "x11" } }"#).unwrap();
+        assert_eq!(partial.linux.display_backend, "x11");
+        assert_eq!(partial.linux.webkit_renderer, "default");
+        let settings = Settings {
+            linux: LinuxSettings {
+                display_backend: "x11".to_string(),
+                webkit_renderer: "shm".to_string(),
+                disable_compositing: true,
+            },
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        for key in [
+            "\"linux\"",
+            "\"displayBackend\":\"x11\"",
+            "\"webkitRenderer\":\"shm\"",
+            "\"disableCompositing\":true",
+        ] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
     }
 
     #[test]

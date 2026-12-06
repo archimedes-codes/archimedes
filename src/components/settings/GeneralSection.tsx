@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { alertSoundUrl, playAlertCue } from "@/lib/alertSound";
 import { SettingsDataRow, SettingsGroupCard, SettingsRow } from "./primitives";
+import LinuxCompatCard from "./LinuxCompatCard";
 
 /** The General section's props (every piece of state stays in `SettingsPage`). */
 interface GeneralSectionProps {
@@ -26,6 +27,9 @@ interface GeneralSectionProps {
   onToggleTool: (name: string) => void;
   /** Re-trigger the guided onboarding flow from Step 1. */
   onRunOnboarding?: () => void;
+  /** The OS (`getAppInfo().platform`); the Linux compatibility card renders only
+   *  on `"linux"`. `null`/absent until known = not offered. */
+  platform?: string | null;
 }
 
 /**
@@ -57,6 +61,7 @@ export default function GeneralSection({
   onSave,
   onToggleTool,
   onRunOnboarding,
+  platform,
 }: GeneralSectionProps): ReactElement | null {
   if (settings === null) return null;
   return (
@@ -299,6 +304,9 @@ export default function GeneralSection({
         )}
       </SettingsDataRow>
     </SettingsGroupCard>
+    {platform === "linux" && (
+      <LinuxCompatCard settings={settings} onSave={onSave} />
+    )}
     {onRunOnboarding && (
       <SettingsGroupCard>
         <SettingsRow

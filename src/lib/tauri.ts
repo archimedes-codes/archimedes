@@ -95,6 +95,7 @@ export type {
   FilePolicy,
   ChatFilePolicy,
   ChatSettings,
+  LinuxSettings,
   WebSettings,
   AppSettings,
   ModelDto,

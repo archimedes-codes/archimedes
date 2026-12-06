@@ -386,7 +386,7 @@ fn tier1_matcher_applies_rule_then_repo_and_task_number_then_token_overlap() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].space_path, space_path);
     assert_eq!(links[0].source, MailSpaceLinkSource::Rule);
-    assert_eq!(links[0].state, MailSpaceLinkState::Suggested);
+    assert_eq!(links[0].state, MailSpaceLinkState::Confirmed);
     assert!((links[0].confidence - 1.0).abs() < f32::EPSILON);
 
     // 2. Exact org/repo + #42 -> Heuristic, confidence 0.9, task_id populated
@@ -1097,4 +1097,71 @@ fn link_mail_to_space_prefers_the_resolved_path_over_the_lexical_collapsing() {
         "`{messy}` names Space B on the filesystem, so it must land on B — not on \
          whichever registered Space its lexically-collapsed spelling happens to match first"
     );
+}
+
+/// A taught rule must land `Confirmed` through `MailService::get_thread` on BOTH
+/// `auto_suggest_spaces` branches: the flag decides whether HEURISTIC guesses are
+/// surfaced, not whether an instruction the user taught is trusted.
+#[test]
+fn get_thread_confirms_a_taught_rule_on_both_auto_suggest_branches() {
+    for auto_suggest in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(Db::open(&dir.path().join("archimedes.db")).unwrap());
+        let mail_db = MailDb::open(&dir.path().join("mail.db")).unwrap();
+        let space_dir = dir.path().join("vendor-hub");
+        let (space_path, _task) = seed_space_with_task(
+            &db,
+            &space_dir,
+            Some("[remote \"origin\"]\n\turl = git@github.com:acme/vendor-hub.git\n"),
+            "Track vendor invoices",
+            7,
+        );
+        let svc = MailService::with_components(
+            Arc::new(mail_db),
+            Arc::new(FileSecretStore::new(dir.path().join("auth.json"))),
+            dir.path().join("blobs"),
+            dir.path().join("ws"),
+            Arc::new(NoopSink),
+            reqwest::Client::new(),
+        )
+        .with_archimedes_db(db.clone());
+        svc.save_settings(&crate::mail::types::MailSettings {
+            auto_suggest_spaces: auto_suggest,
+            ..crate::mail::types::MailSettings::default()
+        })
+        .unwrap();
+        svc.db()
+            .save_space_rule(&SpaceMailRule {
+                id: "r_vendor_hub".into(),
+                space_path: space_path.clone(),
+                pattern_type: "sender_email".into(),
+                pattern: "billing@vendor.io".into(),
+                created_at_ms: 100,
+            })
+            .unwrap();
+        seed_mail_account_and_thread(
+            svc.db(),
+            "th_taught",
+            "billing@vendor.io",
+            "Invoice for this month",
+            "Payable within 30 days.",
+        );
+
+        let opened = svc.get_thread("acc_1", "th_taught").unwrap().unwrap();
+        assert_eq!(
+            opened.summary.space_links.len(),
+            1,
+            "auto_suggest_spaces={auto_suggest}"
+        );
+        assert_eq!(opened.summary.space_links[0].space_path, space_path);
+        assert_eq!(
+            opened.summary.space_links[0].state,
+            MailSpaceLinkState::Confirmed,
+            "auto_suggest_spaces={auto_suggest}: a taught rule is a standing instruction"
+        );
+        assert_eq!(
+            opened.summary.space_links[0].source,
+            MailSpaceLinkSource::Rule
+        );
+    }
 }

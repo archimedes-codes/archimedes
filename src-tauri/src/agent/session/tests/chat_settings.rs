@@ -320,3 +320,77 @@ async fn push_config_update_routes_chat_policy_to_chat_and_global_policy_to_codi
     let _ = env.manager.close_session(&chat_info.session_id).await;
     let _ = env.manager.close_session(&coding_info.session_id).await;
 }
+
+#[tokio::test]
+async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled() {
+    // The Worker's tool set is fixed at START (`send_config_update` has no
+    // `enabled_tools` field), so a live Worker started with the opt-ins ON
+    // still holds `write`/`bash` after they are switched off. Relaxing the
+    // axis of a disabled verb to `Allow` on that push would widen its access.
+    let env = setup_env();
+    let opened = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &opened).unwrap();
+    let chat_info = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("chat started with the opt-ins on");
+    let started_tools = env
+        .wm
+        .test_env_for(&chat_info.session_id)
+        .expect("chat worker env")
+        .enabled_tools
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        started_tools.iter().any(|t| t == "bash") && started_tools.iter().any(|t| t == "write"),
+        "premise of this pin: the started Worker holds the tools the next settings disable"
+    );
+
+    let next = Settings {
+        chat: ChatSettings {
+            allow_file_edits: false,
+            allow_shell: false,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    assert_eq!(env.manager.push_config_update(&next).await, 1);
+
+    let chat_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
+    assert_eq!(
+        chat_env.enabled_tools.as_deref().unwrap_or_default(),
+        started_tools.as_slice(),
+        "the push cannot re-narrow the tool set — that is why the axis must not move"
+    );
+    assert_eq!(chat_env.file_policy.reads, AccessPolicy::Ask);
+    assert_eq!(
+        chat_env.file_policy.writes,
+        AccessPolicy::Sandboxed,
+        "disabling `allow_file_edits` must not relax the pushed `writes` axis to Allow"
+    );
+    assert_eq!(
+        chat_env.file_policy.shell,
+        AccessPolicy::Ask,
+        "disabling `allow_shell` must not relax the pushed `shell` axis to Allow"
+    );
+
+    let _ = env.manager.close_session(&chat_info.session_id).await;
+}

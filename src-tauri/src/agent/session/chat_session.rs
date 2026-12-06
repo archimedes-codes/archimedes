@@ -789,13 +789,13 @@ mod tests {
         );
         assert_eq!(
             fresh_env.file_policy.writes,
-            AccessPolicy::Allow,
-            "when `allow_file_edits` is false, `writes` is pass-through so disabled `write`/`edit` hit `tool not enabled` rather than a permission prompt"
+            AccessPolicy::Sandboxed,
+            "`writes` is the configured tier even with `allow_file_edits` false: a disabled verb is off the allowlist, so a confined axis is inert here and non-widening on push"
         );
         assert_eq!(
             fresh_env.file_policy.shell,
-            AccessPolicy::Allow,
-            "when `allow_shell` is false, `shell` is pass-through so disabled `bash` hits `tool not enabled` rather than a permission prompt"
+            AccessPolicy::Ask,
+            "`shell` is the configured tier even with `allow_shell` false: a disabled verb is off the allowlist, so a confined axis is inert here and non-widening on push"
         );
 
         // WHY this test does NOT assert that `list_sessions(true)` excludes the id:
@@ -873,12 +873,12 @@ mod tests {
         );
         assert_eq!(
             resume_env.file_policy.writes,
-            AccessPolicy::Allow,
+            AccessPolicy::Sandboxed,
             "the resume re-applies `effective_file_policy()` writes"
         );
         assert_eq!(
             resume_env.file_policy.shell,
-            AccessPolicy::Allow,
+            AccessPolicy::Ask,
             "the resume re-applies `effective_file_policy()` shell"
         );
 

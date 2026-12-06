@@ -1711,6 +1711,19 @@ export interface AppSettings {
   /** Explicit ordering of workspace modes in the switcher (Settings → Modes).
    *  `null` falls back to `primaryMode`-first ordering. */
   modeOrder: ("spaces" | "mail" | "chat")[] | null;
+  /** Linux-only compatibility env vars (Settings → General, Linux only). Mirror of
+   *  Rust `Settings::linux`; applied at startup, so a change needs a restart.
+   *  OPTIONAL here (the backend always serialises it) so the many hand-written
+   *  settings literals in tests need no edit. */
+  linux?: LinuxSettings;
+}
+
+/** Mirror of Rust `LinuxSettings`. Strings are read verbatim by the backend;
+ *  anything unrecognised means the default. */
+export interface LinuxSettings {
+  displayBackend: "auto" | "x11";
+  webkitRenderer: "default" | "shm" | "disable-dmabuf";
+  disableCompositing: boolean;
 }
 
 

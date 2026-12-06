@@ -113,6 +113,11 @@ impl SpaceIndex {
 
     /// Runs Tier-1 matching using a pre-fetched rules + SpaceIndex snapshot so
     /// batch sync avoids repeating disk/DB snapshot work per thread.
+    ///
+    /// Explicit rules are persisted CONFIRMED (the same writer
+    /// [`Self::match_thread_rules_only`] uses); only the heuristic tiers are
+    /// persisted as suggestions, without overwriting `Confirmed` or
+    /// `Dismissed` links. Returns the thread's current persisted Space links.
     pub fn match_thread_tier1_with_snapshot(
         &self,
         mail_db: &MailDb,
@@ -124,30 +129,20 @@ impl SpaceIndex {
         let corpus = ThreadCorpus::from_thread(thread, extra_list_ids);
         let now_ms = current_time_ms();
 
-        let mut candidates: HashMap<String, MailSpaceLink> = HashMap::new();
-
-        // 1. Explicit space_mail_rules (highest priority, confidence 1.0).
-        for rule in rules {
-            if rule_matches(rule, &corpus) {
-                candidates
-                    .entry(rule.space_path.clone())
-                    .or_insert_with(|| MailSpaceLink {
-                        id: format!("lnk_{}", uuid::Uuid::new_v4().simple()),
-                        account_id: thread.summary.account_id.clone(),
-                        thread_id: thread.summary.id.clone(),
-                        space_path: rule.space_path.clone(),
-                        task_id: None,
-                        state: MailSpaceLinkState::Suggested,
-                        source: MailSpaceLinkSource::Rule,
-                        reason: format!(
-                            "Matched space rule ({}: {})",
-                            rule.pattern_type, rule.pattern
-                        ),
-                        confidence: RULE_CONFIDENCE,
-                        updated_at_ms: now_ms,
-                    });
-            }
-        }
+        // 1. Explicit space_mail_rules (highest priority, confidence 1.0) go
+        //    through the CONFIRMED writer, exactly as the rules-only branch
+        //    does: a taught rule is a standing instruction, so turning
+        //    `auto_suggest_spaces` ON must not demote its matches to `Suggested`
+        //    links that have to be re-accepted on every open. Their space paths
+        //    seed `candidates` so the heuristic tiers below skip them, and the
+        //    persist loop writes ONLY heuristic candidates — a rule-derived path
+        //    is never written as Suggested from here.
+        let mut candidates: HashMap<String, MailSpaceLink> = self
+            .match_thread_rules_only_with_rules(mail_db, thread, rules)?
+            .into_iter()
+            .filter(|link| link.source == MailSpaceLinkSource::Rule)
+            .map(|link| (link.space_path.clone(), link))
+            .collect();
 
         // 2. Exact org/repo / [org/repo] / List-Id + #task-number (confidence 0.9).
         for entry in entries {
@@ -206,7 +201,10 @@ impl SpaceIndex {
             }
         }
 
-        for link in candidates.values() {
+        for link in candidates
+            .values()
+            .filter(|link| link.source == MailSpaceLinkSource::Heuristic)
+        {
             mail_db.upsert_suggested_link(link)?;
         }
 
