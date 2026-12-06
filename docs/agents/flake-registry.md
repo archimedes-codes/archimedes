@@ -81,6 +81,29 @@ Two rules apply to every entry here:
   `check-temp-dir-census` case-13 bullet below (that is the script's own `--self-test` on Linux
   `/tmp`; this is the CI wrapper around `cargo test` on macOS's per-user `$TMPDIR`), and the
   guard's own message names #96 as the leak it exists to catch.
+  **A NEW SHAPE, and it corrects the sentence above: the guard HAS now tripped on ubuntu — on a
+  job whose `cargo test` was GREEN.** Run `47621517844` (`pull_request`) attempt 1, ubuntu job
+  `145993442428`, step `Check the test suite left no temp directories`: `error: the Rust test
+  suite left 1 new directories in /tmp — #96's leak is back`, blaming
+  `systemd-private-8c04635b533145af90245c9013b6729b-systemd-timedated.service-B0BrLu` marked
+  `<UNATTRIBUTED: no known minter matches this prefix>`. The snapshot opened at 13 depth-1
+  directories and the verify pass counted one more. So the "has simply never tripped there"
+  sentence above was true when written and is now false — read it as "never tripped before
+  run `47621517844`". **What makes this a new shape and not a third consequence: `cargo test` in
+  that same job reports `test result: ok. 1328 passed; 0 failed`, so there is no failed
+  `worker_e2e` spawn anywhere in the job to blame, and the blamed directory belongs to a host
+  `systemd-timedated` unit.** That is precisely the mode the script's own header accepts as the
+  price of a whole-temp-dir delta — "a VISIBLE FALSE POSITIVE (a foreign process writing into
+  the temp dir mid-bracket), which is exactly what the 'print the offending names + attribution'
+  failure message is for — a name that attributes to no file in the table is recognisable as
+  foreign in one read". So: a census red **with a green suite** and a `systemd-private-…` name is
+  one re-run, not a leak hunt, and the seven-observation consequence rule above does not apply to
+  it. **Never widen the tolerance table** — the guard's own triage line says "a prefix NOT in the
+  tolerance table is a real leak — fix the test, never widen the table", and the header explains
+  why an allow-list is the worse instrument (silent permanent green). The red is also not free:
+  that job's `pnpm test` step reads `skipped`, so a census red additionally means "the frontend
+  never ran on this leg" — check the step list rather than assuming coverage. Re-run before
+  investigating.
 - **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` is a wall-clock
   assertion and flakes under full-suite load.** It measures
   `performance.now()` for a big input vs a small one and requires the ratio to be
@@ -528,3 +551,71 @@ Two rules apply to every entry here:
   with an owner missing, not a threshold edit. The elapsed figure from the failed attempt was NOT
   captured — `--log-failed` returns the newest attempt, so it rotated away the moment the rerun
   finished. **Re-run the job before investigating.**
+
+- **`src-tauri/src/mail/tests/resilience.rs::custom_session_url_persists_across_provider_reconnect_and_shutdown_aborts_hung_tasks`
+  flakes on a wall-clock drain bound — the SAME family as the
+  `a_slow_response_times_out_to_no_body_within_the_bound` entry above — and it needs an owner, not
+  a drive-by fix.** Its last assertion measures how long `shutdown()` takes to abort a task that
+  never completes: `assert!(start.elapsed() < Duration::from_secs(4), "shutdown must abort hung
+  tasks after 2.5s cap")`, against `SHUTDOWN_DRAIN_TIMEOUT` = **2500 ms** in
+  `src-tauri/src/mail/service.rs`. A 2.5 s drain inside a 4 s ceiling is a **1.5 s fixed margin**,
+  and a runner that stalls the drain by more than that reads as a broken abort. **One observation:
+  CI run `47621511422` (`push`, attempt 1), macOS job `145993423580`, step `cargo test (data dir
+  redirected via HOME)`,** panicking at `resilience.rs:424:5` with the assertion's own message
+  `shutdown must abort hung tasks after 2.5s cap`; the binary reported `test result: FAILED. 1318
+  passed; 1 failed; 1 ignored`. Cite the run ID, not the SHA (rule #1), and match on the test NAME
+  — the line number is dated provenance, not a match key (rule #2).
+  **The load signature is the same-SHA split this file already treats as proof, and here it is
+  several legs wide: the `pull_request` run at the identical commit, `47621517844`, passed the
+  macOS leg outright — as did its attempt-1 macOS job `145993442324` and its re-run macOS job
+  `146000382557`, both at that same SHA.** One tree, one red leg, three greens. The
+  diff-reachability check agrees and it is the one command the header prescribes: the branch's
+  75-file diff has no `resilience` entry at all, and the file's blob is byte-identical to
+  `origin/main` (`git rev-parse origin/main:src-tauri/src/mail/tests/resilience.rs` equals
+  `git rev-parse HEAD:…`). A branch that cannot reach the file did not break the test.
+  **As with the `update_release_notes` entry, the tell that this is load and not logic is WHICH arm
+  fired.** Everything before the bound — the reconnect still serving the custom session URL, the
+  per-account worker stopping on disconnect — passed, so the behaviour under test held and only the
+  elapsed bound tripped. **Read a red here as "the runner was slow", never as "shutdown is
+  broken",** and do not widen the 4 s ceiling to make it green: the elapsed assertion is the only
+  thing distinguishing a real abort from a leaked task.
+  **The honest cure is the one that entry already names and it is still unfixed: stop measuring
+  against a fixed wall-clock margin** — drive the clock, or assert the drain on a fake timer rather
+  than on `Instant::now` — a test-design change whose owner is missing. **The re-run outcome for
+  `47621511422` is UNRECORDED** (that run is still at attempt 1 with conclusion `failure`), so do
+  not report it as green. Re-run the job before investigating.
+
+- **`src-tauri/tests/mail_ipc.rs::mail_ai_ipc_surface_and_detached_session_filtering_roundtrip`
+  flakes on ubuntu and needs an owner — not a drive-by fix.** It rejects `mail_start_session` with
+  no account connected and asserts the ADR 0063 error envelope is populated:
+  `assert!(start_err["kind"].as_str().is_some_and(|k| !k.is_empty()))`. **One observation: CI run
+  `47621517844` (`pull_request`) attempt 2, ubuntu job `145997530672`, step `cargo test`,**
+  panicking at `mail_ipc.rs:277:5` on exactly that line, target reporting `test result: FAILED. 3
+  passed; 1 failed`. Match on the test NAME (rule #2); cite the run and job IDs, not the SHA
+  (rule #1).
+  **The proof that the commit is innocent is the strongest available: the tree is byte-identical to
+  a commit that passed, and the SAME RUN passed this step on its other two attempts.**
+  `git rev-parse 478b89b:src-tauri` and `git rev-parse 31beea9:src-tauri` both print
+  `2127953576da58fd222b7e3e55a31b0f6561eeae` — ONE tree — and the entire delta between those two
+  heads is **12 lines of markdown** in `docs/agents/flake-registry.md`. `478b89b` passed ubuntu on
+  both of its legs (`push` run `47619536652`, `pull_request` run `47619539293`). Inside the failing
+  run: attempt 1's ubuntu job `145993442428` ran `cargo test` **green** on that tree, attempt 2 went
+  red, attempt 3's ubuntu job `146000381581` is green again (`cargo test`, the census step and
+  `pnpm test` all success). Three attempts, one tree, one red in the middle. A markdown file cannot
+  break an IPC envelope assertion, and `src-tauri/tests/mail_ipc.rs` is not in the branch diff at
+  all.
+  **What this red is NOT — and this is the trap in that run: it is not the census guard, and the
+  census red in the same run is not this.** They sit on different attempts and different jobs.
+  Attempt 1's ubuntu job failed ONLY the census step (its `cargo test` is `success`); attempt 2's
+  failed ONLY `cargo test` (its census step is `success`). Two independent incidents in one run —
+  do not merge them into one story, and do not go looking for a leak behind this assertion.
+  **The mechanism, named before anyone re-reads the command as broken:** the `kind` the test demands
+  is a `&'static str` from an exhaustive `match` (`MailError::kind()`; `SessionError` carries its own
+  hand-written `impl From<SessionError> for tauri::ipc::InvokeError`, exhaustive on purpose so a new
+  variant is a compile error rather than a runtime serialization failure), so **no variant can yield
+  an empty `kind`**. A missing `kind` therefore means the rejection never became a typed error at
+  all: `invoke_raw` runs the IPC call through `tokio::task::spawn_blocking` and the assertion reads
+  whatever came back, so a starvation-shaped response is what to suspect, not a logic bug. The
+  failing attempt's payload beyond the panic line was not retrievable, so that paragraph is
+  reasoning, not measurement. **Re-run before investigating, and do not "fix" the assertion** — it
+  is the guard that caught this, and loosening it would make the envelope untested.
