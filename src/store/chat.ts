@@ -84,10 +84,13 @@ export interface ChatState {
    *  with no cwd (`relative-without-cwd`) rather than guessing.
    *
    *  What it does NOT do is confine. `crate::open`'s join is `PathBuf::join`,
-   *  explicitly "NOT canonicalised and NOT checked against the _Boundary_"
-   *  (`src-tauri/src/open.rs`), so a relative path carrying `..` escapes whichever
-   *  base it is given. Setting the correct base makes the accidental resolution
-   *  correct; it is not a sandbox, and no doc here should call it one. */
+   *  explicitly "NOT canonicalised and NOT checked against the _Boundary_ — the
+   *  _Boundary_ confines the **Agent**, never the user's own click"
+   *  (`src-tauri/src/open.rs`). External open was never boundary-governed, so
+   *  this is a CORRECTNESS fix: it makes the click open the file the transcript
+   *  meant instead of a same-named file in someone's coding project. Do not
+   *  describe it as a sandbox anywhere — there is nothing here that a `..` in a
+   *  relative path would have to obey. */
   workspaceDir: string | null;
   sessions: ChatSessionRecord[];
   resumedHistory: Record<string, Message[]>;
