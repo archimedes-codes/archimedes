@@ -160,23 +160,38 @@ impl ChatSettings {
     /// tool. Passing `AccessPolicy::Allow` for any inactive verb lets
     /// `is_tool_enabled` reject it immediately without prompting.
     ///
+    /// **Subagent delegation**: a Chat session with `subagent` enabled can hand
+    /// `write`, `edit`, or `bash` to a child via the explicit `tools` argument,
+    /// and children inherit the parent's `FilePolicy`. Whenever `subagent` is
+    /// active, BOTH `writes` and `shell` keep `self.file_policy` even if the
+    /// parent itself lacks `write`/`edit`/`bash`.
+    ///
     /// * When `enabled_tools` is `None` (no live Worker allowlist supplied),
-    ///   activity follows `self.allow_file_edits` / `self.allow_shell`.
+    ///   activity follows `self.allow_subagents` / `self.allow_file_edits` /
+    ///   `self.allow_shell`.
     /// * When `enabled_tools` is `Some(tools)` (at start/resume, or when pushing
     ///   a config update to a live Worker whose `enabled_tools` are fixed for
     ///   its lifetime), activity follows whether the Worker actually holds
-    ///   `write`/`edit` or `bash`. That prevents BOTH hazards: a Worker without
-    ///   `bash` never hangs on a permission prompt, and a Worker started WITH
-    ///   `bash` never widens to `Allow` when `allow_shell` is toggled off
-    ///   mid-session.
+    ///   `subagent`, `write`/`edit`, or `bash`. That prevents all three hazards:
+    ///   a Worker without `bash` or `subagent` never hangs on a permission
+    ///   prompt, a Worker started WITH `bash` or `subagent` never widens to
+    ///   `Allow` when toggles are turned off mid-session, and a Worker that can
+    ///   delegate tools to children never hands them relaxed `Allow` policies.
     pub fn effective_file_policy_for_tools(&self, enabled_tools: Option<&[String]>) -> FilePolicy {
-        let (writes_active, shell_active) = match enabled_tools {
-            Some(tools) => (
-                tools.iter().any(|t| t == "write" || t == "edit"),
-                tools.iter().any(|t| t == "bash"),
-            ),
-            None => (self.allow_file_edits, self.allow_shell),
+        let subagents_active = match enabled_tools {
+            Some(tools) => tools.iter().any(|t| t == "subagent"),
+            None => self.allow_subagents,
         };
+        let writes_active = subagents_active
+            || match enabled_tools {
+                Some(tools) => tools.iter().any(|t| t == "write" || t == "edit"),
+                None => self.allow_file_edits,
+            };
+        let shell_active = subagents_active
+            || match enabled_tools {
+                Some(tools) => tools.iter().any(|t| t == "bash"),
+                None => self.allow_shell,
+            };
         FilePolicy {
             reads: self.file_policy.reads,
             writes: if writes_active {
@@ -1050,6 +1065,34 @@ mod tests {
                 reads: AccessPolicy::Ask,
                 writes: AccessPolicy::Allow,
                 shell: AccessPolicy::Allow,
+                rules: Vec::new(),
+            }
+        );
+
+        // Subagents can delegate `write`/`edit`/`bash` to children that inherit
+        // the parent's `FilePolicy`, so `allow_subagents: true` (or a live
+        // allowlist containing `"subagent"`) must preserve both `writes` and
+        // `shell` even when `allow_file_edits` and `allow_shell` are off.
+        let subagents_only = ChatSettings {
+            allow_subagents: true,
+            ..ChatSettings::default()
+        };
+        assert_eq!(
+            subagents_only.effective_file_policy(),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
+        let with_subagent = vec!["read".to_string(), "subagent".to_string()];
+        assert_eq!(
+            disabled.effective_file_policy_for_tools(Some(&with_subagent)),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
                 rules: Vec::new(),
             }
         );

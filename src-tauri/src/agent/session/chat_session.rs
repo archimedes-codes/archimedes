@@ -307,8 +307,8 @@ impl SessionManager {
             .effective_file_policy_for_tools(Some(&enabled_tools));
         let overrides = SessionStartOverrides {
             system_prompt: Some(build_chat_system_prompt_for(&settings.chat)),
+            subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
-            subagent_enabled: settings.chat.allow_subagents,
             skip_upsert_space: true,
             file_policy: Some(file_policy),
             default_model: settings.chat.default_model.clone(),
@@ -378,8 +378,8 @@ impl SessionManager {
             // The transcript carries the system prompt (seq 0), so a resume must
             // NOT re-send one — `resume_task_assistant_session` is the same.
             system_prompt: None,
+            subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
-            subagent_enabled: settings.chat.allow_subagents,
             skip_upsert_space: true,
             // The resume re-applies the Chat file policy from Settings → Chat.
             file_policy: Some(file_policy),

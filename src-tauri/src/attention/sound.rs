@@ -18,11 +18,76 @@
 //! (WKWebView) keep using the webview's `<audio>` element unchanged.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const POP_MP3: &[u8] = include_bytes!("../../../public/sounds/pop.mp3");
 const CHIME_MP3: &[u8] = include_bytes!("../../../public/sounds/chime.mp3");
 const ALERT_MP3: &[u8] = include_bytes!("../../../public/sounds/alert.mp3");
+
+/// Process-private fallback cache directory used only when neither
+/// `dirs::runtime_dir()` nor `dirs::cache_dir()` is available. Held in a
+/// `OnceLock` so the randomly-named `0o700` `TempDir` lives for the process
+/// lifetime instead of using a predictable path under a shared `/tmp`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+static FALLBACK_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn fallback_sound_cache_dir() -> std::io::Result<PathBuf> {
+    if let Some(dir) = FALLBACK_DIR.get() {
+        return Ok(dir.path().to_path_buf());
+    }
+    let created = tempfile::Builder::new()
+        .prefix("archimedes-sounds-")
+        .tempdir()?;
+    ensure_private_dir(created.path())?;
+    let dir = FALLBACK_DIR.get_or_init(|| created);
+    Ok(dir.path().to_path_buf())
+}
+
+#[cfg(target_os = "linux")]
+fn sound_cache_dir() -> std::io::Result<PathBuf> {
+    if let Some(base) = dirs::runtime_dir().or_else(dirs::cache_dir) {
+        return Ok(base.join("archimedes-sounds"));
+    }
+    fallback_sound_cache_dir()
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to use symlinked sound cache directory",
+            ));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_valid_cached_file(path: &Path, expected_len: u64) -> bool {
+    // Use `symlink_metadata` so a symlink at `path` is never treated as a valid
+    // cached regular file even if its target happens to match `expected_len`.
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_file() && m.len() == expected_len)
+        .unwrap_or(false)
+}
 
 /// Look up the embedded MP3 bytes for a preset id, verbatim (no trimming, no
 /// case-folding, no clamping — the same rule as `src/lib/alertSound.ts`).
@@ -56,21 +121,62 @@ pub(crate) fn player_candidates(path: &Path) -> Vec<(&'static str, Vec<OsString>
     ]
 }
 
-/// Write `bytes` to `<dir>/<id>.mp3` if missing or size-mismatched, returning
-/// the path. Pure filesystem helper — testable in a tempdir without spawning.
+/// Write `bytes` to `<dir>/<id>.mp3` if missing, non-regular, or size-mismatched,
+/// returning the path. Uses a private (`0o700` on Unix) directory and a securely
+/// randomized `NamedTempFile` (`O_CREAT | O_EXCL`) atomically renamed into place
+/// so pre-existing symlinks can never be followed or overwritten.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn cache_sound_file(dir: &Path, id: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    ensure_private_dir(dir)?;
     let path = dir.join(format!("{id}.mp3"));
-    let up_to_date = std::fs::metadata(&path)
-        .map(|m| m.len() == bytes.len() as u64)
-        .unwrap_or(false);
-    if !up_to_date {
-        let tmp = dir.join(format!(".{id}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &path)?;
+    let expected_len = bytes.len() as u64;
+    if !is_valid_cached_file(&path, expected_len) {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        tmp.flush()?;
+        match tmp.persist(&path) {
+            Ok(_) => {}
+            Err(err)
+                if err.error.kind() == std::io::ErrorKind::AlreadyExists
+                    && is_valid_cached_file(&path, expected_len) => {}
+            Err(err) => return Err(err.error),
+        }
     }
     Ok(path)
+}
+
+/// Try each `(bin, args)` candidate in order with `patch` applied, stopping at
+/// the first one that exits with status 0. Returns `Some(bin)` for the player
+/// that succeeded, or `None` when every candidate failed to spawn or exited
+/// non-zero.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn run_first_succeeding_player<'a>(
+    candidates: &[(&'a str, Vec<OsString>)],
+    patch: &crate::agent::hostenv::EnvPatch,
+) -> Option<&'a str> {
+    use std::process::Stdio;
+
+    for (bin, args) in candidates {
+        let mut cmd = crate::agent::childproc::command_std(bin);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        patch.apply_std(&mut cmd);
+        match cmd.status() {
+            Ok(status) if status.success() => return Some(*bin),
+            Ok(status) => {
+                crate::agent::debuglog::log(&format!(
+                    "attention: sound: {bin} exited with {status}"
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                crate::agent::debuglog::log(&format!("attention: sound: {bin} failed: {e}"));
+            }
+        }
+    }
+    None
 }
 
 /// Play a preset alert cue natively if supported on this OS.
@@ -99,10 +205,15 @@ pub fn play_native(id: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn play_linux_blocking(id: &str, bytes: &[u8]) {
-    use std::process::{Command, Stdio};
-
-    let base = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("archimedes-sounds");
+    let dir = match sound_cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            crate::agent::debuglog::log(&format!(
+                "attention: sound: failed to resolve cache dir for {id}.mp3: {e}"
+            ));
+            return;
+        }
+    };
     let path = match cache_sound_file(&dir, id, bytes) {
         Ok(p) => p,
         Err(e) => {
@@ -113,30 +224,13 @@ fn play_linux_blocking(id: &str, bytes: &[u8]) {
         }
     };
 
-    let patch = fulcrum_harness::hostenv::for_child();
-    for (bin, args) in player_candidates(&path) {
-        let mut cmd = Command::new(bin);
-        cmd.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        patch.apply_std(&mut cmd);
-        match cmd.spawn() {
-            Ok(mut child) => {
-                // Reap the child so repeated cues never leave zombie processes.
-                let _ = child.wait();
-                return;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                crate::agent::debuglog::log(&format!("attention: sound: {bin} failed: {e}"));
-                continue;
-            }
-        }
+    let patch = crate::agent::hostenv::for_child();
+    let candidates = player_candidates(&path);
+    if run_first_succeeding_player(&candidates, patch).is_none() {
+        crate::agent::debuglog::log(&format!(
+            "attention: sound: no supported audio player succeeded for {id}"
+        ));
     }
-    crate::agent::debuglog::log(&format!(
-        "attention: sound: no supported audio player found for {id}"
-    ));
 }
 
 #[cfg(test)]
@@ -175,6 +269,92 @@ mod tests {
         let p2 = cache_sound_file(&dir, "pop", POP_MP3).unwrap();
         assert_eq!(p1, p2);
         assert_eq!(std::fs::read(&p2).unwrap(), POP_MP3);
+    }
+
+    #[test]
+    fn fallback_sound_cache_dir_is_private_and_stable() {
+        let d1 = fallback_sound_cache_dir().unwrap();
+        let d2 = fallback_sound_cache_dir().unwrap();
+        assert_eq!(d1, d2);
+        assert!(d1.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&d1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_sound_file_enforces_0700_and_never_follows_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sounds");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Pre-plant a symlink at the target filename pointing at a victim file
+        // whose length matches the payload — `cache_sound_file` must replace
+        // the symlink itself and leave the victim file completely untouched.
+        let payload = b"audio-bytes";
+        let victim = tmp.path().join("victim.txt");
+        std::fs::write(&victim, b"0123456789!").unwrap();
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().len(),
+            payload.len() as u64
+        );
+
+        let target = dir.join("pop.mp3");
+        symlink(&victim, &target).unwrap();
+
+        let written = cache_sound_file(&dir, "pop", payload).unwrap();
+        assert_eq!(written, target);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"0123456789!");
+        assert!(std::fs::symlink_metadata(&written)
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert_eq!(std::fs::read(&written).unwrap(), payload);
+
+        let dir_mode = std::fs::symlink_metadata(&dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+
+        // Refuses a symlinked cache directory outright.
+        let real_other = tmp.path().join("other");
+        std::fs::create_dir_all(&real_other).unwrap();
+        let symlinked_dir = tmp.path().join("linked-dir");
+        symlink(&real_other, &symlinked_dir).unwrap();
+        let err = cache_sound_file(&symlinked_dir, "pop", payload).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!real_other.join("pop.mp3").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_first_succeeding_player_falls_back_after_missing_or_failing_command() {
+        let patch = crate::agent::hostenv::EnvPatch::default();
+        let candidates = vec![
+            ("__archimedes_missing_audio_player__", vec![]),
+            ("false", vec![]),
+            ("true", vec![]),
+            ("false", vec![]),
+        ];
+        assert_eq!(
+            run_first_succeeding_player(&candidates, &patch),
+            Some("true")
+        );
+
+        let all_fail = vec![
+            ("__archimedes_missing_audio_player__", vec![]),
+            ("false", vec![]),
+        ];
+        assert_eq!(run_first_succeeding_player(&all_fail, &patch), None);
     }
 
     #[test]

@@ -444,3 +444,53 @@ async fn push_config_update_keeps_inactive_chat_axes_allow_when_verbs_were_not_e
 
     let _ = env.manager.close_session(&chat_info.session_id).await;
 }
+
+#[tokio::test]
+async fn chat_with_subagents_only_preserves_writes_and_shell_file_policy() {
+    // A Chat session with `allow_subagents: true` can delegate `write`/`edit`/
+    // `bash` to a child via the explicit `tools` argument, and children inherit
+    // the parent's `FilePolicy`. Even when `allow_file_edits` and `allow_shell`
+    // are both off, the parent MUST keep `Sandboxed` writes and `Ask` shell at
+    // start AND across a subsequent `push_config_update` after toggling
+    // `allow_subagents` back off (because the live Worker still holds `subagent`).
+    let env = setup_env();
+    let initial = Settings {
+        chat: ChatSettings {
+            allow_file_edits: false,
+            allow_shell: false,
+            allow_subagents: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &initial).unwrap();
+
+    let chat_info = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("chat started with subagents only");
+    let started_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
+    assert!(started_env.subagent_enabled);
+    assert_eq!(started_env.file_policy.reads, AccessPolicy::Sandboxed);
+    assert_eq!(started_env.file_policy.writes, AccessPolicy::Sandboxed);
+    assert_eq!(started_env.file_policy.shell, AccessPolicy::Ask);
+
+    // Toggling `allow_subagents` off later cannot remove `subagent` from the
+    // live Worker, so `push_config_update` must still preserve writes & shell.
+    let toggled_off = Settings {
+        chat: ChatSettings {
+            allow_file_edits: false,
+            allow_shell: false,
+            allow_subagents: false,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    assert_eq!(env.manager.push_config_update(&toggled_off).await, 1);
+    let pushed_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
+    assert_eq!(pushed_env.file_policy.writes, AccessPolicy::Sandboxed);
+    assert_eq!(pushed_env.file_policy.shell, AccessPolicy::Ask);
+
+    let _ = env.manager.close_session(&chat_info.session_id).await;
+}

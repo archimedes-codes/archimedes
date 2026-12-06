@@ -109,7 +109,7 @@ export default function ChatComposer({
             submit();
           }
         }}
-        placeholder="Ask the agent anything…"
+        placeholder="Ask anything…"
         rows={2}
         className="block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
       />

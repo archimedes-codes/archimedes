@@ -835,7 +835,7 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
   it("shows the SINGLE placeholder 'Ask for follow-up changes' for a fresh live session (no history — the state if/else is gone)", () => {
     seedLiveSession();
     render(<ChatStream />);
-    expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands")).toBeTruthy();
   });
 
   it("shows the ZCode placeholder 'Ask for follow-up changes' for a live session WITH history", () => {
@@ -843,7 +843,7 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     useSessions.getState().addUserMessage("s1", "hello");
     render(<ChatStream />);
     expect(
-      screen.getByPlaceholderText("Ask for follow-up changes"),
+      screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands"),
     ).toBeTruthy();
   });
 
@@ -866,7 +866,7 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     seedLiveSession();
     useSessions.getState().beginTurn("s1");
     render(<ChatStream />);
-    expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands")).toBeTruthy();
   });
 
   it("shows the SAME placeholder for a stored resumable session (no pause concept shown)", () => {
@@ -875,7 +875,7 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     // The stored session looks normal: the SAME single placeholder (the
     // auto-resume on send is silent — the pause/resume concept is not
     // shown).
-    expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands")).toBeTruthy();
     expect(
       screen.queryByPlaceholderText("Resume this session to send"),
     ).toBeNull();
@@ -887,14 +887,14 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     render(<ChatStream />);
     // Identical to a live session with messages — no "Resume" wording.
     expect(
-      screen.getByPlaceholderText("Ask for follow-up changes"),
+      screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands"),
     ).toBeTruthy();
   });
 
   it("shows the SAME placeholder for a history-only (closed) session (the 'This session is closed' if/else is gone)", () => {
     seedStoredSession();
     render(<ChatStream />);
-    expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands")).toBeTruthy();
   });
 });
 
@@ -1215,7 +1215,7 @@ describe("ChatStream — composer mismatch states (one workingOrInTurn predicate
     // The placeholder is the single idle copy (the `working` mismatch does
     // not leave a stale copy behind — the working indicator carries the
     // state).
-    expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
   });
@@ -1240,7 +1240,7 @@ describe("ChatStream — composer mismatch states (one workingOrInTurn predicate
     });
     expect(sendButton.hasAttribute("disabled")).toBe(true);
     expect(textarea.hasAttribute("disabled")).toBe(false);
-    expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
   });
@@ -1506,7 +1506,7 @@ describe("ChatStream — the + attach button (the native file picker)", () => {
     seedLiveSessionWithImages();
     render(<ChatStream />);
     expect(
-      screen.getByPlaceholderText("Ask for follow-up changes"),
+      screen.getByPlaceholderText("Ask anything, @ for agents, $ for skills, / for commands"),
     ).toBeTruthy();
   });
 
