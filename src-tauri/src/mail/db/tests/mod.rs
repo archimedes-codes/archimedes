@@ -166,6 +166,7 @@ fn account_identity_sync_state_and_settings_round_trip() {
         sync_days: 30,
         max_bootstrap_threads: 200,
         blob_cache_mb: 128,
+        ..MailSettings::default()
     };
     db.save_settings(&custom).unwrap();
     assert_eq!(db.get_settings().unwrap(), custom);

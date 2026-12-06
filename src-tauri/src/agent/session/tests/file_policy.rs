@@ -63,6 +63,7 @@ async fn a_tenant_file_policy_replaces_the_settings_one_on_the_start_envelope() 
             shell: AccessPolicy::Allow,
             rules: Vec::new(),
         }),
+        ..SessionStartOverrides::default_main()
     };
     let info = manager
         .establish_worker_session(dir.to_path_buf(), None, overrides, &sink)

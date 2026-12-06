@@ -25,6 +25,11 @@ const DEFAULT_MAIL_SETTINGS: MailSettings = {
   syncDays: 90,
   maxBootstrapThreads: 500,
   blobCacheMb: 256,
+  autoSuggestSpaces: false,
+  notifyNewMail: true,
+  markReadOnView: true,
+  remoteImageAllowedDomains: [],
+  previewActions: ["archive", "star", "markRead"],
 };
 
 function makeAccount(overrides: Partial<MailAccount> = {}): MailAccount {
@@ -356,5 +361,59 @@ describe("EmailSection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Delete rule alpha\.dev/i }));
     expect(deleteRule).toHaveBeenCalledWith("smr_1");
+  });
+
+  it("persists notification, auto-suggest, preview quick-action, and allowed remote-image domain settings", () => {
+    useMail.setState({
+      loadedOnce: true,
+      accounts: [],
+      settings: {
+        ...DEFAULT_MAIL_SETTINGS,
+        remoteImageAllowedDomains: ["github.com"],
+      },
+    });
+    const saveSettings = vi
+      .spyOn(useMail.getState(), "saveSettings")
+      .mockResolvedValue(undefined);
+
+    render(<EmailSection />);
+
+    fireEvent.click(screen.getByRole("switch", { name: "New mail notifications" }));
+    expect(saveSettings).toHaveBeenCalledWith({
+      ...DEFAULT_MAIL_SETTINGS,
+      remoteImageAllowedDomains: ["github.com"],
+      notifyNewMail: false,
+    });
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Mark as read when viewed" }),
+    );
+    expect(saveSettings).toHaveBeenCalledWith({
+      ...DEFAULT_MAIL_SETTINGS,
+      remoteImageAllowedDomains: ["github.com"],
+      markReadOnView: false,
+    });
+
+    fireEvent.click(screen.getByRole("switch", { name: "Auto-suggest Spaces" }));
+    expect(saveSettings).toHaveBeenCalledWith({
+      ...DEFAULT_MAIL_SETTINGS,
+      remoteImageAllowedDomains: ["github.com"],
+      autoSuggestSpaces: true,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trash" }));
+    expect(saveSettings).toHaveBeenCalledWith({
+      ...DEFAULT_MAIL_SETTINGS,
+      remoteImageAllowedDomains: ["github.com"],
+      previewActions: ["archive", "star", "markRead", "trash"],
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove allowed domain github.com" }),
+    );
+    expect(saveSettings).toHaveBeenCalledWith({
+      ...DEFAULT_MAIL_SETTINGS,
+      remoteImageAllowedDomains: [],
+    });
   });
 });

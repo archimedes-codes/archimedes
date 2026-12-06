@@ -319,6 +319,8 @@ const TAURI_PUBLIC_API = [
   "ChainStop",
   "attentionArm",
   "attentionDisarm",
+  "LinuxSettings",
+  "playAlertSound",
   "authMcpServer",
   "cancelSession",
   // (ADR 0135) The Chat Client Mode — the third narrowed session tenant. The three
@@ -329,7 +331,9 @@ const TAURI_PUBLIC_API = [
   // `generate_handler!` entries and their `src/lib/tauri.ts` re-export lines, because
   // `scripts/check-commands.sh` reddens a registration with no wrapper and a wrapper
   // with no registration — and it has no allowlist arm in either direction.
+  "ChatFilePolicy",
   "ChatSessionRecord",
+  "ChatSettings",
   "chatStartSession",
   "chatResumeSession",
   "chatListSessions",
@@ -645,6 +649,7 @@ const TAURI_PUBLIC_API = [
   "OutboxStatus",
   "OutboxEntry",
   "MailMutation",
+  "MailPreviewAction",
   "MailSettings",
   "DownloadedAttachment",
   "MailSyncUpdatedPayload",
@@ -697,6 +702,7 @@ const TAURI_PUBLIC_API = [
   "mailCheckPhishing",
   "mailQuickDraftReply",
   "mailListSpaceLinks",
+  "mailLinkThreadToSpace",
   "mailSetSpaceLinkState",
   "mailListSpaceRules",
   "mailSaveSpaceRule",
@@ -721,6 +727,7 @@ const TAURI_PUBLIC_API = [
 const TAURI_RUNTIME_API = [
   "attentionArm",
   "attentionDisarm",
+  "playAlertSound",
   "authMcpServer",
   "cancelSession",
   // (ADR 0135) The Chat Client Mode's three session wrappers — all three are RUNTIME
@@ -953,6 +960,7 @@ const TAURI_RUNTIME_API = [
   "mailCheckPhishing",
   "mailQuickDraftReply",
   "mailListSpaceLinks",
+  "mailLinkThreadToSpace",
   "mailSetSpaceLinkState",
   "mailListSpaceRules",
   "mailSaveSpaceRule",
@@ -1567,12 +1575,16 @@ describe("the scanner actually reads the tree", () => {
     // merge and these are what it reported. That is this pin's own rule — a census
     // computed from a clause rather than from the sweep is a green build asserting a
     // count nobody counted.
-    expect(mockers).toHaveLength(101);
+    // `src/store/mailOptimistic.test.ts` now mocks `@/lib/tauri` (spreading
+    // `vi.importActual`) to exercise `executeOptimisticMutation` rollback and
+    // overlapping-mutation behavior directly through `useMail`: 101 → 102
+    // mockers, 100 → 101 spreading `vi.importActual`.
+    expect(mockers).toHaveLength(102);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(100);
+    ).toBe(101);
   });
 });
 

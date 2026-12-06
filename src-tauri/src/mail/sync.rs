@@ -9,14 +9,16 @@ use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use crate::attention::AlertText;
 use crate::mail::classify::{classify_smart_category, parse_auth_results};
 use crate::mail::db::MailSyncState;
 use crate::mail::error::MailError;
+use crate::mail::jmap::MAX_INBOX_BOOTSTRAP_THREADS;
 use crate::mail::provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};
 use crate::mail::sanitize::sanitize_email_html;
 use crate::mail::service::{MailService, EVENT_OUTBOX_UPDATED, EVENT_SYNC_UPDATED};
 use crate::mail::types::{
-    AccountSyncStatus, MailMessage, OutboxEntry, OutboxStatus, RawMailMessage,
+    AccountSyncStatus, MailMessage, MailSettings, OutboxEntry, OutboxStatus, RawMailMessage,
 };
 
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -101,6 +103,53 @@ impl MailService {
             }
         }
 
+        let (mut upserted_count, mut destroyed_count, mut synced_at) =
+            self.apply_sync_delta(account_id, delta, full_resync, &settings)?;
+        let mut effective_full_resync = full_resync;
+
+        if full_resync {
+            self.mark_inbox_repaired(account_id);
+        } else if self.inbox_needs_repair(account_id)? {
+            // An account bootstrapped before Inbox-first sync may still be missing
+            // older Inbox threads crowded out by Archive/Sent volume. Run one
+            // repair bootstrap after delta sync so the Inbox is complete.
+            let repair_delta = match provider
+                .bootstrap_sync(since_ms, settings.max_bootstrap_threads)
+                .await
+            {
+                Ok(d) => d,
+                Err(err) => {
+                    self.record_sync_failure(account_id, &err);
+                    return Err(err);
+                }
+            };
+            (upserted_count, destroyed_count, synced_at) =
+                self.apply_sync_delta(account_id, repair_delta, true, &settings)?;
+            effective_full_resync = true;
+            self.mark_inbox_repaired(account_id);
+        }
+
+        self.set_and_emit_status(account_id, AccountSyncStatus::Idle, None, Some(synced_at))?;
+        self.sink().emit(
+            EVENT_SYNC_UPDATED,
+            json!({
+                "accountId": account_id,
+                "upsertedMessages": upserted_count,
+                "destroyedMessages": destroyed_count,
+                "fullResync": effective_full_resync,
+                "syncedAt": synced_at,
+            }),
+        );
+        Ok(())
+    }
+
+    fn apply_sync_delta(
+        &self,
+        account_id: &str,
+        delta: SyncDelta,
+        full_resync: bool,
+        settings: &MailSettings,
+    ) -> Result<(usize, usize, i64), MailError> {
         let mut thread_list_ids: HashMap<String, Vec<String>> = HashMap::new();
         for raw in &delta.upserted_messages {
             let entry = thread_list_ids.entry(raw.thread_id.clone()).or_default();
@@ -114,6 +163,12 @@ impl MailService {
             .into_iter()
             .map(|raw| ingest_raw_message(account_id, raw))
             .collect();
+        let existing_ids = if !full_resync && settings.notify_new_mail && !ingested.is_empty() {
+            let ids: Vec<String> = ingested.iter().map(|m| m.id.clone()).collect();
+            self.db().existing_message_ids(account_id, &ids)?
+        } else {
+            HashSet::new()
+        };
         let upserted_count = ingested.len();
         let destroyed_count = delta.destroyed_email_ids.len();
         let synced_at = current_time_ms();
@@ -153,21 +208,40 @@ impl MailService {
         }
 
         if !ingested.is_empty() {
-            self.run_tier1_matching_for_threads(account_id, &thread_list_ids)?;
+            self.run_tier1_matching_for_threads(
+                account_id,
+                &thread_list_ids,
+                settings.auto_suggest_spaces,
+            )?;
         }
 
-        self.set_and_emit_status(account_id, AccountSyncStatus::Idle, None, Some(synced_at))?;
-        self.sink().emit(
-            EVENT_SYNC_UPDATED,
-            json!({
-                "accountId": account_id,
-                "upsertedMessages": upserted_count,
-                "destroyedMessages": destroyed_count,
-                "fullResync": full_resync,
-                "syncedAt": synced_at,
-            }),
-        );
-        Ok(())
+        if !full_resync && settings.notify_new_mail && !ingested.is_empty() {
+            self.notify_new_inbox_messages(account_id, &ingested, &existing_ids);
+        }
+
+        Ok((upserted_count, destroyed_count, synced_at))
+    }
+
+    fn inbox_needs_repair(&self, account_id: &str) -> Result<bool, MailError> {
+        if self.has_repaired_inbox(account_id) {
+            return Ok(false);
+        }
+        let mailboxes = self.db().list_mailboxes(account_id)?;
+        let Some(inbox) = mailboxes.iter().find(|m| {
+            m.role
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case("inbox"))
+        }) else {
+            return Ok(false);
+        };
+        let expected = u32::try_from(inbox.total_threads)
+            .unwrap_or(u32::MAX)
+            .min(MAX_INBOX_BOOTSTRAP_THREADS);
+        if expected == 0 {
+            return Ok(false);
+        }
+        let local = self.db().count_threads_in_mailbox(account_id, &inbox.id)?;
+        Ok(local < expected)
     }
 
     /// Enqueues a saved draft into the SQLite outbox with the Undo Send delay,
@@ -421,10 +495,77 @@ impl MailService {
         );
     }
 
+    fn notify_new_inbox_messages(
+        &self,
+        account_id: &str,
+        ingested: &[MailMessage],
+        existing_ids: &HashSet<String>,
+    ) {
+        let Some(deliver) = self.notification_delivery() else {
+            return;
+        };
+        let Ok(inbox_ids) = self.db().inbox_mailbox_ids(account_id) else {
+            return;
+        };
+        if inbox_ids.is_empty() {
+            return;
+        }
+        let mut new_unread: Vec<&MailMessage> = ingested
+            .iter()
+            .filter(|msg| {
+                !existing_ids.contains(&msg.id)
+                    && !msg.is_seen
+                    && !msg.is_draft
+                    && msg.mailbox_ids.iter().any(|mb| inbox_ids.contains(mb))
+            })
+            .collect();
+        if new_unread.is_empty() {
+            return;
+        }
+        new_unread.sort_by_key(|a| std::cmp::Reverse(a.received_at));
+        let newest = new_unread[0];
+        let sender = newest
+            .from
+            .first()
+            .and_then(|a| {
+                a.name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .or(Some(a.email.as_str()))
+            })
+            .unwrap_or("New email");
+        let subject = if newest.subject.trim().is_empty() {
+            if newest.preview.trim().is_empty() {
+                "(no subject)"
+            } else {
+                newest.preview.trim()
+            }
+        } else {
+            newest.subject.trim()
+        };
+        let (title, body) = if new_unread.len() == 1 {
+            (sender.to_string(), subject.to_string())
+        } else {
+            (
+                format!("{} new emails", new_unread.len()),
+                format!("{sender}: {subject}"),
+            )
+        };
+        let alert = AlertText {
+            title,
+            body,
+            click_token: format!("mail:{account_id}:{}", newest.thread_id),
+            sound: "pop".to_string(),
+        };
+        deliver(&alert);
+    }
+
     fn run_tier1_matching_for_threads(
         &self,
         account_id: &str,
         thread_list_ids: &HashMap<String, Vec<String>>,
+        auto_suggest_spaces: bool,
     ) -> Result<(), MailError> {
         let Some(index) = self.space_index() else {
             return Ok(());
@@ -433,6 +574,17 @@ impl MailService {
             return Ok(());
         }
         let rules = self.db().list_space_rules(None)?;
+        if !auto_suggest_spaces {
+            if rules.is_empty() {
+                return Ok(());
+            }
+            for thread_id in thread_list_ids.keys() {
+                if let Some(detail) = self.db().get_thread(account_id, thread_id)? {
+                    let _ = index.match_thread_rules_only_with_rules(self.db(), &detail, &rules)?;
+                }
+            }
+            return Ok(());
+        }
         let entries = index.snapshot(false)?;
         for (thread_id, list_ids) in thread_list_ids {
             if let Some(detail) = self.db().get_thread(account_id, thread_id)? {

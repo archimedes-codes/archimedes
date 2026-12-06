@@ -27,6 +27,7 @@ vi.mock("../lib/tauri", async () => {
 
 import * as tauri from "../lib/tauri";
 import { useChat } from "./chat";
+import { useInteractive, type CostUpdatePayload } from "./interactive";
 // `releaseUnseenTranscripts` is imported rather than simulated: it is ADR 0073's
 // eviction, its keep-set is the whole reason this case exists, and a hand-written
 // `delete messages[id]` would let the test drift from what production actually
@@ -1184,5 +1185,69 @@ describe("useChat", () => {
     expect(useChat.getState().resumedHistory).toEqual({});
     expect(useChat.getState().loading).toBe(false);
     expect(useChat.getState().error).toBeNull();
+  });
+
+  it("hydrates configOptions, contextUsage, costUsd, and todos on start and resume without leaking into Spaces lists", async () => {
+    const modelOption: tauri.SessionConfigOption = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "anthropic/claude-sonnet-4",
+      options: [{ value: "anthropic/claude-sonnet-4", name: "Claude Sonnet 4" }],
+    };
+    mockStart.mockResolvedValueOnce({
+      ...makeSessionInfo("chat_meta"),
+      configOptions: [modelOption],
+      contextUsage: { used: 1000, window: 10000 },
+      costUsd: 0.02,
+    });
+    mockList.mockResolvedValueOnce([]);
+
+    await useChat.getState().startSession();
+
+    expect(useSessions.getState().configOptions["chat_meta"]).toEqual([modelOption]);
+    expect(useSessions.getState().contextUsage["chat_meta"]).toEqual({
+      used: 1000,
+      window: 10000,
+    });
+    expect(
+      (useInteractive.getState().cost["chat_meta"] as CostUpdatePayload | undefined)
+        ?.costUsd,
+    ).toBe(0.02);
+    // Tenant isolation intact: Chat id is never added to Spaces lists.
+    expect(useSessions.getState().sessions).toEqual([]);
+
+    mockResume.mockResolvedValueOnce({
+      ...makeSessionInfo("chat_resumed"),
+      configOptions: [modelOption],
+      contextUsage: { used: 2500, window: 10000 },
+      costUsd: 0.05,
+    });
+    mockLoadHistory.mockResolvedValueOnce({
+      rows: [],
+      hasMore: false,
+      todos: [{ id: "t1", content: "Check weather", status: "in_progress" }],
+    });
+
+    await useChat.getState().resumeSession("chat_resumed");
+
+    expect(useSessions.getState().configOptions["chat_resumed"]).toEqual([
+      modelOption,
+    ]);
+    expect(useSessions.getState().contextUsage["chat_resumed"]).toEqual({
+      used: 2500,
+      window: 10000,
+    });
+    expect(
+      (
+        useInteractive.getState().cost["chat_resumed"] as
+          | CostUpdatePayload
+          | undefined
+      )?.costUsd,
+    ).toBe(0.05);
+    expect(useInteractive.getState().todos["chat_resumed"]).toEqual([
+      { id: "t1", content: "Check weather", status: "in_progress" },
+    ]);
   });
 });

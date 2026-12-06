@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { MailMessage, MailThreadDetail } from "../../lib/tauri";
+import {
+  externalOpen,
+  type AuthHeaderResult,
+  type MailMessage,
+  type MailThreadDetail,
+} from "../../lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual =
     await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
   return {
     ...actual,
+    externalOpen: vi.fn().mockResolvedValue(undefined),
     mailListAccounts: vi.fn(),
     mailListIdentities: vi.fn(),
     mailGetSettings: vi.fn(),
@@ -21,6 +27,7 @@ vi.mock("@/lib/tauri", async () => {
 });
 
 import { useMail } from "../../store/mail";
+import { defaultMailSettings } from "../../store/mailOptimistic";
 import { resetStores } from "../../test/resetStores";
 import MailReadingPane from "./MailReadingPane";
 
@@ -371,5 +378,153 @@ describe("MailReadingPane drafts are editable", () => {
     expect(openComposer).toHaveBeenCalledTimes(1);
     expect(editDraft).not.toHaveBeenCalled();
     expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
+  });
+
+  it("linkifies plain-text email URLs with hover safety preview and opens them via externalOpen", () => {
+    vi.mocked(externalOpen).mockClear();
+    useMail.setState({
+      activeThread: makeThread([
+        makeMessage({
+          htmlBodySanitized: null,
+          textBody: "Review https://github.com/org/repo/pull/99 before merging.",
+          from: [{ name: "GitHub", email: "noreply@github.com" }],
+        }),
+      ]),
+    });
+
+    render(<MailReadingPane />);
+
+    expect(screen.getByTestId("mail-plain-text-body").className).toContain(
+      "bg-white",
+    );
+
+    const linkBtn = screen.getByRole("button", {
+      name: "https://github.com/org/repo/pull/99",
+    });
+    fireEvent.mouseEnter(linkBtn);
+    const preview = screen.getByTestId("email-link-hover-preview");
+    expect(preview.textContent).toContain("github.com");
+    expect(preview.textContent).toContain("Matches sender");
+
+    fireEvent.click(linkBtn);
+    expect(externalOpen).toHaveBeenCalledWith(
+      "https://github.com/org/repo/pull/99",
+    );
+  });
+});
+
+/**
+ * FIX A (P1 SECURITY): a remembered sender domain must not be enough on its own.
+ *
+ * `From:` is attacker-chosen — the header a user sees is not evidence of who sent
+ * the message. `remoteImageAllowedDomains` is a per-DOMAIN opt-in, so honouring it
+ * on the strength of the visible `From:` alone lets a forged header claiming a
+ * remembered domain switch on remote tracking pixels without any click. The auth
+ * verdict is the only thing in the record that ties that header to a signer, so
+ * the remembered-domain shortcut is gated on it: DMARC or DKIM `pass` (SPF is
+ * deliberately excluded — it passes on forwarders and on unaligned third-party
+ * senders, so it does not vouch for `From:`), and NO verdict at all means no
+ * shortcut, which leaves the manual "Load remote images" prompt standing.
+ *
+ * The verdicts arrive as raw header strings (`AuthHeaderResult`), so the
+ * comparison is case-insensitive.
+ */
+describe("MailReadingPane remote-image auto-load is gated on authentication", () => {
+  const REMOTE_HTML =
+    '<p>Hello</p><img alt="Pixel" data-remote-src="https://cdn.github.com/p.png">';
+
+  function renderFromGitHub(authResults: AuthHeaderResult | null) {
+    resetStores();
+    useMail.setState({
+      accounts: [
+        {
+          id: "acc_1",
+          provider: "fastmailJmap",
+          authKind: "oauth",
+          email: "alice@fastmail.com",
+          displayName: "Alice",
+          jmapAccountId: "u1",
+          status: "idle",
+          lastError: null,
+          lastSyncedAt: 1_700_000_000_000,
+          credentialBackend: "keyring",
+        },
+      ],
+      activeAccountId: "acc_1",
+      settings: { ...defaultMailSettings(), remoteImageAllowedDomains: ["github.com"] },
+      activeThread: makeThread([
+        makeMessage({
+          htmlBodySanitized: REMOTE_HTML,
+          hasRemoteImages: true,
+          from: [{ name: "GitHub", email: "noreply@github.com" }],
+          authResults,
+        }),
+      ]),
+    });
+    render(<MailReadingPane />);
+    return (screen.getByTitle("Email message") as HTMLIFrameElement).getAttribute(
+      "srcdoc",
+    ) ?? "";
+  }
+
+  it("auto-loads for a remembered domain when DMARC passes (case-insensitive)", () => {
+    const srcDoc = renderFromGitHub({
+      spf: "pass",
+      dkim: "pass",
+      dmarc: "PASS",
+      raw: "github.com; spf=pass dkim=pass dmarc=PASS",
+    });
+    expect(srcDoc).toContain("img-src data: https:");
+    expect(screen.queryByText(/Remote images blocked/i)).toBeNull();
+  });
+
+  it("does NOT auto-load when DKIM passes unaligned and DMARC fails", () => {
+    const srcDoc = renderFromGitHub({
+      spf: "none",
+      dkim: "pass",
+      dmarc: "fail",
+      raw: "attacker.com; spf=none dkim=pass dmarc=fail",
+    });
+    expect(srcDoc).not.toContain("img-src data: https:");
+    expect(screen.getByText(/Remote images blocked/i)).toBeTruthy();
+  });
+
+  it("does NOT auto-load when DKIM passes but DMARC is missing", () => {
+    const srcDoc = renderFromGitHub({
+      spf: "none",
+      dkim: "PASS",
+      dmarc: null,
+      raw: "attacker.com; spf=none dkim=PASS",
+    });
+    expect(srcDoc).not.toContain("img-src data: https:");
+    expect(screen.getByText(/Remote images blocked/i)).toBeTruthy();
+  });
+
+  it("does NOT auto-load when DMARC and DKIM both fail, even though SPF passes", () => {
+    const srcDoc = renderFromGitHub({
+      spf: "pass",
+      dkim: "fail",
+      dmarc: "fail",
+      raw: "github.com; spf=pass dkim=fail dmarc=fail",
+    });
+    expect(srcDoc).not.toContain("img-src data: https:");
+    expect(screen.getByText(/Remote images blocked/i)).toBeTruthy();
+  });
+
+  it("does NOT auto-load when there is no auth verdict at all", () => {
+    const srcDoc = renderFromGitHub(null);
+    expect(srcDoc).not.toContain("img-src data: https:");
+    expect(screen.getByText(/Remote images blocked/i)).toBeTruthy();
+  });
+
+  it("does NOT auto-load when the verdicts are all null", () => {
+    const srcDoc = renderFromGitHub({
+      spf: null,
+      dkim: null,
+      dmarc: null,
+      raw: null,
+    });
+    expect(srcDoc).not.toContain("img-src data: https:");
+    expect(screen.getByText(/Remote images blocked/i)).toBeTruthy();
   });
 });

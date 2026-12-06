@@ -19,6 +19,7 @@ pub mod commands;
 // place the crate's seams are named.
 pub use commands::key_focus::ProductionWorkerFactory;
 pub mod config;
+pub mod linux_env;
 pub mod mail;
 pub mod navigation_guard;
 pub mod open;
@@ -296,6 +297,7 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
     // vanish (ADR 0103, superseding the per-alert retention ADR 0038 measured) —
     // and macOS/Windows go through the plugin.
     let deliver = attention::delivery::production(app.handle());
+    mail_service.set_notification_delivery(deliver.clone());
     app.manage(std::sync::Arc::new(attention::AttentionTimer::new(
         focus, deliver,
     )));
@@ -425,6 +427,11 @@ pub fn run_worker() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Linux compatibility env vars (Settings → General). GTK / WebKitGTK read them
+    // once during `Builder::build`, so they are exported FIRST, while still
+    // single-threaded. See `linux_env` for the precedence rules.
+    #[cfg(target_os = "linux")]
+    linux_env::apply_saved();
     // The Supervisor's crash hook (ADR 0025 Task 6 — the Task-2 shared
     // hook, tag `"supervisor"`): a Supervisor panic STILL kills the app
     // (it IS the app — the `release` profile's `panic = "unwind"` only
@@ -722,6 +729,7 @@ pub fn run() {
             commands::files::list_completion_entries,
             commands::attention::attention_arm,
             commands::attention::attention_disarm,
+            commands::attention::play_alert_sound,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
@@ -756,6 +764,7 @@ pub fn run() {
             commands::mail::ai::mail_check_phishing,
             commands::mail::ai::mail_quick_draft_reply,
             commands::mail::links::mail_list_space_links,
+            commands::mail::links::mail_link_thread_to_space,
             commands::mail::links::mail_set_space_link_state,
             commands::mail::links::mail_list_space_rules,
             commands::mail::links::mail_save_space_rule,

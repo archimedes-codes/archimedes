@@ -225,12 +225,19 @@ export type MailMutation =
   | { kind: "moveToMailbox"; mailboxId: string }
   | { kind: "trash" };
 
+export type MailPreviewAction = "archive" | "trash" | "star" | "markRead";
+
 export interface MailSettings {
   undoSendSecs: number;
   translationModel: string | null;
   syncDays: number;
   maxBootstrapThreads: number;
   blobCacheMb: number;
+  autoSuggestSpaces: boolean;
+  notifyNewMail: boolean;
+  markReadOnView: boolean;
+  remoteImageAllowedDomains: string[];
+  previewActions: MailPreviewAction[];
 }
 
 export interface DownloadedAttachment {

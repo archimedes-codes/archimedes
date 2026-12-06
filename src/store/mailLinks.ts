@@ -3,6 +3,7 @@ import { describeIpcError } from "../lib/ipcError";
 import {
   mailCreateTaskInSpace,
   mailDeleteSpaceRule,
+  mailLinkThreadToSpace,
   mailListSpaceLinks,
   mailListSpaceRules,
   mailOpenSpaceSession,
@@ -31,6 +32,12 @@ export interface MailLinksState {
     accountId: string,
     threadId: string,
   ) => Promise<MailSpaceLink[]>;
+  linkThreadToSpace: (
+    accountId: string,
+    threadId: string,
+    spacePath: string,
+    rememberSender?: boolean,
+  ) => Promise<MailSpaceLink | null>;
   setLinkState: (
     accountId: string,
     threadId: string,
@@ -89,6 +96,39 @@ export const useMailLinks = create<MailLinksState>((set, get) => ({
     } catch (err) {
       set({ error: describeIpcError(err) });
       return get().linksByThread[threadId] ?? [];
+    }
+  },
+
+  linkThreadToSpace: async (
+    accountId,
+    threadId,
+    spacePath,
+    rememberSender = false,
+  ) => {
+    set({ error: null });
+    try {
+      const created = await mailLinkThreadToSpace(
+        accountId,
+        threadId,
+        spacePath,
+        rememberSender,
+      );
+      const links = await mailListSpaceLinks(accountId, threadId).catch(() =>
+        upsertById(get().linksByThread[threadId] ?? [], created),
+      );
+      set((state) => ({
+        linksByThread: {
+          ...state.linksByThread,
+          [threadId]: links,
+        },
+      }));
+      if (rememberSender) {
+        void get().loadRules();
+      }
+      return created;
+    } catch (err) {
+      set({ error: describeIpcError(err) });
+      return null;
     }
   },
 

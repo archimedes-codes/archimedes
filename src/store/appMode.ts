@@ -2,6 +2,36 @@ import { create } from "zustand";
 
 export type AppMode = "spaces" | "mail" | "chat";
 
+export const DEFAULT_MODE_ORDER: readonly AppMode[] = ["spaces", "chat", "mail"];
+
+/** Resolve the full 3-mode ordering from an explicit `modeOrder` (when set) or
+ *  `primaryMode` partitioned to the front of `DEFAULT_MODE_ORDER` (when unset).
+ *  Deduplicates valid entries and appends any missing modes so a partial or
+ *  hand-edited `settings.json` can never lose a mode. */
+export function effectiveModeOrder(
+  modeOrder: readonly string[] | null | undefined,
+  primaryMode: AppMode | undefined,
+): AppMode[] {
+  if (modeOrder && modeOrder.length > 0) {
+    const out: AppMode[] = [];
+    for (const entry of modeOrder) {
+      if (
+        (entry === "spaces" || entry === "mail" || entry === "chat") &&
+        !out.includes(entry)
+      ) {
+        out.push(entry);
+      }
+    }
+    for (const fallback of DEFAULT_MODE_ORDER) {
+      if (!out.includes(fallback)) out.push(fallback);
+    }
+    return out;
+  }
+  const primary =
+    primaryMode === "mail" || primaryMode === "chat" ? primaryMode : "spaces";
+  return [primary, ...DEFAULT_MODE_ORDER.filter((m) => m !== primary)];
+}
+
 export interface AppModeState {
   mode: AppMode;
   /**
@@ -63,7 +93,16 @@ export function modeForLaunch(
   primaryMode: AppMode | undefined,
   mailEnabled: boolean | undefined,
   chatEnabled: boolean | undefined,
+  modeOrder?: readonly string[] | null,
 ): AppMode {
+  if (modeOrder && modeOrder.length > 0) {
+    for (const candidate of effectiveModeOrder(modeOrder, primaryMode)) {
+      if (candidate === "spaces") return "spaces";
+      if (candidate === "mail" && mailEnabled !== false) return "mail";
+      if (candidate === "chat" && chatEnabled !== false) return "chat";
+    }
+    return "spaces";
+  }
   if (primaryMode === "mail" && mailEnabled !== false) return "mail";
   if (primaryMode === "chat" && chatEnabled !== false) return "chat";
   return "spaces";
@@ -87,12 +126,13 @@ export function modeAfterSettingsChange(
   primaryMode: AppMode | undefined,
   mailEnabled: boolean | undefined,
   chatEnabled: boolean | undefined,
+  modeOrder?: readonly string[] | null,
 ): AppMode {
   const switchedOff =
     (current === "mail" && mailEnabled === false) ||
     (current === "chat" && chatEnabled === false);
   if (!switchedOff) return current;
-  return modeForLaunch(primaryMode, mailEnabled, chatEnabled);
+  return modeForLaunch(primaryMode, mailEnabled, chatEnabled, modeOrder);
 }
 
 export const useAppMode = create<AppModeState>((set) => ({

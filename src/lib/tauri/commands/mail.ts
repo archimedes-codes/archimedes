@@ -286,6 +286,20 @@ export async function mailListSpaceLinks(
   });
 }
 
+export async function mailLinkThreadToSpace(
+  accountId: string,
+  threadId: string,
+  spacePath: string,
+  rememberSender?: boolean,
+): Promise<MailSpaceLink> {
+  return invoke<MailSpaceLink>("mail_link_thread_to_space", {
+    accountId,
+    threadId,
+    spacePath,
+    rememberSender: rememberSender ?? false,
+  });
+}
+
 export async function mailSetSpaceLinkState(
   linkId: string,
   state: MailSpaceLinkState,

@@ -240,12 +240,45 @@ pub fn get_window_state(window: tauri::WebviewWindow) -> WindowFrameState {
     }
 }
 
-/// Connects GTK window state event notifications on Linux to emit Tauri events.
+/// Pure crash-loop guard for Linux `web-process-terminated` auto-reload: allows
+/// at most `max_reloads` reloads within `window` so a fatal boot-time WebProcess
+/// crash cannot spin forever.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) struct WebProcessReloadGuard {
+    recent: Vec<std::time::Instant>,
+    window: std::time::Duration,
+    max_reloads: usize,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl WebProcessReloadGuard {
+    pub(crate) fn new(window: std::time::Duration, max_reloads: usize) -> Self {
+        Self {
+            recent: Vec::new(),
+            window,
+            max_reloads,
+        }
+    }
+
+    pub(crate) fn should_reload(&mut self, now: std::time::Instant) -> bool {
+        self.recent
+            .retain(|t| now.saturating_duration_since(*t) < self.window);
+        if self.recent.len() >= self.max_reloads {
+            return false;
+        }
+        self.recent.push(now);
+        true
+    }
+}
+
+/// Connects GTK window state event notifications and WebKitGTK crash recovery
+/// on Linux.
 #[cfg(target_os = "linux")]
-pub fn install_gtk_bridge<R: tauri::Runtime>(app: &tauri::App<R>) {
+pub fn install_gtk_bridge(app: &tauri::App) {
     use gtk::prelude::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use tauri::{Emitter, Manager};
+    use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
 
     let Some(main_win) = app.get_webview_window("main") else {
         eprintln!("window_state: main window not found");
@@ -273,6 +306,41 @@ pub fn install_gtk_bridge<R: tauri::Runtime>(app: &tauri::App<R>) {
 
         gtk::glib::Propagation::Proceed
     });
+
+    // If `WebKitWebProcess` ever crashes (SIGABRT/SIGSEGV/OOM), a frameless
+    // transparent GTK window stays alive and turns completely invisible. Reload
+    // automatically (bounded by a 3-in-30s crash-loop guard) so the app recovers.
+    let reload_guard = RefCell::new(WebProcessReloadGuard::new(
+        std::time::Duration::from_secs(30),
+        3,
+    ));
+    if let Err(e) = main_win.with_webview(move |platform_webview| {
+        let webview = platform_webview.inner();
+        webview.connect_web_process_terminated(move |wv, reason| {
+            if matches!(reason, WebProcessTerminationReason::TerminatedByApi) {
+                return;
+            }
+            if reload_guard
+                .borrow_mut()
+                .should_reload(std::time::Instant::now())
+            {
+                let msg = format!(
+                    "window_state: WebKitWebProcess terminated ({reason:?}); reloading webview"
+                );
+                crate::agent::debuglog::log(&msg);
+                eprintln!("{msg}");
+                wv.reload();
+            } else {
+                let msg = format!(
+                    "window_state: WebKitWebProcess terminated ({reason:?}); reload budget exhausted"
+                );
+                crate::agent::debuglog::log(&msg);
+                eprintln!("{msg}");
+            }
+        });
+    }) {
+        eprintln!("window_state: failed to attach web-process-terminated handler: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -506,5 +574,20 @@ mod tests {
         assert!(tiled_and_maximized.is_tiled);
         assert!(tiled_and_maximized.is_maximized);
         assert!(tiled_and_maximized.native);
+    }
+
+    #[test]
+    fn web_process_reload_guard_bounds_crash_loops_and_resets_after_window() {
+        use std::time::{Duration, Instant};
+
+        let mut guard = WebProcessReloadGuard::new(Duration::from_secs(30), 3);
+        let t0 = Instant::now();
+        assert!(guard.should_reload(t0));
+        assert!(guard.should_reload(t0 + Duration::from_secs(5)));
+        assert!(guard.should_reload(t0 + Duration::from_secs(10)));
+        // 4th crash within 30s is refused so a fatal loop cannot spin forever.
+        assert!(!guard.should_reload(t0 + Duration::from_secs(15)));
+        // Once the first reload ages out of the 30s window, recovery is allowed again.
+        assert!(guard.should_reload(t0 + Duration::from_secs(31)));
     }
 }

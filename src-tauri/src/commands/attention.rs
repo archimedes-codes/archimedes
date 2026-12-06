@@ -155,6 +155,14 @@ pub async fn attention_disarm(
     Ok(())
 }
 
+/// Play a preset alert cue natively on Linux (avoiding WebKitGTK's GStreamer
+/// `<audio>` crash in AppImages). Returns `true` when handled natively, `false`
+/// on Windows/macOS so the renderer falls back to `new Audio(...)`.
+#[tauri::command]
+pub fn play_alert_sound(sound: String) -> bool {
+    crate::attention::sound::play_native(&sound)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{alert_text, countdown};

@@ -14,6 +14,7 @@ import { useMailAi } from "../store/mailAi";
 import { useMailLinks } from "../store/mailLinks";
 import { useTaskAssistant } from "../store/taskAssistant";
 import { useChat } from "../store/chat";
+import { resetMailOptimisticState } from "../store/mailOptimistic";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -105,6 +106,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
  * actions ride along in that same object, so they stay callable afterwards.
  */
 export function resetStores(): void {
+  resetMailOptimisticState();
   for (const store of ALL_STORES) {
     store.setState(store.getInitialState(), true);
   }

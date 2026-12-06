@@ -177,6 +177,7 @@ impl SessionManager {
             // The Task Assistant keeps the user's file policy (its allowlist
             // carries no file tool).
             file_policy: None,
+            ..SessionStartOverrides::default_main()
         };
         let info = self
             .establish_worker_session(cwd, None, overrides, sink)
@@ -229,6 +230,7 @@ impl SessionManager {
             skip_upsert_space: true,
             // The resume re-applies exactly what the start applied.
             file_policy: None,
+            ..SessionStartOverrides::default_main()
         };
         self.resume_worker_session(session_id, cwd, overrides, sink)
             .await

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { basenameOfPath } from "../lib/paths";
 import { sessionFieldOf } from "../lib/sessionLookup";
+import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
 import { useSessions } from "../store/sessions";
 import ChecklistPanel from "./ChecklistPanel";
@@ -64,7 +65,24 @@ function initialWidth(): number {
  *   (released on `pointerup`/`pointercancel`) so a release outside the
  *   webview still ends the drag; a `blur` listener is the fallback.
  */
-export default function SidePane() {
+export interface SidePaneProps {
+  /** Explicit session id to inspect. Omitting it follows `useSessions.activeSessionId`
+   *  (Spaces mode); passing `null` renders the no-session state (disabled Model stub
+   *  and empty 0% track) rather than falling back to the Spaces active session. */
+  sessionId?: string | null;
+  /** Optional stored title for sessions kept outside `useSessions`'s three lists
+   *  (e.g. Chat sessions whose titles live in `useChat.sessions`). */
+  storedTitleOverride?: string | null;
+  /** Optional transcript messages for sessions whose resumed history lives outside
+   *  `useSessions.messages` (e.g. Chat's merged transcript). */
+  messagesOverride?: Message[];
+}
+
+export default function SidePane({
+  sessionId,
+  storedTitleOverride,
+  messagesOverride,
+}: SidePaneProps = {}) {
   const [width, setWidthState] = useState(initialWidth);
 
   // Live width state (the drag updates it on every `mousemove`); `widthRef`
@@ -144,12 +162,14 @@ export default function SidePane() {
     };
   }, [dragging, setWidth]);
 
-    // The active session, which every section below keys off. The pane holds no
+  // The active session, which every section below keys off. The pane holds no
   // board derivation of its own any more: the Todos section's gate lives inside
   // `ChecklistPanel` (its `useBoardOpenCount`), so the pane cannot open a
   // section that renders nothing nor hide one that has something to show —
   // there is no frame-level gate left to disagree with the section's.
-  const activeSessionId = useSessions((s) => s.activeSessionId);
+  const storeActiveSessionId = useSessions((s) => s.activeSessionId);
+  const activeSessionId =
+    sessionId === undefined ? storeActiveSessionId : sessionId;
 
   // The **Task badge** map (boot-fetched, wholesale-replaced by `setTaskNumbers`),
   // read through the ONE reader `lib/taskNumber`. The map is selected and not
@@ -168,9 +188,10 @@ export default function SidePane() {
   // the sidebar rows use), else the Space's base name (the active session's
   // `cwd` — live, stored, OR archived membership; `basenameOfPath` of it — a
   // session whose cwd is no known Space still shows its folder's base name).
-  const activeMessages = useSessions((s) =>
-    s.activeSessionId ? s.messages[s.activeSessionId] : undefined,
+  const storeMessages = useSessions((s) =>
+    activeSessionId ? s.messages[activeSessionId] : undefined,
   );
+  const activeMessages = messagesOverride ?? storeMessages;
   // The active session's `cwd` and its generated `title`, each read by its OWN
   // selector over the ONE three-list walk (`lib/sessionLookup.ts`). They are
   // deliberately TWO selectors and not one returning `{ cwd, title }`: zustand
@@ -178,7 +199,7 @@ export default function SidePane() {
   // the pane would re-render forever (`useShallow` would fix it; two primitive
   // selectors are cheaper and match the shape of this file).
   const activeCwd = useSessions((s) =>
-    sessionFieldOf(s, s.activeSessionId, "cwd"),
+    sessionFieldOf(s, activeSessionId, "cwd"),
   );
   // `?? null` is KEPT, not delegated: `sessionFieldOf`'s empty case is
   // `undefined` and this selector's contract was `string | null` — the header's
@@ -186,9 +207,11 @@ export default function SidePane() {
   // apart from nothing else. Collapsing the two would change what the guard
   // means, so the null stays owned here (the same reason
   // `sessionConfigOptionsOf` keeps its own `?? null` tail).
-  const storedTitle = useSessions(
-    (s) => sessionFieldOf(s, s.activeSessionId, "title") ?? null,
+  const storeTitle = useSessions(
+    (s) => sessionFieldOf(s, activeSessionId, "title") ?? null,
   );
+  const storedTitle =
+    storedTitleOverride !== undefined ? storedTitleOverride : storeTitle;
   // (`find` does not narrow its result — the `kind` check on the found
   // value, THEN the `text` access, is the ChatStream pattern.)
   const firstUserMessage = activeMessages?.find((m) => m.kind === "user");
@@ -288,7 +311,9 @@ export default function SidePane() {
           section); the Reasoning line renders only when the session's options
           carry a `thought_level` select. So with no active session the block is
           the Model stub and an empty 0% track. */}
-      <SessionConfigBlock />
+      <SessionConfigBlock
+        sessionId={sessionId === undefined ? undefined : activeSessionId}
+      />
     </div>
   );
 }

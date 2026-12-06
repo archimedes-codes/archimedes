@@ -596,15 +596,14 @@ pub fn production<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Delivery {
         if let Some(connection) = connection() {
             start_signal_thread(app.clone(), &connection);
         }
-        // The cue, on a send that was not refused (ADR 0133): the renderer cannot
-        // decide this itself, because the focus drop happens HERE — it has heard
-        // nothing since it handed over a delay and some text. The id goes out
-        // verbatim and the line below admits what it cannot know.
+        // The cue, on a send that was not refused (ADR 0133): on Linux play it
+        // natively in Rust (`sound::play_native`) rather than emitting
+        // `attention-alert-sound` to WebKitGTK — `<audio>` inside an AppImage
+        // triggers `MediaPlayerPrivateGStreamer::createAudioSink()` abort()
+        // because Tauri's AppRun points `GST_PLUGIN_SYSTEM_PATH_1_0` at a
+        // nonexistent bundled dir, killing `WebKitWebProcess`.
         if let Some(sound) = super::cue_for(&outcome, &text.sound) {
-            let _ = app.emit(
-                "attention-alert-sound",
-                serde_json::json!({ "sound": sound }),
-            );
+            crate::attention::sound::play_native(sound);
             debuglog::log(&super::cue_trace(sound));
         }
         debuglog::log(&super::delivery_trace(&outcome));

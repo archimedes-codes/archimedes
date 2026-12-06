@@ -5,14 +5,19 @@
 # ratcheted", and the hard 800-line gate still applies to them. Inline Rust
 # `#[cfg(test)] mod tests` ARE counted — that is what makes this ratchet undodgeable.
 2007	src-tauri/src/agent/session/naming.rs
-1534	src-tauri/src/agent/session/mod.rs
+1521	src-tauri/src/agent/session/mod.rs
 1372	src/store/sessions.ts
-1304	src-tauri/src/config.rs
+1301	src-tauri/src/config.rs
 1203	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
-1116	src-tauri/src/agent/session/router.rs
+1117	src-tauri/src/agent/session/router.rs
 1086	src-tauri/src/agent/errors.rs
 866	src-tauri/src/agent/provider_auth/refresh.rs
 797	src-tauri/src/commands/skill_remotes.rs
 771	src/components/chat/MessageList.tsx
+750	src-tauri/src/mail/service.rs
+743	src-tauri/src/mail/sync.rs
+737	src/components/settings/EmailSection.tsx
 735	src-tauri/src/commands/tasks.rs
+714	src-tauri/src/agent/session/chat_session.rs
+704	src/store/mail.ts

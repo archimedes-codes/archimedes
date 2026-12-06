@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ChatSessionRecord } from "../../lib/tauri";
 import { useChat } from "../../store/chat";
+import { usePermissions } from "../../store/permissions";
+import { useSessions } from "../../store/sessions";
 import { resetStores } from "../../test/resetStores";
 import ChatSidebar from "./ChatSidebar";
 
@@ -174,5 +176,71 @@ describe("ChatSidebar", () => {
     // The button is still there — a first-time person needs the enabled
     // composer, and the rail must not imply the surface is broken.
     expect(screen.getByRole("button", { name: /New chat/i })).toBeTruthy();
+  });
+
+  it("renders as a flex-fill body div (not a nested fixed-width aside) so it fits LeftSidebarShell", () => {
+    render(<ChatSidebar />);
+
+    const root = screen.getByTestId("chat-sidebar");
+    expect(root.tagName).toBe("DIV");
+    expect(root.style.width).toBe("");
+    expect(root.className).toContain("flex-1");
+  });
+
+  it("calls onReturnToWorkspace when clicking New chat or a session row", () => {
+    const onReturnToWorkspace = vi.fn();
+    const resumeSession = vi.fn().mockResolvedValue(undefined);
+    useChat.setState({
+      sessions: [record("chat_1", "Refactor notes")],
+      resumeSession,
+    });
+
+    render(<ChatSidebar onReturnToWorkspace={onReturnToWorkspace} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+    expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText("Refactor notes"));
+    expect(onReturnToWorkspace).toHaveBeenCalledTimes(2);
+    expect(resumeSession).toHaveBeenCalledWith("chat_1");
+  });
+
+  it("shows SessionStatusMark glyphs matching Spaces (spinner when working, ? when waiting, rings when idle)", () => {
+    useChat.setState({
+      activeSessionId: "chat_run",
+      attachedSessionIds: ["chat_run", "chat_wait", "chat_live"],
+      sessions: [
+        record("chat_run", "Working chat", 4000),
+        record("chat_wait", "Waiting chat", 3000),
+        record("chat_live", "Idle live chat", 2000),
+        record("chat_stored", "Stored chat", 1000),
+      ],
+    });
+    useSessions.setState({
+      inTurn: { chat_run: true, chat_wait: true },
+    });
+    usePermissions.setState({
+      prompts: {
+        chat_wait: [
+          {
+            requestId: "p1",
+            toolTitle: "Read file",
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
+        ],
+      },
+    });
+
+    render(<ChatSidebar />);
+
+    const runRow = screen.getByRole("button", { name: /Working chat/ });
+    const waitRow = screen.getByRole("button", { name: /Waiting chat/ });
+    const liveRow = screen.getByRole("button", { name: /Idle live chat/ });
+    const storedRow = screen.getByRole("button", { name: /Stored chat/ });
+
+    expect(runRow.querySelector("[data-braille-spinner]")).toBeTruthy();
+    expect(waitRow.querySelector('[data-dot="waiting"]')).toBeTruthy();
+    expect(liveRow.querySelector('[data-dot="live"]')).toBeTruthy();
+    expect(storedRow.querySelector('[data-dot="stored"]')).toBeTruthy();
   });
 });

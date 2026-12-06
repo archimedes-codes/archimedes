@@ -1,18 +1,22 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { Code2, Mail, MessageSquare, SettingsIcon } from "lucide-react";
 import type { AppView } from "../lib/appView";
-import type { AppMode } from "../store/appMode";
+import { effectiveModeOrder, type AppMode } from "../store/appMode";
 import {
   getUpdatePending,
   subscribe as subscribeUpdateStore,
 } from "../lib/updateStore";
 import { cn } from "./lib/utils";
+import { BrailleSpinner } from "./ui/braille-spinner";
 
 export interface ModeSwitcherProps {
   mode: AppMode;
   currentView: AppView;
   /** The mode rendered FIRST and (via `App`) opened in. Settings is always LAST. */
   primaryMode: AppMode;
+  /** Explicit workspace mode order (Settings → Modes). `null`/`undefined` falls
+   *  back to `primaryMode`-first ordering. */
+  modeOrder?: readonly AppMode[] | null;
   /** Whether the Mail segment is offered at all (`settings.mailModeEnabled`). */
   mailEnabled: boolean;
   /** Whether the Chat segment is offered at all (`settings.chatEnabled`).
@@ -21,6 +25,10 @@ export interface ModeSwitcherProps {
    *  settings document is the only source that should decide. */
   chatEnabled: boolean;
   unreadMailCount?: number;
+  /** Whether any Spaces session is currently working (`inTurn`). */
+  spacesWorking?: boolean;
+  /** Whether any Chat session is currently working (`inTurn`). */
+  chatWorking?: boolean;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
   onSelectChat: () => void;
@@ -47,9 +55,12 @@ export default function ModeSwitcher({
   mode,
   currentView,
   primaryMode,
+  modeOrder,
   mailEnabled,
   chatEnabled,
   unreadMailCount,
+  spacesWorking = false,
+  chatWorking = false,
   onSelectSpaces,
   onSelectMail,
   onSelectChat,
@@ -65,12 +76,10 @@ export default function ModeSwitcher({
   const settingsActive = currentView === "settings";
   const hasUnreadMail = (unreadMailCount ?? 0) > 0;
 
-  // ORDER IS THE SETTING. THE RULE, spelled out: the `primaryMode` segment goes
-  // FIRST, and the remaining workspace modes follow in the FIXED ORDER
-  // `spaces, mail, chat` with the primary removed. So `primaryMode === "mail"`
-  // is Mail, Spaces, Chat; `"chat"` is Chat, Spaces, Mail; `"spaces"` is Spaces,
-  // Mail, Chat. Settings is LAST in every configuration — it is not a workspace
-  // mode, so `primaryMode` cannot select it and no setting can move it.
+  // ORDER IS THE SETTING. When `modeOrder` is configured (Settings → Modes),
+  // workspace modes follow that order verbatim; otherwise `primaryMode` goes
+  // FIRST and the remaining workspace modes follow `spaces, chat, mail`.
+  // Settings is LAST in every configuration — it is not a workspace mode.
   //
   // The workspace segments are emitted in that order rather than being
   // reordered by CSS, so DOM order matches the visual order for keyboard focus
@@ -80,7 +89,20 @@ export default function ModeSwitcher({
     label: "Spaces",
     active: spacesActive,
     onClick: onSelectSpaces,
-    icon: <Code2 className="size-4" />,
+    icon: (
+      <span className="relative flex size-4 shrink-0 items-center justify-center">
+        <Code2 className="size-4" />
+        {spacesWorking ? (
+          <BrailleSpinner
+            data-testid="spaces-working-spinner"
+            role="presentation"
+            aria-hidden="true"
+            size={10}
+            className="pointer-events-none absolute -right-2 -top-1 text-brand"
+          />
+        ) : null}
+      </span>
+    ),
   };
   const mail: Segment = {
     key: "mail",
@@ -108,7 +130,20 @@ export default function ModeSwitcher({
     label: "Chat",
     active: chatActive,
     onClick: onSelectChat,
-    icon: <MessageSquare className="size-4" />,
+    icon: (
+      <span className="relative flex size-4 shrink-0 items-center justify-center">
+        <MessageSquare className="size-4" />
+        {chatWorking ? (
+          <BrailleSpinner
+            data-testid="chat-working-spinner"
+            role="presentation"
+            aria-hidden="true"
+            size={10}
+            className="pointer-events-none absolute -right-2 -top-1 text-brand"
+          />
+        ) : null}
+      </span>
+    ),
   };
   const settings: Segment = {
     key: "settings",
@@ -142,17 +177,12 @@ export default function ModeSwitcher({
   // A `primaryMode` naming a mode that is not in the list (it is disabled, or it
   // is a hand-edited value outside the three) matches nothing here, which is the
   // correct outcome: with one workspace mode there is nothing to order.
-  const inFixedOrder = [spaces, mail, chat].filter((segment) =>
-    segment.key === "mail"
-      ? mailEnabled
-      : segment.key === "chat"
-        ? chatEnabled
-        : true,
-  );
-  const workspace: Segment[] = [
-    ...inFixedOrder.filter((segment) => segment.key === primaryMode),
-    ...inFixedOrder.filter((segment) => segment.key !== primaryMode),
-  ];
+  const byKey: Record<AppMode, Segment> = { spaces, mail, chat };
+  const workspace: Segment[] = effectiveModeOrder(modeOrder, primaryMode)
+    .filter((key) =>
+      key === "mail" ? mailEnabled : key === "chat" ? chatEnabled : true,
+    )
+    .map((key) => byKey[key]);
   const segments: Segment[] = [...workspace, settings];
 
   return (

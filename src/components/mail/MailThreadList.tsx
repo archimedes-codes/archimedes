@@ -1,9 +1,41 @@
 import { useEffect, useRef, useState } from "react";
-import { Cloud, Paperclip, Search, Star, X } from "lucide-react";
+import {
+  Archive,
+  Cloud,
+  Mail,
+  MailOpen,
+  Paperclip,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import { basenameOfPath } from "../../lib/paths";
 import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
-import type { EmailAddress, MailThreadSummary } from "../../lib/tauri";
-import { useMail, draftSeedFromMessage } from "../../store/mail";
+import type {
+  EmailAddress,
+  MailPreviewAction,
+  MailThreadSummary,
+} from "../../lib/tauri";
+import {
+  useMail,
+  draftSeedFromMessage,
+  type MailSmartFilter,
+} from "../../store/mail";
+
+const DEFAULT_PREVIEW_ACTIONS: readonly MailPreviewAction[] = [
+  "archive",
+  "star",
+  "markRead",
+];
+
+const SMART_FILTER_LABELS: Record<Exclude<MailSmartFilter, "all">, string> = {
+  people: "People",
+  notifications: "Notifications",
+  newsletters: "Newsletters",
+  invitations: "Invitations",
+  linked: "Linked to Spaces",
+};
 import { useMailLinks } from "../../store/mailLinks";
 import { cn } from "../lib/utils";
 import { MenuPanel } from "../MenuPanel";
@@ -58,7 +90,12 @@ export default function MailThreadList() {
   const loadMoreThreads = useMail((s) => s.loadMoreThreads);
   const accounts = useMail((s) => s.accounts);
   const selectThread = useMail((s) => s.selectThread);
+  const mutateThread = useMail((s) => s.mutateThread);
   const runSearch = useMail((s) => s.runSearch);
+  const smartFilter = useMail((s) => s.smartFilter);
+  const setSmartFilter = useMail((s) => s.setSmartFilter);
+  const configuredPreviewActions = useMail((s) => s.settings?.previewActions);
+  const previewActions = configuredPreviewActions ?? DEFAULT_PREVIEW_ACTIONS;
   const linksByThread = useMailLinks((s) => s.linksByThread);
 
   const [inputValue, setInputValue] = useState(searchQuery);
@@ -219,11 +256,25 @@ export default function MailThreadList() {
             ) : null}
           </div>
           <div className="flex items-center justify-between gap-2">
-            <MutedCaption>
-              {searchResults !== null
-                ? `${searchResults.length} result${searchResults.length === 1 ? "" : "s"}`
-                : `${displayedThreads.length} thread${displayedThreads.length === 1 ? "" : "s"}`}
-            </MutedCaption>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <MutedCaption>
+                {searchResults !== null
+                  ? `${searchResults.length} result${searchResults.length === 1 ? "" : "s"}`
+                  : `${displayedThreads.length} thread${displayedThreads.length === 1 ? "" : "s"}`}
+              </MutedCaption>
+              {searchResults === null && smartFilter !== "all" ? (
+                <button
+                  type="button"
+                  data-testid="mail-active-smart-filter"
+                  onClick={() => void setSmartFilter("all")}
+                  aria-label={`Clear ${SMART_FILTER_LABELS[smartFilter]} filter`}
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+                >
+                  <span>{SMART_FILTER_LABELS[smartFilter]}</span>
+                  <X className="size-2.5" />
+                </button>
+              ) : null}
+            </div>
             <Button
               type="button"
               variant={remoteSearch ? "secondary" : "ghost"}
@@ -259,98 +310,223 @@ export default function MailThreadList() {
               const selected = thread.id === activeThreadId;
               const unread = thread.unreadCount > 0;
               return (
-                <button
+                <div
                   key={thread.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   data-testid={`mail-thread-row-${thread.id}`}
                   onClick={() => void selectThread(thread.id)}
+                  onKeyDown={(event) => {
+                    // Only keys the ROW itself received. The quick-action buttons
+                    // below live inside this element, and a key they receive
+                    // bubbles here too: `preventDefault()` on a Space keydown is
+                    // what cancels a button's activation, so an unconditional
+                    // handler here made every quick action unreachable by
+                    // keyboard — Space did nothing and Enter opened the row
+                    // instead of pressing the button. A focused child is not the
+                    // row being activated, so its keys are left alone.
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      void selectThread(thread.id);
+                    }
+                  }}
                   className={cn(
-                    "flex w-full flex-col gap-1 border-b border-border px-3 py-2.5 text-left transition-colors",
+                    "group flex w-full cursor-pointer items-start gap-2 border-b border-border px-3 py-2.5 text-left transition-colors",
                     selected
                       ? "bg-selected"
                       : "hover:bg-surface-hover",
                   )}
                 >
-                  <div className="flex items-center gap-1.5">
-                    {unread ? (
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex items-center gap-1.5">
+                      {unread ? (
+                        <span
+                          aria-label="Unread"
+                          className="size-2 shrink-0 rounded-full bg-brand"
+                        />
+                      ) : null}
                       <span
-                        aria-label="Unread"
-                        className="size-2 shrink-0 rounded-full bg-brand"
-                      />
-                    ) : null}
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1 truncate text-ui-sm",
-                        unread
-                          ? "font-semibold text-foreground"
-                          : "font-medium text-foreground-subtle",
-                      )}
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-ui-sm",
+                          unread
+                            ? "font-semibold text-foreground"
+                            : "font-medium text-foreground-subtle",
+                        )}
+                      >
+                        {formatParticipants(thread.participants)}
+                      </span>
+                      {thread.hasAttachments ? (
+                        <Paperclip
+                          aria-label="Has attachments"
+                          className="size-3 shrink-0 text-foreground-subtlest"
+                        />
+                      ) : null}
+                      {thread.isFlagged && !previewActions.includes("star") ? (
+                        <Star
+                          aria-label="Starred"
+                          className="size-3 shrink-0 text-warning"
+                        />
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-ui-sm",
+                          unread
+                            ? "font-medium text-foreground"
+                            : "text-foreground",
+                        )}
+                      >
+                        {thread.subject || "(no subject)"}
+                      </span>
+                      {thread.messageCount > 1 ? (
+                        <MutedCaption className="shrink-0">
+                          {thread.messageCount}
+                        </MutedCaption>
+                      ) : null}
+                    </div>
+
+                    <MutedCaption as="p" className="line-clamp-2">
+                      {thread.snippet}
+                    </MutedCaption>
+
+                    {/* Space Link pill slot (Task 16) */}
+                    <div
+                      data-testid={`thread-space-links-slot-${thread.id}`}
+                      className="flex flex-wrap gap-1"
                     >
-                      {formatParticipants(thread.participants)}
-                    </span>
-                    {thread.hasAttachments ? (
-                      <Paperclip
-                        aria-label="Has attachments"
-                        className="size-3 shrink-0 text-foreground-subtlest"
-                      />
-                    ) : null}
-                    {thread.isFlagged ? (
-                      <Star
-                        aria-label="Starred"
-                        className="size-3 shrink-0 text-warning"
-                      />
-                    ) : null}
+                      {(linksByThread[thread.id] ?? thread.spaceLinks)
+                        .filter((link) => link.state !== "dismissed")
+                        .map((link) => (
+                          <span
+                            key={link.id}
+                            title={link.reason}
+                            data-link-state={link.state}
+                            className={cn(
+                              "inline-flex items-center rounded px-1.5 py-0.5 text-ui-xs",
+                              link.state === "confirmed"
+                                ? "bg-selected font-medium text-foreground"
+                                : "bg-surface text-foreground-subtle",
+                            )}
+                          >
+                            {basenameOfPath(link.spacePath) || link.spacePath}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-col items-end gap-1">
                     <MutedCaption className="shrink-0">
                       {formatRelativeTime(thread.lastReceivedAt)}
                     </MutedCaption>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1 truncate text-ui-sm",
-                        unread
-                          ? "font-medium text-foreground"
-                          : "text-foreground",
-                      )}
-                    >
-                      {thread.subject || "(no subject)"}
-                    </span>
-                    {thread.messageCount > 1 ? (
-                      <MutedCaption className="shrink-0">
-                        {thread.messageCount}
-                      </MutedCaption>
+                    {previewActions.length > 0 ? (
+                      <div
+                        data-testid={`mail-thread-actions-${thread.id}`}
+                        className="flex flex-col items-center gap-0.5"
+                      >
+                        {previewActions.map((action) => {
+                          if (action === "archive") {
+                            return (
+                              <Button
+                                key={action}
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label="Archive"
+                                title="Archive"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void mutateThread(thread, { kind: "archive" });
+                                }}
+                                className="size-5 text-foreground-subtlest hover:text-foreground"
+                              >
+                                <Archive className="size-3" />
+                              </Button>
+                            );
+                          }
+                          if (action === "star") {
+                            return (
+                              <Button
+                                key={action}
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={thread.isFlagged ? "Unstar" : "Star"}
+                                aria-pressed={thread.isFlagged}
+                                title={thread.isFlagged ? "Unstar" : "Star"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void mutateThread(thread, {
+                                    kind: "setFlagged",
+                                    flagged: !thread.isFlagged,
+                                  });
+                                }}
+                                className={cn(
+                                  "size-5",
+                                  thread.isFlagged
+                                    ? "text-warning"
+                                    : "text-foreground-subtlest hover:text-foreground",
+                                )}
+                              >
+                                <Star
+                                  className={cn(
+                                    "size-3",
+                                    thread.isFlagged && "fill-current",
+                                  )}
+                                />
+                              </Button>
+                            );
+                          }
+                          if (action === "markRead") {
+                            return (
+                              <Button
+                                key={action}
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={unread ? "Mark read" : "Mark unread"}
+                                title={unread ? "Mark read" : "Mark unread"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void mutateThread(thread, {
+                                    kind: "markSeen",
+                                    seen: unread,
+                                  });
+                                }}
+                                className="size-5 text-foreground-subtlest hover:text-foreground"
+                              >
+                                {unread ? (
+                                  <MailOpen className="size-3" />
+                                ) : (
+                                  <Mail className="size-3" />
+                                )}
+                              </Button>
+                            );
+                          }
+                          return (
+                            <Button
+                              key={action}
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Trash"
+                              title="Move to Trash"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void mutateThread(thread, { kind: "trash" });
+                              }}
+                              className="size-5 text-foreground-subtlest hover:text-destructive"
+                            >
+                              <Trash2 className="size-3" />
+                            </Button>
+                          );
+                        })}
+                      </div>
                     ) : null}
                   </div>
-
-                  <MutedCaption as="p" className="line-clamp-2">
-                    {thread.snippet}
-                  </MutedCaption>
-
-                  {/* Space Link pill slot (Task 16) */}
-                  <div
-                    data-testid={`thread-space-links-slot-${thread.id}`}
-                    className="flex flex-wrap gap-1"
-                  >
-                    {(linksByThread[thread.id] ?? thread.spaceLinks)
-                      .filter((link) => link.state !== "dismissed")
-                      .map((link) => (
-                        <span
-                          key={link.id}
-                          title={link.reason}
-                          data-link-state={link.state}
-                          className={cn(
-                            "inline-flex items-center rounded px-1.5 py-0.5 text-ui-xs",
-                            link.state === "confirmed"
-                              ? "bg-selected font-medium text-foreground"
-                              : "bg-surface text-foreground-subtle",
-                          )}
-                        >
-                          {basenameOfPath(link.spacePath) || link.spacePath}
-                        </span>
-                      ))}
-                  </div>
-                </button>
+                </div>
               );
             })
           )}

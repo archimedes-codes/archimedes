@@ -345,6 +345,10 @@ libc = "0.2"
 # GdkWindowState and gtk_window on the main thread; a Tauri bump must
 # check the matching tao version.
 gtk = "0.18"
+# Matches wry's webkit2gtk 2.0.2 (already resolved in Cargo.lock) so
+# `window_state::install_gtk_bridge` can hook `web-process-terminated` and
+# reload the webview instead of leaving an invisible frameless window.
+webkit2gtk = "2.0"
 
 # The session-bus send behind a Linux attention alert (`attention::delivery`).
 # Version AND default features are the plugin's own (`notify-rust = "4.18"`,

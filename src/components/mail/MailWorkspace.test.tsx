@@ -277,6 +277,11 @@ const DEFAULT_SETTINGS: MailSettings = {
   syncDays: 90,
   maxBootstrapThreads: 500,
   blobCacheMb: 256,
+  autoSuggestSpaces: false,
+  notifyNewMail: true,
+  markReadOnView: true,
+  remoteImageAllowedDomains: [],
+  previewActions: ["archive", "star", "markRead"],
 };
 
 const OUTBOX_1: OutboxEntry = {

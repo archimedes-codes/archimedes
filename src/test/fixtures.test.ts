@@ -104,21 +104,23 @@ const APP_SETTINGS_FIELDS = [
   "mailModeEnabled",
   "primaryMode",
   "chatEnabled",
+  "chat",
+  "modeOrder",
 ].sort();
 
 describe("makeSettings — the one place AppSettings is spelled", () => {
-  it("supplies all 26 required fields (runtime check — expectTypeOf never runs here)", () => {
+  it("supplies all 28 required fields (runtime check — expectTypeOf never runs here)", () => {
     const settings: AppSettings = makeSettings();
     // The compile-time claim (`makeSettings(): AppSettings`) is ALSO a runtime
     // one here: an object literal typed as `AppSettings` cannot be checked by
     // `expectTypeOf` in this repo, so the key set is compared to the real
     // field list read off `src/lib/tauri.ts`.
     expect(Object.keys(settings).sort()).toEqual(APP_SETTINGS_FIELDS);
-    // 26, not 25: `chatEnabled` (ADR 0135) is the field that moved this number.
+    // 28, not 27: `modeOrder` (Settings → Modes) is the field that moved this number.
     // The number is deliberately a LITERAL and not `APP_SETTINGS_FIELDS.length`
     // — a literal is what makes adding a field a two-place edit someone notices,
     // and this assertion's whole job is to be annoying when that happens.
-    expect(Object.keys(settings)).toHaveLength(26);
+    expect(Object.keys(settings)).toHaveLength(28);
   });
 
   it("DEFAULT_SETTINGS carries the same field set (a stale literal is a compile error here)", () => {
@@ -179,6 +181,17 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     // ships. A fixture drifting here would make a switcher test describe a
     // document no user has — the same reason the Mail line is pinned.
     expect(settings.chatEnabled).toBe(true);
+    expect(settings.chat).toEqual({
+      defaultModel: null,
+      defaultThinkingLevel: null,
+      allowFileEdits: false,
+      allowShell: false,
+      allowCodemode: false,
+      allowSubagents: false,
+      allowMcp: false,
+      filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" },
+    });
+    expect(settings.modeOrder).toBeNull();
   });
 
   it("applies overrides over the defaults", () => {
@@ -194,6 +207,8 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     const b = makeSettings();
     expect(a.font).not.toBe(b.font);
     expect(a.filePolicy).not.toBe(b.filePolicy);
+    expect(a.chat).not.toBe(b.chat);
+    expect(a.chat.filePolicy).not.toBe(b.chat.filePolicy);
     expect(a.web).not.toBe(b.web);
     expect(a.providers).not.toBe(b.providers);
     // Mutating one fixture's nested value cannot reach the shared default —

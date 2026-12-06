@@ -93,6 +93,9 @@ export type {
   AccessDirection,
   AccessRule,
   FilePolicy,
+  ChatFilePolicy,
+  ChatSettings,
+  LinuxSettings,
   WebSettings,
   AppSettings,
   ModelDto,
@@ -252,6 +255,7 @@ export type {
   OutboxStatus,
   OutboxEntry,
   MailMutation,
+  MailPreviewAction,
   MailSettings,
   DownloadedAttachment,
   MailSyncUpdatedPayload,
@@ -460,6 +464,7 @@ export {
 export {
   attentionArm,
   attentionDisarm,
+  playAlertSound,
 } from "./tauri/commands/attention";
 
 export {
@@ -503,6 +508,7 @@ export {
   mailCheckPhishing,
   mailQuickDraftReply,
   mailListSpaceLinks,
+  mailLinkThreadToSpace,
   mailSetSpaceLinkState,
   mailListSpaceRules,
   mailSaveSpaceRule,

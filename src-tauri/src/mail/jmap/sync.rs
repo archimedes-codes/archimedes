@@ -1,6 +1,8 @@
 //! Read-side JMAP operations: mailboxes, identities, bootstrap/delta sync,
 //! thread fetch, and search.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{json, Value};
 
@@ -13,6 +15,12 @@ use crate::mail::provider::{SyncChangesOutcome, SyncDelta};
 use crate::mail::types::{MailIdentity, Mailbox, RawMailMessage, SearchHit};
 
 const MAX_SYNC_CHANGE_PAGES: usize = 5;
+
+/// Hard upper bound on threads fetched for the Inbox during bootstrap sync.
+/// Ensures even an Inbox with hundreds of older threads is fetched completely
+/// without being crowded out by Archive/Sent volume or the `sync_days` window,
+/// while still bounding pathological multi-tens-of-thousands inboxes.
+pub(crate) const MAX_INBOX_BOOTSTRAP_THREADS: u32 = 2_000;
 
 /// How many times a bootstrap query walk may restart when `queryState` moves
 /// mid-paging. Bounded so a server that churns its state on every response costs
@@ -112,10 +120,10 @@ impl JmapClient {
     /// a walk that only counts ids it has collected reads the shifted window and
     /// silently misses a thread that never changed — a hole `Email/changes` cannot
     /// fill, because as far as a delta sync is concerned nothing about it changed.
-    async fn query_thread_ids(
+    async fn query_thread_ids_filtered(
         &self,
         acc: &str,
-        since_ms: i64,
+        filter: Value,
         max_threads: u32,
     ) -> Result<Vec<String>, MailError> {
         let want = (max_threads as usize).max(1);
@@ -139,7 +147,7 @@ impl JmapClient {
                     "Email/query",
                     json!({
                         "accountId": acc,
-                        "filter": {"after": rfc3339(since_ms)},
+                        "filter": filter,
                         "sort": [{"property": "receivedAt", "isAscending": false}],
                         "collapseThreads": true,
                         "position": position,
@@ -202,8 +210,42 @@ impl JmapClient {
             .await?;
         let mbx = response_args(&head, "c0")?;
         let email_state = state(response_args(&head, "c4")?, "state")?;
+        let upserted_mailboxes = mailboxes_of(&mbx["list"], &self.local_account_id);
 
-        let thread_ids = self.query_thread_ids(acc, since_ms, max_threads).await?;
+        let mut seen_query_ids = HashSet::new();
+        let mut thread_ids = Vec::new();
+
+        // Always fetch the Inbox first WITHOUT the `since_ms` cutoff so active
+        // Archive/Sent/Spam volume never crowds out threads still sitting in the
+        // Inbox, and older Inbox threads beyond `sync_days` are still visible.
+        if let Some(inbox) = upserted_mailboxes.iter().find(|m| {
+            m.role
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case("inbox"))
+        }) {
+            let inbox_cap = u32::try_from(inbox.total_threads)
+                .unwrap_or(u32::MAX)
+                .max(max_threads)
+                .min(MAX_INBOX_BOOTSTRAP_THREADS);
+            let inbox_ids = self
+                .query_thread_ids_filtered(acc, json!({"inMailbox": inbox.id}), inbox_cap)
+                .await?;
+            for id in inbox_ids {
+                if seen_query_ids.insert(id.clone()) {
+                    thread_ids.push(id);
+                }
+            }
+        }
+
+        let recent_ids = self
+            .query_thread_ids_filtered(acc, json!({"after": rfc3339(since_ms)}), max_threads)
+            .await?;
+        for id in recent_ids {
+            if seen_query_ids.insert(id.clone()) {
+                thread_ids.push(id);
+            }
+        }
+
         // Thread/get is where maxObjectsInGet DOES apply, so the ids are chunked.
         // The empty case keeps its single call: the state it returns is the
         // `sinceState` of the next delta sync and must not be an empty string.
@@ -214,6 +256,7 @@ impl JmapClient {
                 .map(<[String]>::to_vec)
                 .collect()
         };
+        let mut seen_threads = HashSet::new();
         let mut thread_email_map = Vec::new();
         let mut thread_state = String::new();
         for chunk in chunks {
@@ -234,19 +277,26 @@ impl JmapClient {
                 .await?;
             let threads = response_args(&r, "c3")?;
             thread_state = state(threads, "state")?;
-            thread_email_map.extend(parse_threads(&threads["list"]));
+            for entry in parse_threads(&threads["list"]) {
+                if seen_threads.insert(entry.0.clone()) {
+                    thread_email_map.push(entry);
+                }
+            }
         }
 
+        let mut seen_email_ids = HashSet::new();
         let ids: Vec<String> = thread_email_map
             .iter()
-            .flat_map(|(_, e)| e.clone())
+            .flat_map(|(_, e)| e.iter())
+            .filter(|id| seen_email_ids.insert((*id).clone()))
+            .cloned()
             .collect();
         let upserted_messages = self.fetch_emails(&ids).await?;
         Ok(SyncDelta {
             mailbox_state: state(mbx, "state")?,
             thread_state,
             email_state,
-            upserted_mailboxes: mailboxes_of(&mbx["list"], &self.local_account_id),
+            upserted_mailboxes,
             destroyed_mailbox_ids: vec![],
             upserted_messages,
             destroyed_email_ids: vec![],

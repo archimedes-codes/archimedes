@@ -1547,6 +1547,33 @@ export interface WebSettings {
  * Mirrors the Rust `Settings` struct's camelCase shape exactly (a
  * `saveSettings` round-trip loses no field).
  */
+/** Dedicated file & shell access policy for Chat Sessions (Settings → Chat). */
+export interface ChatFilePolicy {
+  reads: AccessPolicy;
+  writes: AccessPolicy;
+  shell: AccessPolicy;
+}
+
+/** Per-mode Chat configuration (`Settings::chat` in Rust). */
+export interface ChatSettings {
+  /** Default model for fresh Chat Sessions (`"provider/id"`), or `null` for the app default. */
+  defaultModel: string | null;
+  /** Default thinking level for fresh Chat Sessions, or `null` for the standard default. */
+  defaultThinkingLevel: string | null;
+  /** Opt-in: include `write` and `edit` in Chat Sessions' allowlist. */
+  allowFileEdits: boolean;
+  /** Opt-in: include `bash` in Chat Sessions' allowlist. */
+  allowShell: boolean;
+  /** Opt-in: include `codemode` in Chat Sessions' allowlist. */
+  allowCodemode: boolean;
+  /** Opt-in: include `subagent` in Chat Sessions' allowlist and enable subagent dispatch. */
+  allowSubagents: boolean;
+  /** Opt-in: include `mcp` in Chat Sessions' allowlist and expose configured MCP servers. */
+  allowMcp: boolean;
+  /** Dedicated Chat file & shell access policy (independent of coding Spaces). */
+  filePolicy: ChatFilePolicy;
+}
+
 export interface AppSettings {
   /** "system" follows the OS scheme live (the `matchMedia` listener in theme.ts). */
   theme: "system" | "dark" | "light";
@@ -1678,6 +1705,25 @@ export interface AppSettings {
    * (`src-tauri/src/config/settings_types.rs`).
    */
   chatEnabled: boolean;
+  /** Per-mode Chat configuration (model/thinking defaults, opt-in capabilities,
+   *  and dedicated file/shell access policy). Mirror of Rust `Settings::chat`. */
+  chat: ChatSettings;
+  /** Explicit ordering of workspace modes in the switcher (Settings → Modes).
+   *  `null` falls back to `primaryMode`-first ordering. */
+  modeOrder: ("spaces" | "mail" | "chat")[] | null;
+  /** Linux-only compatibility env vars (Settings → General, Linux only). Mirror of
+   *  Rust `Settings::linux`; applied at startup, so a change needs a restart.
+   *  OPTIONAL here (the backend always serialises it) so the many hand-written
+   *  settings literals in tests need no edit. */
+  linux?: LinuxSettings;
+}
+
+/** Mirror of Rust `LinuxSettings`. Strings are read verbatim by the backend;
+ *  anything unrecognised means the default. */
+export interface LinuxSettings {
+  displayBackend: "auto" | "x11";
+  webkitRenderer: "default" | "shm" | "disable-dmabuf";
+  disableCompositing: boolean;
 }
 
 

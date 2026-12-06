@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 // The barrel is mocked by PATH and spreads `vi.importActual` (the documented
 // shape `src/lib/tauriBarrel.test.ts` enforces). This file mounts the real
@@ -91,7 +91,7 @@ describe("ChatWorkspace", () => {
     cleanup();
   });
 
-  it("renders the chat-workspace island, the session rail and the composer", async () => {
+  it("renders the chat-workspace island and composer without a duplicate sidebar", async () => {
     render(<ChatWorkspace />);
     await flushMicrotasks();
 
@@ -103,7 +103,10 @@ describe("ChatWorkspace", () => {
     expect(screen.getByTestId("chat-composer").className).toContain(
       "bg-composer",
     );
-    expect(screen.getByTestId("chat-sidebar")).toBeTruthy();
+    // `ChatSidebar` mounts inside `LeftSidebarShell` in `App`, matching
+    // `MailSidebar` and `SpacesList`, so `ChatWorkspace` owns only the chat
+    // island and composer.
+    expect(screen.queryByTestId("chat-sidebar")).toBeNull();
     expect(screen.getByTestId("chat-composer")).toBeTruthy();
   });
 
@@ -116,7 +119,9 @@ describe("ChatWorkspace", () => {
     await flushMicrotasks();
 
     expect(mockList).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Refactor notes")).toBeTruthy();
+    expect(useChat.getState().sessions).toEqual([
+      { sessionId: "chat_1", createdAt: 1000, title: "Refactor notes" },
+    ]);
   });
 
   it("renders the composer and it is ENABLED with no session at all", async () => {
@@ -172,10 +177,15 @@ describe("ChatWorkspace", () => {
     render(<ChatWorkspace />);
     await flushMicrotasks();
 
-    expect(screen.getByTestId("transcript-scroll")).toBeTruthy();
-    expect(screen.getByText("What is a monad?")).toBeTruthy();
-    expect(screen.getByText("A monoid in the category of endofunctors.")).toBeTruthy();
-    expect(screen.getByText("And a functor, specifically.")).toBeTruthy();
+    const transcript = screen.getByTestId("transcript-scroll");
+    expect(transcript).toBeTruthy();
+    expect(within(transcript).getByText("What is a monad?")).toBeTruthy();
+    expect(
+      within(transcript).getByText("A monoid in the category of endofunctors."),
+    ).toBeTruthy();
+    expect(
+      within(transcript).getByText("And a functor, specifically."),
+    ).toBeTruthy();
   });
 
   it("resolves a transcript's relative link against the CHAT folder, not the inherited coding folder", async () => {
@@ -302,7 +312,11 @@ describe("ChatWorkspace", () => {
     });
     await act(async () => {
       await vi.waitFor(() => {
-        expect(screen.getByText("Explain CAP theorem")).toBeTruthy();
+        expect(
+          within(screen.getByTestId("transcript-scroll")).getByText(
+            "Explain CAP theorem",
+          ),
+        ).toBeTruthy();
       });
     });
   });
@@ -432,5 +446,72 @@ describe("ChatWorkspace", () => {
     expect(
       screen.getByText("chat workspace directory could not be created"),
     ).toBeTruthy();
+  });
+
+  it("matches Spaces layout: sibling composer island outside bg-chat and right-hand SidePane scoped to the Chat session", async () => {
+    // Seed an unrelated Spaces session to prove Chat's SidePane never leaks it.
+    useSessions.setState({
+      activeSessionId: "coding_1",
+      sessions: [
+        {
+          sessionId: "coding_1",
+          cwd: "/home/u/coding-project",
+          capabilities: {},
+          archived: false,
+          title: "Coding title should not leak",
+        },
+      ],
+      configOptions: {
+        chat_1: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "anthropic/claude-sonnet-4",
+            options: [
+              { value: "anthropic/claude-sonnet-4", name: "Claude Sonnet 4" },
+            ],
+          },
+        ],
+      },
+      contextUsage: {
+        chat_1: { used: 20_000, window: 100_000 },
+      },
+    });
+    mockList.mockResolvedValueOnce([
+      { sessionId: "chat_1", createdAt: 1000, title: "Chat Inspector Title" },
+    ]);
+    useChat.setState({
+      activeSessionId: "chat_1",
+      sessions: [{ sessionId: "chat_1", createdAt: 1000, title: "Chat Inspector Title" }],
+    });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const main = screen.getByTestId("chat-workspace");
+    const composer = screen.getByTestId("chat-composer");
+    // Sibling island, matching Spaces' ChatStream + ComposerRow split.
+    expect(main.contains(composer)).toBe(false);
+    expect(main.parentElement).toBe(composer.parentElement);
+
+    // SidePane shows the Chat session's title + config block, never Spaces'.
+    expect(screen.getByText("Chat Inspector Title")).toBeTruthy();
+    expect(screen.queryByText("Coding title should not leak")).toBeNull();
+    expect(screen.getByTestId("session-config-block")).toBeTruthy();
+    expect(screen.getByTestId("context-usage").textContent).toBe("20%");
+  });
+
+  it("shows the WorkingIndicator braille spinner in the composer while inTurn", async () => {
+    useChat.setState({ activeSessionId: "chat_spin", loading: false });
+    useSessions.setState({ inTurn: { chat_spin: true } });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const composer = screen.getByTestId("chat-composer");
+    expect(within(composer).getByTestId("working-indicator")).toBeTruthy();
+    expect(within(composer).getByRole("status").textContent).toContain("Agent working");
   });
 });

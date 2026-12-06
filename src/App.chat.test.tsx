@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 import { useAppMode } from "./store/appMode";
+import { useChat } from "./store/chat";
 import { useSessions } from "./store/sessions";
 import { useSettings } from "./store/settings";
 import { makeSettings } from "./test/fixtures/settings";
@@ -223,7 +224,9 @@ function seedSpacesState(): void {
 /** Click a mode segment and let the mode's lazy surface mount (and its mount
  *  fetch land) before the assertions read the DOM. */
 async function clickMode(name: "Chat" | "Spaces" | "Mail"): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name }));
+  fireEvent.click(
+    within(screen.getByTestId("mode-switcher")).getByRole("button", { name }),
+  );
   await act(async () => {
     await Promise.resolve();
   });
@@ -265,14 +268,33 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     await clickMode("Chat");
 
     expect(screen.getByTestId("chat-workspace")).toBeTruthy();
-    expect(screen.getByTestId("chat-sidebar")).toBeTruthy();
+    const chatSidebar = screen.getByTestId("chat-sidebar");
+    expect(chatSidebar).toBeTruthy();
     expect(screen.getByTestId("chat-composer")).toBeTruthy();
+    // `ChatSidebar` belongs in `LeftSidebarShell` (under `ModeSwitcher`), just
+    // like `MailSidebar` and `SpacesList` — NOT as a second sidebar inside
+    // `chat-workspace`.
+    const leftAside = screen.getByTestId("mode-switcher").closest("aside");
+    expect(leftAside?.contains(chatSidebar)).toBe(true);
+    expect(screen.getByTestId("chat-workspace").contains(chatSidebar)).toBe(false);
     expect(screen.queryByTestId("space-tabs")).toBeNull();
     expect(screen.queryByTestId("composer-island")).toBeNull();
     expect(screen.queryByText("Sessions")).toBeNull();
     // The rail's read is the mount effect's, so it fires exactly once and only
     // once the arm is mounted.
     expect(chatListSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("populates the left-pane ChatSidebar when ChatWorkspace's mount read resolves", async () => {
+    vi.mocked(chatListSessions).mockResolvedValueOnce([
+      { sessionId: "chat-1", createdAt: 1000, title: "Morning notes" },
+    ]);
+    await bootWithChat();
+
+    await clickMode("Chat");
+
+    const chatSidebar = screen.getByTestId("chat-sidebar");
+    expect(chatSidebar.textContent).toContain("Morning notes");
   });
 
   it("renders a Chat chrome header with no action buttons, and keeps exactly one chrome bar", async () => {
@@ -340,8 +362,8 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     // exactly as it already renders Mail.
     //
     // HOW THE PRESSED DOOR IS OBSERVED, since it cannot be read while Chat is up: the
-    // `Tasks` door belongs to `SpacesList`, and the sidebar arm renders `null` in Chat
-    // mode, so the door is OFF screen here. So the proof runs the other way — press
+    // `Tasks` door belongs to `SpacesList`, and the sidebar arm renders `ChatSidebar`
+    // in Chat mode, so the door is OFF screen here. So the proof runs the other way — press
     // the door in Spaces, walk into Chat, and the board must be GONE and Chat must be
     // PAINTED; then walk back to Spaces and the door is STILL pressed and the board is
     // back. That pair says the view axis genuinely read `"board"` the whole time (the
@@ -413,5 +435,66 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     expect(
       screen.queryByRole("navigation", { name: "Settings sections" }),
     ).toBeNull();
+  });
+
+  it("mounts SettingsSidebar inside LeftSidebarShell (replacing ChatSidebar) when Settings opens from Chat mode", async () => {
+    await bootWithChat();
+    await clickMode("Chat");
+    expect(screen.getByTestId("chat-sidebar")).toBeTruthy();
+
+    // Opening Settings swaps LeftSidebarShell's body to SettingsSidebar — no
+    // duplicate sidebar beside ChatSidebar.
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(screen.getByTestId("mode-switcher").closest("aside")?.contains(nav)).toBe(true);
+    expect(screen.getByTestId("settings-content").contains(nav)).toBe(false);
+    expect(screen.queryByTestId("chat-sidebar")).toBeNull();
+
+    // Clicking the Chat section inside SettingsSidebar renders ChatSection.
+    fireEvent.click(within(nav).getByRole("button", { name: "Chat" }));
+    expect(screen.getByTestId("chat-model-defaults-card")).toBeTruthy();
+    expect(screen.getByTestId("chat-capabilities-card")).toBeTruthy();
+    expect(screen.getByTestId("chat-permissions-card")).toBeTruthy();
+
+    // Toggling Settings off restores ChatSidebar and ChatWorkspace.
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("chat-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("chat-workspace")).toBeTruthy();
+  });
+
+  it("shows working spinners in ModeSwitcher independently for Spaces and Chat sessions", async () => {
+    await bootWithChat();
+    seedSpacesState();
+    useChat.setState({
+      attachedSessionIds: ["chat-1"],
+      sessions: [{ sessionId: "chat-1", createdAt: 1000, title: "Active chat" }],
+    });
+
+    expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
+    expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+
+    // Spaces session inTurn lights only the Spaces selector spinner.
+    act(() => {
+      useSessions.setState({ inTurn: { "s-1": true } });
+    });
+    expect(screen.getByTestId("spaces-working-spinner")).toBeTruthy();
+    expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+
+    // Chat session inTurn lights the Chat selector spinner too.
+    act(() => {
+      useSessions.setState({ inTurn: { "s-1": true, "chat-1": true } });
+    });
+    expect(screen.getByTestId("spaces-working-spinner")).toBeTruthy();
+    expect(screen.getByTestId("chat-working-spinner")).toBeTruthy();
+
+    // Clearing Spaces leaves only the Chat spinner running.
+    act(() => {
+      useSessions.setState({ inTurn: { "chat-1": true } });
+    });
+    expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
+    expect(screen.getByTestId("chat-working-spinner")).toBeTruthy();
   });
 });

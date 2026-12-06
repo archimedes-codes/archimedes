@@ -332,9 +332,8 @@ export default function ComposerRow({
         }}
         // The SINGLE static placeholder (the state if/else is gone — the
         // working indicator carries the working state, and a closed
-        // session's send auto-resumes it, so "follow-up changes" is
-        // accurate there too).
-        placeholder="Ask for follow-up changes"
+        // session's send auto-resumes it).
+        placeholder="Ask anything, @ for agents, $ for skills, / for commands"
         rows={2}
         className="relative block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
       />

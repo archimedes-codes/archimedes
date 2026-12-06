@@ -78,7 +78,7 @@ pub use fulcrum_harness::web::config::WebSettings;
 /// construction, so those fns no longer name it — see that test's docblock for why.
 pub use fulcrum_harness::config_types::{AgentOverrideFields, OidcConfig, ProviderConfig};
 mod settings_types;
-pub use settings_types::{FontSettings, Settings};
+pub use settings_types::{ChatFilePolicy, ChatSettings, FontSettings, LinuxSettings, Settings};
 
 fn settings_path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
@@ -892,10 +892,7 @@ mod tests {
         assert_eq!(with_map.default_thinking_levels["a/b"], "xhigh");
         // camelCase on the wire (a populated map serializes the field).
         let settings = Settings {
-            default_thinking_levels: std::collections::HashMap::from([(
-                "a/b".to_string(),
-                "xhigh".to_string(),
-            )]),
+            default_thinking_levels: HashMap::from([("a/b".to_string(), "xhigh".to_string())]),
             ..Settings::default()
         };
         let json = serde_json::to_string_pretty(&settings).unwrap();
@@ -1412,10 +1409,7 @@ mod tests {
                     serde_json::json!({ "command": "npx", "args": ["-y", "x-mcp"] }),
                 ),
             ]),
-            default_thinking_levels: std::collections::HashMap::from([(
-                "a/b".to_string(),
-                "xhigh".to_string(),
-            )]),
+            default_thinking_levels: HashMap::from([("a/b".to_string(), "xhigh".to_string())]),
             // (ADR 0066) The legacy `subagentModels` map stays in this
             // exhaustive literal (a struct-update base is not available here)
             // but must be EMPTY: a `skip_serializing` field cannot come back
@@ -1463,6 +1457,9 @@ mod tests {
                 default_provider: "brave".to_string(),
                 proxy: "px".to_string(),
             },
+            chat: ChatSettings::default(),
+            mode_order: None,
+            linux: LinuxSettings::default(),
         };
         let json = serde_json::to_string(&settings).unwrap();
         for key in [

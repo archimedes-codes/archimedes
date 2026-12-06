@@ -56,6 +56,10 @@ export function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings 
     ...DEFAULT_SETTINGS,
     font: { ...DEFAULT_SETTINGS.font },
     filePolicy: { ...DEFAULT_SETTINGS.filePolicy },
+    chat: {
+      ...DEFAULT_SETTINGS.chat,
+      filePolicy: { ...DEFAULT_SETTINGS.chat.filePolicy },
+    },
     web: { ...DEFAULT_SETTINGS.web },
     providers: [...DEFAULT_SETTINGS.providers],
     enabledTools: [...DEFAULT_SETTINGS.enabledTools],
@@ -122,4 +126,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // of the `mailModeEnabled: false` above, and the asymmetry is deliberate — see
   // that field's comment and the Rust `chat_enabled` doc comment.
   chatEnabled: true,
+  chat: {
+    defaultModel: null,
+    defaultThinkingLevel: null,
+    allowFileEdits: false,
+    allowShell: false,
+    allowCodemode: false,
+    allowSubagents: false,
+    allowMcp: false,
+    filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" },
+  },
+  modeOrder: null,
 };

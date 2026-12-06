@@ -11,7 +11,6 @@ import {
   mailListAccounts,
   mailListMailboxes,
   mailListOutbox,
-  mailMutateMessages,
   mailQueueSend,
   mailDeleteDraft,
   mailSaveDraft,
@@ -46,6 +45,13 @@ import {
   setIfComposerUnchanged,
 } from "./mailComposerIdentity";
 import { ACCOUNT_VIEW_CLEARED, planAccountLoss } from "./mailAccountLoss";
+import {
+  defaultMailSettings,
+  executeOptimisticMutation,
+  markThreadReadOnView,
+  normalizeDomain,
+  type MailActionNotice,
+} from "./mailOptimistic";
 import {
   fetchAccountView,
   fetchThreadPage,
@@ -123,6 +129,7 @@ export interface MailState {
   searchResults: MailThreadSummary[] | null;
   outbox: OutboxEntry[];
   settings: MailSettings | null;
+  actionNotice: MailActionNotice | null;
   loading: boolean;
   error: string | null;
   composerDraft: DraftInput | null;
@@ -176,6 +183,13 @@ export interface MailState {
   selectThread: (threadId: string | null) => Promise<void>;
   runSearch: (query: string, remote?: boolean) => Promise<void>;
   mutateSelected: (emailIds: string[], mutation: MailMutation) => Promise<void>;
+  mutateThread: (
+    thread: MailThreadSummary,
+    mutation: MailMutation,
+  ) => Promise<void>;
+  clearActionNotice: () => void;
+  allowRemoteImagesDomain: (domain: string) => Promise<void>;
+  removeRemoteImagesDomain: (domain: string) => Promise<void>;
   openComposer: (draft?: Partial<DraftInput>) => void;
   /**
    * Continue a draft that already exists on the server, in place.
@@ -258,6 +272,7 @@ export const useMail = create<MailState>((set, get) => ({
   searchResults: null,
   outbox: [],
   settings: null,
+  actionNotice: null,
   loading: false,
   error: null,
   composerDraft: null,
@@ -353,9 +368,10 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   selectMailbox: async (mailboxId) => {
-    const { activeAccountId, smartFilter } = get();
+    const { activeAccountId } = get();
     set({
       activeMailboxId: mailboxId,
+      smartFilter: "all",
       searchQuery: "",
       searchResults: null,
       activeThreadId: null,
@@ -373,12 +389,13 @@ export const useMail = create<MailState>((set, get) => ({
       const threads = await fetchThreadPage(
         activeAccountId,
         mailboxId,
-        smartFilter,
+        "all",
         0,
       );
       if (
         get().activeAccountId !== activeAccountId ||
-        get().activeMailboxId !== mailboxId
+        get().activeMailboxId !== mailboxId ||
+        get().smartFilter !== "all"
       ) {
         return;
       }
@@ -471,7 +488,9 @@ export const useMail = create<MailState>((set, get) => ({
     try {
       const detail = await mailGetThread(activeAccountId, threadId);
       if (get().activeThreadId !== threadId) return;
-      set({ activeThread: detail });
+      // The mark-read rule lives in `markThreadReadOnView`, because the optimistic
+      // path that installs a neighbour displays a thread too.
+      markThreadReadOnView(get, set, activeAccountId, threadId, detail);
     } catch (err) {
       set({ error: describeIpcError(err) });
     }
@@ -502,50 +521,59 @@ export const useMail = create<MailState>((set, get) => ({
   },
 
   mutateSelected: async (emailIds, mutation) => {
-    const { activeAccountId, activeThreadId } = get();
-    if (!activeAccountId || emailIds.length === 0) return;
-    // The refresh replaces the list, so it retires any page already in flight
-    // (bumped BEFORE the token is taken, so the token names the generation this
-    // refresh starts) and re-fetches the loaded range. Star/archive/seen all refresh
-    // through here, so before this every single star discarded pages 50+.
-    //
-    // `loading: false` for the reason `applySyncEvent` documents: a mutation owns no
-    // `loading` of its own, but its bump retires whoever does, and a retired page
-    // never clears a flag its owner stopped owning.
-    set({
-      error: null,
-      loading: false,
-      listVersion: get().listVersion + 1,
+    if (emailIds.length === 0) return;
+    const { activeThreadId, activeThread } = get();
+    const targetThreadId =
+      activeThread && activeThread.messages.some((m) => emailIds.includes(m.id))
+        ? activeThread.summary.id
+        : activeThreadId;
+    await executeOptimisticMutation(get, set, {
+      targetThreadId,
+      mutation,
+      resolveEmailIds: async () => emailIds,
     });
-    const token = listTokenOf(get());
-    const limit = loadedRangeLimit(get().threadOffset);
-    try {
-      await mailMutateMessages(activeAccountId, emailIds, mutation);
-      const [mailboxes, threads, activeThread] = await Promise.all([
-        mailListMailboxes(activeAccountId),
-        fetchThreadPage(activeAccountId, token.mailboxId, token.smartFilter, 0, limit),
-        activeThreadId
-          ? mailGetThread(activeAccountId, activeThreadId)
-          : Promise.resolve(null),
-      ]);
-      // A mutation's refresh is four IPC round trips long, and until now it had
-      // NO post-await guard at all — not even the account check applySyncEvent
-      // had — so switching accounts (or threads/mailboxes) mid-mutation wrote the
-      // OLD account's mailboxes/threads/thread into the view the user had just
-      // moved to. One predicate now covers account, mailbox, filter and generation,
-      // plus the thread a list token cannot carry.
-      if (!listIsCurrent(token, get()) || get().activeThreadId !== activeThreadId) {
-        return;
-      }
-      set({
-        mailboxes,
-        threads,
-        ...threadPageState(threads, 0, limit),
-        ...(activeThreadId ? { activeThread } : {}),
-      });
-    } catch (err) {
-      set({ error: describeIpcError(err) });
-    }
+  },
+
+  mutateThread: async (thread, mutation) => {
+    const { activeThread } = get();
+    await executeOptimisticMutation(get, set, {
+      targetThreadId: thread.id,
+      mutation,
+      resolveEmailIds: async (accountId) => {
+        if (activeThread && activeThread.summary.id === thread.id) {
+          const ids = activeThread.messages.map((m) => m.id);
+          if (ids.length > 0) return ids;
+        }
+        const detail = await mailGetThread(accountId, thread.id);
+        return detail?.messages.map((m) => m.id) ?? [];
+      },
+    });
+  },
+
+  clearActionNotice: () => set({ actionNotice: null }),
+
+  allowRemoteImagesDomain: async (rawDomain) => {
+    const domain = normalizeDomain(rawDomain);
+    if (!domain) return;
+    const base = get().settings ?? defaultMailSettings();
+    if (base.remoteImageAllowedDomains.includes(domain)) return;
+    await get().saveSettings({
+      ...base,
+      remoteImageAllowedDomains: [...base.remoteImageAllowedDomains, domain].sort(),
+    });
+  },
+
+  removeRemoteImagesDomain: async (rawDomain) => {
+    const domain = normalizeDomain(rawDomain);
+    if (!domain) return;
+    const base = get().settings ?? defaultMailSettings();
+    if (!base.remoteImageAllowedDomains.includes(domain)) return;
+    await get().saveSettings({
+      ...base,
+      remoteImageAllowedDomains: base.remoteImageAllowedDomains.filter(
+        (d) => d !== domain,
+      ),
+    });
   },
 
   openComposer: (draft) => {

@@ -1,10 +1,14 @@
 import { useRef, useState } from "react";
 import { ArrowUp, SquareIcon } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import { useSpinQuip } from "../../hooks/useSpinQuip";
+import { useSpinnerStyle } from "../../hooks/useSpinnerStyle";
 import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
+import { useSettings } from "../../store/settings";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
+import { WorkingIndicator } from "./WorkingIndicator";
 
 /**
  * The Chat Mode's composer — a plain textarea and a send button.
@@ -23,7 +27,17 @@ import { Button } from "../ui/button";
  * `mail/MailSessionSidecar.tsx`'s composer island: the same draft cell, the same
  * `submit`, the same `Enter` / `Shift+Enter` split.
  */
-export default function ChatComposer() {
+export interface ChatComposerProps {
+  agentState?: "working" | "idle" | "blocked";
+  workingOrInTurn?: boolean;
+  compacting?: string;
+}
+
+export default function ChatComposer({
+  agentState,
+  workingOrInTurn,
+  compacting,
+}: ChatComposerProps = {}) {
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sendPrompt = useChat((s) => s.sendPrompt);
   // `loading` is the store's "a `chat_start_session` / `chat_resume_session` is in
@@ -44,6 +58,16 @@ export default function ChatComposer() {
   const inTurn = useSessions((s) =>
     activeSessionId ? Boolean(s.inTurn[activeSessionId]) : false,
   );
+  const effectiveWorkingOrInTurn = workingOrInTurn ?? inTurn;
+  const configuredSpinnerStyle = useSettings(
+    (s) => s.settings?.spinnerStyle ?? "random",
+  );
+  const quip = useSpinQuip(effectiveWorkingOrInTurn);
+  const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
+  const showWorkingIndicator =
+    effectiveWorkingOrInTurn ||
+    agentState === "blocked" ||
+    Boolean(compacting);
 
   const [draft, setDraft] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -85,53 +109,63 @@ export default function ChatComposer() {
             submit();
           }
         }}
-        placeholder="Ask the agent anything…"
+        placeholder="Ask anything…"
         rows={2}
         className="block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
       />
-      <div className="mt-1 flex items-center gap-2">
-        <MutedCaption className="min-w-0 flex-1 truncate">
-          {inTurn
-            ? "Working…"
-            : isLoading
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        {showWorkingIndicator ? (
+          <WorkingIndicator
+            agentState={agentState}
+            workingOrInTurn={effectiveWorkingOrInTurn}
+            compacting={compacting}
+            spinnerStyle={spinnerStyle}
+            quip={quip}
+          />
+        ) : (
+          <MutedCaption className="min-w-0 flex-1 truncate">
+            {isLoading
               ? "Opening the chat…"
               : "Enter to send · Shift+Enter for a new line"}
-        </MutedCaption>
-        {inTurn ? (
-          // THE STOP CONTROL, and why it exists on this surface at all. The send
-          // button is disabled for the whole turn and the Escape handler that
-          // interrupts a turn on the coding surface lives in `ChatStream`, which
-          // Chat mode does not mount — so without this button a long answer could
-          // only be interrupted by quitting the app. Rendered ONLY while a turn is
-          // in flight (the same `inTurn` that locks the send), because
-          // `cancel_session` against an idle session is a command at nothing and a
-          // permanently visible control would be the one button here that does
-          // nothing. `aria-label` is a fixed string, not a template: the test finds
-          // it by name, and a screen-reader user needs the same name every time it
-          // appears. The shape is `SubagentComposer`'s Stop button — ghost, icon-sm,
-          // `SquareIcon` — beside the send button it replaces nothing.
+          </MutedCaption>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {inTurn ? (
+            // THE STOP CONTROL, and why it exists on this surface at all. The send
+            // button is disabled for the whole turn and the Escape handler that
+            // interrupts a turn on the coding surface lives in `ChatStream`, which
+            // Chat mode does not mount — so without this button a long answer could
+            // only be interrupted by quitting the app. Rendered ONLY while a turn is
+            // in flight (the same `inTurn` that locks the send), because
+            // `cancel_session` against an idle session is a command at nothing and a
+            // permanently visible control would be the one button here that does
+            // nothing. `aria-label` is a fixed string, not a template: the test finds
+            // it by name, and a screen-reader user needs the same name every time it
+            // appears. The shape is `SubagentComposer`'s Stop button — ghost, icon-sm,
+            // `SquareIcon` — beside the send button it replaces nothing.
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Stop generating"
+              title="Stop generating"
+              onClick={stop}
+              className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+            >
+              <SquareIcon className="size-3.5" />
+            </Button>
+          ) : null}
           <Button
             type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Stop generating"
-            title="Stop generating"
-            onClick={stop}
-            className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+            size="icon-md"
+            aria-label="Send message"
+            disabled={inTurn || isLoading || draft.trim() === ""}
+            onClick={submit}
+            className="bg-primary text-primary-foreground"
           >
-            <SquareIcon className="size-3.5" />
+            <ArrowUp className="size-4" />
           </Button>
-        ) : null}
-        <Button
-          type="button"
-          size="icon-md"
-          aria-label="Send message"
-          disabled={inTurn || isLoading || draft.trim() === ""}
-          onClick={submit}
-          className="bg-primary text-primary-foreground"
-        >
-          <ArrowUp className="size-4" />
-        </Button>
+        </div>
       </div>
     </div>
   );

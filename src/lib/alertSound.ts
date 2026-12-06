@@ -1,5 +1,7 @@
+import { playAlertSound } from "./tauri";
+
 /**
- * The Attention alert's cue player (ADR 0133) — pure, no IPC, no React.
+ * The Attention alert's cue player (ADR 0133) — no React.
  *
  * WHY THE APP PLAYS THE CLIP rather than the notification server: the alert is
  * delivered through the desktop notification server, which was told to be quiet
@@ -48,11 +50,16 @@ export function alertSoundUrl(id: string): string | undefined {
     : undefined;
 }
 
-/** Fire-and-forget. `factory` is injectable so the test can assert without a decoder. A rejected
- *  play() is logged at debug and swallowed: a cue is never a reason to disturb the chat. */
+/** Fire-and-forget. `factory` is injectable so tests can assert HTMLAudio
+ *  behaviour synchronously without a decoder. In production (no `factory`),
+ *  asks Rust first via `playAlertSound(id)`: on Linux, Rust plays the embedded
+ *  MP3 via a host player (`pw-play`/`paplay`/etc.) and returns `true` so
+ *  WebKitGTK never touches GStreamer `<audio>` (which aborts `WebKitWebProcess`
+ *  inside AppImages); on Windows/macOS Rust returns `false` and this falls back
+ *  to `new Audio(url).play()`. */
 export function playAlertCue(
   id: string,
-  factory: (url: string) => HTMLAudioElement = (url) => new Audio(url),
+  factory?: (url: string) => HTMLAudioElement,
 ): void {
   const url = alertSoundUrl(id);
   // No entry: nothing to play, and nothing to substitute. Covers `system` (the
@@ -60,20 +67,35 @@ export function playAlertCue(
   // never heard of — a hand-edited file is a real producer.
   if (url === undefined) return;
 
-  try {
-    const result = factory(url).play();
-    // `play()` returns a promise on every engine the app ships on, but a double
-    // may return `undefined`, so the catch is attached only when there is something
-    // to attach it to. `debug`, not `warn`: playback can legitimately be refused
-    // (a platform that demands a gesture, a clipped asset), and a cue that fails
-    // quietly is a cosmetic miss, not a client-side failure the user must read.
-    if (result && typeof result.catch === "function") {
-      result.catch((e) => console.debug("attention cue playback failed:", e));
+  const playHtmlAudio = (): void => {
+    try {
+      const result = (factory ?? ((u: string) => new Audio(u)))(url).play();
+      // `play()` returns a promise on every engine the app ships on, but a double
+      // may return `undefined`, so the catch is attached only when there is something
+      // to attach it to. `debug`, not `warn`: playback can legitimately be refused
+      // (a platform that demands a gesture, a clipped asset), and a cue that fails
+      // quietly is a cosmetic miss, not a client-side failure the user must read.
+      if (result && typeof result.catch === "function") {
+        result.catch((e) => console.debug("attention cue playback failed:", e));
+      }
+    } catch (e) {
+      // A synchronous throw (no decoder, no `Audio` in the environment) is the
+      // same cosmetic miss. It must not escape into the Tauri event callback or
+      // the Settings click handler that calls this.
+      console.debug("attention cue playback failed:", e);
     }
-  } catch (e) {
-    // A synchronous throw (no decoder, no `Audio` in the environment) is the
-    // same cosmetic miss. It must not escape into the Tauri event callback or
-    // the Settings click handler that calls this.
-    console.debug("attention cue playback failed:", e);
+  };
+
+  if (factory !== undefined) {
+    playHtmlAudio();
+    return;
   }
+
+  void playAlertSound(id)
+    .then((handledNatively) => {
+      if (!handledNatively) playHtmlAudio();
+    })
+    .catch(() => {
+      playHtmlAudio();
+    });
 }

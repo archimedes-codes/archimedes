@@ -31,6 +31,7 @@
 use crate::agent::debuglog;
 
 pub mod delivery;
+pub mod sound;
 
 /// One attention alert: the text the OS renders, and the token that makes a
 /// click on it identifiable — both composed by the renderer, which owns every

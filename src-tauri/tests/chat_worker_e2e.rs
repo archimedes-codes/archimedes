@@ -58,7 +58,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// leaving that list, which is the failure this assertion exists to catch. The
 /// engine's own surface census does the same thing for the same reason
 /// (`tool_specs.rs`'s `ADVERTISED_SET`: "FROZEN … so it is spelled out and not
-/// derived"). 23 names, in the const's order.
+/// derived"). 24 names, in the const's order.
 const CHAT_ADVERTISED_SET: &[&str] = &[
     "read",
     "grep",
@@ -83,17 +83,17 @@ const CHAT_ADVERTISED_SET: &[&str] = &[
     "get_conversation",
     "get_message_attachment",
     "manage_todo_list",
+    "ask",
 ];
 
-/// The verbs the card's premise forbids, plus the two spellings of the delegation
+/// The verbs forbidden by default, plus the two spellings of the delegation
 /// route. `bash` / `write` / `edit` / `sudo_exec` are shell, file mutation and
 /// privilege; `codemode` is an interpreter (and its absence is what keeps QuickJS
 /// from ever being constructed); `subagent` / `dispatch_subagent` are the escape
 /// hatch that could hand any of those to a child — `dispatch_subagent` is the
 /// ALIAS `is_subagent_call` resolves, so a model that guesses it must be refused
 /// too; `mcp` is a server that could export a filesystem or exec tool;
-/// `list_agents` is a capability census of the user's agent definitions; `ask`
-/// would deadlock a surface with no `AskQuestionCard` mounted.
+/// `list_agents` is a capability census of the user's agent definitions.
 const FORBIDDEN_VERBS: &[&str] = &[
     "bash",
     "write",
@@ -104,7 +104,6 @@ const FORBIDDEN_VERBS: &[&str] = &[
     "dispatch_subagent",
     "mcp",
     "list_agents",
-    "ask",
 ];
 
 // ── Fixture ──────────────────────────────────────────────────────────
@@ -993,51 +992,29 @@ async fn a_chat_session_starts_no_subagent_even_when_asked_for_tools() {
     h.close().await;
 }
 
-// ── (5) The `push_config_update` window ──────────────────────────────
+// ── (5) Live `push_config_update` routing ────────────────────────────
 
-/// THE DECISION (Task 1 item 3): the window is **PINNED, not closed**.
+/// `push_config_update` (`session/router.rs`) routes `settings.chat.file_policy`
+/// to live Chat sessions and `settings.file_policy` to coding sessions.
 ///
-/// `push_config_update` (`session/router.rs`) pushes `settings.file_policy.clone()`
-/// to EVERY live Worker on every `save_settings`, with no per-tenant policy in the
-/// picture. So a Chat session started with `reads: Sandboxed` reverts to the user's
-/// global (default all-`Allow`) policy the moment anyone saves Settings
-/// mid-session, and stays reverted until it is resumed — at which point
-/// `resume_chat_session` re-applies the tenant's policy. Phase B pins the reversion
-/// and phase C pins the recovery, so the window has a stated extent rather than
-/// being a surprise.
-///
-/// Why pinning beats closing here, for ADR 0135 to carry: the reverted state is
-/// DEGRADED, NOT CATASTROPHIC. The push hands the session the user's OWN global
-/// file policy — the one the user chose and can see in Settings — and it restores
-/// none of the removed verbs: still no `bash`, no `write`, no `codemode`, no
-/// subagent, so tests 1, 2 and 4 are untouched by a config push. Closing it means
-/// storing a per-tenant policy beside every live session and consulting it in the
-/// push loop: a larger change to the push path than this tenant warrants, and a
-/// SECOND owner of the policy a session is running.
-///
-/// # Why no control-queue fence is needed here
-///
-/// `config_update_push_reaches_a_live_worker` needs a fence because it re-drives a
-/// TURN and the loop's `select!` is unbiased between the control and prompt queues.
-/// This test asserts instead on the registry's STORED env, which
-/// `push_config_update`'s `mirror_stored_desktop_config` updates synchronously
-/// before it returns — no turn, no arbitration, no race.
+/// Saving global coding Permissions (`settings.file_policy = Allow`) therefore
+/// must NOT widen a live Chat session whose own `chat.file_policy.reads` is
+/// `Sandboxed`, while updating `settings.chat.file_policy.reads` updates the
+/// live Chat session immediately.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn saving_settings_reverts_a_chat_session_file_policy_until_it_is_resumed() {
+async fn saving_settings_pushes_chat_file_policy_not_global_policy_to_live_chat_session() {
     let server = MockServer::start().await;
     let mut h = ChatE2e::start("chat-push-model", &server).await;
 
-    // ── Phase A: the tenant's policy is live. ──
+    // ── Phase A: the Chat policy is live. ──
     assert_eq!(
         h.live_reads_policy(),
         AccessPolicy::Sandboxed,
-        "the tenant's read confinement is on the envelope at start"
+        "the Chat read confinement is on the envelope at start"
     );
 
-    // ── The push: exactly what `save_settings` does, with the user's own policy. ──
-    // All-`Allow` is the posture of a user who never opened the file-access section,
-    // so this is the ORDINARY case and not a contrived one.
+    // ── Phase B: saving global coding policy leaves live Chat sandboxed. ──
     let user_settings = Settings {
         file_policy: FilePolicy {
             reads: AccessPolicy::Allow,
@@ -1048,27 +1025,31 @@ async fn saving_settings_reverts_a_chat_session_file_policy_until_it_is_resumed(
         ..Settings::default()
     };
     let delivered = h.sm.push_config_update(&user_settings).await;
+    assert_eq!(delivered, 1, "the frame reached the one live Worker");
     assert_eq!(
-        delivered, 1,
-        "the frame reached the one live Worker (the push is best-effort per session; \
-         a zero here would mean this test pushed to nobody and proved nothing)"
+        h.live_reads_policy(),
+        AccessPolicy::Sandboxed,
+        "saving global coding Permissions must not overwrite a live Chat session's \
+         Chat file policy"
     );
 
-    // ── Phase B: THE WINDOW. ──
+    // ── Phase C: updating Settings → Chat policy reaches the live Chat session. ──
+    let mut widened = Settings::default();
+    widened.chat.file_policy.reads = AccessPolicy::Allow;
+    let delivered = h.sm.push_config_update(&widened).await;
+    assert_eq!(delivered, 1);
     assert_eq!(
         h.live_reads_policy(),
         AccessPolicy::Allow,
-        "THE PINNED WINDOW (ADR 0135): a mid-session `save_settings` overwrites a \
-         live Chat session's read confinement with the user's global policy — the \
-         push mirrors both the Worker and the registry's stored copy and consults \
-         neither tenant. Degraded, not catastrophic: the allowlist still has no \
-         shell, no write and no interpreter (tests 1, 2 and 4), and the confinement \
-         returns on resume (phase C). IF THIS ASSERTION EVER FAILS, the window was \
-         CLOSED — retire this test and the ADR sentence together, in that change."
+        "changing `settings.chat.file_policy.reads` updates live Chat sessions"
     );
 
-    // ── Phase C: the confinement is back after a resume, which is what bounds
-    // the window to the remainder of the pre-resume session. ──
+    // ── Phase D: tightening back + resume preserves the configured policy. ──
+    let mut tightened = Settings::default();
+    tightened.chat.file_policy.reads = AccessPolicy::Sandboxed;
+    h.sm.push_config_update(&tightened).await;
+    assert_eq!(h.live_reads_policy(), AccessPolicy::Sandboxed);
+
     h.close().await;
     let resumed =
         h.sm.resume_chat_session(&h.sid, &h.sink)
@@ -1078,8 +1059,7 @@ async fn saving_settings_reverts_a_chat_session_file_policy_until_it_is_resumed(
     assert_eq!(
         h.live_reads_policy(),
         AccessPolicy::Sandboxed,
-        "a resume re-applies the tenant's confinement — the window is bounded by the \
-         session, not permanent"
+        "a resume applies the persisted Chat file policy"
     );
 
     h.close().await;
@@ -1161,13 +1141,13 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
     assert_eq!(
         surface.len(),
         36,
-        "the composed advertised set moved — the Chat allowlist's 23 names are a \
+        "the composed advertised set moved — the default Chat allowlist's 24 names are a \
          subset of exactly this surface"
     );
     assert_eq!(
         CHAT_ADVERTISED_SET.len(),
-        23,
-        "the Chat allowlist is 23 names — a change here is a change to the tenant's \
+        24,
+        "the default Chat allowlist is 24 names — a change here is a change to the tenant's \
          capability, not a refactor"
     );
     for name in CHAT_ADVERTISED_SET {

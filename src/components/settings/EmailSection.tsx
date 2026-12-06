@@ -5,10 +5,16 @@ import {
   RefreshCwIcon,
   ShieldCheckIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
 
 import { basenameOfPath } from "@/lib/paths";
-import type { AccountSyncStatus, MailAccount, MailSettings } from "@/lib/tauri";
+import type {
+  AccountSyncStatus,
+  MailAccount,
+  MailPreviewAction,
+  MailSettings,
+} from "@/lib/tauri";
 import { useMail } from "@/store/mail";
 import { useMailLinks } from "@/store/mailLinks";
 import { useModelCatalog } from "@/store/modelCatalog";
@@ -24,6 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import {
   SettingsBadge,
   SettingsDataRow,
@@ -38,7 +45,22 @@ const DEFAULT_SETTINGS: MailSettings = {
   syncDays: 90,
   maxBootstrapThreads: 500,
   blobCacheMb: 256,
+  autoSuggestSpaces: false,
+  notifyNewMail: true,
+  markReadOnView: true,
+  remoteImageAllowedDomains: [],
+  previewActions: ["archive", "star", "markRead"],
 };
+
+const PREVIEW_ACTION_OPTIONS: readonly {
+  id: MailPreviewAction;
+  label: string;
+}[] = [
+  { id: "archive", label: "Archive" },
+  { id: "star", label: "Star" },
+  { id: "markRead", label: "Mark read" },
+  { id: "trash", label: "Trash" },
+];
 
 const UNDO_SEND_OPTIONS: readonly { value: string; label: string }[] = [
   { value: "0", label: "0s" },
@@ -211,6 +233,49 @@ export default function EmailSection(): ReactElement {
     void saveSettings({
       ...effectiveSettings,
       translationModel: val === DEFAULT_TRANSLATION_MODEL ? null : val,
+    });
+  };
+
+  const handleToggleNotifyNewMail = (checked: boolean) => {
+    void saveSettings({
+      ...effectiveSettings,
+      notifyNewMail: checked,
+    });
+  };
+
+  const handleToggleMarkReadOnView = (checked: boolean) => {
+    void saveSettings({
+      ...effectiveSettings,
+      markReadOnView: checked,
+    });
+  };
+
+  const handleToggleAutoSuggestSpaces = (checked: boolean) => {
+    void saveSettings({
+      ...effectiveSettings,
+      autoSuggestSpaces: checked,
+    });
+  };
+
+  const handleTogglePreviewAction = (action: MailPreviewAction) => {
+    const current = new Set(effectiveSettings.previewActions);
+    if (current.has(action)) current.delete(action);
+    else current.add(action);
+    const ordered = PREVIEW_ACTION_OPTIONS.map((o) => o.id).filter((id) =>
+      current.has(id),
+    );
+    void saveSettings({
+      ...effectiveSettings,
+      previewActions: ordered,
+    });
+  };
+
+  const handleRemoveAllowedDomain = (domain: string) => {
+    void saveSettings({
+      ...effectiveSettings,
+      remoteImageAllowedDomains: effectiveSettings.remoteImageAllowedDomains.filter(
+        (d) => d !== domain,
+      ),
     });
   };
 
@@ -491,6 +556,97 @@ export default function EmailSection(): ReactElement {
                 </SelectContent>
               </Select>
             </div>
+          }
+        />
+
+        <SettingsRow
+          label="New mail notifications"
+          description="Show a desktop notification when new unread emails arrive in your Inbox."
+          control={
+            <Switch
+              aria-label="New mail notifications"
+              checked={effectiveSettings.notifyNewMail}
+              onCheckedChange={handleToggleNotifyNewMail}
+            />
+          }
+        />
+
+        <SettingsRow
+          label="Mark as read when viewed"
+          description="Automatically mark an unread conversation as read when you open it."
+          control={
+            <Switch
+              aria-label="Mark as read when viewed"
+              checked={effectiveSettings.markReadOnView}
+              onCheckedChange={handleToggleMarkReadOnView}
+            />
+          }
+        />
+
+        <SettingsRow
+          label="Auto-suggest Spaces"
+          description="Automatically guess Space links using heuristics during sync. Explicit Space rules always run."
+          control={
+            <Switch
+              aria-label="Auto-suggest Spaces"
+              checked={effectiveSettings.autoSuggestSpaces}
+              onCheckedChange={handleToggleAutoSuggestSpaces}
+            />
+          }
+        />
+
+        <SettingsRow
+          label="Thread list quick actions"
+          description="Choose which action icons appear on the right side of each conversation preview."
+          controlLayout="wide"
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {PREVIEW_ACTION_OPTIONS.map((opt) => {
+                const enabled = effectiveSettings.previewActions.includes(opt.id);
+                return (
+                  <Button
+                    key={opt.id}
+                    type="button"
+                    variant={enabled ? "secondary" : "outline"}
+                    size="xs"
+                    aria-pressed={enabled}
+                    onClick={() => handleTogglePreviewAction(opt.id)}
+                  >
+                    {opt.label}
+                  </Button>
+                );
+              })}
+            </div>
+          }
+        />
+
+        <SettingsRow
+          label="Allowed remote-image domains"
+          description="Sender domains remembered when you click Load remote images."
+          controlLayout="wide"
+          control={
+            effectiveSettings.remoteImageAllowedDomains.length === 0 ? (
+              <MutedCaption className="text-right">None yet</MutedCaption>
+            ) : (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {effectiveSettings.remoteImageAllowedDomains.map((domain) => (
+                  <span
+                    key={domain}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground"
+                  >
+                    <span>{domain}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove allowed domain ${domain}`}
+                      onClick={() => handleRemoveAllowedDomain(domain)}
+                      className="text-foreground-subtle hover:text-foreground"
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )
           }
         />
 

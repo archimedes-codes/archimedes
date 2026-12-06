@@ -70,6 +70,28 @@ impl MailDb {
         Ok(threads)
     }
 
+    /// Counts distinct locally cached threads belonging to `mailbox_id`.
+    pub fn count_threads_in_mailbox(
+        &self,
+        account_id: &str,
+        mailbox_id: &str,
+    ) -> Result<u32, MailError> {
+        let conn = self.lock_conn();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*)
+                 FROM mail_threads t
+                 WHERE t.account_id = ?1
+                   AND EXISTS (
+                       SELECT 1 FROM json_each(t.mailbox_ids_json) WHERE value = ?2
+                   )",
+                params![account_id, mailbox_id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
     pub fn get_thread(
         &self,
         account_id: &str,

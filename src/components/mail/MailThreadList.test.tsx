@@ -234,4 +234,125 @@ describe("MailThreadList r shortcut on a draft", () => {
     expect(editDraft).not.toHaveBeenCalled();
     expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
   });
+
+  it("renders configurable right-side quick actions on preview rows and invokes mutateThread without selecting", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      threads: [makeThread("t1")],
+      mutateThread,
+      selectThread,
+      settings: {
+        undoSendSecs: 8,
+        translationModel: null,
+        syncDays: 90,
+        maxBootstrapThreads: 500,
+        blobCacheMb: 256,
+        autoSuggestSpaces: false,
+        notifyNewMail: true,
+        markReadOnView: true,
+        remoteImageAllowedDomains: [],
+        previewActions: ["archive", "trash", "star", "markRead"],
+      },
+    });
+    render(<MailThreadList />);
+
+    const actions = screen.getByTestId("mail-thread-actions-t1");
+    expect(actions.className).toContain("flex-col");
+    expect(actions.querySelectorAll("button")).toHaveLength(4);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "archive" },
+    );
+    expect(selectThread).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Trash" }));
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "trash" },
+    );
+  });
+
+  /**
+   * THE KEYBOARD PATH OF THE QUICK ACTIONS.
+   *
+   * A row is `role="button" tabIndex={0}` with an `Enter`/`" "` handler, and the
+   * quick-action buttons sit INSIDE it. Their `onClick` calls `stopPropagation`,
+   * but a key is not a click — keydown bubbles, the row's handler saw it, and its
+   * `preventDefault()` is exactly what cancels a button's activation: Space on a
+   * focused button does nothing at all, and Enter opened the row instead of
+   * pressing the button. `stopPropagation` in `onClick` cannot help, because the
+   * keydown never reaches `onClick`.
+   *
+   * jsdom does NOT implement the activation behaviour HTML specifies (a Space
+   * keydown on a focused button fires a click), so a plain `fireEvent.keyDown`
+   * would pass against the broken handler for the wrong reason — nothing would
+   * have called anything. These cases therefore read the keydown's `cancelable`
+   * return value (`false` means a handler called `preventDefault()`, i.e. the
+   * activation was cancelled) and then perform the click the browser WOULD have
+   * sent, which is what pins the division of labour: the row's handler must leave
+   * the button's key alone, and the button must then do its own job without
+   * selecting the row.
+   */
+  it("lets the keyboard activate the Archive quick action without selecting the row", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({ mutateThread, selectThread });
+    render(<MailThreadList />);
+
+    const archive = screen.getByRole("button", { name: "Archive" });
+    archive.focus();
+    // `false` here would mean the row swallowed the key and cancelled the
+    // button's activation.
+    expect(fireEvent.keyDown(archive, { key: " " })).toBe(true);
+    // The click a browser sends on keyUP for a Space-activated button.
+    fireEvent.click(archive);
+
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "archive" },
+    );
+    expect(selectThread).not.toHaveBeenCalled();
+  });
+
+  it("does not swallow the row's own Space and Enter, which still select it", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({ mutateThread, selectThread });
+    render(<MailThreadList />);
+
+    const row = screen.getByTestId("mail-thread-row-t1");
+    row.focus();
+    // The row is the activation target, so its handler still owns these keys and
+    // still suppresses the page scroll Space would otherwise cause.
+    expect(fireEvent.keyDown(row, { key: " " })).toBe(false);
+    expect(fireEvent.keyDown(row, { key: "Enter" })).toBe(false);
+    expect(selectThread).toHaveBeenCalledWith("t1");
+    expect(mutateThread).not.toHaveBeenCalled();
+  });
+
+  it("shows a dismissible active smart-filter pill and clears back to all", () => {
+
+    const setSmartFilter = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      smartFilter: "people",
+      threads: [makeThread("t1")],
+      setSmartFilter,
+    });
+    render(<MailThreadList />);
+
+    const pill = screen.getByTestId("mail-active-smart-filter");
+    expect(pill.textContent).toContain("People");
+
+    fireEvent.click(pill);
+    expect(setSmartFilter).toHaveBeenCalledWith("all");
+  });
 });

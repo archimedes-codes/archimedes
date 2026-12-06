@@ -208,7 +208,7 @@ export function pasteToComposer(
 
 export function dropOnComposer(files: File[]): void {
   // `getByRole("textbox")` (the placeholder is the single static
-  // "Ask for follow-up changes" — state-independent).
+  // "Ask anything, @ for agents, $ for skills, / for commands" — state-independent).
   const target = screen.getByRole("textbox");
   fireEvent.drop(target, { dataTransfer: { files } });
 }

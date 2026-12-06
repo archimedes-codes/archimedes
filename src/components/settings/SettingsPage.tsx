@@ -1,18 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
-import {
-  BotIcon,
-  CpuIcon,
-  DownloadIcon,
-  FolderXIcon,
-  GlobeIcon,
-  MailIcon,
-  PaletteIcon,
-  ServerIcon,
-  Settings2Icon,
-  ShieldIcon,
-  WandSparklesIcon,
-} from "lucide-react";
 
 import { getAppInfo } from "@/lib/version";
 import {
@@ -36,8 +23,6 @@ import {
   type AddProviderTemplate,
 } from "@/lib/providerSettings";
 import { MenuPanel } from "@/components/MenuPanel";
-import { SettingsSidebarButton } from "./primitives";
-import { getUpdatePending, subscribe as subscribeUpdateStore } from "@/lib/updateStore";
 import { useSettingsDocument } from "@/hooks/useSettingsDocument";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
@@ -54,27 +39,12 @@ import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
 import WebSearchSection from "./WebSearchSection";
 import SessionsSection from "./SessionsSection";
 import EmailSection from "./EmailSection";
-
-/**
- * The section discriminator. `"sessions"` is the SHORT slug and it is never
- * rendered — the nav label is `Detached sessions`, which is what the user reads
- * (the section lists only sessions with no open Space, so a nav entry called
- * `Sessions` would promise the full list and show a partial one; and a button
- * whose text were exactly `Sessions` would collide with `App.test.tsx`'s pin
- * that the workspace UNMOUNTS while Settings is open).
- */
-type Section =
-  | "general"
-  | "appearance"
-  | "models"
-  | "agents"
-  | "skills"
-  | "mcp"
-  | "permissions"
-  | "sessions"
-  | "web-search"
-  | "email"
-  | "updates";
+import ChatSection from "./ChatSection";
+import ModesSection from "./ModesSection";
+import SettingsSidebar, {
+  isSettingsSection,
+  type SettingsSection,
+} from "./SettingsSidebar";
 
 /**
  * The settings page (the approved ZCode-parity design, spec §1/§4): a full
@@ -96,28 +66,35 @@ type Section =
  */
 export default function SettingsPage({
   onReturnToWorkspace,
+  section: controlledSection,
+  onSelectSection,
+  embedded = false,
 }: {
   onReturnToWorkspace: () => void;
+  section?: SettingsSection;
+  onSelectSection?: (section: SettingsSection) => void;
+  /** When `true` (`App.tsx`), `SettingsSidebar` is mounted inside
+   *  `LeftSidebarShell`, so `SettingsPage` renders only the content island. */
+  embedded?: boolean;
 }): ReactElement {
   // THE settings document, from its one owner (`useSettingsDocument`): the store,
   // loaded on mount, saved + re-applied by `patch`. The page used to keep a second
   // copy of it in `useState` and mirror it into the store by hand at two sites, so
   // within this screen two things owned one document (finding 13a).
   const { settings, patch: update } = useSettingsDocument();
-  const [section, setSection] = useState<Section>("general");
+  const [localSection, setLocalSection] = useState<SettingsSection>("general");
+  const section = controlledSection ?? localSection;
+  const selectSection = onSelectSection ?? setLocalSection;
   const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
   const clearPendingSettingsSection = useAppMode(
     (s) => s.clearPendingSettingsSection,
   );
   useEffect(() => {
-    if (pendingSettingsSection === "email") {
-      setSection("email");
+    if (pendingSettingsSection && isSettingsSection(pendingSettingsSection)) {
+      selectSection(pendingSettingsSection);
       clearPendingSettingsSection();
     }
-  }, [pendingSettingsSection, clearPendingSettingsSection]);
-  // The Updates entry's dot (ADR 0121): the SHARED store's pending-offer bit, so
-  // it reads the same truth the Settings door does, whichever view is mounted.
-  const updatePending = useSyncExternalStore(subscribeUpdateStore, getUpdatePending);
+  }, [pendingSettingsSection, clearPendingSettingsSection, selectSection]);
   const [models, setModels] = useState<ModelDto[]>([]);
   // The known-providers catalog (ADR 0024 — the Models section's quick-add
   // data source; `[]` = not loaded / the load failed).
@@ -338,6 +315,7 @@ export default function SettingsPage({
       models={models}
       tools={tools}
       onSave={update}
+      platform={platform}
       onToggleTool={toggleTool}
       onRunOnboarding={() => {
         onReturnToWorkspace();
@@ -406,6 +384,19 @@ export default function SettingsPage({
 
   const emailSection = <EmailSection />;
 
+  const modesSection = <ModesSection settings={settings} onSave={update} />;
+
+  const chatSection = (
+    <ChatSection
+      settings={settings}
+      models={models}
+      thinkingLevelUnion={thinkingLevelUnion}
+      shellSandboxAvailable={platform === "linux"}
+      shellSandboxSupported={sandboxSupported === true}
+      onSave={update}
+    />
+  );
+
   // The Detached sessions section takes only `onReturnToWorkspace`: it reads the
   // sessions store directly (no new command, no new fetch — `App` loads the stored
   // rows at boot and `deleteSession` removes ids from all three lists). Reopen
@@ -422,99 +413,16 @@ export default function SettingsPage({
 
   return (
     <div className="flex h-full min-w-0 flex-1">
-      <MenuPanel width={268}>
-        <div className="flex h-full flex-col">
-          {/* `pt-3` is the top padding the deleted Back wrapper carried, and it
-              is STILL load-bearing inside the island: `m-1` is a MARGIN, so it
-              moves the painted surface away from its neighbours but buys nothing
-              between that surface and its own first child. Without it the first
-              section button runs into the island's rounded corner. */}
-          <nav
-            aria-label="Settings sections"
-            className="flex-1 overflow-y-auto px-2 pb-3 pt-3"
-          >
-            <div className="space-y-1">
-              <SettingsSidebarButton
-                icon={Settings2Icon}
-                label="General"
-                active={section === "general"}
-                onClick={() => setSection("general")}
-              />
-              <SettingsSidebarButton
-                icon={PaletteIcon}
-                label="Appearance"
-                active={section === "appearance"}
-                onClick={() => setSection("appearance")}
-              />
-              <SettingsSidebarButton
-                icon={CpuIcon}
-                label="Models"
-                active={section === "models"}
-                onClick={() => setSection("models")}
-              />
-              <SettingsSidebarButton
-                icon={BotIcon}
-                label="Agents"
-                active={section === "agents"}
-                onClick={() => setSection("agents")}
-              />
-              <SettingsSidebarButton
-                icon={WandSparklesIcon}
-                label="Skills"
-                active={section === "skills"}
-                onClick={() => setSection("skills")}
-              />
-              <SettingsSidebarButton
-                icon={ServerIcon}
-                label="MCP"
-                active={section === "mcp"}
-                onClick={() => setSection("mcp")}
-              />
-              <SettingsSidebarButton
-                icon={ShieldIcon}
-                label="Permissions"
-                active={section === "permissions"}
-                onClick={() => setSection("permissions")}
-              />
-              <SettingsSidebarButton
-                icon={FolderXIcon}
-                label="Detached sessions"
-                active={section === "sessions"}
-                onClick={() => setSection("sessions")}
-              />
-              <SettingsSidebarButton
-                icon={GlobeIcon}
-                label="Web search"
-                active={section === "web-search"}
-                onClick={() => setSection("web-search")}
-              />
-              <SettingsSidebarButton
-                icon={MailIcon}
-                label="Email"
-                active={section === "email"}
-                onClick={() => setSection("email")}
-              />
-              <SettingsSidebarButton
-                icon={DownloadIcon}
-                label="Updates"
-                active={section === "updates"}
-                indicator={updatePending}
-                onClick={() => setSection("updates")}
-              />
-            </div>
-          </nav>
-        </div>
-      </MenuPanel>
-      {/* THE CONTENT ISLAND — the peer of the Menu panel on its right, so the
-          8px frame gap between the two replaces the right-edge divider that used
-          to divide them (ADR 0097). The `<section>` is the FRAME, not the
-          scroller: `overflow-hidden` is what rounds the corners, so the scrolling
-          moved one level down and everything below the fold stays reachable.
-          `min-w-0` is load-bearing (a `flex-1` row child would otherwise refuse
-          to shrink below its widest content); no `min-h-0` on either level,
-          because `SidePane.tsx:210`/`:237` is the same shape — row child,
-          `flex-col`, `overflow-hidden`, inner `flex-1 overflow-y-auto` — and
-          carries neither. */}
+      {!embedded && (
+        <MenuPanel width={268}>
+          <div className="flex h-full flex-col">
+            <SettingsSidebar
+              section={section}
+              onSelectSection={selectSection}
+            />
+          </div>
+        </MenuPanel>
+      )}
       <section
         className="relative m-1 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
         data-testid="settings-content"
@@ -532,16 +440,20 @@ export default function SettingsPage({
                     : section === "skills"
                       ? skillsSection
                       : section === "mcp"
-                    ? mcpSection
-                    : section === "permissions"
-                      ? permissionsSection
-                      : section === "sessions"
-                        ? sessionsSection
-                        : section === "web-search"
-                          ? webSearchSection
-                          : section === "email"
-                            ? emailSection
-                            : updatesSection}
+                        ? mcpSection
+                        : section === "modes"
+                          ? modesSection
+                          : section === "permissions"
+                            ? permissionsSection
+                            : section === "sessions"
+                              ? sessionsSection
+                              : section === "web-search"
+                                ? webSearchSection
+                                : section === "email"
+                                  ? emailSection
+                                  : section === "chat"
+                                    ? chatSection
+                                    : updatesSection}
           </div>
         </div>
       </section>

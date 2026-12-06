@@ -138,6 +138,16 @@ fn space_links_and_rules_crud_roundtrip_and_reassignment() {
     )
     .unwrap();
     m.db().upsert_suggested_link(&link).unwrap();
+    // With default `auto_suggest_spaces = false`, unconfirmed heuristic suggestions
+    // are hidden until opt-in is enabled.
+    assert!(mail_list_space_links_inner(m, "acc_1", "t1")
+        .unwrap()
+        .is_empty());
+    m.save_settings(&crate::mail::types::MailSettings {
+        auto_suggest_spaces: true,
+        ..crate::mail::types::MailSettings::default()
+    })
+    .unwrap();
     assert_eq!(
         mail_list_space_links_inner(m, "acc_1", "t1").unwrap().len(),
         1
@@ -156,6 +166,37 @@ fn space_links_and_rules_crud_roundtrip_and_reassignment() {
     assert_eq!(mail_links_for_space_inner(m, "/b").unwrap().len(), 1);
     let miss = mail_set_space_link_state_inner(m, "missing", MailSpaceLinkState::Dismissed, None);
     assert!(matches!(miss, Err(MailError::NotFound(_))));
+}
+
+#[test]
+fn mail_link_thread_to_space_confirms_manual_link_and_optionally_remembers_sender() {
+    let env = seeded_env();
+    let space_dir = TempDir::new().unwrap();
+    let canonical = std::fs::canonicalize(space_dir.path())
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let linked = mail_link_thread_to_space_inner(&env.mail, "acc_1", "t1", &canonical, true)
+        .expect("manual link");
+    assert_eq!(linked.space_path, canonical);
+    assert_eq!(linked.state, MailSpaceLinkState::Confirmed);
+    assert_eq!(linked.source, MailSpaceLinkSource::Manual);
+
+    // Remembering the sender saves a deduplicated sender_email rule.
+    let rules = mail_list_space_rules_inner(&env.mail, Some(&canonical)).unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].pattern_type, "sender_email");
+    assert_eq!(rules[0].pattern, "bob@example.com");
+
+    // Calling again with remember_sender = true does not duplicate the rule.
+    let _ = mail_link_thread_to_space_inner(&env.mail, "acc_1", "t1", &canonical, true).unwrap();
+    assert_eq!(
+        mail_list_space_rules_inner(&env.mail, Some(&canonical))
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]

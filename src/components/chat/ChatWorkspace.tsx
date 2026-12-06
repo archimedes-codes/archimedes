@@ -15,9 +15,9 @@ import { isInteractivePause, useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
 import { useSessions } from "../../store/sessions";
 import { IpcErrorLine } from "../IpcErrorLine";
+import SidePane from "../SidePane";
 import { SpaceCwdProvider } from "../SpaceCwd";
 import ChatComposer from "./ChatComposer";
-import ChatSidebar from "./ChatSidebar";
 import MessageList from "./MessageList";
 
 /** The frozen empty transcript, so the no-session frame returns a stable
@@ -25,7 +25,9 @@ import MessageList from "./MessageList";
 const NO_MESSAGES: Message[] = [];
 
 /**
- * The Chat Client Mode's surface (ADR 0135) — session rail, transcript, composer.
+ * The Chat Client Mode's surface (ADR 0135) — transcript and composer.
+ * (The session rail `ChatSidebar` mounts inside `LeftSidebarShell` in `App`,
+ * matching `MailSidebar` and `SpacesList`.)
  *
  * WHY THIS IS NOT `ChatStream`. `ChatStream.tsx:60` reads
  * `useSessions((s) => s.activeSessionId)` and `lib/chatSessionDerivations.sessionKindDerivations`
@@ -74,6 +76,11 @@ export default function ChatWorkspace() {
   const loadSessions = useChat((s) => s.loadSessions);
   const resumedHistory = useChat((s) =>
     activeSessionId ? s.resumedHistory[activeSessionId] : undefined,
+  );
+  const activeChatTitle = useChat((s) =>
+    activeSessionId
+      ? (s.sessions.find((x) => x.sessionId === activeSessionId)?.title ?? null)
+      : null,
   );
 
   // MOUNT-TIME READ. The rail lists `chat_list_sessions`, and nothing pushes when
@@ -173,22 +180,20 @@ export default function ChatWorkspace() {
 
   return (
     // ADR 0097: the chrome is `bg-frame` and EVERYTHING THAT HAPPENS is an ISLAND,
-    // so this whole surface is one `m-1 rounded-xl bg-chat` slab (the shape
-    // `MailSessionSidecar.tsx` ships — one island holding its own header/rail,
-    // transcript and `bg-composer` composer) sitting on the `bg-frame` root `App`
-    // paints. The rail is divided from the transcript by a border, not by a plane.
+    // so this surface is one `m-1 rounded-xl bg-chat` slab (matching `ChatStream`)
+    // holding the transcript and `bg-composer` composer beside the permanent left
+    // sidebar (`LeftSidebarShell` -> `ChatSidebar`).
     // The Chat transcript's OWN folder, shadowing the `SpaceCwdProvider` that
     // `App` mounts around the whole content ternary. Its value is the selected
     // CODING session's folder, which is the wrong base for a Chat path -- see
     // `workspaceDir` in `store/chat.ts` for why, and for why `null` (before the
     // first session resolves) is the safe value rather than a guessed one.
     <SpaceCwdProvider cwd={workspaceDir}>
-      <main
-        data-testid="chat-workspace"
-        className="m-1 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl bg-chat"
-      >
-        <ChatSidebar />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <main
+          data-testid="chat-workspace"
+          className="m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+        >
           {activeSessionId === null ? (
             // STATE 1 — nobody has chatted yet (or "New chat" was just clicked).
             //
@@ -249,9 +254,18 @@ export default function ChatWorkspace() {
               ) : null}
             </>
           )}
-          <ChatComposer />
-        </div>
-      </main>
+        </main>
+        <ChatComposer
+          agentState={agentState}
+          workingOrInTurn={workingOrInTurn}
+          compacting={compacting}
+        />
+      </div>
+      <SidePane
+        sessionId={activeSessionId}
+        storedTitleOverride={activeChatTitle}
+        messagesOverride={messages}
+      />
     </SpaceCwdProvider>
   );
 }

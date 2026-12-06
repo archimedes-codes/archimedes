@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::EventSink;
+use crate::attention::Delivery;
 use crate::mail::auth::fastmail::{
     no_redirect_client, run_fastmail_oauth_flow, FASTMAIL_DISCOVERY_URL,
 };
@@ -34,8 +35,8 @@ use crate::mail::space_index::SpaceIndex;
 use crate::mail::sync::{current_time_ms, ingest_raw_message};
 use crate::mail::types::{
     AccountSyncStatus, AuthKind, DraftInput, MailAccount, MailIdentity, MailMessage, MailMutation,
-    MailSettings, MailThreadDetail, MailThreadSummary, Mailbox, ProviderKind, SavedDraft,
-    SmartCategory,
+    MailSettings, MailSpaceLink, MailSpaceLinkSource, MailSpaceLinkState, MailThreadDetail,
+    MailThreadSummary, Mailbox, ProviderKind, SavedDraft, SmartCategory,
 };
 use crate::storage::Db;
 
@@ -64,6 +65,7 @@ pub struct MailService {
     sync_locks: AccountLockMap,
     sync_cancel: CancellationToken,
     account_cancels: std::sync::Mutex<HashMap<String, CancellationToken>>,
+    inbox_repaired_accounts: std::sync::Mutex<HashSet<String>>,
     sync_tasks: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
     outbox_notify: Arc<tokio::sync::Notify>,
     http: reqwest::Client,
@@ -79,6 +81,7 @@ pub struct MailService {
     /// use it live in the sibling subject module [`crate::mail::archimedes_sessions`],
     /// and a private field is not reachable from a sibling.
     pub(crate) archimedes_db: OnceLock<Arc<Db>>,
+    notification_delivery: OnceLock<Delivery>,
     #[cfg(test)]
     pub(crate) blob_cache_cap_override: Option<u64>,
 }
@@ -130,12 +133,14 @@ impl MailService {
             sync_locks: std::sync::Mutex::new(HashMap::new()),
             sync_cancel: CancellationToken::new(),
             account_cancels: std::sync::Mutex::new(HashMap::new()),
+            inbox_repaired_accounts: std::sync::Mutex::new(HashSet::new()),
             sync_tasks: tokio::sync::Mutex::new(Vec::new()),
             outbox_notify: Arc::new(tokio::sync::Notify::new()),
             http,
             last_blob_access_ms: AtomicI64::new(0),
             space_index: OnceLock::new(),
             archimedes_db: OnceLock::new(),
+            notification_delivery: OnceLock::new(),
             #[cfg(test)]
             blob_cache_cap_override: None,
         }
@@ -151,6 +156,36 @@ impl MailService {
 
     pub fn space_index(&self) -> Option<&Arc<SpaceIndex>> {
         self.space_index.get()
+    }
+
+    /// Registers the desktop notification delivery channel used when delta sync
+    /// receives new unread inbox messages.
+    pub fn set_notification_delivery(&self, delivery: Delivery) {
+        let _ = self.notification_delivery.set(delivery);
+    }
+
+    pub(crate) fn notification_delivery(&self) -> Option<&Delivery> {
+        self.notification_delivery.get()
+    }
+
+    /// Suppresses unconfirmed heuristic suggestions when `auto_suggest_spaces`
+    /// is disabled, preserving every Confirmed, Manual, Rule, and Agent link.
+    pub(crate) fn filter_visible_links(&self, links: Vec<MailSpaceLink>) -> Vec<MailSpaceLink> {
+        let auto_suggest = self
+            .db
+            .get_settings()
+            .map(|s| s.auto_suggest_spaces)
+            .unwrap_or(false);
+        if auto_suggest {
+            return links;
+        }
+        links
+            .into_iter()
+            .filter(|link| {
+                !(link.state == MailSpaceLinkState::Suggested
+                    && link.source == MailSpaceLinkSource::Heuristic)
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -206,6 +241,20 @@ impl MailService {
 
     pub(crate) fn sync_lock_for(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         lock_for_account(&self.sync_locks, account_id)
+    }
+
+    pub(crate) fn has_repaired_inbox(&self, account_id: &str) -> bool {
+        self.inbox_repaired_accounts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(account_id)
+    }
+
+    pub(crate) fn mark_inbox_repaired(&self, account_id: &str) {
+        self.inbox_repaired_accounts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(account_id.to_string());
     }
 
     pub(crate) fn outbox_notify(&self) -> Arc<tokio::sync::Notify> {
@@ -380,6 +429,10 @@ impl MailService {
         {
             tok.cancel();
         }
+        self.inbox_repaired_accounts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(account_id);
         let live_tokens = self.token_sources.write().await.remove(account_id);
         if let Some(src) = live_tokens {
             let _ = src.revoke().await;
@@ -450,14 +503,18 @@ impl MailService {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<MailThreadSummary>, MailError> {
-        self.db.list_threads(
+        let mut threads = self.db.list_threads(
             account_id,
             mailbox_id,
             smart_category,
             linked_only,
             limit,
             offset,
-        )
+        )?;
+        for thread in &mut threads {
+            thread.space_links = self.filter_visible_links(std::mem::take(&mut thread.space_links));
+        }
+        Ok(threads)
     }
 
     pub fn get_thread(
@@ -469,7 +526,20 @@ impl MailService {
             return Ok(None);
         };
         if let Some(index) = self.space_index.get() {
-            detail.summary.space_links = index.match_thread_tier1(&self.db, &detail)?;
+            let auto_suggest = self
+                .db
+                .get_settings()
+                .map(|s| s.auto_suggest_spaces)
+                .unwrap_or(false);
+            let links = if auto_suggest {
+                index.match_thread_tier1(&self.db, &detail)?
+            } else {
+                index.match_thread_rules_only(&self.db, &detail)?
+            };
+            detail.summary.space_links = self.filter_visible_links(links);
+        } else {
+            detail.summary.space_links =
+                self.filter_visible_links(std::mem::take(&mut detail.summary.space_links));
         }
         Ok(Some(detail))
     }
@@ -541,12 +611,23 @@ impl MailService {
                     .upsert_messages_and_rebuild_threads(account_id, &ingested)?;
                 if let Some(mut detail) = self.db.get_thread(account_id, &hit.thread_id)? {
                     if let Some(index) = self.space_index.get() {
-                        let list_id_refs: Vec<&str> = list_ids.iter().map(String::as_str).collect();
-                        detail.summary.space_links = index.match_thread_tier1_with_list_ids(
-                            &self.db,
-                            &detail,
-                            &list_id_refs,
-                        )?;
+                        let auto_suggest = self
+                            .db
+                            .get_settings()
+                            .map(|s| s.auto_suggest_spaces)
+                            .unwrap_or(false);
+                        let links = if auto_suggest {
+                            let list_id_refs: Vec<&str> =
+                                list_ids.iter().map(String::as_str).collect();
+                            index.match_thread_tier1_with_list_ids(
+                                &self.db,
+                                &detail,
+                                &list_id_refs,
+                            )?
+                        } else {
+                            index.match_thread_rules_only(&self.db, &detail)?
+                        };
+                        detail.summary.space_links = self.filter_visible_links(links);
                     }
                     if !unseen_only || detail.summary.unread_count > 0 {
                         results.push(detail.summary);

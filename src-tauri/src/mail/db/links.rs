@@ -145,6 +145,42 @@ impl MailDb {
         Ok(row)
     }
 
+    /// Inserts or updates a `Confirmed` link created by an explicit user-taught
+    /// `SpaceMailRule`. Never overrides an existing `Dismissed` link (so
+    /// unlinking/dismissing a thread stays respected) and never downgrades an
+    /// existing `Confirmed` manual link.
+    pub fn upsert_rule_confirmed_link(&self, link: &MailSpaceLink) -> Result<bool, MailError> {
+        let conn = self.lock_conn();
+        let changed = conn
+            .execute(
+                "INSERT INTO mail_space_links (
+                    id, account_id, thread_id, space_path, task_id, state, source,
+                    reason, confidence, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'confirmed', ?6, ?7, ?8, ?9)
+                 ON CONFLICT(account_id, thread_id, space_path) DO UPDATE SET
+                    task_id = COALESCE(excluded.task_id, mail_space_links.task_id),
+                    state = 'confirmed',
+                    source = excluded.source,
+                    reason = excluded.reason,
+                    confidence = excluded.confidence,
+                    updated_at_ms = excluded.updated_at_ms
+                 WHERE mail_space_links.state NOT IN ('confirmed', 'dismissed')",
+                params![
+                    link.id,
+                    link.account_id,
+                    link.thread_id,
+                    link.space_path,
+                    link.task_id,
+                    link_source_to_str(link.source),
+                    link.reason,
+                    f64::from(link.confidence),
+                    link.updated_at_ms,
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(changed > 0)
+    }
+
     pub fn upsert_confirmed_link(&self, link: &MailSpaceLink) -> Result<(), MailError> {
         let conn = self.lock_conn();
         conn.execute(

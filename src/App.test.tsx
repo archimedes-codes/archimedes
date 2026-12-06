@@ -572,12 +572,9 @@ describe("App (the Settings door + the settings view swap)", () => {
     expect(screen.getByText("General")).toBeTruthy();
     expect(screen.getByText("Appearance")).toBeTruthy();
     expect(screen.getByText("Models")).toBeTruthy();
-    // ...and the workspace is gone (it UNMOUNTS — the stores are the
-    // source of truth and re-hydrate on remount, so the ZCode
-    // `opacity-0` + `inert` pattern is not needed). What unmounts is now
-    // exactly `ChatStream` / `SidePane` / `SubagentDetailHost`; the Session
-    // list stays, which is what the two lines above now read.
-    expect(screen.getByText("Sessions")).toBeTruthy();
+    // `SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell` so
+    // there is only one sidebar on screen while Settings is open.
+    expect(screen.queryByText("Sessions")).toBeNull();
   });
 
   it("both exits of the SETTINGS view return to the workspace (the door toggles off; a Session row leaves)", async () => {
@@ -625,12 +622,10 @@ describe("App (the Settings door + the settings view swap)", () => {
     expect(settingsNav()).toBeNull();
     expect(screen.getByText("Sessions")).toBeTruthy();
 
-    // EXIT TWO — a Session row. This is the exit that catches the person who
-    // never learns the door is a toggle: "show me this Session" necessarily
-    // includes leaving the page covering the transcript.
+    // EXIT TWO — clicking a mode segment (Spaces) in the switcher leaves Settings.
     fireEvent.click(settingsDoor());
     expect(settingsNav()).toBeTruthy();
-    fireEvent.click(screen.getByText("Live session"));
+    fireEvent.click(within(screen.getByTestId("mode-switcher")).getByRole("button", { name: "Spaces" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -659,19 +654,16 @@ describe("App (the Settings door + the settings view swap)", () => {
   beforeEach(clearSeededSessions);
   afterEach(clearSeededSessions);
 
-  it("the Session list renders on the SETTINGS view (the hoisted pane, spec D2)", () => {
+  it("mounts the Settings section nav inside LeftSidebarShell instead of a duplicate sidebar", () => {
     render(<App />);
     expect(screen.getByText("Sessions")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    // BOTH navs are on screen at once — the Session list (hoisted out of the
-    // view ternary, so it no longer unmounts here) and `SettingsPage`'s own
-    // section nav (D3: it keeps its 268px `aside`; the two columns sitting side
-    // by side is the accepted cost, not a bug).
-    expect(screen.getByText("Sessions")).toBeTruthy();
-    expect(
-      screen.getByRole("navigation", { name: "Settings sections" }),
-    ).toBeTruthy();
-    // …and the page itself is what the door opened (the section buttons).
+    // Settings takes over `LeftSidebarShell`'s body, replacing `SpacesList`, so
+    // there is only ONE sidebar (no double-nav layout).
+    expect(screen.queryByText("Sessions")).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(screen.getByTestId("mode-switcher").closest("aside")?.contains(nav)).toBe(true);
+    expect(screen.getByTestId("settings-content").contains(nav)).toBe(false);
     expect(screen.getByText("General")).toBeTruthy();
   });
 
@@ -686,10 +678,10 @@ describe("App (the Settings door + the settings view swap)", () => {
 
     fireEvent.click(door("Settings"));
     expect(pressed("Settings")).toBe("true");
-    expect(pressed("Tasks")).toBe("false");
 
     fireEvent.click(door("Settings"));
     expect(pressed("Settings")).toBe("false");
+    expect(pressed("Tasks")).toBe("false");
 
     fireEvent.click(door("Tasks"));
     expect(pressed("Tasks")).toBe("true");
@@ -746,18 +738,18 @@ describe("App (the Settings door + the settings view swap)", () => {
     const pane = screen.getByText("Sessions").closest("aside") as HTMLElement;
     const rowFor = (title: string): HTMLElement =>
       within(pane).getByText(title).closest('[role="button"]') as HTMLElement;
-    const settingsDoor = () => screen.getByRole("button", { name: "Settings" });
+    const tasksDoor = () => screen.getByRole("button", { name: "Tasks" });
 
     // In the workspace the active row wears the selection fill.
     expect(rowFor("Live session").className).toContain("bg-selected");
-    fireEvent.click(settingsDoor());
+    fireEvent.click(tasksDoor());
     // The rows are still on screen (the pane is permanent) — they are just no
     // longer marked as the answer to "where am I".
     expect(rowFor("Live session").className).not.toContain("bg-selected");
     // The store is untouched by the dimming: only the RENDERED selection went
     // away, so toggling the door off brings it straight back.
     expect(useSessions.getState().activeSessionId).toBe("s-live");
-    fireEvent.click(settingsDoor());
+    fireEvent.click(tasksDoor());
     expect(rowFor("Live session").className).toContain("bg-selected");
 
     // The **Archived** rows obey the same rule, through the OTHER site: the
@@ -767,14 +759,14 @@ describe("App (the Settings door + the settings view swap)", () => {
       useSessions.setState({ activeSessionId: "s-arch" });
     });
     expect(rowFor("Archived session").className).toContain("bg-selected");
-    fireEvent.click(settingsDoor());
+    fireEvent.click(tasksDoor());
     expect(rowFor("Archived session").className).not.toContain("bg-selected");
     act(() => {
       useSessions.setState({ activeSessionId: "s-live" });
     });
   });
 
-  it("a Session row clicked on the SETTINGS view switches the Session and returns to the workspace", async () => {
+  it("a Session row clicked on the BOARD view switches the Session and returns to the workspace", async () => {
     render(<App />);
     // Let the boot trio land FIRST: `setSpaces([])` runs after any seed and
     // rewrites `activeSpacePath` unconditionally, so a seed placed before the
@@ -812,8 +804,8 @@ describe("App (the Settings door + the settings view swap)", () => {
         activeSpacePath: "/tmp/alpha",
       });
     });
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    // The rows are on screen WITH Settings up (the point of the hoist).
+    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(screen.getByTestId("tasks-board")).toBeTruthy();
     expect(screen.getByText("Stored session")).toBeTruthy();
 
     fireEvent.click(screen.getByText("Stored session"));
@@ -821,19 +813,10 @@ describe("App (the Settings door + the settings view swap)", () => {
       await Promise.resolve();
     });
 
-    // The switch happened (a row click is a store action, not a navigation)…
     expect(useSessions.getState().activeSessionId).toBe("s-stored");
-    // …and the workspace is back: N3 reverses spec D8. Once the pane IS the view
-    // switcher, "show me this Session" necessarily includes leaving Settings —
-    // the row is the second of the two exits every view has (N1).
+    expect(screen.queryByTestId("tasks-board")).toBeNull();
     expect(
-      screen.queryByRole("navigation", { name: "Settings sections" }),
-    ).toBeNull();
-    expect(screen.queryByText("General")).toBeNull();
-    // The door is on screen again and no longer pressed — the view it named is
-    // gone, so nothing is pressed but the workspace.
-    expect(
-      screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed"),
+      screen.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed"),
     ).toBe("false");
   });
 });
@@ -1970,10 +1953,9 @@ describe("App (the ⌘O chord reaches the dialog from the SETTINGS view)", () =>
     // Open Settings the way the door test does.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText("General")).toBeTruthy();
-    // The Session list is STILL here (spec D2 hoisted it out of the ternary) —
-    // it is no longer proof of a root-mounted chord, it is proof the pane
-    // survives the view switch. The chord's own work is the ⌘O below.
-    expect(screen.getByText("Sessions")).toBeTruthy();
+    // `SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell`, so
+    // the ⌘O chord still working here proves it is root-mounted.
+    expect(screen.queryByText("Sessions")).toBeNull();
     // ⌘O targeted at `document.body` (nothing in Settings holds focus).
     expect(fireEvent.keyDown(document.body, { key: "o", ctrlKey: true })).toBe(
       false,
@@ -2057,11 +2039,9 @@ describe("App (a failed ⌘N says why on the SETTINGS page)", () => {
       await Promise.resolve();
     });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    // The Session list is still mounted here (spec D2 hoisted it out of the
-    // ternary) — so this page now has TWO surfaces that can speak the failure:
-    // the sidebar `+`'s `title` and the root banner. The assertion below is the
-    // banner, and it is the one that stays true whatever the pane does.
-    expect(screen.getByText("Sessions")).toBeTruthy();
+    // `SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell`, so the
+    // root banner is the one surface speaking the failure on Settings.
+    expect(screen.queryByText("Sessions")).toBeNull();
     fireEvent.keyDown(document.body, { key: "n", metaKey: true });
     await act(async () => {
       await Promise.resolve();

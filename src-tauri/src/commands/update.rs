@@ -405,12 +405,44 @@ pub(crate) fn relaunch_patch(
     hostenv::scrub(inherited, appdir, exe)
 }
 
-/// The owned relaunch — `(exec target, args, patch)` — or `None` to hand back
-/// to Tauri.
+/// Whether the Linux relaunch must spawn via the owned `Command` path rather
+/// than handing back to `app.restart()`.
+///
+/// True inside an AppImage (where `patch` strips the FUSE mount stack) OR
+/// whenever [`crate::linux_env::apply_saved`] exported compatibility env vars
+/// at startup — otherwise Tauri's `app.restart()` inherits our own `set_var`
+/// exports into the child process and reverting a Linux toggle in Settings
+/// would stay stuck on the old value across in-app restarts.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn should_use_owned_relaunch(
+    patch: &hostenv::EnvPatch,
+    linux_applied_vars: &[&str],
+) -> bool {
+    !patch.is_empty() || !linux_applied_vars.is_empty()
+}
+
+/// Apply the relaunch environment cleanup to the owned child `Command`:
+/// strip any AppImage mount stack (`patch`) and remove only the Linux compat
+/// env vars this process itself set at startup (`linux_applied_vars`), leaving
+/// genuine user shell overrides untouched.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn apply_relaunch_env(
+    cmd: &mut std::process::Command,
+    patch: &hostenv::EnvPatch,
+    linux_applied_vars: &[&str],
+) {
+    patch.apply_std(cmd);
+    for var in linux_applied_vars {
+        cmd.env_remove(var);
+    }
+}
+
+/// The owned relaunch — `(exec target, args, patch, linux_vars)` — or `None`
+/// to hand back to Tauri.
 ///
 /// Linux-only, and not only for `Env`'s `cfg`'d fields: off Linux there is no
-/// bundle to re-enter and [`hostenv::scrub`] is defined to find nothing, so the
-/// owned path does not exist there at all.
+/// bundle to re-enter, [`hostenv::scrub`] is defined to find nothing, and
+/// `linux_env::apply_saved` never runs, so the owned path does not exist there.
 #[cfg(target_os = "linux")]
 fn owned_relaunch(
     app: &AppHandle,
@@ -418,6 +450,7 @@ fn owned_relaunch(
     std::path::PathBuf,
     Vec<std::ffi::OsString>,
     hostenv::EnvPatch,
+    &'static [&'static str],
 )> {
     // `Env` is managed during `build()` (`app.rs:2569-2570`), so this cannot
     // fail from a command; it is a CLONE, and `args_os` in it is exactly the
@@ -433,11 +466,12 @@ fn owned_relaunch(
         env.appdir.as_deref().map(std::path::Path::new),
         &exe,
     );
-    if patch.is_empty() {
+    let linux_vars = crate::linux_env::applied_vars();
+    if !should_use_owned_relaunch(&patch, linux_vars) {
         return None;
     }
     let (path, args) = restart_target(env.appimage.as_deref(), &exe, &env.args_os);
-    Some((path, args, patch))
+    Some((path, args, patch, linux_vars))
 }
 
 /// The batch-draining half of the relaunch teardown, EXTRACTED from
@@ -524,6 +558,7 @@ fn relaunch_through_the_mount(
     path: &std::path::Path,
     args: &[std::ffi::OsString],
     patch: &hostenv::EnvPatch,
+    linux_vars: &[&str],
 ) -> ! {
     // (1) The batch flush + the Worker reap + the second flush — the triad the
     //     `RunEvent::Exit` arm in `run`'s callback performs, and the half of this
@@ -555,7 +590,7 @@ fn relaunch_through_the_mount(
     //     whole point of doing it here.
     let mut cmd = crate::agent::childproc::command_std(path);
     cmd.args(args);
-    patch.apply_std(&mut cmd);
+    apply_relaunch_env(&mut cmd, patch, linux_vars);
     if let Err(e) = cmd.spawn() {
         // The repo's own logger, NOT `log::error!`: `log` is not a dependency of
         // this crate and `tauri` 2.12.2 does not re-export it, so the upstream
@@ -618,8 +653,8 @@ pub fn relaunch_app(app: AppHandle) {
     // is the one-line command it was.
     #[cfg(target_os = "linux")]
     {
-        if let Some((path, args, patch)) = owned_relaunch(&app) {
-            relaunch_through_the_mount(&app, &path, &args, &patch);
+        if let Some((path, args, patch, linux_vars)) = owned_relaunch(&app) {
+            relaunch_through_the_mount(&app, &path, &args, &patch, linux_vars);
         }
     }
     // THE FLUSH-PRESERVING PATH, and this is now load-bearing rather than
@@ -1267,6 +1302,51 @@ mod tests {
             source.contains(versioned_dependency),
             "the exemption is only meaningful while the versioned-plugin citation \
              it exempts is still in this file"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn owned_relaunch_triggers_and_strips_only_app_applied_linux_env_vars() {
+        use super::{apply_relaunch_env, should_use_owned_relaunch};
+        let empty_patch = relaunch_patch(Vec::new(), None, Path::new(EXE_INSTALLED));
+        assert!(empty_patch.is_empty());
+        assert!(
+            !should_use_owned_relaunch(&empty_patch, &[]),
+            "no AppImage patch and no app-applied Linux vars stays on app.restart()"
+        );
+        assert!(
+            should_use_owned_relaunch(&empty_patch, &["WEBKIT_DISABLE_COMPOSITING_MODE"]),
+            "app-applied Linux compat vars must take the owned Command path even outside an AppImage"
+        );
+
+        let mut cmd = std::process::Command::new(EXE_INSTALLED);
+        cmd.env("GDK_BACKEND", "wayland"); // user shell override — NOT in applied_vars
+        cmd.env("WEBKIT_DISABLE_COMPOSITING_MODE", "1"); // set by apply_saved
+        cmd.env("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1"); // set by apply_saved
+        apply_relaunch_env(
+            &mut cmd,
+            &empty_patch,
+            &[
+                "WEBKIT_DISABLE_COMPOSITING_MODE",
+                "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+            ],
+        );
+        let got = configured(&cmd);
+        assert_eq!(
+            got.get(&os("GDK_BACKEND")).and_then(|v| v.as_deref()),
+            Some(std::ffi::OsStr::new("wayland")),
+            "genuine user shell override must survive relaunch"
+        );
+        assert_eq!(
+            got.get(&os("WEBKIT_DISABLE_COMPOSITING_MODE")),
+            Some(&None),
+            "app-applied compat var must be stripped via env_remove"
+        );
+        assert_eq!(
+            got.get(&os("WEBKIT_DMABUF_RENDERER_FORCE_SHM")),
+            Some(&None),
+            "app-applied compat var must be stripped via env_remove"
         );
     }
 }
