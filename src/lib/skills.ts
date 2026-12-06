@@ -1,4 +1,4 @@
-import type { AgentDefinitionDto, McpServerInfo, SkillInfo } from "./tauri";
+import type { AgentDefinitionDto, SkillInfo } from "./tauri";
 
 /**
  * The mention regex (ZCode's exact form): a `$` followed by a lowercase
@@ -37,10 +37,9 @@ const MENTION_RE = /\$([a-z0-9]+(?:-[a-z0-9]+)*)/g;
  * catalog must stay total or the flag would delete the user's own route
  * (ADR 0036). So the `$` picker CAN offer a name whose token expands nothing —
  * the tools and the picker are allowed to disagree HERE, and only here. The
- * pickers that DO filter are the `@` / `#` catalogs, built Rust-side by
- * `commands::agents::list_agent_definitions_for_space` and
- * `agent::mcp::config::server_infos`, where an unmentionable offer is always a
- * dead token.
+ * pickers that DO filter is the `@` catalog, built Rust-side by
+ * `commands::agents::list_agent_definitions_for_space`, where an unmentionable
+ * offer is always a dead token.
  *
  * The anchor is a FULL-string test (`^…$` over the whole name), NOT a search:
  * `a--b` contains a valid token but is not one.
@@ -266,12 +265,12 @@ export function activeSkillToken(
 }
 
 // ---------------------------------------------------------------------------
-// Generalized picker-token + mention mechanism (`$` skills / `@` agents /
-// `#` MCP servers are **Mention**s; `?` File completion shares the picker and
-// the token scan, but expands NOTHING — ADR 0031 vs ADR 0033)
+// Generalized picker-token + mention mechanism (`$` skills / `@` agents are
+// **Mention**s; `?` File completion shares the picker and the token scan, but
+// expands NOTHING — ADR 0031 vs ADR 0033)
 // ---------------------------------------------------------------------------
 
-export type MentionKind = "skill" | "agent" | "mcp";
+export type MentionKind = "skill" | "agent";
 
 /** The composer's picker prefixes. `$`/`@`/`#` are **Mention**s (they expand
  *  into a block on send); `?` is **File completion**, which expands NOTHING
@@ -290,15 +289,10 @@ export type ComposerPrefix = "$" | "@" | "#" | "?" | "/";
  */
 export const AGENT_MENTION_RE = /(^|\s)@([a-z0-9]+(?:-[a-z0-9]+)*)/g;
 
-/** The `#` mention regex (an MCP server) — same shape as `AGENT_MENTION_RE`. */
-export const MCP_MENTION_RE = /(^|\s)#([a-z0-9]+(?:-[a-z0-9]+)*)/g;
-
 export interface MentionCatalogs {
   skills: SkillInfo[];
   /** The wire DTO (name/description/model/scope) — name + description are all the block needs. */
   agents: AgentDefinitionDto[];
-  /** The wire DTO (name/kind/summary). */
-  mcpServers: McpServerInfo[];
 }
 
 /**
@@ -384,7 +378,7 @@ export function activeMentionToken(
   // from a filename. Pinned both ways (fires with the whitespace, silent without
   // it) by the "A completed path can carry a LIVE Mention" group in
   // `ChatStream.test.tsx`, plus the unit-level pins in `skills.test.ts`. A
-  // `#` fires only while the MCP-mention setting is on.
+  // bare `#` names NOTHING since the `#` MCP mention was retired.
   // Both file shapes return the SAME `prefix` (ADR 0035): whether the token is
   // inside or outside the Space is a property of `remainder`, read by
   // `isOutsideSpaceQuery`, and is deliberately NOT part of this return value.
@@ -568,7 +562,7 @@ const FILE_TOKEN_RE = /(^|\s)\?([a-zA-Z0-9._/-]+)$/;
  *   so it HIDES a name like `fe\u{212A}tch` — yet TS expansion WOULD match
  *   that name, since `"fe\u{212A}tch".toLowerCase() === "fetch"`. A
  *   divergence in the LOST-FEATURE direction (the picker won't offer it;
- *   a hand-typed `#fetch` still expands), never in the UNSAFE one — U+212A
+ *   a hand-typed `@fetch` still expands), never in the UNSAFE one — U+212A
  *   is tag-safe, so the block stays well-formed. Accepted as proportionate
  *   for a character nobody names resources with; case-folding before the
  *   grammar check in Rust is not worth the complexity.
@@ -578,26 +572,24 @@ const FILE_TOKEN_RE = /(^|\s)\?([a-zA-Z0-9._/-]+)$/;
  *   the temptation is real), the argument COLLAPSES and the name MUST be
  *   validated or escaped at the injection point instead — otherwise
  *   `<agent name='x" onload="y'>` style breakout becomes reachable from
- *   repo-controlled files (a cloned repo's `.pi/mcp.json` /
- *   `.agents/agents/*.md`, whose server keys and frontmatter names are
- *   arbitrary JSON / YAML strings). The same applies if `toLowerCase()` ever
- *   gains a competitor that folds some tag-UNSAFE char ONTO a token char
- *   (U+212A shows such folds exist — it lands on `k`; today nothing unsafe
- *   folds onto `[a-z0-9]`, and that is part of what keeps the argument
- *   sound, so a change to the folding function is NOT a cosmetic change). The
- *   `expandMentions — tag safety of the interpolated catalog name` tests pin
- *   this consequence: an unsafe-named entry is UNMATCHABLE, so the text
- *   stays byte-identical. Treat a red pin there as "the invariant broke",
- *   not as a test to update.
+ *   repo-controlled files (a cloned repo's `.agents/agents/*.md`, whose
+ *   frontmatter names are arbitrary YAML strings). The same applies if
+ *   `toLowerCase()` ever gains a competitor that folds some tag-UNSAFE char
+ *   ONTO a token char (U+212A shows such folds exist — it lands on `k`; today
+ *   nothing unsafe folds onto `[a-z0-9]`, and that is part of what keeps the
+ *   argument sound, so a change to the folding function is NOT a cosmetic
+ *   change). The `expandMentions — tag safety of the interpolated catalog
+ *   name` tests pin this consequence: an unsafe-named entry is UNMATCHABLE, so
+ *   the text stays byte-identical. Treat a red pin there as "the invariant
+ *   broke", not as a test to update.
  *
  *   Related: such a name is also UNNAMEABLE from the composer (no token can
  *   ever equal it), so the picker must NOT offer it — the Rust mention
- *   surfaces (`agent::mcp::config::server_infos`,
- *   `commands::agents::list_agent_definitions_for_space`) drop every name
- *   that cannot equal a token (`skills.rs`' `is_mentionable_name` — a name
- *   with a SPACE is tag-safe but still unnameable, so the picker predicate is
- *   strictly stronger than tag-safety) so a pick can never insert a dead
- *   token. Discovery itself must NOT filter (the harness's `agentName`
+ *   surface (`commands::agents::list_agent_definitions_for_space`) drops every
+ *   name that cannot equal a token (`skills.rs`' `is_mentionable_name` — a
+ *   name with a SPACE is tag-safe but still unnameable, so the picker
+ *   predicate is strictly stronger than tag-safety) so a pick can never insert
+ *   a dead token. Discovery itself must NOT filter (the harness's `agentName`
  *   dispatch and `list_agents` still honor unsafe-named definitions — see
  *   `agents.rs`).
  * - The agent block (the exact literal — the `—` is an EM DASH; the first
@@ -612,35 +604,21 @@ const FILE_TOKEN_RE = /(^|\s)\?([a-zA-Z0-9._/-]+)$/;
  *     prompt; your explicit tool params layer over the definition).
  *     </agent>
  *
- * - The MCP block (the exact literal; `SUMMARY` = the server's one-line
- *   summary — the `url` for HTTP, `command + args` for stdio). The summary IS
- *   capped, at the SAME budget as the agent `description`, BECAUSE it is
- *   equally repo-controlled: a cloned repo's `<cwd>/.pi/mcp.json` supplies
- *   `url` / `command` / `args` as arbitrary length-UNBOUNDED JSON strings
- *   under the very same threat model that made the picker filter names, so
- *   `{"mcpServers":{"github":{"command":"npx","args":["<10MB>"]}}}` has a
- *   mentionable name and one `#github` pick would otherwise flood the prompt
- *   AND the persisted message:
- *
- *     <mcp name="NAME">
- *     The user has explicitly named the MCP server "NAME" for this
- *     request. Connect to it via the mcp tool (mcp({ connect: "NAME" }))
- *     and use its tools. (Server summary: SUMMARY.)
- *     </mcp>
- *
  * - No matched token → return `text` UNCHANGED (byte-identical, invariant 1;
  *   the function is pure — invariant 2, no mutation of inputs).
+ *
+ * The `#` MCP block is RETIRED: `#` names nothing here now (the glyph belongs
+ * to Task cards, which a later task re-points it at), so a `<mcp>` block is
+ * neither produced nor parsed any more.
  */
 export function expandMentions(text: string, c: MentionCatalogs): string {
-  // Collect hits from all three regexes in one stateless pass.
+  // Collect hits from both regexes in one stateless pass.
   // `matchAll` is used deliberately (NO shared-state `exec`/`test` loop —
   // the module's stale-`lastIndex` warning in `MENTION_RE`'s doc applies
   // to a manual loop; `matchAll` resets per call).
   const hits: { index: number; kind: MentionKind; token: string }[] = [];
   for (const m of text.matchAll(MENTION_RE))
     hits.push({ index: m.index, kind: "skill", token: m[1] });
-  for (const m of text.matchAll(MCP_MENTION_RE))
-    hits.push({ index: m.index + m[1].length, kind: "mcp", token: m[2] });
   for (const m of text.matchAll(AGENT_MENTION_RE))
     hits.push({ index: m.index + m[1].length, kind: "agent", token: m[2] });
   hits.sort((a, b) => a.index - b.index); // first-mention (text-position) order
@@ -661,14 +639,6 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
     if (group) group.push(a);
     else agentsByName.set(key, [a]);
   }
-  const mcpByName = new Map<string, McpServerInfo[]>();
-  for (const s of c.mcpServers) {
-    const key = s.name.toLowerCase();
-    const group = mcpByName.get(key);
-    if (group) group.push(s);
-    else mcpByName.set(key, [s]);
-  }
-
   // Walk the hits in text order; a token matching NO catalog entry is
   // skipped (verbatim, invariant 5); one block per matched resource,
   // deduped ACROSS THE WHOLE RUN (a Set keyed by the catalog entry, like
@@ -677,8 +647,8 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
   // `emit` is GENERIC over the catalog-entry type, so each kind keeps its own
   // concrete `Map<string, T[]>` and its own block builder and NO cast is
   // needed anywhere (the single-kind `expandSkillMentions` this mirrors needs
-  // none either; a union-typed `group` would have forced three). The `seen`
-  // Set stays GLOBAL across the three kinds — kinds are disjoint by prefix, so
+  // none either; a union-typed `group` would have forced two). The `seen`
+  // Set stays GLOBAL across the two kinds — kinds are disjoint by prefix, so
   // an entry can only ever be reached through one of them, and the identity
   // dedupe is exactly the old behaviour.
   const seen = new Set<unknown>();
@@ -691,11 +661,19 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
       blocks.push(build(entry));
     }
   };
+  // EXHAUSTIVE over `MentionKind` with NO fall-through arm: a bare `else` used
+  // to route every unrecognised kind to the MCP builder, which silently made a
+  // NEW kind an MCP mention. A `switch` with no `default` is a compile error the
+  // day a kind is added, which is the only shape that cannot rot quietly.
   for (const hit of hits) {
-    if (hit.kind === "skill") emit(skillsByName.get(hit.token), buildBlock);
-    else if (hit.kind === "agent")
-      emit(agentsByName.get(hit.token), buildAgentBlock);
-    else emit(mcpByName.get(hit.token), buildMcpBlock);
+    switch (hit.kind) {
+      case "skill":
+        emit(skillsByName.get(hit.token), buildBlock);
+        break;
+      case "agent":
+        emit(agentsByName.get(hit.token), buildAgentBlock);
+        break;
+    }
   }
 
   if (blocks.length === 0) return text; // NO hits matching any catalog → verbatim (invariant 1)
@@ -704,15 +682,13 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
 
 /**
  * The budget for ANY repo-controlled free text interpolated into a mention
- * block (the agent `description` and the MCP `summary`) — the SKILL side's
- * number: `skills.rs` skips a skill whose frontmatter `description` exceeds
- * 1024 chars. Agents cannot be skipped at discovery (the harness's
- * `agentName` dispatch must keep honoring the definition) and MCP servers
- * cannot be skipped at the picker (the server stays live for the session and
- * connectable), so BOTH are TRUNCATED here instead — each is prompt-injected
- * AND comes from a repo-controlled file (`.agents/agents/*.md` frontmatter /
- * a cloned repo's `.pi/mcp.json`), so an uncapped value would flood the
- * prompt and the persisted message from a single `@name` / `#name`.
+ * block (today: the agent `description`) — the SKILL side's number: `skills.rs`
+ * skips a skill whose frontmatter `description` exceeds 1024 chars. Agents
+ * cannot be skipped at discovery (the harness's `agentName` dispatch must keep
+ * honoring the definition), so it is TRUNCATED here instead — the value is
+ * prompt-injected AND comes from a repo-controlled file (`.agents/agents/*.md`
+ * frontmatter), so an uncapped value would flood the prompt and the persisted
+ * message from a single `@name`.
  *
  * Counts CODE POINTS (not UTF-16 units) so a cut never lands between the
  * halves of a surrogate pair, and uses the codebase's truncation marker
@@ -750,31 +726,31 @@ function buildAgentBlock(agent: AgentDefinitionDto): string {
   );
 }
 
-/** The MCP block (the exact literal in `expandMentions`'s doc above). */
-function buildMcpBlock(server: McpServerInfo): string {
-  // The summary is CAPPED before interpolation, at the SAME budget as the
-  // agent description: `url` / `command` + `args` are attacker-controlled,
-  // length-unbounded JSON strings in a cloned repo's `.pi/mcp.json`. The NAME
-  // needs no cap for the same reasons as the agent block's (invariant 6).
-  const summary = capInterpolated(server.summary);
-  return (
-    `<mcp name="${server.name}">` +
-    `\nThe user has explicitly named the MCP server "${server.name}" for this` +
-    `\nrequest. Connect to it via the mcp tool (mcp({ connect: "${server.name}" }))` +
-    `\nand use its tools. (Server summary: ${summary}.)` +
-    `\n</mcp>`
-  );
-}
-
-/** One mention block parsed out of an expanded user message. */
-export interface MentionBlock {
-  kind: MentionKind;
-  /** The `name` attribute VERBATIM. */
-  name: string;
-  /** skill: the block's BODY (between the `References…` note and `</skill>`).
-   *  agent / mcp: the block's hint content (between the tag lines). */
-  body: string;
-}
+/** One mention block parsed out of an expanded user message.
+ *
+ * A DISCRIMINATED UNION on `kind`, not one interface with a `kind` field: TS
+ * narrows a FIELD only inside the operand where the test is written, so
+ * `MessageBubble`'s `kind === "skill" ? <SkillBlockCard> : <NamedResourceChip>`
+ * used to hand its `else` arm a plain `MentionBlock` with no proof it was an
+ * agent block — which is exactly how the retired `#` kind rendered as an "MCP"
+ * chip. A union narrows at the BINDING, so "the `else` arm is exhaustive" is a
+ * compile-time claim rather than a comment.
+ */
+export type MentionBlock =
+  | {
+      kind: "skill";
+      /** The `name` attribute VERBATIM. */
+      name: string;
+      /** The block's BODY (between the `References…` note and `</skill>`). */
+      body: string;
+    }
+  | {
+      kind: "agent";
+      /** The `name` attribute VERBATIM. */
+      name: string;
+      /** The block's hint content (between the tag lines). */
+      body: string;
+    };
 
 /**
  * The exact block shapes `expandMentions` produces (one match per block —
@@ -783,7 +759,6 @@ export interface MentionBlock {
  */
 const AGENT_BLOCK_RE =
   /<agent name="([^"]*)">\n([\s\S]*?)\n<\/agent>/g;
-const MCP_BLOCK_RE = /<mcp name="([^"]*)">\n([\s\S]*?)\n<\/mcp>/g;
 
 /**
  * Split an expanded user message back into the user's own text and the
@@ -797,8 +772,8 @@ const MCP_BLOCK_RE = /<mcp name="([^"]*)">\n([\s\S]*?)\n<\/mcp>/g;
  * - NO blocks → `{ text: <the input VERBATIM, UNCHANGED>, blocks: [] }`
  *   (byte-identical).
  * - Robust, not a full HTML parser (the EXISTING policy, generalized): the
- *   opening tags are counted PER KIND (`<skill[ >/]`, `<agent[ >/]`,
- *   `<mcp[ >/]`); the per-kind counts must equal the per-kind parsed-block
+ *   opening tags are counted PER KIND (`<skill[ >/]`, `<agent[ >/]`); the
+ *   per-kind counts must equal the per-kind parsed-block
  *   counts (a stray tag that isn't a valid block makes them disagree → the
  *   whole text is verbatim). The matches (all kinds, index-sorted) must be
  *   CONTIGUOUS from the first (each `index` === the previous `end + 2` —
@@ -825,7 +800,6 @@ export function splitMentionBlocks(
   const parsed = [
     ...parse("skill", SKILL_BLOCK_RE),
     ...parse("agent", AGENT_BLOCK_RE),
-    ...parse("mcp", MCP_BLOCK_RE),
   ];
   // Count the opening tags PER KIND (a valid block's opening tag matches
   // exactly once; a stray tag that isn't a valid block makes the counts
@@ -833,7 +807,6 @@ export function splitMentionBlocks(
   const opensByKind: Record<MentionKind, number> = {
     skill: (text.match(/<skill[ >/]/g) ?? []).length,
     agent: (text.match(/<agent[ >/]/g) ?? []).length,
-    mcp: (text.match(/<mcp[ >/]/g) ?? []).length,
   };
   if (parsed.length === 0) return { text, blocks: [] };
   for (const kind of Object.keys(opensByKind) as MentionKind[]) {

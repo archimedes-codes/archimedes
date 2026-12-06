@@ -4,7 +4,6 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
-  ServerIcon,
   WandSparklesIcon,
 } from "lucide-react";
 import type { Message } from "../store/sessions";
@@ -138,7 +137,7 @@ function SkillBlockCard({ block }: { block: SkillBlock }) {
 }
 
 /**
- * One `@`-agent / `#`-MCP block: the SOFT hint the user's mention injected.
+ * One `@`-agent block: the SOFT hint the user's mention injected.
  *
  * Deliberately a compact SINGLE-LINE chip and NOT a collapsible card like
  * `SkillBlockCard`: the block body is a two-sentence nudge ("the user NAMED
@@ -146,17 +145,22 @@ function SkillBlockCard({ block }: { block: SkillBlock }) {
  * document worth hiding, so there is no chevron, no expand, and the body is
  * NOT rendered at all (the chip says what happened; the agent's own
  * dispatch/connect row in the transcript is the proof it acted on it).
+ *
+ * The prop is narrowed to `"agent"` at the CALL SITE, so this component names
+ * both of its inputs explicitly. It used to be a binary ternary whose `false`
+ * arm was "MCP", which rendered ANY non-`agent` kind as an MCP chip with a
+ * server icon; the `#` MCP mention is retired, and a bare `else` would hide the
+ * next kind the same way.
  */
-function NamedResourceChip({ block }: { block: MentionBlock }) {
+function NamedResourceChip({ block }: { block: MentionBlock & { kind: "agent" } }) {
   // `block.body` is parsed but deliberately NOT rendered: the block is a soft
   // pointer for the AGENT, and the chip only tells the user what they named —
   // expanding the prose hint in the UI would add noise.
-  const Icon = block.kind === "agent" ? BotIcon : ServerIcon;
   return (
     <div className="flex items-center gap-2 rounded-lg bg-input px-3 py-2">
-      <Icon className="size-4 shrink-0 text-foreground-subtle" />
+      <BotIcon className="size-4 shrink-0 text-foreground-subtle" />
       <span className="shrink-0 whitespace-nowrap font-medium text-foreground-subtlest">
-        {block.kind === "agent" ? "Agent" : "MCP"}
+        Agent
       </span>
       <span className="min-w-0 truncate font-mono text-ui-sm text-foreground-subtle">
         {block.name}
@@ -384,6 +388,9 @@ export default memo(
                   block.kind === "skill" ? (
                     <SkillBlockCard key={i} block={block} />
                   ) : (
+                    // The `else` is EXHAUSTIVE over the two remaining kinds, so
+                    // narrowing `block` to `"agent"` makes a future kind a
+                    // compile error HERE rather than a silently mis-rendered chip.
                     <NamedResourceChip key={i} block={block} />
                   ),
                 )}

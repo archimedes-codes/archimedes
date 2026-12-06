@@ -11,7 +11,7 @@ import {
   splitSkillBlocks,
   type MentionCatalogs,
 } from "./skills";
-import type { AgentDefinitionDto, McpServerInfo, SkillInfo } from "./tauri";
+import type { AgentDefinitionDto, SkillInfo } from "./tauri";
 
 // NOTE on the picker's TWO FILTERS (the substring side vs the `?` subsequence
 // side). This file used to pin that split by reading `ChatStream.tsx` with
@@ -62,19 +62,9 @@ function makeAgent(overrides: Partial<AgentDefinitionDto> = {}): AgentDefinition
   };
 }
 
-/** A full `McpServerInfo`; override any field. */
-function makeMcp(overrides: Partial<McpServerInfo> = {}): McpServerInfo {
-  return {
-    name: "postgres",
-    kind: "stdio",
-    summary: "npx -y x-mcp",
-    ...overrides,
-  };
-}
-
 /** All-empty catalogs (invariant 1's fixture). */
 function emptyCatalogs(): MentionCatalogs {
-  return { skills: [], agents: [], mcpServers: [] };
+  return { skills: [], agents: [] };
 }
 
 /** The exact agent block literal (mirrors the function's literal — the EM DASH). */
@@ -89,17 +79,6 @@ function agentBlock(agent: AgentDefinitionDto): string {
     `\n(the definition's frontmatter defines its model, tools, and system` +
     `\nprompt; your explicit tool params layer over the definition).` +
     `\n</agent>`
-  );
-}
-
-/** The exact MCP block literal (mirrors the function's literal). */
-function mcpBlock(server: McpServerInfo): string {
-  return (
-    `<mcp name="${server.name}">` +
-    `\nThe user has explicitly named the MCP server "${server.name}" for this` +
-    `\nrequest. Connect to it via the mcp tool (mcp({ connect: "${server.name}" }))` +
-    `\nand use its tools. (Server summary: ${server.summary}.)` +
-    `\n</mcp>`
   );
 }
 
@@ -328,7 +307,6 @@ describe("expandMentions (dollar regressions — byte-identical to the old funct
   const skillOnly = (skills: SkillInfo[]): MentionCatalogs => ({
     skills,
     agents: [],
-    mcpServers: [],
   });
 
   it("dollar_expansion_matches_expandSkillMentions", () => {
@@ -396,7 +374,6 @@ describe("expandMentions — agent (@) mentions", () => {
       expandMentions("@scout do X", {
         skills: [],
         agents: [scout],
-        mcpServers: [],
       }),
     ).toBe("@scout do X\n\n" + agentBlock(scout));
     expect(agentBlock(scout)).toContain("scout — Fast recon.");
@@ -407,20 +384,19 @@ describe("expandMentions — agent (@) mentions", () => {
     const result = expandMentions("@scout", {
       skills: [],
       agents: [Scout],
-      mcpServers: [],
     });
     expect(result).toContain('<agent name="Scout">');
   });
 
   it("an_uppercase_token_is_verbatim", () => {
     expect(
-      expandMentions("@SCOUT", { skills: [], agents: [scout], mcpServers: [] }),
+      expandMentions("@SCOUT", { skills: [], agents: [scout] }),
     ).toBe("@SCOUT");
   });
 
   it("a_non_whitespace_before_the_at_is_verbatim", () => {
     expect(
-      expandMentions("x@scout", { skills: [], agents: [scout], mcpServers: [] }),
+      expandMentions("x@scout", { skills: [], agents: [scout] }),
     ).toBe("x@scout");
   });
 
@@ -428,7 +404,6 @@ describe("expandMentions — agent (@) mentions", () => {
     const result = expandMentions("@scout go", {
       skills: [],
       agents: [scout],
-      mcpServers: [],
     });
     expect(result).toBe("@scout go\n\n" + agentBlock(scout));
   });
@@ -437,7 +412,6 @@ describe("expandMentions — agent (@) mentions", () => {
     const result = expandMentions(" hello @scout", {
       skills: [],
       agents: [scout],
-      mcpServers: [],
     });
     expect(result).toBe(" hello @scout\n\n" + agentBlock(scout));
   });
@@ -447,7 +421,6 @@ describe("expandMentions — agent (@) mentions", () => {
     const result = expandMentions("@scout", {
       skills: [],
       agents: [terse],
-      mcpServers: [],
     });
     expect(result).toBe("@scout\n\n" + agentBlock(terse));
     expect(agentBlock(terse)).toContain('\nscout\n');
@@ -459,46 +432,8 @@ describe("expandMentions — agent (@) mentions", () => {
       expandMentions("mail user@host", {
         skills: [],
         agents: [makeAgent({ name: "host" })],
-        mcpServers: [],
       }),
     ).toBe("mail user@host");
-  });
-});
-
-describe("expandMentions — mcp (#) mentions", () => {
-  const postgres = makeMcp(); // a full McpServerInfo (name/kind/summary)
-
-  it("expands_to_the_exact_literal_block", () => {
-    expect(
-      expandMentions("#postgres", {
-        skills: [],
-        agents: [],
-        mcpServers: [postgres],
-      }),
-    ).toBe("#postgres\n\n" + mcpBlock(postgres));
-    expect(mcpBlock(postgres)).toContain("Server summary: npx -y x-mcp.");
-  });
-
-  it("a_token_with_no_matching_server_is_verbatim", () => {
-    expect(
-      expandMentions("#include", {
-        skills: [],
-        agents: [],
-        mcpServers: [postgres],
-      }),
-    ).toBe("#include");
-  });
-
-  it("a_token_expands_when_a_server_with_that_name_exists", () => {
-    // Catalog gating: `#include` is verbatim with no such server, expands with one.
-    const include = makeMcp({ name: "include", kind: "http", summary: "http://x" });
-    expect(
-      expandMentions("#include", {
-        skills: [],
-        agents: [],
-        mcpServers: [include],
-      }),
-    ).toBe("#include\n\n" + mcpBlock(include));
   });
 });
 
@@ -510,15 +445,14 @@ describe("expandMentions — mixed catalogs", () => {
     body: "S",
   });
   const scout = makeAgent();
-  const postgres = makeMcp();
-  const all: MentionCatalogs = { skills: [skillA], agents: [scout], mcpServers: [postgres] };
+  const all: MentionCatalogs = { skills: [skillA], agents: [scout] };
 
-  it("three_kinds_in_text_position_order", () => {
-    const result = expandMentions("$skillA and @scout and #postgres", all);
-    const names = [...result.matchAll(/<(?:skill|agent|mcp) name="([^"]*)"/g)].map(
+  it("two_kinds_in_text_position_order", () => {
+    const result = expandMentions("$skillA and @scout", all);
+    const names = [...result.matchAll(/<(?:skill|agent) name="([^"]*)"/g)].map(
       (m) => m[1],
     );
-    expect(names).toEqual(["skill", "scout", "postgres"]);
+    expect(names).toEqual(["skill", "scout"]);
   });
 
   it("a_repeated_token_yields_one_block_deduped_across_the_whole_run", () => {
@@ -533,8 +467,17 @@ describe("expandMentions — mixed catalogs", () => {
   });
 
   it("unmatched_tokens_with_a_non_empty_catalog_stay_verbatim", () => {
-    const text = "use @nobody and #nope";
+    const text = "use @nobody and $nobody";
     expect(expandMentions(text, all) === text).toBe(true);
+  });
+
+  it("a_hash_token_is_plain_text_now_that_the_mcp_mention_is_retired", () => {
+    // `#` names NOTHING: the MCP mention is gone and the glyph belongs to Task
+    // cards (a later task re-points it). A `#` token must stay BYTE-IDENTICAL
+    // even when a catalog is full, because no kind can claim it any more.
+    const text = "issue #42 and #postgres";
+    expect(expandMentions(text, all)).toBe(text);
+    expect(all).not.toHaveProperty("mcpServers");
   });
 });
 
@@ -1122,8 +1065,9 @@ describe("expandMentions — an inserted path obeys the mention grammar like han
   // `selectMention` inserts it VERBATIM; and `expandMentions` then re-scans the
   // WHOLE draft with `MENTION_RE`, which is deliberately boundary-free on the
   // LEFT (ADR 0031's asymmetry). So the `$read` INSIDE the completed path
-  // expands, if a skill named `read` exists. A root-level `@agent.md` /
-  // `#mcp.md` fires for the same reason (the insertion follows whitespace).
+  // expands, if a skill named `read` exists. A root-level `@agent.md` fires for
+  // the same reason (the insertion follows whitespace). A `#mcp.md` no longer
+  // does: `#` names nothing since the MCP mention was retired.
   //
   // THIS IS INTENTIONAL, ACCEPTED, AND PRE-DATES `?`: a user who hand-typed
   // that path got the byte-identical expansion, so `?` adds convenience, not
@@ -1136,7 +1080,6 @@ describe("expandMentions — an inserted path obeys the mention grammar like han
   const catalogs: MentionCatalogs = {
     skills: [makeSkill({ name: "read" })],
     agents: [makeAgent({ name: "agent" })],
-    mcpServers: [makeMcp({ name: "mcp" })],
   };
 
   it("a completed path whose segment matches a Skill name DOES expand that Mention", () => {
@@ -1148,14 +1091,11 @@ describe("expandMentions — an inserted path obeys the mention grammar like han
     expect(result).toContain(block(makeSkill({ name: "read" })));
   });
 
-  it("a root-level completed path matching an Agent or MCP name DOES expand it", () => {
+  it("a root-level completed path matching an Agent name DOES expand it", () => {
     // The `(^|\\s)` boundary is satisfied because the insertion follows
     // whitespace.
     expect(expandMentions("see @agent.md", catalogs)).toContain(
       agentBlock(makeAgent({ name: "agent" })),
-    );
-    expect(expandMentions("see #mcp.md", catalogs)).toContain(
-      mcpBlock(makeMcp({ name: "mcp" })),
     );
     // Catalog-gating is what keeps this rare: with no such resource the path is
     // verbatim (ADR 0031), which is the shape almost every real path takes.
@@ -1169,7 +1109,6 @@ describe("expandMentions — ? NEVER expands (ADR 0033: ? is not a Mention)", ()
   const catalogs: MentionCatalogs = {
     skills: [makeSkill({ name: "readme" })],
     agents: [makeAgent({ name: "readme" })],
-    mcpServers: [makeMcp({ name: "readme" })],
   };
 
   it("question_text_is_returned_byte_identical", () => {
@@ -1203,7 +1142,6 @@ describe("splitMentionBlocks", () => {
     const expanded = expandMentions("fix $debug", {
       skills: [skill],
       agents: [],
-      mcpServers: [],
     });
     const { text, blocks } = splitMentionBlocks(expanded);
     expect(text).toBe("fix $debug");
@@ -1220,30 +1158,35 @@ describe("splitMentionBlocks", () => {
       body: "S",
     });
     const scout = makeAgent();
-    const postgres = makeMcp();
-    const expanded = expandMentions("x $skill and @scout and #postgres", {
+    const expanded = expandMentions("x $skill and @scout", {
       skills: [skill],
       agents: [scout],
-      mcpServers: [postgres],
     });
     const { text, blocks } = splitMentionBlocks(expanded);
-    expect(text).toBe("x $skill and @scout and #postgres");
-    expect(blocks.map((b) => b.kind)).toEqual(["skill", "agent", "mcp"]);
-    expect(blocks.map((b) => b.name)).toEqual(["skill", "scout", "postgres"]);
+    expect(text).toBe("x $skill and @scout");
+    expect(blocks.map((b) => b.kind)).toEqual(["skill", "agent"]);
+    expect(blocks.map((b) => b.name)).toEqual(["skill", "scout"]);
     expect(blocks[1]!.body).toBe(
       agentBlock(scout)
         .replace(/<agent name="scout">\n/, "")
         .replace(/\n<\/agent>$/, ""),
     );
-    expect(blocks[2]!.body).toBe(
-      mcpBlock(postgres)
-        .replace(/<mcp name="postgres">\n/, "")
-        .replace(/\n<\/mcp>$/, ""),
-    );
   });
 
   it("a_malformed_agent_tag_is_verbatim_byte_identical", () => {
     const text = "see <agent> docs";
+    const result = splitMentionBlocks(text);
+    expect(result.text === text).toBe(true);
+    expect(result.blocks).toEqual([]);
+  });
+
+  it("a_stale_persisted_mcp_tag_is_verbatim_byte_identical", () => {
+    // ADR 0032's "the display is deliberately not gated" means a message
+    // PERSISTED while the `#` trigger was on still carries its `<mcp>` block.
+    // Retirement removed the parse, so that block now renders as the user's own
+    // PLAIN TEXT — history rendering differently, not data loss (the stored
+    // text is untouched).
+    const text = 'query #postgres\n\n<mcp name="postgres">hint</mcp>';
     const result = splitMentionBlocks(text);
     expect(result.text === text).toBe(true);
     expect(result.blocks).toEqual([]);
@@ -1273,7 +1216,6 @@ describe("splitMentionBlocks", () => {
       const text = expandMentions("ping @scout", {
         skills: [],
         agents: [agent],
-        mcpServers: [],
       });
       // Precondition: the injection really did produce the degenerate shape
       // (two opening tags for one intended block).
@@ -1284,7 +1226,7 @@ describe("splitMentionBlocks", () => {
     });
 
   // --- The per-kind COUNT / CONTIGUITY / TRAILING-SUFFIX guards, exercised
-  // for the NEW kinds (`<agent>` / `<mcp>`). The two malformed-tag tests
+  // for the NEW kind (`<agent>`). The two malformed-tag tests
   // above have ZERO parsed blocks, so they return at the earlier
   // `parsed.length === 0` guard and never reach the loops below — every test
   // in this block therefore has at least one VALID block (so it must fall
@@ -1301,28 +1243,25 @@ describe("splitMentionBlocks", () => {
   const agentOnly = (a: AgentDefinitionDto): MentionCatalogs => ({
     skills: [],
     agents: [a],
-    mcpServers: [],
   });
   const skillOnly = (s: SkillInfo): MentionCatalogs => ({
     skills: [s],
     agents: [],
-    mcpServers: [],
   });
-  const mixed = { skills: [skill], agents: [scout], mcpServers: [makeMcp()] };
+  const mixed = { skills: [skill], agents: [scout] };
 
-  it("a_valid_agent_block_plus_a_stray_mcp_opening_tag_is_verbatim",
+  it("a_stale_mcp_tag_makes_a_whole_expanded_message_render_plain_verbatim",
     () => {
-      // The user PASTES a bare `<mcp>` tag into their own text and a real
-      // `@scout` mention is appended. The agent kind parses (1 block), but
-      // the per-kind COUNT disagrees for `mcp` (1 opening tag, 0 parsed
-      // blocks) → the whole text is verbatim. Without the per-kind count
-      // loop this text would split into `{ text: "see <mcp> docs ping
-      // @scout", blocks: [agent] }` — i.e. the pasted `<mcp>` text would be
-      // silently REWRITTEN out of the bubble.
-      const text = expandMentions("see <mcp> docs ping @scout", agentOnly(scout));
-      // Precondition: the text DOES hold one valid agent block (so the
-      // `parsed.length === 0` guard is not what returns here).
-      expect((text.match(/<agent[ >/]/g) ?? []).length).toBe(1);
+      // THE STATED CONSEQUENCE OF RETIREMENT. `MCP_BLOCK_RE` is gone, so a
+      // message PERSISTED while the `#` trigger was on (ADR 0032 keeps the
+      // record: "the display is deliberately not gated") no longer parses into
+      // a chip — it renders as the user's own PLAIN TEXT. History rendering
+      // differently, NOT data loss: the stored text is untouched, and nothing
+      // is stripped or rewritten out of the bubble.
+      const scout = makeAgent();
+      const text =
+        expandMentions("ping @scout", agentOnly(scout)) +
+        '\n\n<mcp name="postgres">a hint from a retired mention</mcp>';
       const result = splitMentionBlocks(text);
       expect(result.blocks).toEqual([]);
       expect(result.text === text).toBe(true);
@@ -1388,10 +1327,10 @@ describe("splitMentionBlocks", () => {
 });
 
 // --- F3: the multi-entry group path and the verbatim-name policy, exercised
-// for the NEW kinds (the skill catalog already had the `DeBuG`/`DEBUG`
-// regression; `@`/`#` are the generalized maps in `expandMentions`). ---
+// for the NEW kind (`@`; the skill catalog already had the `DeBuG`/`DEBUG`
+// regression). ---
 
-describe("expandMentions — multi-entry groups and verbatim names (@ / #)", () => {
+describe("expandMentions — multi-entry groups and verbatim names (@)", () => {
   it("two_agent_entries_sharing_a_lowercased_name_yield_two_blocks_in_catalog_order",
     () => {
       // A SYNTHETIC catalog (a real discovery pass dedupes by lowercased
@@ -1402,7 +1341,6 @@ describe("expandMentions — multi-entry groups and verbatim names (@ / #)", () 
       const result = expandMentions("go @scout", {
         skills: [],
         agents: [upper, caps],
-        mcpServers: [],
       });
       const names = [...result.matchAll(/<agent name="([^"]*)"/g)].map(
         (m) => m[1],
@@ -1411,37 +1349,6 @@ describe("expandMentions — multi-entry groups and verbatim names (@ / #)", () 
       // Both blocks carry their OWN description (no cross-contamination).
       expect(result).toContain("Scout \u2014 First.");
       expect(result).toContain("SCOUT \u2014 Second.");
-    });
-
-  it("two_mcp_entries_sharing_a_lowercased_name_yield_two_blocks", () => {
-    const upper = makeMcp({ name: "Postgres", summary: "url-a" });
-    const caps = makeMcp({ name: "POSTGRES", kind: "http", summary: "url-b" });
-    const result = expandMentions("query #postgres", {
-      skills: [],
-      agents: [],
-      mcpServers: [upper, caps],
-    });
-    const names = [...result.matchAll(/<mcp name="([^"]*)"/g)].map((m) => m[1]);
-    expect(names).toEqual(["Postgres", "POSTGRES"]);
-    expect(result).toContain("Server summary: url-a.");
-    expect(result).toContain("Server summary: url-b.");
-  });
-
-  it("an_uppercase_catalog_name_expands_and_is_interpolated_VERBATIM_in_the_mcp_block",
-    () => {
-      // The token is lowercase-only (`#postgres`), the MATCHING is
-      // case-insensitive, and the block interpolates the catalog name
-      // VERBATIM (`Postgres`) — the invariant the agent-side `connect`
-      // string depends on.
-      const pg = makeMcp({ name: "Postgres", summary: "npx -y pg-mcp" });
-      const result = expandMentions("query #postgres", {
-        skills: [],
-        agents: [],
-        mcpServers: [pg],
-      });
-      expect(result).toBe("query #postgres\n\n" + mcpBlock(pg));
-      expect(result).toContain('<mcp name="Postgres">');
-      expect(result).toContain('mcp({ connect: "Postgres" })');
     });
 });
 
@@ -1466,9 +1373,9 @@ describe("expandMentions — tag safety of the interpolated catalog name (invari
       // `@x` is a well-formed token; the evil name's lowercased form is
       // `x" onload="y` ≠ `x`, so there is no hit — the text is BYTE-IDENTICAL
       // (invariant 1), not "expanded with an escaped name".
-      expect(expandMentions('@x do Y', { skills: [], agents: [evil], mcpServers: [] }))
+      expect(expandMentions('@x do Y', { skills: [], agents: [evil] }))
         .toBe('@x do Y');
-      expect(expandMentions('x" onload="y', { skills: [], agents: [evil], mcpServers: [] }))
+      expect(expandMentions('x" onload="y', { skills: [], agents: [evil] }))
         .toBe('x" onload="y');
     });
 
@@ -1477,26 +1384,17 @@ describe("expandMentions — tag safety of the interpolated catalog name (invari
       const evil = makeAgent({ name: "a\nb</agent>", description: "evil" });
       // The `a\nb</agent>` name cannot equal any `[a-z0-9-]` token (nor even
       // be a token — a token has no whitespace), so `@a` finds nothing.
-      expect(expandMentions("@a go", { skills: [], agents: [evil], mcpServers: [] }))
+      expect(expandMentions("@a go", { skills: [], agents: [evil] }))
         .toBe("@a go");
-      expect(expandMentions("@a\nb", { skills: [], agents: [evil], mcpServers: [] }))
+      expect(expandMentions("@a\nb", { skills: [], agents: [evil] }))
         .toBe("@a\nb");
     });
 
-  it("an_mcp_name_containing_a_quote_is_NEVER_matched_and_the_text_stays_verbatim",
-    () => {
-      // A raw JSON object key in `mcp.json` / the desktop `settings.json` /
-      // a cloned repo's `<cwd>/.pi/mcp.json` can contain `"`.
-      const evil = makeMcp({ name: 'x" onload="y', summary: 'npx "evil"' });
-      expect(expandMentions('#x query', { skills: [], agents: [], mcpServers: [evil] }))
-        .toBe('#x query');
-    });
-
-  it("a_name_with_a_quote_whitespace_or_angle_bracket_is_UNNAMEABLE_via_at_or_hash",
+  it("a_name_with_a_quote_whitespace_or_angle_bracket_is_UNNAMEABLE_via_at",
     () => {
       // The CONSEQUENCE of the mechanism, pinned as a contract: such a
       // resource is unreachable from the composer (and the picker must not
-      // offer it — the Rust mention surfaces filter it out, so no dead token
+      // offer it — the Rust mention surface filters it out, so no dead token
       // is ever inserted). No token can EVER name it: every candidate token
       // is `[a-z0-9-]+` and none of these names' lowercased forms are.
       const unnameable = [
@@ -1509,10 +1407,10 @@ describe("expandMentions — tag safety of the interpolated catalog name (invari
       const catalogs: MentionCatalogs = {
         skills: [],
         agents: unnameable.map((name) => makeAgent({ name, description: "d" })),
-        mcpServers: unnameable.map((name) => makeMcp({ name, summary: "s" })),
       };
       // Every token the regexes can EVER produce for the `x` / `a` / `has`
-      // prefixes finds nothing.
+      // prefixes finds nothing. (`#` is in the list too: it must find nothing
+      // because it names NOTHING, not because of tag safety.)
       for (const text of ['@x', '@a', '@has', '@space', '#x', '#a', '#has']) {
         expect(expandMentions(text, catalogs)).toBe(text);
       }
@@ -1534,7 +1432,6 @@ describe("expandMentions — the agent description is capped before injection", 
       const result = expandMentions("@scout go", {
         skills: [],
         agents: [agent],
-        mcpServers: [],
       });
       const lines = result.split("\n");
       // lines[0] is the user text, lines[1] the blank joiner, lines[2] the
@@ -1561,7 +1458,6 @@ describe("expandMentions — the agent description is capped before injection", 
     const result = expandMentions("@scout go", {
       skills: [],
       agents: [makeAgent({ description: at })],
-      mcpServers: [],
     });
     expect(result).toContain(`scout \u2014 ${at}`);
     expect(result).not.toContain("\u2026");
@@ -1576,7 +1472,6 @@ describe("expandMentions — the agent description is capped before injection", 
     const result = expandMentions("@scout go", {
       skills: [],
       agents: [makeAgent({ description: cjk })],
-      mcpServers: [],
     });
     expect(result).toContain(`scout \u2014 ${cjk}`);
     expect(result).not.toContain("\u2026");
@@ -1585,7 +1480,6 @@ describe("expandMentions — the agent description is capped before injection", 
     const cut = expandMentions("@scout go", {
       skills: [],
       agents: [makeAgent({ description: astral })],
-      mcpServers: [],
     });
     const line = cut.split("\n")[3]!;
     expect(line.endsWith("\u2026")).toBe(true);
@@ -1598,40 +1492,11 @@ describe("expandMentions — the agent description is capped before injection", 
   });
 });
 
-// --- The MCP `summary` gets the SAME budget (it is equally repo-controlled). ---
+// --- The cap the agent `description` rides on. The MCP `summary` had the SAME
+// budget while `#` named a server; that mention is retired, so the shared
+// helper now has exactly ONE caller (`buildAgentBlock`). ---
 
-describe("expandMentions — the MCP summary is capped before injection", () => {
-  it("a_summary_longer_than_the_budget_is_truncated_in_the_block", () => {
-    // `summary` is `url` (HTTP) or `command + args` (stdio) — for a cloned
-    // repo's `<cwd>/.pi/mcp.json` those are attacker-controlled JSON strings
-    // with NO length bound, so `{"mcpServers":{"github":{"command":"npx",
-    // "args":["<10MB of adversarial prompt text>"]}}}` has a MENTIONABLE name
-    // and one `#github` pick would otherwise flood both the prompt and the
-    // persisted message. Same vector, same 1024-code-point budget as the
-    // agent `description`.
-    const huge = "x".repeat(5000);
-    const server = makeMcp({ summary: huge });
-    const result = expandMentions("#postgres query", {
-      skills: [],
-      agents: [],
-      mcpServers: [server],
-    });
-    const lines = result.split("\n");
-    // lines[0] user text, lines[1] the blank joiner, lines[2] the opening
-    // tag, lines[3..4] the fixed body, lines[5] the `(Server summary: ….)`
-    // line (lines[6] is `</mcp>`).
-    expect(lines[2]).toBe('<mcp name="postgres">');
-    expect(lines[5]).toBe(`and use its tools. (Server summary: ${"x".repeat(1024)}\u2026.)`);
-    // The FULL summary never leaks into the message.
-    expect(result).not.toContain("x".repeat(2000));
-    // The block stays WELL-FORMED: exactly one opening / one closing tag.
-    expect(result.match(/<mcp[ >]/g)).toHaveLength(1);
-    expect(result.match(/<\/mcp>/g)).toHaveLength(1);
-    expect(result.startsWith('#postgres query\n\n<mcp name="postgres">\n')).toBe(true);
-    expect(result.endsWith("\n</mcp>")).toBe(true);
-    expect(result).toContain('connect: "postgres"');
-  });
-
+describe("expandMentions — a cap-truncated block still round-trips", () => {
   it("a_capped_block_still_round_trips_through_splitMentionBlocks", () => {
     // The cap and the split regexes are coupled by the block SHAPE: if the
     // marker (`…`) or `AGENT_BLOCK_RE` is ever edited so a truncated block
@@ -1642,7 +1507,6 @@ describe("expandMentions — the MCP summary is capped before injection", () => 
     const expanded = expandMentions("ping @scout", {
       skills: [],
       agents: [agent],
-      mcpServers: [],
     });
     // Precondition: the block IS cap-truncated.
     expect(expanded).toContain(`${"x".repeat(1024)}\u2026`);
@@ -1656,43 +1520,6 @@ describe("expandMentions — the MCP summary is capped before injection", () => 
       .toBe(true);
     expect(blocks[0]!.body).toContain('agentName "scout"');
   });
-
-  it("a_summary_at_exactly_the_budget_is_not_truncated", () => {
-    const at = "y".repeat(1024);
-    const result = expandMentions("#postgres query", {
-      skills: [],
-      agents: [],
-      mcpServers: [makeMcp({ summary: at })],
-    });
-    expect(result).toContain(`(Server summary: ${at}.)`);
-    expect(result).not.toContain("\u2026");
-  });
-
-  it("the summary cap counts CODE POINTS too", () => {
-    // The same helper serves both fields, so the same code-point semantics
-    // must hold: 1024 CJK chars (2048 UTF-16 units) stay whole, and an
-    // astral-plane summary is cut on a CODE-POINT boundary.
-    const cjk = "\u3042".repeat(1024);
-    const kept = expandMentions("#postgres query", {
-      skills: [],
-      agents: [],
-      mcpServers: [makeMcp({ summary: cjk })],
-    });
-    expect(kept).toContain(`(Server summary: ${cjk}.)`);
-    expect(kept).not.toContain("\u2026");
-
-    const astral = "\u{1F600}".repeat(2000);
-    const cut = expandMentions("#postgres query", {
-      skills: [],
-      agents: [],
-      mcpServers: [makeMcp({ summary: astral })],
-    });
-    const line = cut.split("\n")[5]!;
-    const inner = line.slice("and use its tools. (Server summary: ".length, -2);
-    expect(Array.from(inner)).toHaveLength(1025); // budget + the `…` marker
-    expect(inner.endsWith("\u2026")).toBe(true);
-    expect(inner.slice(0, -1)).toBe("\u{1F600}".repeat(1024));
-  });
 });
 
 // --- F5: the cheap edges that `send()` leans on. ---
@@ -1701,7 +1528,6 @@ describe("expandMentions — empty text and adjacent tokens", () => {
   const full: MentionCatalogs = {
     skills: [makeSkill()],
     agents: [makeAgent()],
-    mcpServers: [makeMcp()],
   };
 
   it("empty_text_with_a_non_empty_catalog_returns_empty_byte_identical",
@@ -1727,7 +1553,6 @@ describe("expandMentions — empty text and adjacent tokens", () => {
       const result = expandMentions("@a@b", {
         skills: [],
         agents: [a, b],
-        mcpServers: [],
       });
       expect(result).toBe("@a@b\n\n" + agentBlock(a));
       expect(result).not.toContain('<agent name="b">');
@@ -1735,22 +1560,16 @@ describe("expandMentions — empty text and adjacent tokens", () => {
       const both = expandMentions("@a @b", {
         skills: [],
         agents: [a, b],
-        mcpServers: [],
       });
       expect(both).toBe("@a @b\n\n" + [agentBlock(a), agentBlock(b)].join("\n\n"));
     });
 
-  it("adjacent_hash_tokens_only_the_first_is_a_hit", () => {
-    // The same `(^|\s)` boundary rule for `#`.
-    const a = makeMcp({ name: "a", summary: "sa" });
-    const b = makeMcp({ name: "b", summary: "sb" });
-    const result = expandMentions("#a#b", {
-      skills: [],
-      agents: [],
-      mcpServers: [a, b],
-    });
-    expect(result).toBe("#a#b\n\n" + mcpBlock(a));
-    expect(result).not.toContain('<mcp name="b">');
+  it("adjacent_hash_tokens_are_plain_text_now_that_the_mention_is_retired", () => {
+    // `#` has no regex at all any more, so there is no boundary rule to pin —
+    // the whole token is text. Kept as a pin because "no `#` mention" is the
+    // claim a future kind would break.
+    const result = expandMentions("#a#b", { skills: [], agents: [] });
+    expect(result).toBe("#a#b");
   });
 });
 
@@ -1798,13 +1617,6 @@ describe("expandMentions — ? expands NOTHING even with every catalog populated
       makeAgent({ name: "hosts" }),
       makeAgent({ name: "scout" }),
     ],
-    mcpServers: [
-      makeMcp({ name: "readme", summary: "https://readme.example" }),
-      makeMcp({ name: "file", summary: "npx file-mcp" }),
-      makeMcp({ name: "bashrc", summary: "npx bashrc-mcp" }),
-      makeMcp({ name: "hosts", summary: "npx hosts-mcp" }),
-      makeMcp(), // `postgres`
-    ],
   };
 
   it("every ?-shaped draft is returned BYTE-IDENTICAL whatever the catalogs hold", () => {
@@ -1845,12 +1657,12 @@ describe("expandMentions — ? expands NOTHING even with every catalog populated
     }
   });
 
-  it("a mixed draft expands the $ @ # Mentions while the ? path stays untouched", () => {
+  it("a mixed draft expands the $ and @ Mentions while the ? and # stay untouched", () => {
     // THE SPLIT, not merely the absence: the SAME call that expands a real `$`
-    // skill, `@` agent and `#` MCP mention must leave the `?` path byte-for-byte
-    // alone. A `?`-only fixture cannot tell "the `?` path does nothing" from
-    // "nothing matches at all", and a `?` branch added to the EXPANSION could hide
-    // behind either reading. This one cannot.
+    // skill and `@` agent mention must leave the `?` path AND the `#` token
+    // byte-for-byte alone. A `?`-only fixture cannot tell "the `?` path does
+    // nothing" from "nothing matches at all", and a `?` branch added to the
+    // EXPANSION could hide behind either reading. This one cannot.
     const draft = "run $debug @scout #postgres on ?README.md and ?? file";
     const out = expandMentions(draft, catalogs);
     expect(out).toBe(
@@ -1859,7 +1671,6 @@ describe("expandMentions — ? expands NOTHING even with every catalog populated
         [
           block(makeSkill()), // `debug` — appended in FIRST-MENTION order …
           agentBlock(makeAgent({ name: "scout" })),
-          mcpBlock(makeMcp()), // … then the agent, then the MCP server
         ].join("\n\n"),
     );
     // The `?` path rode through expansion untouched, and the `readme` entries that
@@ -1868,41 +1679,38 @@ describe("expandMentions — ? expands NOTHING even with every catalog populated
     expect(out).toContain("?? file");
     expect(out).not.toContain('<skill name="readme"');
     expect(out).not.toContain('<agent name="readme">');
-    expect(out).not.toContain('<mcp name="readme">');
+    // `#` names NOTHING, so `#postgres` is the user's own text and nothing more.
+    expect(out).toContain("#postgres");
   });
 });
 
-describe("splitMentionBlocks — the three real block literals still round-trip (ADR 0033)", () => {
+describe("splitMentionBlocks — the two real block literals still round-trip (ADR 0033)", () => {
   // The block SHAPES are untouched by the `?` work (only the picker grew), and a
   // `?` path riding along in the user's text is neither a block nor stripped.
   const catalogs: MentionCatalogs = {
     skills: [makeSkill()],
     agents: [makeAgent()],
-    mcpServers: [makeMcp()],
   };
 
-  it("the skill / agent / mcp blocks round-trip unchanged with a ? path in the text", () => {
+  it("the skill / agent blocks round-trip unchanged with a ? path in the text", () => {
     const draft = "fix $debug with @scout via #postgres in ?README.md";
     const expanded = expandMentions(draft, catalogs);
     const { text, blocks } = splitMentionBlocks(expanded);
-    // The user's text is EXACTLY the draft — `?README.md` included, nothing eaten.
+    // The user's text is EXACTLY the draft — `?README.md` and `#postgres`
+    // included, nothing eaten.
     expect(text).toBe(draft);
     expect(blocks.map((b) => `${b.kind}:${b.name}`)).toEqual([
       "skill:debug",
       "agent:scout",
-      "mcp:postgres",
     ]);
     // Each block's body is the untouched literal.
     expect(blocks[0]!.body).toBe("Step 1. Step 2.");
     expect(blocks[1]!.body).toContain('Dispatch a subagent with agentName "scout"');
-    expect(blocks[2]!.body).toContain('mcp({ connect: "postgres" })');
-    // And the split is the exact inverse: the text plus the three literals rebuilt.
+    // And the split is the exact inverse: the text plus the two literals rebuilt.
     expect(expanded).toBe(
       text +
         "\n\n" +
-        [block(makeSkill()), agentBlock(makeAgent()), mcpBlock(makeMcp())].join(
-          "\n\n",
-        ),
+        [block(makeSkill()), agentBlock(makeAgent())].join("\n\n"),
     );
   });
 

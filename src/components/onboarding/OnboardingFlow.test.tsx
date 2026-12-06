@@ -38,7 +38,6 @@ vi.mock("@/lib/tauri", async () => {
     listSessions: vi.fn().mockResolvedValue([]),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi.fn().mockResolvedValue({ entries: [], truncated: false }),
     listCompletionEntries: vi
       .fn()
@@ -133,7 +132,6 @@ const baseSettings: AppSettings = {
     defaultProvider: "auto",
     proxy: "",
   },
-  mcpMentionsEnabled: false,
   sessionNamingEnabled: true,
   sessionNamingModel: null,
   sessionNamingReasoning: null,

@@ -7,7 +7,6 @@ import {
   readFileBytes,
   cancelSession,
   listSkills,
-  listMcpServersEffective,
   type StopReason,
 } from "../lib/tauri";
 import { open as openFilePicker } from "@tauri-apps/plugin-dialog";
@@ -42,9 +41,10 @@ import {
 // `src/components/ChatStreamMentionPicker.test.tsx` (issue 1107, FE3).
 // `import { type Mock } from "vitest"` and the two fixtures
 // `PERSISTED_MCP_MESSAGE` / `seedMcpMentionsOff` went the same way for the
-// same reason. `listMcpServersEffective`, `seedMcpMentionsOn`, `waitForCatalog`
-// and `listSkills` STAY: the `[image #N]` staging marker group below still
-// seeds the `#` catalog and waits on both catalogs through them.
+// same reason. The MCP-catalog fetcher and the `#`-trigger seeder went too,
+// with the `#` MCP mention's retirement — the mask group below keeps its
+// `[image #N]` pins but no longer seeds a catalog to collide with, because `#`
+// names nothing any more. `waitForCatalog` and `listSkills` STAY.
 import { resetStores } from "../test/resetStores";
 import {
   MONO_ADVANCE_EM,
@@ -53,7 +53,6 @@ import {
   seedStoredSession,
   seedArchivedSession,
   seedLiveSessionWithImages,
-  seedMcpMentionsOn,
   pasteToComposer,
   dropOnComposer,
   flush,
@@ -155,13 +154,6 @@ vi.mock("../lib/tauri", async () => {
         description: "Fast recon.",
         model: null,
         scope: "user",
-      },
-    ]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([
-      {
-        name: "postgres",
-        kind: "stdio",
-        summary: "npx -y x-mcp",
       },
     ]),
     // The `?` File-completion listing (ADR 0033). Mocked because EVERY
@@ -2142,24 +2134,18 @@ describe("ChatStream — the [image #N] staging marker", () => {
     );
   });
 
-  // ── The `#` collision (the task's one real risk) ─────────────────────────
+  // ── The `#` collision (kept load-bearing for a DIFFERENT owner) ───────────
   //
-  // `MCP_MENTION_RE` is `/(^|\s)#([a-z0-9]+(?:-[a-z0-9]+)*)/g`, so `[image #3]`
-  // IS a mention token (`3` is in the class, the `#` has its space). It survives
-  // today only because no catalog entry is named `3` — and the Rust picker
-  // predicate `is_mentionable_name` ACCEPTS digits (its own tests use `"0"` as
-  // a positive case). So a server literally named `3` would make `expandMentions`
-  // append an `<mcp name="3">` block to a prompt the user never asked for. The
-  // mask in `send()` makes that structurally impossible.
+  // `[image #3]` IS a syntactically valid `#` mention token, and `#` stays in
+  // the composer grammar for the Task Mention. So the marker must never be
+  // readable as one: the mask in `send()` lifts the markers out BEFORE the
+  // expansion and puts them back byte-exact AFTER it. `#` names nothing today
+  // (the MCP mention is retired), which makes this group a PIN ON THE MASK
+  // rather than a live collision — do not delete it on the reading that
+  // "nothing can expand a `#` any more".
 
-  it("a marker never expands into an <mcp> block even when the catalog has a server of that number",
-    async () => {
+  it("a marker never expands into a mention block", async () => {
       seedLiveSessionWithImages();
-      seedMcpMentionsOn();
-      // THE collision case: a server literally named `3`.
-      vi.mocked(listMcpServersEffective).mockResolvedValueOnce([
-        { name: "3", kind: "stdio", summary: "a server named with a digit" },
-      ]);
       render(<ChatStream />);
       await waitForCatalog(listSkills);
       pasteToComposer(
@@ -2174,44 +2160,10 @@ describe("ChatStream — the [image #N] staging marker", () => {
       // Byte-exact: the markers round-trip through the mask verbatim and NO
       // block is appended.
       expect(sent).toBe("[image #1] [image #2] [image #3]");
-      expect(sent).not.toContain("<mcp");
-    });
-
-  it("the mask does NOT disable a real # mention sharing the draft with a marker",
-    async () => {
-      seedLiveSessionWithImages();
-      seedMcpMentionsOn();
-      // The MCP catalog is seeded LOCALLY, on purpose: a later describe — now in
-      // `src/components/ChatStreamDirectoryCompletion.test.tsx`, where that block
-      // moved (issue #135 §5) — seeds the MCP catalog with a persistent
-      // `mockResolvedValue` (an implementation, which `clearAllMocks` does not
-      // undo), so a test that relied on the default `postgres` row would pass
-      // when run alone and fail in file order. The summary matches the
-      // `postgres` block text asserted below.
-      vi.mocked(listMcpServersEffective).mockResolvedValueOnce([
-        { name: "postgres", kind: "stdio", summary: "npx -y x-mcp" },
-      ]);
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      pasteToComposer([
-        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
-      ]);
-      // The user types around the marker (a `fireEvent.change` is exactly the
-      // keystroke that does — the draft is plain text).
-      fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "query #postgres [image #1]" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
-      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
-      const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
-      expect(sent).toContain('<mcp name="postgres">');
-      // And the marker survived the round trip, in place, unharmed.
-      expect(sent.startsWith("query #postgres [image #1]")).toBe(true);
     });
 
   it("markers-only with no colliding catalog is sent BYTE-IDENTICAL", async () => {
     seedLiveSessionWithImages();
-    seedMcpMentionsOn(); // the default catalog is `postgres` — no digit name
     render(<ChatStream />);
     await waitForCatalog(listSkills);
     pasteToComposer([
@@ -2256,12 +2208,6 @@ describe("ChatStream — the [image #N] staging marker", () => {
   it("a marker AND a pasted mask sentinel send UNEXPANDED (no block, no rewrite)",
     async () => {
       seedLiveSessionWithImages();
-      seedMcpMentionsOn();
-      // The catalog entry that makes skipping the expansion worthwhile: a
-      // server literally named `3`, so a `#3` token in prose WOULD expand.
-      vi.mocked(listMcpServersEffective).mockResolvedValueOnce([
-        { name: "3", kind: "stdio", summary: "a server named with a digit" },
-      ]);
       render(<ChatStream />);
       await waitForCatalog(listSkills);
       pasteToComposer([
@@ -2273,10 +2219,8 @@ describe("ChatStream — the [image #N] staging marker", () => {
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
       // The pathological draft (a marker to mask AND a stray sentinel to
-      // restore) sends the user's own text UNEXPANDED: no `<mcp>` block for the
-      // `#3` token that pass loses, because corrupting the prompt is worse than
-      // one send without mention expansion.
-      expect(sent).not.toContain("<mcp");
+      // restore) sends the user's own text UNEXPANDED: corrupting the prompt is
+      // worse than one send without mention expansion.
       expect(sent).toContain("[image #1]");
       // And the pasted sentinel survives as the byte it was, not as "undefined".
       expect(sent).toBe(draft);

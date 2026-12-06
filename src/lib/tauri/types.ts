@@ -1642,27 +1642,12 @@ export interface AppSettings {
   /** The web tools' configuration (search API keys, proxy, default Search provider). */
   web: WebSettings;
   /**
-   * (ADR 0031 follow-up) Whether the composer's `#` trigger names an MCP
-   * server. OFF by default: `#` is the ONE prefix that collides with pasted
-   * developer text — `#include`, an issue number `#123` and `#hashtag` all
-   * satisfy the token grammar, so an accidental expansion lands whenever a
-   * server shares such a name. `$` and `@` stay always on.
-   *
-   * Gates the TRIGGER only (the picker rows + the send-path expansion, both
-   * fed an EMPTY MCP catalog when off). It does NOT gate the DISPLAY: a
-   * message persisted while the trigger was on keeps rendering its `<mcp>`
-   * chip. The backend emits it with `#[serde(default)]`, so a pre-feature
-   * `settings.json` reads as `false`.
-   */
-  mcpMentionsEnabled: boolean;
-  /**
    * Session naming (ported from pi-archimedes' `session-name`): the master
    * switch for the title request the desktop fires after a session's first
    * exchange. ON by default — pi ships naming on, so the backend's serde
-   * default is `true` and a pre-feature `settings.json` reads as enabled
-   * (unlike `mcpMentionsEnabled`, whose default is `false`). The required
-   * modifier is safe for the same reason: the backend always emits it via
-   * `#[serde(default)]`.
+   * default is `true` and a pre-feature `settings.json` reads as enabled. The
+   * required modifier is safe for the same reason: the backend always emits it
+   * via `#[serde(default)]`.
    */
   sessionNamingEnabled: boolean;
   /** The model used to write session names: the composed key `"provider/id"` (a hand-edited `"provider/id:<level>"` is tolerated); `null` = the session's own model. */
@@ -2020,15 +2005,6 @@ export interface AgentDefinitionReportDto {
    *  "this layer named no tool" — which the row would render as `runs: —` and
    *  read as inheritance. That is the lie ADR 0126 exists to stop. */
   toolsRefused: string[];
-}
-
-
-/** One effective MCP server (camelCase over IPC — the Rust `McpServerInfo`). */
-export interface McpServerInfo {
-  name: string;
-  kind: "http" | "stdio";
-  /** The `url` (HTTP) or `command + args` (stdio). */
-  summary: string;
 }
 
 

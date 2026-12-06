@@ -1,12 +1,10 @@
 import {
   listAgentDefinitionsForSpace,
   listCompletionEntries,
-  listMcpServersEffective,
   listSpaceListing,
   type AgentDefinitionDto,
   type CompletionDirDto,
   type ListingDto,
-  type McpServerInfo,
   type SkillInfo,
 } from "../lib/tauri";
 import { useSkillCatalog } from "./useSkillCatalog";
@@ -27,24 +25,22 @@ import { useCatalogPayload, useCatalogRow } from "./useCatalogRow";
  */
 
 /**
- * The FOUR composer catalogs for a Space (or `null` = user-level /
- * app-scope only) — skills, agents, MCP servers, and the `?` file
- * listing. Mirrors `useSkillCatalog`'s module-level promise cache (the
+ * The THREE composer catalogs for a Space (or `null` = user-level /
+ * app-scope only) — skills, agents, and the `?` file listing. Mirrors
+ * `useSkillCatalog`'s module-level promise cache (the
  * in-flight PROMISE is cached — the two-consumers-same-key in-flight
  * dedupe keeps working; a key change evicts the LEFT key; a key change
  * IMMEDIATELY serves the empty value until the new fetch resolves — a
  * stale Space's rows must never be offered; a failed fetch degrades to
  * the empty value with a `console.error`). Three module-level caches
- * (agents + mcp + files), keyed the same way
+ * (agents + files + completion), keyed the same way
  * (`spacePath ?? "__global__"`).
  *
  * `null` key: `listAgentDefinitionsForSpace(null)` = user-level only
- * (the `cwd: None` command case); `listMcpServersEffective(null)` =
- * the desktop + pi-global layers (the `cwd: None` project-layer skip);
- * `listSpaceListing(null)` = the empty Listing (no Space, nothing to walk).
+ * (the `cwd: None` command case); `listSpaceListing(null)` = the empty
+ * Listing (no Space, nothing to walk).
  */
 const agentsCache = new Map<string, Promise<AgentDefinitionDto[]>>();
-const mcpCache = new Map<string, Promise<McpServerInfo[]>>();
 const listingCache = new Map<string, Promise<ListingDto>>();
 /**
  * The out-of-Space Directory completion rows (ADR 0035), keyed by the
@@ -87,7 +83,6 @@ export function useMentionCatalogs(
 ): {
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
-  mcpServers: McpServerInfo[];
   files: ListingDto;
 } {
   const skills = useSkillCatalog(spacePath);
@@ -97,12 +92,6 @@ export function useMentionCatalogs(
     listAgentDefinitionsForSpace,
     "listAgentDefinitionsForSpace",
   );
-  const mcpServers = useCatalogRow(
-    mcpCache,
-    spacePath,
-    listMcpServersEffective,
-    "listMcpServersEffective",
-  );
   const files = useCatalogPayload(
     listingCache,
     spacePath,
@@ -110,7 +99,7 @@ export function useMentionCatalogs(
     "listSpaceListing",
     EMPTY_LISTING,
   ).payload;
-  return { skills, agents, mcpServers, files };
+  return { skills, agents, files };
 }
 
 /**
@@ -183,7 +172,7 @@ export function useCompletionDir(dirPrefix: string | null): {
 }
 
 /**
- * TEST-ONLY: clear the agents + mcp + files + completion module-level caches (the
+ * TEST-ONLY: clear the agents + files + completion module-level caches (the
  * `clearSkillCatalogCache` pattern from `useSkillCatalog` — the skills
  * cache itself is cleared by `clearSkillCatalogCache()`, which the
  * consuming test files' `beforeEach` already calls). Without the clear,
@@ -192,7 +181,6 @@ export function useCompletionDir(dirPrefix: string | null): {
  */
 export function clearMentionCatalogsCache(): void {
   agentsCache.clear();
-  mcpCache.clear();
   listingCache.clear();
   completionCache.clear();
 }

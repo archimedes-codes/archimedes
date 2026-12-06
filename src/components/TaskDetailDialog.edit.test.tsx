@@ -11,7 +11,6 @@ import {
   editTask,
   listAgentDefinitionsForSpace,
   listCompletionEntries,
-  listMcpServersEffective,
   listSkills,
   listSpaceListing,
   loadHistory,
@@ -44,7 +43,6 @@ vi.mock("../lib/tauri", async () => {
     loadHistory: vi.fn(),
     listSkills: vi.fn(),
     listAgentDefinitionsForSpace: vi.fn(),
-    listMcpServersEffective: vi.fn(),
     listSpaceListing: vi.fn(),
     listCompletionEntries: vi.fn(),
     startTaskSession: vi.fn(),
@@ -169,7 +167,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(listSkills).mockResolvedValue([]);
   vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
-  vi.mocked(listMcpServersEffective).mockResolvedValue([]);
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });

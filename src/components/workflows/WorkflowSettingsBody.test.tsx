@@ -20,7 +20,6 @@ import {
   getBoardStrict,
   listAgentDefinitionsForSpace,
   listCompletionEntries,
-  listMcpServersEffective,
   listSkills,
   listSpaceListing,
   setAutoGuards,
@@ -70,7 +69,6 @@ vi.mock("../../lib/tauri", async () => {
     setStagePromptPrefix: vi.fn(),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi.fn().mockResolvedValue({ entries: [], truncated: false }),
     listCompletionEntries: vi.fn().mockResolvedValue({
       entries: [],
@@ -189,7 +187,6 @@ beforeEach(() => {
   }
   vi.mocked(listSkills).mockResolvedValue([]);
   vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
-  vi.mocked(listMcpServersEffective).mockResolvedValue([]);
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({
     entries: [],

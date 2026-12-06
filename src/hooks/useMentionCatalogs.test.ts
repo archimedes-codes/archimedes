@@ -2,14 +2,12 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   listAgentDefinitionsForSpace,
-  listMcpServersEffective,
   listSpaceListing,
   listCompletionEntries,
   type AgentDefinitionDto,
   type CompletionDirDto,
   type CompletionEntryDto,
   type ListingDto,
-  type McpServerInfo,
 } from "../lib/tauri";
 import {
   clearMentionCatalogsCache,
@@ -41,13 +39,6 @@ vi.mock("../lib/tauri", async () => {
         scope: "space",
       } satisfies AgentDefinitionDto,
     ]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([
-      {
-        name: "alpha-mcp",
-        kind: "http",
-        summary: "https://example.com/mcp",
-      } satisfies McpServerInfo,
-    ]),
     // Mocked because the files row fetches on EVERY mount: the real
     // wrapper would `invoke` under jsdom, reject, and add a third
     // `console.error` to the failed-fetch test's exact-count assertion.
@@ -64,7 +55,6 @@ vi.mock("../lib/tauri", async () => {
 });
 
 const mockListAgentDefinitionsForSpace = vi.mocked(listAgentDefinitionsForSpace);
-const mockListMcpServersEffective = vi.mocked(listMcpServersEffective);
 const mockListSpaceListing = vi.mocked(listSpaceListing);
 const mockListCompletionEntries = vi.mocked(listCompletionEntries);
 
@@ -105,22 +95,15 @@ describe("useMentionCatalogs", () => {
     await waitFor(() =>
       expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(1),
     );
-    await waitFor(() =>
-      expect(mockListMcpServersEffective).toHaveBeenCalledTimes(1),
-    );
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(a.result.current.mcpServers).toHaveLength(1));
     await waitFor(() => expect(b.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(b.result.current.mcpServers).toHaveLength(1));
     await waitFor(() => expect(a.result.current.skills).toHaveLength(1));
     await waitFor(() => expect(b.result.current.skills).toHaveLength(1));
     // The one-fetch property, pinned AFTER both consumers resolved: a
     // resolve-only cache would have both effects see a cache miss → 2
     // calls per wrapper.
     expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(1);
-    expect(mockListMcpServersEffective).toHaveBeenCalledTimes(1);
     expect(mockListAgentDefinitionsForSpace).toHaveBeenLastCalledWith("/tmp/alpha");
-    expect(mockListMcpServersEffective).toHaveBeenLastCalledWith("/tmp/alpha");
   });
 
   it("different_spaces_fetch_separately", async () => {
@@ -129,42 +112,29 @@ describe("useMentionCatalogs", () => {
     await waitFor(() =>
       expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(2),
     );
-    await waitFor(() =>
-      expect(mockListMcpServersEffective).toHaveBeenCalledTimes(2),
-    );
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
     await waitFor(() => expect(b.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(a.result.current.mcpServers).toHaveLength(1));
-    await waitFor(() => expect(b.result.current.mcpServers).toHaveLength(1));
     expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(2);
-    expect(mockListMcpServersEffective).toHaveBeenCalledTimes(2);
   });
 
   it("a_second_consumer_mounted_after_resolve_does_not_refetch", async () => {
     const a = renderHook(() => useMentionCatalogs("/tmp/alpha"));
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(a.result.current.mcpServers).toHaveLength(1));
     const b = renderHook(() => useMentionCatalogs("/tmp/alpha"));
     await waitFor(() => expect(b.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(b.result.current.mcpServers).toHaveLength(1));
     expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(1);
-    expect(mockListMcpServersEffective).toHaveBeenCalledTimes(1);
   });
 
   it("a_key_change_serves_empty_until_the_new_fetch_resolves", async () => {
     // Freshness hole (1): when the active Space changes, the PREVIOUS
-    // space's rows must not be served during the gap. Both the agents
-    // and mcpServer rows must return [] until the new fetch resolves.
+    // space's rows must not be served during the gap. The agents row must
+    // return [] until the new fetch resolves.
     let resolveBetaAgents!: (rows: AgentDefinitionDto[]) => void;
-    let resolveBetaMcp!: (rows: McpServerInfo[]) => void;
     const betaAgentsPromise = new Promise<AgentDefinitionDto[]>(
       (resolve) => {
         resolveBetaAgents = resolve;
       },
     );
-    const betaMcpPromise = new Promise<McpServerInfo[]>((resolve) => {
-      resolveBetaMcp = resolve;
-    });
     const alphaAgent: AgentDefinitionDto = {
       name: "alpha-agent",
       description: "Alpha agent",
@@ -177,49 +147,29 @@ describe("useMentionCatalogs", () => {
       model: "gpt-4o",
       scope: "space",
     };
-    const alphaMcp: McpServerInfo = {
-      name: "alpha-mcp",
-      kind: "http",
-      summary: "https://alpha.example.com/mcp",
-    };
-    const betaMcp: McpServerInfo = {
-      name: "beta-mcp",
-      kind: "stdio",
-      summary: "npx mcp-server",
-    };
     mockListAgentDefinitionsForSpace.mockImplementation((p) =>
       p === "/tmp/alpha" ? Promise.resolve([alphaAgent]) : Promise.resolve(betaAgentsPromise),
-    );
-    mockListMcpServersEffective.mockImplementation((p) =>
-      p === "/tmp/alpha" ? Promise.resolve([alphaMcp]) : Promise.resolve(betaMcpPromise),
     );
     let spacePath = "/tmp/alpha";
     const a = renderHook(() => useMentionCatalogs(spacePath));
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
     expect(a.result.current.agents[0].name).toBe("alpha-agent");
-    await waitFor(() => expect(a.result.current.mcpServers).toHaveLength(1));
-    expect(a.result.current.mcpServers[0].name).toBe("alpha-mcp");
     // Switch the SAME consumer to space B. IMMEDIATELY (before the
-    // deferred B fetch resolves) the hook must serve [] for BOTH rows —
-    // NOT A's rows.
+    // deferred B fetch resolves) the hook must serve [] — NOT A's rows.
     spacePath = "/tmp/beta";
     a.rerender();
     expect(a.result.current.agents).toEqual([]);
-    expect(a.result.current.mcpServers).toEqual([]);
     // Resolve B: B's rows appear.
     await act(async () => {
       resolveBetaAgents([betaAgent]);
-      resolveBetaMcp([betaMcp]);
     });
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(a.result.current.mcpServers).toHaveLength(1));
     expect(a.result.current.agents[0].name).toBe("beta-agent");
-    expect(a.result.current.mcpServers[0].name).toBe("beta-mcp");
     a.unmount();
   });
 
   it("switching_spaces_back_refetches_the_first_space", async () => {
-    // Freshness hole (2): an agent/mcp config created/edited on disk
+    // Freshness hole (2): an agent config created/edited on disk
     // mid-session must be picked up on the next Space switch — the LEFT
     // key is evicted when the effect re-runs for a different key (both
     // catalogs).
@@ -227,16 +177,12 @@ describe("useMentionCatalogs", () => {
     const a = renderHook(() => useMentionCatalogs(spacePath));
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
     expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(1);
-    expect(mockListMcpServersEffective).toHaveBeenCalledTimes(1);
     // Leave A for B: B fetches (call 2 per catalog) and A is evicted
     // from BOTH caches.
     spacePath = "/tmp/beta";
     a.rerender();
     await waitFor(() =>
       expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(2),
-    );
-    await waitFor(() =>
-      expect(mockListMcpServersEffective).toHaveBeenCalledTimes(2),
     );
     // Come back to A: the evicted entries are RE-FETCHED (call 3 with A's
     // path) instead of reusing A's stale cached promises.
@@ -245,11 +191,7 @@ describe("useMentionCatalogs", () => {
     await waitFor(() =>
       expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledTimes(3),
     );
-    await waitFor(() =>
-      expect(mockListMcpServersEffective).toHaveBeenCalledTimes(3),
-    );
     expect(mockListAgentDefinitionsForSpace).toHaveBeenLastCalledWith("/tmp/alpha");
-    expect(mockListMcpServersEffective).toHaveBeenLastCalledWith("/tmp/alpha");
     a.unmount();
   });
 
@@ -259,7 +201,6 @@ describe("useMentionCatalogs", () => {
     // the same key retries (call 2) instead of reusing the failed entry.
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     let agentCalls = 0;
-    let mcpCalls = 0;
     mockListAgentDefinitionsForSpace.mockImplementation(() => {
       agentCalls += 1;
       return agentCalls === 1
@@ -273,36 +214,20 @@ describe("useMentionCatalogs", () => {
             } satisfies AgentDefinitionDto,
           ]);
     });
-    mockListMcpServersEffective.mockImplementation(() => {
-      mcpCalls += 1;
-      return mcpCalls === 1
-        ? Promise.reject(new Error("boom"))
-        : Promise.resolve([
-            {
-              name: "alpha-mcp",
-              kind: "http",
-              summary: "https://example.com/mcp",
-            } satisfies McpServerInfo,
-          ]);
-    });
     const a = renderHook(() => useMentionCatalogs("/tmp/alpha"));
     expect(a.result.current.agents).toEqual([]);
-    expect(a.result.current.mcpServers).toEqual([]);
-    await waitFor(() => expect(errSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(errSpy).toHaveBeenCalledTimes(1));
     const b = renderHook(() => useMentionCatalogs("/tmp/alpha"));
     await waitFor(() => expect(agentCalls).toBe(2));
-    await waitFor(() => expect(mcpCalls).toBe(2));
     await waitFor(() => expect(b.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(b.result.current.mcpServers).toHaveLength(1));
     expect(b.result.current.agents[0].name).toBe("alpha-agent");
-    expect(b.result.current.mcpServers[0].name).toBe("alpha-mcp");
     a.unmount();
     b.unmount();
     errSpy.mockRestore();
   });
 
   it("the_files_row_shares_one_fetch_between_two_consumers", async () => {
-    // The 4th catalog (the `?` file listing) reuses the SAME in-flight
+    // The file-listing catalog reuses the SAME in-flight
     // promise cache: two consumers of one key mean ONE `list_space_listing`
     // IPC call.
     mockListSpaceListing.mockResolvedValue({
@@ -433,19 +358,15 @@ describe("useMentionCatalogs", () => {
     b.unmount();
   });
 
-  it("the_null_key_calls_both_wrappers_with_null", async () => {
-    // The `null` key (user-level / app-scope only): both wrappers are
+  it("the_null_key_calls_the_mention_wrappers_with_null", async () => {
+    // The `null` key (user-level / app-scope only): the mention wrapper is
     // called with `null` (the `cwd: None` command case), not omitted or
-    // defaulted.
+    // defaulted. (The file-listing twin is pinned separately below.)
     const a = renderHook(() => useMentionCatalogs(null));
     await waitFor(() =>
       expect(mockListAgentDefinitionsForSpace).toHaveBeenCalledWith(null),
     );
-    await waitFor(() =>
-      expect(mockListMcpServersEffective).toHaveBeenCalledWith(null),
-    );
     await waitFor(() => expect(a.result.current.agents).toHaveLength(1));
-    await waitFor(() => expect(a.result.current.mcpServers).toHaveLength(1));
     a.unmount();
   });
 });

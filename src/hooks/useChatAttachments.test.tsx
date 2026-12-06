@@ -146,13 +146,6 @@ vi.mock("../lib/tauri", async () => {
         scope: "user",
       },
     ]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([
-      {
-        name: "postgres",
-        kind: "stdio",
-        summary: "npx -y x-mcp",
-      },
-    ]),
     // The `?` File-completion listing (ADR 0033). Mocked because EVERY
     // session-mounting test in this file calls it (the catalog hook fetches
     // unconditionally), and the `?` tests need to control the payload per

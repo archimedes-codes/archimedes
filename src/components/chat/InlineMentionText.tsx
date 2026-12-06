@@ -15,8 +15,6 @@ const OVERLAY_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
     "rounded-[4px] bg-skill-node py-[1px] text-skill-node-foreground [box-shadow:-2px_0_0_var(--color-skill-node),2px_0_0_var(--color-skill-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   agent:
     "rounded-[4px] bg-subagent-node py-[1px] text-subagent-node-foreground [box-shadow:-2px_0_0_var(--color-subagent-node),2px_0_0_var(--color-subagent-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
-  mcp:
-    "rounded-[4px] bg-plugin-node py-[1px] text-plugin-node-foreground [box-shadow:-2px_0_0_var(--color-plugin-node),2px_0_0_var(--color-plugin-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   command:
     "rounded-[4px] bg-command-node py-[1px] text-command-node-foreground [box-shadow:-2px_0_0_var(--color-command-node),2px_0_0_var(--color-command-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   file:
@@ -32,8 +30,6 @@ const BUBBLE_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
     "rounded-md bg-skill-node px-1.5 py-0.5 font-medium text-skill-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   agent:
     "rounded-md bg-subagent-node px-1.5 py-0.5 font-medium text-subagent-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
-  mcp:
-    "rounded-md bg-plugin-node px-1.5 py-0.5 font-medium text-plugin-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   command:
     "rounded-md bg-command-node px-1.5 py-0.5 font-medium text-command-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   file:
@@ -42,7 +38,7 @@ const BUBBLE_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
 
 /**
  * Renders prompt text with stylized inline chips for `$skill`, `@agent`,
- * `#mcp`, `/command`, and file paths using the theme's role-chip palette tokens.
+ * `/command`, and file paths using the theme's role-chip palette tokens.
  * Preserves the exact `textContent` verbatim (no added or removed characters).
  */
 export function InlineMentionText({

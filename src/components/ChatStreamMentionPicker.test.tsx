@@ -41,7 +41,6 @@ import ChatStream from "./ChatStream";
 import {
   sendPrompt,
   listSkills,
-  listMcpServersEffective,
   listAgentDefinitionsForSpace,
   listSpaceListing,
   type ListingDto,
@@ -53,10 +52,7 @@ import { useQueuedPrompts } from "../store/queuedPrompts";
 import { useSessions } from "../store/sessions";
 import { IPC_EVENTS } from "../lib/ipc/events";
 import {
-  PERSISTED_MCP_MESSAGE,
   seedLiveSession,
-  seedMcpMentionsOn,
-  seedMcpMentionsOff,
   flush,
   waitForCatalog,
 } from "../test/chatStreamFixtures";
@@ -152,13 +148,6 @@ vi.mock("../lib/tauri", async () => {
         scope: "user",
       },
     ]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([
-      {
-        name: "postgres",
-        kind: "stdio",
-        summary: "npx -y x-mcp",
-      },
-    ]),
     // The `?` File-completion listing (ADR 0033). Mocked because EVERY
     // session-mounting test in this file calls it (the catalog hook fetches
     // unconditionally), and the `?` tests need to control the payload per
@@ -226,10 +215,11 @@ beforeEach(() => {
 });
 
 describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", () => {
-  // --- Mentions: the `$`/`#`/`@`-trigger picker + the send-path expansion.
+  // --- Mentions: the `$`/`@`-trigger picker + the send-path expansion.
   // One picker, filtered to the active prefix's catalog; rows carry a prefix
   // badge. The send-path expansion assertions below are the `expandMentions`
-  // regressions (all three catalogs).
+  // regressions (both catalogs). `#` is covered by the "opens NO picker" pin
+  // below rather than by a catalog row set: the glyph names nothing now.
 
   it("typing $ opens the mention picker with the skill rows ($ badge)", async () => {
     seedLiveSession();
@@ -248,21 +238,6 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     const firstBadge = picker.querySelector(".text-ui-xs")!;
     expect(firstBadge.textContent).toBe("$");
   });
-
-  it("typing # opens the picker with the MCP rows (# badge)", async () => {
-    seedLiveSession();
-    seedMcpMentionsOn();
-    render(<ChatStream />);
-    // `#` → the ACTIVE prefix's catalog is the effective MCP servers (the
-    // `listMcpServersEffective` mock). `findByText` awaits the async fetch.
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "#" } });
-    const row = await screen.findByText("postgres");
-    // The `#` badge is on the row (the `@`/`$` glyphs must not mix in).
-    expect(row.closest("button")!.querySelector(".text-ui-xs")!.textContent).toBe("#");
-    // The skill catalog is NOT listed under `#` (no mixing).
-    expect(screen.queryByText("debug")).toBeNull();
-  });
-
   it("typing @ opens the picker with the agent rows (@ badge)", async () => {
     seedLiveSession();
     render(<ChatStream />);
@@ -279,21 +254,19 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
 
   it("a mixed draft lists only the prefix of the token at the caret", async () => {
     seedLiveSession();
-    seedMcpMentionsOn();
     render(<ChatStream />);
     const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
     // The caret is at the END of what is typed (where a user's caret sits
     // after typing). Caret on the `$a` token → the picker is on the `$`
-    // prefix: the skill row `beta` matches the `a` substring, and NO `#`/
-    // `@` row mixes in (a `$`/`#`/`@` never mixes in one open list).
+    // prefix: the skill row `beta` matches the `a` substring, and NO `@`
+    // row mixes in (a `$`/`@` never mixes in one open list).
     fireEvent.change(textarea, { target: { value: "$a" } });
     expect(await screen.findByText("beta")).toBeTruthy();
-    expect(screen.queryByText("postgres")).toBeNull();
     expect(screen.queryByText("scout")).toBeNull();
-    // The user keeps typing to the `#pos` token: the picker flips to the `#`
-    // prefix (the `postgres` server matches `pos`) and the `$` row drops out.
-    fireEvent.change(textarea, { target: { value: "$a #pos" } });
-    expect(await screen.findByText("postgres")).toBeTruthy();
+    // The user keeps typing to the `@sc` token: the picker flips to the `@`
+    // prefix (the `scout` agent matches `sc`) and the `$` row drops out.
+    fireEvent.change(textarea, { target: { value: "$a @sc" } });
+    expect(await screen.findByText("scout")).toBeTruthy();
     expect(screen.queryByText("beta")).toBeNull();
   });
 
@@ -430,31 +403,9 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(screen.getByText("named by the user")).toBeTruthy();
       expect(screen.queryByText(/Dispatch a subagent with agentName/)).toBeNull();
     });
-
-  it("send expands a # MCP mention into the soft mcp block",
+  it("send expands a mixed $ / @ / # draft, # staying verbatim, in first-mention order",
     async () => {
       seedLiveSession();
-      seedMcpMentionsOn();
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "query #postgres " },
-      });
-      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-      const expanded =
-        "query #postgres\n\n" +
-        '<mcp name="postgres">' +
-        '\nThe user has explicitly named the MCP server "postgres" for this' +
-        '\nrequest. Connect to it via the mcp tool (mcp({ connect: "postgres" }))' +
-        "\nand use its tools. (Server summary: npx -y x-mcp.)" +
-        "\n</mcp>";
-      expect(sendPrompt).toHaveBeenCalledWith("s1", expanded);
-    });
-
-  it("send expands a mixed $ / @ / # draft into blocks in first-mention order",
-    async () => {
-      seedLiveSession();
-      seedMcpMentionsOn();
       render(<ChatStream />);
       await waitForCatalog(listSkills);
       fireEvent.change(screen.getByRole("textbox"), {
@@ -463,29 +414,14 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
       expect(sent.startsWith("x $debug @scout #postgres")).toBe(true);
-      // One block per kind, appended in TEXT order (first-mention order).
+      // One block per kind, appended in TEXT order (first-mention order) — and
+      // `#postgres` produces NO block, because `#` names nothing now.
       const skill = sent.indexOf('<skill name="debug"');
       const agent = sent.indexOf('<agent name="scout">');
-      const mcp = sent.indexOf('<mcp name="postgres">');
       expect(skill).toBeGreaterThan(-1);
       expect(agent).toBeGreaterThan(skill);
-      expect(mcp).toBeGreaterThan(agent);
+      expect(sent).not.toContain("<mcp");
     });
-
-  it("an unmatched # token passes through byte-identically into the sent text",
-    async () => {
-      seedLiveSession();
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      // `#nope` matches no MCP server → NO block and the token is NOT
-      // stripped (the `mergeDedupeKey` byte-identity invariant).
-      fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "hi #nope " },
-      });
-      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "hi #nope");
-    });
-
   it("an unmatched @ token passes through byte-identically into the sent text",
     async () => {
       seedLiveSession();
@@ -693,24 +629,6 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     });
     expect(textarea.value).toBe("hello $debug ");
   });
-
-  // --- Task 5 (composer-mentions): the picker generalizes to `#` / `@`. ---
-
-  it("enter selects an MCP row and inserts the #-token", async () => {
-    seedLiveSession();
-    seedMcpMentionsOn();
-    render(<ChatStream />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "#" } });
-    await screen.findByText("postgres"); // catalog ready, picker open
-    textarea.setSelectionRange(1, 1);
-    // Enter selects the highlighted row and inserts `#postgres ` (LOWER-cased —
-    // the inserted token must stay expandable).
-    fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(textarea.value).toBe("#postgres ");
-    expect(screen.queryByText("postgres")).toBeNull();
-  });
-
   it("tab selects an agent row and inserts the @-token", async () => {
     seedLiveSession();
     render(<ChatStream />);
@@ -722,20 +640,6 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     expect(textarea.value).toBe("@scout ");
     expect(screen.queryByText("scout")).toBeNull();
   });
-
-  it("an unknown # token leaves the picker closed and the draft untouched", async () => {
-    seedLiveSession();
-    seedMcpMentionsOn();
-    render(<ChatStream />);
-    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-    // `#nosauch` matches no server in the catalog → no rows → the picker is
-    // gated off (the token is untouched — no error, no stripping).
-    fireEvent.change(textarea, { target: { value: "#nosauch" } });
-    await waitFor(() => expect(vi.mocked(listMcpServersEffective)).toHaveBeenCalled());
-    expect(screen.queryByTestId("mention-picker")).toBeNull();
-    expect(textarea.value).toBe("#nosauch");
-  });
-
   // --- Review follow-ups (F3/F4/F6): the lowercase-insertion policy, the
   // `filtered` memo's catalog deps, and the picker row affordances. ---
 
@@ -807,45 +711,6 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
         "@scout ",
       );
     });
-
-  it("a mouse click on a # row inserts the token (mousedown, not click)",
-    async () => {
-      seedLiveSession();
-      seedMcpMentionsOn();
-      render(<ChatStream />);
-      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-      fireEvent.change(textarea, { target: { value: "#" } });
-      const row = (await screen.findByText("postgres")).closest("button")!;
-      textarea.focus();
-      textarea.setSelectionRange(1, 1);
-      // The row handles `onMouseDown` with `preventDefault` (so the textarea
-      // never loses focus to the button) — a `click` would NOT select.
-      const notPrevented = fireEvent.mouseDown(row);
-      expect(notPrevented).toBe(false);
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
-        "#postgres ",
-      );
-      // The picker closed after the mouse selection.
-      expect(screen.queryByTestId("mention-picker")).toBeNull();
-    });
-
-  it("a # row's description (the MCP summary) renders as a title tooltip",
-    async () => {
-      seedLiveSession();
-      seedMcpMentionsOn();
-      render(<ChatStream />);
-      fireEvent.change(screen.getByRole("textbox"), { target: { value: "#" } });
-      const row = (await screen.findByText("postgres")).closest("button")!;
-      // The `#` catalog has no `description` field — the row's tooltip is the
-      // server's one-line `summary`. Queried as the SECONDARY line, not as
-      // "the first `[title]` in the row": the PRIMARY line carries a `title` too
-      // (the full label of a truncated path), so the old proxy would have found
-      // the name span and passed for the wrong reason.
-      const desc = row.querySelector(".text-ui-sm")!;
-      expect(desc.getAttribute("title")).toBe("npx -y x-mcp");
-      expect(desc.textContent).toBe("npx -y x-mcp");
-    });
-
   it("a mouse click on an @ row inserts the token (mousedown, not click)",
     async () => {
       seedLiveSession();
@@ -907,86 +772,18 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(desc.getAttribute("title")).toBe("Fast recon.");
       expect(desc.textContent).toBe("Fast recon.");
     });
-
-  // ---------------------------------------------------------------------
-  // The `#` MCP-mention toggle (ADR 0031's follow-up). `#` is the ONE prefix
-  // that collides with pasted developer text (`#include`, `#123`, `#hashtag`
-  // all satisfy the token grammar), so the trigger is opt-in. The gate is
-  // expressed as an EMPTY MCP catalog: the picker and the expansion are
-  // already catalog-gated, so no new code path exists. The DISPLAY side
-  // (`splitMentionBlocks`) is deliberately NOT gated — a message persisted
-  // while the trigger was on keeps rendering its chip.
-  // ---------------------------------------------------------------------
-
-  it("the # trigger is OFF by default: typing # opens no picker", async () => {
-    seedLiveSession();
-    seedMcpMentionsOff();
-    render(<ChatStream />);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "#" } });
-    // The MCP fetch HAS run (the fetch is NOT gated — gating it would make a
-    // live toggle require a remount), but no rows are fed to the picker.
-    await waitFor(() =>
-      expect(vi.mocked(listMcpServersEffective)).toHaveBeenCalled(),
-    );
-    await flush();
-    expect(screen.queryByTestId("mention-picker")).toBeNull();
-    expect(screen.queryByText("postgres")).toBeNull();
-  });
-
-  it("with the # trigger OFF, a matching # token is sent BYTE-IDENTICAL (no expansion)",
+  it("the $ and @ triggers pick and expand while # names nothing",
     async () => {
       seedLiveSession();
-      seedMcpMentionsOff();
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      // `postgres` IS in the catalog — the OFF state must still leave the text
-      // untouched (the empty-catalog gate hits `expandMentions`, which then
-      // finds no match and returns the text verbatim: invariant 1).
-      fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "query #postgres " },
-      });
-      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "query #postgres");
-      const userMsg = useSessions
-        .getState()
-        .messages["s1"]?.find((m) => m.kind === "user");
-      expect(userMsg?.kind === "user" ? userMsg.text : null).toBe(
-        "query #postgres",
-      );
-      // And the bubble renders no chip (the text carried no block).
-      expect(screen.queryByText("named by the user")).toBeNull();
-    });
-
-  it("with the # trigger OFF, Enter with a bare # draft SENDS it (no swallowed keys)",
-    async () => {
-      seedLiveSession();
-      seedMcpMentionsOff();
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-      fireEvent.change(textarea, { target: { value: "#123" } });
-      await flush();
-      // No picker → the keyboard branches (all gated on `filtered.length > 0`)
-      // are inert, so Enter is a plain send. `#123` is exactly the pasted-issue
-      // number that must reach the agent untouched.
-      textarea.setSelectionRange(4, 4);
-      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "#123");
-    });
-
-  it("with the # trigger OFF, the $ and @ triggers still pick and expand (only # is gated)",
-    async () => {
-      seedLiveSession();
-      seedMcpMentionsOff();
       render(<ChatStream />);
       await waitForCatalog(listSkills);
       const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
       // The pickers: `@` still opens (the `@` catalog is untouched).
       fireEvent.change(textarea, { target: { value: "@" } });
       expect(await screen.findByText("scout")).toBeTruthy();
-      // And a MIXED draft expands `$` + `@` but NOT `#` — one block per
-      // ENABLED kind, in first-mention order, with the `#` token left verbatim
-      // in the user's text.
+      // And a MIXED draft expands `$` + `@` but NOT `#` — one block per kind,
+      // in first-mention order, with the `#` token left verbatim in the user's
+      // text (`#` names NOTHING, not merely "off").
       fireEvent.change(textarea, {
         target: { value: "x $debug @scout #postgres " },
       });
@@ -996,58 +793,6 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(sent).toContain('<skill name="debug"');
       expect(sent).toContain('<agent name="scout">');
       expect(sent).not.toContain('<mcp name="postgres">');
-    });
-
-  it("the # trigger is gated while the settings are still loading (the fail-safe default)",
-    async () => {
-      // No settings seeded at all (`settings === null`) — the composer must
-      // behave as OFF, never as ON (`settings?.mcpMentionsEnabled ?? false`).
-      seedLiveSession();
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "query #postgres " },
-      });
-      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "query #postgres");
-      expect(screen.queryByTestId("mention-picker")).toBeNull();
-    });
-
-  it("flipping the setting while the # picker is open feeds the rows without a remount",
-    async () => {
-      // The `filtered` memo's deps include the flag: the picker is open on `#`
-      // (no rows, so nothing renders), and flipping the store to ON makes the
-      // row appear with NO further keystroke and NO remount.
-      seedLiveSession();
-      seedMcpMentionsOff();
-      render(<ChatStream />);
-      fireEvent.change(screen.getByRole("textbox"), { target: { value: "#" } });
-      await waitFor(() =>
-        expect(vi.mocked(listMcpServersEffective)).toHaveBeenCalled(),
-      );
-      await flush();
-      expect(screen.queryByTestId("mention-picker")).toBeNull();
-      await act(async () => {
-        seedMcpMentionsOn();
-      });
-      expect((await screen.findByText("postgres")).closest("button")).toBeTruthy();
-    });
-
-  it("a persisted <mcp> block still renders its chip with the # trigger OFF (display is not gated)",
-    () => {
-      // The gate is on the TRIGGER, not the display: a message sent while the
-      // toggle was ON keeps rendering its soft-hint chip after the toggle goes
-      // OFF (the record is unchanged, and `mergeDedupeKey` must stay stable).
-      seedLiveSession();
-      seedMcpMentionsOff();
-      useSessions
-        .getState()
-        .addUserMessage("s1", PERSISTED_MCP_MESSAGE);
-      render(<ChatStream />);
-      expect(screen.getByText("named by the user")).toBeTruthy();
-      expect(screen.getByText("postgres")).toBeTruthy();
-      // The user's own text renders without the block prose.
-      expect(screen.queryByText(/Connect to it via the mcp tool/)).toBeNull();
     });
   // ---------------------------------------------------------------------
   // `?` File completion (ADR 0033) — the FOURTH picker prefix, and the ONLY
@@ -1367,19 +1112,17 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
   it.each([
     { prefix: "$" as const, kind: "skills" as const },
     { prefix: "@" as const, kind: "agents" as const },
-    { prefix: "#" as const, kind: "mcp" as const },
   ])(
     "the $prefix picker is UNCAPPED and note-free with more matches than the render cap ($kind catalog)",
     async ({ prefix, kind }) => {
       seedLiveSession();
       // The render cap belongs to `?` ALONE (its loose SUBSEQUENCE filter can
-      // match nearly a whole 5,000-entry listing). The three Mentions keep the
+      // match nearly a whole 5,000-entry listing). The two Mentions keep the
       // shipped status quo: their filter is a name SUBSTRING, and ADR 0033
       // promises those pickers are unchanged — a silent 10-row cap there
       // would make row 11 unreachable with no explanation.
       // `…Once` (not `…Value`): `beforeEach` only `clearAll`s the mocks, so a
       // PERSISTENT override would leak this catalog into later tests.
-      if (prefix === "#") seedMcpMentionsOn();
       const many = Array.from({ length: 150 }, (_, i) => `${kind}${i}`);
       if (kind === "skills") {
         vi.mocked(listSkills).mockResolvedValueOnce(
@@ -1403,10 +1146,6 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
             scope: "user",
           })),
         );
-      } else {
-        vi.mocked(listMcpServersEffective).mockResolvedValueOnce(
-          many.map((name) => ({ name, kind: "stdio", summary: `s ${name}` })),
-        );
       }
       render(<ChatStream />);
       const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -1429,6 +1168,28 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       ).toBe(`${prefix}${many[149]} `);
     },
   );
+
+  it("typing # opens NO picker and Enter SENDS the draft (the glyph names nothing)",
+    async () => {
+      seedLiveSession();
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+      // A BARE `#` is the shape that would leak the whole skills catalog if the
+      // `#` arm fell through to `skills.map(…)` — the same bug the `/` arm's
+      // comment in `useMentionPicker` exists to prevent.
+      fireEvent.change(textarea, { target: { value: "#" } });
+      expect(screen.queryByTestId("mention-picker")).toBeNull();
+      // And the keyboard branches are inert (they are gated on
+      // `filtered.length > 0`): Enter SENDS rather than "inserting" a row.
+      textarea.setSelectionRange(1, 1);
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "#");
+      // The positive control, so "no picker" is not vacuous: `$` opens one in
+      // this very fixture.
+      fireEvent.change(textarea, { target: { value: "$" } });
+      expect(await screen.findByTestId("mention-picker")).toBeTruthy();
+    });
 
   it("while the file listing is in flight, ? opens NO picker and Enter SENDS",
     async () => {

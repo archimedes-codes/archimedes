@@ -1,19 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MONO_ADVANCE_EM,
-  PERSISTED_MCP_MESSAGE,
   SETTINGS_FIXTURE,
   seedArchivedSession,
   seedLiveSession,
   seedLiveSessionWithImages,
-  seedMcpMentionsOff,
-  seedMcpMentionsOn,
   seedStoredSession,
 } from "./chatStreamFixtures";
 import { makeSessionRow, makeSettings, makeSpaceRow } from "./fixtures";
 import { resetStores } from "./resetStores";
 import { useSessions } from "../store/sessions";
-import { useSettings } from "../store/settings";
 
 /**
  * The seam file for `src/test/chatStreamFixtures.ts` (issue #135 §5 "Split Test
@@ -142,23 +138,12 @@ describe("chatStreamFixtures (the moved ChatStream test scaffolding)", () => {
     expect(Object.keys(state.compacting)).toEqual([]);
   });
 
-  it("seedMcpMentionsOn and seedMcpMentionsOff write the settings store", () => {
-    seedMcpMentionsOn();
-    expect(useSettings.getState().settings?.mcpMentionsEnabled).toBe(true);
-
-    seedMcpMentionsOff();
-    expect(useSettings.getState().settings?.mcpMentionsEnabled).toBe(false);
-  });
-
-  it("pins MONO_ADVANCE_EM, SETTINGS_FIXTURE, PERSISTED_MCP_MESSAGE", () => {
+  it("pins MONO_ADVANCE_EM, SETTINGS_FIXTURE", () => {
     expect(MONO_ADVANCE_EM).toBe(0.6);
     // The drift pin: `AppSettings` has required fields, so a new one is a
     // compile error in `src/test/fixtures/settings.ts` rather than a silent
     // hole in this fixture.
     expect(SETTINGS_FIXTURE).toEqual(makeSettings());
-    expect(PERSISTED_MCP_MESSAGE.startsWith("query #postgres\n\n")).toBe(true);
-    expect(PERSISTED_MCP_MESSAGE).toContain('<mcp name="postgres">');
-    expect(PERSISTED_MCP_MESSAGE).toContain("</mcp>");
   });
 
   it("the fixture module never calls vi.mock (the seam must live in the test file)", () => {

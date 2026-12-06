@@ -30,7 +30,6 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import type { AppSettings } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
-import { useSettings } from "../store/settings";
 import { makeSessionRow, makeSettings, makeSpaceRow } from "./fixtures";
 
 /**
@@ -48,40 +47,6 @@ export const MONO_ADVANCE_EM = 0.6;
  *  `DEFAULT_SETTINGS`, which is the drift `src/test/fixtures/settings.ts`
  *  exists to make a compile error instead of a silent copy. */
 export const SETTINGS_FIXTURE: AppSettings = makeSettings();
-
-/**
- * Seed the settings store with the `#` MCP-mention trigger ENABLED.
- * The trigger is OFF by default (it collides with pasted developer text), so
- * every test that exercises the shipped `#` behavior opts in explicitly here —
- * the same seeding path the spinner-style tests use, so the gate is read from
- * the same store the composer reads.
- */
-export function seedMcpMentionsOn(): void {
-  useSettings
-    .getState()
-    .setSettings({ ...SETTINGS_FIXTURE, mcpMentionsEnabled: true });
-}
-
-/**
- * Seed the settings store with the `#` MCP-mention trigger EXPLICITLY off
- * (the default when nothing is seeded is also off — `settings === null` —
- * so this pins the flag itself rather than the not-yet-loaded fallback).
- */
-export function seedMcpMentionsOff(): void {
-  useSettings
-    .getState()
-    .setSettings({ ...SETTINGS_FIXTURE, mcpMentionsEnabled: false });
-}
-
-/** The `<mcp>` block `expandMentions` produces for the `postgres` fixture
- * server (a message PERSISTED while the `#` trigger was on). */
-export const PERSISTED_MCP_MESSAGE =
-  "query #postgres\n\n" +
-  '<mcp name="postgres">' +
-  '\nThe user has explicitly named the MCP server "postgres" for this' +
-  '\nrequest. Connect to it via the mcp tool (mcp({ connect: "postgres" }))' +
-  "\nand use its tools. (Server summary: npx -y x-mcp.)" +
-  "\n</mcp>";
 
 /**
  * Seed a live session (fresh transcript) in the sessions store.

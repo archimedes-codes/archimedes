@@ -91,7 +91,6 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
     defaultProvider: "auto",
     proxy: "",
   },
-  mcpMentionsEnabled: false,
   sessionNamingEnabled: true,
   sessionNamingModel: null,
   sessionNamingReasoning: null,

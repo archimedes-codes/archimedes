@@ -99,7 +99,6 @@ vi.mock("./lib/tauri", async () => {
     // values are what the hook degrades to anyway, so the composer renders
     // exactly as it did before.
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi.fn().mockResolvedValue({
       entries: [],
       truncated: false,
@@ -139,7 +138,6 @@ vi.mock("./lib/tauri", async () => {
         defaultProvider: "auto",
         proxy: "",
       },
-      mcpMentionsEnabled: false,
       sessionNamingEnabled: true,
       sessionNamingModel: null,
       sessionNamingReasoning: null,

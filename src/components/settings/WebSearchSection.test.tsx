@@ -57,7 +57,6 @@ const mockSettings: AppSettings = {
     defaultProvider: "auto",
     proxy: "http://proxy.test:8080",
   },
-  mcpMentionsEnabled: false,
   sessionNamingEnabled: true,
   sessionNamingModel: null,
   sessionNamingReasoning: null,

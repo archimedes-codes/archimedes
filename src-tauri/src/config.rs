@@ -479,7 +479,6 @@ mod tests {
         assert!(settings.providers.is_empty());
         assert_eq!(settings.font, FontSettings::default());
         assert!(settings.subagent_models.is_empty());
-        assert!(!settings.mcp_mentions_enabled);
         // Session naming ships ON (pi's posture) — the ONE bool whose default
         // is not `false`.
         assert!(settings.session_naming_enabled);
@@ -521,10 +520,6 @@ mod tests {
         assert!(settings.subagent_models.is_empty());
         assert_eq!(settings.spinner_style, None);
         assert_eq!(settings.palette, None);
-        // (ADR 0031 follow-up) `#` ships OFF: a file written before the
-        // setting existed must NOT silently enable the one trigger that
-        // collides with pasted text.
-        assert!(!settings.mcp_mentions_enabled);
         // Session naming is the opposite case: it ships ON, so the same
         // pre-feature file reads as ENABLED with no model/reasoning override
         // (`default = "default_true"` — see
@@ -535,43 +530,26 @@ mod tests {
     }
 
     #[test]
-    fn mcp_mentions_enabled_defaults_off_and_round_trips() {
-        // (ADR 0031 follow-up) The `#` MCP-server mention is OPT-IN: the
-        // default is `false` (`#[serde(default)]`), so a pre-feature
-        // `settings.json` — and a fresh first-run file — ship `#` OFF while
-        // `$` and `@` stay always-on. An explicit `true` survives the
-        // write/read cycle under the camelCase wire key.
-        assert!(!Settings::default().mcp_mentions_enabled);
-        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
-        assert!(!file.mcp_mentions_enabled);
-        // The explicit ON value round-trips through the JSON shape.
-        let on: Settings = serde_json::from_str(r#"{ "mcpMentionsEnabled": true }"#).unwrap();
-        assert!(on.mcp_mentions_enabled);
-        let settings = Settings {
-            mcp_mentions_enabled: true,
-            ..Settings::default()
-        };
-        let json = serde_json::to_string(&settings).unwrap();
-        assert!(
-            json.contains("\"mcpMentionsEnabled\":true"),
-            "camelCase key: {json}"
-        );
-        let back: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, settings);
-        // And through the real file (write_settings → load_settings).
+    fn a_stale_mcp_mentions_key_is_ignored_on_read_not_fatal() {
+        // The `#` MCP-mention setting was RETIRED (`#` names nothing now; the
+        // glyph belongs to Task cards). `Settings` has NO
+        // `deny_unknown_fields`, so a `settings.json` still carrying
+        // `"mcpMentionsEnabled": true` loads with the key silently IGNORED
+        // rather than failing the read — an upgrade must never wedge the app on
+        // a key the previous version wrote. Pinned here because the acceptance
+        // criterion is about a STALE FILE, which no other test can reach.
         let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{ "theme": "dark", "mcpMentionsEnabled": true }"#,
+        )
+        .unwrap();
+        let settings = load_settings(dir.path());
+        assert_eq!(settings.theme, "dark");
+        // And the stale key is not written back out.
         write_settings(dir.path(), &settings).unwrap();
         let raw = fs::read_to_string(dir.path().join("settings.json")).unwrap();
-        assert!(
-            raw.contains("\"mcpMentionsEnabled\""),
-            "camelCase key on disk: {raw}"
-        );
-        let back = load_settings(dir.path());
-        assert!(back.mcp_mentions_enabled);
-        assert_eq!(back, settings);
-        // A first-run file (no file at all) writes the defaults: `#` OFF.
-        let fresh = tempfile::tempdir().unwrap();
-        assert!(!load_settings(fresh.path()).mcp_mentions_enabled);
+        assert!(!raw.contains("mcpMentionsEnabled"), "stale key: {raw}");
     }
 
     #[test]
@@ -1441,7 +1419,6 @@ mod tests {
             // key list below rather than passing on the default.
             attention_alert_sound: "chime".to_string(),
             subagent_dead_bound_secs: 300,
-            mcp_mentions_enabled: true,
             file_policy: FilePolicy {
                 reads: AccessPolicy::Sandboxed,
                 writes: AccessPolicy::Ask,
@@ -1484,7 +1461,6 @@ mod tests {
             "\"emptyStateAnimation\"",
             "\"filePolicy\"",
             "\"web\"",
-            "\"mcpMentionsEnabled\"",
             "\"sessionNamingEnabled\"",
             "\"sessionNamingModel\"",
             "\"sessionNamingReasoning\"",

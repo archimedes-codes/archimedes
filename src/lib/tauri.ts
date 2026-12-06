@@ -116,7 +116,6 @@ export type {
   AgentPermissionRules,
   AgentToolKey,
   AgentUnsupportedReason,
-  McpServerInfo,
   ShadowedSkill,
   ShadowedAgent,
   SkillInfo,
@@ -444,7 +443,6 @@ export {
   listSkills,
   listAgentDefinitionsForSpace,
   listAgentDefinitionReports,
-  listMcpServersEffective,
   listSpaceListing,
   listCompletionEntries,
 } from "./tauri/commands/catalogs";

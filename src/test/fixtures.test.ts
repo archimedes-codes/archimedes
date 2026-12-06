@@ -94,7 +94,6 @@ const APP_SETTINGS_FIELDS = [
   "emptyStateAnimation",
   "filePolicy",
   "web",
-  "mcpMentionsEnabled",
   "sessionNamingEnabled",
   "sessionNamingModel",
   "sessionNamingReasoning",
@@ -109,18 +108,19 @@ const APP_SETTINGS_FIELDS = [
 ].sort();
 
 describe("makeSettings — the one place AppSettings is spelled", () => {
-  it("supplies all 28 required fields (runtime check — expectTypeOf never runs here)", () => {
+  it("supplies all 27 required fields (runtime check — expectTypeOf never runs here)", () => {
     const settings: AppSettings = makeSettings();
     // The compile-time claim (`makeSettings(): AppSettings`) is ALSO a runtime
     // one here: an object literal typed as `AppSettings` cannot be checked by
     // `expectTypeOf` in this repo, so the key set is compared to the real
     // field list read off `src/lib/tauri.ts`.
     expect(Object.keys(settings).sort()).toEqual(APP_SETTINGS_FIELDS);
-    // 28, not 27: `modeOrder` (Settings → Modes) is the field that moved this number.
+    // 27, not 28: the `#` MCP-mention trigger was retired (`#` now belongs to
+    // Task cards), so `mcpMentionsEnabled` left the document.
     // The number is deliberately a LITERAL and not `APP_SETTINGS_FIELDS.length`
     // — a literal is what makes adding a field a two-place edit someone notices,
     // and this assertion's whole job is to be annoying when that happens.
-    expect(Object.keys(settings)).toHaveLength(28);
+    expect(Object.keys(settings)).toHaveLength(27);
   });
 
   it("DEFAULT_SETTINGS carries the same field set (a stale literal is a compile error here)", () => {
@@ -155,7 +155,6 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     });
     expect(settings.agentOverrides).toEqual({});
     expect(settings.sessionNamingEnabled).toBe(true);
-    expect(settings.mcpMentionsEnabled).toBe(false);
     expect(settings.attentionAlertsEnabled).toBe(true);
     expect(settings.attentionAlertDelaySecs).toBe(15);
     expect(settings.attentionAlertSound).toBe("pop");

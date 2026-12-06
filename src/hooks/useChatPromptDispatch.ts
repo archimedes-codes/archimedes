@@ -15,7 +15,6 @@ import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import type {
   AgentDefinitionDto,
-  McpServerInfo,
   SkillInfo,
 } from "../lib/tauri";
 
@@ -104,12 +103,10 @@ export interface UseChatPromptDispatchArgs {
    * `attachmentsRef` reads (the move + the reconcile) — see substitution 5. */
   attachments: ChatComposerAttachment[];
   attachmentsRef: RefObject<ChatComposerAttachment[]>;
-  // The Mention catalogs + the `#` gate — `sendText` expands against THESE (the
+  // The Mention catalogs — `sendText` expands against THESE (the
   // catalog of THAT moment; ADR 0069 stores the RAW draft for exactly this).
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
-  mcpServers: McpServerInfo[];
-  mcpMentionsEnabled: boolean;
   // The `useChatAttachments` boundary — RECEIVED, never re-owned.
   moveOutForSend: (targetSessionId: string, sentIds: Set<string>) => void;
   restoreHeldForSend: (
@@ -156,8 +153,6 @@ export function useChatPromptDispatch(
     attachmentsRef,
     skills,
     agents,
-    mcpServers,
-    mcpMentionsEnabled,
     moveOutForSend,
     restoreHeldForSend,
     releaseHeldForSend,
@@ -201,7 +196,7 @@ export function useChatPromptDispatch(
     images: SendTextImages | undefined,
     onCommitted: (sentIds: Set<string>) => void,
   ): Promise<StopReason | null> => {
-    // EXPANSION: expand `$` / `@` / `#` mentions into their block forms
+    // EXPANSION: expand `$` / `@` mentions into their block forms
     // BEFORE both `addUserMessage` and `sendPrompt` (the REFINEMENT — the
     // live bubble, the persisted record, and the agent's input must all
     // carry the SAME text, so the content-based dedupe key in
@@ -212,21 +207,16 @@ export function useChatPromptDispatch(
     // unchanged `if (!text)` a "used before its declaration" error;
     // semantically it's safe — expansion maps `""`→`""`, so `!text` is
     // identical to `!rawText`).
-    // The `#` gate (see the `mcpMentionsEnabled` note above): an EMPTY MCP
-    // catalog means a `#` token matches nothing, so the text stays
-    // BYTE-IDENTICAL — the existing verbatim path, not a special case.
     //
-    // THE MASK, and why it is not cosmetic: `[image #3]` IS a `#` mention
-    // token — `MCP_MENTION_RE` is `/(^|\s)#([a-z0-9]+(?:-[a-z0-9]+)*)/g`, the
-    // `#` has its leading space and a digit is in the class. It survives today
-    // only because no catalog entry happens to be named `3`, and that is not a
-    // guarantee: the Rust picker predicate `is_mentionable_name` accepts
-    // digits (its own tests use `"0"` as a positive case), so an MCP server
-    // literally named `3` would get an `<mcp name="3">` block appended to a
-    // prompt the user never asked for. So the markers are lifted out BEFORE
-    // the expansion and put back byte-exact AFTER it: `expandMentions` sees no
-    // `#` token from a marker at all, and the marker text is stashed rather
-    // than re-derived, so the round trip is exact.
+    // THE MASK, and why it is not cosmetic — even though `#` names NOTHING today
+    // (the MCP mention was retired): `[image #3]` IS a syntactically valid `#`
+    // token, and `#` stays in the composer grammar for the Task Mention. A
+    // marker is a `#`-prefixed number sitting in the middle of a draft, so the
+    // moment `#` gains an owner, an un-masked marker is a token the user never
+    // typed. The mask therefore stays load-bearing for a DIFFERENT owner: the
+    // markers are lifted out BEFORE the expansion and put back byte-exact AFTER
+    // it, so expansion sees no `#` token from a marker at all, and the marker
+    // text is stashed rather than re-derived, so the round trip is exact.
     //
     // THE SENTINEL IS PASTABLE, and that is what the collision guard below is
     // for. `\uE000` is a Private Use Area codepoint: no keyboard produces it —
@@ -246,7 +236,7 @@ export function useChatPromptDispatch(
     // round trip could hand a marker's text to the wrong position. Such a
     // draft is pathological (nothing the composer produces writes a PUA
     // character), and the two ways out are not equal: sending the user's own
-    // text UNEXPANDED costs one send its `<mcp>` / `<skill>` blocks, while
+    // text UNEXPANDED costs one send its `<skill>` / `<agent>` blocks, while
     // continuing would CORRUPT the prompt the model reads. Degrading is the
     // safe side, so that is what this does.
     //
@@ -260,7 +250,6 @@ export function useChatPromptDispatch(
       const expanded = expandMentions(masked, {
         skills,
         agents,
-        mcpServers: mcpMentionsEnabled ? mcpServers : [],
       });
       let markIndex = 0;
       // BOUNDED on purpose, and it is not defensive noise: an unbounded

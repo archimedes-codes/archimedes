@@ -2,16 +2,18 @@ import { describe, expect, it } from "vitest";
 import { tokenizeInlineMentions } from "./inlineMentions";
 
 describe("tokenizeInlineMentions", () => {
-  it("tokenizes skills ($), agents (@), MCP servers (#), commands (/), and files", () => {
+  it("tokenizes skills ($), agents (@), plain # text, commands (/), and files", () => {
     const input =
       "Use $add-idea-to-backlog with @explore and #github on src/App.tsx and README.md";
     const segments = tokenizeInlineMentions(input);
 
     expect(segments.map((s) => s.text).join("")).toBe(input);
+    // `#github` is now PLAIN TEXT: the `#` MCP mention is retired (the glyph
+    // belongs to Task cards, which re-points it in a later task), so the
+    // tokenizer no longer carves it out as a chip.
     expect(segments.filter((s) => s.kind !== "text")).toEqual([
       { kind: "skill", text: "$add-idea-to-backlog" },
       { kind: "agent", text: "@explore" },
-      { kind: "mcp", text: "#github" },
       { kind: "file", text: "src/App.tsx" },
       { kind: "file", text: "README.md" },
     ]);

@@ -1189,7 +1189,6 @@ async function sendLaunchMessage(
       ? expandMentions(head, {
           skills: catalogs.skills,
           agents: catalogs.agents,
-          mcpServers: [],
         })
       : head,
     artifactKeys,

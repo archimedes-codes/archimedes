@@ -161,35 +161,10 @@ export default function ChatStream() {
     getAttentionFocusRequest,
   );
   /**
-   * (ADR 0031's follow-up) Whether the `#` trigger names an MCP server. The
-   * fail-safe default is OFF — `settings` is `null` until the first load
-   * lands, and `#` is the prefix that collides with pasted developer text
-   * (`#include`, `#123`), so an unknown state must behave like "off", never
-   * like "on".
-   *
-   * THE GATE IS THE CATALOG, NOT A FLAG PARAMETER. Both the picker and the
-   * send-path expansion are ALREADY catalog-gated (a token expands only if the
-   * catalog has that exact name — the load-bearing invariant of ADR 0031), so
-   * feeding the mention code an EMPTY MCP catalog switches `#` off completely
-   * with NO new code path: `expandMentions` finds no match and returns the
-   * text BYTE-IDENTICAL (its verbatim invariant), and `filtered` yields no
-   * rows, so the picker renders nothing and every keyboard branch (gated on
-   * `filtered.length > 0`) stays inert — Enter still sends, no keys are
-   * swallowed. The `$` / `@` catalogs are untouched.
-   *
-   * The DISPLAY side is deliberately NOT gated: `MessageBubble` splits the
-   * persisted text with `splitMentionBlocks`, so a message sent while the
-   * trigger was ON keeps rendering its `<mcp>` chip after the toggle goes OFF
-   * (the record is unchanged, and the content-based `mergeDedupeKey` resume
-   * merge stays byte-stable).
-   *
-   * The `useMentionCatalogs` FETCH below is NOT gated either — it is a cheap
-   * config read, and gating it would make a live toggle require a remount
-   * before the rows appear.
+   * (ADR 0031's follow-up) RETIRED with the `#` MCP mention: `#` names nothing
+   * now, so there is no setting to read and no catalog to gate. A later task
+   * re-points `#` at Task cards.
    */
-  const mcpMentionsEnabled = useSettings(
-    (s) => s.settings?.mcpMentionsEnabled ?? false,
-  );
   // The composer lock (`composerLocked`) moved to `useChatSessionDerivations` /
   // `lib/chatSessionDerivations.composerLockDerivations` (issue #135 §3 final) —
   // the whole chain and its load-bearing comment (the one-turn-at-a-time
@@ -392,9 +367,10 @@ export default function ChatStream() {
   useWindowDropBackstop();
   useAutoGrowComposer(composerRef, draft);
 
-  // --- The four-prefix picker (`$` skills / `#` MCP servers / `@` agents —
-  // the three Mentions — plus `?` File completion, ADR 0033) + the send-path
-  // expansion (which the `?` prefix never enters). ---
+  // --- The prefix picker (`$` skills / `@` agents — the two Mentions — plus
+  // `?` File completion, ADR 0033, `/` Composer commands, and `#`, which names
+  // NOTHING until a later task re-points it) + the send-path expansion (which
+  // the `?` prefix never enters). ---
   // ALL of the hooks below live in the UNCONDITIONAL top block (before the
   // `!activeSessionId` early return further down) — placing any of them after
   // the early return would change the hook count across the session/no-session
@@ -414,9 +390,8 @@ export default function ChatStream() {
   // the left pane share ONE skills fetch (same key — the skills row reuses
   // `useSkillCatalog` verbatim).
   const spacePath = useActiveSpaceCwd();
-  // The MCP catalog FETCH is deliberately NOT gated on `mcpMentionsEnabled`
-  // (a cheap config read; gating it would make a live toggle need a remount).
-  const { skills, agents, mcpServers, files } = useMentionCatalogs(spacePath);
+  // The MCP catalog FETCH is gone with the `#` MCP mention; `#` names nothing.
+  const { skills, agents, files } = useMentionCatalogs(spacePath);
   // The `$`/`#`/`@`/`?`-trigger picker state (the active token (incl. its
   // prefix) + the highlighted row). The three Mention prefixes expand into a
   // block on send; `?` is File completion and expands nothing (ADR 0033).
@@ -505,10 +480,8 @@ export default function ChatStream() {
       setPicker,
       skills,
       agents,
-      mcpServers,
       files,
       completion,
-      mcpMentionsEnabled,
     });
 
   // The live / history-only / resumable derivations and the composer's send gate
@@ -560,8 +533,6 @@ export default function ChatStream() {
     attachmentsRef,
     skills,
     agents,
-    mcpServers,
-    mcpMentionsEnabled,
     moveOutForSend,
     restoreHeldForSend,
     releaseHeldForSend,

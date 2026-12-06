@@ -75,7 +75,6 @@ const baseSettings: AppSettings = {
     defaultProvider: "auto",
     proxy: "",
   },
-  mcpMentionsEnabled: false,
   sessionNamingEnabled: true,
   sessionNamingModel: null,
   sessionNamingReasoning: null,
@@ -148,7 +147,6 @@ vi.mock("../../lib/tauri", async () => {
         defaultProvider: "auto",
         proxy: "",
       },
-      mcpMentionsEnabled: false,
       sessionNamingEnabled: true,
       sessionNamingModel: null,
       sessionNamingReasoning: null,
@@ -1073,83 +1071,13 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   });
 });
 
-// The `#` MCP-mention toggle (ADR 0031's follow-up): the trigger is OFF by
-// default because `#` collides with pasted developer text (`#include`, `#123`).
-describe("SettingsPage (the # MCP-mention toggle)", () => {
-  it("the toggle renders from the setting (off by default, on when stored)", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    const toggle = await screen.findByRole("switch", {
-      name: "Mention MCP servers with #",
-    });
-    // The loaded document has it off → the switch is off (no save happened just
-    // from opening the page).
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(saveSettings).not.toHaveBeenCalled();
-    cleanup();
-
-    vi.mocked(getSettings).mockResolvedValueOnce({
-      ...baseSettings,
-      mcpMentionsEnabled: true,
-    });
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    expect(
-      screen
-        .getByRole("switch", { name: "Mention MCP servers with #" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-  });
-
-  it("flipping the toggle saves the complete document with the flag", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    fireEvent.click(
-      await screen.findByRole("switch", {
-        name: "Mention MCP servers with #",
-      }),
-    );
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-    const saved = vi.mocked(saveSettings).mock.calls[0][0] as AppSettings;
-    // ONE save of the COMPLETE document with the new flag (the whole-document
-    // save pattern — nothing else moved).
-    expect(saved.mcpMentionsEnabled).toBe(true);
-    expect(saved.theme).toBe("dark");
-    expect(saved.providers).toHaveLength(1);
-    expect(saved.filePolicy).toEqual(baseSettings.filePolicy);
-    expect(saved.font).toEqual(baseSettings.font);
-    // The switch reflects the saved document (optimistic state = what was written).
-    expect(
-      screen
-        .getByRole("switch", { name: "Mention MCP servers with #" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-  });
-
-  it("the toggle's description states the collision honestly", async () => {
-    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
-    await loaded();
-    const toggle = await screen.findByRole("switch", {
-      name: "Mention MCP servers with #",
-    });
-    const row = toggle.closest(".border-t");
-    expect(row).toBeTruthy();
-    const text = row!.textContent ?? "";
-    // The copy names the two concrete collisions and says the default is off —
-    // a user must learn WHY without opening a doc.
-    expect(text).toContain("#include");
-    expect(text).toContain("#123");
-    expect(text).toContain("off by default");
-  });
-});
-
 // ---------------------------------------------------------------------------
 // The Mail Mode rows (the switcher toggle + the primary-mode select) are tested
 // against `GeneralSection` DIRECTLY in `GeneralSection.test.tsx` — including
 // their position among the General rows, which that component owns. Nothing
 // page-specific is left to assert here: that the page renders GeneralSection's
-// rows and routes their saves is already pinned by the `#` MCP-mention and
-// session-naming cases above. They were not put here because this file is the
+// rows and routes their saves is already pinned by the session-naming cases
+// below. They were not put here because this file is the
 // tree's largest `.tsx` and ADR 0113's ratchet prefers a per-subject sibling
 // over a growth in a baselined file.
 // ---------------------------------------------------------------------------

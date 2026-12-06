@@ -317,15 +317,6 @@ pub struct Settings {
     /// Whether to trust new Spaces by default.
     #[serde(default)]
     pub default_trust_new_spaces: bool,
-    /// Whether the composer's `#` MCP-server mention is live (ADR 0031's
-    /// follow-up). `#[serde(default)]` = `false`, so a pre-feature
-    /// `settings.json` ships `#` OFF: `#` is the one mention prefix that
-    /// collides with pasted text (`#include`, `#123`, `#hashtag` all match
-    /// the token grammar), so it is opt-in while `$` and `@` are always on.
-    /// Gates the TRIGGER only — the display side still parses a persisted
-    /// `<mcp>` block, and the MCP catalog command stays available.
-    #[serde(default)]
-    pub mcp_mentions_enabled: bool,
     /// (ADR 0030) The per-direction file-access policies. `#[serde(default)]`
     /// — a pre-feature file parses to `FilePolicy::default()` (all `Allow`),
     /// so no migration runs. NOTE: that default is WIDER than the pre-feature
@@ -607,7 +598,6 @@ impl Default for Settings {
             palette: None,
             pane_layout: Value::Object(Default::default()),
             default_trust_new_spaces: false,
-            mcp_mentions_enabled: false,
             file_policy: FilePolicy::default(),
             web: WebSettings::default(),
             default_model: None,

@@ -572,7 +572,6 @@ pub fn run() {
             // runs neither it nor any other `scripts/*.test.sh`.
             commands::search_providers::get_search_provider_keys,
             commands::search_providers::set_search_provider_key,
-            commands::mcp::list_mcp_servers_effective,
             commands::agents::list_agent_definitions_for_space,
             commands::agents::list_agent_definition_reports,
             commands::spaces::list_spaces,

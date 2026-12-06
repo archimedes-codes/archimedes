@@ -18,7 +18,6 @@ import type {
   AgentDefinitionReportDto,
   CompletionDirDto,
   ListingDto,
-  McpServerInfo,
   SkillInfo,
 } from "../types";
 
@@ -47,12 +46,6 @@ export async function listAgentDefinitionReports(
   return invoke<AgentDefinitionReportDto[]>("list_agent_definition_reports", {
     cwd: cwd ?? null,
   });
-}
-
-
-/** The effective MCP servers for a Space (`null` = user-level only). */
-export async function listMcpServersEffective(spacePath: string | null): Promise<McpServerInfo[]> {
-  return invoke<McpServerInfo[]>("list_mcp_servers_effective", { cwd: spacePath ?? null });
 }
 
 

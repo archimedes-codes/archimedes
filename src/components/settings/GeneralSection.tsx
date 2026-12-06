@@ -53,7 +53,7 @@ const ALERT_SOUNDS: { value: string; label: string }[] = [
   { value: "alert", label: "Alert" },
 ];
 
-/** The General section: the MCP mention toggle / session naming / attention alerts / tools. */
+/** The General section: session naming / attention alerts / tools. */
 export default function GeneralSection({
   settings,
   models,
@@ -67,24 +67,6 @@ export default function GeneralSection({
   return (
     <div className="space-y-3">
     <SettingsGroupCard>
-      {/* The `#` MCP-mention trigger (ADR 0031's follow-up). OFF by default,
-          and the copy says WHY: `#` is the one prefix that collides with the
-          text a coding user pastes, so an accidental mention is the failure
-          mode here rather than a missing feature. It gates the TRIGGER only —
-          a message already sent with a `#` mention keeps rendering its chip. */}
-      <SettingsRow
-        label="Mention MCP servers with #"
-        description="Type # to name an MCP server in a message. # collides with pasted text such as #include or an issue number #123, so it is off by default: an accidental mention can fire whenever a server shares such a name. The $ and @ mentions are always on."
-        control={
-          <Switch
-            checked={settings.mcpMentionsEnabled}
-            aria-label="Mention MCP servers with #"
-            onCheckedChange={(checked) =>
-              onSave({ mcpMentionsEnabled: checked })
-            }
-          />
-        }
-      />
       {/* Session naming (the port of pi's `/archimedes` naming controls):
           the master switch, then the model the title request uses. The
           copy carries the once-only rule — naming NEVER overwrites a name

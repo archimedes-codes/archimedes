@@ -146,10 +146,12 @@ describe("the catalog cache has one owner", () => {
 
   it("useMentionCatalogs keeps its own catalogs on the hook it now imports", () => {
     // The extraction must not fork the machinery in favour of its birthplace:
-    // the agents/mcp rows still go through the shared call.
+    // the agents row still goes through the shared call. The count is ONE, not
+    // two — the `#` MCP row was the second, and retiring the `#` MCP mention
+    // took it with it. A drop to zero is what this pin exists to catch.
     const code = codeOnly(sourceOf("./useMentionCatalogs.ts"));
     const calls = code.match(/useCatalogRow\(/g) ?? [];
-    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(calls.length).toBeGreaterThanOrEqual(1);
     // And the definition moved out, so the file no longer holds a second copy.
     expect(code).not.toContain("function useCatalogRow");
     expect(code).not.toContain("function useCatalogPayload");

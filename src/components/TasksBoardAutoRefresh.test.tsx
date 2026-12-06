@@ -97,7 +97,6 @@ vi.mock("../lib/tauri", async () => {
     setSessionConfigOption: vi.fn(),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi
       .fn()
       .mockResolvedValue({ entries: [], truncated: false }),
