@@ -703,6 +703,185 @@ describe("useChat", () => {
     expect(useChat.getState().loading).toBe(false);
   });
 
+  it("a failed resume never rolls the selection back onto a DEAD chat", async () => {
+    // THE ROLLBACK'S TARGET. `previousSessionId` is read from `activeSessionId`,
+    // and a click WRITES that field before its own resume resolves — so when A is
+    // clicked and then B is clicked, B's rollback target is A: the id a PREVIOUS
+    // click claimed, whose resume may itself be about to fail. Here both fail.
+    // Restoring A would leave the composer pointed at a chat with no Worker, and
+    // worse, the `activeSessionId === sessionId` early return in `resumeSession`
+    // would then make A impossible to re-open — the person is stuck on a dead chat.
+    //
+    // So the rollback needs a usable target, and `null` is the usable answer: the
+    // surface renders its no-session state, the composer mints a fresh chat on the
+    // first prompt, and A — no longer selected — can be clicked again.
+    mockList.mockResolvedValue([]);
+    const slowA = deferred<tauri.SessionInfo>();
+    const slowB = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation((id: string) =>
+      id === "chat_a"
+        ? slowA.promise.then(() => {
+            throw { kind: "command", message: "A would not spawn" };
+          })
+        : slowB.promise.then(() => {
+            throw { kind: "command", message: "B would not spawn" };
+          }),
+    );
+    mockLoadHistory.mockImplementation((id: string) =>
+      Promise.resolve(emptyPage(id)),
+    );
+
+    const failingA = useChat.getState().resumeSession("chat_a");
+    const failingB = useChat.getState().resumeSession("chat_b");
+    // B claimed the selection, and B's rollback target is therefore A.
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+
+    // A fails first. Its own rollback is suppressed by the token (B is newer), so
+    // the selection is still B — but A is now KNOWN DEAD.
+    slowA.resolve(makeSessionInfo("chat_a"));
+    await failingA;
+    expect(useChat.getState().activeSessionId).toBe("chat_b");
+
+    // Then B fails, and its rollback target — A — is that dead chat.
+    slowB.resolve(makeSessionInfo("chat_b"));
+    await failingB;
+
+    // THE PIN: not `chat_a`. A has no Worker, so it is not a selection.
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().error).toContain("B would not spawn");
+    expect(useChat.getState().loading).toBe(false);
+
+    // AND A is still reachable. With the rollback aimed at A, this second click
+    // hits the `activeSessionId === sessionId` early return and issues no resume
+    // at all — the dead chat cannot even be reopened to try again.
+    mockResume.mockImplementation((id: string) =>
+      Promise.resolve(makeSessionInfo(id)),
+    );
+    await useChat.getState().resumeSession("chat_a");
+    expect(mockResume).toHaveBeenLastCalledWith("chat_a");
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+  });
+
+  it("a failed resume does not resurrect the chat New chat dismissed", async () => {
+    // THE ROLLBACK'S AUTHORITY. `New chat` clears `activeSessionId`, and that is
+    // a NEWER selection event than the resume still in flight — but clearing the
+    // field by hand leaves the resume's token newest, so the failed resume still
+    // believes it owns the selection and restores the chat the person just
+    // dismissed. The next message then goes to the old conversation instead of
+    // starting a new one. `clearActiveSession` is the verb that says "this
+    // selection supersedes anything in flight", and it says it by bumping the
+    // token.
+    mockList.mockResolvedValue([]);
+    const spawn = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation(() =>
+      spawn.promise.then(() => {
+        throw { kind: "command", message: "worker would not spawn" };
+      }),
+    );
+    mockLoadHistory.mockImplementation((id: string) =>
+      Promise.resolve(emptyPage(id)),
+    );
+
+    // The person was on a chat, then clicked a cold rail row.
+    useChat.setState({ activeSessionId: "chat_home" });
+    const failing = useChat.getState().resumeSession("chat_cold");
+    expect(useChat.getState().activeSessionId).toBe("chat_cold");
+
+    // `New chat` while that resume is in flight.
+    useChat.getState().clearActiveSession();
+    expect(useChat.getState().activeSessionId).toBeNull();
+
+    spawn.resolve(makeSessionInfo("chat_cold"));
+    await failing;
+
+    // THE PIN: the dismissed chat stays dismissed — the surface stays on its
+    // no-session state, which is what the person asked for.
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().error).toContain("worker would not spawn");
+    expect(useChat.getState().loading).toBe(false);
+  });
+
+  it("a chat whose resume failed becomes a valid rollback target again once it resumes", async () => {
+    // THE RELEASE ARM of `failedResumeIds`. A failed attempt blacklists an id as a
+    // rollback target, and a LATER resume that spawns its Worker has to lift that
+    // blacklist — otherwise the set only ever grows (it is closure state
+    // `resetStores()` cannot clear, so a one-way set would leak across a whole test
+    // file) and a chat that is demonstrably alive again is refused as a target
+    // forever, silently degrading every rollback to `null`.
+    mockList.mockResolvedValue([]);
+    mockLoadHistory.mockImplementation((id: string) =>
+      Promise.resolve(emptyPage(id)),
+    );
+
+    // First attempt at A fails: A is now known-dead.
+    mockResume.mockRejectedValueOnce({ kind: "command", message: "A down" });
+    await useChat.getState().resumeSession("chat_a");
+    expect(useChat.getState().activeSessionId).toBeNull();
+
+    // A retry of A succeeds: A has a Worker again, so it is usable.
+    mockResume.mockResolvedValueOnce(makeSessionInfo("chat_a"));
+    await useChat.getState().resumeSession("chat_a");
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+
+    // Now a cold click on B, whose resume fails. B's rollback target is A — and A
+    // is ALIVE this time, so the rollback must land on it rather than on `null`.
+    mockResume.mockRejectedValueOnce({ kind: "command", message: "B down" });
+    await useChat.getState().resumeSession("chat_b");
+
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+    expect(useChat.getState().loading).toBe(false);
+  });
+
+  it("clearActiveSession clears the selection WITHOUT forgetting the attached registry", async () => {
+    // The verb's own contract, stated where the verb lives. It clears the
+    // SELECTION and takes the in-flight rollbacks' authority (the token bump); it
+    // does NOT touch `attachedSessionIds`, because leaving a chat does not close
+    // its Worker and a later click back into it must still be refused (the
+    // double-attach the registry exists to prevent).
+    useChat.setState({
+      activeSessionId: "chat_live",
+      attachedSessionIds: ["chat_live"],
+    });
+
+    useChat.getState().clearActiveSession();
+
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().attachedSessionIds).toEqual(["chat_live"]);
+  });
+
+  it("a failed resume does not undo the fresh chat startSession selected", async () => {
+    // THE SAME AUTHORITY HOLE, ON THE OTHER WRITER OF `activeSessionId`.
+    // `startSession` selects a brand-new chat, and a selection made AFTER a resume
+    // was clicked is the newer fact — so it must invalidate that resume's rollback
+    // exactly the way a rail click does (`resumeSession` bumps the token on entry;
+    // `clearActiveSession` bumps it too). Without the bump in `startSession`, a
+    // resume that fails afterwards writes `previousSessionId` over the fresh chat
+    // and the person is off the chat they are typing into.
+    mockList.mockResolvedValue([]);
+    const spawn = deferred<tauri.SessionInfo>();
+    mockResume.mockImplementation(() =>
+      spawn.promise.then(() => {
+        throw { kind: "command", message: "no Worker for the old chat" };
+      }),
+    );
+    mockLoadHistory.mockImplementation((id: string) =>
+      Promise.resolve(emptyPage(id)),
+    );
+    mockStart.mockResolvedValue(makeSessionInfo("chat_fresh"));
+
+    const failing = useChat.getState().resumeSession("chat_cold");
+    expect(useChat.getState().activeSessionId).toBe("chat_cold");
+
+    await useChat.getState().startSession();
+    expect(useChat.getState().activeSessionId).toBe("chat_fresh");
+
+    spawn.resolve(makeSessionInfo("chat_cold"));
+    await failing;
+
+    // THE PIN: the fresh chat survives the older resume's failure.
+    expect(useChat.getState().activeSessionId).toBe("chat_fresh");
+  });
+
   it("a double-click on a cold rail row spawns ONE Worker", async () => {
     // THE GUARD THAT THE UP-FRONT CLAIM ADDS. Both anti-double-attach guards read
     // state that the cold path writes only at the END: `activeSessionId` and

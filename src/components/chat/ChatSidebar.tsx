@@ -43,6 +43,7 @@ export default function ChatSidebar() {
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sessions = useChat((s) => s.sessions);
   const resumeSession = useChat((s) => s.resumeSession);
+  const clearActiveSession = useChat((s) => s.clearActiveSession);
 
   const rows = newestFirst(sessions);
 
@@ -55,12 +56,17 @@ export default function ChatSidebar() {
     // only steps back to it. `ChatSidebar.test.tsx` pins that no session is
     // started here by replacing the store action with a spy.
     //
-    // `setState` rather than a store action because the Chat surface has no
-    // "close the session" verb to own: the state field is one `string | null` and
-    // a `clearActiveSession()` on the interface would be a one-line wrapper around
-    // it. `TasksBoard.tsx:269` is the precedent for a component writing a store
-    // field directly.
-    useChat.setState({ activeSessionId: null });
+    // THE STORE VERB IS LOAD-BEARING, not a tidy wrapper. A chat clicked a moment
+    // ago may still be opening, and a resume that FAILS restores the chat that was
+    // selected before it — for as long as it still owns the newest `resumeToken`.
+    // A bare `useChat.setState({ activeSessionId: null })` cleared the field but
+    // left that ownership intact, so a resume failing after this click wrote the
+    // dismissed chat straight back and the next message went to the old
+    // conversation. `clearActiveSession` takes the newer token, which is what
+    // invalidates those in-flight rollbacks; the earlier "a store action would just
+    // be a one-line wrapper around a `string | null`" reasoning was simply wrong,
+    // because the wrapper owns closure state this component cannot reach.
+    clearActiveSession();
   };
 
   return (

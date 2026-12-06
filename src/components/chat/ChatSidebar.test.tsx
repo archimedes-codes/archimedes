@@ -113,6 +113,31 @@ describe("ChatSidebar", () => {
     expect(startSession).not.toHaveBeenCalled();
   });
 
+  it("New chat goes through the store's clearActiveSession verb", () => {
+    // THE WIRING, pinned so nobody "simplifies" it back to a bare `setState`.
+    // Clearing `activeSessionId` by hand leaves the resume token alone, and the
+    // token is what a resume still in flight consults before rolling the selection
+    // back — so a hand-written clear lets a resume that fails AFTER this click put
+    // the dismissed chat straight back on screen. Only the store can bump its own
+    // closure token, so the rail must call the verb. `store/chat.test.ts` pins the
+    // consequence; this pins that the rail actually uses it.
+    const clearActiveSession = vi.fn();
+    useChat.setState({
+      activeSessionId: "chat_live",
+      sessions: [record("chat_live", "Live")],
+      clearActiveSession,
+    });
+
+    render(<ChatSidebar />);
+    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+
+    expect(clearActiveSession).toHaveBeenCalledTimes(1);
+    // The spy replaced the verb, so the field it would have cleared is untouched
+    // — the assertion below is what proves the click dispatched the VERB rather
+    // than writing the field itself.
+    expect(useChat.getState().activeSessionId).toBe("chat_live");
+  });
+
   it("New chat keeps the LEFT chat attached, so clicking back into it issues no resume", () => {
     // Leaving a chat does not close its Worker — the rail has no close verb and
     // neither has the store — so the id stays ATTACHED. If the click cleared the

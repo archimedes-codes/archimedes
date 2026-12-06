@@ -100,6 +100,20 @@ export interface ChatState {
   loadSessions: () => Promise<void>;
   startSession: () => Promise<string | null>;
   resumeSession: (sessionId: string) => Promise<void>;
+  /** Step the surface back to its no-session state — this is what "New chat" does.
+   *
+   *  BUMPING `resumeToken` IS THE POINT of this verb, and it is why the field
+   *  cannot be cleared with a bare `useChat.setState({ activeSessionId: null })`
+   *  from a component. A resume clicked a moment ago is still in flight, and its
+   *  failure arm restores `previousSessionId` for as long as it still believes it
+   *  owns the selection; clearing only the state field leaves that belief intact,
+   *  so the failed resume re-selects the very chat the person just dismissed and
+   *  their next message goes to the old conversation. Taking a newer token is what
+   *  retires those in-flight rollbacks — so this is a load-bearing verb, not a
+   *  one-line wrapper around a `string | null`. It deliberately does NOT touch
+   *  `attachedSessionIds`: leaving a chat does not close its Worker, and a later
+   *  click back into it must still be refused. */
+  clearActiveSession: () => void;
   sendPrompt: (text: string) => Promise<void>;
   /** Interrupt the ACTIVE chat's in-flight turn (`cancel_session`).
    *
@@ -149,6 +163,17 @@ export const useChat = create<ChatState>((set, get) => {
    *  write is keyed by its own id, so it is correct data for its own key and
    *  concurrent reads commute — it simply no longer wins the selection.
    *
+   *  THE TOKEN IS ALSO THE ROLLBACK'S AUTHORITY, and that is what makes every
+   *  writer of `activeSessionId` responsible for bumping it. A failed resume may
+   *  restore its `previousSessionId` only while nothing newer has selected
+   *  something; "something newer" is a rail click (`resumeSession` bumps on entry),
+   *  a fresh chat (`startSession` bumps when it selects), and a `New chat`
+   *  (`clearActiveSession` bumps). A component that cleared the field with a bare
+   *  `setState` instead would leave an in-flight rollback believing it still owns
+   *  the selection, and it would then re-select the chat the person just
+   *  dismissed — the rollback's TARGET can be right and its AUTHORITY wrong, which
+   *  is why the bump lives behind a verb and not inside a component.
+   *
    *  A closure `let` for the same reasons as `startInFlight`: a counter is
    *  transient bookkeeping, not anything a component renders. */
   let resumeToken = 0;
@@ -159,6 +184,30 @@ export const useChat = create<ChatState>((set, get) => {
    *  targets a chat whose Worker is not up yet. Counted, so the lock lifts only
    *  when the LAST one settles. */
   let resumesInFlight = 0;
+
+  /** THE CHATS WHOSE LAST RESUME ATTEMPT FAILED — the rollback's TARGET filter.
+   *
+   *  `previousSessionId` is read from `activeSessionId`, and a click WRITES that
+   *  field before its own resume resolves. So clicking cold A and then cold B
+   *  hands B a rollback target of A: an id a PREVIOUS click claimed but whose own
+   *  resume may also fail. Restoring it would put the composer on a chat with no
+   *  Worker, and because A is then the SELECTED id, the `activeSessionId ===
+   *  sessionId` early return makes A impossible to re-click — a dead chat the
+   *  person cannot even reopen. An id in this set is therefore never a valid
+   *  rollback target, and the fallback is `null`: the surface's own no-session
+   *  state, whose composer mints a fresh chat on the first prompt, and which
+   *  leaves every rail row clickable again.
+   *
+   *  A closure `Set` for the same reason as `resumeToken` and `resumesInFlight`:
+   *  `resetStores()` walks the store's data fields and cannot reach a `let`, so a
+   *  bookkeeping value that must not survive as STATE would be a lie there. It is
+   *  released on the evidence that matters: an id LEAVES the set on any successful
+   *  resume, because a resume that spawned its Worker proves the chat is alive
+   *  again. It is deliberately NOT cleared when a retry starts — while a retry is
+   *  in flight the chat is still unproven, and a rollback that guesses `null` is
+   *  always safe (the surface falls back to its no-session state) where a rollback
+   *  that guesses a dead chat is the defect this set exists to remove. */
+  const failedResumeIds = new Set<string>();
 
   /** Take the tenant-wide loading lock for one resume and return its release.
    *
@@ -236,6 +285,14 @@ export const useChat = create<ChatState>((set, get) => {
           // The Worker is now live on this id, so the id is ATTACHED — not merely
           // selected. Without this, "New chat" and then clicking the fresh row
           // would resume it a second time onto its own running Worker.
+          //
+          // THE TOKEN GOES UP WITH THE SELECTION. A fresh chat is a selection like
+          // any other, so it supersedes any resume still in flight — and a resume
+          // that then fails must not write its `previousSessionId` back over the
+          // chat the person is now typing into. Bumped HERE, at the write, and not
+          // when `startSession` was entered: a start that FAILS selected nothing,
+          // and an in-flight resume's rollback must stay valid in that case.
+          resumeToken += 1;
           set({ activeSessionId: info.sessionId });
           markAttached(info.sessionId);
           // Same reason as in `resumeSession`: the tenant's own `SessionInfo.cwd`
@@ -444,6 +501,11 @@ export const useChat = create<ChatState>((set, get) => {
           },
         }));
         markAttached(sessionId);
+        // This chat just spawned a Worker, so it is ALIVE and a later rollback may
+        // legitimately land on it again. The release is what keeps the set from
+        // growing across a session (and across a test file): an id is only ever
+        // read as a rollback target, and a stale entry would deny a live chat.
+        failedResumeIds.delete(sessionId);
         // The re-spawn cleared the condition, so the flag goes with it — the
         // mirror of what `sessions.ts`'s own `resumeSession` does inside its
         // multi-field `set`. This is load-bearing and not tidiness: the STALLED
@@ -455,6 +517,9 @@ export const useChat = create<ChatState>((set, get) => {
         }
       } catch (err) {
         setError(describeIpcError(err));
+        // THIS CHAT IS DEAD — its Worker never spawned, so it is not something a
+        // later rollback may select. See `failedResumeIds`.
+        failedResumeIds.add(sessionId);
         // ROLL THE CLAIM BACK — this is the price of claiming the selection
         // before the round trip. The pane is already showing `sessionId`, so a
         // resume that failed must not leave the person typing into a chat whose
@@ -465,8 +530,22 @@ export const useChat = create<ChatState>((set, get) => {
         // in flight, restoring `previousSessionId` would silently undo the chat
         // the person chose most recently — which is the defect this commit exists
         // to remove, reintroduced through the failure arm.
+        //
+        // AND THE TARGET MUST ITSELF BE USABLE. `previousSessionId` was read from
+        // `activeSessionId`, which a click writes BEFORE its own resume resolves,
+        // so after two cold clicks B's target is A — an id whose own resume may
+        // also be about to fail. Restoring it would select a chat with no Worker
+        // and then make it un-clickable (the `activeSessionId === sessionId` early
+        // return), so a chat known to have failed this round is never a target and
+        // the fallback is `null`: the surface's no-session state, whose composer
+        // mints a fresh chat, and which leaves every rail row clickable again.
         if (token === resumeToken) {
-          set({ activeSessionId: previousSessionId });
+          set({
+            activeSessionId:
+              previousSessionId && !failedResumeIds.has(previousSessionId)
+                ? previousSessionId
+                : null,
+          });
         }
       } finally {
         // The counted release, NOT `setLoading(false)`: an unconditional clear
@@ -550,6 +629,15 @@ export const useChat = create<ChatState>((set, get) => {
       } catch (err) {
         setError(describeIpcError(err));
       }
+    },
+
+    clearActiveSession: () => {
+      // THE NEWER SELECTION, not just the cleared field. Taking a fresh token is
+      // what retires every rollback still in flight (see the `resumeToken` block),
+      // which is the only reason a resume that fails after this click cannot put
+      // the dismissed chat back. `attachedSessionIds` is untouched on purpose.
+      resumeToken += 1;
+      set({ activeSessionId: null });
     },
 
     clearError: () => setError(null),
