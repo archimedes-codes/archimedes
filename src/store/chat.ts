@@ -63,6 +63,32 @@ export interface ChatState {
    *  forget these ids, or walking back into a chat becomes the one path that
    *  double-attaches a Worker onto a session nobody closed. */
   attachedSessionIds: readonly string[];
+  /** The Chat tenant's own workspace directory — `<app_data_dir>/chat-workspace/`.
+   *
+   *  ONE VALUE FOR THE WHOLE TENANT, and that is a consequence of the design
+   *  rather than a shortcut: every Chat Session shares one canonical `cwd` (ADR
+   *  0135 D1 — there is no per-chat folder), so the directory a transcript's
+   *  relative paths resolve against is a tenant fact, not a per-session one. It
+   *  is therefore captured once from the first `SessionInfo.cwd` this store ever
+   *  receives and reused for every chat, including one whose transcript has since
+   *  been released.
+   *
+   *  WHY IT IS STORED AT ALL: `App.tsx` mounts one `SpaceCwdProvider` around the
+   *  whole content ternary, and its value is the SELECTED CODING session's folder.
+   *  The reused transcript components (`OpenAnchor`, `ToolCallCard`) read that
+   *  context to resolve a relative path, so without an override a relative link in
+   *  a Chat transcript opens a same-named file in whatever coding project was last
+   *  touched — the wrong file, in a folder this Session was never given. Chat
+   *  overrides the provider with this value. `null` until the first session
+   *  resolves, and `null` is the SAFE value: `crate::open` refuses a relative path
+   *  with no cwd (`relative-without-cwd`) rather than guessing.
+   *
+   *  What it does NOT do is confine. `crate::open`'s join is `PathBuf::join`,
+   *  explicitly "NOT canonicalised and NOT checked against the _Boundary_"
+   *  (`src-tauri/src/open.rs`), so a relative path carrying `..` escapes whichever
+   *  base it is given. Setting the correct base makes the accidental resolution
+   *  correct; it is not a sandbox, and no doc here should call it one. */
+  workspaceDir: string | null;
   sessions: ChatSessionRecord[];
   resumedHistory: Record<string, Message[]>;
   loading: boolean;
@@ -116,9 +142,22 @@ export const useChat = create<ChatState>((set, get) => {
         : { attachedSessionIds: [...state.attachedSessionIds, sessionId] },
     );
 
+  /** Record the tenant's workspace directory from a `SessionInfo`.
+   *
+   *  Called on BOTH tenant entry points, because either can be the first one this
+   *  mount runs: `startSession` for a new chat, `resumeSession` for one reached
+   *  from the rail. Guarded so a no-op write costs no re-render — every Chat
+   *  Session shares this one directory, so after the first call the value is
+   *  always already right. */
+  const rememberWorkspace = (cwd: string | undefined | null) => {
+    if (!cwd) return;
+    set((state) => (state.workspaceDir === cwd ? {} : { workspaceDir: cwd }));
+  };
+
   return {
     activeSessionId: null,
     attachedSessionIds: [],
+    workspaceDir: null,
     sessions: [],
     resumedHistory: {},
     loading: false,
@@ -150,6 +189,10 @@ export const useChat = create<ChatState>((set, get) => {
           // would resume it a second time onto its own running Worker.
           set({ activeSessionId: info.sessionId });
           markAttached(info.sessionId);
+          // Same reason as in `resumeSession`: the tenant's own `SessionInfo.cwd`
+          // is the only trustworthy spelling of the folder this transcript's
+          // relative paths belong to.
+          rememberWorkspace(info.cwd);
           // The refresh is best-effort: the session EXISTS once the command
           // resolved, so a failed re-read must not throw the fresh id away.
           const sessions = await chatListSessions().catch(
@@ -212,13 +255,73 @@ export const useChat = create<ChatState>((set, get) => {
         // `session-stalled` listener fills BY ID (ADR 0025), so it answers for a
         // tenant id even though that id is in none of the three SESSION lists.
         if (useSessions.getState().stalled[sessionId] === undefined) {
+          // The Worker is already running for this id, so this is a SWITCH. But
+          // the transcript may NOT be, and that is the case this branch used to
+          // get wrong: ADR 0073's `releaseUnseenTranscripts` runs on a Space
+          // switch and on `openSession`, and its keep-set is `sessions` ∪ in-flight
+          // ∪ subagents — a set a Chat id is in by design (D5). So walking to
+          // Spaces, opening a coding Session, and coming back DELETES
+          // `useSessions.messages[sessionId]`, and this branch used to assume it
+          // was still there and just swap the id, painting an empty transcript
+          // over a chat that had one.
+          //
+          // Which half is gone depends on how the chat was reached, and the two
+          // halves are not symmetric:
+          //
+          //  • a chat STARTED in this mount has NO `resumedHistory` page at all —
+          //    every message it has ever produced is a live frame in
+          //    `useSessions.messages`. A release therefore blanks it completely.
+          //    This is the severe case, and it is what the re-read below fixes.
+          //  • a chat RESUMED from the rail keeps its whole page in
+          //    `resumedHistory` (the resume reads `load_history` with NO limit, so
+          //    `messages_page`'s unbounded arm returns every row), so a release
+          //    costs only the live frames streamed SINCE that resume.
+          //
+          // So the test is "is the durable page missing?" and NOT "is the live arm
+          // missing?". A missing live arm alone is the ordinary state of a chat
+          // nobody has prompted yet, and re-reading on that would put a
+          // `load_history` round trip on every click of an idle rail row. The
+          // partial loss in the second case is real and is recorded on the
+          // tenant-eviction card rather than papered over here: the cure is an
+          // eviction that knows about tenant ids, not a re-read on every switch.
+          const liveGone =
+            useSessions.getState().messages[sessionId] === undefined;
+          const pageGone = get().resumedHistory[sessionId] === undefined;
+          // "Has this chat ever completed a turn?" `stopReasons[sessionId]` is
+          // written by `turnCompleted` on EVERY settle and is NOT one of the arms
+          // `releaseUnseenTranscripts` deletes (it removes `messages` and `history`
+          // only), so it survives the eviction and is the only durable evidence
+          // left that there was anything to lose. Without it the condition would
+          // fire on every click of a brand-new or idle chat -- a `load_history`
+          // round trip per rail click, for a transcript that was always empty.
+          const hadContent =
+            useSessions.getState().stopReasons[sessionId] !== undefined;
+          if (liveGone && pageGone && hadContent) {
+            // Re-read the transcript WITHOUT touching the Worker — no
+            // `chat_resume_session`, so no second `attach` on a live id. On
+            // failure fall through to the plain switch: an empty transcript is
+            // worse than before, but a stuck `error` line on a chat you are merely
+            // browsing is worse than that, and the switch itself must not fail.
+            try {
+              const page = await loadHistory(sessionId);
+              const hydrated = page.rows.flatMap((row) => rowToMessages(row));
+              set((state) => ({
+                activeSessionId: sessionId,
+                resumedHistory: {
+                  ...state.resumedHistory,
+                  [sessionId]: hydrated,
+                },
+              }));
+              return;
+            } catch {
+              /* fall through to the switch */
+            }
+          }
           // The Worker is already running for this id, so this is a SWITCH and
-          // nothing else: no `chat_resume_session` (that is the double-attach) and
-          // no `loadHistory` either — the transcript is already in
-          // `useSessions.messages[sessionId]`, filled by `App`'s view-independent
-          // `listenSessionUpdate`, and the resumed page from the first attach is
-          // still in `resumedHistory[sessionId]`. Re-reading it would only risk
-          // replacing a longer live transcript with the older page.
+          // nothing else: no `chat_resume_session` (that is the double-attach).
+          // When the transcript IS still here we deliberately do not re-read it —
+          // the merged view is already correct, and a re-read would replace a
+          // longer live transcript with the older page.
           set({ activeSessionId: sessionId });
           return;
         }
@@ -228,7 +331,12 @@ export const useChat = create<ChatState>((set, get) => {
       setError(null);
       setLoading(true);
       try {
-        await chatResumeSession(sessionId);
+        const info = await chatResumeSession(sessionId);
+        // The tenant's own folder, for the transcript's relative paths. Read from
+        // the command's own `SessionInfo.cwd` rather than reconstructed on the
+        // frontend — the tenant is the only thing that knows where it put this
+        // workspace, and `chat_workspace.rs` owns both of its spellings.
+        rememberWorkspace(info.cwd);
         const page = await loadHistory(sessionId);
         const hydrated = page.rows.flatMap((row) => rowToMessages(row));
         set((state) => ({

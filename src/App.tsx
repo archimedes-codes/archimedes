@@ -852,7 +852,16 @@ function App() {
             parent_cwd`, so the active Space is the right value for its
             transcript too. Without a provider `useSpaceCwd()` is `null` and
             `external_open` refuses a relative path — the safe direction, but a
-            dead surface. */}
+            dead surface.
+
+            ONE SURFACE DELIBERATELY OVERRIDES THIS: `ChatWorkspace` nests its own
+            `SpaceCwdProvider` with the Chat tenant's `chat-workspace/` folder. A
+            Chat Session runs in neither the selected Space nor any Space at all
+            (ADR 0135 D1 — one tenant-wide folder, no Space registration), so the
+            value provided here is the wrong base for its transcript's relative
+            paths, and shadowing it is the fix. This provider stays outside the
+            ternary for the subagent reasons above; the override belongs to the
+            surface that knows its own folder. */}
         <SpaceCwdProvider cwd={spaceCwd}>
           {onboardingOpen ? (
             <OnboardingFlow onFinish={() => setView("workspace")} />

@@ -27,7 +27,11 @@ vi.mock("../lib/tauri", async () => {
 
 import * as tauri from "../lib/tauri";
 import { useChat } from "./chat";
-import { useSessions } from "./sessions";
+// `releaseUnseenTranscripts` is imported rather than simulated: it is ADR 0073's
+// eviction, its keep-set is the whole reason this case exists, and a hand-written
+// `delete messages[id]` would let the test drift from what production actually
+// removes (it also drops `history[id]` and salvages the recency stamp).
+import { releaseUnseenTranscripts, useSessions } from "./sessions";
 
 const mockStart = vi.mocked(tauri.chatStartSession);
 const mockResume = vi.mocked(tauri.chatResumeSession);
@@ -59,6 +63,25 @@ function makeRecord(
 /** An empty transcript page, for the cases that only care about the CALLS. */
 function emptyPage(_sessionId: string): tauri.HistoryPage {
   return { rows: [], hasMore: false, todos: null };
+}
+
+/** One stored `user` row, for the case that needs a transcript that SURVIVES a
+ *  release. `hydrateRow` needs `payloadJson` to carry a string `text` or the row
+ *  hydrates to nothing, so this builds a row the real reducer will accept rather
+ *  than a plausible-looking fake. */
+function userRow(
+  sessionId: string,
+  id: number,
+  text: string,
+): tauri.MessageRow {
+  return {
+    id,
+    sessionId,
+    kind: "user",
+    messageKey: null,
+    payloadJson: JSON.stringify({ text }),
+    createdAt: 1000,
+  };
 }
 
 describe("useChat", () => {
@@ -312,6 +335,113 @@ describe("useChat", () => {
     await useChat.getState().resumeSession("chat_b");
     await useChat.getState().resumeSession("chat_a");
     expect(mockResume).toHaveBeenCalledTimes(3);
+  });
+
+  it("re-reads a transcript that ADR 0073's eviction released, WITHOUT a second attach", async () => {
+    // THE COST OF THE REGISTRY THAT ITS OWN COMMENT DID NOT FORESEE. The switch
+    // branch used to skip `loadHistory` on the reasoning that "the transcript is
+    // already in `useSessions.messages[id]`". It is not always, and the thing that
+    // removes it is `releaseUnseenTranscripts` -- ADR 0073's renderer-side
+    // eviction, called on a Space switch and on `openSession`. Its keep-set is
+    // `sessions` + in-flight + subagents, and a Chat id is in NONE of those by
+    // design. So: have a chat, walk to Spaces, open a coding Session, come back --
+    // and the transcript is gone, while this store still believes the chat is
+    // attached and used to just swap the id. The person sees an empty chat.
+    //
+    // The severe case is a chat STARTED in this mount: it has no `resumedHistory`
+    // page at all, so every message it ever produced was a live frame in
+    // `useSessions.messages`, and a release blanks it completely.
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_started"));
+    mockList.mockResolvedValueOnce([makeRecord("chat_started")]);
+    mockLoadHistory.mockResolvedValueOnce({
+      rows: [userRow("chat_started", 1, "the first prompt")],
+      hasMore: false,
+      todos: null,
+    });
+
+    await useChat.getState().startSession();
+    expect(useChat.getState().attachedSessionIds).toContain("chat_started");
+
+    // The transcript exists in the live arm only -- no resumed page. The turn then
+    // settles through the PRODUCTION path, which is what records that this chat
+    // has content at all (the third term of `resumeSession`'s reload condition).
+    useSessions.setState((st) => ({
+      messages: {
+        ...st.messages,
+        chat_started: [{ kind: "user", text: "the first prompt", at: 1000 }],
+      },
+    }));
+    useSessions.getState().turnCompleted("chat_started", "end_turn");
+    expect(useChat.getState().resumedHistory["chat_started"]).toBeUndefined();
+
+    // THE EVICTION, run by its real function, not by a hand-written delete: this
+    // is the exact call `openSession` makes, and writing the `delete` by hand here
+    // would let the test drift from what production does.
+    releaseUnseenTranscripts("some_coding_session");
+    expect(useSessions.getState().messages["chat_started"]).toBeUndefined();
+
+    // "New chat", then click the row again.
+    useChat.setState({ activeSessionId: null });
+    await useChat.getState().resumeSession("chat_started");
+
+    // THE TRANSCRIPT COMES BACK, and it comes back WITHOUT a Worker: `loadHistory`
+    // is the only command, `chatResumeSession` is never called, so nothing can
+    // `attach` a second Worker onto a live session.
+    expect(mockResume).not.toHaveBeenCalled();
+    expect(mockLoadHistory).toHaveBeenCalledTimes(1);
+    expect(mockLoadHistory).toHaveBeenCalledWith("chat_started");
+    const page = useChat.getState().resumedHistory["chat_started"];
+    expect(page).toBeDefined();
+    expect(page?.some((m) => m.kind === "user")).toBe(true);
+    expect(useChat.getState().activeSessionId).toBe("chat_started");
+    expect(useChat.getState().error).toBeNull();
+  });
+
+  it("does NOT re-read a transcript that is still there (no round trip per click)", async () => {
+    // The other half of the boundary, and the reason the condition is "is the
+    // DURABLE PAGE missing" rather than "is the live arm missing". A chat nobody
+    // has prompted yet has no live arm as an ordinary thing, so re-reading on a
+    // missing live arm alone would put a `load_history` round trip on every click
+    // of an idle rail row.
+    mockResume
+      .mockResolvedValueOnce(makeSessionInfo("chat_a"))
+      .mockResolvedValueOnce(makeSessionInfo("chat_b"));
+    mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
+
+    await useChat.getState().resumeSession("chat_a");
+    await useChat.getState().resumeSession("chat_b");
+    // A's live arm is absent (nothing was ever sent) but its resumed PAGE is here.
+    expect(useChat.getState().resumedHistory["chat_a"]).toBeDefined();
+
+    await useChat.getState().resumeSession("chat_a");
+
+    // Two resumes, two history reads -- the switch added NEITHER.
+    expect(mockResume).toHaveBeenCalledTimes(2);
+    expect(mockLoadHistory).toHaveBeenCalledTimes(2);
+    expect(useChat.getState().activeSessionId).toBe("chat_a");
+  });
+
+  it("captures the tenant's workspace dir from BOTH entry points", async () => {
+    // `App` mounts ONE `SpaceCwdProvider` around the whole content ternary, fed
+    // from the selected CODING session, and the transcript components reused here
+    // read that context to resolve a relative path. So Chat has to carry its own
+    // base, and it reads it from the tenant's own `SessionInfo.cwd` -- the
+    // frontend never passes a cwd to these commands, so this is the only place the
+    // real spelling is available.
+    expect(useChat.getState().workspaceDir).toBeNull();
+
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_a"));
+    mockList.mockResolvedValueOnce([]);
+    await useChat.getState().startSession();
+    expect(useChat.getState().workspaceDir).toBe("/app-data/chat-workspace");
+
+    // The resume arm too: either can be the first call this mount makes, and a
+    // rail-first session would otherwise leave the base null for the whole visit.
+    resetStores();
+    mockResume.mockResolvedValueOnce(makeSessionInfo("chat_b"));
+    mockLoadHistory.mockImplementation(async (id: string) => emptyPage(id));
+    await useChat.getState().resumeSession("chat_b");
+    expect(useChat.getState().workspaceDir).toBe("/app-data/chat-workspace");
   });
 
   it("two prompts fired before the start resolves share ONE new chat", async () => {

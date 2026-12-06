@@ -15,6 +15,7 @@ import { isInteractivePause, useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
 import { useSessions } from "../../store/sessions";
 import { IpcErrorLine } from "../IpcErrorLine";
+import { SpaceCwdProvider } from "../SpaceCwd";
 import ChatComposer from "./ChatComposer";
 import ChatSidebar from "./ChatSidebar";
 import MessageList from "./MessageList";
@@ -56,6 +57,18 @@ const NO_MESSAGES: Message[] = [];
  */
 export default function ChatWorkspace() {
   const activeSessionId = useChat((s) => s.activeSessionId);
+  // THIS SURFACE'S OWN FOLDER, and why it has to be overridden here rather than
+  // inherited. `App` mounts ONE `SpaceCwdProvider` around the whole content
+  // ternary, fed from the SELECTED CODING session — so the value this component
+  // would inherit is the last coding project's folder, not this Session's. The
+  // transcript components reused here (`OpenAnchor`, `ToolCallCard`) read that
+  // context to resolve a relative path, so an inherited value opens a same-named
+  // file in the wrong project. Nesting a provider with an explicit value shadows
+  // `App`'s for everything below, and `null` before the first session resolves is
+  // the SAFE value: `crate::open` refuses a relative path with no cwd rather than
+  // guessing. NOT a sandbox — the Rust join is not canonicalised and is not
+  // boundary-checked, so a `..` escapes whichever base it is given.
+  const workspaceDir = useChat((s) => s.workspaceDir);
   const isLoadingHistory = useChat((s) => s.loading);
   const error = useChat((s) => s.error);
   const loadSessions = useChat((s) => s.loadSessions);
@@ -164,74 +177,81 @@ export default function ChatWorkspace() {
     // `MailSessionSidecar.tsx` ships — one island holding its own header/rail,
     // transcript and `bg-composer` composer) sitting on the `bg-frame` root `App`
     // paints. The rail is divided from the transcript by a border, not by a plane.
-    <main
-      data-testid="chat-workspace"
-      className="m-1 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl bg-chat"
-    >
-      <ChatSidebar />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeSessionId === null ? (
-          // STATE 1 — nobody has chatted yet (or "New chat" was just clicked).
-          //
-          // `MessageList` CANNOT render here: `MessageListProps.activeSessionId` is
-          // a non-null `string`, so the only way to mount it would be a placeholder
-          // id — and a fake id would put transcript chunks into
-          // `useSessions.messages["…"]` for a session that does not exist. Instead
-          // the column shows the empty prompt and the composer stays ENABLED: its
-          // submit calls `useChat.getState().sendPrompt(text)`, which starts a
-          // session when there is none, so the FIRST PROMPT is what mints it. That
-          // is this card's `done-when` path and `ChatWorkspace.test.tsx` pins it.
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
-            <p className="text-ui-base text-foreground-subtle">
-              Ask the agent anything — your first message starts the chat.
-            </p>
-            <IpcErrorLine error={error} className="mt-2" />
-          </div>
-        ) : (
-          <>
-            {/* STATES 2 and 3 share one call: `isLoadingHistory` is the store's own
-                resume flag, so while `loadHistory` is in flight `MessageList`
-                renders its loading placeholder instead of the empty-state film, and
-                no WebGL canvas boots just to be torn down a frame later. */}
-            <MessageList
-              units={units}
-              messageCount={messages.length}
-              activeSessionId={activeSessionId}
-              inTurn={inTurn}
-              askRequests={askRequests}
-              prompts={prompts}
-              stackedAskRequests={stacked}
-              childGates={childGates}
-              hasPendingRequest={hasPendingRequest}
-              workingOrInTurn={workingOrInTurn}
-              agentState={agentState}
-              turnDiffs={turnDiffs}
-              stopReason={stopReason}
-              hasMore={hasMore}
-              loadingMore={loadingMore}
-              isLoadingHistory={isLoadingHistory}
-              generation={generation}
-              onStartReached={handleStartReached}
-              // `emptyStateAnimation` is OMITTED, deliberately: its documented
-              // default is `"off"`, which is what a plain chat transcript wants (no
-              // WebGL film, no scene chunk). `ChatStream` threads the settings value
-              // because a coding session's empty column is the film's home surface;
-              // Chat has no such setting and reading the store here would construct
-              // the real film in every test that renders an empty transcript.
-              //
-              // `focusRequest` is OMITTED too, and omitting is safe: it is the
-              // Attention-alert click-to-scroll signal, `MessageList`'s effect
-              // no-ops on its `null` default, and Chat sessions are not in the
-              // Attention snapshot's vocabulary (the alert navigates through
-              // `openSession`, which belongs to the coding surface).
-            />
-            {error ? (
-              <IpcErrorLine error={error} className="mb-2 px-3" />
-            ) : null}
-          </>
-        )}
-        <ChatComposer />
-      </div>
-    </main>
+    // The Chat transcript's OWN folder, shadowing the `SpaceCwdProvider` that
+    // `App` mounts around the whole content ternary. Its value is the selected
+    // CODING session's folder, which is the wrong base for a Chat path -- see
+    // `workspaceDir` in `store/chat.ts` for why, and for why `null` (before the
+    // first session resolves) is the safe value rather than a guessed one.
+    <SpaceCwdProvider cwd={workspaceDir}>
+      <main
+        data-testid="chat-workspace"
+        className="m-1 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl bg-chat"
+      >
+        <ChatSidebar />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {activeSessionId === null ? (
+            // STATE 1 — nobody has chatted yet (or "New chat" was just clicked).
+            //
+            // `MessageList` CANNOT render here: `MessageListProps.activeSessionId` is
+            // a non-null `string`, so the only way to mount it would be a placeholder
+            // id — and a fake id would put transcript chunks into
+            // `useSessions.messages["…"]` for a session that does not exist. Instead
+            // the column shows the empty prompt and the composer stays ENABLED: its
+            // submit calls `useChat.getState().sendPrompt(text)`, which starts a
+            // session when there is none, so the FIRST PROMPT is what mints it. That
+            // is this card's `done-when` path and `ChatWorkspace.test.tsx` pins it.
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
+              <p className="text-ui-base text-foreground-subtle">
+                Ask the agent anything — your first message starts the chat.
+              </p>
+              <IpcErrorLine error={error} className="mt-2" />
+            </div>
+          ) : (
+            <>
+              {/* STATES 2 and 3 share one call: `isLoadingHistory` is the store's own
+                  resume flag, so while `loadHistory` is in flight `MessageList`
+                  renders its loading placeholder instead of the empty-state film, and
+                  no WebGL canvas boots just to be torn down a frame later. */}
+              <MessageList
+                units={units}
+                messageCount={messages.length}
+                activeSessionId={activeSessionId}
+                inTurn={inTurn}
+                askRequests={askRequests}
+                prompts={prompts}
+                stackedAskRequests={stacked}
+                childGates={childGates}
+                hasPendingRequest={hasPendingRequest}
+                workingOrInTurn={workingOrInTurn}
+                agentState={agentState}
+                turnDiffs={turnDiffs}
+                stopReason={stopReason}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
+                isLoadingHistory={isLoadingHistory}
+                generation={generation}
+                onStartReached={handleStartReached}
+                // `emptyStateAnimation` is OMITTED, deliberately: its documented
+                // default is `"off"`, which is what a plain chat transcript wants (no
+                // WebGL film, no scene chunk). `ChatStream` threads the settings value
+                // because a coding session's empty column is the film's home surface;
+                // Chat has no such setting and reading the store here would construct
+                // the real film in every test that renders an empty transcript.
+                //
+                // `focusRequest` is OMITTED too, and omitting is safe: it is the
+                // Attention-alert click-to-scroll signal, `MessageList`'s effect
+                // no-ops on its `null` default, and Chat sessions are not in the
+                // Attention snapshot's vocabulary (the alert navigates through
+                // `openSession`, which belongs to the coding surface).
+              />
+              {error ? (
+                <IpcErrorLine error={error} className="mb-2 px-3" />
+              ) : null}
+            </>
+          )}
+          <ChatComposer />
+        </div>
+      </main>
+    </SpaceCwdProvider>
   );
 }

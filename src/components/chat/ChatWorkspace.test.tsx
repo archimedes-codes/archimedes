@@ -22,6 +22,10 @@ vi.mock("../../lib/tauri", async () => {
     // call instead of reaching a real `invoke`; it does NOT move the mocker
     // census, which counts FILES that mock the barrel, not names inside a factory.
     cancelSession: vi.fn(),
+    // The transcript's link/tool-card open. The cwd case below reads the cwd this
+    // is called WITH, which is the whole point of the `SpaceCwdProvider` this
+    // surface nests -- and the real one would `invoke` Tauri in jsdom.
+    externalOpen: vi.fn(),
   };
 });
 
@@ -30,6 +34,7 @@ import type { Message } from "../../lib/sessionTypes";
 import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
 import { resetStores } from "../../test/resetStores";
+import { SpaceCwdProvider } from "../SpaceCwd";
 import ChatWorkspace from "./ChatWorkspace";
 
 const mockStart = vi.mocked(tauri.chatStartSession);
@@ -171,6 +176,64 @@ describe("ChatWorkspace", () => {
     expect(screen.getByText("What is a monad?")).toBeTruthy();
     expect(screen.getByText("A monoid in the category of endofunctors.")).toBeTruthy();
     expect(screen.getByText("And a functor, specifically.")).toBeTruthy();
+  });
+
+  it("resolves a transcript's relative link against the CHAT folder, not the inherited coding folder", async () => {
+    // THE INHERITED BASE IS THE WRONG ONE. `App` mounts ONE `SpaceCwdProvider`
+    // around the whole content ternary and feeds it the SELECTED CODING session's
+    // folder, so a Chat transcript rendered under it without an override would
+    // resolve `notes.md` against whatever coding project was last touched -- and
+    // open a same-named file there. This test wraps the surface in a provider
+    // carrying a coding path, exactly as `App` does, and asserts the click lands
+    // on the TENANT's folder: the nested provider has to shadow the outer one.
+    seedResumed("chat_1", [
+      {
+        kind: "agent-text",
+        messageId: "m_link",
+        text: "see [the notes](notes.md) for detail",
+        at: 101,
+      },
+    ]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace" });
+
+    render(
+      <SpaceCwdProvider cwd="/home/u/coding-project">
+        <ChatWorkspace />
+      </SpaceCwdProvider>,
+    );
+    await flushMicrotasks();
+
+    const link = screen.getByRole("link", { name: "the notes" });
+    fireEvent.click(link);
+
+    // The tenant's folder, NOT "/home/u/coding-project".
+    expect(tauri.externalOpen).toHaveBeenCalledWith("notes.md", "/app-data/chat-workspace");
+  });
+
+  it("passes a null cwd for a transcript link until the tenant dir is known", async () => {
+    // `null` is the SAFE value, not a bug: `crate::open` refuses a relative path
+    // with no base (`relative-without-cwd`) rather than inventing one, so a chat
+    // whose `SessionInfo` has not arrived yet cannot open the wrong file.
+    seedResumed("chat_1", [
+      {
+        kind: "agent-text",
+        messageId: "m_link2",
+        text: "see [the notes](notes.md) for detail",
+        at: 101,
+      },
+    ]);
+    expect(useChat.getState().workspaceDir).toBeNull();
+
+    render(
+      <SpaceCwdProvider cwd="/home/u/coding-project">
+        <ChatWorkspace />
+      </SpaceCwdProvider>,
+    );
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole("link", { name: "the notes" }));
+
+    expect(tauri.externalOpen).toHaveBeenCalledWith("notes.md", null);
   });
 
   it("renders no space-tabs — Chat is its own surface, not the Spaces workspace", async () => {
