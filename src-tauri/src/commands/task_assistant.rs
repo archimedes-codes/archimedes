@@ -98,6 +98,14 @@ mod tests {
         }
     }
 
+    /// The lifecycle plus the filter parity, across ALL THREE narrowed tenants this
+    /// fixture can reach: the Task Assistant sidecar it owns and a Chat Session
+    /// started through the same managed `SessionManager`.
+    ///
+    /// WHY THE SURVIVING SET IS PINNED TO EXACTLY ONE ROW: `assert_eq!(listed_ids,
+    /// recency_ids)` compares two sets, and two EMPTY sets are equal — a filter that
+    /// hid everything would satisfy it. The `len() == 1` arm is what gives the
+    /// equality its content: the coding row survives, the tenant rows do not.
     #[tokio::test]
     async fn task_assistant_lifecycle_and_recency_filtering_parity() {
         let dir = TempDir::new().expect("tempdir");
@@ -106,6 +114,10 @@ mod tests {
 
         let mut sm = SessionManager::new(dir.path().to_path_buf());
         sm.attach_db(db.clone());
+        // The Chat tenant's parent dir (ADR 0135): `chat-workspace/` is joined onto
+        // it by the tenant, so this fixture hands over the parent — the same value
+        // `lib.rs` passes to `with_chat_workspace`.
+        sm.attach_chat_workspace(dir.path().to_path_buf());
         sm.set_catalog(ModelCatalog {
             models: vec![Model {
                 id: "m1".into(),
@@ -153,6 +165,12 @@ mod tests {
         assert_eq!(listed_ta[0].session_id, assistant.session_id);
 
         // Equal-key-set parity between list_sessions(true) and session_recency_rows_filtered.
+        // The Chat Session is started AFTER this first snapshot so the same three
+        // ids — coding, Task Assistant, Chat — are what the two reads below compare.
+        let chat = crate::commands::chat::chat_start_session_inner(&sm, &sink)
+            .await
+            .expect("a Chat session starts in the fixture's chat workspace");
+
         let listed_ids: HashSet<String> = sm
             .list_sessions(true)
             .await
@@ -161,7 +179,7 @@ mod tests {
             .map(|s| s.session_id)
             .collect();
         let recency_ids: HashSet<String> =
-            session_recency_rows_filtered(&db, &HashSet::new(), None)
+            session_recency_rows_filtered(&db, None, sm.chat_workspace_cwd_keys().as_deref())
                 .unwrap()
                 .into_iter()
                 .map(|r| r.session_id)
@@ -169,6 +187,15 @@ mod tests {
         assert_eq!(listed_ids, recency_ids);
         assert!(listed_ids.contains(&coding.session_id));
         assert!(!listed_ids.contains(&assistant.session_id));
+        assert!(!listed_ids.contains(&chat.session_id));
+        assert_eq!(
+            listed_ids.len(),
+            1,
+            "the surviving set is exactly the coding row — the equality above is also \
+             true of two empty sets, so this is the arm that makes it mean anything: \
+             {listed_ids:?}"
+        );
+        let _ = sm.close_session(&chat.session_id).await;
 
         sm.close_session(&assistant.session_id).await.unwrap();
         let resumed = task_assistant_resume_session_inner(&sm, &sink, &assistant.session_id)

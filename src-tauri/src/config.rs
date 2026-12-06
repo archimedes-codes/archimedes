@@ -1358,7 +1358,21 @@ mod tests {
 
     #[test]
     fn settings_round_trip_with_the_new_fields() {
+        // THE ADDITIVE `chat_enabled` IS NAMED HERE because this literal is
+        // EXHAUSTIVE — no `..Settings::default()` base (see the comment on
+        // `subagent_models` below: a struct-update base is not available here) —
+        // so a new `Settings` field cannot be added to the crate without a line
+        // in this file. That is the ratchet consequence the field's own doc
+        // comment does not see from `config/settings_types.rs`.
+        //
+        // It is `false`, NOT the `true` default, on purpose: the exhaustive
+        // literal exists to prove every field survives the wire, and a field
+        // seeded with its own default proves nothing about being serialized.
+        // `chat_enabled_ships_on_so_a_pre_feature_file_has_the_chat_segment` and
+        // `chat_enabled_round_trips_in_camel_case` in
+        // `config/settings_types.rs` are the defaulting / camelCase pins.
         let settings = Settings {
+            chat_enabled: false,
             theme: "system".to_string(),
             palette: Some("dracula".to_string()),
             pane_layout: serde_json::json!({ "chatWidth": 480 }),

@@ -1138,6 +1138,34 @@ CREATE TABLE IF NOT EXISTS task_assistant_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_task_assistant_sessions_space
     ON task_assistant_sessions(space_path, created_at DESC);
+-- The Chat Client Mode's marker table (the third narrowed session tenant).
+--
+-- The Task Assistant shape, not Mail's: it lives in THIS database with the SAME
+-- cascade clause, so a Chat marker cannot outlive its Session, cannot drift from
+-- it, and needs no hand-written cleanup verb. (`mail_sidecar` lives beside the
+-- mailbox for the reason ADR 0132 gives — it is Mail's database, not this one —
+-- and that is exactly the drift this table exists to avoid for the new tenant.)
+--
+-- NO `space_path`, and that is the difference from `task_assistant_sessions`
+-- rather than an omission: a Task Assistant session runs IN the Space, so the
+-- Space is what lists it. A Chat session runs in its OWN private directory, so it
+-- belongs to no Space and the exclusion is carried by the tenant filter
+-- (`tenant_filter.rs`) — the marker table answers only "is this Session a Chat
+-- session", never "whose".
+--
+-- `created_at` and NOT `last_active_at`: the list is ordered by when the Chat
+-- session began, and `record_chat_session` deliberately does not move an existing
+-- row (see that method) so a resume cannot reorder the user's list.
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);
+-- The pair order is the read's ORDER BY, spelled as an index so the list read is
+-- an index scan and not a sort. `session_id` is the tie-break the PRIMARY KEY
+-- already makes unique, and `idx_task_assistant_sessions_space` above sets the
+-- precedent for carrying it. Like that one, an INDEX gets NO `gate` entry.
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_created
+    ON chat_sessions(created_at DESC, session_id DESC);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1248,6 +1276,11 @@ mod archive;
 mod artifacts;
 mod auto_guards;
 mod board;
+// The Chat Client Mode's marker rows (the third narrowed session tenant) are their
+// own subject: the table, its idempotent record verb, and the id set the tenant
+// filter reads. Shape copied from `task_assistant` — same database, same cascade —
+// and it carries NO `space_path` for the reason that file's header states.
+mod chat_sessions;
 // The edge GRAPH question (forward reachability) is its own subject: it reads the
 // `stages` rows the `stages` sibling writes but answers a traversal question none
 // of those verbs ask, and its only caller is `tasks.rs`'s `move_task`.
@@ -1274,10 +1307,41 @@ mod spaces;
 mod stages;
 mod task_assistant;
 mod tasks;
+// The narrowed-tenant session exclusion is its OWN subject, not a third copy in
+// each of the two surfaces that need it: the two shipped tenants hand-copied a
+// `retain` block into `list_sessions` and into `session_recency_rows_filtered`, the
+// two must agree ("the contract", `db/sessions.rs`), and a third tenant copied it a
+// third time. This child is the mechanism both sites call.
+mod tenant_filter;
 mod workflow_runs;
 
 pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
 pub use task_assistant::TaskAssistantSessionRecord;
+
+// The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP
+// widening (`pub use` here, then the name in `storage/mod.rs`'s `pub use db::{…}`)
+// is what makes it nameable at all: `mod db;` is PRIVATE in `storage/mod.rs`, so a
+// `pub` item in a private sibling is unreachable past `storage/` without both lines
+// — and a `pub` item that IS reachable is exported from the lib crate, which is why
+// `dead_code` cannot fire on it and why no `allow(dead_code)` belongs here. Its
+// first non-test caller is Task 5.
+pub use chat_sessions::ChatSessionRecord;
+
+// The narrowed-tenant exclusion mechanism's three verbs, widened for the same
+// mechanical reason as the record above. `Db::chat_session_ids`,
+// `Db::task_assistant_session_ids` and `Db::mail_sidecar_session_ids` are inherent
+// methods on the already-re-exported `Db` and need no line; these three are free
+// functions in a private sibling, so without BOTH hops the two call sites
+// (`agent/session/mod.rs::list_sessions` and
+// `commands/history.rs::session_recency_rows_filtered`) cannot spell them — and
+// until Task 7 wires them they have no non-test caller, which is exactly the case
+// a missing second hop would turn into a `dead_code` error under CI's `-D
+// warnings`. `cwd_matches` stays behind this module: it is `pub(crate)`, it is
+// reached through the two filters that call it, and a `pub use` of a `pub(crate)`
+// item would widen an internal helper into crate API for no consumer.
+pub use tenant_filter::{
+    apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, fold_cwd_exclusions, TenantFilter,
+};
 
 // `Db::open`'s gates and one-time backfills run these data steps.
 use migrations::{

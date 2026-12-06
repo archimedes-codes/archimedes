@@ -208,6 +208,11 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
             // half-logs). A separate field from `crash_log_dir` on purpose — the
             // two share a VALUE, not a MEANING.
             .with_diagnostics_dir(app_data_dir.clone())
+            // The Chat tenant's workspace parent (ADR 0135): the SAME
+            // `app_data_dir` again — `chat-workspace/` is joined onto it by
+            // `agent/session/chat_workspace.rs`. This is a third USE of the one
+            // value `setup()` resolved, never a second `dirs::data_dir()` call.
+            .with_chat_workspace(app_data_dir.clone())
             .with_subagent_manager(Arc::new(SubagentSessionManager::new()))
             .with_mail_service(mail_service.clone())
             .with_dead_bound_secs(
@@ -695,6 +700,17 @@ pub fn run() {
             commands::task_assistant::task_assistant_start_session,
             commands::task_assistant::task_assistant_resume_session,
             commands::task_assistant::task_assistant_list_sessions,
+            // (ADR 0135) The third narrowed session tenant: the Chat Client Mode's
+            // own two session commands plus its marker-row list. Same managed
+            // `Arc<dyn EventSink>` + `Arc<SessionManager>` pair as the Task
+            // Assistant above (`start_chat_session` takes NO path — the tenant owns
+            // its cwd), and `chat_list_sessions` takes `Arc<Db>` alone. All three
+            // land in THIS commit together with their `src/lib/tauri/commands/
+            // chat.ts` wrappers, because `scripts/check-commands.sh` reddens either
+            // half alone.
+            commands::chat::chat_start_session,
+            commands::chat::chat_resume_session,
+            commands::chat::chat_list_sessions,
             commands::skills::list_skills,
             commands::skill_remotes::list_skill_remotes,
             commands::skill_remotes::install_skill_remote,

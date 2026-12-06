@@ -66,6 +66,7 @@ const mockSettings: AppSettings = {
   attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
 };
 
 describe("WebSearchSection", () => {

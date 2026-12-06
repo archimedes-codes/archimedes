@@ -250,15 +250,20 @@ mod tests {
         let mail_db = Arc::new(MailDb::open(&dir.path().join("mail.db")).unwrap());
         let store = Arc::new(FileSecretStore::new(dir.path().join("auth.json")));
         let blobs = dir.path().join("mail-blobs");
-        let ws = dir.path().join("mail-workspace");
+        let mail_workspace = dir.path().join("mail-workspace");
+        // The Chat tenant's parent dir (ADR 0135). `chat-workspace/` is joined onto
+        // it by the tenant and created by its START path, so this fixture hands over
+        // the parent and nothing else — the same value `lib.rs` passes to
+        // `with_chat_workspace`, which is the same `app_data_dir` it passes here.
+        let app_data_dir = dir.path().to_path_buf();
         std::fs::create_dir_all(&blobs).unwrap();
-        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&mail_workspace).unwrap();
         let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
         let mail = Arc::new(MailService::with_components(
             mail_db,
             store,
             blobs,
-            ws,
+            mail_workspace,
             sink.clone(),
             reqwest::Client::new(),
         ));
@@ -336,6 +341,9 @@ mod tests {
         sm.set_sink(sink.clone());
         sm.set_provider_factory(move |_m| Box::new(StaticJsonProvider(reply.clone())));
         sm.attach_mail_service(mail.clone());
+        // The Chat tenant's second marker (its private workspace), so this fixture
+        // can start a Chat Session and the filter has something to hide it with.
+        sm.attach_chat_workspace(app_data_dir);
         let sm = Arc::new(sm);
         let wm = {
             let m = sm.clone();
@@ -383,6 +391,12 @@ mod tests {
         assert_eq!(listed_mail[0].kind, "mail_sidecar");
 
         // Equal-key-set parity between list_sessions(true) and session_recency_rows_filtered.
+        // Both narrowed tenants are in play: Mail (started above) and Chat, so the
+        // equality is asserted against a list with TWO tenant-owned rows removed and
+        // one coding row left — not against two empty sets agreeing with each other.
+        let chat_sess = crate::commands::chat::chat_start_session_inner(&sm, &sink)
+            .await
+            .expect("a Chat session starts in the fixture's chat workspace");
         let listed_ids: HashSet<String> = sm
             .list_sessions(true)
             .await
@@ -390,16 +404,26 @@ mod tests {
             .into_iter()
             .map(|s| s.session_id)
             .collect();
-        let excluded = mail.mail_sidecar_session_ids().unwrap();
-        let recency_ids: HashSet<String> =
-            session_recency_rows_filtered(&db, &excluded, Some(mail.as_ref()))
-                .unwrap()
-                .into_iter()
-                .map(|r| r.session_id)
-                .collect();
+        let recency_ids: HashSet<String> = session_recency_rows_filtered(
+            &db,
+            Some(mail.as_ref()),
+            sm.chat_workspace_cwd_keys().as_deref(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
         assert_eq!(listed_ids, recency_ids);
         assert!(listed_ids.contains(&coding.session_id));
         assert!(!listed_ids.contains(&mail_sess.session_id));
+        assert!(!listed_ids.contains(&chat_sess.session_id));
+        assert_eq!(
+            listed_ids.len(),
+            1,
+            "the surviving set is exactly the coding row — a parity check whose two \
+             sets are both EMPTY proves nothing: {listed_ids:?}"
+        );
+        let _ = sm.close_session(&chat_sess.session_id).await;
 
         sm.close_session(&mail_sess.session_id).await.unwrap();
         let resumed = mail_resume_session_inner(&sm, &sink, &mail_sess.session_id)

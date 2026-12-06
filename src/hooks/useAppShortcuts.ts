@@ -85,6 +85,9 @@ export function useAppShortcuts(): void {
           useAppMode.getState().toggleMailSidecar();
         }
       }
+      // NO `else`: Chat claims NO chord here, on purpose. ⌘N would start a CODING
+      // session (the mode's whole point is that it is not one) and ⌘O would open the
+      // Open Space dialog for a mode that owns no **Space**.
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

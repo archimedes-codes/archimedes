@@ -81,6 +81,7 @@ function settingsFixture(overrides: Partial<AppSettings> = {}): AppSettings {
     attentionAlertSound: "pop",
     mailModeEnabled: true,
     primaryMode: "spaces",
+    chatEnabled: true,
     ...overrides,
   };
 }
@@ -186,6 +187,7 @@ describe("loadAndApplySettings", () => {
       attentionAlertSound: "pop",
       mailModeEnabled: true,
       primaryMode: "spaces",
+      chatEnabled: true,
     });
     stubMatchMedia(true); // OS is dark → "system" resolves to default-dark
     const settings = await loadAndApplySettings();

@@ -321,6 +321,18 @@ const TAURI_PUBLIC_API = [
   "attentionDisarm",
   "authMcpServer",
   "cancelSession",
+  // (ADR 0135) The Chat Client Mode — the third narrowed session tenant. The three
+  // command wrappers are RUNTIME values and enter BOTH lists; the one TYPE name they
+  // traffic in, `ChatSessionRecord`, is TYPE-ONLY and lives HERE alone (the
+  // `AccessRule`/`AccessDirection` precedent, and the `TaskAssistantSessionRecord`
+  // whose shape it mirrors). They land in the SAME commit as their
+  // `generate_handler!` entries and their `src/lib/tauri.ts` re-export lines, because
+  // `scripts/check-commands.sh` reddens a registration with no wrapper and a wrapper
+  // with no registration — and it has no allowlist arm in either direction.
+  "ChatSessionRecord",
+  "chatStartSession",
+  "chatResumeSession",
+  "chatListSessions",
   "CloseReasonStr",
   "closeSession",
   "compactSession",
@@ -711,6 +723,13 @@ const TAURI_RUNTIME_API = [
   "attentionDisarm",
   "authMcpServer",
   "cancelSession",
+  // (ADR 0135) The Chat Client Mode's three session wrappers — all three are RUNTIME
+  // values, so all three enter here alongside `TAURI_PUBLIC_API`, in the same commit
+  // as their `generate_handler!` entries (the gate reddens either half alone). The
+  // TYPE they answer with, `ChatSessionRecord`, stays in `TAURI_PUBLIC_API` alone.
+  "chatStartSession",
+  "chatResumeSession",
+  "chatListSessions",
   "closeSession",
   "compactSession",
   // (Task board, ADR 0090) The board wrappers. The SIX companion type names
@@ -1488,20 +1507,72 @@ describe("the scanner actually reads the tree", () => {
     // is TYPE-ONLY and enters `TAURI_PUBLIC_API` alone), and `lib/alertSound.ts` is
     // deliberately NOT a barrel export (the `attentionFocusSignal.ts` precedent), so
     // it adds no name to either list. NO mocker is REMOVED.
+    // (ADR 0135 — the Chat Client Mode's IPC surface) This commit lands the three
+    // `chat_*` commands, their three wrappers and their `generate_handler!` entries,
+    // and it adds NO test file at all: the wrappers' tests ARE the two pinned API
+    // lists above plus `scripts/check-commands.sh`, so the census stays 96 and the
+    // `vi.importActual` half stays 95. Both API lists DO move — the three wrappers are
+    // RUNTIME values and enter both, while the one wire type, `ChatSessionRecord`, is
+    // TYPE-ONLY and enters `TAURI_PUBLIC_API` alone.
+    // 96 -> 98 for the Chat surface (the store and the workspace), TWO new mockers:
+    // `src/store/chat.test.ts` and `src/components/chat/ChatWorkspace.test.tsx`. Each
+    // needs the seam for its own reason and neither can borrow the other's mock
+    // across a module boundary. The store's whole subject is WHICH wrapper is called
+    // with WHAT (`chat_start_session` takes no argument at all, and the optimistic
+    // `sendPrompt` must be observable while the command is STILL in flight), which is
+    // an assertion about a call and needs a spy rather than a real `invoke`. The
+    // workspace mounts the real surface over the real stores, so an un-mocked
+    // `chat_list_sessions` rejects in jsdom and writes its sentence into the store's
+    // `error` cell that the render then paints — the noisy-green shape the seam exists
+    // to refuse. BOTH spread `vi.importActual`, so the spread half moves 95 -> 97 and
+    // the one wholesale replacement is STILL `hooks/useWindowMaximized.test.ts`.
+    // The feature's THIRD new test file, `src/components/chat/ChatSidebar.test.tsx`,
+    // is NOT a mocker: the rail reads its list from `useChat` and dispatches two store
+    // actions, so every case is a store/prop assertion and the actions are replaced
+    // with `vi.fn()`s on the store instead — the shape `MailSessionSidecar.test.tsx`
+    // uses for the same kind of component, and the same reading
+    // `workflowEdgeWrite.test.ts` and `TaskCardReady.test.tsx` carry above. The
+    // barrel's OWN surface is UNCHANGED by this commit: the surface adds no IPC
+    // wrapper and no wire type, it consumes the three `chat_*` wrappers Task 3 landed,
+    // so both pinned API lists below are untouched.
+    // 98 -> 99 (2026-12-05, "feat: mount the Chat mode in App") for
+    // `src/App.chat.test.tsx`, ONE new mocker: the file that pins `App`'s three
+    // `mode === "chat"` arms. It needs the seam for the reason every `App*.test.tsx`
+    // mocker does — its factory spreads `vi.importActual`, so a boot fetch or `listen*`
+    // left un-mocked reaches the real `invoke`, and the boot `Promise.all` rejection is
+    // swallowed by `App`'s own `.catch`, which reddens EVERY case in the file looking
+    // unrelated (the trap that file's header records, and the reason its factory is
+    // `App.mail.test.tsx`'s wholesale rather than a narrowed list). Its three `chat_*`
+    // wrappers are the only additions to that list: `ChatWorkspace`'s mount effect calls
+    // `chat_list_sessions`, and an un-mocked one rejects and paints its sentence over
+    // the surface under test. It SPREADS `vi.importActual`. NO mocker is REMOVED.
     //
-    // WHY THIS READS 98/97 AND NEITHER BRANCH'S 97/96 IS A TYPO: `main` (PR #249)
-    // and ADR 0133 each added exactly ONE mocker, independently, off the same
-    // 96/95 base, and each wrote its own clause saying so. Both prose clauses above
-    // are kept because each is the record of a different file's reason to exist.
-    // Taking either branch's 97 would be a green build pinning a FALSE count — the
-    // failure mode this pin exists to catch. 96 + 1 + 1 = 98 mockers, 95 + 1 + 1 =
-    // 97 of them spreading `importActual`.
-    expect(mockers).toHaveLength(98);
+    // ---- merge with `main` (PRs #249 and #250), resolved at the merge ----
+    // The clause block above this line and the one below it were written
+    // INDEPENDENTLY off the same 96/95 base. `main`'s reasons "96 + 1 + 1 = 98",
+    // which counted ONE mocker from this branch; this branch actually added THREE,
+    // so that arithmetic is wrong here even though its reasoning was sound when
+    // written. Taking either side's number would pin a false count — the exact
+    // failure this pin exists to catch — so BOTH clause blocks are kept verbatim
+    // (each is the record of a different file's reason to exist) and only the two
+    // numbers below move. `main` added TWO mockers (`App.boardWrite.test.tsx`,
+    // `hooks/useAttentionAlertSound.ts`'s test file); THIS branch added THREE
+    // (`store/chat.test.ts`, `components/chat/ChatWorkspace.test.tsx`,
+    // `App.chat.test.tsx`). All FIVE survive the merge, so the 96 base moves by
+    // five — and all five SPREAD `vi.importActual`, so the spread half moves by
+    // five too. The one wholesale replacement is STILL
+    // `hooks/useWindowMaximized.test.ts`, and NO mocker is REMOVED.
+    //
+    // THE TWO NUMBERS ARE A MEASUREMENT, NOT ARITHMETIC: the walk was RUN after the
+    // merge and these are what it reported. That is this pin's own rule — a census
+    // computed from a clause rather than from the sweep is a green build asserting a
+    // count nobody counted.
+    expect(mockers).toHaveLength(101);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(97);
+    ).toBe(100);
   });
 });
 

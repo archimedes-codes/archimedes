@@ -100,6 +100,7 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
   attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
   ...over,
 });
 

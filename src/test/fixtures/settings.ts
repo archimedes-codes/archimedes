@@ -42,7 +42,7 @@ import type { AppSettings } from "../../lib/tauri";
  * Defaults are the values a FRESH INSTALL gets from the backend (the fields
  * whose serde defaults differ from the zero value are the ones that matter:
  * `sessionNamingEnabled` is `true`, `attentionAlertsEnabled` is `true`,
- * `mailModeEnabled` is `false`, `primaryMode` is `"spaces"`,
+ * `mailModeEnabled` is `false`, `primaryMode` is `"spaces"`, `chatEnabled` is `true`,
  * `mcpMentionsEnabled` is `false`,
  * `filePolicy` is all-`allow`, `palette` is `null` meaning `"default"`), so a test
  * seeded with the default is describing a document a user can actually have.
@@ -116,4 +116,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // exactly what those tests flip.
   mailModeEnabled: false,
   primaryMode: "spaces",
+  // ON, matching the backend's `default = "default_true"`: Chat needs no
+  // credentials and its workspace directory is created on first use, so it ships
+  // switched on and a pre-key `settings.json` reads as enabled. The mirror image
+  // of the `mailModeEnabled: false` above, and the asymmetry is deliberate — see
+  // that field's comment and the Rust `chat_enabled` doc comment.
+  chatEnabled: true,
 };

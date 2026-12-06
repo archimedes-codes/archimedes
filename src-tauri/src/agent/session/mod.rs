@@ -53,13 +53,15 @@ use crate::agent::worker::client::WorkerInboundEvent;
 use crate::agent::worker::manager::WorkerManager;
 use crate::agent::worker::protocol::{StartEnv, StartMode};
 use crate::config::{load_settings, write_settings};
-use crate::storage::Db;
+use crate::storage::{apply_tenant_exclusions_by_cwd, Db, TenantFilter};
 use crate::types::{ContextUsage, SessionInfo};
 
 // The session-naming pass (the `agent_end` hook): the primitives AND the
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
+mod chat_session;
+mod chat_workspace;
 mod host_dispatch;
 mod isolation;
 mod mail_session;
@@ -380,6 +382,16 @@ struct SessionStartOverrides {
     enabled_tools: Option<Vec<String>>,
     subagent_enabled: bool,
     skip_upsert_space: bool,
+    /// A tenant's file-policy tightening. `None` ⇒ `settings.file_policy` verbatim.
+    ///
+    /// THE SECURITY-RELEVANT HALF OF A TENANT. `establish_worker_session` used
+    /// to put `settings.file_policy` on the wire unconditionally, and
+    /// `FilePolicy::default()` is `Allow` in all three directions — so a tenant
+    /// that keeps `read` could read `~/.ssh/id_rsa` with no prompt. This field
+    /// is the seam that lets a tenant narrow that; `None` keeps every existing
+    /// tenant (main, Mail, Task Assistant) byte-identical, which is what
+    /// `the_main_session_still_carries_the_settings_file_policy` pins.
+    file_policy: Option<crate::agent::policy::FilePolicy>,
 }
 
 impl SessionStartOverrides {
@@ -389,6 +401,9 @@ impl SessionStartOverrides {
             enabled_tools: None,
             subagent_enabled: true,
             skip_upsert_space: false,
+            // The MAIN session is the user's own session: the user's policy,
+            // unmodified. Only a narrowed tenant names a tightening.
+            file_policy: None,
         }
     }
 }
@@ -806,6 +821,23 @@ pub struct SessionManager {
     app_handle: Arc<OnceLock<tauri::AppHandle>>,
     /// The desktop's `MailService` facade for Supervisor-side mail host tools.
     pub(super) mail_service: Arc<OnceLock<Arc<crate::mail::MailService>>>,
+    /// The app data dir the Chat tenant's `chat-workspace/` is joined onto —
+    /// THE SAME `app_data_dir` the two fields above are handed, because the Chat
+    /// workspace lives beside the crash logs and the one diagnostics log, and the
+    /// design's point is that the app resolves `dirs::data_dir()` exactly ONCE
+    /// (`lib.rs`'s `setup()`); a second resolution in a tenant is a defect, not a
+    /// convenience.
+    ///
+    /// Late-wired by `SessionManagerBuilder::with_chat_workspace` for the same
+    /// two reasons the other two directories are late-wired: a tenant that
+    /// resolved a data dir itself could neither be tested over a temp dir nor be
+    /// kept out of the data-dir-resolving business. `None` (never set — every
+    /// fixture that does not set it) means the Chat surface is unavailable, and
+    /// `start_chat_session` refuses with `FolderMissing` rather than guessing a
+    /// path. The reader is [`SessionManager::chat_app_data_dir`], declared in
+    /// `chat_session.rs` (the tenant that owns it), so this file carries the
+    /// field and nothing else.
+    chat_app_data_dir: Arc<OnceLock<PathBuf>>,
 }
 
 /// ONE session's Supervisor-side state: the four per-session registries the
@@ -881,6 +913,7 @@ impl SessionManager {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             app_handle: Arc::new(OnceLock::new()),
             mail_service: Arc::new(OnceLock::new()),
+            chat_app_data_dir: Arc::new(OnceLock::new()),
         }
     }
 
@@ -892,6 +925,20 @@ impl SessionManager {
     /// Late-wire the desktop's [`crate::mail::MailService`] onto this manager.
     pub fn attach_mail_service(&self, mail: Arc<crate::mail::MailService>) {
         let _ = self.mail_service.set(mail);
+    }
+
+    /// Late-wire the app data dir the Chat tenant joins `chat-workspace/` onto
+    /// (ADR 0135).
+    ///
+    /// The `&self` mirror of `SessionManagerBuilder::with_chat_workspace`, and it
+    /// exists for the same reason [`Self::attach_mail_service`] does: the builder
+    /// cannot set a catalog, so a fixture that needs a model catalog builds the
+    /// manager through [`Self::new`] and late-wires everything else — and
+    /// `chat_app_data_dir` is a private field those fixtures cannot reach.
+    /// Production goes through the builder (`lib.rs`); this is the second door, not
+    /// a second owner.
+    pub fn attach_chat_workspace(&self, app_data_dir: PathBuf) {
+        let _ = self.chat_app_data_dir.set(app_data_dir);
     }
 
     // ── The per-session state accessors (finding 13's lock discipline) ─────
@@ -1617,7 +1664,21 @@ impl SessionManager {
         // is what `subagent_flow` reads to build each child's five — so a push
         // that refreshes the parent's copy reaches the NEXT dispatch's child.
         let env = env.with_desktop_config(crate::agent::worker::protocol::DesktopConfig {
-            file_policy: settings.file_policy.clone(),
+            // A tenant's `file_policy` override REPLACES the user's policy for
+            // that session; `None` — every tenant that exists today — passes
+            // `settings.file_policy` through verbatim.
+            //
+            // KNOWN WINDOW (ADR 0135): this is the START envelope only.
+            // `push_config_update` (`session/router.rs:771`) pushes
+            // `settings.file_policy.clone()` (`router.rs:788`) to EVERY live
+            // Worker on every `save_settings`, so a Chat session started with
+            // a tightened policy reverts to the user's global policy the moment
+            // anyone saves Settings mid-session. Closing (or pinning) that is
+            // Task 9's job; the push path is deliberately not re-plumbed here.
+            file_policy: overrides
+                .file_policy
+                .clone()
+                .unwrap_or_else(|| settings.file_policy.clone()),
             web: settings.web.clone(),
             mcp_servers: settings.mcp_servers.clone(),
             agent_overrides: settings.agent_overrides.clone(),
@@ -1785,31 +1846,49 @@ impl SessionManager {
         // two commands sit in different files and speak different wires, and the
         // error type is chosen by the WIRE, not by the file (ADR 0063).
         let mail_service = self.mail_service.get().cloned();
+        let chat_app_data = self.chat_app_data_dir();
         let rows = tauri::async_runtime::spawn_blocking(move || {
             let mut rows = db.list_sessions(include_archived)?;
-            let task_assistant_ids = db.task_assistant_session_ids().unwrap_or_default();
-            if !task_assistant_ids.is_empty() {
-                rows.retain(|r| !task_assistant_ids.contains(&r.id));
-            }
+            // ONE filter per narrowed tenant, and each tenant's filter carries TWO
+            // independent markers. The id list is the primary one — it is what
+            // `record_mail_session` / `record_chat_session` writes. The `cwd` test is
+            // the backstop for the window in which that record does not exist: a
+            // crash between `establish_worker_session` (which has already written the
+            // `sessions` row) and the marker write leaves a narrowed Session with NO
+            // marker row, and a narrowed Session visible in the sidebar is one that
+            // can be resumed with the full coding toolset. The `cwd` is set by the
+            // start path itself, so it is present in exactly that window. BOTH run,
+            // and that is why `TenantFilter` has two fields rather than one.
+            //
+            // The Task Assistant filter has `cwd_keys: None` because the tenant has
+            // no private directory — it runs IN a real Space, so excluding by `cwd`
+            // there would hide the user's own work.
+            let mut filters = vec![TenantFilter {
+                session_ids: db.task_assistant_session_ids().unwrap_or_default(),
+                cwd_keys: None,
+            }];
             if let Some(mail) = mail_service {
-                // TWO independent filters, and BOTH run. The id list is the
-                // primary one — it is what `record_mail_session` writes. The
-                // `cwd` test is the backstop for the window in which that record
-                // does not exist: a crash between `establish_worker_session` (which
-                // has already written the `sessions` row) and `record_mail_session`
-                // leaves a Mail Session with NO `mail_sidecar` row, and a Mail
-                // Session visible in the sidebar is a Mail Session that can be
-                // resumed with the full coding toolset. The `cwd` is set by the
-                // start path itself, so it is present in exactly that window.
-                let sidecar_ids = mail.mail_sidecar_session_ids().unwrap_or_default();
-                let workspace_keys = mail.mail_workspace_cwd_keys();
-                rows.retain(|r| {
-                    !sidecar_ids.contains(&r.id)
-                        && !workspace_keys
-                            .as_ref()
-                            .is_some_and(|keys| keys.matches(&r.cwd))
+                // Both spellings of the mail workspace, from the module that OWNS
+                // them (`mail::workspace`), in the `Vec<String>` form the filter
+                // takes. A `None` — the workspace does not resolve on disk — means "no
+                // Mail Session was ever started here", and the filter excludes nobody.
+                filters.push(TenantFilter {
+                    session_ids: mail.mail_sidecar_session_ids().unwrap_or_default(),
+                    cwd_keys: mail.mail_workspace_cwd_key_list(),
                 });
             }
+            if let Some(app_data) = chat_app_data.as_deref() {
+                filters.push(TenantFilter {
+                    session_ids: db.chat_session_ids().unwrap_or_default(),
+                    cwd_keys: chat_workspace::chat_workspace_cwd_keys(app_data),
+                });
+            }
+            apply_tenant_exclusions_by_cwd(
+                &mut rows,
+                &filters,
+                |row| row.id.as_str(),
+                |row| row.cwd.as_str(),
+            );
             Ok::<_, crate::storage::DbError>(rows)
         })
         .await
@@ -1926,7 +2005,8 @@ impl SessionManager {
     /// Returns [`SessionError::NotResumable`] when the stored row is
     /// missing (the UI shows the history-only banner instead).
     ///
-    /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`].
+    /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`],
+    /// and its siblings for the Task Assistant and Chat tenants.
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -1941,6 +2021,7 @@ impl SessionManager {
         })?;
         self.assert_not_mail_session(session_id).await?;
         self.assert_not_task_assistant_session(session_id).await?;
+        self.assert_not_chat_session(session_id).await?;
         self.resume_native_session(session_id, cwd, sink).await
     }
 

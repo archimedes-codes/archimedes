@@ -104,11 +104,88 @@ describe("GeneralSection — the Mail Mode toggle", () => {
   });
 });
 
+describe("GeneralSection — the Chat Mode toggle", () => {
+  it("renders ON from the default document (Chat ships with the button visible)", () => {
+    // `chatEnabled` is the backend's `default = "default_true"` and the mirror
+    // image of the `mailModeEnabled: false` the case above pins: Chat needs no
+    // credentials (Mail does), so a fresh install HAS the segment and this
+    // switch reads checked. `makeSettings` carries the same default, so the
+    // case reads a document a real user actually has on first launch.
+    renderSection();
+    expect(
+      screen
+        .getByRole("switch", { name: "Show Chat in the mode switcher" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("renders OFF when the stored document opts out", () => {
+    // The OFF direction is the one a hand-edited `settings.json` can also
+    // produce — the field has no `skip_serializing_if`, so turning Chat off
+    // writes `"chatEnabled": false` and it stays off across launches.
+    renderSection({ chatEnabled: false });
+    expect(
+      screen
+        .getByRole("switch", { name: "Show Chat in the mode switcher" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("emits only the flag when flipped", () => {
+    // The Mail row's shape, deliberately: one click, one patch, one field. The
+    // default document is used here (Chat ships ON), so the click is the OFF
+    // direction without needing an opt-in the way the Mail case does.
+    const onSave = renderSection();
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Show Chat in the mode switcher" }),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ chatEnabled: false });
+  });
+
+  it("saves ONLY chatEnabled when flipped while Chat is the stored primary", () => {
+    // The combination this switch makes reachable: `primaryMode: "chat"` with
+    // Chat switched off. THE COMPONENT'S HALF is the patch — exactly one field,
+    // and NO `primaryMode` rewrite. The store resolves the conflict instead, at
+    // the use site: `modeForLaunch`/`modeAfterSettingsChange`
+    // (`src/store/appMode.ts`) both hold that a DISABLED MODE BEATS a
+    // `primaryMode` that names it, and `App`'s `modeAfterSettingsChange` effect
+    // is what moves the person out of a mode whose segment just vanished, so
+    // nobody is stranded in a mode the switcher no longer offers. Writing
+    // `primaryMode` from here would fight that rule and silently discard a
+    // choice the person made, so this case pins the ABSENCE of that write.
+    const onSave = renderSection({ primaryMode: "chat" });
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Show Chat in the mode switcher" }),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    for (const [patch] of onSave.mock.calls) {
+      expect(Object.keys(patch)).toEqual(["chatEnabled"]);
+    }
+  });
+
+  it("says the switch ships on and that the sessions are untouched", () => {
+    // The copy is the interface, same reason the Mail row pins its own: "turn
+    // off Chat" reads like "delete Chat", and the asymmetry against Mail (which
+    // ships hidden) is a fact the reader cannot recover from the switch alone.
+    renderSection();
+    const toggle = screen.getByRole("switch", {
+      name: "Show Chat in the mode switcher",
+    });
+    const row = toggle.closest(".border-t");
+    expect(row).toBeTruthy();
+    const text = row!.textContent ?? "";
+    expect(text).toContain("On by default");
+    expect(text).toContain("untouched");
+    expect(text).toContain("hides the button");
+  });
+});
+
 describe("GeneralSection — the Primary mode select", () => {
-  it("shows the stored mode and offers exactly Spaces and Mail", () => {
-    // `mailModeEnabled: true` because the select is RENDERED ONLY while Mail is
-    // enabled (the "is ABSENT when Mail is disabled" case below is that claim's
-    // pin), and the shipped default is now OFF.
+  it("shows the stored mode and offers exactly Spaces, Mail and Chat", () => {
+    // `mailModeEnabled: true` because the row renders when EITHER optional mode
+    // is enabled and the shipped default is Mail OFF, and the case below pins
+    // that gate; spelling it here keeps the case about the OPTIONS.
     renderSection({ mailModeEnabled: true });
     const trigger = screen.getByRole("combobox", { name: "Primary mode" });
     expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
@@ -117,7 +194,7 @@ describe("GeneralSection — the Primary mode select", () => {
     fireEvent.click(trigger);
     expect(
       screen.getAllByRole("option").map((o) => o.textContent ?? ""),
-    ).toEqual(["Spaces", "Mail"]);
+    ).toEqual(["Spaces", "Mail", "Chat"]);
   });
 
   it("shows Mail when Mail is the stored primary", () => {
@@ -129,6 +206,15 @@ describe("GeneralSection — the Primary mode select", () => {
     ).toBe("Mail");
   });
 
+  it("shows Chat when Chat is the stored primary", () => {
+    renderSection({ mailModeEnabled: true, primaryMode: "chat" });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Primary mode" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Chat");
+  });
+
   it("emits the chosen mode", () => {
     const onSave = renderSection({ mailModeEnabled: true });
     fireEvent.click(screen.getByRole("combobox", { name: "Primary mode" }));
@@ -136,29 +222,68 @@ describe("GeneralSection — the Primary mode select", () => {
     expect(onSave).toHaveBeenCalledWith({ primaryMode: "mail" });
   });
 
-  it("is ABSENT when Mail is disabled — one mode left is not a choice", () => {
+  it("emits chat when Chat is chosen", () => {
+    const onSave = renderSection({ mailModeEnabled: true });
+    fireEvent.click(screen.getByRole("combobox", { name: "Primary mode" }));
+    fireEvent.click(screen.getByRole("option", { name: "Chat" }));
+    expect(onSave).toHaveBeenCalledWith({ primaryMode: "chat" });
+  });
+
+  it("renders while Chat alone is enabled — one optional mode left is still a choice", () => {
+    // The gate widened from `mailModeEnabled` to "either mode is on". With Mail
+    // off and Chat on (Chat ships ON), there are two workspace modes to order,
+    // so the row is live rather than dead.
+    renderSection({ mailModeEnabled: false, chatEnabled: true });
+    expect(screen.getByRole("combobox", { name: "Primary mode" })).toBeTruthy();
+  });
+
+  it("is ABSENT only when BOTH optional modes are off — one mode left is not a choice", () => {
     // And its absence must not silently reset anything: the stored value survives
     // because hiding the row never emits a patch.
-    const onSave = renderSection({ mailModeEnabled: false });
+    const onSave = renderSection({ mailModeEnabled: false, chatEnabled: false });
     expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("keeps a stored primaryMode while Mail is hidden, so re-enabling restores the choice", () => {
-    // The reachable round trip: pick Mail as primary, then hide Mail. The section
-    // reads `primaryMode` straight from the document, so re-enabling re-renders
-    // MAIL-first rather than silently resetting the person to Spaces.
-    const onSave = renderSection({ mailModeEnabled: false, primaryMode: "mail" });
+  it("keeps a stored primaryMode while the row is hidden, so re-enabling restores the choice", () => {
+    // The reachable round trip: pick Mail as primary, then hide both optional
+    // modes. The section reads `primaryMode` straight from the document, so
+    // re-enabling re-renders MAIL-first rather than silently resetting the person
+    // to Spaces.
+    const onSave = renderSection({
+      mailModeEnabled: false,
+      chatEnabled: false,
+      primaryMode: "mail",
+    });
     expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
     // Hiding the row emitted nothing, which is what preserves the value.
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("renders a stored mode outside the two as Spaces, not an empty select", () => {
+  it("keeps a CHAT primary while the row is hidden, so re-enabling restores that choice", () => {
+    // The same round trip the `primaryMode: "mail"` case above pins, on the
+    // combination the new switch makes reachable: pick Chat as primary, then
+    // turn BOTH optional modes off. The row disappears (neither mode is left to
+    // order) and the section reads `primaryMode` straight from the document, so
+    // re-enabling Chat re-renders CHAT-first instead of silently resetting the
+    // person to Spaces. `App`'s launch effect separately keeps the RUNNING mode
+    // coherent — `modeForLaunch("chat", false, false)` is Spaces — but the
+    // stored preference is this component's business, and it is not touched.
+    const onSave = renderSection({
+      mailModeEnabled: false,
+      chatEnabled: false,
+      primaryMode: "chat",
+    });
+    expect(screen.queryByRole("combobox", { name: "Primary mode" })).toBeNull();
+    // Hiding the row emitted nothing, which is what preserves the value.
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("renders a stored mode outside the three as Spaces, not an empty select", () => {
     // The no-clamping rule: the backend reads `primaryMode` VERBATIM, so a
-    // hand-edited value reaches the UI. Anything but exactly "mail" behaves as
-    // Spaces (the direction `modeForLaunch` takes), and the control must show
-    // what the app will DO rather than Radix's empty placeholder.
+    // hand-edited value reaches the UI. Anything outside the three known modes
+    // behaves as Spaces (the direction `modeForLaunch` takes), and the control
+    // must show what the app will DO rather than Radix's empty placeholder.
     renderSection({
       mailModeEnabled: true,
       primaryMode: "Spaces" as AppSettings["primaryMode"],
@@ -168,6 +293,18 @@ describe("GeneralSection — the Primary mode select", () => {
         .getByRole("combobox", { name: "Primary mode" })
         .querySelector("[data-slot=select-value]")?.textContent,
     ).toBe("Spaces");
+  });
+
+  it("does not rewrite a stored chat primary just by rendering the row", () => {
+    // The regression the widened clamp pins: the old
+    // `=== "mail" ? "mail" : "spaces"` clamp rendered a saved `"chat"` as SPACES,
+    // so the first click on the row silently changed the person's setting.
+    renderSection({ mailModeEnabled: true, primaryMode: "chat" });
+    expect(
+      screen
+        .getByRole("combobox", { name: "Primary mode" })
+        .querySelector("[data-slot=select-value]")?.textContent,
+    ).toBe("Chat");
   });
 });
 
@@ -198,6 +335,22 @@ describe("GeneralSection — the Mail rows' position", () => {
       rowIndex("Primary mode"),
     );
     expect(rowIndex("Primary mode")).toBeLessThan(rowIndex("Enabled tools"));
+  });
+
+  it("puts the Chat switch immediately beside Mail's — the two optional modes are a pair", () => {
+    // Adjacency is the claim: two switches that gate the two optional workspace
+    // modes read as one decision only when they sit next to each other, with the
+    // Primary mode select (which orders them) directly below. The `+ 1` is what
+    // makes this about adjacency rather than mere ordering — a Chat row filed
+    // down by the enabled-tools list would satisfy a `<` assertion and still
+    // break the pair.
+    renderSection({ mailModeEnabled: true });
+    const mail = rowIndex("Show Mail in the mode switcher");
+    expect(mail).toBeGreaterThanOrEqual(0);
+    expect(rowIndex("Show Chat in the mode switcher")).toBe(mail + 1);
+    expect(rowIndex("Show Chat in the mode switcher")).toBeLessThan(
+      rowIndex("Primary mode"),
+    );
   });
 });
 

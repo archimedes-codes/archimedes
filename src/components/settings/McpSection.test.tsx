@@ -73,6 +73,7 @@ const settings: AppSettings = {
   attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
 };
 
 /** Render the section standalone — pure props, no store, no boot. */

@@ -870,6 +870,23 @@ export interface SessionsState {
   stalled: Record<string, { at: number; crashLog: string | null } | undefined>;
   /** Mark a session stalled (the `session-stalled` event — the `StalledPayload` shape: `sessionId` + `at` + `crashLog`). */
   markStalled: (sessionId: string, at: number, crashLog: string | null) => void;
+  /** Clear the stalled flag for one session — the counterpart of `markStalled`.
+   *
+   *  `resumeSession` below clears it as part of its own multi-field `set`, so
+   *  this exists for the callers that resume through a DIFFERENT command and
+   *  still need the flag to stop claiming a dead Worker. The narrowed tenants are
+   *  those callers: a Mail or Chat resume re-spawns the Worker through its own
+   *  tenant command, so nothing else ever clears the flag, and a stale `stalled`
+   *  entry then mis-drives any liveness test built on it. `store/chat.ts` uses it
+   *  exactly that way — its attached-chat registry treats `stalled` as "this
+   *  Worker is gone, resume it again", and that rule is only sound if the resume
+   *  that fixed the stall also clears it.
+   *
+   *  Deliberately does NOT touch `compacting`: `markStalled` clears it because a
+   *  crashed Worker never emits the closing `compaction_update`, and a resume
+   *  starts a fresh Worker whose compaction state is not yet known — clearing it
+   *  twice would be a second, unrelated claim. */
+  clearStalled: (sessionId: string) => void;
 
   addSession: (info: SessionInfo) => void;
   /**
@@ -1412,6 +1429,9 @@ export const useSessions = create<SessionsState>((set, get) => ({
       // on a session that can no longer compact.
       compacting: { ...state.compacting, [sessionId]: undefined },
     })),
+
+  clearStalled: (sessionId) =>
+    set((state) => ({ stalled: { ...state.stalled, [sessionId]: undefined } })),
 
   addSession: (info) =>
     set((state) => ({

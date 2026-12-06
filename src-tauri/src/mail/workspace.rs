@@ -85,4 +85,28 @@ impl MailService {
             canonical,
         })
     }
+
+    /// [`Self::mail_workspace_cwd_keys`] in the `Vec<String>` form a
+    /// [`crate::storage::TenantFilter::cwd_keys`] takes, so a narrowed-tenant filter
+    /// can consume this tenant's evidence without re-deriving the two spellings here
+    /// and at its second call site (this module is the ONE owner of the pair).
+    ///
+    /// Canonical FIRST (the spelling a well-behaved row carries), then the raw
+    /// configured one. A spelling that is not UTF-8 is skipped — `Db::record_session`
+    /// could not have stored it in the `sessions.cwd` TEXT column in the first place.
+    /// `None` means the same thing it means above: no Mail Session was ever started
+    /// here, so the filter excludes nobody.
+    pub fn mail_workspace_cwd_key_list(&self) -> Option<Vec<String>> {
+        let keys = self.mail_workspace_cwd_keys()?;
+        let mut out = Vec::with_capacity(2);
+        for path in [keys.canonical.as_path(), keys.raw.as_path()] {
+            if let Some(key) = path.to_str() {
+                let key = key.to_string();
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
 }

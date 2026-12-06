@@ -56,6 +56,7 @@ const FULL_SETTINGS: AppSettings = {
   attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
 };
 
 describe("useSettings store", () => {

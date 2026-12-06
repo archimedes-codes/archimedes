@@ -1,0 +1,436 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+// The barrel is mocked by PATH and spreads `vi.importActual` (the documented
+// shape `src/lib/tauriBarrel.test.ts` enforces). This file mounts the real
+// `ChatWorkspace` over the real stores, so an un-mocked `chat_list_sessions`
+// would reject in jsdom and paint its sentence over the surface under test —
+// the noisy-green shape the seam exists to refuse.
+vi.mock("../../lib/tauri", async () => {
+  const actual =
+    await vi.importActual<typeof import("../../lib/tauri")>(
+      "../../lib/tauri",
+    );
+  return {
+    ...actual,
+    chatStartSession: vi.fn(),
+    chatResumeSession: vi.fn(),
+    chatListSessions: vi.fn(),
+    loadHistory: vi.fn(),
+    sendPrompt: vi.fn(),
+    // The Stop control's command. Listed so the case that clicks Stop sees the
+    // call instead of reaching a real `invoke`; it does NOT move the mocker
+    // census, which counts FILES that mock the barrel, not names inside a factory.
+    cancelSession: vi.fn(),
+    // The transcript's link/tool-card open. The cwd case below reads the cwd this
+    // is called WITH, which is the whole point of the `SpaceCwdProvider` this
+    // surface nests -- and the real one would `invoke` Tauri in jsdom.
+    externalOpen: vi.fn(),
+  };
+});
+
+import * as tauri from "../../lib/tauri";
+import type { Message } from "../../lib/sessionTypes";
+import { useChat } from "../../store/chat";
+import { useSessions } from "../../store/sessions";
+import { resetStores } from "../../test/resetStores";
+import { SpaceCwdProvider } from "../SpaceCwd";
+import ChatWorkspace from "./ChatWorkspace";
+
+const mockStart = vi.mocked(tauri.chatStartSession);
+const mockList = vi.mocked(tauri.chatListSessions);
+const mockSendPrompt = vi.mocked(tauri.sendPrompt);
+const mockCancelSession = vi.mocked(tauri.cancelSession);
+
+function makeSessionInfo(sessionId: string): tauri.SessionInfo {
+  return {
+    sessionId,
+    cwd: "/app-data/chat-workspace",
+    capabilities: {},
+    archived: false,
+    title: null,
+    costUsd: null,
+  };
+}
+
+/** Seed the store the way `resumeSession` leaves it: a hydrated history page. */
+function seedResumed(sessionId: string, messages: Message[]): void {
+  useChat.setState({
+    activeSessionId: sessionId,
+    resumedHistory: { [sessionId]: messages },
+    loading: false,
+  });
+}
+
+/** Drain the mount effect's `void loadSessions()` INSIDE `act`.
+ *
+ * A macrotask (a 0 ms timer) rather than two `Promise.resolve()`s: the store
+ * write that `loadSessions` makes sits behind several awaits, and a drain that
+ * returns while one is still pending lets the write land outside the `act` scope
+ * — which React reports as "An update to ChatSidebar inside a test was not
+ * wrapped in act(...)". A timer callback runs only once the microtask queue is
+ * empty, so everything the effect chained has settled when it fires. */
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+  });
+}
+
+describe("ChatWorkspace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    mockList.mockResolvedValue([]);
+    // `vi.clearAllMocks()` clears the implementation too, and the Stop handler
+    // chains `.catch` on the returned promise — a bare `vi.fn()` returns
+    // `undefined` there and the click would throw.
+    mockCancelSession.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders the chat-workspace island, the session rail and the composer", async () => {
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const island = screen.getByTestId("chat-workspace");
+    // ADR 0097: the chrome is `bg-frame` and everything that happens is an ISLAND,
+    // so the surface itself is one `m-1 rounded-xl bg-chat` slab.
+    expect(island.className).toContain("bg-chat");
+    expect(island.className).toContain("rounded-xl");
+    expect(screen.getByTestId("chat-composer").className).toContain(
+      "bg-composer",
+    );
+    expect(screen.getByTestId("chat-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("chat-composer")).toBeTruthy();
+  });
+
+  it("loads the session list on mount", async () => {
+    mockList.mockResolvedValueOnce([
+      { sessionId: "chat_1", createdAt: 1000, title: "Refactor notes" },
+    ]);
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(mockList).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Refactor notes")).toBeTruthy();
+  });
+
+  it("renders the composer and it is ENABLED with no session at all", async () => {
+    // The card's `done-when` path: a person who has never chatted has no
+    // `activeSessionId`, and `MessageListProps.activeSessionId` is a non-null
+    // `string` — so the transcript cannot render and the composer must carry the
+    // first prompt instead of being disabled by a membership test.
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    expect(textarea).toBeTruthy();
+    expect((textarea as HTMLTextAreaElement).disabled).toBe(false);
+
+    fireEvent.change(textarea, { target: { value: "Hello" } });
+    const send = screen.getByRole("button", { name: /Send/ });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("renders NO transcript for the no-session state (a fake id would fill messages[…] for a session that does not exist)", async () => {
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.queryByTestId("transcript-scroll")).toBeNull();
+    expect(screen.queryByTestId("transcript-loading")).toBeNull();
+    expect(useSessions.getState().activeSessionId).toBeNull();
+  });
+
+  it("renders the merged transcript (resumed history + live updates)", async () => {
+    seedResumed("chat_1", [
+      { kind: "user", text: "What is a monad?", at: 100 },
+      {
+        kind: "agent-text",
+        messageId: "m_hist",
+        text: "A monoid in the category of endofunctors.",
+        at: 101,
+      },
+    ]);
+    // The live slice carries a streamed reply the resumed page cannot know about.
+    useSessions.setState({
+      messages: {
+        chat_1: [
+          {
+            kind: "agent-text",
+            messageId: "m_live",
+            text: "And a functor, specifically.",
+            at: 102,
+          },
+        ],
+      },
+    });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.getByTestId("transcript-scroll")).toBeTruthy();
+    expect(screen.getByText("What is a monad?")).toBeTruthy();
+    expect(screen.getByText("A monoid in the category of endofunctors.")).toBeTruthy();
+    expect(screen.getByText("And a functor, specifically.")).toBeTruthy();
+  });
+
+  it("resolves a transcript's relative link against the CHAT folder, not the inherited coding folder", async () => {
+    // THE INHERITED BASE IS THE WRONG ONE. `App` mounts ONE `SpaceCwdProvider`
+    // around the whole content ternary and feeds it the SELECTED CODING session's
+    // folder, so a Chat transcript rendered under it without an override would
+    // resolve `notes.md` against whatever coding project was last touched -- and
+    // open a same-named file there. This test wraps the surface in a provider
+    // carrying a coding path, exactly as `App` does, and asserts the click lands
+    // on the TENANT's folder: the nested provider has to shadow the outer one.
+    seedResumed("chat_1", [
+      {
+        kind: "agent-text",
+        messageId: "m_link",
+        text: "see [the notes](notes.md) for detail",
+        at: 101,
+      },
+    ]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace" });
+
+    render(
+      <SpaceCwdProvider cwd="/home/u/coding-project">
+        <ChatWorkspace />
+      </SpaceCwdProvider>,
+    );
+    await flushMicrotasks();
+
+    const link = screen.getByRole("link", { name: "the notes" });
+    fireEvent.click(link);
+
+    // The tenant's folder, NOT "/home/u/coding-project".
+    expect(tauri.externalOpen).toHaveBeenCalledWith("notes.md", "/app-data/chat-workspace");
+  });
+
+  it("passes a null cwd for a transcript link until the tenant dir is known", async () => {
+    // `null` is the SAFE value, not a bug: `crate::open` refuses a relative path
+    // with no base (`relative-without-cwd`) rather than inventing one, so a chat
+    // whose `SessionInfo` has not arrived yet cannot open the wrong file.
+    seedResumed("chat_1", [
+      {
+        kind: "agent-text",
+        messageId: "m_link2",
+        text: "see [the notes](notes.md) for detail",
+        at: 101,
+      },
+    ]);
+    expect(useChat.getState().workspaceDir).toBeNull();
+
+    render(
+      <SpaceCwdProvider cwd="/home/u/coding-project">
+        <ChatWorkspace />
+      </SpaceCwdProvider>,
+    );
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByRole("link", { name: "the notes" }));
+
+    expect(tauri.externalOpen).toHaveBeenCalledWith("notes.md", null);
+  });
+
+  it("renders no space-tabs — Chat is its own surface, not the Spaces workspace", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.queryByTestId("space-tabs")).toBeNull();
+    expect(screen.queryByTestId("chat-workspace")).toBeTruthy();
+  });
+
+  it("passes isLoadingHistory while the resumed transcript is in flight", async () => {
+    // State 2: an active session with the history page still arriving. Without
+    // the flag the empty-state film boots a WebGL canvas for one frame.
+    useChat.setState({
+      activeSessionId: "chat_2",
+      resumedHistory: {},
+      loading: true,
+    });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.getByTestId("transcript-loading")).toBeTruthy();
+  });
+
+  it("the FIRST prompt mints the session (no session → type → send)", async () => {
+    // The whole reason the no-session composer is enabled. `sendPrompt` starts
+    // the session when there is none, so the first prompt is what creates it —
+    // and a mis-click on "New chat" must NOT have done it first.
+    mockStart.mockResolvedValueOnce(makeSessionInfo("chat_first"));
+    mockList.mockResolvedValue([{ sessionId: "chat_first", createdAt: 1, title: null }]);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(mockStart).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByRole("textbox", { name: /Chat/ }), {
+      target: { value: "Explain CAP theorem" },
+    });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Chat/ }), {
+      key: "Enter",
+      shiftKey: false,
+    });
+
+    // The prompt is on screen optimistically, before the turn settles. The
+    // `waitFor`s are wrapped in `act` because the optimistic half lands through
+    // the store write the store's own `sendPrompt` chain makes, and the
+    // `void sendPrompt(...)` settles outside the `fireEvent`'s `act` scope.
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(mockSendPrompt).toHaveBeenCalledWith(
+          "chat_first",
+          "Explain CAP theorem",
+        );
+      });
+    });
+    expect(useChat.getState().activeSessionId).toBe("chat_first");
+    expect(useSessions.getState().messages["chat_first"]?.[0]).toMatchObject({
+      kind: "user",
+      text: "Explain CAP theorem",
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(screen.getByText("Explain CAP theorem")).toBeTruthy();
+      });
+    });
+  });
+
+  it("Shift+Enter writes a newline instead of sending", async () => {
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "line one" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    expect(mockStart).not.toHaveBeenCalled();
+    expect((textarea as HTMLTextAreaElement).value).toBe("line one");
+  });
+
+  it("the composer is locked while a turn is in flight", async () => {
+    useChat.setState({ activeSessionId: "chat_3", loading: false });
+    useSessions.setState({ inTurn: { chat_3: true } });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    // A DRAFTED message, so the disabled state can only come from the turn lock
+    // (the button is disabled on an empty draft regardless).
+    fireEvent.change(screen.getByRole("textbox", { name: /Chat/ }), {
+      target: { value: "queued while working" },
+    });
+    const send = screen.getByRole("button", { name: /Send/ });
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+
+    // And a second Enter while locked sends nothing.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Chat/ }), {
+      key: "Enter",
+      shiftKey: false,
+    });
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("the composer is locked while a start or a resume is in flight", async () => {
+    // `loading` is the store's own "a `chat_start_session` / `chat_resume_session`
+    // is in flight" flag. A submit during that window targets the WRONG session:
+    // a resume has not switched `activeSessionId` yet, so the optimistic line and
+    // the `send_prompt` go to the chat the person just walked AWAY from, and a
+    // start in flight mints a second chat. The store shares one start promise to
+    // make the second harmless; the composer is what stops the first.
+    useChat.setState({ activeSessionId: "chat_old", loading: true });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    fireEvent.change(screen.getByRole("textbox", { name: /Chat/ }), {
+      target: { value: "typed during the resume" },
+    });
+    const send = screen.getByRole("button", { name: /Send/ });
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Chat/ }), {
+      key: "Enter",
+      shiftKey: false,
+    });
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    expect(mockStart).not.toHaveBeenCalled();
+  });
+
+  it("offers Stop while a turn is in flight, and it cancels the CHAT session", async () => {
+    // A long answer otherwise has no off switch on this surface: the send button
+    // is disabled for the whole turn, and the Escape handler that the coding
+    // surface has lives in `ChatStream`, which Chat mode does not mount at all
+    // (that is the whole reason this surface exists). So Stop is the only
+    // interruption available, and it has to be reachable exactly when the composer
+    // is locked.
+    useChat.setState({ activeSessionId: "chat_3", loading: false });
+    useSessions.setState({ inTurn: { chat_3: true } });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const stop = screen.getByRole("button", { name: "Stop generating" });
+    fireEvent.click(stop);
+
+    // `cancelSession` takes the session id and nothing else (it resolves the
+    // agent's open prompt with `stopReason: "cancelled"` and KEEPS the Worker, so
+    // the chat stays promptable afterwards — unlike `closeSession`).
+    expect(mockCancelSession).toHaveBeenCalledWith("chat_3");
+  });
+
+  it("offers no Stop control while idle", async () => {
+    // A Stop with no turn in flight would fire `cancel_session` at an idle
+    // session for no reason, and a permanently visible control would be the one
+    // button on the surface that does nothing.
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+    expect(mockCancelSession).not.toHaveBeenCalled();
+  });
+
+  it("offers no Stop control when the turn belongs to ANOTHER session", async () => {
+    // `inTurn` is keyed by id and the composer reads it for the CHAT id, so a
+    // coding session's running turn must not summon a Stop button here — pressing
+    // it would cancel the chat that is not running.
+    useChat.setState({ activeSessionId: "chat_3", loading: false });
+    useSessions.setState({ inTurn: { "coding-session": true } });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+    expect(mockCancelSession).not.toHaveBeenCalled();
+  });
+
+  it("renders the store's error line when a read fails", async () => {
+    // The error arrives through the real path: the mount read rejects, the store
+    // records `describeIpcError(err)`, and the surface paints it. (Seeding the
+    // field by hand would not survive the mount either way — a successful
+    // `loadSessions` CLEARS the error, which is the store's contract.)
+    mockList.mockRejectedValueOnce({
+      kind: "command",
+      message: "chat workspace directory could not be created",
+    });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    expect(
+      screen.getByText("chat workspace directory could not be created"),
+    ).toBeTruthy();
+  });
+});

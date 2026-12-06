@@ -42,6 +42,7 @@ import LeftSidebarShell from "./components/LeftSidebarShell";
 import MailSidebar from "./components/mail/MailSidebar";
 import MailEventBridge from "./components/mail/MailEventBridge";
 import MailWorkspace from "./components/mail/MailWorkspace";
+import ChatWorkspace from "./components/chat/ChatWorkspace";
 import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
@@ -498,6 +499,19 @@ function App() {
    *  ENABLED sees the segment appear when settings land rather than at frame zero.
    *  If the two ever move apart again, `fixtures.test.ts` reddens. */
   const mailEnabled = settings?.mailModeEnabled ?? false;
+  /** Whether the Chat segment exists at all. `true` while settings are still
+   *  loading, because the rule the line above states is "the fallback AGREES
+   *  with the backend's shipped default" — not "the fallback is `false`". Chat's
+   *  default is the opposite of Mail's (`default = "default_true"`, since Chat
+   *  needs no credentials), so mirroring the DISCIPLINE means `?? true` here, and
+   *  the asymmetry is pinned on both sides: `chat_enabled` in `settings_types.rs`
+   *  and the `expect(settings.chatEnabled).toBe(true)` in `fixtures.test.ts`.
+   *  The accepted cost is that same mirror image: an install that has explicitly
+   *  switched Chat OFF sees the segment for the boot window and then loses it,
+   *  exactly the window the Mail cases measure — Spaces stays rendered and
+   *  enabled throughout, and the disable-resets-mode effect below moves anyone who
+   *  walked in out as soon as settings land. */
+  const chatEnabled = settings?.chatEnabled ?? true;
   const spacesCount = useSessions((s) => s.spaces.length);
   const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
   const hasSelectedSubagent = useSubagents((s) =>
@@ -584,7 +598,11 @@ function App() {
     // `applyLaunchMode` does not, so a stored preference can never masquerade as
     // one the person just made.
     if (useAppMode.getState().modeChosen) return;
-    const target = modeForLaunch(settings.primaryMode, settings.mailModeEnabled);
+    const target = modeForLaunch(
+      settings.primaryMode,
+      settings.mailModeEnabled,
+      settings.chatEnabled,
+    );
     if (useAppMode.getState().mode !== target) applyLaunchMode(target);
   }, [settingsLoaded, settings, applyLaunchMode]);
 
@@ -601,6 +619,7 @@ function App() {
       useAppMode.getState().mode,
       settings.primaryMode,
       settings.mailModeEnabled,
+      settings.chatEnabled,
     );
     // `applyLaunchMode`, not `setMode`: this move is the app cleaning up after a
     // switch the person made in Settings, not a mode they navigated to.
@@ -747,6 +766,32 @@ function App() {
               </div>
             </div>
           </>
+        ) : mode === "chat" ? (
+          // The Chat mode's chrome: the logo cell (the sidebar is permanent, so the
+          // segment is that width in EVERY mode) and a label. NO action buttons, and
+          // that is the design and not a gap — the Mail arm's three buttons drive a
+          // search field, a composer and a sync, and Chat has none of those surfaces.
+          // A `SpaceTabs` copy would be the third wrong option: a Chat session belongs
+          // to no **Space**, so there is nothing to tab between here.
+          <>
+            <div
+              style={{ width: LEFT_PANE_WIDTH }}
+              className="flex h-full shrink-0 items-center pl-5"
+            >
+              <img
+                src="/app-icon-large.png"
+                alt="Archimedes"
+                className="h-4 w-4 rounded-sm object-contain select-none pointer-events-none"
+                draggable={false}
+              />
+            </div>
+            <div
+              data-testid="chat-chrome-header"
+              className="flex h-full min-w-0 flex-1 items-center gap-2 px-2"
+            >
+              <span className="text-ui-sm font-medium text-foreground">Chat</span>
+            </div>
+          </>
         ) : (
           <>
             <div
@@ -807,7 +852,16 @@ function App() {
             parent_cwd`, so the active Space is the right value for its
             transcript too. Without a provider `useSpaceCwd()` is `null` and
             `external_open` refuses a relative path — the safe direction, but a
-            dead surface. */}
+            dead surface.
+
+            ONE SURFACE DELIBERATELY OVERRIDES THIS: `ChatWorkspace` nests its own
+            `SpaceCwdProvider` with the Chat tenant's `chat-workspace/` folder. A
+            Chat Session runs in neither the selected Space nor any Space at all
+            (ADR 0135 D1 — one tenant-wide folder, no Space registration), so the
+            value provided here is the wrong base for its transcript's relative
+            paths, and shadowing it is the fix. This provider stays outside the
+            ternary for the subagent reasons above; the override belongs to the
+            surface that knows its own folder. */}
         <SpaceCwdProvider cwd={spaceCwd}>
           {onboardingOpen ? (
             <OnboardingFlow onFinish={() => setView("workspace")} />
@@ -847,6 +901,7 @@ function App() {
             currentView={view}
             primaryMode={primaryMode}
             mailEnabled={mailEnabled}
+            chatEnabled={chatEnabled}
             unreadMailCount={unreadMailCount}
             onSelectSpaces={() => {
               setMode("spaces");
@@ -854,6 +909,17 @@ function App() {
             }}
             onSelectMail={() => {
               setMode("mail");
+              if (view === "settings") setView("workspace");
+            }}
+            onSelectChat={() => {
+              setMode("chat");
+              // THE SAME TWO-LINE SHAPE as the two callbacks above, and it fixes a dead
+              // click. The content ternary tests `view === "settings"` FIRST, so the
+              // `SettingsPage` arm SHADOWS the `mode === "chat"` arm (just as it shadows
+              // `mode === "mail"`): with Settings open, `setMode("chat")` alone moves the
+              // mode and leaves SettingsPage on screen, so the segment reads as doing
+              // nothing. Leaving Settings is therefore the callback's job, exactly as it
+              // is for Spaces and Mail. `App.chat.test.tsx` pins both directions.
               if (view === "settings") setView("workspace");
             }}
             onToggleSettings={() =>
@@ -864,6 +930,15 @@ function App() {
           >
             {mode === "mail" ? (
               <MailSidebar />
+            ) : mode === "chat" ? (
+              // NO sidebar content for Chat, and the SHELL above stays mounted:
+              // ADR 0094 makes the flanking panes permanent with no collapse
+              // affordance, so the pane is here and simply has nothing of the coding
+              // surface to show — `SpacesList` lists Spaces and Sessions, and a Chat
+              // session belongs to neither. Chat's own history rail is INSIDE
+              // `ChatWorkspace` (`chat/ChatSidebar`), which is why the empty cell
+              // costs nothing.
+              null
             ) : (
               <SpacesList
                 embedded
@@ -881,6 +956,34 @@ function App() {
             <SettingsPage onReturnToWorkspace={() => setView("workspace")} />
           ) : mode === "mail" ? (
             <MailWorkspace />
+          ) : mode === "chat" ? (
+            // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and
+            // NO `chatEnabled` — this arm IS the gate, and the segment that can reach
+            // it is already absent when the setting is off.
+            //
+            // ORDER IS A DECISION, AND IT IS PRECISE: this arm sits AFTER
+            // `view === "settings"` and BEFORE the `view === "board"` /
+            // `"workflows"` arms. So **mode outranks the coding doors but not
+            // Settings**, and both halves are deliberate.
+            //
+            // outranks the doors — sitting in Chat with Tasks or Workflows pressed
+            // renders Chat, exactly as it already renders Mail; a door that names a
+            // coding-surface view has no business repainting the Chat column. The
+            // `view` is NOT reset by the mode switch (it is `App` state, and the door
+            // is still pressed when you come back to Spaces), so what hides the board
+            // here is this arm's PRECEDENCE and nothing else. Do not "fix" it by
+            // moving the arm below the view arms: that would let a coding view win
+            // over the Client Mode the person is standing in.
+            //
+            // loses to Settings — and that is why `onSelectChat` resets the view
+            // rather than relying on precedence the way it relies on this arm for the
+            // doors. Settings is a full-width overlay, not a coding door: it is
+            // rendered instead of the whole content column, and it is the one thing a
+            // person expects a mode click to leave. `App.chat.test.tsx` pins both
+            // halves — the door case and the Settings case — because the asymmetry
+            // between them is the decision, and a comment that claimed one rule for
+            // both would have been the trap that made `onSelectChat` forget the reset.
+            <ChatWorkspace />
           ) : view === "board" ? (
             // The Task board, in place of the chat column AND the Side pane (spec
             // §3: the board replaces the right pane). It unmounts NEITHER pane:

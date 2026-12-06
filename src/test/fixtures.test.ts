@@ -103,17 +103,22 @@ const APP_SETTINGS_FIELDS = [
   "attentionAlertSound",
   "mailModeEnabled",
   "primaryMode",
+  "chatEnabled",
 ].sort();
 
 describe("makeSettings — the one place AppSettings is spelled", () => {
-  it("supplies all 25 required fields (runtime check — expectTypeOf never runs here)", () => {
+  it("supplies all 26 required fields (runtime check — expectTypeOf never runs here)", () => {
     const settings: AppSettings = makeSettings();
     // The compile-time claim (`makeSettings(): AppSettings`) is ALSO a runtime
     // one here: an object literal typed as `AppSettings` cannot be checked by
     // `expectTypeOf` in this repo, so the key set is compared to the real
     // field list read off `src/lib/tauri.ts`.
     expect(Object.keys(settings).sort()).toEqual(APP_SETTINGS_FIELDS);
-    expect(Object.keys(settings)).toHaveLength(25);
+    // 26, not 25: `chatEnabled` (ADR 0135) is the field that moved this number.
+    // The number is deliberately a LITERAL and not `APP_SETTINGS_FIELDS.length`
+    // — a literal is what makes adding a field a two-place edit someone notices,
+    // and this assertion's whole job is to be annoying when that happens.
+    expect(Object.keys(settings)).toHaveLength(26);
   });
 
   it("DEFAULT_SETTINGS carries the same field set (a stale literal is a compile error here)", () => {
@@ -168,6 +173,12 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     // that Mail has shipped; that reasoning was tried and is wrong.
     expect(settings.mailModeEnabled).toBe(false);
     expect(settings.primaryMode).toBe("spaces");
+    // Chat is the MIRROR IMAGE of the line above and the asymmetry is the point:
+    // `chat_enabled` uses `default = "default_true"` because Chat needs no
+    // credentials, so a pre-key `settings.json` reads as ENABLED and the segment
+    // ships. A fixture drifting here would make a switcher test describe a
+    // document no user has — the same reason the Mail line is pinned.
+    expect(settings.chatEnabled).toBe(true);
   });
 
   it("applies overrides over the defaults", () => {

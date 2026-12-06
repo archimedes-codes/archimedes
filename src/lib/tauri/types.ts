@@ -630,6 +630,24 @@ export interface TaskAssistantSessionRecord {
   title: string | null;
 }
 
+/** One recorded **Chat** session (ADR 0135) — the third narrowed session tenant's
+ *  marker row, joined with any generated title.
+ *
+ *  Deliberately WITHOUT a `spacePath`, and that absence is the shape of the answer: a
+ *  Task Assistant session runs IN a Space, so the Space is what lists it, while a Chat
+ *  session runs in its own private `chat-workspace/` directory and belongs to no Space.
+ *  `chat_list_sessions` is therefore app-wide, like `taskNumbers`, and takes no argument.
+ *
+ *  Rust twin: `pub struct ChatSessionRecord` (`storage/db/chat_sessions.rs`),
+ *  `#[serde(rename_all = "camelCase")]`, declaration order `session_id`, `created_at`,
+ *  `title` — mirrored here in the same order. `title` is nullable because the read
+ *  LEFT JOINs `sessions` (the marker is the durable fact, the title the decoration). */
+export interface ChatSessionRecord {
+  sessionId: string;
+  createdAt: number;
+  title: string | null;
+}
+
 
 /** A card's Session link: which Session the card owns, and the stage it was in
  *  when linked (so a later drag knows which stage to compact from). */
@@ -1634,15 +1652,32 @@ export interface AppSettings {
    * Mode existed, and `appMode` does not persist `mode` — without this key a
    * Mail-first person would still land on Spaces every time.
    *
-   * **Settings is always the third segment** and is not a valid value here:
-   * this chooses between the two workspace modes only.
+   * **Settings is always LAST** and is not a valid value here: this chooses
+   * between the three workspace modes only.
    *
    * An inline union, the `theme` precedent in this same interface (a permissive
-   * string on the wire, read verbatim, no clamping layer). Anything but exactly
-   * `"mail"` means Spaces, and that judgement lives at the use site, so a
-   * hand-edited typo cannot fail the settings load.
+   * string on the wire, read verbatim, no clamping layer). Anything OUTSIDE the
+   * three known values means Spaces, and that judgement lives at the use site,
+   * so a hand-edited typo cannot fail the settings load.
    */
-  primaryMode: "spaces" | "mail";
+  primaryMode: "spaces" | "mail" | "chat";
+  /**
+   * Whether the **Chat** segment is offered in the mode switcher at the top of
+   * the sidebar. ON by default (`default = "default_true"`), the OPPOSITE of
+   * `mailModeEnabled`'s `false` — Mail is unusable without live JMAP
+   * credentials, so its button ships hidden, while Chat needs nothing (its
+   * workspace directory is created on first use and its tool allowlist is
+   * fixed). A feature that ships switched off is a feature that did not ship.
+   *
+   * A `settings.json` written before this key existed reads as `true`, and that
+   * is safe for the same reason Mail's `false` is: a serde default is consulted
+   * ONLY for a missing key, so anyone who turns Chat off has `"chatEnabled":
+   * false` on disk — the field carries no `skip_serializing_if`.
+   *
+   * The TypeScript mirror of the Rust `Settings::chat_enabled`
+   * (`src-tauri/src/config/settings_types.rs`).
+   */
+  chatEnabled: boolean;
 }
 
 
@@ -2082,7 +2117,7 @@ export interface AttentionAlertClickedPayload {
   token: string;
 }
 
-/** The `attention-alert-sound` payload: the logical preset id, verbatim from `settings.json`. Not text — nothing here trims, caps, or validates it (ADR 0133). */
+/** The `attention-alert-sound` payload: the logical preset id, verbatim from `settings.json`. Not text — nothing here trims, caps, or validates it (ADR 0135). */
 export interface AttentionAlertSoundPayload {
   sound: string;
 }

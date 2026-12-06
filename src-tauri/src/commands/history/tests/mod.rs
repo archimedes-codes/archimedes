@@ -21,10 +21,17 @@ use std::sync::Arc;
 use crate::agent::errors::HistoryError;
 use crate::commands::history::{
     history_call, history_page, load_history_core, reorder_session_rows, session_recency_core,
-    session_recency_rows, HistoryPage,
+    session_recency_rows, session_recency_rows_filtered, HistoryPage,
 };
 use crate::storage::{Db, DbError};
 use crate::types::SessionInfo;
+
+/// The sink the mail-service fixtures below need: `MailService::with_components`
+/// takes one, and nothing here asserts on an emitted frame.
+struct NoopSink;
+impl crate::agent::EventSink for NoopSink {
+    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+}
 
 #[test]
 fn history_page_todos_first_page_and_subsequent_pages() {
@@ -518,7 +525,7 @@ async fn session_recency_core_answers_the_rows_session_recency_rows_does() {
     }
 
     let inline = session_recency_rows(&db).expect("inline recency read");
-    let offloaded = session_recency_core(db.clone(), None)
+    let offloaded = session_recency_core(db.clone(), None, None)
         .await
         .expect("the offloaded read answers");
     let ids: Vec<String> = offloaded.iter().map(|r| r.session_id.clone()).collect();
@@ -596,7 +603,7 @@ async fn session_recency_drops_a_mail_workspace_row_that_has_no_sidecar_marker()
         "the fixture must model the crash window, not the normal path"
     );
 
-    let ids: Vec<String> = session_recency_core(db.clone(), Some(mail.clone()))
+    let ids: Vec<String> = session_recency_core(db.clone(), Some(mail.clone()), None)
         .await
         .expect("recency core")
         .into_iter()
@@ -612,7 +619,125 @@ async fn session_recency_drops_a_mail_workspace_row_that_has_no_sidecar_marker()
     );
 }
 
-struct NoopSink;
-impl crate::agent::EventSink for NoopSink {
-    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+/// THE REFACTOR REGRESSION PIN: the generic mechanism reproduces, exactly, what the
+/// two hand-copied `retain` blocks used to exclude.
+///
+/// `session_recency_rows_filtered` used to carry a hand-written block per tenant and
+/// `list_sessions` carried a copy of them; both now build one
+/// [`crate::storage::TenantFilter`] per tenant and hand it to
+/// [`crate::storage::fold_cwd_exclusions`] /
+/// [`crate::storage::apply_tenant_exclusions`]. A refactor that silently widened or
+/// narrowed either surface would keep every single-tenant test green, because each
+/// of those tests hands the filter ONE tenant's evidence. This one seeds all three
+/// tenants at once, in the two shapes each can arrive in — marked, and unmarked but
+/// sitting in its tenant's private workspace — and asserts the surviving set is
+/// EXACTLY the coding row.
+///
+/// The unmarked-mail and unmarked-chat rows are the load-bearing pair: they are
+/// invisible to every id set, so they can only be dropped by the `cwd` fold. A fold
+/// that stopped working would leave both in the list and redden this assertion — and
+/// an unhidden Chat Session is a Chat Session the coding path can resume with `bash`.
+#[tokio::test]
+async fn the_generic_filter_reproduces_the_two_hand_copied_filters() {
+    use crate::agent::SessionManager;
+    use crate::mail::auth::FileSecretStore;
+    use crate::mail::db::MailDb;
+    use crate::mail::MailService;
+
+    let dir = crate::test_support::ScratchDir::in_env_temp("history-recency-tenants-", "db");
+    let db = Arc::new(Db::open(&dir.join("archimedes.db")).expect("db"));
+    let sink: Arc<dyn crate::agent::EventSink> = Arc::new(NoopSink);
+    let mail = Arc::new(MailService::with_components(
+        Arc::new(MailDb::open(&dir.join("mail.db")).expect("mail db")),
+        Arc::new(FileSecretStore::new(dir.join("auth.json"))),
+        dir.join("blobs"),
+        dir.join("mail-workspace"),
+        sink,
+        reqwest::Client::new(),
+    ));
+    let mail_workspace = mail
+        .canonical_mail_workspace()
+        .expect("mail workspace created");
+    // The `mail_sessions` marker has a FOREIGN KEY onto `mail_accounts.id`, so the
+    // marker row needs its account. The thread id is a plain column — no row needed.
+    mail.db()
+        .upsert_account(&crate::mail::types::MailAccount {
+            id: "acc_1".into(),
+            provider: crate::mail::types::ProviderKind::FastmailJmap,
+            auth_kind: crate::mail::types::AuthKind::ApiToken,
+            email: "alice@fastmail.com".into(),
+            display_name: Some("Alice".into()),
+            jmap_account_id: Some("u1".into()),
+            status: crate::mail::types::AccountSyncStatus::Idle,
+            last_error: None,
+            last_synced_at: None,
+            credential_backend: "file".into(),
+        })
+        .expect("the mail account the marker keys on");
+
+    // The Chat workspace's spellings come from the `SessionManager`, the one object
+    // the app hands the data directory to — so the fixture wires it the way `lib.rs`
+    // does and asks IT, rather than re-deriving the path here and testing a copy of
+    // the derivation. The directory is created first because the accessor is
+    // non-creating (a read path must not materialize a workspace), and the Chat
+    // START path is what normally creates it.
+    let sm = SessionManager::new(dir.to_path_buf());
+    sm.attach_chat_workspace(dir.to_path_buf());
+    assert_eq!(
+        sm.chat_workspace_cwd_keys(),
+        None,
+        "before the directory exists there is nothing to exclude"
+    );
+    std::fs::create_dir_all(dir.join("chat-workspace")).expect("chat workspace created");
+    let chat_cwd_keys = sm.chat_workspace_cwd_keys().expect(
+        "once the directory exists the manager reports both spellings — the filter's \
+         chat `cwd_keys` must not be empty here, or the chat rows are unhidden",
+    );
+    let chat_workspace = std::fs::canonicalize(dir.join("chat-workspace")).expect("chat ws");
+
+    let record = |id: &str, cwd: std::path::PathBuf| {
+        db.record_session(&SessionInfo {
+            session_id: id.to_string(),
+            cwd,
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("record session");
+    };
+    let space = std::fs::canonicalize(&dir).expect("space canonical");
+    record("coding_row", space.clone());
+    record("task_assistant_row", space.clone());
+    record("mail_sidecar_row", space.clone());
+    record("unmarked_mail_row", mail_workspace.clone());
+    record("unmarked_chat_row", chat_workspace.clone());
+
+    // The markers, each in the store the tenant owns. The two UNMARKED rows get no
+    // marker at all — that absence is the scenario, not an oversight.
+    db.record_task_assistant_session("task_assistant_row", &space.display().to_string())
+        .expect("task assistant marker");
+    mail.db()
+        .record_mail_session("mail_sidecar_row", "acc_1", "t1", "mail_sidecar")
+        .expect("mail marker");
+    // The third Chat row carries BOTH markers, so either one alone hides it — the
+    // normal path, beside the crash-window row above it.
+    record("chat_row", chat_workspace.clone());
+    db.record_chat_session("chat_row").expect("chat marker");
+
+    let ids: Vec<String> =
+        session_recency_rows_filtered(&db, Some(mail.as_ref()), Some(chat_cwd_keys.as_slice()))
+            .expect("the filtered recency read")
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+
+    assert_eq!(
+        ids,
+        vec!["coding_row".to_string()],
+        "the generic filter must leave EXACTLY the coding row: {ids:?}"
+    );
 }

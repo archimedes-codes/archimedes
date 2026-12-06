@@ -67,6 +67,7 @@ const baseSettings: AppSettings = {
   attentionAlertSound: "pop",
   mailModeEnabled: true,
   primaryMode: "spaces",
+  chatEnabled: true,
 };
 
 vi.mock("@/lib/version", () => ({

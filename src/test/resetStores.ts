@@ -13,6 +13,7 @@ import { useMail } from "../store/mail";
 import { useMailAi } from "../store/mailAi";
 import { useMailLinks } from "../store/mailLinks";
 import { useTaskAssistant } from "../store/taskAssistant";
+import { useChat } from "../store/chat";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -91,6 +92,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useMailAi,
   useMailLinks,
   useTaskAssistant,
+  useChat,
 ];
 
 /**

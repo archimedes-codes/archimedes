@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type AppMode = "spaces" | "mail";
+export type AppMode = "spaces" | "mail" | "chat";
 
 export interface AppModeState {
   mode: AppMode;
@@ -33,45 +33,66 @@ export interface AppModeState {
 }
 
 /**
- * The mode a launch should open in, from the two settings that govern Mail.
+ * The mode a launch should open in, from the settings that govern the two
+ * optional workspace modes.
  *
  * PURE, and deliberately so: `App` is at the top of the 600–800 code-line band
  * AGENTS.md sets, and this rule is the part worth unit-testing, so it lives here
  * where a test can call it directly instead of mounting the app shell.
  *
- * A disabled Mail WINS over a `primaryMode` of `"mail"`. That combination is
- * reachable — pick Mail as primary, then turn Mail off — and the app must never
- * open into a mode whose button does not exist, because the person would have no
- * way back to Spaces from the switcher.
+ * A DISABLED MODE WINS over a `primaryMode` naming it — for BOTH optional modes.
+ * Both combinations are reachable (pick Mail, or Chat, as primary, then turn that
+ * mode off) and the app must never open into a mode whose button does not exist,
+ * because the person would have no way back to Spaces from the switcher. This is
+ * the rule `mailModeEnabled` shipped with, generalised rather than special-cased:
+ * `"spaces"` is therefore the fallback for every disabled-primary combination,
+ * since it is the one mode no setting can switch off.
  *
- * `undefined` for either input is the settings-still-loading case (the store
- * holds `settings: null` until `get_settings` resolves); it resolves to Spaces,
- * which is what every launch did before this setting existed.
+ * An `undefined` flag is NOT a disabled flag: `modeForLaunch` is only reached with
+ * a real document (`App`'s launch effect returns early while `settings === null`),
+ * and the pre-existing pin `modeForLaunch("mail", undefined) === "mail"` says so —
+ * a loading `undefined` must not be read as an answer the person never gave. What
+ * `undefined` for `primaryMode` means is "no preference recorded", and that is
+ * Spaces, which is what every launch did before this setting existed.
+ *
+ * An unknown `primaryMode` (a hand-edited `settings.json` is a real producer and
+ * there is no clamping layer) falls through to Spaces: anything OUTSIDE the three
+ * known values is Spaces, judged here at the use site.
  */
 export function modeForLaunch(
   primaryMode: AppMode | undefined,
   mailEnabled: boolean | undefined,
+  chatEnabled: boolean | undefined,
 ): AppMode {
-  if (mailEnabled === false) return "spaces";
-  return primaryMode === "mail" ? "mail" : "spaces";
+  if (primaryMode === "mail" && mailEnabled !== false) return "mail";
+  if (primaryMode === "chat" && chatEnabled !== false) return "chat";
+  return "spaces";
 }
 
 /**
  * The mode to be in after a setting change, given the mode currently held.
  *
- * Returns the mode unchanged unless the person is sitting in Mail with Mail
- * switched off, in which case they move to their primary mode. This is the
- * second half of "the toggle is the one gate": without it, `mode` stays `"mail"`
- * in the store, the segment is gone from the switcher, and closing Settings
- * renders the Mail pane with no way to leave it.
+ * Returns the mode unchanged unless the person is sitting in a mode whose feature
+ * has just been switched off, in which case they move to `modeForLaunch`'s answer.
+ * BOTH optional modes, not just Mail: the rule this replaces read
+ * `current !== "mail"`, which was correct while `AppMode` had two members and
+ * became a hole the moment it had three — a person parked in Chat with Chat
+ * switched off would keep a `mode` the switcher no longer offers. This is the
+ * second half of "the toggle is the one gate": without it, `mode` stays at a
+ * disabled mode in the store, its segment is gone from the switcher, and closing
+ * Settings renders that pane with no way to leave it.
  */
 export function modeAfterSettingsChange(
   current: AppMode,
   primaryMode: AppMode | undefined,
   mailEnabled: boolean | undefined,
+  chatEnabled: boolean | undefined,
 ): AppMode {
-  if (current !== "mail" || mailEnabled !== false) return current;
-  return modeForLaunch(primaryMode, mailEnabled);
+  const switchedOff =
+    (current === "mail" && mailEnabled === false) ||
+    (current === "chat" && chatEnabled === false);
+  if (!switchedOff) return current;
+  return modeForLaunch(primaryMode, mailEnabled, chatEnabled);
 }
 
 export const useAppMode = create<AppModeState>((set) => ({

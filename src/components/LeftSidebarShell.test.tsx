@@ -8,8 +8,10 @@ const PROPS = {
   currentView: "workspace" as const,
   primaryMode: "spaces" as const,
   mailEnabled: true,
+  chatEnabled: true,
   onSelectSpaces: vi.fn(),
   onSelectMail: vi.fn(),
+  onSelectChat: vi.fn(),
   onToggleSettings: vi.fn(),
 };
 

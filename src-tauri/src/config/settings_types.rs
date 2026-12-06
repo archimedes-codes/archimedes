@@ -4,7 +4,7 @@
 //! the crate for ONE production reason — `harness/launch.rs` named `Settings` outside any
 //! `#[cfg(test)]` block (`override_layer` took `Option<&Settings>`, `packaged_settings`
 //! built one) — and a crate file cannot name a desktop type. ADR 0122 then measured that
-//! the crate reads exactly ONE of `Settings`' 27 fields (`agent_overrides`) and the seam
+//! the crate reads exactly ONE of `Settings`' 28 fields (`agent_overrides`) and the seam
 //! was narrowed to the `HashMap<String, AgentOverrideFields>` it always actually read.
 //! Nothing in the crate names either type now, so the only thing still publishing them was
 //! a version pin — and that pin made every new desktop setting cost a `cargo publish`, a
@@ -13,8 +13,8 @@
 //!
 //! THE CONTRACT THIS FILE MUST NOT MOVE. The field set, the field ORDER and every serde
 //! attribute are what `src/lib/tauri/types.ts`'s `AppSettings` and the `settings.json` on
-//! existing users' disks are written against: 27 fields, 26 serialized camelCase keys
-//! (`subagent_models` is `skip_serializing`), 25 of them REQUIRED by `AppSettings`
+//! existing users' disks are written against: 28 fields, 27 serialized camelCase keys
+//! (`subagent_models` is `skip_serializing`), 26 of them REQUIRED by `AppSettings`
 //! (`subagentDeadBoundSecs` is serialized but read in Rust only, at `lib.rs:173`, and has
 //! no TS counterpart). `config.rs`'s `settings_round_trip_with_the_new_fields` pins the
 //! serialized key set; `tests/fulcrum_seams.rs` pins the values that cross the IPC
@@ -325,20 +325,41 @@ pub struct Settings {
     /// everything, which is why this is a visibility switch and not a disable.
     #[serde(default)]
     pub mail_mode_enabled: bool,
-    /// Which of the two modes the switcher renders FIRST and the app opens in:
-    /// `"spaces" | "mail"`. `#[serde(default = "default_primary_mode")]` =
-    /// `"spaces"`, the mode the app has opened in since before Mail Mode
-    /// existed, so the default preserves today's behaviour exactly.
+    /// Which of the workspace modes the switcher renders FIRST and the app opens
+    /// in: `"spaces" | "mail" | "chat"`.
+    /// `#[serde(default = "default_primary_mode")]` = `"spaces"`, the mode the
+    /// app has opened in since before Mail Mode existed, so the default
+    /// preserves today's behaviour exactly.
     ///
-    /// **Settings is always the third segment** and is not expressible here —
-    /// this key chooses between the two WORKSPACE modes only.
+    /// **Settings is always the LAST segment** and is not expressible here —
+    /// this key chooses between the WORKSPACE modes only.
     ///
     /// A permissive string read VERBATIM, the `theme` / `empty_state_animation`
-    /// rule (no clamping layer): anything that is not exactly `"mail"` means
+    /// rule (no clamping layer): anything outside the three known values means
     /// Spaces, and that judgement lives at the USE site so a hand-edited typo
     /// cannot fail the whole settings load.
     #[serde(default = "default_primary_mode")]
     pub primary_mode: String,
+    /// Whether the Chat segment is offered at all. Defaults to **`true`**.
+    ///
+    /// Deliberately the OPPOSITE default from `mail_mode_enabled`, which shipped
+    /// `false` because Mail is unusable without live JMAP credentials and a
+    /// button into an unconfigured feature is a trap. Chat needs nothing: its
+    /// workspace directory is `create_dir_all`'d on first use and its tool
+    /// allowlist is fixed. A feature that ships switched off is a feature that
+    /// did not ship.
+    ///
+    /// The `true` default is safe for the reason `mail_mode_enabled`'s `false`
+    /// is: a serde default is consulted ONLY for a missing key, so anyone who
+    /// turns Chat off has `"chatEnabled": false` written to disk — and this
+    /// field carries no `skip_serializing_if`, so the off-switch persists.
+    ///
+    /// LAST in the struct so the field order matches `src/lib/tauri/types.ts`'s
+    /// `AppSettings`, whose last key is `chatEnabled`: that file's header makes
+    /// the order contractual, and this branch had put the Rust field between
+    /// `mail_mode_enabled` and `primary_mode` while the TS key went last.
+    #[serde(default = "default_true")]
+    pub chat_enabled: bool,
 }
 
 impl Settings {
@@ -399,6 +420,9 @@ impl Default for Settings {
             attention_alert_sound: default_attention_sound(),
             subagent_dead_bound_secs: default_subagent_dead_bound_secs(),
             mail_mode_enabled: false,
+            // `true` — the opposite of `mail_mode_enabled` above, for the
+            // reasons on the field: Chat needs no credentials to be useful.
+            chat_enabled: true,
             primary_mode: default_primary_mode(),
         }
     }
@@ -594,5 +618,60 @@ mod tests {
         // `settings.json` cannot fail the whole load.
         let junk: Settings = serde_json::from_str(r#"{ "attentionAlertSound": "Pop" }"#).unwrap();
         assert_eq!(junk.attention_alert_sound, "Pop");
+    }
+
+    #[test]
+    fn chat_enabled_ships_on_so_a_pre_feature_file_has_the_chat_segment() {
+        // The OPPOSITE default from `mail_mode_enabled` above, and deliberately
+        // so. Mail shipped `false` because it is unreachable without live JMAP
+        // credentials — a button into an unconfigured feature is a trap. Chat
+        // needs nothing: its workspace directory is `create_dir_all`'d on first
+        // use and its tool allowlist is fixed. A feature that ships switched off
+        // is a feature that did not ship.
+        assert!(Settings::default().chat_enabled);
+        // THE case the default exists for: a `settings.json` written before
+        // Chat existed has no `chatEnabled` key, and it must still get the
+        // segment.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(file.chat_enabled);
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.chat_enabled);
+        // And an explicit `false` is honoured — this is a visibility switch the
+        // user may turn OFF, not a constant.
+        let off: Settings = serde_json::from_str(r#"{ "chatEnabled": false }"#).unwrap();
+        assert!(!off.chat_enabled);
+    }
+
+    #[test]
+    fn chat_enabled_round_trips_in_camel_case() {
+        // The wire key is `chatEnabled` (`#[serde(rename_all = "camelCase")]` on
+        // the struct), and the field carries NO `skip_serializing_if`, so the
+        // user's choice is WRITTEN to disk rather than re-derived from the
+        // default on every load. That matters precisely because the default is
+        // `true`: a `skip`-ed `false` would come back as `true` on the next
+        // launch and the switch would be un-persistable.
+        let settings = Settings {
+            chat_enabled: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"chatEnabled\":false"),
+            "camelCase key, and the OFF value must survive the save: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        assert!(
+            !back.chat_enabled,
+            "the stored `false` beats the `true` default"
+        );
+        // The `true` direction is emitted too (no conditional serialization).
+        let on = Settings::default();
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(
+            json.contains("\"chatEnabled\":true"),
+            "camelCase key: {json}"
+        );
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), on);
     }
 }
