@@ -56,6 +56,18 @@ Two rules apply to every entry here:
   `pull_request` runs. **`gh run rerun <id> --failed` went green on the first attempt both times.**
   Unlike the bullet above, this one did NOT co-occur with the temp-dir census guard (`grep -c` over the
   failed log printed `0`), so a red here is one incident and nothing else needs explaining.
+  **A THIRD observation, on a leg this entry had not seen: run `47617838237` (macOS, `push`), job
+  `145981929084`, step `cargo test (data dir redirected via HOME)`.** The two earlier ones were both
+  ubuntu, so this test is now proven flaky on macOS as well — no leg is safe. The captured panic is the
+  registered assertion verbatim, including the payload: `the dispatch Completed (the refusal is
+  inside the capture), got Object {"content": Array [Object {"text": String("subagent failed: the
+  subagent settled with no output") …}], "isError": Bool(true)}` — match on the test name and this
+  text, never the line number (`:1975` here, and the entry's opening already warns it moves).
+  **The signature for THIS one is the same-SHA split, not a docs-only diff:** the `pull_request` run
+  at the identical commit, `47617842389`, passed the macOS leg outright, and the branch's whole diff
+  (75 files) does not contain `src-tauri/tests/worker_e2e.rs` — it adds a *sibling* integration test
+  file, so the file that redded is untouched. `gh run rerun 47617838237 --failed` went green on the
+  first attempt (new macOS job `145987482828`), third time, first attempt each time.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,
