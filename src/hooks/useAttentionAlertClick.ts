@@ -5,6 +5,7 @@ import {
 } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
 import { useAppMode } from "../store/appMode";
+import { useMailLinks } from "../store/mailLinks";
 import { raiseAttentionFocus } from "../lib/attentionFocusSignal";
 import type { AppView } from "../lib/appView";
 
@@ -84,6 +85,23 @@ export function useAttentionAlertClick(
   useEffect(() => {
     const unlistenPromise = listenAttentionAlertClicked((payload) => {
       const token = payload.token;
+
+      // Mail desktop notification click (`mail:<accountId>:<threadId>`): open
+      // that conversation in Mail mode, leave any overlay, and raise the window.
+      if (token.startsWith("mail:")) {
+        const rest = token.slice("mail:".length);
+        const sep = rest.indexOf(":");
+        if (sep > 0 && sep < rest.length - 1) {
+          const accountId = rest.slice(0, sep);
+          const threadId = rest.slice(sep + 1);
+          setView((current) => (current === "workspace" ? current : "workspace"));
+          void useMailLinks.getState().openThreadFromDeepLink(accountId, threadId);
+          void raiseAttentionWindow().catch((err) => {
+            console.warn("attention-alert-clicked: could not raise window:", err);
+          });
+        }
+        return;
+      }
 
       // 1. Guard the dead token. The direct `.some` over the three arrays is
       //    the exact membership test (`sessionFieldOf`'s `??` walk would also

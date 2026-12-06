@@ -202,7 +202,7 @@ describe("ModeSwitcher", () => {
   });
 
   describe("primary mode ordering, the two feature toggles, and the grid", () => {
-    it("renders Spaces, Mail, Chat, Settings when Spaces is primary", () => {
+    it("renders Spaces, Chat, Mail, Settings when Spaces is primary", () => {
       render(
         <ModeSwitcher
           mode="spaces"
@@ -213,7 +213,7 @@ describe("ModeSwitcher", () => {
           chatEnabled
         />,
       );
-      expect(order()).toEqual(["Spaces", "Mail", "Chat", "Settings"]);
+      expect(order()).toEqual(["Spaces", "Chat", "Mail", "Settings"]);
     });
 
     it("renders Mail, Spaces, Chat when Mail is primary — Settings stays LAST", () => {
@@ -245,7 +245,7 @@ describe("ModeSwitcher", () => {
         />,
       );
       // The ordering RULE: primary first, then the remaining workspace modes in
-      // the fixed order spaces, mail, chat with the primary removed.
+      // the default order spaces, chat, mail with the primary removed.
       expect(order()).toEqual(["Chat", "Spaces", "Mail", "Settings"]);
     });
 
@@ -420,8 +420,8 @@ describe("ModeSwitcher", () => {
       );
       expect(pressed()).toEqual([
         "Spaces=false",
-        "Mail=false",
         "Chat=true",
+        "Mail=false",
         "Settings=false",
       ]);
       expect(
@@ -440,10 +440,62 @@ describe("ModeSwitcher", () => {
       );
       expect(pressed()).toEqual([
         "Spaces=false",
-        "Mail=false",
         "Chat=false",
+        "Mail=false",
         "Settings=true",
       ]);
+    });
+
+    it("honours an explicit modeOrder (e.g. Spaces, Mail, Chat) with Settings still last", () => {
+      render(
+        <ModeSwitcher
+          mode="spaces"
+          currentView="workspace"
+          {...PROPS}
+          modeOrder={["spaces", "mail", "chat"]}
+          onSelectChat={vi.fn()}
+        />,
+      );
+      expect(
+        screen.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
+      ).toEqual(["Spaces", "Mail", "Chat", "Settings"]);
+    });
+
+    it("renders working spinners on Spaces and Chat mode selectors when working", () => {
+      const { rerender } = render(
+        <ModeSwitcher
+          mode="spaces"
+          currentView="workspace"
+          {...PROPS}
+          spacesWorking={false}
+          chatWorking={false}
+        />,
+      );
+
+      expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
+      expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+
+      rerender(
+        <ModeSwitcher
+          mode="spaces"
+          currentView="workspace"
+          {...PROPS}
+          spacesWorking
+          chatWorking
+        />,
+      );
+
+      const spacesSpinner = screen.getByTestId("spaces-working-spinner");
+      const chatSpinner = screen.getByTestId("chat-working-spinner");
+      expect(spacesSpinner.closest("button")).toBe(
+        screen.getByRole("button", { name: "Spaces" }),
+      );
+      expect(chatSpinner.closest("button")).toBe(
+        screen.getByRole("button", { name: "Chat" }),
+      );
+      // Overlay positioned in the top-right corner so the mode icon stays centered.
+      expect(spacesSpinner.className).toContain("absolute");
+      expect(chatSpinner.className).toContain("absolute");
     });
   });
 });

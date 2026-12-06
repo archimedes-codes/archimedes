@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
+import MailActionToast from "./MailActionToast";
 import MailComposer from "./MailComposer";
 import MailReadingPane from "./MailReadingPane";
 import MailSessionSidecar from "./MailSessionSidecar";
@@ -51,6 +52,7 @@ export default function MailWorkspace() {
         {composerOpen ? <MailComposer /> : null}
       </div>
       {mailSidecarOpen ? <MailSessionSidecar /> : null}
+      <MailActionToast />
       <UndoSendToast />
     </div>
   );

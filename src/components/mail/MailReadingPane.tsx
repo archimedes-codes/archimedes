@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Archive,
   ChevronDown,
@@ -23,10 +23,20 @@ import {
   type MailMessage,
 } from "../../lib/tauri";
 import { useMail, draftSeedFromMessage } from "../../store/mail";
+import { senderDomainOf } from "../../store/mailOptimistic";
 import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
+import {
+  inspectEmailLink,
+  tokenizePlainTextLinks,
+  type InspectedEmailLink,
+} from "../../lib/mailLinkSafety";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
+import {
+  EmailLinkHoverPreview,
+  EmailLinksInspector,
+} from "./EmailLinkSafetyBar";
 import MailAiBar from "./MailAiBar";
 import SafeEmailHtml from "./SafeEmailHtml";
 import SpaceLinkBar from "./SpaceLinkBar";
@@ -61,25 +71,106 @@ function buildForwardSubject(subject: string): string {
   return /^fwd?:/i.test(subject.trim()) ? subject.trim() : `Fwd: ${subject}`;
 }
 
-function PlainTextBody({ text }: { text: string }) {
-  const lines = text.split(/\r?\n/);
+function PlainTextBody({
+  text,
+  senderDomain,
+  onOpenLink,
+}: {
+  text: string;
+  senderDomain?: string | null;
+  onOpenLink: (href: string) => void;
+}) {
+  const [hoveredLink, setHoveredLink] = useState<InspectedEmailLink | null>(
+    null,
+  );
+  const [highlightedHref, setHighlightedHref] = useState<string | null>(null);
+  const [showLinks, setShowLinks] = useState(false);
+
+  const { lines, uniqueLinks } = useMemo(() => {
+    const rawLines = text.split(/\r?\n/);
+    const seen = new Set<string>();
+    const links: InspectedEmailLink[] = [];
+    const parsedLines = rawLines.map((line) => {
+      const segments = tokenizePlainTextLinks(line).map((seg) => {
+        if (!seg.href) return { ...seg, info: null as InspectedEmailLink | null };
+        const info = inspectEmailLink(seg.href, seg.text, senderDomain);
+        if (!seen.has(seg.href)) {
+          seen.add(seg.href);
+          links.push(info);
+        }
+        return { ...seg, info };
+      });
+      return {
+        quoted: line.trimStart().startsWith(">"),
+        segments,
+        empty: line.length === 0,
+      };
+    });
+    return { lines: parsedLines, uniqueLinks: links };
+  }, [text, senderDomain]);
+
   return (
-    <pre className="whitespace-pre-wrap break-words font-sans text-ui-sm leading-relaxed text-foreground">
-      {lines.map((line, index) => {
-        const quoted = line.trimStart().startsWith(">");
-        return (
+    <div className="flex flex-col gap-2">
+      <EmailLinksInspector
+        links={uniqueLinks}
+        open={showLinks}
+        onToggleOpen={() => setShowLinks((v) => !v)}
+        onOpenLink={onOpenLink}
+        onHighlightHref={setHighlightedHref}
+      />
+      <pre
+        data-testid="mail-plain-text-body"
+        className="whitespace-pre-wrap break-words rounded-md bg-white p-3 font-sans text-ui-sm leading-relaxed text-[#1f2328]"
+      >
+        {lines.map((line, index) => (
           <span
             key={index}
             className={cn(
               "block",
-              quoted ? "text-foreground-subtle opacity-75" : "text-foreground",
+              line.quoted ? "text-[#57606a]" : "text-[#1f2328]",
             )}
           >
-            {line || "\u00A0"}
+            {line.empty
+              ? "\u00A0"
+              : line.segments.map((seg, segIdx) =>
+                  seg.href && seg.info ? (
+                    <button
+                      key={segIdx}
+                      type="button"
+                      title={seg.href}
+                      onClick={() => onOpenLink(seg.href!)}
+                      onMouseEnter={() => setHoveredLink(seg.info)}
+                      onMouseLeave={() =>
+                        setHoveredLink((cur) =>
+                          cur?.href === seg.href ? null : cur,
+                        )
+                      }
+                      onFocus={() => setHoveredLink(seg.info)}
+                      onBlur={() =>
+                        setHoveredLink((cur) =>
+                          cur?.href === seg.href ? null : cur,
+                        )
+                      }
+                      className={cn(
+                        "inline cursor-pointer rounded-xs border-0 bg-transparent p-0 font-inherit text-[#0284c7] underline decoration-[#0284c7]/60 hover:decoration-[#0284c7] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#0284c7]",
+                        highlightedHref === seg.href && "bg-sky-500/15 ring-1 ring-sky-500",
+                      )}
+                    >
+                      {seg.text}
+                    </button>
+                  ) : (
+                    <span key={segIdx}>{seg.text}</span>
+                  ),
+                )}
           </span>
-        );
-      })}
-    </pre>
+        ))}
+      </pre>
+      {hoveredLink ? (
+        <div className="sticky bottom-2 z-10">
+          <EmailLinkHoverPreview link={hoveredLink} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -94,6 +185,10 @@ function MessageCard({
 }) {
   const [showDetails, setShowDetails] = useState(false);
   const [downloadingBlob, setDownloadingBlob] = useState<string | null>(null);
+  const allowedDomains = useMail((s) => s.settings?.remoteImageAllowedDomains);
+  const senderDomain = senderDomainOf(message.from[0]?.email);
+  const domainAllowed =
+    senderDomain !== null && (allowedDomains?.includes(senderDomain) ?? false);
 
   const senderLabel =
     message.from[0]?.name?.trim() || message.from[0]?.email || "Unknown";
@@ -229,10 +324,19 @@ function MessageCard({
             key={message.id}
             html={message.htmlBodySanitized}
             hasRemoteImages={message.hasRemoteImages}
+            senderDomain={senderDomain}
+            autoLoadRemoteImages={domainAllowed}
+            onAllowRemoteImagesDomain={(domain) =>
+              void useMail.getState().allowRemoteImagesDomain(domain)
+            }
             onOpenLink={(href) => void externalOpen(href)}
           />
         ) : (
-          <PlainTextBody text={message.textBody ?? message.preview} />
+          <PlainTextBody
+            text={message.textBody ?? message.preview}
+            senderDomain={senderDomain}
+            onOpenLink={(href) => void externalOpen(href)}
+          />
         )}
       </div>
     </article>

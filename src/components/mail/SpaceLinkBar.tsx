@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  BookmarkPlus,
   Check,
   FolderGit2,
+  FolderPlus,
   FolderSearch,
   ListTodo,
   TerminalSquare,
@@ -35,6 +37,7 @@ export default function SpaceLinkBar() {
   );
   const linksLoading = useMailLinks((s) => s.loading);
   const linksError = useMailLinks((s) => s.error);
+  const rules = useMailLinks((s) => s.rules);
   const spaces = useSessions((s) => s.spaces);
 
   const [creatingForLinkId, setCreatingForLinkId] = useState<string | null>(
@@ -55,11 +58,17 @@ export default function SpaceLinkBar() {
 
   if (!activeThread) return null;
 
-  const { summary } = activeThread;
+  const { summary, messages } = activeThread;
   const accountId = summary.accountId;
   const currentThreadId = summary.id;
   const rawLinks = storeLinks ?? summary.spaceLinks;
   const visibleLinks = rawLinks.filter((link) => link.state !== "dismissed");
+  const senderEmail =
+    messages[messages.length - 1]?.from[0]?.email?.trim().toLowerCase() ??
+    summary.participants[0]?.email?.trim().toLowerCase() ??
+    null;
+  const linkedSpacePaths = new Set(visibleLinks.map((l) => l.spacePath));
+  const linkableSpaces = spaces.filter((s) => !linkedSpacePaths.has(s.path));
 
   const handleCheckSpaces = () => {
     useAppMode.getState().setMailSidecarOpen(true);
@@ -195,7 +204,63 @@ export default function SpaceLinkBar() {
                           Dismiss
                         </Button>
                       </>
-                    ) : null}
+                    ) : (
+                      <>
+                        {senderEmail ? (
+                          rules.some(
+                            (r) =>
+                              r.spacePath === link.spacePath &&
+                              r.patternType.toLowerCase() === "sender_email" &&
+                              r.pattern.trim().toLowerCase() === senderEmail,
+                          ) ? (
+                            <span className="rounded bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                              Remembered
+                            </span>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={linksLoading}
+                              title={`Always link emails from ${senderEmail} to ${spaceName}`}
+                              onClick={() =>
+                                void useMailLinks
+                                  .getState()
+                                  .saveRule(
+                                    link.spacePath,
+                                    "sender_email",
+                                    senderEmail,
+                                  )
+                              }
+                            >
+                              <BookmarkPlus className="size-3" />
+                              Always link sender
+                            </Button>
+                          )
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={linksLoading}
+                          aria-label={`Unlink ${spaceName}`}
+                          title={`Unlink ${spaceName}`}
+                          onClick={() =>
+                            void useMailLinks
+                              .getState()
+                              .setLinkState(
+                                accountId,
+                                currentThreadId,
+                                link.id,
+                                "dismissed",
+                              )
+                          }
+                        >
+                          <X className="size-3" />
+                          Unlink
+                        </Button>
+                      </>
+                    )}
 
                     {spacePaths.length > 0 ? (
                       <Select
@@ -320,16 +385,47 @@ export default function SpaceLinkBar() {
           </div>
         )}
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={handleCheckSpaces}
-          className="ml-auto shrink-0"
-        >
-          <FolderSearch className="size-3" />
-          Check Spaces
-        </Button>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {linkableSpaces.length > 0 ? (
+            <Select
+              value=""
+              disabled={linksLoading}
+              onValueChange={(nextPath) => {
+                if (!nextPath) return;
+                void useMailLinks
+                  .getState()
+                  .linkThreadToSpace(accountId, currentThreadId, nextPath, false);
+              }}
+            >
+              <SelectTrigger
+                variant="outline"
+                size="sm"
+                aria-label="Link Space"
+                className="text-ui-xs"
+              >
+                <FolderPlus className="size-3 shrink-0" />
+                <SelectValue placeholder="Link Space" />
+              </SelectTrigger>
+              <SelectContent position="popper" align="end">
+                {linkableSpaces.map((space) => (
+                  <SelectItem key={space.path} value={space.path}>
+                    {basenameOfPath(space.path) || space.path}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={handleCheckSpaces}
+            className="shrink-0"
+          >
+            <FolderSearch className="size-3" />
+            Check Spaces
+          </Button>
+        </div>
       </div>
 
       {linksError ? (

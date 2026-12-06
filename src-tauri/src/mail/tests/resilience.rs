@@ -13,7 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::agent::EventSink;
 use crate::mail::auth::fastmail::no_redirect_client;
 use crate::mail::auth::FileSecretStore;
-use crate::mail::db::MailDb;
+use crate::mail::db::{MailDb, MailSyncState};
 use crate::mail::error::MailError;
 use crate::mail::jmap::client::{CORE, MAIL, SUBMISSION};
 use crate::mail::provider::{ChangeSignal, MailProvider, SyncChangesOutcome, SyncDelta};
@@ -36,6 +36,8 @@ struct ResilienceProviderState {
     changes_results: VecDeque<Result<SyncChangesOutcome, MailError>>,
     submit_results: VecDeque<Result<String, MailError>>,
     blobs: HashMap<String, Vec<u8>>,
+    bootstrap_calls: usize,
+    changes_calls: usize,
 }
 
 struct ResilienceProvider {
@@ -70,10 +72,9 @@ impl MailProvider for ResilienceProvider {
         Ok(("m0".into(), vec![]))
     }
     async fn bootstrap_sync(&self, _s: i64, _m: u32) -> Result<SyncDelta, MailError> {
-        self.state
-            .lock()
-            .unwrap()
-            .bootstrap_results
+        let mut st = self.state.lock().unwrap();
+        st.bootstrap_calls += 1;
+        st.bootstrap_results
             .pop_front()
             .unwrap_or_else(|| Err(MailError::Network("no fixture".into())))
     }
@@ -83,10 +84,9 @@ impl MailProvider for ResilienceProvider {
         _t: &str,
         _e: &str,
     ) -> Result<SyncChangesOutcome, MailError> {
-        self.state
-            .lock()
-            .unwrap()
-            .changes_results
+        let mut st = self.state.lock().unwrap();
+        st.changes_calls += 1;
+        st.changes_results
             .pop_front()
             .unwrap_or_else(|| Err(MailError::Network("no fixture".into())))
     }
@@ -425,4 +425,128 @@ async fn custom_session_url_persists_across_provider_reconnect_and_shutdown_abor
         start.elapsed() < Duration::from_secs(4),
         "shutdown must abort hung tasks after 2.5s cap"
     );
+}
+
+#[tokio::test]
+async fn delta_sync_repairs_incomplete_local_inbox_once() {
+    let (_dir, service) = make_service(None);
+    service
+        .db()
+        .upsert_account(&fixture_account("acc1"))
+        .unwrap();
+
+    // Seed an existing local cache that only has 1 of 3 Inbox threads (e.g.
+    // synced before Inbox-first bootstrap).
+    let incomplete_inbox = Mailbox {
+        id: "mb_inbox".into(),
+        account_id: "acc1".into(),
+        name: "Inbox".into(),
+        parent_id: None,
+        role: Some("inbox".into()),
+        sort_order: 0,
+        total_emails: 3,
+        unread_emails: 1,
+        total_threads: 3,
+        unread_threads: 1,
+    };
+    service
+        .db()
+        .upsert_mailboxes("acc1", std::slice::from_ref(&incomplete_inbox))
+        .unwrap();
+    service
+        .db()
+        .upsert_messages_and_rebuild_threads(
+            "acc1",
+            &[crate::mail::sync::ingest_raw_message(
+                "acc1",
+                fixture_raw("e1", "t1", "Recent"),
+            )],
+        )
+        .unwrap();
+    service
+        .db()
+        .set_sync_state(&MailSyncState {
+            account_id: "acc1".into(),
+            mailbox_state: "ms1".into(),
+            thread_state: "ts1".into(),
+            email_state: "es1".into(),
+            updated_at_ms: 1,
+        })
+        .unwrap();
+
+    let empty_delta = SyncDelta {
+        mailbox_state: "ms1".into(),
+        thread_state: "ts1".into(),
+        email_state: "es1".into(),
+        upserted_mailboxes: vec![incomplete_inbox.clone()],
+        destroyed_mailbox_ids: vec![],
+        upserted_messages: vec![],
+        destroyed_email_ids: vec![],
+        thread_email_map: vec![],
+    };
+    let repair_bootstrap = SyncDelta {
+        mailbox_state: "ms2".into(),
+        thread_state: "ts2".into(),
+        email_state: "es2".into(),
+        upserted_mailboxes: vec![incomplete_inbox],
+        destroyed_mailbox_ids: vec![],
+        upserted_messages: vec![
+            fixture_raw("e1", "t1", "Recent"),
+            fixture_raw("e2", "t2", "Older Inbox 1"),
+            fixture_raw("e3", "t3", "Older Inbox 2"),
+        ],
+        destroyed_email_ids: vec![],
+        thread_email_map: vec![],
+    };
+    let second_delta_inbox = Mailbox {
+        id: "mb_inbox".into(),
+        account_id: "acc1".into(),
+        name: "Inbox".into(),
+        parent_id: None,
+        role: Some("inbox".into()),
+        sort_order: 0,
+        total_emails: 4,
+        unread_emails: 1,
+        total_threads: 4,
+        unread_threads: 1,
+    };
+    let second_delta = SyncDelta {
+        mailbox_state: "ms3".into(),
+        thread_state: "ts3".into(),
+        email_state: "es3".into(),
+        upserted_mailboxes: vec![second_delta_inbox],
+        destroyed_mailbox_ids: vec![],
+        upserted_messages: vec![],
+        destroyed_email_ids: vec![],
+        thread_email_map: vec![],
+    };
+
+    let provider = ResilienceProvider::new(ResilienceProviderState {
+        changes_results: VecDeque::from([
+            Ok(SyncChangesOutcome::Delta(empty_delta)),
+            Ok(SyncChangesOutcome::Delta(second_delta)),
+        ]),
+        bootstrap_results: VecDeque::from([Ok(repair_bootstrap)]),
+        ..Default::default()
+    });
+    service.register_provider("acc1", provider.clone()).await;
+
+    // First sync runs delta, sees local Inbox has 1 < 3 threads, and triggers
+    // a one-shot repair bootstrap that recovers t2 and t3.
+    service.sync_account_now("acc1").await.unwrap();
+    assert_eq!(provider.state.lock().unwrap().changes_calls, 1);
+    assert_eq!(provider.state.lock().unwrap().bootstrap_calls, 1);
+    assert_eq!(
+        service
+            .db()
+            .count_threads_in_mailbox("acc1", "mb_inbox")
+            .unwrap(),
+        3
+    );
+
+    // Second sync does NOT loop into another bootstrap even if server count
+    // still exceeds local count.
+    service.sync_account_now("acc1").await.unwrap();
+    assert_eq!(provider.state.lock().unwrap().changes_calls, 2);
+    assert_eq!(provider.state.lock().unwrap().bootstrap_calls, 1);
 }

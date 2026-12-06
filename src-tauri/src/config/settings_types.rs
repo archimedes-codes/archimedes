@@ -32,7 +32,7 @@
 
 use std::collections::HashMap;
 
-use fulcrum_harness::policy::FilePolicy;
+use fulcrum_harness::policy::{AccessPolicy, FilePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,6 +59,122 @@ pub struct FontSettings {
 
 fn default_font_size() -> u32 {
     14
+}
+
+fn default_chat_reads_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
+
+fn default_chat_writes_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
+
+fn default_chat_shell_policy() -> AccessPolicy {
+    AccessPolicy::Ask
+}
+
+/// Dedicated file & shell access policy for Chat Sessions (Settings → Chat).
+///
+/// Separate from `Settings::file_policy` (coding Spaces) and deliberately
+/// fail-safe on partial JSON: every missing direction defaults to a confined
+/// posture (`reads: Sandboxed`, `writes: Sandboxed`, `shell: Ask`) instead of
+/// `FilePolicy::default()`'s all-`Allow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatFilePolicy {
+    #[serde(default = "default_chat_reads_policy")]
+    pub reads: AccessPolicy,
+    #[serde(default = "default_chat_writes_policy")]
+    pub writes: AccessPolicy,
+    #[serde(default = "default_chat_shell_policy")]
+    pub shell: AccessPolicy,
+}
+
+impl Default for ChatFilePolicy {
+    fn default() -> Self {
+        Self {
+            reads: default_chat_reads_policy(),
+            writes: default_chat_writes_policy(),
+            shell: default_chat_shell_policy(),
+        }
+    }
+}
+
+impl ChatFilePolicy {
+    /// Convert to the engine's `FilePolicy` with no global coding path rules.
+    pub fn to_file_policy(&self) -> FilePolicy {
+        FilePolicy {
+            reads: self.reads,
+            writes: self.writes,
+            shell: self.shell,
+            rules: Vec::new(),
+        }
+    }
+}
+
+/// User-configurable options for Chat Mode (Settings → Chat).
+///
+/// Safe by default: all elevated capabilities (`allow_file_edits`, `allow_shell`,
+/// `allow_codemode`, `allow_subagents`, `allow_mcp`) ship `false`, model and
+/// thinking defaults fall back to the app defaults (`None`), and `file_policy`
+/// starts at `reads: Sandboxed, writes: Sandboxed, shell: Ask`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSettings {
+    /// Default model for fresh Chat Sessions (`"provider/id"`). `None` falls
+    /// back to `Settings::default_model` → catalog default.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Default thinking level for fresh Chat Sessions. `None` falls back to
+    /// the standard model/app thinking chain.
+    #[serde(default)]
+    pub default_thinking_level: Option<String>,
+    /// Opt-in: include `write` and `edit` in Chat Sessions' allowlist.
+    #[serde(default)]
+    pub allow_file_edits: bool,
+    /// Opt-in: include `bash` in Chat Sessions' allowlist.
+    #[serde(default)]
+    pub allow_shell: bool,
+    /// Opt-in: include `codemode` in Chat Sessions' allowlist.
+    #[serde(default)]
+    pub allow_codemode: bool,
+    /// Opt-in: include `subagent` in Chat Sessions' allowlist and enable subagent dispatch.
+    #[serde(default)]
+    pub allow_subagents: bool,
+    /// Opt-in: include `mcp` in Chat Sessions' allowlist and expose configured MCP servers.
+    #[serde(default)]
+    pub allow_mcp: bool,
+    /// Dedicated Chat file & shell access policy (independent of coding Spaces).
+    #[serde(default)]
+    pub file_policy: ChatFilePolicy,
+}
+
+impl ChatSettings {
+    /// Effective `FilePolicy` sent to a Chat Worker.
+    ///
+    /// `reads` always uses `self.file_policy.reads` because read tools are
+    /// always enabled. `writes` and `shell` apply `self.file_policy`'s tier
+    /// only when the corresponding capability (`allow_file_edits` /
+    /// `allow_shell`) is enabled; when disabled, those verbs are off the
+    /// allowlist, and passing `Ask` on the wire would make the engine's
+    /// pre-dispatch permission gate prompt (or hang in tests) for a disabled
+    /// tool before `is_tool_enabled` can refuse it.
+    pub fn effective_file_policy(&self) -> FilePolicy {
+        FilePolicy {
+            reads: self.file_policy.reads,
+            writes: if self.allow_file_edits {
+                self.file_policy.writes
+            } else {
+                AccessPolicy::Allow
+            },
+            shell: if self.allow_shell {
+                self.file_policy.shell
+            } else {
+                AccessPolicy::Allow
+            },
+            rules: Vec::new(),
+        }
+    }
 }
 
 fn default_theme() -> String {
@@ -360,6 +476,15 @@ pub struct Settings {
     /// `mail_mode_enabled` and `primary_mode` while the TS key went last.
     #[serde(default = "default_true")]
     pub chat_enabled: bool,
+    /// Per-mode Chat configuration: model/thinking defaults, opt-in capabilities
+    /// (file edits, shell, codemode, subagents, MCP), and dedicated file/shell
+    /// access policy. Defaults to the safe sandboxed posture.
+    #[serde(default)]
+    pub chat: ChatSettings,
+    /// Explicit ordering of workspace modes in the switcher (`["spaces", "mail", "chat"]`).
+    /// `None` preserves pre-feature `primaryMode`-first ordering.
+    #[serde(default)]
+    pub mode_order: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -424,6 +549,8 @@ impl Default for Settings {
             // reasons on the field: Chat needs no credentials to be useful.
             chat_enabled: true,
             primary_mode: default_primary_mode(),
+            chat: ChatSettings::default(),
+            mode_order: None,
         }
     }
 }
@@ -673,5 +800,96 @@ mod tests {
             "camelCase key: {json}"
         );
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), on);
+    }
+
+    #[test]
+    fn chat_settings_default_to_safe_sandboxed_posture_even_on_partial_json() {
+        let def = Settings::default().chat;
+        assert_eq!(def.default_model, None);
+        assert_eq!(def.default_thinking_level, None);
+        assert!(!def.allow_file_edits);
+        assert!(!def.allow_shell);
+        assert!(!def.allow_codemode);
+        assert!(!def.allow_subagents);
+        assert!(!def.allow_mcp);
+        assert_eq!(def.file_policy.reads, AccessPolicy::Sandboxed);
+        assert_eq!(def.file_policy.writes, AccessPolicy::Sandboxed);
+        assert_eq!(def.file_policy.shell, AccessPolicy::Ask);
+
+        // Pre-feature settings.json with no `chat` key at all.
+        let missing: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(missing.chat, def);
+
+        // Partial `chat.filePolicy` must keep omitted directions fail-safe,
+        // NOT `FilePolicy::default()`'s all-`Allow`.
+        let partial: Settings = serde_json::from_str(
+            r#"{ "chat": { "allowShell": true, "filePolicy": { "reads": "allow" } } }"#,
+        )
+        .unwrap();
+        assert!(partial.chat.allow_shell);
+        assert!(!partial.chat.allow_file_edits);
+        assert_eq!(partial.chat.file_policy.reads, AccessPolicy::Allow);
+        assert_eq!(partial.chat.file_policy.writes, AccessPolicy::Sandboxed);
+        assert_eq!(partial.chat.file_policy.shell, AccessPolicy::Ask);
+    }
+
+    #[test]
+    fn chat_settings_round_trip_in_camel_case() {
+        let settings = Settings {
+            chat: ChatSettings {
+                default_model: Some("anthropic/claude-sonnet-4".to_string()),
+                default_thinking_level: Some("medium".to_string()),
+                allow_file_edits: true,
+                allow_shell: true,
+                allow_codemode: true,
+                allow_subagents: true,
+                allow_mcp: true,
+                file_policy: ChatFilePolicy {
+                    reads: AccessPolicy::Allow,
+                    writes: AccessPolicy::Ask,
+                    shell: AccessPolicy::Sandboxed,
+                },
+            },
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        for key in [
+            "\"chat\"",
+            "\"defaultModel\":\"anthropic/claude-sonnet-4\"",
+            "\"defaultThinkingLevel\":\"medium\"",
+            "\"allowFileEdits\":true",
+            "\"allowShell\":true",
+            "\"allowCodemode\":true",
+            "\"allowSubagents\":true",
+            "\"allowMcp\":true",
+            "\"filePolicy\":{\"reads\":\"allow\",\"writes\":\"ask\",\"shell\":\"sandboxed\"}",
+        ] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn mode_order_defaults_to_none_and_round_trips_in_camel_case() {
+        assert_eq!(Settings::default().mode_order, None);
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.mode_order, None);
+
+        let ordered = Settings {
+            mode_order: Some(vec![
+                "chat".to_string(),
+                "mail".to_string(),
+                "spaces".to_string(),
+            ]),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&ordered).unwrap();
+        assert!(
+            json.contains(r#""modeOrder":["chat","mail","spaces"]"#),
+            "got {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ordered);
     }
 }

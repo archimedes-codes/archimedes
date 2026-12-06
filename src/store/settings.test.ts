@@ -57,6 +57,8 @@ const FULL_SETTINGS: AppSettings = {
   mailModeEnabled: true,
   primaryMode: "spaces",
   chatEnabled: true,
+  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
+  modeOrder: null,
 };
 
 describe("useSettings store", () => {

@@ -329,7 +329,9 @@ const TAURI_PUBLIC_API = [
   // `generate_handler!` entries and their `src/lib/tauri.ts` re-export lines, because
   // `scripts/check-commands.sh` reddens a registration with no wrapper and a wrapper
   // with no registration — and it has no allowlist arm in either direction.
+  "ChatFilePolicy",
   "ChatSessionRecord",
+  "ChatSettings",
   "chatStartSession",
   "chatResumeSession",
   "chatListSessions",
@@ -645,6 +647,7 @@ const TAURI_PUBLIC_API = [
   "OutboxStatus",
   "OutboxEntry",
   "MailMutation",
+  "MailPreviewAction",
   "MailSettings",
   "DownloadedAttachment",
   "MailSyncUpdatedPayload",
@@ -697,6 +700,7 @@ const TAURI_PUBLIC_API = [
   "mailCheckPhishing",
   "mailQuickDraftReply",
   "mailListSpaceLinks",
+  "mailLinkThreadToSpace",
   "mailSetSpaceLinkState",
   "mailListSpaceRules",
   "mailSaveSpaceRule",
@@ -953,6 +957,7 @@ const TAURI_RUNTIME_API = [
   "mailCheckPhishing",
   "mailQuickDraftReply",
   "mailListSpaceLinks",
+  "mailLinkThreadToSpace",
   "mailSetSpaceLinkState",
   "mailListSpaceRules",
   "mailSaveSpaceRule",

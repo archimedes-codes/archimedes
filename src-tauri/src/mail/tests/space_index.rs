@@ -621,6 +621,11 @@ async fn mail_service_runs_tier1_matching_on_sync_ingest_and_get_thread() {
             thread_email_map: vec![],
         },
     });
+    svc.save_settings(&crate::mail::types::MailSettings {
+        auto_suggest_spaces: true,
+        ..crate::mail::types::MailSettings::default()
+    })
+    .unwrap();
     svc.register_provider("acc_1", provider).await;
     svc.sync_account_now("acc_1").await.unwrap();
 
@@ -650,6 +655,200 @@ async fn mail_service_runs_tier1_matching_on_sync_ingest_and_get_thread() {
     let opened = svc.get_thread("acc_1", "th_open").unwrap().unwrap();
     assert_eq!(opened.summary.space_links.len(), 1);
     assert_eq!(opened.summary.space_links[0].space_path, space_path);
+}
+
+#[tokio::test]
+async fn default_settings_skip_heuristic_suggestions_but_apply_taught_rules_and_notify_on_delta() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Db::open(&dir.path().join("archimedes.db")).unwrap());
+    let mail_db = Arc::new(MailDb::open(&dir.path().join("mail.db")).unwrap());
+    let secret_store = Arc::new(FileSecretStore::new(dir.path().join("auth.json")));
+    let blobs = dir.path().join("blobs");
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&blobs).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let space_dir = dir.path().join("daniel");
+    let (space_path, _task) = seed_space_with_task(
+        &db,
+        &space_dir,
+        Some("[remote \"origin\"]\n\turl = git@github.com:acme/daniel.git\n"),
+        "Write weekly newsletter notes",
+        1,
+    );
+
+    let captured_alerts = Arc::new(std::sync::Mutex::new(
+        Vec::<crate::attention::AlertText>::new(),
+    ));
+    let alerts_sink = captured_alerts.clone();
+    let delivery: crate::attention::Delivery = Arc::new(move |alert| {
+        alerts_sink.lock().unwrap().push(alert.clone());
+    });
+
+    let svc = MailService::with_components(
+        mail_db,
+        secret_store,
+        blobs,
+        ws,
+        Arc::new(NoopSink),
+        reqwest::Client::new(),
+    )
+    .with_archimedes_db(db.clone());
+    svc.set_notification_delivery(delivery);
+    svc.db()
+        .upsert_account(&MailAccount {
+            id: "acc_1".into(),
+            provider: ProviderKind::FastmailJmap,
+            auth_kind: AuthKind::ApiToken,
+            email: "daniel@example.com".into(),
+            display_name: Some("Daniel".into()),
+            jmap_account_id: Some("u1".into()),
+            status: AccountSyncStatus::Idle,
+            last_error: None,
+            last_synced_at: None,
+            credential_backend: "file".into(),
+        })
+        .unwrap();
+
+    // Seed an existing sync state so the sync runs as an incremental delta (not bootstrap).
+    svc.db()
+        .set_sync_state(&crate::mail::db::MailSyncState {
+            account_id: "acc_1".into(),
+            mailbox_state: "m0".into(),
+            thread_state: "t0".into(),
+            email_state: "e0".into(),
+            updated_at_ms: 100,
+        })
+        .unwrap();
+
+    // Teach an explicit Space rule for billing@vendor.io -> daniel space.
+    svc.db()
+        .save_space_rule(&SpaceMailRule {
+            id: "r_vendor".into(),
+            space_path: space_path.clone(),
+            pattern_type: "sender_email".into(),
+            pattern: "billing@vendor.io".into(),
+            created_at_ms: 100,
+        })
+        .unwrap();
+
+    let provider = Arc::new(StubSyncProvider {
+        delta: SyncDelta {
+            mailbox_state: "m1".into(),
+            thread_state: "t1".into(),
+            email_state: "e1".into(),
+            upserted_mailboxes: vec![Mailbox {
+                id: "mb_inbox".into(),
+                account_id: "acc_1".into(),
+                name: "Inbox".into(),
+                parent_id: None,
+                role: Some("inbox".into()),
+                sort_order: 0,
+                total_emails: 2,
+                unread_emails: 2,
+                total_threads: 2,
+                unread_threads: 2,
+            }],
+            destroyed_mailbox_ids: vec![],
+            upserted_messages: vec![
+                RawMailMessage {
+                    id: "m_unrelated".into(),
+                    thread_id: "th_unrelated".into(),
+                    mailbox_ids: vec!["mb_inbox".into()],
+                    from: vec![EmailAddress {
+                        name: Some("TrainingPeaks".into()),
+                        email: "news@trainingpeaks.com".into(),
+                    }],
+                    to: vec![EmailAddress {
+                        name: Some("Daniel".into()),
+                        email: "daniel@example.com".into(),
+                    }],
+                    cc: vec![],
+                    bcc: vec![],
+                    reply_to: vec![],
+                    subject: "3 ways to stay motivated".into(),
+                    received_at: 1_700_000_001_000,
+                    sent_at: None,
+                    preview: "Weekly newsletter notes".into(),
+                    text_body: Some("Weekly newsletter notes for Daniel".into()),
+                    html_body_raw: None,
+                    is_seen: false,
+                    is_flagged: false,
+                    is_draft: false,
+                    auth_results_header: None,
+                    list_unsubscribe: None,
+                    list_id: None,
+                    precedence: None,
+                    auto_submitted: None,
+                    message_id: None,
+                    in_reply_to: vec![],
+                    references: vec![],
+                    has_calendar_part: false,
+                    attachments: vec![],
+                },
+                RawMailMessage {
+                    id: "m_rule".into(),
+                    thread_id: "th_rule".into(),
+                    mailbox_ids: vec!["mb_inbox".into()],
+                    from: vec![EmailAddress {
+                        name: Some("Vendor".into()),
+                        email: "billing@vendor.io".into(),
+                    }],
+                    to: vec![],
+                    cc: vec![],
+                    bcc: vec![],
+                    reply_to: vec![],
+                    subject: "Invoice ready".into(),
+                    received_at: 1_700_000_002_000,
+                    sent_at: None,
+                    preview: "See attached".into(),
+                    text_body: Some("See attached".into()),
+                    html_body_raw: None,
+                    is_seen: false,
+                    is_flagged: false,
+                    is_draft: false,
+                    auth_results_header: None,
+                    list_unsubscribe: None,
+                    list_id: None,
+                    precedence: None,
+                    auto_submitted: None,
+                    message_id: None,
+                    in_reply_to: vec![],
+                    references: vec![],
+                    has_calendar_part: false,
+                    attachments: vec![],
+                },
+            ],
+            destroyed_email_ids: vec![],
+            thread_email_map: vec![],
+        },
+    });
+    svc.register_provider("acc_1", provider).await;
+    svc.sync_account_now("acc_1").await.unwrap();
+
+    // Unrelated email must NOT get aggressively linked to `daniel`.
+    let unrelated = svc.get_thread("acc_1", "th_unrelated").unwrap().unwrap();
+    assert!(unrelated.summary.space_links.is_empty());
+
+    // Explicitly taught rule MUST auto-link as Confirmed.
+    let ruled = svc.get_thread("acc_1", "th_rule").unwrap().unwrap();
+    assert_eq!(ruled.summary.space_links.len(), 1);
+    assert_eq!(ruled.summary.space_links[0].space_path, space_path);
+    assert_eq!(
+        ruled.summary.space_links[0].state,
+        MailSpaceLinkState::Confirmed
+    );
+    assert_eq!(
+        ruled.summary.space_links[0].source,
+        MailSpaceLinkSource::Rule
+    );
+
+    // Delta sync delivered one batched notification for the 2 new unread inbox emails.
+    let alerts = captured_alerts.lock().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].title, "2 new emails");
+    assert!(alerts[0].body.contains("Invoice ready"));
+    assert_eq!(alerts[0].click_token, "mail:acc_1:th_rule");
 }
 
 /// A registered Space spelled with a component `canonicalize` cannot resolve must

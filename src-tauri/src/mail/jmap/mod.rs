@@ -25,6 +25,7 @@ mod sync;
 
 pub use client::{JmapClient, JmapSession};
 pub use sse::spawn_jmap_sse_stream;
+pub(crate) use sync::MAX_INBOX_BOOTSTRAP_THREADS;
 
 /// Default Fastmail session discovery URL.
 pub const FASTMAIL_SESSION_URL: &str = "https://api.fastmail.com/.well-known/jmap";

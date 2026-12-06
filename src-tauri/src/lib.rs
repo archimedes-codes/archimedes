@@ -296,6 +296,7 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
     // vanish (ADR 0103, superseding the per-alert retention ADR 0038 measured) —
     // and macOS/Windows go through the plugin.
     let deliver = attention::delivery::production(app.handle());
+    mail_service.set_notification_delivery(deliver.clone());
     app.manage(std::sync::Arc::new(attention::AttentionTimer::new(
         focus, deliver,
     )));
@@ -756,6 +757,7 @@ pub fn run() {
             commands::mail::ai::mail_check_phishing,
             commands::mail::ai::mail_quick_draft_reply,
             commands::mail::links::mail_list_space_links,
+            commands::mail::links::mail_link_thread_to_space,
             commands::mail::links::mail_set_space_link_state,
             commands::mail::links::mail_list_space_rules,
             commands::mail::links::mail_save_space_rule,

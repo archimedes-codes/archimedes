@@ -194,6 +194,11 @@ const DEFAULT_SETTINGS: MailSettings = {
   syncDays: 90,
   maxBootstrapThreads: 500,
   blobCacheMb: 256,
+  autoSuggestSpaces: false,
+  notifyNewMail: true,
+  markReadOnView: true,
+  remoteImageAllowedDomains: [],
+  previewActions: ["archive", "star", "markRead"],
 };
 
 const OUTBOX_1: OutboxEntry = {
@@ -392,7 +397,26 @@ describe("useMail store", () => {
 
     await useMail.getState().selectThread("t1");
     expect(mailGetThread).toHaveBeenCalledWith("acc_1", "t1");
+    // `markReadOnView` defaults to true, so opening an unread conversation marks it seen.
+    expect(useMail.getState().activeThread).toEqual({
+      summary: { ...THREAD_DETAIL_1.summary, unreadCount: 0 },
+      messages: THREAD_DETAIL_1.messages.map((m) => ({ ...m, isSeen: true })),
+    });
+    expect(mailMutateMessages).toHaveBeenCalledWith("acc_1", ["m1"], {
+      kind: "markSeen",
+      seen: true,
+    });
+
+    // When `markReadOnView` is disabled, opening an unread conversation leaves it unread.
+    vi.mocked(mailMutateMessages).mockClear();
+    useMail.setState({
+      settings: { ...DEFAULT_SETTINGS, markReadOnView: false },
+      activeThreadId: null,
+      activeThread: null,
+    });
+    await useMail.getState().selectThread("t1");
     expect(useMail.getState().activeThread).toEqual(THREAD_DETAIL_1);
+    expect(mailMutateMessages).not.toHaveBeenCalled();
   });
 
   it("mutateSelected forwards mutation and refreshes threads", async () => {
@@ -786,6 +810,19 @@ describe("useMail store", () => {
         accountId: "acc_1",
         mailboxId: "mb_archive",
         smartCategory: "people",
+        linkedOnly: false,
+        limit: 50,
+        offset: 0,
+      });
+
+      // Switching mailboxes clears any active smartFilter so clicking Inbox
+      // never silently hides threads behind a previously selected filter.
+      await useMail.getState().selectMailbox("mb_inbox");
+      expect(useMail.getState().smartFilter).toBe("all");
+      expect(mailListThreads).toHaveBeenLastCalledWith({
+        accountId: "acc_1",
+        mailboxId: "mb_inbox",
+        smartCategory: null,
         linkedOnly: false,
         limit: 50,
         offset: 0,

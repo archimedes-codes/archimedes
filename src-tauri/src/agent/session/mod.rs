@@ -66,6 +66,7 @@ mod host_dispatch;
 mod isolation;
 mod mail_session;
 mod naming;
+mod overrides;
 // The subagent parent link: the ONE place the DESKTOP writes
 // `sessions.parent_session_id`. A child's row is created inside the crate, so
 // the desktop fills the parent in after the fact — from the router, which is the
@@ -76,6 +77,7 @@ mod single_turn;
 mod task_assistant;
 
 pub use builder::SessionManagerBuilder;
+use overrides::{resolve_override_model, resolve_override_thinking_level, SessionStartOverrides};
 
 /// The `PermissionOutcome::Selected` option ids the desktop CONSUMES.
 ///
@@ -372,40 +374,6 @@ struct LiveWorkerSession {
     /// `TurnDisposition` for why the enum is the load-bearing half.
     disposition: Arc<StdMutex<Option<TurnDisposition>>>,
     pending_modal_ids: StdMutex<HashSet<String>>,
-}
-
-/// Per-start overrides allowing isolated Mail Sessions (ADR 0132) to reuse
-/// `establish_worker_session` with a custom system prompt, narrowed tool
-/// allowlist, disabled subagents, and zero Space registration.
-struct SessionStartOverrides {
-    system_prompt: Option<String>,
-    enabled_tools: Option<Vec<String>>,
-    subagent_enabled: bool,
-    skip_upsert_space: bool,
-    /// A tenant's file-policy tightening. `None` ⇒ `settings.file_policy` verbatim.
-    ///
-    /// THE SECURITY-RELEVANT HALF OF A TENANT. `establish_worker_session` used
-    /// to put `settings.file_policy` on the wire unconditionally, and
-    /// `FilePolicy::default()` is `Allow` in all three directions — so a tenant
-    /// that keeps `read` could read `~/.ssh/id_rsa` with no prompt. This field
-    /// is the seam that lets a tenant narrow that; `None` keeps every existing
-    /// tenant (main, Mail, Task Assistant) byte-identical, which is what
-    /// `the_main_session_still_carries_the_settings_file_policy` pins.
-    file_policy: Option<crate::agent::policy::FilePolicy>,
-}
-
-impl SessionStartOverrides {
-    fn default_main() -> Self {
-        Self {
-            system_prompt: None,
-            enabled_tools: None,
-            subagent_enabled: true,
-            skip_upsert_space: false,
-            // The MAIN session is the user's own session: the user's policy,
-            // unmodified. Only a narrowed tenant names a tightening.
-            file_policy: None,
-        }
-    }
 }
 
 /// The resume context (the `establish_worker_session` `resume` parameter —
@@ -1548,7 +1516,11 @@ impl SessionManager {
                 ),
                 None => (
                     mint_session_id(),
-                    resolve_native_model(&catalog, &settings.default_model)?,
+                    resolve_override_model(
+                        &catalog,
+                        &overrides.default_model,
+                        &settings.default_model,
+                    )?,
                     None,
                     false,
                     None,
@@ -1561,22 +1533,15 @@ impl SessionManager {
         // (live `/v1/models` discovery) Best-effort refresh the model's metadata
         // (the same as before; a failure degrades to the static metadata).
         let model = self.refresh_model_metadata(&model).await;
-        // (ADR 0015) The effective thinking level (the same chain as before —
-        // remembered > stored > settings > `None`).
-        let thinking_level = remembered_thinking_level(&settings.default_thinking_levels, &model)
-            .or_else(|| {
-                stored_level
-                    .as_ref()
-                    .filter(|l| model.supports_thinking_level(l))
-                    .cloned()
-            })
-            .or_else(|| {
-                settings
-                    .default_thinking_level
-                    .as_ref()
-                    .filter(|l| model.supports_thinking_level(l))
-                    .cloned()
-            });
+        // (ADR 0015) The effective thinking level (tenant override > remembered
+        // > stored > settings > `None`).
+        let thinking_level = resolve_override_thinking_level(
+            &overrides.default_thinking_level,
+            &settings.default_thinking_levels,
+            &stored_level,
+            &settings.default_thinking_level,
+            &model,
+        );
         // The `StartEnv` (the `AgentLoop` runs in the Worker — Task 2's
         // `build_loop` builds it; the Supervisor supplies the envelope). A RESUME
         // carries the `native_messages` re-read (the `SessionStore::load_messages`
@@ -1680,7 +1645,11 @@ impl SessionManager {
                 .clone()
                 .unwrap_or_else(|| settings.file_policy.clone()),
             web: settings.web.clone(),
-            mcp_servers: settings.mcp_servers.clone(),
+            mcp_servers: if overrides.mcp_enabled {
+                settings.mcp_servers.clone()
+            } else {
+                HashMap::new()
+            },
             agent_overrides: settings.agent_overrides.clone(),
             providers: settings.providers.clone(),
         });

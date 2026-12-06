@@ -1,6 +1,6 @@
 //! Mailboxes and transactional message + FTS5 ingest/delete queries.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
@@ -353,6 +353,47 @@ impl MailDb {
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
+    }
+
+    pub fn existing_message_ids(
+        &self,
+        account_id: &str,
+        message_ids: &[String],
+    ) -> Result<HashSet<String>, MailError> {
+        if message_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let conn = self.lock_conn();
+        let mut stmt = conn
+            .prepare("SELECT 1 FROM mail_messages WHERE account_id = ?1 AND id = ?2")
+            .map_err(db_err)?;
+        let mut found = HashSet::new();
+        for id in message_ids {
+            let exists: Option<i64> = stmt
+                .query_row(params![account_id, id], |row| row.get(0))
+                .optional()
+                .map_err(db_err)?;
+            if exists.is_some() {
+                found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn inbox_mailbox_ids(&self, account_id: &str) -> Result<HashSet<String>, MailError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM mail_mailboxes
+                 WHERE account_id = ?1 AND lower(COALESCE(role, '')) = 'inbox'",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![account_id], |row| row.get::<_, String>(0))
+            .map_err(db_err)?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
     }
 }
 

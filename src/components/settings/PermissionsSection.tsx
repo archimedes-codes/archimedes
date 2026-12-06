@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import { PencilIcon, TrashIcon } from "lucide-react";
 import type {
   AccessDirection,
@@ -44,6 +44,7 @@ import {
   SettingsRow,
 } from "./primitives";
 import { Field } from "./controls";
+import { PolicyRow } from "./PolicyRow";
 
 /** The Permissions section's props (every piece of state stays in `SettingsPage`). */
 interface PermissionsSectionProps {
@@ -74,80 +75,6 @@ interface PermissionsSectionProps {
   onSaveRule: (rule: AccessRule, replaces?: AccessRule) => void;
   /** Drop one rule (immediate save). */
   onRemoveRule: (rule: AccessRule) => void;
-}
-
-/**
- * (ADR 0030) One file-access-policy row: the direction's label + honest
- * copy, and the three-tier select (the "Default thinking level" row's
- * shape — a `Select` with an `aria-label`ed `SelectTrigger`).
- *
- * The labels are the wire values' human names (`sandboxed` / `ask` /
- * `allow`); `hideSandbox` drops the first tier where the OS has no sandbox
- * to offer (Shell off Linux).
- *
- * (permissions-section) This component MOVED OUT OF `GeneralSection.tsx`
- * verbatim — the `hideSandbox` / `sandboxDisabled` handling and the
- * "Sandboxed (unavailable here)" empty-trigger readout are part of it and
- * are NOT re-implementations (the spec is explicit that this logic is
- * subtle). The moved tests exercise it from `PermissionsSection.test.tsx`.
- */
-function PolicyRow({
-  label,
-  description,
-  value,
-  onChange,
-  hideSandbox = false,
-  sandboxDisabled = false,
-}: {
-  label: "Reads" | "Writes" | "Shell";
-  description: ReactNode;
-  value: AccessPolicy;
-  onChange: (value: AccessPolicy) => void;
-  /** The Shell row hides `Sandboxed` off Linux (no Landlock = nothing to choose). */
-  hideSandbox?: boolean;
-  /**
-   * (ADR 0030 Task 5) When set, the `Sandboxed` option is shown but
-   * DISABLED and the row states this one-line reason (Linux without
-   * Landlock: choosing it would make every command fail closed).
-   */
-  sandboxDisabled?: boolean;
-}): ReactElement {
-  return (
-    <SettingsRow
-      label={label}
-      description={description}
-      control={
-        <Select
-          value={value}
-          onValueChange={(next) => onChange(next as AccessPolicy)}
-        >
-          <SelectTrigger aria-label={label} className="w-48">
-            <SelectValue>
-              {/* A `sandboxed` written on Linux survives a move to a machine
-                  with no Landlock, where its item is hidden — and Radix
-                  renders an empty trigger for a value with no matching
-                  item. Name the stored value and say it cannot work here.
-                  NOT "Don't ask me": the value still fails every command
-                  closed, and a friendlier label would hide that. The value
-                  itself is untouched on save. */}
-              {hideSandbox && value === "sandboxed"
-                ? "Sandboxed (unavailable here)"
-                : undefined}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {!hideSandbox && (
-              <SelectItem value="sandboxed" disabled={sandboxDisabled}>
-                Sandboxed
-              </SelectItem>
-            )}
-            <SelectItem value="ask">Ask me</SelectItem>
-            <SelectItem value="allow">Don't ask me</SelectItem>
-          </SelectContent>
-        </Select>
-      }
-    />
-  );
 }
 
 /** The add/edit rule draft (the `PermissionsDialog`'s local state).

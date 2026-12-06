@@ -297,6 +297,16 @@ pub struct SpaceMailRule {
     pub created_at_ms: i64,
 }
 
+/// Quick action icons shown on thread preview rows in Mail Mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MailPreviewAction {
+    Archive,
+    Trash,
+    Star,
+    MarkRead,
+}
+
 const DEFAULT_UNDO_SEND_SECS: u32 = 8;
 const DEFAULT_SYNC_DAYS: u32 = 90;
 const DEFAULT_MAX_BOOTSTRAP_THREADS: u32 = 500;
@@ -318,6 +328,22 @@ fn default_blob_cache_mb() -> u32 {
     DEFAULT_BLOB_CACHE_MB
 }
 
+fn default_notify_new_mail() -> bool {
+    true
+}
+
+fn default_mark_read_on_view() -> bool {
+    true
+}
+
+fn default_preview_actions() -> Vec<MailPreviewAction> {
+    vec![
+        MailPreviewAction::Archive,
+        MailPreviewAction::Star,
+        MailPreviewAction::MarkRead,
+    ]
+}
+
 /// User-configurable mail behavior and local cache bounds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,6 +358,23 @@ pub struct MailSettings {
     pub max_bootstrap_threads: u32,
     #[serde(default = "default_blob_cache_mb")]
     pub blob_cache_mb: u32,
+    /// Opt-in automatic heuristic Space suggestions during sync/thread open.
+    /// Defaults to `false` so emails are only auto-linked via explicit Space
+    /// rules unless the user asks to check Spaces or enables heuristics.
+    #[serde(default)]
+    pub auto_suggest_spaces: bool,
+    /// Send desktop notifications when delta sync brings in new unread inbox mail.
+    #[serde(default = "default_notify_new_mail")]
+    pub notify_new_mail: bool,
+    /// Automatically mark an unread conversation as read when opened.
+    #[serde(default = "default_mark_read_on_view")]
+    pub mark_read_on_view: bool,
+    /// Lowercased sender domains whose remote images are allowed automatically.
+    #[serde(default)]
+    pub remote_image_allowed_domains: Vec<String>,
+    /// Quick-action icons shown on the right side of thread preview rows.
+    #[serde(default = "default_preview_actions")]
+    pub preview_actions: Vec<MailPreviewAction>,
 }
 
 impl Default for MailSettings {
@@ -342,6 +385,11 @@ impl Default for MailSettings {
             sync_days: DEFAULT_SYNC_DAYS,
             max_bootstrap_threads: DEFAULT_MAX_BOOTSTRAP_THREADS,
             blob_cache_mb: DEFAULT_BLOB_CACHE_MB,
+            auto_suggest_spaces: false,
+            notify_new_mail: true,
+            mark_read_on_view: true,
+            remote_image_allowed_domains: Vec::new(),
+            preview_actions: default_preview_actions(),
         }
     }
 }

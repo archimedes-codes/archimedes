@@ -38,29 +38,6 @@ interface GeneralSectionProps {
  */
 const ATTENTION_DELAYS: number[] = [5, 15, 30, 60];
 
-/** The three modes the Primary mode select can hold, in the order the rows lists them. */
-const PRIMARY_MODES = ["spaces", "mail", "chat"] as const;
-
-/**
- * The no-clamping rule, expressed as a RENDER/SAVE clamp rather than a
- * correction: a hand-edited `settings.json` is a real producer and the backend
- * reads `primaryMode` VERBATIM, so a value outside the three must not fail the
- * load. What it does is make the control show what the app will actually DO
- * (`modeForLaunch` treats anything outside the three as Spaces) instead of
- * Radix's empty placeholder, and it keeps a click from saving a value nothing
- * can interpret.
- *
- * Widened from the `=== "mail" ? "mail" : "spaces"` ternary this row used to
- * carry, which was correct while two modes existed and would otherwise have
- * silently rewritten a saved `primaryMode: "chat"` back to Spaces the first time
- * the row was touched.
- */
-function clampPrimaryMode(value: string): AppSettings["primaryMode"] {
-  return (PRIMARY_MODES as readonly string[]).includes(value)
-    ? (value as AppSettings["primaryMode"])
-    : "spaces";
-}
-
 /** The dropdown's options, in display order. Deliberately NOT a union type: a hand-edited
  *  `settings.json` is a real producer and there is no clamping layer, so an id outside this list
  *  must still render as stored (see the `SelectValue` children, and `ATTENTION_DELAYS` above). */
@@ -274,102 +251,6 @@ export default function GeneralSection({
           </div>
         }
       />
-      {/* Mail Mode's two controls (the mode switcher at the top of the sidebar).
-          `mailModeEnabled` is a VISIBILITY switch, not a disable: the account,
-          its credentials and every synced message are untouched, and turning it
-          back on restores the button exactly as it was. The description says so
-          because "turn off Mail" reads alarmingly like "delete Mail".
-          It is the ONE gate on entering Mail Mode — the segment, the launch
-          mode, and a Space's linked-mail handoff all consult it. */}
-      <SettingsRow
-        label="Show Mail in the mode switcher"
-        description="Adds the Mail button to the mode switcher at the top of the sidebar. Accounts, messages and settings are untouched when this is off — it only hides the button, and turning it back on restores Mail exactly as it was."
-        control={
-          <Switch
-            checked={settings.mailModeEnabled}
-            aria-label="Show Mail in the mode switcher"
-            onCheckedChange={(checked) => onSave({ mailModeEnabled: checked })}
-          />
-        }
-      />
-      {/* Chat Mode's switch — the Mail row's mirror image, deliberately placed
-          beside it so the two OPTIONAL workspace modes read as the pair they are
-          and the Primary mode select below them reads as the thing that orders
-          them.
-
-          The direction is the opposite of Mail's and the copy says why:
-          `chatEnabled` is the backend's `default = "default_true"`. Mail is
-          unusable without live JMAP credentials, so a button into an
-          unconfigured feature is a trap and its switch ships off; Chat needs
-          nothing (its workspace is created on first use, its allowlist is
-          fixed), and a feature that ships switched off is a feature that did
-          not ship. `src/test/fixtures/settings.ts` carries the same pair of
-          defaults, so this row's prose and the fixture agree.
-
-          Like Mail's, this is a VISIBILITY switch and not a disable — the
-          description says so because "turn off Chat" reads alarmingly like
-          "delete Chat". The sessions and their transcripts are untouched, and
-          turning it back on restores the segment exactly as it was.
-
-          It is also the ONE gate on entering Chat Mode, in the same sense the
-          Mail row is for Mail: `ModeSwitcher` renders the segment from this
-          flag and `App`'s content arm below it is reached only through that
-          segment. What happens to the RUNNING mode when it is switched off from
-          here is NOT this row's business — `modeForLaunch` /
-          `modeAfterSettingsChange` (`src/store/appMode.ts`) hold that a
-          DISABLED MODE BEATS a `primaryMode` that names it, and `App`'s effect
-          applies that, so flipping this while Chat is primary moves the person
-          to Spaces rather than stranding them in a mode whose button is gone.
-          That is why this row saves ONLY `chatEnabled` and never rewrites
-          `primaryMode`: the stored choice survives, and re-enabling Chat puts it
-          back to work. */}
-      <SettingsRow
-        label="Show Chat in the mode switcher"
-        description="Adds the Chat button to the mode switcher at the top of the sidebar. On by default, unlike Mail: Mail needs live JMAP credentials before its button is worth showing, and Chat needs nothing. Chat sessions and their transcripts are untouched when this is off — it only hides the button, and turning it back on restores Chat exactly as it was."
-        control={
-          <Switch
-            checked={settings.chatEnabled}
-            aria-label="Show Chat in the mode switcher"
-            onCheckedChange={(checked) => onSave({ chatEnabled: checked })}
-          />
-        }
-      />
-      {/* Which mode is FIRST in the switcher and which one a launch OPENS in.
-          Settings is always the LAST button and is deliberately not a choice
-          here — it is not a workspace mode.
-          Rendered while EITHER optional mode is enabled: with one mode there is
-          nothing to order, so a row with a single choice would be a dead control
-          implying the ordering still does something. The STORED value survives
-          untouched, so hiding the row cannot reset the person's choice. */}
-      {(settings.mailModeEnabled || settings.chatEnabled) && (
-        <SettingsRow
-          label="Primary mode"
-          description="Which mode opens first and appears leftmost in the switcher. Settings always stays on the right."
-          control={
-            // The `Select` shape the "Delay before alerting" row uses, and the
-            // same no-clamping rule: a hand-edited `primaryMode` is read
-            // verbatim, so the value is rendered as stored and a value outside
-            // the three known modes would otherwise render an empty trigger.
-            // Anything outside those three behaves as Spaces — the direction
-            // `modeForLaunch` takes.
-            <Select
-              value={clampPrimaryMode(settings.primaryMode)}
-              onValueChange={(value) =>
-                onSave({ primaryMode: clampPrimaryMode(value) })
-              }
-            >
-              <SelectTrigger aria-label="Primary mode" className="w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="spaces">Spaces</SelectItem>
-                <SelectItem value="mail">Mail</SelectItem>
-                <SelectItem value="chat">Chat</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        />
-      )}
       {/* The enabled-tools list (the tool filter — `[]` = all tools: "none
           checked" is a valid, meaningful state, it means all).
           AS OF ADR 0102 / issue #183 D2 this list is the COMPOSED set: the

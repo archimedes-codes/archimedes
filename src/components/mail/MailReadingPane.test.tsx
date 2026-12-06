@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { MailMessage, MailThreadDetail } from "../../lib/tauri";
+import {
+  externalOpen,
+  type MailMessage,
+  type MailThreadDetail,
+} from "../../lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual =
     await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
   return {
     ...actual,
+    externalOpen: vi.fn().mockResolvedValue(undefined),
     mailListAccounts: vi.fn(),
     mailListIdentities: vi.fn(),
     mailGetSettings: vi.fn(),
@@ -371,5 +376,37 @@ describe("MailReadingPane drafts are editable", () => {
     expect(openComposer).toHaveBeenCalledTimes(1);
     expect(editDraft).not.toHaveBeenCalled();
     expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
+  });
+
+  it("linkifies plain-text email URLs with hover safety preview and opens them via externalOpen", () => {
+    vi.mocked(externalOpen).mockClear();
+    useMail.setState({
+      activeThread: makeThread([
+        makeMessage({
+          htmlBodySanitized: null,
+          textBody: "Review https://github.com/org/repo/pull/99 before merging.",
+          from: [{ name: "GitHub", email: "noreply@github.com" }],
+        }),
+      ]),
+    });
+
+    render(<MailReadingPane />);
+
+    expect(screen.getByTestId("mail-plain-text-body").className).toContain(
+      "bg-white",
+    );
+
+    const linkBtn = screen.getByRole("button", {
+      name: "https://github.com/org/repo/pull/99",
+    });
+    fireEvent.mouseEnter(linkBtn);
+    const preview = screen.getByTestId("email-link-hover-preview");
+    expect(preview.textContent).toContain("github.com");
+    expect(preview.textContent).toContain("Matches sender");
+
+    fireEvent.click(linkBtn);
+    expect(externalOpen).toHaveBeenCalledWith(
+      "https://github.com/org/repo/pull/99",
+    );
   });
 });

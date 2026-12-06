@@ -41,6 +41,54 @@ fn stop_words() -> &'static HashSet<&'static str> {
 }
 
 impl SpaceIndex {
+    /// Matches ONLY explicit user-taught `space_mail_rules` (no fuzzy
+    /// heuristics), persisting rule matches as `Confirmed` without overriding
+    /// dismissed links. Used by default on sync/thread open when
+    /// `MailSettings::auto_suggest_spaces` is `false`.
+    pub fn match_thread_rules_only(
+        &self,
+        mail_db: &MailDb,
+        thread: &MailThreadDetail,
+    ) -> Result<Vec<MailSpaceLink>, MailError> {
+        let rules = mail_db.list_space_rules(None)?;
+        self.match_thread_rules_only_with_rules(mail_db, thread, &rules)
+    }
+
+    pub fn match_thread_rules_only_with_rules(
+        &self,
+        mail_db: &MailDb,
+        thread: &MailThreadDetail,
+        rules: &[SpaceMailRule],
+    ) -> Result<Vec<MailSpaceLink>, MailError> {
+        if !rules.is_empty() {
+            let corpus = ThreadCorpus::from_thread(thread, &[]);
+            let now_ms = current_time_ms();
+            let mut matched_spaces: HashSet<String> = HashSet::new();
+            for rule in rules {
+                if !matched_spaces.contains(&rule.space_path) && rule_matches(rule, &corpus) {
+                    matched_spaces.insert(rule.space_path.clone());
+                    let link = MailSpaceLink {
+                        id: format!("lnk_{}", uuid::Uuid::new_v4().simple()),
+                        account_id: thread.summary.account_id.clone(),
+                        thread_id: thread.summary.id.clone(),
+                        space_path: rule.space_path.clone(),
+                        task_id: None,
+                        state: MailSpaceLinkState::Confirmed,
+                        source: MailSpaceLinkSource::Rule,
+                        reason: format!(
+                            "Matched space rule ({}: {})",
+                            rule.pattern_type, rule.pattern
+                        ),
+                        confidence: RULE_CONFIDENCE,
+                        updated_at_ms: now_ms,
+                    };
+                    mail_db.upsert_rule_confirmed_link(&link)?;
+                }
+            }
+        }
+        mail_db.list_links_for_thread(&thread.summary.account_id, &thread.summary.id)
+    }
+
     /// Runs deterministic offline Tier-1 matching for `thread`, persisting any
     /// suggested links without overwriting `Confirmed` or `Dismissed` links,
     /// and returns the thread's current persisted Space links.
@@ -222,10 +270,10 @@ impl ThreadCorpus {
                         combined.push(' ');
                     }
                 }
-                for addr in msg.to.iter().chain(&msg.cc).chain(&msg.reply_to) {
-                    combined.push_str(&addr.email);
-                    combined.push(' ');
-                }
+                // Deliberately exclude `to` / `cc` / `reply_to` from the token
+                // corpus: the recipient's own name/email appears on every
+                // incoming message and would otherwise match any Space named
+                // after the user on every single email in the inbox.
                 if !msg.subject.is_empty() {
                     subjects.push(msg.subject.to_ascii_lowercase());
                     combined.push_str(&msg.subject);

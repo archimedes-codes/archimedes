@@ -123,4 +123,134 @@ describe("SafeEmailHtml", () => {
     expect(onOpenLink).toHaveBeenCalledTimes(1);
     expect(onOpenLink).toHaveBeenCalledWith("https://fastmail.com/docs");
   });
+
+  it("defaults to a white background canvas and remembers sender domain on Load remote images", () => {
+    const onOpenLink = vi.fn();
+    const onAllowDomain = vi.fn();
+    const { rerender } = render(
+      <SafeEmailHtml
+        html='<p>Hello</p><img data-remote-src="https://cdn.github.com/logo.png">'
+        hasRemoteImages={true}
+        senderDomain="github.com"
+        autoLoadRemoteImages={false}
+        onAllowRemoteImagesDomain={onAllowDomain}
+        onOpenLink={onOpenLink}
+      />,
+    );
+
+    const iframe = screen.getByTitle("Email message") as HTMLIFrameElement;
+    expect(iframe.className).toContain("bg-white");
+    const srcDoc = iframe.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain("background: #ffffff");
+    expect(srcDoc).toContain("color: #1f2328");
+
+    fireEvent.click(screen.getByRole("button", { name: /Load remote images/i }));
+    expect(onAllowDomain).toHaveBeenCalledWith("github.com");
+
+    // A subsequent email from the same allowed domain auto-loads with no banner.
+    rerender(
+      <SafeEmailHtml
+        html='<p>Second email</p><img data-remote-src="https://cdn.github.com/badge.png">'
+        hasRemoteImages={true}
+        senderDomain="github.com"
+        autoLoadRemoteImages={true}
+        onAllowRemoteImagesDomain={onAllowDomain}
+        onOpenLink={onOpenLink}
+      />,
+    );
+    expect(screen.queryByTestId("remote-images-banner")).toBeNull();
+    expect(iframe.getAttribute("srcdoc") ?? "").toContain("img-src data: https:");
+  });
+
+  it("renders parent-DOM clickable/hoverable hotspots over iframe links and buttons with a URL safety preview", () => {
+    const onOpenLink = vi.fn();
+    const html =
+      '<p><a href="https://github.com/org/repo/actions">Manage workflow</a></p>';
+    render(
+      <SafeEmailHtml
+        html={html}
+        hasRemoteImages={false}
+        senderDomain="github.com"
+        onOpenLink={onOpenLink}
+      />,
+    );
+
+    const iframe = screen.getByTitle("Email message") as HTMLIFrameElement;
+    const doc = iframe.contentDocument!;
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    const anchor = doc.querySelector("a") as HTMLAnchorElement;
+    const rect = {
+      top: 24,
+      left: 16,
+      width: 140,
+      height: 36,
+      right: 156,
+      bottom: 60,
+      x: 16,
+      y: 24,
+      toJSON: () => ({}),
+    } as DOMRect;
+    anchor.getBoundingClientRect = () => rect;
+    anchor.getClientRects = () => [rect] as unknown as DOMRectList;
+
+    fireEvent.load(iframe);
+
+    const hotspot = screen.getByTestId("email-link-hotspot");
+    expect(hotspot.getAttribute("data-href")).toBe(
+      "https://github.com/org/repo/actions",
+    );
+    expect(hotspot.style.top).toBe("24px");
+    expect(hotspot.style.left).toBe("16px");
+    expect(hotspot.style.width).toBe("140px");
+    expect(hotspot.style.height).toBe("36px");
+
+    // Hover reveals the URL preview bar with destination host & sender match.
+    fireEvent.mouseEnter(hotspot);
+    const preview = screen.getByTestId("email-link-hover-preview");
+    expect(preview.textContent).toContain("github.com");
+    expect(preview.textContent).toContain("/org/repo/actions");
+    expect(preview.textContent).toContain("Matches sender");
+
+    // Clicking the parent-DOM hotspot opens the URL without relying on iframe JS listeners.
+    fireEvent.click(hotspot);
+    expect(onOpenLink).toHaveBeenCalledTimes(1);
+    expect(onOpenLink).toHaveBeenCalledWith(
+      "https://github.com/org/repo/actions",
+    );
+
+    fireEvent.mouseLeave(hotspot);
+    expect(screen.queryByTestId("email-link-hover-preview")).toBeNull();
+  });
+
+  it("exposes a collapsible link safety inspector that flags deceptive link labels", () => {
+    const onOpenLink = vi.fn();
+    const html =
+      '<p><a href="https://evil.example/phish">https://paypal.com/signin</a></p>';
+    render(
+      <SafeEmailHtml
+        html={html}
+        hasRemoteImages={false}
+        senderDomain="paypal.com"
+        onOpenLink={onOpenLink}
+      />,
+    );
+
+    expect(screen.getByTestId("email-links-inspector").textContent).toContain(
+      "1 link in email",
+    );
+    expect(screen.getByTestId("email-links-warning-count").textContent).toContain(
+      "1 warning",
+    );
+
+    fireEvent.click(screen.getByTestId("email-links-inspector-toggle"));
+    const list = screen.getByTestId("email-links-inspector-list");
+    expect(list.textContent).toContain("evil.example");
+    expect(list.textContent).toContain("Text says paypal.com");
+
+    fireEvent.click(list.querySelector("button")!);
+    expect(onOpenLink).toHaveBeenCalledWith("https://evil.example/phish");
+  });
 });

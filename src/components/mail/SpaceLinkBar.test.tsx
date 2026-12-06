@@ -311,4 +311,49 @@ describe("MailThreadList — Space Link pills", () => {
     expect(updatedPill.className).toContain("bg-selected");
     expect(updatedPill.className).toContain("text-foreground");
   });
+
+  it("lets the user manually Link Space, Always link sender, and Unlink a confirmed Space", () => {
+    useSessions.setState({ spaces: SPACES });
+    useMail.setState({
+      activeThread: makeThreadDetail({ spaceLinks: [CONFIRMED_LINK] }),
+    });
+    const linkThreadToSpace = vi
+      .spyOn(useMailLinks.getState(), "linkThreadToSpace")
+      .mockResolvedValue(null);
+    const saveRule = vi
+      .spyOn(useMailLinks.getState(), "saveRule")
+      .mockResolvedValue(null);
+    const setLinkState = vi
+      .spyOn(useMailLinks.getState(), "setLinkState")
+      .mockResolvedValue(null);
+
+    render(<SpaceLinkBar />);
+
+    // Link Space dropdown offers unlinked spaces ("alpha")
+    fireEvent.click(screen.getByRole("combobox", { name: "Link Space" }));
+    fireEvent.click(screen.getByRole("option", { name: "alpha" }));
+    expect(linkThreadToSpace).toHaveBeenCalledWith(
+      "acc_1",
+      "t1",
+      "/spaces/alpha",
+      false,
+    );
+
+    // Always link sender saves an explicit sender_email rule
+    fireEvent.click(screen.getByRole("button", { name: /Always link sender/i }));
+    expect(saveRule).toHaveBeenCalledWith(
+      "/spaces/beta",
+      "sender_email",
+      "bob@alpha.dev",
+    );
+
+    // Unlink dismisses the confirmed link
+    fireEvent.click(screen.getByRole("button", { name: /Unlink beta/i }));
+    expect(setLinkState).toHaveBeenCalledWith(
+      "acc_1",
+      "t1",
+      "lnk_2",
+      "dismissed",
+    );
+  });
 });

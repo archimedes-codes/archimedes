@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  effectiveModeOrder,
   modeAfterSettingsChange,
   modeForLaunch,
   useAppMode,
@@ -212,6 +213,41 @@ describe("modeAfterSettingsChange — leaving a mode when its feature is switche
   it("is a no-op in Spaces, so it cannot disturb an unrelated settings save", () => {
     expect(modeAfterSettingsChange("spaces", "spaces", false, false)).toBe("spaces");
     expect(modeAfterSettingsChange("spaces", "mail", undefined, undefined)).toBe("spaces");
+  });
+
+  it("uses explicit modeOrder when provided, picking the first enabled mode", () => {
+    expect(effectiveModeOrder(["chat", "mail", "spaces"], "spaces")).toEqual([
+      "chat",
+      "mail",
+      "spaces",
+    ]);
+    expect(effectiveModeOrder(["spaces", "mail", "chat"], "spaces")).toEqual([
+      "spaces",
+      "mail",
+      "chat",
+    ]);
+    expect(effectiveModeOrder(["chat", "chat"], "spaces")).toEqual([
+      "chat",
+      "spaces",
+      "mail",
+    ]);
+    expect(effectiveModeOrder(null, "spaces")).toEqual([
+      "spaces",
+      "chat",
+      "mail",
+    ]);
+    expect(effectiveModeOrder(null, "mail")).toEqual(["mail", "spaces", "chat"]);
+
+    expect(
+      modeForLaunch("mail", false, true, ["mail", "chat", "spaces"]),
+    ).toBe("chat");
+    expect(
+      modeAfterSettingsChange("mail", "mail", false, true, [
+        "mail",
+        "chat",
+        "spaces",
+      ]),
+    ).toBe("chat");
   });
 });
 

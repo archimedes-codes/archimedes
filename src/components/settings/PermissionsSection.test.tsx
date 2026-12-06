@@ -68,6 +68,8 @@ const baseSettings: AppSettings = {
   mailModeEnabled: true,
   primaryMode: "spaces",
   chatEnabled: true,
+  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
+  modeOrder: null,
 };
 
 vi.mock("@/lib/version", () => ({
@@ -207,7 +209,7 @@ async function loaded(): Promise<void> {
 
 /** Navigate to a section (click its sidebar button) and wait for it. */
 async function go(
-  section: "Appearance" | "Models" | "MCP" | "Web search" | "Permissions",
+  section: "Appearance" | "Models" | "MCP" | "Web search" | "Spaces",
 ): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: section }));
   if (section === "Appearance") await screen.findByText("Theme");
@@ -219,7 +221,7 @@ async function go(
     );
   // BEFORE the MCP `else` (the same fallthrough trap `SettingsPage.test.tsx`
   // names: a `"Permissions"` arm after the `else` would await "Add server").
-  else if (section === "Permissions")
+  else if (section === "Spaces")
     await screen.findByRole("switch", {
       name: "Trust new Spaces by default",
     });
@@ -266,7 +268,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
   it("the_three_file_access_selects_default_to_don_t_ask_me", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     for (const name of ["Reads", "Writes", "Shell"]) {
       const trigger = await screen.findByRole("combobox", { name });
       // The trigger DISPLAYS the selected policy (a fresh install is
@@ -293,7 +295,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
   it("the_file_access_rows_state_the_honest_default (the copy carries the all-allow posture)", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // Writes + Shell: the default is a FREE PASS — the copy must name
     // "anywhere" and the absence of a prompt (a user who only ever sees
     // the default must not mistake it for a restriction).
@@ -323,7 +325,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     // the proof the re-word preserved the meaning.)
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     const text = rowOf("Writes").textContent ?? "";
 
     // (a) It names what the carve-out IS, in ADR 0030's words.
@@ -378,7 +380,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // Reads still offers all three tiers…
     const reads = await openSelect("Reads");
     expect(optionLabels()).toEqual(["Sandboxed", "Ask me", "Don't ask me"]);
@@ -403,7 +405,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     vi.mocked(shellSandboxAvailable).mockResolvedValueOnce(false);
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // The row is captured BEFORE the select opens (an open Radix select
     // `aria-hidden`s the rest of the document, so the trigger is
     // unqueryable while it is open).
@@ -426,7 +428,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     // probe reporting Landlock ( the suite default), the tier is enabled.
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     const shellRow = rowOf("Shell");
     const shell = await openSelect("Shell");
     const option = await screen.findByRole("option", { name: "Sandboxed" });
@@ -459,7 +461,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     const trigger = await screen.findByRole("combobox", { name: "Shell" });
     const value = trigger
       .querySelector("[data-slot=select-value]")
@@ -479,7 +481,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     vi.mocked(getSettings).mockResolvedValueOnce(preFeature as AppSettings);
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     for (const name of ["Reads", "Writes", "Shell"]) {
       const trigger = await screen.findByRole("combobox", { name });
       expect(
@@ -494,7 +496,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
     // bash/edit/write … existing Spaces are unaffected" promise is a lie.
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     const toggle = await screen.findByRole("switch", {
       name: "Trust new Spaces by default",
     });
@@ -514,7 +516,7 @@ describe("PermissionsSection (the moved posture rows — ADR 0030)", () => {
   it("the scope copy states bash is not covered (the spec's honesty)", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // The bolded sentence is one element (`<b>`), so the exact-text query
     // resolves uniquely; the em-dash is part of the pinned copy.
     expect(
@@ -547,7 +549,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(await screen.findByRole("combobox", { name: "Reads" }));
     fireEvent.click(await screen.findByRole("option", { name: "Ask me" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
@@ -561,7 +563,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
   it("an empty rules list renders the default-rules offer with the honest copy", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // The offer's anchor sentence + the honesty the spec's own table carries:
     // two of the three defaults change nothing at the default posture, and
     // the `deny` one is labelled a default the user can delete.
@@ -583,7 +585,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
   it("the default-rules offer pre-fills the deny draft and writes nothing until the dialog saves", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(screen.getByRole("button", { name: "Add default rule" }));
     // The draft pre-fills the deny rule; NOTHING is persisted by the click.
     expect(await screen.findByRole("dialog")).toBeTruthy();
@@ -600,7 +602,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
   it("add_rule_saves_the_triple_and_closes_the_dialog", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Path"), {
@@ -640,7 +642,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     const row = (await screen.findByText("~/.cache")).closest(
       ".border-t",
     ) as HTMLElement;
@@ -666,7 +668,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(
       await screen.findByRole("button", { name: "Edit rule ~/.pi/agent" }),
     );
@@ -700,7 +702,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(
       await screen.findByRole("button", { name: "Remove rule ~/.pi/agent" }),
     );
@@ -729,7 +731,7 @@ describe("PermissionsSection (the rules list — add / edit / remove)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // Seeded with one rule: no offer.
     expect(screen.queryByText("No rules yet.")).toBeNull();
     // Remove the rule (Trash → AlertDialog → Remove → immediate save).

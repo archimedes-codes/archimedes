@@ -1,20 +1,36 @@
-import { MessageSquare, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { ChatSessionRecord } from "../../lib/tauri";
+import { useChildGates } from "../../hooks/useChildGates";
+import { sessionStatusOf } from "../../hooks/useSessionStatus";
 import { useChat } from "../../store/chat";
+import {
+  useInteractive,
+  type InteractiveRequestData,
+} from "../../store/interactive";
+import {
+  usePermissions,
+  type PermissionPromptData,
+} from "../../store/permissions";
+import { useSessions } from "../../store/sessions";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
+import { SessionStatusMark } from "../SessionStatusMark";
 import { Button } from "../ui/button";
 
+const EMPTY_PROMPTS: PermissionPromptData[] = [];
+const EMPTY_REQUESTS: InteractiveRequestData[] = [];
+
 /**
- * The Chat Mode's session rail — its OWN history list, deliberately separate from
- * the Spaces sidebar.
+ * The Chat Mode's session rail — mounted inside `LeftSidebarShell` under the
+ * `ModeSwitcher` (matching `MailSidebar` and `SpacesList`), deliberately
+ * separate from the Spaces session list.
  *
  * WHY IT EXISTS AT ALL. Task 7's isolation puts a Chat session in none of
  * `useSessions.sessions` / `historySessions` / `archivedSessions`, which is what
  * keeps Chat rows out of the Spaces sidebar. That is a feature of the coding
  * surface and a gap on this one — a person who chatted yesterday would find
- * nothing to click today — so the Chat area carries its own list, backed by
- * `chat_list_sessions` (app-wide, no argument: a Chat session belongs to no
+ * nothing to click today — so Chat mounts its own list in the left pane, backed
+ * by `chat_list_sessions` (app-wide, no argument: a Chat session belongs to no
  * Space).
  *
  * THE ROWS ARE TITLES, NOT IDS. `ChatSessionRecord.title` is nullable because the
@@ -23,12 +39,68 @@ import { Button } from "../ui/button";
  * something, and `Untitled` is what it reads as.
  */
 
-/** The one row shape this rail renders, in both its states. */
+/** The one row shape this rail renders, matching `SessionListRow` in Spaces. */
 const ROW_BASE =
-  "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui-sm transition-colors";
-const ROW_ACTIVE = "bg-selected font-medium text-foreground";
-const ROW_IDLE =
-  "text-foreground-subtle hover:bg-surface-hover hover:text-foreground";
+  "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-base text-foreground transition-colors";
+const ROW_ACTIVE = "bg-selected";
+const ROW_IDLE = "hover:bg-surface-hover";
+
+function ChatSessionRow({
+  sess,
+  active,
+  onSelect,
+}: {
+  sess: ChatSessionRecord;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const isAttached = useChat((s) =>
+    s.attachedSessionIds.includes(sess.sessionId),
+  );
+  const isStalled = useSessions(
+    (s) => s.stalled[sess.sessionId] !== undefined,
+  );
+  const inTurn = useSessions((s) => Boolean(s.inTurn[sess.sessionId]));
+  const prompts =
+    usePermissions((s) => s.prompts[sess.sessionId]) ?? EMPTY_PROMPTS;
+  const requests =
+    useInteractive((s) => s.requests[sess.sessionId]) ?? EMPTY_REQUESTS;
+  const childGateCount = useChildGates(sess.sessionId).length;
+  // A Chat session is intentionally absent from `useSessions.sessions` (ADR 0135),
+  // so its liveness comes from `useChat.attachedSessionIds` (minus stalled) or an
+  // active turn — feeding the exact same `sessionStatusOf` rule Spaces rows use.
+  const isLive = (isAttached && !isStalled) || inTurn;
+  const status = sessionStatusOf({
+    isLive,
+    inTurn,
+    prompts,
+    requests,
+    childGateCount,
+  });
+
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      title={sess.sessionId}
+      onClick={onSelect}
+      className={cn(ROW_BASE, active ? ROW_ACTIVE : ROW_IDLE)}
+    >
+      <SessionStatusMark status={status} active={active} size={16} dotSize={8} />
+      <span
+        className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
+        style={{
+          maskImage:
+            "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
+          WebkitMaskImage:
+            "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
+        }}
+      >
+        {sess.title ?? "Untitled"}
+      </span>
+    </button>
+  );
+}
 
 /** The list's newest-first order. `chat_list_sessions` answers in its own order;
  *  the rail reads most-recent-first either way, so a refresh cannot reorder the
@@ -39,7 +111,15 @@ function newestFirst(sessions: ChatSessionRecord[]): ChatSessionRecord[] {
     .sort((a, b) => b.createdAt - a.createdAt || a.sessionId.localeCompare(b.sessionId));
 }
 
-export default function ChatSidebar() {
+export interface ChatSidebarProps {
+  /** Called when "New chat" or a session row is clicked, so `App` can dismiss
+   *  the Settings overlay and reveal `ChatWorkspace` (matching `SpacesList`). */
+  onReturnToWorkspace?: () => void;
+}
+
+export default function ChatSidebar({
+  onReturnToWorkspace,
+}: ChatSidebarProps = {}) {
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sessions = useChat((s) => s.sessions);
   const resumeSession = useChat((s) => s.resumeSession);
@@ -67,14 +147,13 @@ export default function ChatSidebar() {
     // be a one-line wrapper around a `string | null`" reasoning was simply wrong,
     // because the wrapper owns closure state this component cannot reach.
     clearActiveSession();
+    onReturnToWorkspace?.();
   };
 
   return (
-    <aside
+    <div
       data-testid="chat-sidebar"
-      aria-label="Chat sessions"
-      style={{ width: 208 }}
-      className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border px-2.5 py-2"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 py-2"
     >
       <Button
         type="button"
@@ -99,23 +178,19 @@ export default function ChatSidebar() {
           rows.map((sess) => {
             const active = activeSessionId === sess.sessionId;
             return (
-              <button
+              <ChatSessionRow
                 key={sess.sessionId}
-                type="button"
-                aria-pressed={active}
-                title={sess.sessionId}
-                onClick={() => void resumeSession(sess.sessionId)}
-                className={cn(ROW_BASE, active ? ROW_ACTIVE : ROW_IDLE)}
-              >
-                <MessageSquare className="size-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">
-                  {sess.title ?? "Untitled"}
-                </span>
-              </button>
+                sess={sess}
+                active={active}
+                onSelect={() => {
+                  void resumeSession(sess.sessionId);
+                  onReturnToWorkspace?.();
+                }}
+              />
             );
           })
         )}
       </nav>
-    </aside>
+    </div>
   );
 }

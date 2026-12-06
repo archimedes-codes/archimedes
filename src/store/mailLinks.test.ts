@@ -200,6 +200,11 @@ describe("useMailLinks store", () => {
       syncDays: 90,
       maxBootstrapThreads: 500,
       blobCacheMb: 256,
+      autoSuggestSpaces: false,
+      notifyNewMail: true,
+      markReadOnView: true,
+      remoteImageAllowedDomains: [],
+      previewActions: ["archive", "star", "markRead"],
     });
     vi.mocked(mailListOutbox).mockResolvedValue([]);
     vi.mocked(mailListIdentities).mockResolvedValue([]);

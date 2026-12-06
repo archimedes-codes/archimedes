@@ -779,15 +779,15 @@ impl SessionManager {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             sessions.keys().cloned().collect()
         };
+        let chat_ids = self.live_chat_session_ids().await;
+        let (web, overrides) = (&settings.web, &settings.agent_overrides);
         let mut delivered = 0;
         for id in ids {
             let Some(handle) = wm.handle_for(&id) else {
                 // A row with no live Worker (already reaped) — skip.
                 continue;
             };
-            let policy = settings.file_policy.clone();
-            let web = settings.web.clone();
-            let overrides = settings.agent_overrides.clone();
+            let policy = Self::file_policy_for_push(&id, &chat_ids, settings);
             if handle
                 .send_config_update(
                     Some(policy.clone()),
@@ -796,7 +796,7 @@ impl SessionManager {
                 )
                 .is_ok()
             {
-                wm.mirror_stored_desktop_config(&id, Some(&policy), Some(&web), Some(&overrides));
+                wm.mirror_stored_desktop_config(&id, Some(&policy), Some(web), Some(overrides));
                 delivered += 1;
             }
         }

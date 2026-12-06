@@ -9,11 +9,17 @@ export interface LeftSidebarShellProps {
   currentView: AppView;
   /** Forwarded to `ModeSwitcher`: the mode rendered first. */
   primaryMode: AppMode;
+  /** Forwarded to `ModeSwitcher`: explicit workspace mode order (Settings → Modes). */
+  modeOrder?: readonly AppMode[] | null;
   /** Forwarded to `ModeSwitcher`: whether the Mail segment exists at all. */
   mailEnabled: boolean;
   /** Forwarded to `ModeSwitcher`: whether the Chat segment exists at all. */
   chatEnabled: boolean;
   unreadMailCount?: number;
+  /** Forwarded to `ModeSwitcher`: whether any Spaces session is working. */
+  spacesWorking?: boolean;
+  /** Forwarded to `ModeSwitcher`: whether any Chat session is working. */
+  chatWorking?: boolean;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
   onSelectChat: () => void;
@@ -25,9 +31,12 @@ export default function LeftSidebarShell({
   mode,
   currentView,
   primaryMode,
+  modeOrder,
   mailEnabled,
   chatEnabled,
   unreadMailCount,
+  spacesWorking,
+  chatWorking,
   onSelectSpaces,
   onSelectMail,
   onSelectChat,
@@ -50,9 +59,12 @@ export default function LeftSidebarShell({
         mode={mode}
         currentView={currentView}
         primaryMode={primaryMode}
+        modeOrder={modeOrder}
         mailEnabled={mailEnabled}
         chatEnabled={chatEnabled}
         unreadMailCount={unreadMailCount}
+        spacesWorking={spacesWorking}
+        chatWorking={chatWorking}
         onSelectSpaces={onSelectSpaces}
         onSelectMail={onSelectMail}
         onSelectChat={onSelectChat}

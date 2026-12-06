@@ -421,10 +421,10 @@ describe("App (the Workflows view)", () => {
     // deliberately does not — a door-state case that needed a session would fail for a
     // reason that has nothing to do with the doors.)
 
-    // Settings up: the Workflows door is NOT pressed for a peer's view.
+    // Settings up: `SettingsSidebar` replaces `SpacesList` in `LeftSidebarShell`.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(pressed("Settings")).toBe("true");
-    expect(pressed("Workflows")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Workflows" })).toBeNull();
   });
 
   it("a door opened from a PEER view goes to that view, not back to the workspace", async () => {

@@ -86,7 +86,7 @@ const baseSettings: AppSettings = {
   // `chatEnabled` shares the line below instead of taking its own: this file sits
   // at the size ratchet's recorded figure and that instrument counts CODE lines,
   // so a comment is free and a new value line would be a refused rise.
-  chatEnabled: true, primaryMode: "spaces",
+  chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null,
 };
 
 vi.mock("@/lib/version", () => ({
@@ -158,7 +158,7 @@ vi.mock("../../lib/tauri", async () => {
       // `chatEnabled` shares the line below instead of taking its own: this file
       // sits at the size ratchet's recorded figure and that instrument counts
       // CODE lines, so a comment is free and a new value line is a refused rise.
-      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces",
+      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null,
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the existing tests keep their meaning (the
@@ -418,7 +418,7 @@ async function loaded(): Promise<void> {
 
 /** Navigate to a section (click its sidebar button) and wait for it. */
 async function go(
-  section: "Appearance" | "Models" | "MCP" | "Web search" | "Permissions",
+  section: "Appearance" | "Models" | "MCP" | "Web search" | "Spaces",
 ): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: section }));
   if (section === "Appearance") await screen.findByText("Theme");
@@ -432,7 +432,7 @@ async function go(
   // server" button, so a `"Permissions"` arm placed after it would never be
   // reached and a navigation test could pass for the wrong reason (the
   // Detached-sessions describe documents this exact trap).
-  else if (section === "Permissions")
+  else if (section === "Spaces")
     await screen.findByRole("switch", {
       name: "Trust new Spaces by default",
     });
@@ -969,7 +969,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(await screen.findByRole("combobox", { name: "Reads" }));
     fireEvent.click(await screen.findByRole("option", { name: "Ask me" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
@@ -1019,7 +1019,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // Change the Reads posture AND save a rule in the same flow. The
     // precedence-table entry a `deny` rule overrides is the Reads policy, so
     // this is the pair that MUST survive together (T03's row-3 ask).
@@ -1471,8 +1471,8 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     );
     // The section list, in sidebar order (the render chain's order is this).
     expect(buttons).toEqual([
-      "General", "Appearance", "Models", "Agents", "Skills", "MCP",
-      "Permissions", "Detached sessions", "Web search", "Email", "Updates",
+      "General", "Appearance", "Models", "Agents", "Skills", "MCP", "Web search",
+      "Modes", "Spaces", "Chat", "Email", "Detached sessions", "Updates",
     ]);
   });
 
@@ -1499,7 +1499,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
   it("selecting Permissions renders the section, and General still renders after going back", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
     // The render arm is live; the trust row is the first SettingsRow of the
     // new card (the section's layout) and is unique to the Permissions section.
     expect(

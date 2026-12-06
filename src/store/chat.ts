@@ -9,8 +9,10 @@ import {
   loadHistory,
   sendPrompt,
   type ChatSessionRecord,
+  type SessionInfo,
 } from "../lib/tauri";
 import { rowToMessages } from "../lib/transcript/reducer";
+import { useInteractive, type ChecklistItem } from "./interactive";
 import { mergeMailTranscript } from "./mailAi";
 import { useSessions } from "./sessions";
 
@@ -252,6 +254,27 @@ export const useChat = create<ChatState>((set, get) => {
     set((state) => (state.workspaceDir === cwd ? {} : { workspaceDir: cwd }));
   };
 
+  /** Hydrate the Chat session's per-id config, context usage, and cumulative
+   *  cost into the shared id-keyed maps so `SidePane` (`SessionConfigBlock`,
+   *  `SessionCostLine`) renders the same live controls as Spaces mode without
+   *  adding Chat ids to `useSessions`'s three session lists (ADR 0135). */
+  const hydrateSessionInfo = (info: SessionInfo) => {
+    if (info.configOptions) {
+      useSessions.getState().applyConfigOptions(info.sessionId, info.configOptions);
+    }
+    if (info.contextUsage) {
+      useSessions.setState((st) => ({
+        contextUsage: {
+          ...st.contextUsage,
+          [info.sessionId]: info.contextUsage,
+        },
+      }));
+    }
+    if (info.costUsd != null) {
+      useInteractive.getState().seedCostFromRow(info.sessionId, info.costUsd);
+    }
+  };
+
   return {
     activeSessionId: null,
     attachedSessionIds: [],
@@ -299,6 +322,7 @@ export const useChat = create<ChatState>((set, get) => {
           // is the only trustworthy spelling of the folder this transcript's
           // relative paths belong to.
           rememberWorkspace(info.cwd);
+          hydrateSessionInfo(info);
           // The refresh is best-effort: the session EXISTS once the command
           // resolved, so a failed re-read must not throw the fresh id away.
           const sessions = await chatListSessions().catch(
@@ -490,7 +514,17 @@ export const useChat = create<ChatState>((set, get) => {
         // frontend — the tenant is the only thing that knows where it put this
         // workspace, and `chat_workspace.rs` owns both of its spellings.
         rememberWorkspace(info.cwd);
+        hydrateSessionInfo(info);
         const page = await loadHistory(sessionId);
+        if (
+          Array.isArray(page.todos) &&
+          page.todos.length > 0 &&
+          !(sessionId in useInteractive.getState().todos)
+        ) {
+          useInteractive
+            .getState()
+            .applyTodoUpdate(sessionId, { todos: page.todos as ChecklistItem[] });
+        }
         const hydrated = page.rows.flatMap((row) => rowToMessages(row));
         // Keyed by this call's own id, so a response that arrives after the person
         // has clicked elsewhere is still correct data for its own key.

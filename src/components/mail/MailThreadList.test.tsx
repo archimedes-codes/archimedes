@@ -234,4 +234,66 @@ describe("MailThreadList r shortcut on a draft", () => {
     expect(editDraft).not.toHaveBeenCalled();
     expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
   });
+
+  it("renders configurable right-side quick actions on preview rows and invokes mutateThread without selecting", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      threads: [makeThread("t1")],
+      mutateThread,
+      selectThread,
+      settings: {
+        undoSendSecs: 8,
+        translationModel: null,
+        syncDays: 90,
+        maxBootstrapThreads: 500,
+        blobCacheMb: 256,
+        autoSuggestSpaces: false,
+        notifyNewMail: true,
+        markReadOnView: true,
+        remoteImageAllowedDomains: [],
+        previewActions: ["archive", "trash", "star", "markRead"],
+      },
+    });
+    render(<MailThreadList />);
+
+    const actions = screen.getByTestId("mail-thread-actions-t1");
+    expect(actions.className).toContain("flex-col");
+    expect(actions.querySelectorAll("button")).toHaveLength(4);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "archive" },
+    );
+    expect(selectThread).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Trash" }));
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "trash" },
+    );
+  });
+
+  it("shows a dismissible active smart-filter pill and clears back to all", () => {
+    const setSmartFilter = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      smartFilter: "people",
+      threads: [makeThread("t1")],
+      setSmartFilter,
+    });
+    render(<MailThreadList />);
+
+    const pill = screen.getByTestId("mail-active-smart-filter");
+    expect(pill.textContent).toContain("People");
+
+    fireEvent.click(pill);
+    expect(setSmartFilter).toHaveBeenCalledWith("all");
+  });
 });

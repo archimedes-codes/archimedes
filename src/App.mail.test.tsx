@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 import { useAppMode } from "./store/appMode";
 import { useSessions } from "./store/sessions";
@@ -235,7 +235,11 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
 
     // Switch back to Spaces mode — session state is preserved, and the mail
     // listeners SURVIVE the switch (this is the half that used to break).
-    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    fireEvent.click(
+      within(screen.getByTestId("mode-switcher")).getByRole("button", {
+        name: "Spaces",
+      }),
+    );
     expect(useAppMode.getState().mode).toBe("spaces");
     expect(screen.getByTestId("space-tabs")).toBeTruthy();
     expect(screen.getByText("Sessions")).toBeTruthy();
@@ -297,7 +301,11 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
     expect(screen.getByText("Quarterly roadmap")).toBeTruthy();
 
     // Leave Mail. The workspace unmounts; the bridge does not.
-    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    fireEvent.click(
+      within(screen.getByTestId("mode-switcher")).getByRole("button", {
+        name: "Spaces",
+      }),
+    );
     await act(async () => {
       await Promise.resolve();
     });
@@ -350,23 +358,24 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
     expect(screen.getByTestId("mail-workspace")).toBeTruthy();
     expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
 
-    // Open Settings from Mail mode: SettingsPage MUST render (not mail workspace),
-    // while Mail sidebar stays preserved in the permanent left sidebar.
+    // Open Settings from Mail mode: SettingsSidebar replaces MailSidebar inside
+    // LeftSidebarShell (no double sidebar) and SettingsPage replaces MailWorkspace.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
       screen.getByRole("navigation", { name: "Settings sections" }),
     ).toBeTruthy();
     expect(screen.queryByTestId("mail-workspace")).toBeNull();
-    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("mail-sidebar")).toBeNull();
     expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("false");
 
-    // Toggle Settings off: returns to Mail mode.
+    // Toggle Settings off: returns to Mail mode and restores MailSidebar.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
       screen.queryByRole("navigation", { name: "Settings sections" }),
     ).toBeNull();
     expect(screen.getByTestId("mail-workspace")).toBeTruthy();
+    expect(screen.getByTestId("mail-sidebar")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -397,7 +406,11 @@ describe("App — Client Mode switching (Spaces | Mail | Settings)", () => {
       screen.getByRole("navigation", { name: "Settings sections" }),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    fireEvent.click(
+      within(screen.getByTestId("mode-switcher")).getByRole("button", {
+        name: "Spaces",
+      }),
+    );
     expect(useAppMode.getState().mode).toBe("spaces");
     expect(
       screen.queryByRole("navigation", { name: "Settings sections" }),
@@ -465,7 +478,11 @@ describe("App — the primary mode applied at launch", () => {
     // names explicitly — and it leaked into the next case here.
     await renderBootedApp();
 
-    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
+    fireEvent.click(
+      within(screen.getByTestId("mode-switcher")).getByRole("button", {
+        name: "Spaces",
+      }),
+    );
     expect(useAppMode.getState().mode).toBe("spaces");
 
     // The Mail-primary document lands AFTER the click, as a slow read would.

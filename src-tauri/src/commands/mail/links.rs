@@ -210,10 +210,63 @@ pub(crate) fn mail_list_space_links_inner(
     account_id: &str,
     thread_id: &str,
 ) -> Result<Vec<MailSpaceLink>, MailError> {
-    service.db().list_links_for_thread(
+    let links = service.db().list_links_for_thread(
         require_non_empty(account_id, "accountId")?,
         require_non_empty(thread_id, "threadId")?,
-    )
+    )?;
+    Ok(service.filter_visible_links(links))
+}
+
+/// Manually links a mail thread to a registered Space as `Confirmed` (`Manual`),
+/// and optionally remembers the sender by creating a `sender_email` rule.
+pub(crate) fn mail_link_thread_to_space_inner(
+    service: &MailService,
+    account_id: &str,
+    thread_id: &str,
+    space_path: &str,
+    remember_sender: bool,
+) -> Result<MailSpaceLink, MailError> {
+    let account_id = require_non_empty(account_id, "accountId")?;
+    let thread_id = require_non_empty(thread_id, "threadId")?;
+    let raw_space_path = require_non_empty(space_path, "spacePath")?;
+    let detail = service
+        .db()
+        .get_thread(account_id, thread_id)?
+        .ok_or_else(|| {
+            MailError::NotFound(format!("thread `{thread_id}` not found in `{account_id}`"))
+        })?;
+    let canonical = resolve_space_dir(service, raw_space_path)?;
+    let space_key = canonical.to_string_lossy().to_string();
+
+    let link = manual_confirmed_link(
+        account_id.to_string(),
+        thread_id.to_string(),
+        space_key.clone(),
+        None,
+        "Linked manually".into(),
+    );
+    service.db().upsert_confirmed_link(&link)?;
+
+    if remember_sender {
+        let sender_email = detail
+            .messages
+            .last()
+            .and_then(|m| m.from.first())
+            .or_else(|| detail.summary.participants.first())
+            .map(|a| a.email.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty());
+        if let Some(email) = sender_email {
+            let _ = mail_save_space_rule_inner(service, &space_key, "sender_email", &email)?;
+        }
+    }
+
+    let persisted = service
+        .db()
+        .list_links_for_thread(account_id, thread_id)?
+        .into_iter()
+        .find(|l| l.space_path == space_key)
+        .unwrap_or(link);
+    Ok(persisted)
 }
 
 pub(crate) fn mail_set_space_link_state_inner(
@@ -262,6 +315,13 @@ pub(crate) fn mail_save_space_rule_inner(
         return Err(MailError::InvalidInput(format!(
             "unsupported patternType `{pattern_type}`; expected sender_domain, sender_email, or subject_contains"
         )));
+    }
+    let existing = service.db().list_space_rules(Some(space_path))?;
+    if let Some(duplicate) = existing.into_iter().find(|r| {
+        r.pattern_type.eq_ignore_ascii_case(&pattern_type)
+            && r.pattern.trim().eq_ignore_ascii_case(pattern)
+    }) {
+        return Ok(duplicate);
     }
     let rule = SpaceMailRule {
         id: format!("smr_{}", uuid::Uuid::new_v4().simple()),
@@ -411,6 +471,27 @@ pub async fn mail_list_space_links(
 ) -> Result<Vec<MailSpaceLink>, MailError> {
     let svc = service.inner().clone();
     run_blocking(move || mail_list_space_links_inner(&svc, &account_id, &thread_id)).await
+}
+
+#[tauri::command]
+pub async fn mail_link_thread_to_space(
+    service: State<'_, Arc<MailService>>,
+    account_id: String,
+    thread_id: String,
+    space_path: String,
+    remember_sender: Option<bool>,
+) -> Result<MailSpaceLink, MailError> {
+    let svc = service.inner().clone();
+    run_blocking(move || {
+        mail_link_thread_to_space_inner(
+            &svc,
+            &account_id,
+            &thread_id,
+            &space_path,
+            remember_sender.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

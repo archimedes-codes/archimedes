@@ -40,6 +40,28 @@ async fn bootstrap_chains_result_references_and_respects_since_and_limit() {
         .await;
     Mock::given(http_method("POST"))
         .and(path("/api"))
+        .and(body_string_contains("\"inMailbox\":\"inbox\""))
+        .and(body_string_contains("\"position\":0"))
+        .and(body_string_contains("\"collapseThreads\":true"))
+        .and(body_string_contains("\"limit\":500"))
+        .respond_with(api_ok(json!([
+            ["Email/query", {"queryState": "q-inbox", "ids": ["e1"]}, "c1"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("\"inMailbox\":\"inbox\""))
+        .and(body_string_contains("\"position\":1"))
+        .respond_with(api_ok(json!([
+            ["Email/query", {"queryState": "q-inbox", "ids": []}, "c1"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
         .and(body_string_contains("\"position\":0"))
         .and(body_string_contains("2023-11-14T22:13:20Z"))
         .and(body_string_contains("\"collapseThreads\":true"))
@@ -53,6 +75,7 @@ async fn bootstrap_chains_result_references_and_respects_since_and_limit() {
     // Second page is empty: the query is exhausted at one thread.
     Mock::given(http_method("POST"))
         .and(path("/api"))
+        .and(body_string_contains("2023-11-14T22:13:20Z"))
         .and(body_string_contains("\"position\":1"))
         .respond_with(api_ok(json!([
             ["Email/query", {"queryState": "q1", "ids": []}, "c1"]
@@ -462,5 +485,154 @@ async fn bootstrap_never_restarts_paging_when_query_state_is_stable() {
     assert!(
         positions.windows(2).all(|w| w[1] > w[0]),
         "a stable queryState must page strictly forward: {positions:?}"
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_fetches_all_inbox_threads_older_than_since_and_deduplicates_threads() {
+    let server = MockServer::start().await;
+    let c = client(&server, FakeTokens::new()).await;
+
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("Mailbox/get"))
+        .respond_with(api_ok(json!([
+            ["Email/get", {"state": "e-s1", "list": []}, "c4"],
+            ["Mailbox/get", {"state": "m1", "list": [
+                {"id": "inbox", "name": "Inbox", "role": "inbox", "sortOrder": 1, "totalEmails": 5, "totalThreads": 2},
+                {"id": "archive", "name": "Archive", "role": "archive", "sortOrder": 2, "totalEmails": 5000, "totalThreads": 5000}
+            ]}, "c0"]
+        ])))
+        .mount(&server)
+        .await;
+
+    // Inbox query returns an older Inbox thread (`e_old`) AND a thread whose
+    // newest message overall is in Sent (`e_shared_inbox` vs `e_shared_sent`).
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("\"inMailbox\":\"inbox\""))
+        .and(body_string_contains("\"position\":0"))
+        .respond_with(api_ok(json!([
+            ["Email/query", {"queryState": "q-in", "ids": ["e_old", "e_shared_inbox"]}, "c1"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("\"inMailbox\":\"inbox\""))
+        .and(body_string_contains("\"position\":2"))
+        .respond_with(api_ok(json!([
+            ["Email/query", {"queryState": "q-in", "ids": []}, "c1"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Recent window returns Archive traffic + the Sent reply of `t_shared`,
+    // completely missing `e_old`.
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("2023-11-14T22:13:20Z"))
+        .and(body_string_contains("\"position\":0"))
+        .respond_with(api_ok(json!([
+            ["Email/query", {"queryState": "q-rec", "ids": ["e_shared_sent", "e_archive"]}, "c1"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("2023-11-14T22:13:20Z"))
+        .and(body_string_contains("\"position\":2"))
+        .respond_with(api_ok(json!([
+            ["Email/query", {"queryState": "q-rec", "ids": []}, "c1"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Chunk 1: e_old, e_shared_inbox (maxObjectsInGet = 2)
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("Thread/get"))
+        .and(body_string_contains("\"e_old\""))
+        .respond_with(api_ok(json!([
+            ["Email/get", {"list": [
+                {"id": "e_old", "threadId": "t_old"},
+                {"id": "e_shared_inbox", "threadId": "t_shared"}
+            ]}, "c2"],
+            ["Thread/get", {"state": "t-s1", "list": [
+                {"id": "t_old", "emailIds": ["e_old"]},
+                {"id": "t_shared", "emailIds": ["e_shared_inbox", "e_shared_sent"]}
+            ]}, "c3"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Chunk 2: e_shared_sent (same t_shared!), e_archive
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("Thread/get"))
+        .and(body_string_contains("\"e_archive\""))
+        .respond_with(api_ok(json!([
+            ["Email/get", {"list": [
+                {"id": "e_shared_sent", "threadId": "t_shared"},
+                {"id": "e_archive", "threadId": "t_archive"}
+            ]}, "c2"],
+            ["Thread/get", {"state": "t-s1", "list": [
+                {"id": "t_shared", "emailIds": ["e_shared_inbox", "e_shared_sent"]},
+                {"id": "t_archive", "emailIds": ["e_archive"]}
+            ]}, "c3"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Full email fetch chunks (2 per call): ["e_old", "e_shared_inbox"] and ["e_shared_sent", "e_archive"]
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("fetchAllBodyValues"))
+        .and(body_string_contains("\"e_old\""))
+        .respond_with(api_ok(json!([
+            ["Email/get", {"state": "e-s1", "list": [
+                email("e_old", "t_old"),
+                email("e_shared_inbox", "t_shared")
+            ]}, "c0"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(http_method("POST"))
+        .and(path("/api"))
+        .and(body_string_contains("fetchAllBodyValues"))
+        .and(body_string_contains("\"e_archive\""))
+        .respond_with(api_ok(json!([
+            ["Email/get", {"state": "e-s1", "list": [
+                email("e_shared_sent", "t_shared"),
+                email("e_archive", "t_archive")
+            ]}, "c0"]
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let d = c.bootstrap_sync(1_700_000_000_000, 10).await.unwrap();
+    let thread_ids: Vec<&str> = d.thread_email_map.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(thread_ids, vec!["t_old", "t_shared", "t_archive"]);
+    let msg_ids: Vec<&str> = d.upserted_messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        msg_ids,
+        vec!["e_old", "e_shared_inbox", "e_shared_sent", "e_archive"]
+    );
+    // Verify the Inbox query had no `after` cutoff.
+    let calls = recorded_method_calls(&server).await;
+    let inbox_query = method_args(&calls, "Email/query")
+        .into_iter()
+        .find(|a| a["filter"]["inMailbox"] == "inbox")
+        .expect("inbox Email/query must be issued");
+    assert!(
+        inbox_query["filter"].get("after").is_none(),
+        "inbox bootstrap query must not apply the sync_days `after` cutoff"
     );
 }

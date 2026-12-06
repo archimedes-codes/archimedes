@@ -199,6 +199,7 @@ impl SessionManager {
             // Mail keeps the user's file policy: the mail allowlist carries no
             // file tool at all, so there is nothing to tighten.
             file_policy: None,
+            ..SessionStartOverrides::default_main()
         };
         let info = self
             .establish_worker_session(workspace, None, overrides, sink)
@@ -250,6 +251,7 @@ impl SessionManager {
             // The resume re-applies exactly what the start applied — and the
             // start applied no policy change.
             file_policy: None,
+            ..SessionStartOverrides::default_main()
         };
         self.resume_worker_session(session_id, workspace, overrides, sink)
             .await

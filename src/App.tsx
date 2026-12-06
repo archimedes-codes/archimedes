@@ -30,6 +30,7 @@ import {
   modeForLaunch,
   useAppMode,
 } from "./store/appMode";
+import { useChat } from "./store/chat";
 import { useMail } from "./store/mail";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
@@ -42,6 +43,7 @@ import LeftSidebarShell from "./components/LeftSidebarShell";
 import MailSidebar from "./components/mail/MailSidebar";
 import MailEventBridge from "./components/mail/MailEventBridge";
 import MailWorkspace from "./components/mail/MailWorkspace";
+import ChatSidebar from "./components/chat/ChatSidebar";
 import ChatWorkspace from "./components/chat/ChatWorkspace";
 import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
@@ -51,6 +53,9 @@ import WindowControls from "./components/WindowControls";
 import SubagentDetailHost from "./components/SubagentDetailHost";
 import { SubagentModals } from "./components/SubagentModals";
 import SettingsPage from "./components/settings/SettingsPage";
+import SettingsSidebar, {
+  type SettingsSection,
+} from "./components/settings/SettingsSidebar";
 import OnboardingFlow from "./components/onboarding/OnboardingFlow";
 import TasksBoard from "./components/TasksBoard";
 import WorkflowsCanvas from "./components/workflows/WorkflowsCanvas";
@@ -407,6 +412,8 @@ function App() {
   // restatements and NONE of the pins above: a shared union cannot make an unnamed arm an
   // error, because the workspace is the `else`.
   const [view, setView] = useState<AppView>("workspace");
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("general");
   // The Attention-alert CLICK listener (ADR 0038/0039's client half): click an
   // alert → land on the Session that raised it. APP-SCOPED for the same reason
   // as the three hooks at the top of this component — every non-workspace
@@ -472,6 +479,17 @@ function App() {
       0,
     ),
   );
+  const spacesWorking = useSessions((s) =>
+    s.sessions.some((sess) => Boolean(s.inTurn[sess.sessionId])),
+  );
+  const chatSessions = useChat((s) => s.sessions);
+  const chatAttachedIds = useChat((s) => s.attachedSessionIds);
+  const chatActiveSessionId = useChat((s) => s.activeSessionId);
+  const inTurnMap = useSessions((s) => s.inTurn);
+  const chatWorking =
+    (chatActiveSessionId !== null && Boolean(inTurnMap[chatActiveSessionId])) ||
+    chatAttachedIds.some((id) => Boolean(inTurnMap[id])) ||
+    chatSessions.some((sess) => Boolean(inTurnMap[sess.sessionId]));
   const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
   /** The mode the switcher renders first and this launch opens in. Reads
@@ -602,6 +620,7 @@ function App() {
       settings.primaryMode,
       settings.mailModeEnabled,
       settings.chatEnabled,
+      settings.modeOrder,
     );
     if (useAppMode.getState().mode !== target) applyLaunchMode(target);
   }, [settingsLoaded, settings, applyLaunchMode]);
@@ -620,6 +639,7 @@ function App() {
       settings.primaryMode,
       settings.mailModeEnabled,
       settings.chatEnabled,
+      settings.modeOrder,
     );
     // `applyLaunchMode`, not `setMode`: this move is the app cleaning up after a
     // switch the person made in Settings, not a mode they navigated to.
@@ -900,9 +920,12 @@ function App() {
             mode={mode}
             currentView={view}
             primaryMode={primaryMode}
+            modeOrder={settings?.modeOrder}
             mailEnabled={mailEnabled}
             chatEnabled={chatEnabled}
             unreadMailCount={unreadMailCount}
+            spacesWorking={spacesWorking}
+            chatWorking={chatWorking}
             onSelectSpaces={() => {
               setMode("spaces");
               if (view === "settings") setView("workspace");
@@ -928,17 +951,18 @@ function App() {
               )
             }
           >
-            {mode === "mail" ? (
+            {view === "settings" ? (
+              <SettingsSidebar
+                section={settingsSection}
+                onSelectSection={setSettingsSection}
+              />
+            ) : mode === "mail" ? (
               <MailSidebar />
             ) : mode === "chat" ? (
-              // NO sidebar content for Chat, and the SHELL above stays mounted:
-              // ADR 0094 makes the flanking panes permanent with no collapse
-              // affordance, so the pane is here and simply has nothing of the coding
-              // surface to show — `SpacesList` lists Spaces and Sessions, and a Chat
-              // session belongs to neither. Chat's own history rail is INSIDE
-              // `ChatWorkspace` (`chat/ChatSidebar`), which is why the empty cell
-              // costs nothing.
-              null
+              // Chat's history rail lives in the shared left sidebar shell under the
+              // mode switcher, matching `MailSidebar` and `SpacesList` so Chat does
+              // not render an empty left pane beside a second sidebar.
+              <ChatSidebar onReturnToWorkspace={() => setView("workspace")} />
             ) : (
               <SpacesList
                 embedded
@@ -950,10 +974,12 @@ function App() {
             )}
           </LeftSidebarShell>
           {view === "settings" ? (
-            // Full width BESIDE the permanent left sidebar above — the
-            // `SettingsPage`'s own 268px section sidebar is the second nav
-            // column (spec D3: two adjacent navs on this page is accepted).
-            <SettingsPage onReturnToWorkspace={() => setView("workspace")} />
+            <SettingsPage
+              embedded
+              section={settingsSection}
+              onSelectSection={setSettingsSection}
+              onReturnToWorkspace={() => setView("workspace")}
+            />
           ) : mode === "mail" ? (
             <MailWorkspace />
           ) : mode === "chat" ? (
