@@ -50,24 +50,34 @@ use crate::agent::persist::TranscriptPersister;
 use crate::agent::tools::ImageRef;
 use crate::agent::types::mint_session_id;
 use crate::agent::worker::client::WorkerInboundEvent;
-use crate::agent::worker::manager::{
-    WorkerFactory, WorkerHooks, WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
-};
+use crate::agent::worker::manager::WorkerManager;
 use crate::agent::worker::protocol::{StartEnv, StartMode};
 use crate::config::{load_settings, write_settings};
-use crate::storage::Db;
+use crate::storage::{apply_tenant_exclusions_by_cwd, Db, TenantFilter};
 use crate::types::{ContextUsage, SessionInfo};
 
 // The session-naming pass (the `agent_end` hook): the primitives AND the
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
+mod builder;
+mod chat_session;
+mod chat_workspace;
+mod host_dispatch;
+mod isolation;
+mod mail_session;
 mod naming;
+mod overrides;
 // The subagent parent link: the ONE place the DESKTOP writes
 // `sessions.parent_session_id`. A child's row is created inside the crate, so
 // the desktop fills the parent in after the fact — from the router, which is the
 // only place that holds both ids. The verb it calls is `db/parent_link.rs`.
 mod parent_link;
 mod router;
+mod single_turn;
+mod task_assistant;
+
+pub use builder::SessionManagerBuilder;
+use overrides::{resolve_override_model, resolve_override_thinking_level, SessionStartOverrides};
 
 /// The `PermissionOutcome::Selected` option ids the desktop CONSUMES.
 ///
@@ -777,6 +787,25 @@ pub struct SessionManager {
     /// The Tauri AppHandle (the Supervisor-side headless renderer uses it to
     /// build hidden WebviewWindows on the platform main loop, Task 7).
     app_handle: Arc<OnceLock<tauri::AppHandle>>,
+    /// The desktop's `MailService` facade for Supervisor-side mail host tools.
+    pub(super) mail_service: Arc<OnceLock<Arc<crate::mail::MailService>>>,
+    /// The app data dir the Chat tenant's `chat-workspace/` is joined onto —
+    /// THE SAME `app_data_dir` the two fields above are handed, because the Chat
+    /// workspace lives beside the crash logs and the one diagnostics log, and the
+    /// design's point is that the app resolves `dirs::data_dir()` exactly ONCE
+    /// (`lib.rs`'s `setup()`); a second resolution in a tenant is a defect, not a
+    /// convenience.
+    ///
+    /// Late-wired by `SessionManagerBuilder::with_chat_workspace` for the same
+    /// two reasons the other two directories are late-wired: a tenant that
+    /// resolved a data dir itself could neither be tested over a temp dir nor be
+    /// kept out of the data-dir-resolving business. `None` (never set — every
+    /// fixture that does not set it) means the Chat surface is unavailable, and
+    /// `start_chat_session` refuses with `FolderMissing` rather than guessing a
+    /// path. The reader is [`SessionManager::chat_app_data_dir`], declared in
+    /// `chat_session.rs` (the tenant that owns it), so this file carries the
+    /// field and nothing else.
+    chat_app_data_dir: Arc<OnceLock<PathBuf>>,
 }
 
 /// ONE session's Supervisor-side state: the four per-session registries the
@@ -814,6 +843,11 @@ pub(crate) struct SessionState {
     /// frontend reads it via `stalled_info`). Retained for the process
     /// lifetime — see the `sessions` field's doc.
     stalled: Option<StalledInfo>,
+    /// The `enabled_tools` allowlist the live Worker was started/resumed with
+    /// (`None` = all tools). Fixed for the Worker's lifetime (`send_config_update`
+    /// carries no `enabled_tools`), so `push_config_update` consults it when
+    /// computing a live Chat session's effective `FilePolicy`.
+    pub(super) enabled_tools: Option<Vec<String>>,
 }
 impl SessionManager {
     /// The configured config directory (useful for tests and diagnostics).
@@ -851,7 +885,33 @@ impl SessionManager {
             diagnostics_dir: Arc::new(OnceLock::new()),
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             app_handle: Arc::new(OnceLock::new()),
+            mail_service: Arc::new(OnceLock::new()),
+            chat_app_data_dir: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Return the wired [`crate::mail::MailService`], if configured on the builder.
+    pub fn mail_service(&self) -> Option<Arc<crate::mail::MailService>> {
+        self.mail_service.get().cloned()
+    }
+
+    /// Late-wire the desktop's [`crate::mail::MailService`] onto this manager.
+    pub fn attach_mail_service(&self, mail: Arc<crate::mail::MailService>) {
+        let _ = self.mail_service.set(mail);
+    }
+
+    /// Late-wire the app data dir the Chat tenant joins `chat-workspace/` onto
+    /// (ADR 0135).
+    ///
+    /// The `&self` mirror of `SessionManagerBuilder::with_chat_workspace`, and it
+    /// exists for the same reason [`Self::attach_mail_service`] does: the builder
+    /// cannot set a catalog, so a fixture that needs a model catalog builds the
+    /// manager through [`Self::new`] and late-wires everything else — and
+    /// `chat_app_data_dir` is a private field those fixtures cannot reach.
+    /// Production goes through the builder (`lib.rs`); this is the second door, not
+    /// a second owner.
+    pub fn attach_chat_workspace(&self, app_data_dir: PathBuf) {
+        let _ = self.chat_app_data_dir.set(app_data_dir);
     }
 
     // ── The per-session state accessors (finding 13's lock discipline) ─────
@@ -1254,196 +1314,6 @@ impl SessionManager {
     }
 }
 
-/// `WorkerHooks` implementation bridging `WorkerManager` callbacks
-/// to `SessionManager` via a `Weak<SessionManager>` reference.
-struct SessionWorkerHooks {
-    manager: std::sync::Weak<SessionManager>,
-}
-
-impl WorkerHooks for SessionWorkerHooks {
-    fn on_event(&self, session_id: &str, is_subagent: bool, evt: WorkerInboundEvent) {
-        if let Some(sm) = self.manager.upgrade() {
-            sm.on_worker_event(session_id, is_subagent, evt);
-        } else {
-            crate::agent::debuglog::log("SessionWorkerHooks::on_event: SessionManager dropped");
-        }
-    }
-
-    fn on_crash(&self, session_id: &str, code: Option<i32>, pid: Option<u32>) {
-        if let Some(sm) = self.manager.upgrade() {
-            sm.on_worker_crash(session_id, code, pid);
-        } else {
-            crate::agent::debuglog::log("SessionWorkerHooks::on_crash: SessionManager dropped");
-        }
-    }
-
-    fn sink_for(&self, parent_session_id: &str) -> Option<Arc<dyn EventSink>> {
-        let sm = self.manager.upgrade()?;
-        sm.sink_for_subagent(parent_session_id)
-    }
-
-    fn register_child_cwd(&self, session_id: &str, cwd: &str) {
-        if let Some(sm) = self.manager.upgrade() {
-            sm.register_child_cwd(session_id, cwd);
-        }
-    }
-}
-
-/// A builder for constructing [`SessionManager`] and [`WorkerManager`] pairs
-/// via [`Arc::new_cyclic`] to break strong reference cycles.
-pub struct SessionManagerBuilder {
-    config_dir: PathBuf,
-    db: Arc<Db>,
-    catalog: ModelCatalog,
-    sink: Arc<dyn EventSink>,
-    crash_log_dir: Option<PathBuf>,
-    /// The Worker's diagnostics directory (the app data dir — the SAME value
-    /// `crash_log_dir` gets in production, for the reason the manager's field
-    /// documents). Mirror of `crash_log_dir`'s shape, deliberately a SEPARATE
-    /// field: two owners, two reasons, one directory.
-    diagnostics_dir: Option<PathBuf>,
-    subagent_manager: Option<Arc<crate::agent::subagent::SubagentSessionManager>>,
-    app_handle: Option<tauri::AppHandle>,
-    worker_factory: Option<Arc<dyn WorkerFactory>>,
-    dead_bound: std::time::Duration,
-    persister: Arc<TranscriptPersister>,
-    /// The batching decorator `persister` wraps (#155, Task 3). `None` when the
-    /// caller supplied a persister built straight on the `Db` (the test call
-    /// sites in `tests/mod.rs` and `tests/worker_e2e.rs` do exactly that) — and
-    /// then there is no buffer, so every flush point is a no-op.
-    batched: Option<Arc<crate::storage::BatchingPersistence>>,
-}
-
-impl SessionManagerBuilder {
-    pub fn new(
-        config_dir: PathBuf,
-        db: Arc<Db>,
-        sink: Arc<dyn EventSink>,
-        persister: Arc<TranscriptPersister>,
-    ) -> Self {
-        Self {
-            config_dir,
-            db,
-            catalog: ModelCatalog::default(),
-            sink,
-            crash_log_dir: None,
-            diagnostics_dir: None,
-            subagent_manager: None,
-            app_handle: None,
-            worker_factory: None,
-            dead_bound: DEFAULT_SUBAGENT_DEAD_BOUND,
-            persister,
-            batched: None,
-        }
-    }
-
-    /// Hand the builder the decorator that `persister` wraps (#155, Task 3).
-    ///
-    /// REQUIRED for batching to be reachable at all on this path: `attach_db`
-    /// deliberately does NOT build a second decorator when a persister is
-    /// already installed (a second buffer nobody writes to would be flushed by
-    /// every flush point while the real one filled up and was never drained), so
-    /// a caller that wraps the `Db` itself must hand over the handle. `lib.rs`
-    /// does; the persister-shaped test call sites do not, and get the unbatched
-    /// behaviour they were written against.
-    pub fn with_batched(mut self, batched: Arc<crate::storage::BatchingPersistence>) -> Self {
-        self.batched = Some(batched);
-        self
-    }
-
-    pub fn with_crash_log_dir(mut self, dir: PathBuf) -> Self {
-        self.crash_log_dir = Some(dir);
-        self
-    }
-
-    /// The Worker's diagnostics directory (see the field). `lib.rs` passes the
-    /// SAME `app_data_dir` it passes to `with_crash_log_dir`, and that
-    /// sameness is what the tests pin.
-    pub fn with_diagnostics_dir(mut self, dir: PathBuf) -> Self {
-        self.diagnostics_dir = Some(dir);
-        self
-    }
-
-    pub fn with_subagent_manager(
-        mut self,
-        subagent: Arc<crate::agent::subagent::SubagentSessionManager>,
-    ) -> Self {
-        self.subagent_manager = Some(subagent);
-        self
-    }
-
-    pub fn with_app_handle(mut self, app_handle: tauri::AppHandle) -> Self {
-        self.app_handle = Some(app_handle);
-        self
-    }
-
-    pub fn with_worker_factory(mut self, factory: Arc<dyn WorkerFactory>) -> Self {
-        self.worker_factory = Some(factory);
-        self
-    }
-
-    pub fn with_dead_bound(mut self, bound: std::time::Duration) -> Self {
-        self.dead_bound = bound;
-        self
-    }
-
-    pub fn with_dead_bound_secs(mut self, secs: u64) -> Self {
-        self.dead_bound = std::time::Duration::from_secs(secs);
-        self
-    }
-
-    pub fn build(self) -> (Arc<SessionManager>, Arc<WorkerManager>) {
-        let factory = self
-            .worker_factory
-            .unwrap_or_else(|| Arc::new(crate::ProductionWorkerFactory));
-
-        let mut wm_holder = None;
-
-        let manager = Arc::new_cyclic(|weak_sm| {
-            let hooks = Arc::new(SessionWorkerHooks {
-                manager: weak_sm.clone(),
-            });
-
-            let wm = Arc::new(
-                WorkerManager::with_hooks(factory, hooks).with_dead_bound(self.dead_bound),
-            );
-
-            let mut sm = SessionManager::new(self.config_dir);
-            if let Some(batched) = self.batched {
-                let _ = sm.batched.set(batched);
-            }
-            let _ = sm.persister.set(self.persister);
-            sm.attach_db(self.db);
-            sm.set_catalog(self.catalog);
-            sm.set_sink(self.sink);
-
-            if let Some(subagent) = self.subagent_manager {
-                sm.set_subagent_manager(subagent);
-            }
-            if let Some(app_handle) = self.app_handle {
-                sm.attach_app_handle(app_handle);
-            }
-            if let Some(dir) = self.crash_log_dir {
-                sm.set_crash_log_dir(dir);
-            }
-            if let Some(dir) = self.diagnostics_dir {
-                sm.set_diagnostics_dir(dir);
-            }
-
-            let _ = sm.worker_manager.set(wm.clone());
-            if let Some(m) = sm.subagent_manager.get() {
-                m.set_dispatcher(wm.clone());
-            }
-
-            wm_holder = Some(wm);
-            sm
-        });
-
-        let wm = wm_holder.expect("WorkerManager was constructed inside cyclic closure");
-        (manager, wm)
-    }
-}
-
 impl SessionManager {
     /// Reset the session's open thinking segment at a prompt boundary. The
     /// frontend's `addUserMessage` starts a new thinking block on a user
@@ -1472,7 +1342,7 @@ impl SessionManager {
     }
 
     /// Record a session in the persistence layer (no-op without a database).
-    fn record_session(&self, info: &SessionInfo) {
+    fn record_session(&self, info: &SessionInfo, skip_upsert_space: bool) {
         if let Some(db) = &self.driver.db {
             let _ = db.record_session(info);
             // (settings) A start/resume updates or creates the space row
@@ -1482,10 +1352,12 @@ impl SessionManager {
             // `default_trust_new_spaces` (the sync `load_settings` —
             // `record_session` is sync); the CONFLICT branch never touches
             // an existing row's flag (no retroactive trust).
-            let _ = db.upsert_space(
-                &info.cwd.display().to_string(),
-                load_settings(&self.config_dir).default_trust_new_spaces,
-            );
+            if !skip_upsert_space {
+                let _ = db.upsert_space(
+                    &info.cwd.display().to_string(),
+                    load_settings(&self.config_dir).default_trust_new_spaces,
+                );
+            }
         }
     }
 
@@ -1531,21 +1403,25 @@ impl SessionManager {
         cwd: PathBuf,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
-        self.establish_worker_session(cwd, None, sink).await
+        self.establish_worker_session(cwd, None, SessionStartOverrides::default_main(), sink)
+            .await
     }
 
-    /// A RESUME (ADR 0025): the `native_messages` re-read (the
-    /// `SessionStore::load_messages` path — moved from harness to Supervisor) +
-    /// the `StartEnv { mode: Resume, transcript: Some(…) }` + `attach` (a fresh
-    /// Worker + re-hydrate — a `stalled` session's resume is this same path). The
-    /// model comes from the stored `capabilities.model` (a stale / unknown key
-    /// falls back to the resolution chain); the thinking level from the stored
-    /// `thinkingLevel` (the resolution chain (remembered → stored → settings)
-    /// resolves in `establish_worker_session`, after the model metadata refresh).
     async fn resume_native_session(
         &self,
         session_id: &str,
         cwd: PathBuf,
+        sink: &Arc<dyn EventSink>,
+    ) -> Result<SessionInfo, SessionError> {
+        self.resume_worker_session(session_id, cwd, SessionStartOverrides::default_main(), sink)
+            .await
+    }
+
+    async fn resume_worker_session(
+        &self,
+        session_id: &str,
+        cwd: PathBuf,
+        overrides: SessionStartOverrides,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
         let db = self.driver.db.clone().ok_or_else(|| {
@@ -1596,6 +1472,7 @@ impl SessionManager {
                 // there is nothing to parse.
                 cost_usd: row.cost_usd,
             }),
+            overrides,
             sink,
         )
         .await
@@ -1614,6 +1491,7 @@ impl SessionManager {
         &self,
         cwd: PathBuf,
         resume: Option<ResumeCtx>,
+        overrides: SessionStartOverrides,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
         // The `WorkerManager` (the late-wire — the `setup_dirs` wiring attached it
@@ -1643,7 +1521,11 @@ impl SessionManager {
                 ),
                 None => (
                     mint_session_id(),
-                    resolve_native_model(&catalog, &settings.default_model)?,
+                    resolve_override_model(
+                        &catalog,
+                        &overrides.default_model,
+                        &settings.default_model,
+                    )?,
                     None,
                     false,
                     None,
@@ -1656,22 +1538,15 @@ impl SessionManager {
         // (live `/v1/models` discovery) Best-effort refresh the model's metadata
         // (the same as before; a failure degrades to the static metadata).
         let model = self.refresh_model_metadata(&model).await;
-        // (ADR 0015) The effective thinking level (the same chain as before —
-        // remembered > stored > settings > `None`).
-        let thinking_level = remembered_thinking_level(&settings.default_thinking_levels, &model)
-            .or_else(|| {
-                stored_level
-                    .as_ref()
-                    .filter(|l| model.supports_thinking_level(l))
-                    .cloned()
-            })
-            .or_else(|| {
-                settings
-                    .default_thinking_level
-                    .as_ref()
-                    .filter(|l| model.supports_thinking_level(l))
-                    .cloned()
-            });
+        // (ADR 0015) The effective thinking level (tenant override > remembered
+        // > stored > settings > `None`).
+        let thinking_level = resolve_override_thinking_level(
+            &overrides.default_thinking_level,
+            &settings.default_thinking_levels,
+            &stored_level,
+            &settings.default_thinking_level,
+            &model,
+        );
         // The `StartEnv` (the `AgentLoop` runs in the Worker — Task 2's
         // `build_loop` builds it; the Supervisor supplies the envelope). A RESUME
         // carries the `native_messages` re-read (the `SessionStore::load_messages`
@@ -1690,6 +1565,14 @@ impl SessionManager {
         } else {
             None
         };
+        let enabled_tools = overrides.enabled_tools.or_else(|| {
+            if settings.enabled_tools.is_empty() {
+                None
+            } else {
+                Some(settings.enabled_tools.clone())
+            }
+        });
+        let space_trusted = !overrides.skip_upsert_space && db.space_trusted(&cwd).unwrap_or(false);
         let env = StartEnv::from_parts(
             session_id.clone(),
             cwd.display().to_string(),
@@ -1702,15 +1585,11 @@ impl SessionManager {
             model.clone(),
             catalog.clone(),
             thinking_level.clone(),
-            db.space_trusted(&cwd).unwrap_or(false),
-            if settings.enabled_tools.is_empty() {
-                None
-            } else {
-                Some(settings.enabled_tools.clone())
-            },
+            space_trusted,
+            enabled_tools,
             self.config_dir.display().to_string(),
-            true, // `subagent_enabled` (main session — the Worker's `subagent` tool)
-            None, // `system_prompt` (main sessions: the Worker builds the main prompt)
+            overrides.subagent_enabled,
+            overrides.system_prompt,
             // (issue #101) A MAIN session has no `AgentDefinition` at all, so
             // there is no per-agent ruleset to carry — `None` here is CORRECT,
             // not a dropped carry (the status file's finding: no main-session
@@ -1755,9 +1634,27 @@ impl SessionManager {
         // is what `subagent_flow` reads to build each child's five — so a push
         // that refreshes the parent's copy reaches the NEXT dispatch's child.
         let env = env.with_desktop_config(crate::agent::worker::protocol::DesktopConfig {
-            file_policy: settings.file_policy.clone(),
+            // A tenant's `file_policy` override REPLACES the user's policy for
+            // that session; `None` — every tenant that exists today — passes
+            // `settings.file_policy` through verbatim.
+            //
+            // KNOWN WINDOW (ADR 0135): this is the START envelope only.
+            // `push_config_update` (`session/router.rs:771`) pushes
+            // `settings.file_policy.clone()` (`router.rs:788`) to EVERY live
+            // Worker on every `save_settings`, so a Chat session started with
+            // a tightened policy reverts to the user's global policy the moment
+            // anyone saves Settings mid-session. Closing (or pinning) that is
+            // Task 9's job; the push path is deliberately not re-plumbed here.
+            file_policy: overrides
+                .file_policy
+                .clone()
+                .unwrap_or_else(|| settings.file_policy.clone()),
             web: settings.web.clone(),
-            mcp_servers: settings.mcp_servers.clone(),
+            mcp_servers: if overrides.mcp_enabled {
+                settings.mcp_servers.clone()
+            } else {
+                HashMap::new()
+            },
             agent_overrides: settings.agent_overrides.clone(),
             providers: settings.providers.clone(),
         });
@@ -1847,7 +1744,7 @@ impl SessionManager {
         // upserts — the `TranscriptPersister`'s `ensure_session_row` is a no-op
         // for a main session; this records it up front) + the `persister`'s
         // `cwd` map (the `ensure_session_row` source).
-        self.record_session(&info);
+        self.record_session(&info, overrides.skip_upsert_space);
         if let Some(p) = self.persister.get() {
             p.set_cwd(&session_id, &cwd.display().to_string());
         }
@@ -1865,6 +1762,7 @@ impl SessionManager {
                 model: env.model.clone(),
                 thinking_level: env.thinking.clone(),
             });
+            row.enabled_tools = env.enabled_tools.clone();
             row.live = Some(LiveWorkerSession {
                 cwd: cwd.clone(),
                 close_kind: Arc::new(StdMutex::new(None)),
@@ -1922,10 +1820,55 @@ impl SessionManager {
         // it maps to this family's own `SessionError`, NOT to `HistoryError`: the
         // two commands sit in different files and speak different wires, and the
         // error type is chosen by the WIRE, not by the file (ADR 0063).
-        let rows = tauri::async_runtime::spawn_blocking(move || db.list_sessions(include_archived))
-            .await
-            .map_err(|join| SessionError::Io(join.to_string()))?
-            .map_err(|e| SessionError::Io(e.to_string()))?;
+        let mail_service = self.mail_service.get().cloned();
+        let chat_app_data = self.chat_app_data_dir();
+        let rows = tauri::async_runtime::spawn_blocking(move || {
+            let mut rows = db.list_sessions(include_archived)?;
+            // ONE filter per narrowed tenant, and each tenant's filter carries TWO
+            // independent markers. The id list is the primary one — it is what
+            // `record_mail_session` / `record_chat_session` writes. The `cwd` test is
+            // the backstop for the window in which that record does not exist: a
+            // crash between `establish_worker_session` (which has already written the
+            // `sessions` row) and the marker write leaves a narrowed Session with NO
+            // marker row, and a narrowed Session visible in the sidebar is one that
+            // can be resumed with the full coding toolset. The `cwd` is set by the
+            // start path itself, so it is present in exactly that window. BOTH run,
+            // and that is why `TenantFilter` has two fields rather than one.
+            //
+            // The Task Assistant filter has `cwd_keys: None` because the tenant has
+            // no private directory — it runs IN a real Space, so excluding by `cwd`
+            // there would hide the user's own work.
+            let mut filters = vec![TenantFilter {
+                session_ids: db.task_assistant_session_ids().unwrap_or_default(),
+                cwd_keys: None,
+            }];
+            if let Some(mail) = mail_service {
+                // Both spellings of the mail workspace, from the module that OWNS
+                // them (`mail::workspace`), in the `Vec<String>` form the filter
+                // takes. A `None` — the workspace does not resolve on disk — means "no
+                // Mail Session was ever started here", and the filter excludes nobody.
+                filters.push(TenantFilter {
+                    session_ids: mail.mail_sidecar_session_ids().unwrap_or_default(),
+                    cwd_keys: mail.mail_workspace_cwd_key_list(),
+                });
+            }
+            if let Some(app_data) = chat_app_data.as_deref() {
+                filters.push(TenantFilter {
+                    session_ids: db.chat_session_ids().unwrap_or_default(),
+                    cwd_keys: chat_workspace::chat_workspace_cwd_keys(app_data),
+                });
+            }
+            apply_tenant_exclusions_by_cwd(
+                &mut rows,
+                &filters,
+                |row| row.id.as_str(),
+                |row| row.cwd.as_str(),
+            );
+            Ok::<_, crate::storage::DbError>(rows)
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))?
+        .map_err(|e| SessionError::Io(e.to_string()))?;
         let catalog = self.effective_catalog(None, true).await;
         // NOTE (#155, deliberately NOT this task): `load_settings` is sync file
         // I/O and still runs on the async worker. One read of a small JSON file on
@@ -2036,6 +1979,9 @@ impl SessionManager {
     ///
     /// Returns [`SessionError::NotResumable`] when the stored row is
     /// missing (the UI shows the history-only banner instead).
+    ///
+    /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`],
+    /// and its siblings for the Task Assistant and Chat tenants.
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -2048,6 +1994,9 @@ impl SessionManager {
         let cwd = std::fs::canonicalize(&cwd).map_err(|_| SessionError::FolderMissing {
             path: cwd.display().to_string(),
         })?;
+        self.assert_not_mail_session(session_id).await?;
+        self.assert_not_task_assistant_session(session_id).await?;
+        self.assert_not_chat_session(session_id).await?;
         self.resume_native_session(session_id, cwd, sink).await
     }
 

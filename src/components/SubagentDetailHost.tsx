@@ -178,7 +178,7 @@ export default function SubagentDetailHost() {
                   </MutedCaption>
                 )}
                 {thinkingLabel && (
-                  <span className="hidden shrink-0 font-mono text-ui-xs text-accent sm:inline">
+                  <span className="hidden shrink-0 font-mono text-ui-xs text-foreground-subtle sm:inline">
                     {thinkingLabel}
                   </span>
                 )}

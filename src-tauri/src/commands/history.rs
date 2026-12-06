@@ -25,7 +25,10 @@ use tauri::State;
 use crate::agent::errors::HistoryError;
 use crate::agent::worker::manager::WorkerManager;
 use crate::agent::{SessionError, SessionInfo, SessionManager};
-use crate::storage::{BatchingPersistence, Db, DbError, MessageRow, SessionRecency};
+use crate::storage::{
+    apply_tenant_exclusions, fold_cwd_exclusions, BatchingPersistence, Db, DbError, MessageRow,
+    SessionRecency, TenantFilter,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -324,16 +327,128 @@ pub(crate) fn delete_session_core(
     db.delete_session(session_id)
 }
 
-/// Every non-subagent session's recency as an explicit FIELD (ADR 0075).
+/// Every non-subagent, non-narrowed-tenant session's recency as an explicit FIELD
+/// (ADR 0075, ADR 0132, ADR 0135).
 #[tauri::command]
 pub async fn session_recency(
     state: State<'_, Arc<Db>>,
+    mail: State<'_, Arc<crate::mail::MailService>>,
+    sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<Vec<SessionRecency>, HistoryError> {
-    session_recency_rows(&state).map_err(HistoryError::from)
+    // The Chat workspace's location lives on the `SessionManager`, which is the one
+    // object the app hands the data directory to (`lib.rs` passes the SAME
+    // `app_data_dir` to `with_chat_workspace` it passes to `Db::open`'s parent). A
+    // `State` parameter is injected by Tauri, never read from the invoke body, so
+    // this command's WIRE is unchanged: the frontend still calls it with no payload.
+    let chat_cwd_keys = sessions.chat_workspace_cwd_keys();
+    session_recency_core(
+        state.inner().clone(),
+        Some(mail.inner().clone()),
+        chat_cwd_keys,
+    )
+    .await
 }
 
+/// [`session_recency`]'s testable core (the `load_history_core` shape —
+/// `tauri::State` has no public constructor).
+///
+/// THREE things change over the version this replaces, and they are independent:
+///
+///   * **Where it runs.** Both reads take a `StdMutex<Connection>` —
+///     `Db::session_recency` the Archimedes connection, `MailDb::mail_sidecar_session_ids`
+///     the mail one — and calling them inline blocked a **tokio worker** on that
+///     lock. `mail` is a `State`, so this command was the one history read still
+///     doing that. The house dialect is `tauri::async_runtime::spawn_blocking`
+///     (`commands/spaces.rs::space_for_path`, stated at `commands/files/mod.rs`).
+///   * **What it excludes.** Every narrowed tenant's id set is the primary marker,
+///     and each tenant with a private workspace carries that workspace's `cwd` as the
+///     backstop for the window in which the marker was never written — a crash
+///     between `establish_worker_session` (which has already written the `sessions`
+///     row) and `record_mail_session` / `record_chat_session`. `list_sessions`
+///     applies the same two tests for the same reason, and the two must agree: the
+///     frontend keys the sidebar off one and recency off the other.
+///   * **How it excludes.** One [`crate::storage::TenantFilter`] per tenant through
+///     [`fold_cwd_exclusions`] + [`apply_tenant_exclusions`], replacing the
+///     hand-copied `retain` blocks. Because every id set is now DERIVED here — the
+///     Task Assistant's and the Chat one from this `Db`, the Mail one from the
+///     `MailService` — the asymmetry this function used to have (one tenant read from
+///     the `Db` inside, another handed in as a parameter by its caller) is gone, and
+///     with it the risk that a caller hands in a stale id set and the parity with
+///     `list_sessions` quietly breaks.
+pub(crate) async fn session_recency_core(
+    db: Arc<Db>,
+    mail: Option<Arc<crate::mail::MailService>>,
+    chat_cwd_keys: Option<Vec<String>>,
+) -> Result<Vec<SessionRecency>, HistoryError> {
+    history_call(
+        tauri::async_runtime::spawn_blocking(move || {
+            // Every read happens ON the pool: `mail_sidecar_session_ids` takes
+            // `mail.db`'s connection and the rest take this one. A `None` mail
+            // service is not an error — it means no Mail Session can exist, so that
+            // filter excludes nobody.
+            session_recency_rows_filtered(&db, mail.as_deref(), chat_cwd_keys.as_deref())
+        })
+        .await,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn session_recency_rows(db: &Db) -> Result<Vec<SessionRecency>, DbError> {
     db.session_recency()
+}
+
+/// The tenant-filtered recency read, and the shape every test of the exclusion calls
+/// directly.
+///
+/// One [`TenantFilter`] per narrowed tenant, then [`fold_cwd_exclusions`] resolves
+/// each tenant's private-workspace `cwd_keys` into ids through this `Db`, then
+/// [`apply_tenant_exclusions`] is the whole filter. The fold is the step this row
+/// type NEEDS and `list_sessions` does not: `SessionRecency` carries `session_id`,
+/// `last_active_at` and `sort_order` and NO `cwd`, so a cwd test cannot be applied to
+/// it inline — see `storage/db/tenant_filter.rs` for why the two call sites take
+/// different functions, and for the `session_cwds()` `is_subagent = 0` asymmetry this
+/// path inherits from the shipped Mail code rather than introduces.
+///
+/// Every id set is DERIVED here. That is what makes the parity with `list_sessions`
+/// structural rather than remembered: both sites now read the same three marker
+/// tables and the same two private workspaces, so neither can be left behind when a
+/// tenant is added — and the asymmetry this function used to carry (the Task
+/// Assistant read from the `Db` inside, the Mail set handed in as a parameter by the
+/// caller, who could hand in a stale one) is gone.
+///
+/// `chat_cwd_keys` is the Chat workspace's two spellings. They live on the
+/// `SessionManager` (the app resolves the data directory exactly once and hands it to
+/// that manager), so the command reads them there and passes them down. `None` means
+/// no Chat Session was ever started here and excludes NOBODY — never everyone.
+pub(crate) fn session_recency_rows_filtered(
+    db: &Db,
+    mail: Option<&crate::mail::MailService>,
+    chat_cwd_keys: Option<&[String]>,
+) -> Result<Vec<SessionRecency>, DbError> {
+    let mut rows = db.session_recency()?;
+    let mut filters = vec![
+        // Space-scoped: it runs IN a real Space, so it has no private `cwd` to fall
+        // back on and its marker table is the whole evidence.
+        TenantFilter {
+            session_ids: db.task_assistant_session_ids().unwrap_or_default(),
+            cwd_keys: None,
+        },
+        TenantFilter {
+            session_ids: db.chat_session_ids().unwrap_or_default(),
+            cwd_keys: chat_cwd_keys.map(<[String]>::to_vec),
+        },
+    ];
+    if let Some(mail) = mail {
+        // The Mail id set lives in `mail.db`, which is why this tenant arrives as a
+        // parameter rather than being read from `db` like the other two.
+        filters.push(TenantFilter {
+            session_ids: mail.mail_sidecar_session_ids().unwrap_or_default(),
+            cwd_keys: mail.mail_workspace_cwd_key_list(),
+        });
+    }
+    fold_cwd_exclusions(db, &mut filters)?;
+    apply_tenant_exclusions(&mut rows, &filters, |row| row.session_id.as_str());
+    Ok(rows)
 }
 
 /// Rewrite the manual order of the given session ids in ONE transaction.

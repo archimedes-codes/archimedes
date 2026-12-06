@@ -63,8 +63,19 @@ vi.mock("./lib/tauri", async () => {
     listenSubagentSessionStarted: ok(() => {}),
     listenSubagentClosed: ok(() => {}),
     listenAttentionAlertClicked: ok(() => {}),
+    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed).
+    listenAttentionAlertSound: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
+    // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root
+    // outside the mode/view ternary). Required for the same reason as every entry
+    // above: this factory spreads `importActual`, so an un-mocked `listen*` reaches
+    // the REAL `listen()`, which rejects in jsdom and prints an unhandled rejection
+    // per test here.
+    listenMailSyncUpdated: ok(() => {}),
+    listenMailAccountStatus: ok(() => {}),
+    listenMailOutboxUpdated: ok(() => {}),
+    listenMailDraftReady: ok(() => {}),
     attentionArm: ok(undefined),
     attentionDisarm: ok(undefined),
     externalOpen: ok(undefined),

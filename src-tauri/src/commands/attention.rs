@@ -46,7 +46,8 @@ const MAX_BODY_CHARS: usize = 300;
 /// The `click_token` it returns is always EMPTY and that is deliberate: this
 /// function is the TEXT boundary — trim, cap, refuse — and it has no parameter
 /// for a token on purpose, so no part of the text path can shorten, pad or
-/// refuse one. `attention_arm` fills the field in afterwards, verbatim.
+/// refuse one. `attention_arm` fills the field in afterwards, verbatim. The
+/// `sound` it returns is empty for exactly the same reason.
 fn alert_text(title: &str, body: &str) -> Result<AlertText, String> {
     // Trim BEFORE the cap, so padding cannot consume a char of the budget.
     let title = cap_chars(title.trim(), MAX_TITLE_CHARS);
@@ -59,6 +60,9 @@ fn alert_text(title: &str, body: &str) -> Result<AlertText, String> {
         body,
         // No token here, and no way to give this function one: see the doc.
         click_token: String::new(),
+        // Nor a sound, for the same reason: `"none"` and `""` are legitimate
+        // sound values, and this function trims, caps and refuses an empty body.
+        sound: String::new(),
     })
 }
 
@@ -94,6 +98,14 @@ fn countdown(delay_secs: u64) -> std::time::Duration {
 /// business — it is opaque to Rust (ADR 0039), must reach the OS and come back
 /// byte for byte, and must never be able to trip the empty-body refusal. The
 /// token therefore goes straight to `arm`, beside the capped text.
+///
+/// `sound` (the renderer sends `sound`) is the cue preset id chosen in Settings →
+/// General, and it is treated exactly like the token: NOT run through
+/// [`alert_text`], not trimmed, not lowercased, not validated. `"none"` and `""`
+/// are legitimate values that an empty-BODY refusal would sink, and which id names
+/// a playable clip is the renderer's vocabulary (ADR 0133 D3). Rust derives one
+/// fact from it, in `attention::delivery::bus::alert_hints`: suppress the
+/// notification server's sound, or don't.
 #[tauri::command]
 pub async fn attention_arm(
     timer: tauri::State<'_, Arc<AttentionTimer>>,
@@ -101,6 +113,7 @@ pub async fn attention_arm(
     title: String,
     body: String,
     click_token: String,
+    sound: String,
 ) -> Result<(), AttentionError> {
     // `alert_text` stays a non-command `String` helper (its inline tests pin its
     // sentence); the command is the boundary that chooses the wire type, and the
@@ -114,12 +127,18 @@ pub async fn attention_arm(
     // absurd-length token cannot trip the empty-body refusal, and nothing the
     // text path does can alter the bytes a click has to echo back.
     text.click_token = click_token;
+    // The cue id joins AFTER the same boundary, for the same reason: the function
+    // that trims, caps and refuses an empty body must never see it, because an
+    // empty sound is a legal sound and a trimmed or capped one would not name the
+    // clip the user picked.
+    text.sound = sound;
     timer
         .arm(
             countdown(delay_secs),
             text.title,
             text.body,
             text.click_token,
+            text.sound,
         )
         // A refusal, not a crash: the renderer logs this through `logFailure`
         // and the chat carries on (a notification failure must never break it).
@@ -134,6 +153,14 @@ pub async fn attention_disarm(
 ) -> Result<(), AttentionError> {
     timer.disarm();
     Ok(())
+}
+
+/// Play a preset alert cue natively on Linux (avoiding WebKitGTK's GStreamer
+/// `<audio>` crash in AppImages). Returns `true` when handled natively, `false`
+/// on Windows/macOS so the renderer falls back to `new Audio(...)`.
+#[tauri::command]
+pub fn play_alert_sound(sound: String) -> bool {
+    crate::attention::sound::play_native(&sound)
 }
 
 #[cfg(test)]
@@ -254,6 +281,11 @@ mod tests {
     /// silently — REFUSED outright when it was empty, since an empty token is legal
     /// and an empty body is a renderer bug. Pinned here rather than only at the
     /// map because this is where a future edit would reintroduce the coupling.
+    ///
+    /// The SOUND is pinned in the same test because it is the same defect shape
+    /// with the same cure: `"none"` and `""` are legitimate sound values, so a
+    /// `sound` parameter here could be trimmed, capped by the body's budget, or
+    /// refused for being empty. It has no parameter either.
     #[test]
     fn the_text_boundary_never_sees_or_invents_a_click_token() {
         let text = alert_text("Archimedes", "api-server needs your answer")
@@ -262,6 +294,14 @@ mod tests {
             text.click_token.is_empty(),
             "`alert_text` composes text and nothing else: {:?}",
             text.click_token
+        );
+        // And the same for the cue id: empty here, filled in by `attention_arm`
+        // after this boundary, and with no parameter that could fill it here.
+        assert!(
+            text.sound.is_empty(),
+            "`alert_text` composes text and nothing else — the sound id is not \
+             text: {:?}",
+            text.sound
         );
         // And a body that WOULD be refused stays refused for its own reason — the
         // token is not a second input that could rescue it or sink it.

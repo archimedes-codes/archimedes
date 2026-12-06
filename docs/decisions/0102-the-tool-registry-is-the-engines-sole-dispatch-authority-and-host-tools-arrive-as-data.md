@@ -203,3 +203,71 @@ the fact that it had already been found and filed by
 **[ADR 0126](0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**,
 which is the durable record. `ToolKey` is still not widened (card **#45** open), so the `permission:`
 half of what this ADR's Amendment described is **still true as written**.
+
+## Amendment (2026-12-02) — the deleted Task-subsystem addresses are **as-deleted**, and one of them was never a full path
+
+**AMENDED 2026-12-02, appended below everything above.** What stands unchanged and is not touched by a word:
+the decision this ADR records — the tool registry is the engine's sole dispatch authority, host tools arrive as
+**data** (`HostToolCall`/`HostToolResponse`, carrying no tool vocabulary), and the crate **forgets Tasks exist**;
+the 26-name invariance census written before anything was deleted; `tool_specs()` 26 → 19; the whole 2026-11-25
+amendment including its `narrow` correction as it stands after the 2026-12-01 amendment's supersession-by-
+reference; both of those amendments in full; and this ADR's `status: accepted` with an empty `superseded-by:`.
+
+**Why this ADR is in an anchor sweep at all despite holding zero gate sites.** Its engine-side tokens do not
+resolve in either tree, and the instrument therefore files them `NOWHERE`, not as defects — which is exactly
+right, and is the case a fixer must not "fix" by reflex. The clause, quoted:
+
+> **`fulcrum-harness` deletes its whole Task subsystem** rather than leaving it unused: `task_tools.rs` (1,191
+> lines), `worker/task_store.rs` (567), `TaskStore`/`TaskCaller`/`TaskCall`/`TaskStoreError` + the five board
+> DTOs, `ToolCtx.task_store` (the field that forced 0.2.0), and the `TaskRequest`/`TaskResponse` frame pair
+
+**These addresses do not exist because this ADR deleted them, and that is the claim working, not rotting.**
+Verified at the current pin: no `trait TaskStore` anywhere in the crate, no `ToolCtx.task_store` field, no
+`TaskRequest` variant; **every one of the twelve surviving mentions** of `TaskCaller`, `TaskStoreError` and
+`TaskRequest` (2 + 2 + 8, counted with the grep line-prefix stripped so a leading `//` is recognised) is a **doc
+or line comment recording the deletion**, across five files — `seams.rs`, `tools/exec/registry.rs`,
+`worker/host_tools.rs`, `worker/protocol.rs` and `worker/client.rs` — each naming F3 as the act. **Zero of them
+is a code line.** **So the claim is not dropped.** ADR 0125
+§3's corollary — a sentence that cannot quote its evidence loses the claim — does not bite here: this is a
+**deletion record**, and a deletion record whose subjects still existed would be the false one. Dropping it would
+destroy the only durable account of why the seven board verbs ride a generic host frame.
+
+**What the amendment adds is the attribution the sentence lacks.** The two file addresses and both line counts
+are **as-deleted**, measured against the crate version pinned when this ADR was written. That version is
+**recovered rather than remembered** — it is read out of this repository's own history, and the command that reads
+it is the durable form of the attribution, so it is printed here **with its output deliberately not
+transcribed**:
+
+```
+$ git show "$(git log --until=2026-11-12 --format=%H -1 -- Cargo.lock):Cargo.lock" | grep -A1 'name = "fulcrum-harness"'
+```
+
+Run that and it prints the pin this ADR was authored against. **At that published artefact both figures check out
+exactly**: the task-tools file is **1,191** lines and the task-store file is **567**, and the pair is gone at the
+F3 release this ADR's own text describes — which is the deletion the sentence reports. **The two figures are not
+equally durable, and the difference is worth recording, because it is the reason a version belongs in a command
+and not in prose.** Re-measured across every superseded artefact still in the local registry: the **1,191** holds
+from the pin at this ADR's date all the way to the last release before the deletion, while **567 is true only of
+the earlier half of that span** — the task-store file grows to **738** lines part-way through, before the release
+that removed it. So the ADR's numbers are exact for the version it read and one of them quietly stops being exact
+for versions a later reader might reasonably assume. That is the countdown timer ADR 0125's 2026-12-03 rule
+describes, measured on a figure nobody flagged: **no crate version number is written into this amendment's
+prose**, and the command above — not a transcribed version, which would itself rot on the next pin bump — is the
+durable form of the attribution.
+
+**The one genuine address defect, recorded rather than swapped.** `task_tools.rs` as written is a **bare
+basename**, and it was never a full path even in the version it describes: the file lived at
+`tools/exec/task_tools.rs`, under `tools/exec/`, not at the crate root beside `worker/task_store.rs` (which *is*
+a correct full path). A reader who opens the crate root looking for `task_tools.rs` finds nothing and concludes
+the citation is dead — while the file it wants sits one directory deeper. This is the ambiguous-basename class
+`docs/research/engine-side-symbol-anchors-the-classification.md` §6 measures, and it is left as shipped rather
+than edited in place: the token is inside a **past-tense inventory of deleted things**, so ADR 0125's pure-path-
+token-swap carve-out does not license touching it (the carve-out licenses substituting an address that resolves
+in no tree with one that resolves in a reachable tree, and **nothing** resolves here — the file is deleted in
+every tree). The correct durable statement is the one above: the full as-deleted path, the version it was
+measured at, and the command that recovers that version.
+
+**Net:** the deletion claim kept whole and **independently re-verified at the pin** (the subsystem is gone, the
+surviving mentions are history comments), its two line counts confirmed exact against the artefact the author
+read, its missing version attribution replaced by a reproducible command, and the bare-basename defect recorded
+instead of papered over. No decision, count, or census in this ADR moved.

@@ -93,6 +93,9 @@ export type {
   AccessDirection,
   AccessRule,
   FilePolicy,
+  ChatFilePolicy,
+  ChatSettings,
+  LinuxSettings,
   WebSettings,
   AppSettings,
   ModelDto,
@@ -131,6 +134,11 @@ export type {
   // (the `AccessRule`/`AccessDirection` precedent); its wrapper
   // `listenAttentionAlertClicked` below DOES.
   AttentionAlertClickedPayload,
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` payload.
+  // TYPE-ONLY — it vanishes at runtime, so `TAURI_RUNTIME_API` does NOT gain it
+  // (the same precedent as the line above); its wrapper
+  // `listenAttentionAlertSound` below DOES.
+  AttentionAlertSoundPayload,
   // (issue #126 / #127 / #132) The provider-auth wire types. TYPE-ONLY — they
   // vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them (the
   // `AccessRule`/`AccessDirection` precedent); they enter `TAURI_PUBLIC_API`
@@ -174,6 +182,13 @@ export type {
   // agree about where the name lives.
   TaskNumberRow,
   TaskBadge,
+  TaskAssistantSessionRecord,
+  // (ADR 0135) The Chat tenant's marker row. TYPE-ONLY — it vanishes at runtime, so
+  // `TAURI_RUNTIME_API` does NOT gain it (the `AccessRule`/`AccessDirection`
+  // precedent, and the `TaskAssistantSessionRecord` line immediately above it, whose
+  // shape this one copies MINUS `spacePath` for the reason the type's own doc gives).
+  // Its three wrappers enter BOTH lists below.
+  ChatSessionRecord,
   MoveTaskOutcome,
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes.
   // TYPE-ONLY — they vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them
@@ -216,6 +231,44 @@ export type {
   AdvanceVerdict,
   ChainStop,
 } from "./tauri/types";
+
+export type {
+  ProviderKind,
+  AuthKind,
+  AccountSyncStatus,
+  MailAccount,
+  EmailAddress,
+  MailIdentity,
+  Mailbox,
+  SmartCategory,
+  AuthHeaderResult,
+  MailAttachment,
+  MailMessage,
+  MailSpaceLinkState,
+  MailSpaceLinkSource,
+  MailSpaceLink,
+  SpaceMailRule,
+  MailThreadSummary,
+  MailThreadDetail,
+  DraftInput,
+  SavedDraft,
+  OutboxStatus,
+  OutboxEntry,
+  MailMutation,
+  MailPreviewAction,
+  MailSettings,
+  DownloadedAttachment,
+  MailSyncUpdatedPayload,
+  MailAccountStatusPayload,
+  MailOutboxUpdatedPayload,
+  MailDraftReadyPayload,
+  MailSessionRecord,
+  ThreadSummaryResult,
+  TranslationResult,
+  PhishingCheckResult,
+  QuickDraftResult,
+  OpenSpaceSessionResult,
+} from "./tauri/mailTypes";
 
 export {
   startSession,
@@ -372,6 +425,22 @@ export {
 } from "./tauri/commands/tasks";
 
 export {
+  taskAssistantStartSession,
+  taskAssistantResumeSession,
+  taskAssistantListSessions,
+} from "./tauri/commands/taskAssistant";
+
+// (ADR 0135) The Chat Client Mode's three session commands. Each one is registered in
+// `src-tauri/src/lib.rs`'s `generate_handler!` in THIS commit, and the literal
+// `invoke("chat_…")` inside each wrapper is that registration's only consumer —
+// `scripts/check-commands.sh` reddens either half alone.
+export {
+  chatStartSession,
+  chatResumeSession,
+  chatListSessions,
+} from "./tauri/commands/chat";
+
+export {
   listSkills,
   listAgentDefinitionsForSpace,
   listAgentDefinitionReports,
@@ -395,6 +464,7 @@ export {
 export {
   attentionArm,
   attentionDisarm,
+  playAlertSound,
 } from "./tauri/commands/attention";
 
 export {
@@ -408,6 +478,46 @@ export {
   // — which `src/lib/tauri.test.ts` pins to the zero-arg `invoke` form.
   raiseAttentionWindow,
 } from "./tauri/commands/window";
+
+export {
+  mailListAccounts,
+  mailListIdentities,
+  mailConnectFastmailOauth,
+  mailConnectApiToken,
+  mailDisconnectAccount,
+  mailSyncNow,
+  mailGetSettings,
+  mailSaveSettings,
+  mailListMailboxes,
+  mailListThreads,
+  mailGetThread,
+  mailSearch,
+  mailMutateMessages,
+  mailSaveDraft,
+  mailDeleteDraft,
+  mailGetDraft,
+  mailQueueSend,
+  mailCancelSend,
+  mailListOutbox,
+  mailDownloadAttachment,
+  mailStartSession,
+  mailResumeSession,
+  mailListSessions,
+  mailSummarizeThread,
+  mailTranslateMessage,
+  mailCheckPhishing,
+  mailQuickDraftReply,
+  mailListSpaceLinks,
+  mailLinkThreadToSpace,
+  mailSetSpaceLinkState,
+  mailListSpaceRules,
+  mailSaveSpaceRule,
+  mailDeleteSpaceRule,
+  mailLinksForSpace,
+  mailLinksForTask,
+  mailOpenSpaceSession,
+  mailCreateTaskInSpace,
+} from "./tauri/commands/mail";
 
 export {
   listenSessionUpdate,
@@ -425,4 +535,13 @@ export {
   // wrapper in this file, and the reason `ipc/events.ts` now counts twelve
   // Tauri names from here rather than eleven.
   listenAttentionAlertClicked,
+  // (attention-alert cue, ADR 0133) The alert's audible cue: Rust emits this
+  // when the alert survived the focus drop, and the renderer plays the chosen
+  // clip. A RUNTIME value, so it enters both pinned API lists in
+  // `tauriBarrel.test.ts`, as the wrapper above does.
+  listenAttentionAlertSound,
+  listenMailSyncUpdated,
+  listenMailAccountStatus,
+  listenMailOutboxUpdated,
+  listenMailDraftReady,
 } from "./tauri/events";

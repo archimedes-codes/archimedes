@@ -5,7 +5,7 @@ import { TaskDetailProperties, type TaskDetailPropertiesProps } from "./TaskDeta
 import { absoluteTimeFromInstant, relativeTimeFromInstant } from "../../lib/sessionTime";
 import { COPY_RESET_MS } from "../../hooks/useCopyButton";
 import type { SessionStatus } from "../../hooks/useSessionStatus";
-import type { StageWithTasks, TaskRow } from "../../lib/tauri";
+import type { MailSpaceLink, StageWithTasks, TaskRow } from "../../lib/tauri";
 
 /**
  * `TaskDetailProperties` is props-only. It imports the pure `moneyOf` and `cardMarkOf`
@@ -490,6 +490,76 @@ describe("TaskDetailProperties — Updated, Created and the id", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("TaskDetailProperties — Linked mail", () => {
+  const LINK_1: MailSpaceLink = {
+    id: "lnk_1",
+    accountId: "acc_1",
+    threadId: "thr_99",
+    spacePath: SPACE,
+    taskId: "tsk_abc123",
+    state: "confirmed",
+    source: "manual",
+    reason: "Created from email: Parser crash",
+    confidence: 1,
+    updatedAtMs: CREATED,
+  };
+
+  it("omits the Linked mail row when linkedMail is absent or empty", () => {
+    renderProperties();
+    expect(row("linked-mail")).toBeNull();
+  });
+
+  it("renders clickable Linked mail chips and invokes onOpenMailThread with accountId and threadId", () => {
+    const onOpenMailThread = vi.fn();
+    renderProperties({
+      linkedMail: [LINK_1],
+      onOpenMailThread,
+    });
+
+    const mailRow = row("linked-mail");
+    expect(mailRow).not.toBeNull();
+    expect(mailRow!.textContent).toContain("Linked mail");
+
+    const chip = screen.getByTestId("linked-mail-chip");
+    fireEvent.click(chip);
+    expect(onOpenMailThread).toHaveBeenCalledWith("acc_1", "thr_99");
+  });
+
+  it("keeps Linked mail chips VISIBLE but inert when Mail is switched off, and says why", () => {
+    // The three things that matter, in this order: the row is NOT hidden (a link
+    // the person created must not vanish because a mode was hidden — that reads
+    // as data loss), the chip cannot be activated, and the reason is in the
+    // accessible name so a hover or a screen reader gets an explanation rather
+    // than a dead control.
+    const onOpenMailThread = vi.fn();
+    renderProperties({
+      linkedMail: [LINK_1],
+      mailOpenable: false,
+      onOpenMailThread,
+    });
+
+    expect(row("linked-mail")).not.toBeNull();
+    const chip = screen.getByTestId("linked-mail-chip");
+    // `getAttribute`, not `toHaveAttribute` — this repo's vitest setup carries no jest-dom.
+    expect(chip.getAttribute("disabled")).not.toBeNull();
+    expect(chip.getAttribute("title")).toContain("Mail is switched off");
+    // `cursor-pointer` is gone: the affordance must not promise what it will not do.
+    expect(chip.className).not.toContain("cursor-pointer");
+
+    fireEvent.click(chip);
+    expect(onOpenMailThread).not.toHaveBeenCalled();
+  });
+
+  it("leaves chips enabled when mailOpenable is simply not passed (the default)", () => {
+    // The default is `true`, so every existing caller is unchanged — a missing
+    // prop must not disable the control.
+    renderProperties({ linkedMail: [LINK_1], onOpenMailThread: vi.fn() });
+    expect(
+      screen.getByTestId("linked-mail-chip").getAttribute("disabled"),
+    ).toBeNull();
   });
 });
 

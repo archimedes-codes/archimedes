@@ -10,7 +10,7 @@ superseded-by:
 a `todos_update` push by `payload.source` — `main` to the main list, anything else to
 `subagents[source]`. Every frame the desktop emits carries `source: "native"`: the
 `AgentLoop`'s tool dispatch hands that one literal to `todo_apply`
-(`src-tauri/src/agent/harness/loop.rs`) for a **Main session** and a **Subagent session**
+(`fulcrum:src/harness/loop/tools.rs`) for a **Main session** and a **Subagent session**
 alike, so the branch's `else` arm filed a Main session's own board under
 `subagents["native"]` — the sidebar rendered the word `native` above the parent's list,
 and because `column.main` was then an EMPTY array rather than `undefined`, the

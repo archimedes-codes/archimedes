@@ -116,8 +116,18 @@ vi.mock("./lib/tauri", async () => {
     listenSubagentSessionStarted: ok(() => {}),
     listenSubagentClosed: ok(() => {}),
     listenAttentionAlertClicked: ok(() => {}),
+    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed).
+    listenAttentionAlertSound: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
+    // THE FOUR MAIL LISTENERS (`MailEventBridge`, mounted at the `App` root outside
+    // the mode/view ternary). Required for the same reason as the boot trio above:
+    // this factory spreads `importActual`, so an un-mocked `listen*` reaches the
+    // REAL `listen()`, which rejects in jsdom — green-but-noisy, per test.
+    listenMailSyncUpdated: ok(() => {}),
+    listenMailAccountStatus: ok(() => {}),
+    listenMailOutboxUpdated: ok(() => {}),
+    listenMailDraftReady: ok(() => {}),
     attentionArm: ok(undefined),
     attentionDisarm: ok(undefined),
     externalOpen: ok(undefined),
@@ -411,10 +421,10 @@ describe("App (the Workflows view)", () => {
     // deliberately does not — a door-state case that needed a session would fail for a
     // reason that has nothing to do with the doors.)
 
-    // Settings up: the Workflows door is NOT pressed for a peer's view.
+    // Settings up: `SettingsSidebar` replaces `SpacesList` in `LeftSidebarShell`.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(pressed("Settings")).toBe("true");
-    expect(pressed("Workflows")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Workflows" })).toBeNull();
   });
 
   it("a door opened from a PEER view goes to that view, not back to the workspace", async () => {

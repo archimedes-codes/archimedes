@@ -121,55 +121,94 @@ jobs:
             args: ""
 
           # ----------------------------------------------------------------
-          # macOS packaging, present but disabled: the mac package is skipped
-          # until the APPLE_* signing secrets exist. Uncommenting ONLY these two
-          # rows is not enough — every item below is load-bearing:
+          # macOS: ONE universal row, not two per-arch rows.
           #
-          # (a) Uncomment BOTH rows. Two archs with distinct `--target`s: a
-          #     matrix of two macOS rows without them builds the same host arch
-          #     twice, so the asset names collide and one platform is silently
-          #     dropped from the release.
-          # (b) The "Install the pinned Rust toolchain" step must gain
-          #     `targets: aarch64-apple-darwin x86_64-apple-darwin` (see the
-          #     commented line inside that step). The repo-root
-          #     `rust-toolchain.toml` deliberately lists no targets, so a
-          #     cross-target that was never installed fails the build — late, in
-          #     the Rust compile.
-          # (c) Job-level `env:` CAN read `secrets`, so the notarization block
-          #     lives at JOB level (quoted with the rows below), not in a step
-          #     `if:`.
-          # (d) The per-arch SKIP GATE cannot be `if: secrets.X != ''` —
-          #     `secrets` is not a context in `if:` expressions. The shape is a
-          #     step that writes the answer to an output (secrets ARE expanded
-          #     in `run:`) and a STEP-level `if:` on the tauri-action step.
-          # (e) Drop `--no-sign` for macOS: signing is the point of those rows,
-          #     and `--no-sign` short-circuits before the key is read.
+          # The asset name is what forces this. `tauri-bundler`'s
+          # `bundle_update_macos` tars `bundle/macos/{product_name}.app` and adds
+          # `.tar.gz` — the updater payload name carries NO version and NO arch —
+          # and `tauri-action`'s `getAssetName` renames the upload from the target
+          # it built (`Archimedes_<version>_<arch>.app.tar.gz`). Two per-arch rows
+          # therefore hand the publish job two `*.app.tar.gz.sig` files, and
+          # `compose-updater-manifest.sh` has ONE darwin slot: it refuses with
+          # "two signatures claim the same platform", which is the correct refusal
+          # (one name cannot hold two different payloads) but it means a two-arch
+          # matrix cannot publish at all.
           #
-          # - os: macos-latest
-          #   args: "--target aarch64-apple-darwin"
-          # - os: macos-latest
-          #   args: "--target x86_64-apple-darwin"
+          # A universal binary is the shape that fits the design instead of
+          # fighting it: one payload, one signature, runnable on both archs, and
+          # the composer fans that single signature out to `darwin-aarch64` AND
+          # `darwin-x86_64`. It does not emit a `darwin-universal` key, because
+          # `tauri-plugin-updater`'s `updater_arch()` is `cfg!(target_arch)` — a
+          # fat binary asks for `aarch64` or `x86_64`, so a `darwin-universal` key
+          # would be unreachable dead weight in the manifest.
           #
-          # Job-level env (uncomment with the rows; job env may read secrets,
-          # step `if:` may not):
-          # env:
-          #   APPLE_ID: ${{ secrets.APPLE_ID }}
-          #   APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          #   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # `macos-latest` is an ARM64 (M1/M2) image today — every current macOS
+          # label is (`macos-15` and `macos-26` are both arm64; the retired
+          # `macos-14` was too). That is what makes a *cross*-arch link
+          # unavoidable here, so item (b) below is load-bearing rather than
+          # cosmetic: `lipo` needs both stdlibs, and linking the x86_64 half is
+          # the first time this repo cross-compiles. Do NOT pin `macos-14` — it
+          # was retired in 2026 and a retired label is a brownout away from a red
+          # release.
           #
-          # Skip gate — a step BEFORE tauri-action:
-          # - name: Check whether macOS signing secrets exist
-          #   id: check-macos-signing
-          #   run: echo "enabled=${{ secrets.APPLE_ID != '' }}" >> "$GITHUB_OUTPUT"
-          #
-          # …and on the tauri-action step:
-          #   if: matrix.os != 'macos-latest' || steps.check-macos-signing.outputs.enabled == 'true'
+          # Re-enable checklist — every item is load-bearing, and the step that
+          # carries each one says so again at its own location:
+          # (a) ONE row with ONE `--target`. Two macOS rows without distinct
+          #     targets build the host arch twice and collide on the asset name.
+          # (b) The "Install the pinned Rust toolchain" step needs
+          #     `targets: aarch64-apple-darwin x86_64-apple-darwin` — the repo-root
+          #     `rust-toolchain.toml` deliberately lists no targets, so a target
+          #     that was never installed fails late, in the Rust compile.
+          # (c) Job-level `env:` may read `secrets` (a step `if:` may not), so the
+          #     APPLE_* block lives at JOB level.
+          # (d) The SKIP GATE cannot be `if: secrets.X != ''` — `secrets` is not a
+          #     context in `if:`. It is a step writing an output (secrets ARE
+          #     expanded in `run:`) plus a STEP-level `if:` on tauri-action.
+          # (e) `--no-sign` in dispatch mode applies to this row too, so a
+          #     rehearsal proves the universal COMPILE and not the signature; on
+          #     the tag path nothing is appended and signing stays on.
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
           # ----------------------------------------------------------------
     env:
       # `tauri build` signs the updater artifacts (`.sig`) at build time; the
       # signatures are what the publish job composes `latest.json` from.
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # macOS re-enable, checklist item (c): JOB-level `env:` may read `secrets`,
+      # which is what makes the notarization block possible at all — a step `if:`
+      # cannot, and that is why the skip gate below goes through a step output.
+      #
+      # Code signing (the `.p12`): `tauri-bundler`'s `macos/sign.rs` reads
+      # `APPLE_CERTIFICATE` (base64 of the .p12) plus `APPLE_CERTIFICATE_PASSWORD`
+      # and imports them into a temporary keychain. `APPLE_SIGNING_IDENTITY` is
+      # optional — the bundler infers it from the certificate when absent — but it
+      # is set deliberately: when present, `sign.rs` compares it against the
+      # imported identity and FAILS on a mismatch, so a certificate that is not
+      # the one the release expects is a red build instead of a silently wrong
+      # signature on a shipped `.app`.
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      # Notarization by App Store Connect API key (preferred over the
+      # APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID triple, which needs an app-specific
+      # password that expires with password rotation).
+      #
+      # NOTE THE NAMING, because it is the easiest thing here to get wrong:
+      # `APPLE_API_KEY` is the 10-character KEY ID, NOT the key contents. The
+      # private key is a `.p8` FILE, and `sign.rs` resolves it from
+      # `APPLE_API_KEY_PATH` — which is NOT set here, because a job-level `env:`
+      # value cannot be assembled from a file that does not exist yet. It is
+      # written by the "Write the App Store Connect API key" step below, which is
+      # the only place that can turn the `APPLE_API_KEY_CONTENT` secret into a
+      # path. Without that step the bundler searches `./private_keys`,
+      # `~/private_keys`, `~/.private_keys` and
+      # `~/.appstoreconnect/private_keys`, finds nothing, and fails with
+      # "could not find API key file. Please set the APPLE_API_KEY_PATH
+      # environment variables" — after a full release compile, so the failure
+      # costs the whole build.
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -191,13 +230,24 @@ jobs:
         run: |
           rustup toolchain install
           rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
+          # macOS re-enable, checklist item (b): the universal row cross-links the
+          # x86_64 half on an arm64 runner, so BOTH stdlibs must be present or the
+          # build dies late, inside the Rust compile, with a linker error naming a
+          # `.rlib` rather than this step. `rust-toolchain.toml` deliberately lists
+          # no targets (nothing else cross-compiles), so they are added HERE.
+          #
+          # This is a `run:` step with no `uses:`, which is why the targets are
+          # installed by a command and not by a `with: targets:` input — an earlier
+          # draft of this comment suggested the latter, and a `with:` block on a
+          # step that names no action is inert: it would have silently installed
+          # nothing and left the build to fail in exactly the late, confusing way
+          # this line exists to prevent.
+          # Gated on the runner, not the matrix, because it is about the MACHINE:
+          # `rustup target add` on Linux/Windows would only grow the cache key.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
           rustc --version
-        # macOS re-enable, checklist item (b): cross-targets are NOT in
-        # rust-toolchain.toml, so an uncommented macOS row needs them added to
-        # this step as a `with:` block (a sibling of `run:` — the order of the
-        # two keys does not matter):
-        # with:
-        #   targets: aarch64-apple-darwin x86_64-apple-darwin
 
       # Same cold-start evidence as ci.yml — run 38763849950 compiled 563 crates
       # on Windows and 715 on Ubuntu because nothing caches the root `target/`
@@ -255,24 +305,100 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      # macOS re-enable, checklist item (d): the skip-gate step goes here,
-      # before the build.
-      # - name: Check whether macOS signing secrets exist
-      #   id: check-macos-signing
-      #   run: echo "enabled=${{ secrets.APPLE_ID != '' }}" >> "$GITHUB_OUTPUT"
+      # macOS re-enable, checklist item (d): the SKIP GATE. `secrets` is not a
+      # context in `if:` expressions, so the answer is computed in `run:` (where
+      # secrets ARE expanded) and published as a step output for the STEP-level
+      # `if:` on the build. Gated on `runner.os` so the Linux and Windows jobs do
+      # not pay a step for a decision they cannot change.
+      #
+      # It gates on the whole set that notarization and signing actually need, not
+      # on one sentinel: a half-configured secret set is worse than an empty one,
+      # because it gets further before failing. `APPLE_API_KEY_PATH` is not tested
+      # here — it is not a secret, it is produced by the next step.
+      #
+      # When this reports false the macOS job goes GREEN having produced nothing,
+      # which is the documented behaviour: README and docs/agents/releasing.md both
+      # say "no macOS asset on a release means no secrets, not a failed build".
+      # The alternative — failing the whole release because one platform is not
+      # configured — would block Windows and Linux on an Apple account problem.
+      - name: Check whether macOS signing secrets exist
+        if: runner.os == 'macOS'
+        id: check-macos-signing
+        env:
+          # One variable per secret, each tested directly. The values are NEVER
+          # interpolated into the script text and never assembled into a word
+          # list: a secret containing a space or a quote must not be able to break
+          # this step's parsing, and a step that dies on a malformed secret would
+          # read as "secrets are absent" rather than as what it actually is.
+          HAVE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          HAVE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          HAVE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          HAVE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          HAVE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          HAVE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          missing=""
+          # The NAMES are literals here and only the emptiness test reads the
+          # value, so the message can name what is unset without ever echoing one.
+          if [ -z "${HAVE_CERTIFICATE:-}" ]; then missing="$missing APPLE_CERTIFICATE"; fi
+          if [ -z "${HAVE_CERTIFICATE_PASSWORD:-}" ]; then missing="$missing APPLE_CERTIFICATE_PASSWORD"; fi
+          if [ -z "${HAVE_SIGNING_IDENTITY:-}" ]; then missing="$missing APPLE_SIGNING_IDENTITY"; fi
+          if [ -z "${HAVE_API_KEY:-}" ]; then missing="$missing APPLE_API_KEY"; fi
+          if [ -z "${HAVE_API_ISSUER:-}" ]; then missing="$missing APPLE_API_ISSUER"; fi
+          if [ -z "${HAVE_API_KEY_CONTENT:-}" ]; then missing="$missing APPLE_API_KEY_CONTENT"; fi
+          if [ -z "$missing" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "macOS signing secrets present"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            # A leading space is the separator, so no `#`-prefix trimming is needed.
+            echo "::notice::macOS packaging skipped; these secrets are unset:$missing"
+          fi
+
+      # The `.p8` FILE. `tauri-bundler`'s `notarize_auth` reads `APPLE_API_KEY` (the
+      # key ID) and `APPLE_API_ISSUER` from the environment but takes the private
+      # key from `APPLE_API_KEY_PATH`, or from a file named `AuthKey_<key-id>.p8`
+      # found in `./private_keys`, `~/private_keys`, `~/.private_keys`, or
+      # `~/.appstoreconnect/private_keys`. Nothing in that list exists on a fresh
+      # runner, so without this step the whole release compiles and THEN dies on
+      # "could not find API key file".
+      #
+      # There is no `APPLE_API_KEY_CONTENT` in the bundler — the secret name is this
+      # repo's, and this step is the only thing that gives it meaning.
+      #
+      # The file is named `AuthKey_${APPLE_API_KEY}.p8` even though the path is
+      # exported explicitly: it is the name the bundler's own fallback search
+      # looks for, so the build still notarizes if the `GITHUB_ENV` line is ever
+      # dropped by a refactor. `$RUNNER_TEMP` is removed with the job.
+      - name: Write the App Store Connect API key
+        if: runner.os == 'macOS' && steps.check-macos-signing.outputs.enabled == 'true'
+        env:
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          umask 077
+          printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$key_path"
+          echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+          echo "wrote the API key to $key_path ($(wc -c < "$key_path") bytes)"
 
       # `@v1` (verified against the upstream repo: tags `v1`, `v1.0` and
       # `v1.0.0` all exist; v1.0.0 is the release this line resolves to). v1 is
       # the input names used below — v0's `includeUpdaterJson` no longer exists,
       # which is exactly how the old three-job file lost the race.
       - name: Build and upload the bundles
+        id: build
         uses: tauri-apps/tauri-action@v1
         # The action throws `GITHUB_TOKEN is required` without it, in its own
         # `env:` — the job-level token is not what it reads.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # macOS re-enable, checklist item (d):
-        # if: matrix.os != 'macos-latest' || steps.check-macos-signing.outputs.enabled == 'true'
+        # macOS re-enable, checklist item (d): the step-level half of the skip
+        # gate. `always()` is NOT used, so a macOS row with no secrets skips the
+        # BUILD and, through the `steps.build.outcome` guards below, its
+        # assertions too — the job ends green with no macOS asset, which is the
+        # documented behaviour.
+        if: runner.os != 'macOS' || steps.check-macos-signing.outputs.enabled == 'true'
         with:
           # `--no-sign` in dispatch mode only: the rehearsal has no reason to
           # consume the signing key, and its absence is asserted below (a
@@ -313,19 +439,112 @@ jobs:
           #   `releaseId` set the action never creates or edits the release, so
           #   these are ignored. Dead keys in YAML lie to the next reader.
 
-      # Dispatch mode only. Without uploads, a run that produced zero bundles
-      # still goes GREEN (nothing failed), so the rehearsal would prove nothing.
-      # These two steps are what make build-only mode a real test.
-      - name: Assert the bundles were built (dispatch mode)
-        if: github.event_name == 'workflow_dispatch'
+      # The belt-and-braces counterpart to `scripts/check-bundle-fixtures.sh`, and
+      # the reason that script's header can honestly say a bundle check exists: the
+      # guard reads the MANIFEST, so if a future Tauri changes how `get_binaries`
+      # derives its list the guard stays green while the artifact regresses. This
+      # step asks the question of the artifact itself, and it is nearly free here
+      # because the bundles are already on disk — which is exactly why it is not
+      # worth trying to make the manifest check do it.
+      #
+      # COVERAGE IS STATED, NOT ASSUMED, because a loose-file `find` alone would be
+      # VACUOUS on Linux and Windows: the binaries are inside the installer, so a
+      # `find -name 'fake_*'` over the bundle directory finds nothing on a tree that
+      # ships them — the exact permanently-green shape. So the deb is opened with
+      # `dpkg-deb -c` (part of dpkg, always present on an ubuntu runner) and the
+      # macOS `.app` is walked as the directory it is. NOT covered: the Windows
+      # `.exe` and the `.rpm`, whose contents need `7z`/`rpm2cpio`, neither of which
+      # is guaranteed on the runner. Those two platforms are covered by the manifest
+      # guard above, which is platform-independent; this step is the second net for
+      # the two platforms where it can be opened honestly.
+      #
+      # Runs on the TAG path too, not only dispatch, and so does its own
+      # discovery — `BUNDLE_DIR` is exported only by the dispatch assertion below.
+      - name: Assert no test double is in the bundle
+        if: steps.build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          BUNDLE_DIR=target/release/bundle
-          if [ ! -d "$BUNDLE_DIR" ]; then
-            echo "::error::no bundle directory at $BUNDLE_DIR — the build produced nothing"
+          found=""
+          for candidate in target/release/bundle target/*/release/bundle; do
+            if [ -d "$candidate" ]; then found="$found $candidate"; fi
+          done
+          if [ -z "$found" ]; then
+            echo "::error::no bundle directory to inspect for test doubles"
             exit 1
           fi
+          hits=""
+          for dir in $found; do
+            # Loose files: the macOS .app is a directory, so a bundled
+            # Contents/MacOS/fake_worker is visible to this find.
+            while IFS= read -r f; do
+              if [ -n "$f" ]; then hits="$hits  $f"$'\n'; fi
+            done < <(find "$dir" -type f \( -name 'fake_mcp_stdio*' -o -name 'fake_worker*' \) 2>/dev/null || true)
+            # Archives: open the deb rather than looking beside it.
+            for a in "$dir"/*.deb; do
+              if [ ! -e "$a" ]; then continue; fi
+              inner="$(dpkg-deb -c "$a" 2>/dev/null | grep -E '(^|/)fake_(mcp_stdio|worker)$' || true)"
+              if [ -n "$inner" ]; then
+                hits="$hits  $a -> $(printf '%s' "$inner" | awk '{print $6}' | tr '\n' ' ')"$'\n'
+              fi
+            done
+          done
+          if [ -n "$hits" ]; then
+            echo "::error::test doubles are present in the built bundle — they would be installed into the user's PATH (see the header of src-tauri/Cargo.toml)"
+            printf '%s' "$hits"
+            exit 1
+          fi
+          echo "no test doubles found in:$found"
+
+      # Dispatch mode only. Without uploads, a run that produced zero bundles
+      # still goes GREEN (nothing failed), so the rehearsal would prove nothing.
+      # These two steps are what make build-only mode a real test.
+      #
+      # `steps.build.outcome == 'success'` is required, not belt-and-braces: when
+      # the macOS skip gate refuses the build there are no bundles BY DESIGN, and
+      # an unconditional assertion here would turn a correctly-skipped row into a
+      # red release rehearsal.
+      #
+      # BUNDLE_DIR is DISCOVERED, not hardcoded to `target/release/bundle`: with
+      # `--target universal-apple-darwin` the CLI puts its output under
+      # `target/universal-apple-darwin/release/` (`rust.rs`'s `get_target_dir`
+      # inserts the triple, and that file's own unit test asserts exactly this
+      # shape). A hardcoded `target/release/bundle` would have made the new macOS
+      # row fail these two steps while compiling perfectly, which is the worst kind
+      # of red — it points at the build step from a bundle-checking one.
+      - name: Assert the bundles were built (dispatch mode)
+        if: github.event_name == 'workflow_dispatch' && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=""
+          # No `nullglob` needed: an unmatched glob stays literal and the `-d`
+          # test simply fails on it.
+          for candidate in target/release/bundle target/*/release/bundle; do
+            # `if`, not `[[ … ]] && …` — the runner's default shell is `bash -e`,
+            # where a false test at the end of a compound list aborts the step.
+            if [ -d "$candidate" ]; then
+              found="$found $candidate"
+            fi
+          done
+          if [ -z "$found" ]; then
+            echo "::error::no bundle directory at target/release/bundle or target/*/release/bundle — the build produced nothing"
+            exit 1
+          fi
+          # One job builds one target, so exactly one of those globs may match.
+          # Two would mean the target layout changed under us and this step would
+          # be checking a directory the build never wrote.
+          count_dirs=$(printf '%s\n' $found | grep -c .)
+          if [ "$count_dirs" -ne 1 ]; then
+            echo "::error::expected exactly one bundle directory, found:$found"
+            exit 1
+          fi
+          BUNDLE_DIR=$(printf '%s\n' $found | head -n1)
+          # Published for the `--no-sign` step below, so the bundle directory is
+          # DISCOVERED once rather than by a second copy of this loop that could
+          # drift from the first.
+          echo "BUNDLE_DIR=$BUNDLE_DIR" >> "$GITHUB_ENV"
+          echo "checking $BUNDLE_DIR"
           echo "bundle tree:"
           find "$BUNDLE_DIR" -type f | sort
           count=$(find "$BUNDLE_DIR" -type f \( \
@@ -341,12 +560,22 @@ jobs:
       # The `--no-sign` proof, asserted on the ARTIFACTS rather than on a log
       # line: a signing-enabled rehearsal would also leave `.sig` files behind,
       # which is what this guards against.
+      #
+      # Reads `BUNDLE_DIR` from the step above rather than re-deriving it, so the
+      # two steps cannot disagree about which directory is being proved. The
+      # `${BUNDLE_DIR:-}` test is load-bearing under `set -u`: a bare
+      # `$BUNDLE_DIR` there would die with "unbound variable", which reads like a
+      # broken assertion instead of the thing it actually means — the bundle step
+      # never got far enough to name a directory.
       - name: Assert --no-sign produced no signatures (dispatch mode)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && steps.build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          BUNDLE_DIR=target/release/bundle
+          if [ -z "${BUNDLE_DIR:-}" ]; then
+            echo "::error::BUNDLE_DIR was not set by 'Assert the bundles were built' — refusing to claim --no-sign worked without looking at a bundle directory"
+            exit 1
+          fi
           sigs=$(find "$BUNDLE_DIR" -type f -name '*.sig' 2>/dev/null | wc -l || true)
           if [ "$sigs" -ne 0 ]; then
             echo "::error::--no-sign was not honored: $sigs .sig file(s) were produced"
@@ -464,6 +693,26 @@ jobs:
         if: steps.generate-notes.outcome == 'success'
         run: gh release edit "$TAG" --notes-file release-notes.md
 
+      # `--arch darwin-universal` is REQUIRED from the first release that carries a
+      # macOS asset, and its absence is not a macOS-shaped failure: the `.app.tar.gz`
+      # payload name carries no arch, so the composer refuses to guess which key it
+      # belongs to rather than pick one. That refusal is correct, but this step's
+      # failure keeps the whole draft unpublished — an uncommented macOS matrix row
+      # with no `--arch` here fails the release on EVERY platform.
+      #
+      # It is passed UNCONDITIONALLY rather than gated on a macOS asset existing,
+      # because `--arch` is a selector and not a requirement: with no
+      # `*.app.tar.gz.sig` on disk it claims no darwin slot and emits no darwin key.
+      # Measured — the five non-macOS signatures plus `--arch darwin-universal`
+      # compose the same six keys as the same set without the flag. So this step has
+      # no "is macOS enabled this release" question to answer, and there is no second
+      # skip-gate to keep in sync with the build job's.
+      #
+      # The flag is the LAST argument and `--arch` stays on its own continuation
+      # line: a `#` comment inside a backslash-continued command is not a comment to
+      # bash, it terminates the command, and the following lines then run as a new
+      # one (`… --notes x # comment \` → `--arch: command not found`, exit 127). All
+      # the explanation therefore lives above the `run:`, never between the `\`s.
       - name: Compose latest.json
         env:
           # Empty when the step above failed — and `${NOTES_SUMMARY:-…}` is where
@@ -489,6 +738,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --out latest.json \
             --notes "${NOTES_SUMMARY:-Archimedes $TAG}" \
+            --arch darwin-universal \
             ${require_args[@]+"${require_args[@]}"}
 
       # The one and only `latest.json` upload (ADR 0052).

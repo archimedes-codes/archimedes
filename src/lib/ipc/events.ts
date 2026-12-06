@@ -34,8 +34,8 @@
  * Every event name the renderer subscribes to (or dispatches, in
  * [`IPC_EVENTS.insertSkill`]'s case), keyed by the wrapper that consumes it.
  *
- * The twelve from `lib/tauri.ts` in file order, then the thirteenth from
- * `lib/update.ts`, then the one non-Tauri name.
+ * The `lib/tauri.ts` wrappers in file order, then the updater plugin's, then
+ * the non-Tauri names.
  */
 export const IPC_EVENTS = {
   sessionUpdate: "session-update",
@@ -53,9 +53,12 @@ export const IPC_EVENTS = {
    *  `clickToken` comes back in the payload): the renderer's listener navigates
    *  to the Session that raised it. Kebab-case like the ones above it. */
   attentionAlertClicked: "attention-alert-clicked",
+  /** Rust delivered an Attention alert and the app owns the noise (ADR 0133): the cue is played
+   *  here because the focus drop happens in Rust, so only Rust knows the alert survived. */
+  attentionAlertSound: "attention-alert-sound",
   /**
    * The updater plugin's install-progress event (`lib/update.ts`). Deliberately
-   * NOT kebab-case like the twelve above — it is the plugin's own
+   * NOT kebab-case like the ones above — it is the plugin's own
    * scheme-prefixed name, not one of ours.
    */
   updateProgress: "update://progress",
@@ -68,6 +71,11 @@ export const IPC_EVENTS = {
    * working with no error anywhere.
    */
   insertSkill: "archimedes:insert-skill",
+  /** Mail Mode push events emitted by `MailService` (`mail/service.rs`). */
+  mailSyncUpdated: "mail:sync-updated",
+  mailAccountStatus: "mail:account-status",
+  mailOutboxUpdated: "mail:outbox-updated",
+  mailDraftReady: "mail:draft-ready",
 } as const;
 
 /** The union of every event name above. */

@@ -209,12 +209,12 @@ reach for does not fire for a **Subagent session**. `cleanup_pending_modals` sta
 main-session start/resume path (`establish_worker_session` in
 `src-tauri/src/agent/session/mod.rs`), so a child has no `live` entry to clean up.
 Worse, the child's relayed modal ids are tracked under the DELIVERY id — the PARENT
-(the pump's `delivery_id` in `src-tauri/src/agent/worker/manager.rs`, routed into
+(the pump's `delivery_id` in `fulcrum:src/worker/manager/pump.rs`, routed into
 `route_event`) — so any close frame that IS emitted carries `sessionId = parent` and
 reaches `App.tsx`'s `interactive-request-close` listener as
 `removeRequest(parent, <the child's request id>)`, a no-op on the child's slice. That
 mis-keying is a known upstream defect with a follow-up outstanding. What DOES exist
-today: `SudoPromptCleanup` (`src-tauri/src/agent/interactive/sudo_exec.rs`), which
+today: `SudoPromptCleanup` (`fulcrum:src/interactive/sudo_exec.rs`), which
 emits the close under the correct CHILD id but only for a DROPPED sudo flow (i.e. a
 cancel) and only for `confirm` / `password`; and the child's `SubagentEntry`
 disappearing (after `MAX_CLOSED_ENTRIES` evicts it). So **a crashed child's open
@@ -223,7 +223,7 @@ resolves the DELEGATION is the Worker's exit itself (the drive task races
 `handle.exited()` →
 `Failed "subagent worker exited unexpectedly"`); what resolves a child merely PARKED
 on an unanswered gate is the 30-minute bound (`DEFAULT_SUBAGENT_SETTLE_TIMEOUT` in
-`src-tauri/src/agent/worker/manager.rs`), not a close frame. The JS-side rule therefore
+`fulcrum:src/worker/manager/mod.rs`), not a close frame. The JS-side rule therefore
 carries the whole load: only the gate leaving `waitingIds` disarms the countdown, and a
 child's own stall disarms nothing (pinned by the hook test named
 `only the gate leaving waitingIds disarms it — the CHILD's own stall disarms
@@ -278,3 +278,33 @@ the strongest of the three, because it needs the user to look at nothing new.
 The ladder itself is unaffected: question-over-`settled`, positional rank, oldest-wins, the
 child riding at its parent's rank, and the one-alert-per-pause renderer memory (ADR 0039) all
 stand. Nothing in this decision read the collapsed state of a pane, so nothing here had to move.
+
+## Amendment (2026-12-03) — the constant named above was **renamed**, and re-anchoring its path is what made that visible
+
+**AMENDED 2026-12-03 — one symbol name in the body is stale, and it is corrected here rather than in place.** What stands
+unchanged and is not touched by a word: the one-alert-at-a-time ruling, the oldest-question-first ladder, positional rank
+and oldest-wins, question-over-`settled`, the child-rides-at-its-parent's-rank amendment, the ADR 0039 renderer memory,
+the orphaned-card hole and its closure, and the whole of the three amendments above — including the 2026-10-16 amendment
+that already retired **what the 30-minute bound does**, which is the reason this paragraph is about a *name* and not
+about a decision. `status` is unchanged and this ADR is not superseded.
+
+**The token, quoted:** the 2026-10-13 amendment's **"the 30-minute bound (`DEFAULT_SUBAGENT_SETTLE_TIMEOUT` in …), not a
+close frame"**. Its **path** was dead and has been re-anchored in place, under ADR 0125's 2026-12-03 pure-path-token-swap
+carve-out — the file left for the `fulcrum-harness` crate this repository builds against (the pin is read from
+`src-tauri/Cargo.toml`, never quoted here), where it is `fulcrum:src/worker/manager/mod.rs`. That swap is what surfaced
+the second problem, and it is the problem ADR 0125's 2026-12-03 amendment warns about in terms: **re-anchoring a path
+makes the symbol sitting beside it look verified, because now the path opens.** The symbol does not exist.
+`grep -c 'DEFAULT_SUBAGENT_SETTLE_TIMEOUT'` over the pin's `worker/manager/mod.rs` returns **0**, and the constant that
+is there is `pub const DEFAULT_SUBAGENT_DEAD_BOUND`, still `Duration::from_secs(30 * 60)` — the same thirty minutes,
+renamed by ADR 0055's *"Dead bound — rename the settle timeout, honour the setting"*, and now overridable in production
+by `settings.json`'s `subagentDeadBoundSecs`, which the pin's own doc comment states. So the number in the sentence is
+still the number in the code and the name is not.
+
+**Why this is an amendment and not a token swap, and what it does NOT reopen.** The carve-out licenses a path token and
+explicitly not a symbol, so the stale name cannot be edited into place; it is bridged here instead. And the *substance*
+of the 2026-10-13 sentence was already overtaken once, correctly, by the 2026-10-16 amendment above — that amendment
+says in terms that this bound "is superseded by ADR 0055: the drive's race became a silence bound, and a child holding a
+gate holds its tool call open — it is an **Active Subagent** and no clock resolves it." Nothing here contradicts that or
+restores the bound. What this paragraph adds is only that the surviving constant is the **Dead** bound under a new name
+and a configurable value, so a reader who follows the re-anchored path looking for `DEFAULT_SUBAGENT_SETTLE_TIMEOUT`
+finds `DEFAULT_SUBAGENT_DEAD_BOUND` and should read it as the rename, not as a different mechanism.

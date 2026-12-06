@@ -1,6 +1,6 @@
 [package]
 name = "archimedes"
-version = "0.15.3"
+version = "0.18.0"
 license = "MIT"
 description = "A Tauri App"
 authors = ["you"]
@@ -22,6 +22,76 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+# ---------------------------------------------------------------------------
+# TEST DOUBLES ARE NOT SHIPPED
+#
+# `src/bin/fake_mcp_stdio.rs` and `src/bin/fake_worker.rs` are test fixtures, and
+# `tauri build` bundles EVERY Cargo bin target: `rust.rs`'s `get_binaries` reads
+# the `[[bin]]` list AND scans `src/bin/`, and the macOS bundler copies every
+# entry it returns into `Contents/MacOS` (`app.rs`'s `copy_binaries_to_bundle`),
+# the deb puts them in `/usr/bin`, the NSIS installer does the same. Verified on
+# the shipped v0.16.0: `dpkg-deb -c Archimedes_0.16.0_amd64.deb` lists
+# `usr/bin/fake_mcp_stdio` (410 KB) and `usr/bin/fake_worker` (907 KB) beside
+# `usr/bin/archimedes`. Two protocol test doubles have therefore been installed
+# into every user's PATH by every release to date.
+#
+# `required-features` is the ONLY exclusion Tauri offers, and the way it is
+# satisfied is specific — read this before changing any of the four parts below.
+#
+# 1. The `[[bin]]` declarations are LOAD-BEARING, not documentation. Dropping a
+#    file into `src/bin/` is not enough to gate it: `get_binaries` scans that
+#    directory and re-adds anything it finds UNLESS the name also appears in
+#    `disabled_bins`, which is populated ONLY from explicit `[[bin]]` entries
+#    (`matches_src_bin`). So an auto-discovered bin is always bundled, and an
+#    auto-discovered bin with no declaration here is exactly the bug this section
+#    exists to prevent. `scripts/check-bundle-fixtures.sh` refuses that shape.
+# 2. `[features] default = ["test-doubles"]` keeps the DEVELOPER command unchanged:
+#    plain `cargo test` still builds both fixtures, so every existing
+#    `CARGO_BIN_EXE_fake_worker` consumer (7 integration targets) and the
+#    `target/debug/fake_mcp_stdio` path in `commands/settings.rs` keep working,
+#    and no CI step needs a `--features` flag.
+# 3. The bundle is excluded because `tauri build` does NOT expand `default` into
+#    the list `get_binaries` checks. `rust.rs`'s `dev_options` is the only code
+#    that expands defaults, and its two call sites are `dev` and `mobile_dev` —
+#    never `build`. So during `tauri build`, `options.features` is just the
+#    explicit `--features` flag, i.e. empty, `required_features_enabled` is false
+#    for `test-doubles`, and both bins are skipped. This is why the feature is
+#    `default`-on yet the bundle still excludes: the two consumers read DIFFERENT
+#    feature sets, cargo's resolved set and the CLI's literal flag list.
+# 4. `tauri build --features test-doubles` deliberately puts them back. That is
+#    the opt-in spelling, not a mistake.
+#
+# ⚠ THE ONE COMMAND THIS BREAKS: `cargo test --no-default-features`. Nothing in
+# this repo runs it (no `--no-default-features` appears in any workflow, the
+# Makefile, or any script), and it fails LOUDLY rather than silently — the 7
+# integration targets panic with `fixture binary missing at …/fake_worker`,
+# because `env!("CARGO_BIN_EXE_…")` resolves the PATH at compile time whether or
+# not the binary is built, so it is a runtime miss, not a compile error. Measured
+# on a scratch crate: with the feature off and a cold `target/`, the assertion
+# fails with exactly that message. The correct command is plain `cargo test`.
+#
+# WHY NOT MOVE THE FIXTURES OUT OF THIS PACKAGE. `CARGO_BIN_EXE_<name>` is
+# package-local — a test in a dependent crate cannot resolve it — which is the
+# recorded reason `bin/fake_worker.rs` stays here (see its module header, and
+# `harness_dispatch_native.rs`). A sibling workspace crate would break all 7.
+# ---------------------------------------------------------------------------
+
+[[bin]]
+name = "fake_mcp_stdio"
+path = "src/bin/fake_mcp_stdio.rs"
+required-features = ["test-doubles"]
+
+[[bin]]
+name = "fake_worker"
+path = "src/bin/fake_worker.rs"
+required-features = ["test-doubles"]
+
+[features]
+# See the block above: default-on so `cargo test` is unchanged, excluded from
+# bundles because `tauri build` never expands it.
+default = ["test-doubles"]
+test-doubles = []
 
 [dependencies]
 # T5: the harness core moved out of the desktop binary (S1 = the leaf modules). The
@@ -245,6 +315,12 @@ rquickjs = { version = "0.14.0", features = ["futures", "parallel"] }
 # unchanged, so the lockfile does not re-resolve. The dev-dependency entry is
 # GONE (a crate listed in both is redundant; `[dependencies]` covers tests).
 tempfile = "3"
+# Mail mode dependencies: HTML sanitization (`ammonia`), OS credential store
+# (`keyring` v3 with pure-Rust `crypto-rust` — zero OpenSSL), and RFC 3339/5322
+# email date parsing (`chrono`).
+ammonia = "4.2"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+chrono = { version = "0.4", features = ["serde"] }
 
 [dev-dependencies]
 serde_json = "1"
@@ -269,6 +345,10 @@ libc = "0.2"
 # GdkWindowState and gtk_window on the main thread; a Tauri bump must
 # check the matching tao version.
 gtk = "0.18"
+# Matches wry's webkit2gtk 2.0.2 (already resolved in Cargo.lock) so
+# `window_state::install_gtk_bridge` can hook `web-process-terminated` and
+# reload the webview instead of leaving an invisible frameless window.
+webkit2gtk = "2.0"
 
 # The session-bus send behind a Linux attention alert (`attention::delivery`).
 # Version AND default features are the plugin's own (`notify-rust = "4.18"`,

@@ -1,0 +1,358 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type {
+  MailAccount,
+  MailMessage,
+  MailThreadDetail,
+  MailThreadSummary,
+} from "../../lib/tauri";
+
+vi.mock("@/lib/tauri", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
+  return {
+    ...actual,
+    mailListThreads: vi.fn(),
+    mailGetThread: vi.fn(),
+    mailSearch: vi.fn(),
+    mailMutateMessages: vi.fn(),
+    mailListSpaceLinks: vi.fn(),
+  };
+});
+
+import { mailListThreads } from "@/lib/tauri";
+import { useMail } from "../../store/mail";
+import { resetStores } from "../../test/resetStores";
+import MailThreadList from "./MailThreadList";
+
+const ACCOUNT_1: MailAccount = {
+  id: "acc_1",
+  provider: "fastmailJmap",
+  authKind: "oauth",
+  email: "alice@fastmail.com",
+  displayName: "Alice",
+  jmapAccountId: "u1",
+  status: "idle",
+  lastError: null,
+  lastSyncedAt: 1_700_000_000_000,
+  credentialBackend: "keyring",
+};
+
+function makeThread(id: string): MailThreadSummary {
+  return {
+    id,
+    accountId: "acc_1",
+    subject: `Thread ${id}`,
+    snippet: `Snippet for ${id}`,
+    participants: [{ name: "Carol", email: "carol@example.com" }],
+    lastReceivedAt: 1_700_000_000_000,
+    messageCount: 1,
+    unreadCount: 0,
+    isFlagged: false,
+    hasAttachments: false,
+    smartCategory: "people",
+    mailboxIds: ["mb_inbox"],
+    spaceLinks: [],
+  };
+}
+
+/**
+ * The paging affordance. `mailListThreads` returns one 50-thread page and the
+ * list used to render that array with no way forward, so thread 51 of an
+ * 800-thread mailbox was unreachable except by guessing search terms.
+ */
+describe("MailThreadList paging", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      threads: [makeThread("t1")],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("shows Load more while more pages remain and nothing is loading", () => {
+    useMail.setState({ threadsHasMore: true, loading: false });
+    render(<MailThreadList />);
+
+    fireEvent.click(screen.getByTestId("mail-load-more"));
+    expect(mailListThreads).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Load more while a page is in flight", () => {
+    useMail.setState({ threadsHasMore: true, loading: true });
+    render(<MailThreadList />);
+    expect(screen.queryByTestId("mail-load-more")).toBeNull();
+  });
+
+  it("hides Load more once the last page has arrived", () => {
+    useMail.setState({ threadsHasMore: false, loading: false });
+    render(<MailThreadList />);
+    expect(screen.queryByTestId("mail-load-more")).toBeNull();
+  });
+
+  it("hides Load more in search mode, where the list is not a paged mailbox", () => {
+    useMail.setState({
+      threadsHasMore: true,
+      loading: false,
+      searchResults: [makeThread("t_search")],
+    });
+    render(<MailThreadList />);
+    expect(screen.queryByTestId("mail-load-more")).toBeNull();
+  });
+
+  it("appends the fetched page to the rows already on screen", async () => {
+    vi.mocked(mailListThreads).mockResolvedValue([
+      makeThread("t51"),
+      makeThread("t52"),
+    ]);
+    useMail.setState({
+      threads: Array.from({ length: 50 }, (_, i) => makeThread(`t${i}`)),
+      threadOffset: 50,
+      threadsHasMore: true,
+      loading: false,
+    });
+    render(<MailThreadList />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("mail-load-more"));
+    });
+
+    expect(mailListThreads).toHaveBeenCalledWith({
+      accountId: "acc_1",
+      mailboxId: "mb_inbox",
+      smartCategory: null,
+      linkedOnly: false,
+      limit: 50,
+      offset: 50,
+    });
+    expect(screen.getByTestId("mail-thread-row-t51")).toBeTruthy();
+    expect(useMail.getState().threads).toHaveLength(52);
+  });
+});
+
+/**
+ * The `r` shortcut is the SECOND reply path in the app (the reading pane's buttons
+ * are the first) and it had the same draft bug: it called `openComposer` with no
+ * `draftId`, so pressing `r` on a draft in the Drafts mailbox composed a duplicate
+ * instead of continuing it. Fixing only the buttons would have left the keyboard
+ * path minting a second draft, which is the path the Drafts mailbox is navigated by.
+ */
+describe("MailThreadList r shortcut on a draft", () => {
+  function makeMessage(over: Partial<MailMessage> = {}): MailMessage {
+    return {
+      id: "M_DRAFT",
+      accountId: "acc_1",
+      threadId: "t1",
+      mailboxIds: ["mb_drafts"],
+      from: [{ name: "Alice", email: "alice@fastmail.com" }],
+      to: [{ name: "Carol", email: "carol@example.com" }],
+      cc: [],
+      bcc: [],
+      replyTo: [],
+      subject: "Quarterly roadmap (unfinished)",
+      receivedAt: 1_700_000_000_000,
+      sentAt: 1_700_000_000_000,
+      preview: "still writing this",
+      textBody: "still writing this",
+      htmlBodySanitized: null,
+      hasRemoteImages: false,
+      isSeen: true,
+      isFlagged: false,
+      isDraft: true,
+      smartCategory: "people",
+      authResults: null,
+      listUnsubscribe: null,
+      messageId: null,
+      inReplyTo: [],
+      references: [],
+      attachments: [],
+      ...over,
+    };
+  }
+
+  function makeDetail(messages: MailMessage[]): MailThreadDetail {
+    return { summary: makeThread("t1"), messages };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_drafts",
+      threads: [makeThread("t1")],
+      activeThreadId: "t1",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("edits the draft instead of composing a duplicate", () => {
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeDetail([makeMessage()]),
+    });
+    render(<MailThreadList />);
+
+    fireEvent.keyDown(window, { key: "r" });
+
+    expect(editDraft).toHaveBeenCalledTimes(1);
+    expect(editDraft.mock.calls[0]![0]).toMatchObject({
+      draftId: "M_DRAFT",
+      subject: "Quarterly roadmap (unfinished)",
+      textBody: "still writing this",
+    });
+    expect(openComposer).not.toHaveBeenCalled();
+  });
+
+  it("still composes a normal reply for a received message (regression guard)", () => {
+    const openComposer = vi.fn();
+    const editDraft = vi.fn();
+    useMail.setState({
+      openComposer,
+      editDraft,
+      activeThread: makeDetail([makeMessage({ isDraft: false })]),
+    });
+    render(<MailThreadList />);
+
+    fireEvent.keyDown(window, { key: "r" });
+
+    expect(openComposer).toHaveBeenCalledTimes(1);
+    expect(editDraft).not.toHaveBeenCalled();
+    expect(openComposer.mock.calls[0]![0]).not.toHaveProperty("draftId");
+  });
+
+  it("renders configurable right-side quick actions on preview rows and invokes mutateThread without selecting", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      threads: [makeThread("t1")],
+      mutateThread,
+      selectThread,
+      settings: {
+        undoSendSecs: 8,
+        translationModel: null,
+        syncDays: 90,
+        maxBootstrapThreads: 500,
+        blobCacheMb: 256,
+        autoSuggestSpaces: false,
+        notifyNewMail: true,
+        markReadOnView: true,
+        remoteImageAllowedDomains: [],
+        previewActions: ["archive", "trash", "star", "markRead"],
+      },
+    });
+    render(<MailThreadList />);
+
+    const actions = screen.getByTestId("mail-thread-actions-t1");
+    expect(actions.className).toContain("flex-col");
+    expect(actions.querySelectorAll("button")).toHaveLength(4);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "archive" },
+    );
+    expect(selectThread).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Trash" }));
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "trash" },
+    );
+  });
+
+  /**
+   * THE KEYBOARD PATH OF THE QUICK ACTIONS.
+   *
+   * A row is `role="button" tabIndex={0}` with an `Enter`/`" "` handler, and the
+   * quick-action buttons sit INSIDE it. Their `onClick` calls `stopPropagation`,
+   * but a key is not a click — keydown bubbles, the row's handler saw it, and its
+   * `preventDefault()` is exactly what cancels a button's activation: Space on a
+   * focused button does nothing at all, and Enter opened the row instead of
+   * pressing the button. `stopPropagation` in `onClick` cannot help, because the
+   * keydown never reaches `onClick`.
+   *
+   * jsdom does NOT implement the activation behaviour HTML specifies (a Space
+   * keydown on a focused button fires a click), so a plain `fireEvent.keyDown`
+   * would pass against the broken handler for the wrong reason — nothing would
+   * have called anything. These cases therefore read the keydown's `cancelable`
+   * return value (`false` means a handler called `preventDefault()`, i.e. the
+   * activation was cancelled) and then perform the click the browser WOULD have
+   * sent, which is what pins the division of labour: the row's handler must leave
+   * the button's key alone, and the button must then do its own job without
+   * selecting the row.
+   */
+  it("lets the keyboard activate the Archive quick action without selecting the row", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({ mutateThread, selectThread });
+    render(<MailThreadList />);
+
+    const archive = screen.getByRole("button", { name: "Archive" });
+    archive.focus();
+    // `false` here would mean the row swallowed the key and cancelled the
+    // button's activation.
+    expect(fireEvent.keyDown(archive, { key: " " })).toBe(true);
+    // The click a browser sends on keyUP for a Space-activated button.
+    fireEvent.click(archive);
+
+    expect(mutateThread).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      { kind: "archive" },
+    );
+    expect(selectThread).not.toHaveBeenCalled();
+  });
+
+  it("does not swallow the row's own Space and Enter, which still select it", () => {
+    const mutateThread = vi.fn().mockResolvedValue(undefined);
+    const selectThread = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({ mutateThread, selectThread });
+    render(<MailThreadList />);
+
+    const row = screen.getByTestId("mail-thread-row-t1");
+    row.focus();
+    // The row is the activation target, so its handler still owns these keys and
+    // still suppresses the page scroll Space would otherwise cause.
+    expect(fireEvent.keyDown(row, { key: " " })).toBe(false);
+    expect(fireEvent.keyDown(row, { key: "Enter" })).toBe(false);
+    expect(selectThread).toHaveBeenCalledWith("t1");
+    expect(mutateThread).not.toHaveBeenCalled();
+  });
+
+  it("shows a dismissible active smart-filter pill and clears back to all", () => {
+
+    const setSmartFilter = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({
+      accounts: [ACCOUNT_1],
+      activeAccountId: "acc_1",
+      activeMailboxId: "mb_inbox",
+      smartFilter: "people",
+      threads: [makeThread("t1")],
+      setSmartFilter,
+    });
+    render(<MailThreadList />);
+
+    const pill = screen.getByTestId("mail-active-smart-filter");
+    expect(pill.textContent).toContain("People");
+
+    fireEvent.click(pill);
+    expect(setSmartFilter).toHaveBeenCalledWith("all");
+  });
+});

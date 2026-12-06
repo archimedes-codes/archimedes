@@ -6,21 +6,21 @@ verified-by: >-
   `main` squash closing (#79/#122/#124/#28); that branch's own HEAD commit is orphaned by the squash, so this
   block's named symbols are the instrument, not a rev), every
   gap below re-confirmed still open by reading the code that would have to change — not copied from
-  the plan or the run's status file. **Symbols actually read for #122:** `EMPTY_CONTENT_SANITISE_PLACEHOLDER`,
+  the plan or the run's status file. **Symbols actually read for #122 — DATED PATH NOTE 2026-12-04, and it is about PATHS and not about any symbol, figure, or gap below:** the engine extraction moved the crate-side files named below out of `src-tauri/src/agent/`, so they are spelled **crate-relative** here — `harness/…`, `worker/…`, or a root-level `.rs` in the `fulcrum-harness` crate this tree pins, whose version is read from `src-tauri/Cargo.toml` and is deliberately not quoted in this sentence; a path still spelled `agent/…` or `src-tauri/…` is a path in this checkout. Re-spelling those tokens moved no symbol, no count, and no verdict:** `EMPTY_CONTENT_SANITISE_PLACEHOLDER`,
   `content_is_the_sanitise_placeholder`, `content_is_effectively_empty` and the outbound guard inside
-  `request_body` (`agent/harness/provider/openai.rs`, incl. `handle_chunk`'s prefix-hold accumulator
-  and `flush_stream_text`); the `consume_stream` bolt (`agent/harness/loop/turn.rs`) and
+  `request_body` (`harness/provider/openai.rs`, incl. `handle_chunk`'s prefix-hold accumulator
+  and `flush_stream_text`); the `consume_stream` bolt (`harness/loop/turn.rs`) and
   `handle_empty_turn`; `clamp_placeholder_row` + `route_outbound`'s `TranscriptInsert` and
-  `TranscriptReplace` arms (`agent/worker/client.rs`); `IpcStore::replace_messages`
+  `TranscriptReplace` arms (`worker/client.rs`); `IpcStore::replace_messages`
   (`agent/worker/store.rs`) and its caller `Store::replace_messages` → `compact.rs`; the two subagent
   guards (`worker/manager/subagent_flow.rs`'s settle guard, `worker/core.rs`'s `Inbound::SubagentResult`
-  arm); `load_transcript` (`agent/harness/loop.rs`) and the `native_messages` migration list
+  arm); `load_transcript` (`harness/loop.rs`) and the `native_messages` migration list
   (`storage/db.rs`); and every test in `src-tauri/tests/provider.rs`, the body readers in
   `src-tauri/tests/worker_e2e.rs` and
-  `agent/harness/loop/tests/provider_switch.rs`, and the `anthropic_request_body` /
+  `harness/loop/tests/provider_switch.rs`, and the `anthropic_request_body` /
   `responses_request_body` pin sets. **Symbols read for #124:** `UnsupportedReason` and its two doc
-  comments, the `ToolKey` `match` that produces it (`agent/definition_permission.rs`),
-  `definition_verdict` / `rule_or_guard_verdict` / `is_guard_path` (`agent/harness/loop/gate.rs`),
+  comments, the `ToolKey` `match` that produces it (`definition_permission.rs`),
+  `definition_verdict` / `rule_or_guard_verdict` / `is_guard_path` (`harness/loop/gate.rs`),
   `FsBackend::validate` / `resolve` / `check_under_roots` and `canonicalize_lenient`
   (`agent/fs_backend.rs`), `AgentUnsupportedReason` + the `note()` fixture helper
   (`src/lib/tauri/types.ts`, `src/components/AgentsDialog.test.tsx`), the barrel pin in
@@ -34,9 +34,9 @@ verified-by: >-
   exist and were read as source, not as measurements taken here.
   **#148 addendum (2026-11-02):** verified at the head of `feature/tool-result-empty-content-sanitization`, which landed in **PR (#150)** (the squash `fix(agent): sanitize empty tool results on wire (#148) (#150)` — the `(#148)` in it is the ISSUE, `#150` is the PR that produced that squash);
   symbols read: `TOOL_EMPTY_OUTPUT_PLACEHOLDER` and `tool_content_wire` plus the `ChatRole::Tool` branch of
-  `request_body` (`agent/harness/provider/openai.rs`); `anthropic_tool_result_content`, the `Blocks` arm of
-  `anthropic_messages` and `EMPTY_USER_MESSAGE_PLACEHOLDER` (`agent/harness/provider/anthropic.rs`); and
-  `responses_content_wire` / `responses_input` (`agent/harness/provider/responses.rs`, read to confirm it is NOT sanitized).
+  `request_body` (`harness/provider/openai.rs`); `anthropic_tool_result_content`, the `Blocks` arm of
+  `anthropic_messages` and `EMPTY_USER_MESSAGE_PLACEHOLDER` (`harness/provider/anthropic.rs`); and
+  `responses_content_wire` / `responses_input` (`harness/provider/responses.rs`, read to confirm it is NOT sanitized).
   **Run for #148:** `cargo build --all-targets` (succeeded); `cargo test --package archimedes --lib agent::harness::provider`
   → 152 passed, 0 failed; `cargo test` (full suite) → 1878 passed, 0 failed, 1 ignored (lib) plus all integration suites passed, 0 failed;
   `cargo clippy --all-targets` → 0 warnings; `cargo fmt --check` → 0 diff; `pnpm test` → 167 files passed, 3430 passed, 1 skipped, 0 failed;
@@ -60,11 +60,11 @@ Tests are cited by name; a name is stable where a line number is not.
 
 One upstream literal, `[System: Empty message content sanitised to satisfy protocol]`,
 produced by LiteLLM's `_sanitize_empty_text_content` and never by this repo. It is
-defined once (`EMPTY_CONTENT_SANITISE_PLACEHOLDER` in `agent/harness/provider/openai.rs`)
+defined once (`EMPTY_CONTENT_SANITISE_PLACEHOLDER` in `harness/provider/openai.rs`)
 and read by every seam that touches it: the SSE parser's prefix-hold accumulator
 (`handle_chunk`, the filter of record), the loop's `consume_stream` bolt
-(`agent/harness/loop/turn.rs`), the outbound `request_body` guard, the store-row clamp
-(`clamp_placeholder_row` in `agent/worker/client.rs`), and the two subagent guards
+(`harness/loop/turn.rs`), the outbound `request_body` guard, the store-row clamp
+(`clamp_placeholder_row` in `worker/client.rs`), and the two subagent guards
 (`subagent_flow.rs`'s settle guard, `worker/core.rs`'s `Inbound::SubagentResult` arm).
 
 - **A transcript written before the fix still replays the placeholder. — recorded, not open work.**
@@ -72,7 +72,7 @@ and read by every seam that touches it: the SSE parser's prefix-hold accumulator
   cannot enter a transcript again; it never rewrites rows that are already there.
   Verified against this tree: `storage/db.rs`'s migration list contains no statement
   touching `native_messages.content_json` (grep → 0 hits), and a Resume hydrates
-  whatever bytes are stored (`load_transcript`, `agent/harness/loop.rs`, reached from
+  whatever bytes are stored (`load_transcript`, `harness/loop.rs`, reached from
   `worker/core.rs`'s `Resume` arm) — so opening a pre-fix session re-sends the literal
   to the model and re-renders it in the room. The reason it was left is ADR 0054's rule:
   the wire's shape is corrected where the request is built, and re-labelling durable
@@ -85,11 +85,11 @@ and read by every seam that touches it: the SSE parser's prefix-hold accumulator
   display problem, not a self-perpetuating one.
 
 - **The `TranscriptReplace` seam is unclamped, so compaction can still persist a placeholder row.
-  — recorded, not open work.** `route_outbound` (`agent/worker/client.rs`) clamps only the
+  — recorded, not open work.** `route_outbound` (`worker/client.rs`) clamps only the
   `TranscriptInsert` arm; the `TranscriptReplace` arm forwards its rows verbatim into
   `StoreFrame::Replace`, and `clamp_placeholder_row`'s own doc comment names that arm as
   the deferred follow-up. The producer path is real, not hypothetical: compaction calls
-  `Store::replace_messages` (`agent/harness/compact.rs`), which becomes
+  `Store::replace_messages` (`harness/compact.rs`), which becomes
   `IpcStore::replace_messages` → `Outbound::TranscriptReplace` (`agent/worker/store.rs`) —
   so a compaction rewrite that carried a poisoned row writes it durably, and a Resume of
   that session re-reads it. It was dropped in the round-2 belt trim on purpose: four
@@ -159,11 +159,11 @@ and read by every seam that touches it: the SSE parser's prefix-hold accumulator
   tool whose output was empty — `bash` exiting 0 with no output, a `grep`/`find` with no matches, `read`
   of a 0-byte file, an MCP tool or a subagent — sent `"content": ""` or `[{"type":"text","text":""}]`
   and Vertex answered HTTP 400 `cache_control cannot be set for empty text blocks`. Now:
-  - **OpenAI wire** (`agent/harness/provider/openai.rs`): `request_body` routes every `ChatRole::Tool`
+  - **OpenAI wire** (`harness/provider/openai.rs`): `request_body` routes every `ChatRole::Tool`
     message through `tool_content_wire`. `Text` that is `content_is_effectively_empty` becomes
     `TOOL_EMPTY_OUTPUT_PLACEHOLDER` (`"(no output)"`). A `Blocks` result drops its empty text blocks,
     keeps images, and becomes the `(no output)` string if nothing is left.
-  - **Anthropic wire** (`agent/harness/provider/anthropic.rs`): `anthropic_tool_result_content` does the
+  - **Anthropic wire** (`harness/provider/anthropic.rs`): `anthropic_tool_result_content` does the
     same for the `tool_result` block's `content`, using the constant imported from `openai.rs`.
     `anthropic_messages` also drops empty text blocks from user/assistant `Blocks` (so a pasted image with no
     caption no longer carries an empty text block). An effectively-empty `Text` user/assistant message
@@ -191,7 +191,7 @@ and read by every seam that touches it: the SSE parser's prefix-hold accumulator
     still stands.
 
 - **The OpenAI Responses wire still sends empty tool output unsanitised. — open work.**
-  `responses_content_wire` / `responses_input` (`agent/harness/provider/responses.rs`) turn a `tool`
+  `responses_content_wire` / `responses_input` (`harness/provider/responses.rs`) turn a `tool`
   message into a `function_call_output` item whose `output` is `m.content` verbatim, so an empty result
   still goes out as `""` or `[{"type":"input_text","text":""}]`-style empty parts. #148 scoped itself to
   the OpenAI-completions wire (the LiteLLM path) and the native Anthropic wire, so this was left. Whether
@@ -203,7 +203,7 @@ and read by every seam that touches it: the SSE parser's prefix-hold accumulator
 
 What shipped: a `permission:` pattern map on a recognised path-taking tool is **parsed,
 announced and not enforced**. One `notes.push` site, now an exhaustive `match` over
-`ToolKey` in `agent/definition_permission.rs` — `BashPatternRules` for command-text rows,
+`ToolKey` in `definition_permission.rs` — `BashPatternRules` for command-text rows,
 `PathPatternRules` for the ten path-taking keys, `Unrecognized(_) => None` because an
 unknown key has no known path semantics and announcing one would be a lie. Enforcement did
 not move: `definition_verdict` reads only `Rules::catch_all_action()` and answers `AsSelf`

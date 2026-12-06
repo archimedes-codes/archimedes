@@ -95,7 +95,7 @@ Grab the latest installer from [**GitHub Releases**](https://github.com/archimed
 | --- | --- | --- |
 | **Linux** | `.AppImage`, `.deb`, `.rpm` | Ready to run; see [Linux Rendering & Troubleshooting](#linux-rendering--troubleshooting) if you hit a WebKitGTK GPU issue |
 | **Windows** | `.exe` (NSIS installer) | Unsigned in current builds — click **More info → Run anyway** if SmartScreen prompts |
-| **macOS** | Build from source | Signed `.app` / `.dmg` release builds are wired in CI and will publish once Apple notarization secrets are configured |
+| **macOS** | `.dmg` + `.app` (universal) | Signed with a Developer ID certificate and notarized; one **universal** binary runs on Apple silicon and Intel. Updates in place via `.app.tar.gz` |
 
 ### First Launch
 On first start, Archimedes opens a **5-step guided onboarding flow** to pick your color palette, connect a model provider, open your first Space, and optionally add skills and workflows. You can re-run it anytime from **Settings → General**.
@@ -243,7 +243,7 @@ The app version lives in **three** files — `package.json`, `src-tauri/Cargo.to
 <details>
 <summary>Updater keypair setup, GitHub secrets, and pre-tag verification</summary>
 
-With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every Windows/Linux installer *is* its own updater payload (each ships with a sibling `.sig`; macOS uses `Archimedes.app.tar.gz`, while `.dmg` has no `.sig` and is never an updater payload).
+With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every installer *is* its own updater payload (each ships with a sibling `.sig`; macOS uses `Archimedes_<version>_universal.app.tar.gz` — the CLI names the file on disk `Archimedes.app.tar.gz` and `tauri-action` renames the upload with the target it built — while `.dmg` has no `.sig` and is never an updater payload).
 
 1. **Generate the minisign keypair**:
    ```sh
@@ -276,6 +276,53 @@ With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every Window
 
 5. **Local unsigned builds**: run `pnpm tauri build --no-sign` (short-circuits before reading signing keys and emits no `.sig` files), or `make appimage` / `make install` on Linux.
 
-6. **macOS releases**: the macOS matrix rows and skip gate are already present (commented) in `.github/workflows/release.yml` and stay disabled until `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` secrets are configured.
+6. **macOS releases** — signed and notarized on the `macos-latest` matrix row, which builds `--target universal-apple-darwin`. Six secrets, and the names matter more than usual because two of them are not what they look like:
+
+   ```sh
+   # The Developer ID certificate, base64'd. Export the .p12 WITH its private key
+   # from Keychain Access ("My Certificates" → expand the entry → right-click the
+   # KEY, not the certificate → Export), then:
+   #   openssl base64 -A -in Certificates.p12
+   #
+   # ⚠ IF YOU EXPORT THE .P12 WITH OPENSSL INSTEAD OF KEYCHAIN ACCESS, ADD
+   #   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+   # OpenSSL 3 and 4 default to PBES2 / PBKDF2 / AES-256-CBC with a SHA-256 MAC,
+   # and macOS `Security.framework` cannot parse that container. `security import`
+   # reports it as `SecKeychainItemImport: MAC verification failed during PKCS12
+   # import (wrong password?)` — a WRONG DIAGNOSIS, and the reason this survives
+   # every local check: `openssl pkcs12 -info` reads the AES container happily, so
+   # the password verifies fine on the machine that made it. Hit live on the
+   # v0.16.1 tag run, 25 minutes into the macOS build, after both arches had
+   # compiled. Keychain Access exports the legacy shape, which is why the
+   # recipe above is the safe one. Check a file you already have with:
+   #   openssl pkcs12 -in Certificates.p12 -info -noout
+   # `Shrouded Keybag: PBES2, PBKDF2, AES-256-CBC` is the bad shape;
+   # `pbeWithSHA1And3-KeyTripleDES-CBC` is what the runner can import.
+   # If the password that encrypted it is lost, the key and certificate can be
+   # re-exported from the PEM pair without it — see docs/agents/releasing.md.
+   gh secret set APPLE_CERTIFICATE < certificate.base64
+   gh secret set APPLE_CERTIFICATE_PASSWORD   # the password you chose on export
+
+   # The identity string, e.g. "Developer ID Application: Daniel Cherubini (TEAMID)".
+   # Optional to the bundler (it infers it from APPLE_CERTIFICATE) but worth setting:
+   # when present the bundler compares it against the imported identity and FAILS on
+   # a mismatch, so a wrong certificate is a red build, not a mis-signed .app.
+   # "Optional" is the bundler's view only — release.yml's skip gate tests all six
+   # secrets and sets enabled=false if ANY is unset, so leaving this one out does
+   # not get you an inferred identity, it gets you a green macOS job that builds
+   # nothing and ships no Apple asset at all.
+   gh secret set APPLE_SIGNING_IDENTITY
+
+   # Notarization by App Store Connect API key. APPLE_API_KEY is the 10-character
+   # KEY ID from the filename — NOT the key contents:
+   gh secret set APPLE_API_KEY        # e.g. A3J8K7MK8N
+   gh secret set APPLE_API_ISSUER     # the Issuer ID from App Store Connect
+   # …and the .p8 body itself, under a name this repo invented (Tauri has no such
+   # variable — it wants a PATH). The workflow writes this secret to
+   # $RUNNER_TEMP/AuthKey_<APPLE_API_KEY>.p8 and exports APPLE_API_KEY_PATH.
+   gh secret set APPLE_API_KEY_CONTENT < AuthKey_A3J8K7MK8N.p8
+   ```
+
+   If any of the five is unset the macOS job **skips and stays green** — no macOS asset means no secrets, not a failed build; the run prints which names are missing. To rehearse the macOS compile without touching a key, use `workflow_dispatch` (build-only mode appends `--no-sign`).
 
 </details>

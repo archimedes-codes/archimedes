@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRightIcon } from "lucide-react";
 import { Button } from "./ui/button";
 import { IpcErrorLine } from "./IpcErrorLine";
@@ -17,6 +17,8 @@ import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
 import { useSessionStatuses } from "../hooks/useSessionStatus";
 import { useArtifactReader } from "../hooks/useArtifactReader";
 import { launchTaskSession } from "../store/taskLaunch";
+import { useMailLinks } from "../store/mailLinks";
+import { useSettings } from "../store/settings";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { describeIpcError } from "../lib/ipcError";
@@ -27,7 +29,12 @@ import {
   DialogContent,
   DialogFooter,
 } from "./ui/dialog";
-import type { TaskRow, TaskSessionRow } from "../lib/tauri";
+import {
+  mailLinksForTask,
+  type MailSpaceLink,
+  type TaskRow,
+  type TaskSessionRow,
+} from "../lib/tauri";
 
 /**
  * The **Task detail** modal: what a card opens when it is clicked.
@@ -134,6 +141,32 @@ export default function TaskDetailDialog({
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [specError, setSpecError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [linkedMail, setLinkedMail] = useState<MailSpaceLink[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void mailLinksForTask(task.id)
+      .then((links) => {
+        if (cancelled) return;
+        const next = Array.isArray(links) ? links : [];
+        setLinkedMail((prev) =>
+          prev.length === 0 && next.length === 0 ? prev : next,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLinkedMail((prev) => (prev.length === 0 ? prev : []));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [task.id]);
+
+  const handleOpenMailThread = (accountId: string, threadId: string): void => {
+    void useMailLinks.getState().openThreadFromDeepLink(accountId, threadId);
+    onClose();
+  };
   // THE BOOST'S FAILURE, CAPTURED LOCALLY — and NOT read from the store like
   // `boostNote` is below. `boostErrors` is keyed PER SPACE and survives across moves,
   // so a store read here would show card A's transport failure inside card B's
@@ -192,6 +225,27 @@ export default function TaskDetailDialog({
   const historySessions = useSessions((s) => s.historySessions);
   const archivedSessions = useSessions((s) => s.archivedSessions);
   const sessionMessages = useSessions((s) => s.messages);
+
+  // Whether a linked-mail chip can be opened. The selector returns a BOOLEAN, not
+  // the settings object — the zustand v5 rule above; returning `s.settings` would
+  // hand back a new reference on every settings save and re-render the dialog.
+  // `!== false` so the loading state (`settings === null`) reads as ENABLED --
+  // deliberately NOT the shipped default (`mailModeEnabled` is now a plain
+  // `#[serde(default)]` = `false`), and deliberately the opposite direction from
+  // `App`'s segment gate (`?? false`). The asymmetry is the point, not an
+  // oversight: this control only greys out, so reading it as enabled for one frame
+  // costs a flicker, whereas `App`'s gate would OFFER A MODE AND THEN TAKE IT
+  // BACK. Note what this does NOT do -- `openThreadFromDeepLink` also proceeds
+  // while `settings === null` (its guard is `=== false`), so a chip clicked inside
+  // the boot window does enter Mail and is moved out by `App`'s
+  // disable-resets-mode effect when the document lands. Accepted because the
+  // window is a frame wide and the dialog is reached by an explicit user action
+  // long after boot, not because it is impossible.
+  //
+  // `TaskDetailProperties` is props-only by contract, so the flag is read here.
+  const mailOpenable = useSettings(
+    (s) => s.settings?.mailModeEnabled !== false,
+  );
 
   // ONE batch call for the whole list. A hook cannot be called inside the `map` below.
   const statusById = useSessionStatuses(sessions.map((row) => row.sessionId));
@@ -545,6 +599,9 @@ export default function TaskDetailDialog({
               moveError={moveError ?? moveBoostError}
               moveNote={boostNote}
               specError={specError}
+              linkedMail={linkedMail}
+              mailOpenable={mailOpenable}
+              onOpenMailThread={handleOpenMailThread}
             />
           </div>
         </div>

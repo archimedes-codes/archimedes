@@ -3,6 +3,8 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import SettingsPage from "./SettingsPage";
 import { resetUpdateStore, runCheck } from "@/lib/updateStore";
 import { checkUpdate } from "@/lib/update";
+import { useAppMode } from "@/store/appMode";
+import { useMail } from "@/store/mail";
 
 // The Updates entry's dot is read from the SHARED updater store
 // (`useSyncExternalStore(subscribe, getUpdatePending)`), so this file drives the
@@ -49,6 +51,8 @@ const dotIn = (button: HTMLElement): Element | null =>
 
 beforeEach(() => {
   resetUpdateStore();
+  useAppMode.setState(useAppMode.getInitialState(), true);
+  useMail.setState(useMail.getInitialState(), true);
   localStorage.clear();
   mockedCheck.mockReset();
 });
@@ -136,5 +140,21 @@ describe("SettingsPage — the Updates entry carries the update dot (ADR 0121)",
     });
     expect(updatesButton().getAttribute("aria-label")).toBe("Updates");
     expect(dotIn(updatesButton())).not.toBeNull();
+  });
+});
+
+describe("SettingsPage — pendingSettingsSection navigation", () => {
+  it("selects the Email section when requested via useAppMode and clears pendingSettingsSection", async () => {
+    useMail.setState({ loadedOnce: true });
+    useAppMode.getState().requestSettingsSection("email");
+
+    render(<SettingsPage onReturnToWorkspace={() => {}} />);
+    await act(async () => {});
+
+    expect(useAppMode.getState().pendingSettingsSection).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Connect Fastmail \(OAuth\)/i }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
   });
 });

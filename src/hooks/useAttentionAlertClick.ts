@@ -4,6 +4,8 @@ import {
   raiseAttentionWindow,
 } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useAppMode } from "../store/appMode";
+import { useMailLinks } from "../store/mailLinks";
 import { raiseAttentionFocus } from "../lib/attentionFocusSignal";
 import type { AppView } from "../lib/appView";
 
@@ -84,6 +86,23 @@ export function useAttentionAlertClick(
     const unlistenPromise = listenAttentionAlertClicked((payload) => {
       const token = payload.token;
 
+      // Mail desktop notification click (`mail:<accountId>:<threadId>`): open
+      // that conversation in Mail mode, leave any overlay, and raise the window.
+      if (token.startsWith("mail:")) {
+        const rest = token.slice("mail:".length);
+        const sep = rest.indexOf(":");
+        if (sep > 0 && sep < rest.length - 1) {
+          const accountId = rest.slice(0, sep);
+          const threadId = rest.slice(sep + 1);
+          setView((current) => (current === "workspace" ? current : "workspace"));
+          void useMailLinks.getState().openThreadFromDeepLink(accountId, threadId);
+          void raiseAttentionWindow().catch((err) => {
+            console.warn("attention-alert-clicked: could not raise window:", err);
+          });
+        }
+        return;
+      }
+
       // 1. Guard the dead token. The direct `.some` over the three arrays is
       //    the exact membership test (`sessionFieldOf`'s `??` walk would also
       //    work here, since `cwd` is a required field, but it reads as a field
@@ -106,8 +125,10 @@ export function useAttentionAlertClick(
         return;
       }
 
-      // 2. Leave whatever non-workspace view is up (no-op when already there).
-      //     Functional form, so it holds for an arm added later without a case here.
+      // 2. Return to Spaces mode and leave whatever non-workspace view is up
+      //    (no-op when already there). Functional form, so it holds for an arm
+      //    added later without a case here.
+      useAppMode.getState().setMode("spaces");
       setView((current) => (current === "workspace" ? current : "workspace"));
 
       // 3. Select the Session (and its Space) and load its transcript.

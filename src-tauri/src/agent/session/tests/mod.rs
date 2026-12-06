@@ -17,7 +17,10 @@ use tokio::sync::mpsc;
 // mirror child AND a subject child at once). They build their own
 // `SessionManager` because `router.rs`'s `manager_seeded` is private to that
 // module's inline test block.
+mod chat_isolation;
+mod file_policy;
 mod parent_link;
+mod read_confinement;
 
 #[test]
 fn mint_session_id_format() {
@@ -965,15 +968,10 @@ async fn a_session_started_without_a_diagnostics_dir_leaves_the_channel_unarmed(
     let _ = manager.close_session(&info.session_id).await;
 }
 
-/// Read `agent/session/mod.rs` for the source-text pins below. A helper because
-/// two of them need it, and because the `concat!` spelling `rustfmt` prefers
-/// otherwise mangles the readability of each call site.
-fn session_mod_source() -> String {
-    std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/agent/session/mod.rs"
-    ))
-    .expect("src/agent/session/mod.rs reads")
+/// Read a file under `agent/session/` for the source-text pins below.
+fn session_source(file: &str) -> String {
+    let path = format!("{}/src/agent/session/{file}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(path).expect("src/agent/session file reads")
 }
 
 /// The two directories must be ONE directory, and this is the only place that
@@ -1017,9 +1015,9 @@ fn lib_rs_arms_the_supervisor_and_the_workers_on_the_same_directory() {
     // 3. The builder forwards it to the manager (the late-wire hop). Without
     //    this the builder would swallow the value and the pin above would be a
     //    sentence about a call whose result goes nowhere.
-    let session_mod = session_mod_source();
+    let session_builder = session_source("builder.rs");
     assert!(
-        session_mod.contains("sm.set_diagnostics_dir(dir)"),
+        session_builder.contains("sm.set_diagnostics_dir(dir)"),
         "`SessionManagerBuilder::build` must forward the directory to the manager \
          (mirroring `sm.set_crash_log_dir(dir)`) — a builder field nobody reads is \
          the silent no-op this pin exists to refuse"
@@ -1035,7 +1033,7 @@ fn lib_rs_arms_the_supervisor_and_the_workers_on_the_same_directory() {
 /// rather than a quiet one.
 #[test]
 fn the_diagnostics_directory_is_not_read_through_the_crash_log_field() {
-    let source = session_mod_source();
+    let source = session_source("mod.rs") + "\n" + &session_source("builder.rs");
     let uses: Vec<&str> = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))

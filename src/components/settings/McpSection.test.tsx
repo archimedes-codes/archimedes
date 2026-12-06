@@ -70,6 +70,12 @@ const settings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  attentionAlertSound: "pop",
+  mailModeEnabled: true,
+  primaryMode: "spaces",
+  chatEnabled: true,
+  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
+  modeOrder: null,
 };
 
 /** Render the section standalone — pure props, no store, no boot. */

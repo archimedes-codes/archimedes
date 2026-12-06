@@ -56,6 +56,18 @@ Two rules apply to every entry here:
   `pull_request` runs. **`gh run rerun <id> --failed` went green on the first attempt both times.**
   Unlike the bullet above, this one did NOT co-occur with the temp-dir census guard (`grep -c` over the
   failed log printed `0`), so a red here is one incident and nothing else needs explaining.
+  **A THIRD observation, on a leg this entry had not seen: run `47617838237` (macOS, `push`), job
+  `145981929084`, step `cargo test (data dir redirected via HOME)`.** The two earlier ones were both
+  ubuntu, so this test is now proven flaky on macOS as well — no leg is safe. The captured panic is the
+  registered assertion verbatim, including the payload: `the dispatch Completed (the refusal is
+  inside the capture), got Object {"content": Array [Object {"text": String("subagent failed: the
+  subagent settled with no output") …}], "isError": Bool(true)}` — match on the test name and this
+  text, never the line number (`:1975` here, and the entry's opening already warns it moves).
+  **The signature for THIS one is the same-SHA split, not a docs-only diff:** the `pull_request` run
+  at the identical commit, `47617842389`, passed the macOS leg outright, and the branch's whole diff
+  (75 files) does not contain `src-tauri/tests/worker_e2e.rs` — it adds a *sibling* integration test
+  file, so the file that redded is untouched. `gh run rerun 47617838237 --failed` went green on the
+  first attempt (new macOS job `145987482828`), third time, first attempt each time.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,
@@ -69,6 +81,29 @@ Two rules apply to every entry here:
   `check-temp-dir-census` case-13 bullet below (that is the script's own `--self-test` on Linux
   `/tmp`; this is the CI wrapper around `cargo test` on macOS's per-user `$TMPDIR`), and the
   guard's own message names #96 as the leak it exists to catch.
+  **A NEW SHAPE, and it corrects the sentence above: the guard HAS now tripped on ubuntu — on a
+  job whose `cargo test` was GREEN.** Run `47621517844` (`pull_request`) attempt 1, ubuntu job
+  `145993442428`, step `Check the test suite left no temp directories`: `error: the Rust test
+  suite left 1 new directories in /tmp — #96's leak is back`, blaming
+  `systemd-private-8c04635b533145af90245c9013b6729b-systemd-timedated.service-B0BrLu` marked
+  `<UNATTRIBUTED: no known minter matches this prefix>`. The snapshot opened at 13 depth-1
+  directories and the verify pass counted one more. So the "has simply never tripped there"
+  sentence above was true when written and is now false — read it as "never tripped before
+  run `47621517844`". **What makes this a new shape and not a third consequence: `cargo test` in
+  that same job reports `test result: ok. 1328 passed; 0 failed`, so there is no failed
+  `worker_e2e` spawn anywhere in the job to blame, and the blamed directory belongs to a host
+  `systemd-timedated` unit.** That is precisely the mode the script's own header accepts as the
+  price of a whole-temp-dir delta — "a VISIBLE FALSE POSITIVE (a foreign process writing into
+  the temp dir mid-bracket), which is exactly what the 'print the offending names + attribution'
+  failure message is for — a name that attributes to no file in the table is recognisable as
+  foreign in one read". So: a census red **with a green suite** and a `systemd-private-…` name is
+  one re-run, not a leak hunt, and the seven-observation consequence rule above does not apply to
+  it. **Never widen the tolerance table** — the guard's own triage line says "a prefix NOT in the
+  tolerance table is a real leak — fix the test, never widen the table", and the header explains
+  why an allow-list is the worse instrument (silent permanent green). The red is also not free:
+  that job's `pnpm test` step reads `skipped`, so a census red additionally means "the frontend
+  never ran on this leg" — check the step list rather than assuming coverage. Re-run before
+  investigating.
 - **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` is a wall-clock
   assertion and flakes under full-suite load.** It measures
   `performance.now()` for a big input vs a small one and requires the ratio to be
@@ -86,8 +121,16 @@ Two rules apply to every entry here:
   re-run, while its sibling `pull_request` run `41947592114` passed at that same SHA. **That
   cross-event split at an unchanged SHA is the load signature** — cite these run IDs, not the SHAs,
   per the squash-orphan rule below. **Passed on re-run both times.** **Pre-existing, not
-  introduced by the crate extraction** — verified by diffing the test body against
-  `origin/main:src-tauri/src/agent/harness/provider/transport.rs`: **0 differing lines**, only its
+  introduced by the crate extraction** — verified at the time by diffing the test body against the file
+  as it then stood at its desktop path (the harness provider's transport module, under `src-tauri/src`
+  in the layout this repo had then), which printed **0 differing lines**. That desktop path is gone from
+  `origin/main` today — **PR #158** (`eb8ac18b`) moved the engine out — while the module split that
+  created it, `24b8e06a`, and every rev between that and the move still carry it, so a reader who wants
+  the pre-extraction text checks it out at any rev in that window; both bounds are `main`-reachable, so
+  neither is an orphaned citation. The text itself now lives in
+  the `fulcrum-harness` crate as `src/harness/provider/transport.rs` (crate-rooted; read at the version
+  `src-tauri/Cargo.toml` pins rather than at a remembered number). The measurement stands:
+  **0 differing lines**, only its
   path moved (`agent/harness/` → `crates/fulcrum-core/src/harness/`). Same advice as the two above:
   re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
@@ -370,11 +413,14 @@ Two rules apply to every entry here:
   two files to be scheduled as near-simultaneous workers on your own machine.
 
 - **`src/components/settings/WebSearchSection.test.tsx`'s `SpecStream` describe — the test
-  `clears with an empty field and reports \`not configured\` again` — flakes on BOTH CI OS legs, and
-  it needs an owner, not a drive-by fix.** Its assertion, quoted because line numbers move and this
+  `clears with an empty field and reports \`not configured\` again` — flaked on BOTH CI OS legs.
+  FIXED, and the evidence below is kept because the mechanism is the file's, not one test's.
+  Read the FIX paragraph before trusting any prescription in this entry — one of them measured out
+  wrong.** Its assertion, quoted because line numbers move and this
   does not: `TestingLibraryElementError: Unable to find an element with the text: configured`. The
   row's status badge has not been filled in yet when the assertion reads it.
-  **Four observations, two OS legs, three head SHAs, and in every one of the four the junit report
+  **Four observations, two OS legs, three head SHAs (a fifth, on a THIRD leg, is recorded in the
+  FIX paragraph below), and in every one of the four the junit report
   reads `WebSearchSection.test.tsx` with `tests="28" failures="1"` — exactly one failure, always this
   test**: runs **`46657698521`** (ubuntu, job `142678511661`, red on attempt 1, green on the re-run)
   and **`46657686717`** (macOS, job `142678470104`, red on attempt 1, green on the re-run), **both at
@@ -449,11 +495,127 @@ Two rules apply to every entry here:
   **zero** artifacts. A job that never started cannot have run `pnpm test`, and that run's ubuntu leg
   PASSED this file. Putting a non-evidentiary handle in a file whose stated purpose is to avoid dead
   handles is the failure mode this entry exists to prevent.
-  **So re-run the job before investigating** — and then do not "fix" this three ways it is easy to
-  "fix": not by wrapping the `:644` read in a `waitFor`, which cannot discriminate (the file's own
-  `:748` comment measured that it resolves on its first poll) and only moves the flake; not by
-  reaching for `46651245879`; and not by raising the timeout, when the test finished in 33–78 ms of a
-  20,000 ms budget. The real work is what `:748` already does for five other tests — make the
-  mount read's settlement a matter of construction rather than of polling timing — and that is a
-  change to the test's shape, with the same file's other `rowFor` call sites to audit alongside it.
-  **It needs an owner, not a drive-by fix.**
+  **So re-run the job before investigating** — and then do not "fix" it by reaching for
+  `46651245879` or by raising the timeout, when the test finished in 33–78 ms of a 20,000 ms budget.
+
+  **FIXED, and the blast radius was 8 tests, not 1.** The entry above names one test because CI only
+  ever surfaced one. The cause is the `rowFor` helper: it promises the row "once its async status
+  read has landed" and its body is `await screen.findAllByText(label)`, where `label` is the row's
+  STATIC heading — so it never synchronised on the status at all, and every test that then read the
+  badge with a bare `getByText` or clicked Save (which `unknown` DISABLES) was racing the mount read.
+  Reproduced off CI by deferring the mocked read to a MACROTASK: **8 tests red**, not one. The fix
+  splits the helper into `rowFor` (label only — correct for the three rejected-read cases whose
+  SUBJECT is the `…` state, and for the status-independent `Get key` link) and `settledRowFor`
+  (waits for `…` to LEAVE), applied per call site rather than wholesale; the one post-save
+  transition keeps a plain `waitFor` on its own assertion instead, because a re-read replaces one
+  KNOWN value with another and never passes through `…`. Proven by control run, not by a green
+  suite: under the deferred read the pre-fix shape fails 8, the fixed shape fails 0.
+
+  **A fifth observation, on a leg this entry did not cover: `47323914747` (Windows, `pnpm test`), at
+  `c323f6e8`, junit `tests="28" failures="1"` on this same test name.** The entry's opening said
+  "BOTH CI OS legs"; the fifth makes it three legs, ubuntu, macOS and Windows, so no leg is safe.
+
+  **THE PRESCRIPTION ABOVE IS WRONG, and this is the correction that matters most.** It told the next
+  reader to make settlement "a matter of construction rather than of polling timing" (the
+  `await act(async () => {})` drain, which five other tests use) and ruled out a `waitFor` as unable
+  to discriminate. The drain is a **NO-OP here, measured**: with the read deferred to a macrotask,
+  drain-alone leaves 8 red and `waitFor`-alone leaves 0; with a microtask-resolving mock the drain
+  changes nothing. The entry already contains its own refutation — `rowFor` awaits `findAllByText`,
+  which it elsewhere says "flushes microtasks", so there is nothing left for a drain to flush. And
+  the `cannot discriminate` warning is about the REJECTED-READ case, which asserts the MOUNT DEFAULT
+  and so cannot poll for a change; a caller asserting the SETTLED state can. **Generalise carefully:
+  a drain orders microtasks and the production read is a real Tauri IPC promise, so only a wait on
+  the observable consequence orders the macrotask case.**
+- **`src-tauri/src/commands/update_release_notes.rs::a_slow_response_times_out_to_no_body_within_the_bound`
+  flakes on a wall-clock bound, and it needs an owner — not a drive-by fix.** It fails the elapsed
+  assertion, `assert!(elapsed < Duration::from_secs(9), "the fetch must give up near the 5 s bound,
+  took {elapsed:?}")`, which sits 3 lines behind a 5 s fetch bound against a mock that answers at
+  10 s. **One observation: CI run `47612966985` (macOS, `push`), job `145966585664`,** step
+  `cargo test (data dir redirected via HOME)`, `test result: FAILED. 1318 passed; 1 failed; 1
+  ignored`. Cite the run ID, not the SHA, per the squash-orphan rule.
+  **The load signature is the same-SHA split this file already treats as proof:** the `pull_request`
+  run at the *identical* commit, `47612971548`, passed the macOS leg outright, and
+  `gh run rerun 47612966985 --failed` went green on the first attempt (new job `145971443049`).
+  **And the diff-reachability check is clean, which is the check the header tells you to run
+  first:** at that commit the branch's whole diff does not touch the file — `git diff --name-only
+  <merge-base> HEAD` has no `update_release_notes` entry, and the file is byte-identical to
+  `origin/main`. A branch that cannot reach the file did not break the test.
+  **The tell that it is a load flake and not a logic bug is WHICH assertion fires.** The line above
+  the bound, `assert_eq!(got, None, "a response past the bound must not be used")`, did NOT fail —
+  the fetcher gave up correctly and returned no body, which is the behaviour under test. Only the
+  wall-clock bound tripped, so a 5 s timeout on a loaded runner took more than 9 s of elapsed
+  wall time. **So read a red here as "the runner was slow", never as "the timeout is broken"**, and
+  do not go widening the bound to make it green: that deletes the only thing the test asserts.
+  **The honest fix is to stop measuring wall time against a fixed margin** (drive the clock, or
+  assert the bound on a fake timer rather than on `Instant::now`), which is a test-design change
+  with an owner missing, not a threshold edit. The elapsed figure from the failed attempt was NOT
+  captured — `--log-failed` returns the newest attempt, so it rotated away the moment the rerun
+  finished. **Re-run the job before investigating.**
+
+- **`src-tauri/src/mail/tests/resilience.rs::custom_session_url_persists_across_provider_reconnect_and_shutdown_aborts_hung_tasks`
+  flakes on a wall-clock drain bound — the SAME family as the
+  `a_slow_response_times_out_to_no_body_within_the_bound` entry above — and it needs an owner, not
+  a drive-by fix.** Its last assertion measures how long `shutdown()` takes to abort a task that
+  never completes: `assert!(start.elapsed() < Duration::from_secs(4), "shutdown must abort hung
+  tasks after 2.5s cap")`, against `SHUTDOWN_DRAIN_TIMEOUT` = **2500 ms** in
+  `src-tauri/src/mail/service.rs`. A 2.5 s drain inside a 4 s ceiling is a **1.5 s fixed margin**,
+  and a runner that stalls the drain by more than that reads as a broken abort. **One observation:
+  CI run `47621511422` (`push`, attempt 1), macOS job `145993423580`, step `cargo test (data dir
+  redirected via HOME)`,** panicking at `resilience.rs:424:5` with the assertion's own message
+  `shutdown must abort hung tasks after 2.5s cap`; the binary reported `test result: FAILED. 1318
+  passed; 1 failed; 1 ignored`. Cite the run ID, not the SHA (rule #1), and match on the test NAME
+  — the line number is dated provenance, not a match key (rule #2).
+  **The load signature is the same-SHA split this file already treats as proof, and here it is
+  several legs wide: the `pull_request` run at the identical commit, `47621517844`, passed the
+  macOS leg outright — as did its attempt-1 macOS job `145993442324` and its re-run macOS job
+  `146000382557`, both at that same SHA.** One tree, one red leg, three greens. The
+  diff-reachability check agrees and it is the one command the header prescribes: the branch's
+  75-file diff has no `resilience` entry at all, and the file's blob is byte-identical to
+  `origin/main` (`git rev-parse origin/main:src-tauri/src/mail/tests/resilience.rs` equals
+  `git rev-parse HEAD:…`). A branch that cannot reach the file did not break the test.
+  **As with the `update_release_notes` entry, the tell that this is load and not logic is WHICH arm
+  fired.** Everything before the bound — the reconnect still serving the custom session URL, the
+  per-account worker stopping on disconnect — passed, so the behaviour under test held and only the
+  elapsed bound tripped. **Read a red here as "the runner was slow", never as "shutdown is
+  broken",** and do not widen the 4 s ceiling to make it green: the elapsed assertion is the only
+  thing distinguishing a real abort from a leaked task.
+  **The honest cure is the one that entry already names and it is still unfixed: stop measuring
+  against a fixed wall-clock margin** — drive the clock, or assert the drain on a fake timer rather
+  than on `Instant::now` — a test-design change whose owner is missing. **The re-run outcome for
+  `47621511422` is UNRECORDED** (that run is still at attempt 1 with conclusion `failure`), so do
+  not report it as green. Re-run the job before investigating.
+
+- **`src-tauri/tests/mail_ipc.rs::mail_ai_ipc_surface_and_detached_session_filtering_roundtrip`
+  flakes on ubuntu and needs an owner — not a drive-by fix.** It rejects `mail_start_session` with
+  no account connected and asserts the ADR 0063 error envelope is populated:
+  `assert!(start_err["kind"].as_str().is_some_and(|k| !k.is_empty()))`. **One observation: CI run
+  `47621517844` (`pull_request`) attempt 2, ubuntu job `145997530672`, step `cargo test`,**
+  panicking at `mail_ipc.rs:277:5` on exactly that line, target reporting `test result: FAILED. 3
+  passed; 1 failed`. Match on the test NAME (rule #2); cite the run and job IDs, not the SHA
+  (rule #1).
+  **The proof that the commit is innocent is the strongest available: the tree is byte-identical to
+  a commit that passed, and the SAME RUN passed this step on its other two attempts.**
+  `git rev-parse 478b89b:src-tauri` and `git rev-parse 31beea9:src-tauri` both print
+  `2127953576da58fd222b7e3e55a31b0f6561eeae` — ONE tree — and the entire delta between those two
+  heads is **12 lines of markdown** in `docs/agents/flake-registry.md`. `478b89b` passed ubuntu on
+  both of its legs (`push` run `47619536652`, `pull_request` run `47619539293`). Inside the failing
+  run: attempt 1's ubuntu job `145993442428` ran `cargo test` **green** on that tree, attempt 2 went
+  red, attempt 3's ubuntu job `146000381581` is green again (`cargo test`, the census step and
+  `pnpm test` all success). Three attempts, one tree, one red in the middle. A markdown file cannot
+  break an IPC envelope assertion, and `src-tauri/tests/mail_ipc.rs` is not in the branch diff at
+  all.
+  **What this red is NOT — and this is the trap in that run: it is not the census guard, and the
+  census red in the same run is not this.** They sit on different attempts and different jobs.
+  Attempt 1's ubuntu job failed ONLY the census step (its `cargo test` is `success`); attempt 2's
+  failed ONLY `cargo test` (its census step is `success`). Two independent incidents in one run —
+  do not merge them into one story, and do not go looking for a leak behind this assertion.
+  **The mechanism, named before anyone re-reads the command as broken:** the `kind` the test demands
+  is a `&'static str` from an exhaustive `match` (`MailError::kind()`; `SessionError` carries its own
+  hand-written `impl From<SessionError> for tauri::ipc::InvokeError`, exhaustive on purpose so a new
+  variant is a compile error rather than a runtime serialization failure), so **no variant can yield
+  an empty `kind`**. A missing `kind` therefore means the rejection never became a typed error at
+  all: `invoke_raw` runs the IPC call through `tokio::task::spawn_blocking` and the assertion reads
+  whatever came back, so a starvation-shaped response is what to suspect, not a logic bug. The
+  failing attempt's payload beyond the panic line was not retrievable, so that paragraph is
+  reasoning, not measurement. **Re-run before investigating, and do not "fix" the assertion** — it
+  is the guard that caught this, and loosening it would make the envelope untested.

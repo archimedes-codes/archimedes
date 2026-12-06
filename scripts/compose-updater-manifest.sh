@@ -19,7 +19,7 @@
 # Usage:
 #   compose-updater-manifest.sh \
 #     --sigs-dir DIR --version X.Y.Z --tag v0.2.0 --repo owner/name --out latest.json \
-#     [--notes TEXT] [--arch darwin-arm64|darwin-x64] [--require-payload NAME]...
+#     [--notes TEXT] [--arch darwin-arm64|darwin-x64|darwin-universal] [--require-payload NAME]...
 
 set -euo pipefail
 
@@ -49,7 +49,7 @@ usage() {
   cat >&2 <<'USAGE'
 usage: compose-updater-manifest.sh --sigs-dir DIR --version X.Y.Z --tag TAG \
                                    --repo owner/name --out FILE \
-                                   [--notes TEXT] [--arch darwin-arm64|darwin-x64]
+                                   [--notes TEXT] [--arch darwin-arm64|darwin-x64|darwin-universal]
                                    [--require-payload PAYLOAD_NAME]...
 USAGE
 }
@@ -226,12 +226,16 @@ if [[ ! -d "$sigs_dir" ]]; then
 fi
 
 case "$arch" in
-  "" | darwin-arm64 | darwin-x64) ;;
+  "" | darwin-arm64 | darwin-x64 | darwin-universal) ;;
   # The flag values are rustup-target-flavoured SELECTORS; the manifest keys they
   # map to are the updater's own `{os}-{arch}` spelling (aarch64 / x86_64), which
-  # is what a client looks up.
-  darwin-aarch64 | darwin-x86_64) fail "--arch takes darwin-arm64 / darwin-x64 (the manifest key $arch is derived from it, not chosen)" ;;
-  *) fail "--arch must be darwin-arm64 or darwin-x64 (got: $arch)" ;;
+  # is what a client looks up. There is no `darwin-universal` KEY for the same
+  # reason: `tauri-plugin-updater`'s `updater_arch()` is `cfg!(target_arch)` — the
+  # compile-time arch of the running process — so a fat binary asks for `aarch64`
+  # or `x86_64` and a `darwin-universal` key would be unreachable. Universal is
+  # therefore a property of the PAYLOAD, and it fans out to both keys.
+  darwin-aarch64 | darwin-x86_64) fail "--arch takes darwin-arm64 / darwin-x64 / darwin-universal (the manifest key $arch is derived from it, not chosen)" ;;
+  *) fail "--arch must be darwin-arm64, darwin-x64 or darwin-universal (got: $arch)" ;;
 esac
 
 shopt -s nullglob
@@ -353,6 +357,11 @@ appimage_bare_sig="" appimage_bare_payload=""
 deb_sig="" deb_payload=""
 rpm_sig="" rpm_payload=""
 darwin_sig="" darwin_payload=""
+# Set to `yes` only when the darwin payload's own asset name declares it a fat
+# binary (`_universal.app.tar.gz`). It is what decides whether the darwin slot
+# emits one key or two, and it is read from the NAME rather than from `--arch`
+# alone so the two can be cross-checked against each other above.
+darwin_universal=no
 
 claim() {
   local slot="$1" sig="$2"
@@ -435,9 +444,27 @@ for sig_path in "${sig_paths[@]}"; do
       # different bytes under one name. The script refuses to guess which one
       # --arch means: without it, a darwin sig is unrecognized.
       if [[ -z "$arch" ]]; then
-        fail "$sig_name is a darwin updater payload and needs --arch darwin-arm64 or darwin-x64 to say which key it belongs to — guessing would silently serve one Apple silicon build to every Mac"
+        fail "$sig_name is a darwin updater payload and needs --arch darwin-arm64, darwin-x64 or darwin-universal to say which key it belongs to — guessing would silently serve one Apple silicon build to every Mac"
+      fi
+      # The asset name IS the only evidence of arch that a signatures-only
+      # `--sigs-dir` can hold: `tauri-action` names the uploaded macOS payload
+      # `{product}_{version}_{arch}.app.tar.gz` with arch from its own table
+      # (`universal` / `aarch64` / `x64`), so `_universal` in the name is the CLI
+      # and the action agreeing that these bytes are fat. Both directions are
+      # refused, because both fail on the device and neither is visible in CI:
+      # a universal payload narrowed to one arch leaves the OTHER arch with no key
+      # and no update ever, and a single-arch payload published as universal
+      # downloads, verifies, and then cannot run.
+      payload_is_universal=no
+      [[ "$payload" == *_universal.app.tar.gz ]] && payload_is_universal=yes
+      if [[ "$payload_is_universal" == yes && "$arch" != darwin-universal ]]; then
+        fail "$sig_name is a UNIVERSAL darwin payload and --arch says $arch — that would publish one key and leave every Mac of the other arch with no updater entry at all; pass --arch darwin-universal so the one signature serves both darwin-aarch64 and darwin-x86_64"
+      fi
+      if [[ "$payload_is_universal" != yes && "$arch" == darwin-universal ]]; then
+        fail "$sig_name is a single-arch darwin payload but --arch darwin-universal claims it runs on both — publishing it under both keys hands every Mac of the other arch a binary that downloads, verifies, and cannot run; compose it with the --arch that matches its name"
       fi
       claim darwin_sig "$sig_name"; darwin_payload="$payload"
+      [[ "$payload_is_universal" == yes ]] && darwin_universal=yes
       ;;
     *)
       # Fail-loud, by name: an unrecognized .sig means a real platform would be
@@ -564,11 +591,23 @@ if [[ -n "$appimage_targz_sig$appimage_bare_sig$deb_sig$rpm_sig" ]]; then
 fi
 
 if [[ -n "$darwin_sig" ]]; then
-  case "$arch" in
-    darwin-arm64) darwin_key="darwin-aarch64" ;;
-    darwin-x64) darwin_key="darwin-x86_64" ;;
-  esac
-  add_key "$darwin_key" "$darwin_payload" "$darwin_sig"
+  # A fat binary satisfies both archs, and the client asks for `aarch64` or
+  # `x86_64` — never `universal` — so both keys name the SAME payload and the SAME
+  # signature. Two keys from one `.sig` is not the double-claim `claim()` refuses:
+  # that guard is about two payloads competing for one slot, and here there is one
+  # payload honestly covering two archs.
+  if [[ "$darwin_universal" == yes ]]; then
+    add_key "darwin-aarch64" "$darwin_payload" "$darwin_sig"
+    add_key "darwin-x86_64" "$darwin_payload" "$darwin_sig"
+    printf 'darwin: %s is a universal payload; one signature serves darwin-aarch64 and darwin-x86_64\n' \
+      "$darwin_payload" >&2
+  else
+    case "$arch" in
+      darwin-arm64) darwin_key="darwin-aarch64" ;;
+      darwin-x64) darwin_key="darwin-x86_64" ;;
+    esac
+    add_key "$darwin_key" "$darwin_payload" "$darwin_sig"
+  fi
 fi
 
 # The orphan rule's allow-list is exactly ONE case: when the

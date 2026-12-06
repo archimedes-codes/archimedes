@@ -19,6 +19,8 @@ pub mod commands;
 // place the crate's seams are named.
 pub use commands::key_focus::ProductionWorkerFactory;
 pub mod config;
+pub mod linux_env;
+pub mod mail;
 pub mod navigation_guard;
 pub mod open;
 pub use agent::skills;
@@ -65,6 +67,17 @@ pub type RefresherFactory<R> =
 pub type RetentionFactory =
     fn(&agent::retention::RetentionDeps) -> Option<agent::retention::RetentionLoop>;
 
+/// The Mail background workers' start seam (outbox delivery + per-account SSE/poll sync).
+/// `None` in test-facing entries (`setup_dirs_with_factory`) so tests never inherit
+/// background network loops; `Some(...)` in production (`setup_dirs_with_factory_refresher`).
+pub type MailSyncFactory = fn(Arc<mail::MailService>);
+
+fn production_mail_sync_factory(service: Arc<mail::MailService>) {
+    let handle = tokio::runtime::Handle::try_current()
+        .unwrap_or_else(|_| tauri::async_runtime::handle().inner().clone());
+    mail::sync::start_background_workers(service, handle);
+}
+
 /// The `setup_dirs` seam (the `test_support` pattern — the injectable
 /// `WorkerFactory`): `None` = the production factory (`current_exe()`);
 /// `Some(factory)` = the test factory (the `fake_worker` fixture — the
@@ -94,13 +107,14 @@ pub fn setup_dirs_with_factory_refresher<R: tauri::Runtime>(
     app_data_dir: PathBuf,
     worker_factory: Option<Arc<dyn WorkerFactory>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    init_dir_deps(
+    init_dir_deps_with_mail(
         app,
         config_dir,
         app_data_dir,
         worker_factory,
         Some(provider_auth::production_refresher_factory),
         Some(agent::retention::production_retention_factory),
+        Some(production_mail_sync_factory),
     )
 }
 
@@ -120,6 +134,26 @@ fn init_dir_deps<R: tauri::Runtime>(
     refresher_factory: Option<RefresherFactory<R>>,
     retention_factory: Option<RetentionFactory>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    init_dir_deps_with_mail(
+        app,
+        config_dir,
+        app_data_dir,
+        worker_factory,
+        refresher_factory,
+        retention_factory,
+        None,
+    )
+}
+
+fn init_dir_deps_with_mail<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    config_dir: PathBuf,
+    app_data_dir: PathBuf,
+    worker_factory: Option<Arc<dyn WorkerFactory>>,
+    refresher_factory: Option<RefresherFactory<R>>,
+    retention_factory: Option<RetentionFactory>,
+    mail_sync_factory: Option<MailSyncFactory>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // The persistence database lives in the app data directory.
     let db = Arc::new(
         Db::open(&app_data_dir.join("archimedes.db"))
@@ -138,6 +172,13 @@ fn init_dir_deps<R: tauri::Runtime>(
     // is unsized, so the coercion is spelled as an annotated binding.)
     let sink: Arc<dyn EventSink> = Arc::new(commands::sessions::TauriSink(app.handle().clone()));
     app.manage(sink.clone());
+
+    let mail_service = Arc::new(
+        mail::MailService::open(&app_data_dir, sink.clone())
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?
+            .with_archimedes_db(db.clone()),
+    );
+    app.manage(mail_service.clone());
 
     // (#155, Task 3) The batching decorator, installed at the ONE production
     // seam the per-frame store writes flow through. `persister` holds it as
@@ -168,7 +209,13 @@ fn init_dir_deps<R: tauri::Runtime>(
             // half-logs). A separate field from `crash_log_dir` on purpose — the
             // two share a VALUE, not a MEANING.
             .with_diagnostics_dir(app_data_dir.clone())
+            // The Chat tenant's workspace parent (ADR 0135): the SAME
+            // `app_data_dir` again — `chat-workspace/` is joined onto it by
+            // `agent/session/chat_workspace.rs`. This is a third USE of the one
+            // value `setup()` resolved, never a second `dirs::data_dir()` call.
+            .with_chat_workspace(app_data_dir.clone())
             .with_subagent_manager(Arc::new(SubagentSessionManager::new()))
+            .with_mail_service(mail_service.clone())
             .with_dead_bound_secs(
                 crate::config::load_settings(&config_dir).subagent_dead_bound_secs,
             );
@@ -250,6 +297,7 @@ fn init_dir_deps<R: tauri::Runtime>(
     // vanish (ADR 0103, superseding the per-alert retention ADR 0038 measured) —
     // and macOS/Windows go through the plugin.
     let deliver = attention::delivery::production(app.handle());
+    mail_service.set_notification_delivery(deliver.clone());
     app.manage(std::sync::Arc::new(attention::AttentionTimer::new(
         focus, deliver,
     )));
@@ -337,6 +385,9 @@ fn init_dir_deps<R: tauri::Runtime>(
         }
     }
     app.manage(retention_slot);
+    if let Some(factory) = mail_sync_factory {
+        factory(mail_service);
+    }
     Ok(())
 }
 
@@ -376,6 +427,11 @@ pub fn run_worker() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Linux compatibility env vars (Settings → General). GTK / WebKitGTK read them
+    // once during `Builder::build`, so they are exported FIRST, while still
+    // single-threaded. See `linux_env` for the precedence rules.
+    #[cfg(target_os = "linux")]
+    linux_env::apply_saved();
     // The Supervisor's crash hook (ADR 0025 Task 6 — the Task-2 shared
     // hook, tag `"supervisor"`): a Supervisor panic STILL kills the app
     // (it IS the app — the `release` profile's `panic = "unwind"` only
@@ -648,6 +704,20 @@ pub fn run() {
             // The Session→Task badge read (spec D3). Takes `Arc<Db>` alone — no
             // SessionManager, no sink: it is one app-wide SELECT and nothing else.
             commands::tasks::task_numbers,
+            commands::task_assistant::task_assistant_start_session,
+            commands::task_assistant::task_assistant_resume_session,
+            commands::task_assistant::task_assistant_list_sessions,
+            // (ADR 0135) The third narrowed session tenant: the Chat Client Mode's
+            // own two session commands plus its marker-row list. Same managed
+            // `Arc<dyn EventSink>` + `Arc<SessionManager>` pair as the Task
+            // Assistant above (`start_chat_session` takes NO path — the tenant owns
+            // its cwd), and `chat_list_sessions` takes `Arc<Db>` alone. All three
+            // land in THIS commit together with their `src/lib/tauri/commands/
+            // chat.ts` wrappers, because `scripts/check-commands.sh` reddens either
+            // half alone.
+            commands::chat::chat_start_session,
+            commands::chat::chat_resume_session,
+            commands::chat::chat_list_sessions,
             commands::skills::list_skills,
             commands::skill_remotes::list_skill_remotes,
             commands::skill_remotes::install_skill_remote,
@@ -659,12 +729,50 @@ pub fn run() {
             commands::files::list_completion_entries,
             commands::attention::attention_arm,
             commands::attention::attention_disarm,
+            commands::attention::play_alert_sound,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
             commands::update::check_update,
             commands::update::install_update,
             commands::update::relaunch_app,
+            commands::mail::accounts::mail_list_accounts,
+            commands::mail::accounts::mail_list_identities,
+            commands::mail::accounts::mail_connect_fastmail_oauth,
+            commands::mail::accounts::mail_connect_api_token,
+            commands::mail::accounts::mail_disconnect_account,
+            commands::mail::accounts::mail_sync_now,
+            commands::mail::accounts::mail_get_settings,
+            commands::mail::accounts::mail_save_settings,
+            commands::mail::messages::mail_list_mailboxes,
+            commands::mail::messages::mail_list_threads,
+            commands::mail::messages::mail_get_thread,
+            commands::mail::messages::mail_search,
+            commands::mail::messages::mail_mutate_messages,
+            commands::mail::messages::mail_save_draft,
+            commands::mail::messages::mail_delete_draft,
+            commands::mail::messages::mail_queue_send,
+            commands::mail::messages::mail_get_draft,
+            commands::mail::messages::mail_cancel_send,
+            commands::mail::messages::mail_list_outbox,
+            commands::mail::messages::mail_download_attachment,
+            commands::mail::ai::mail_start_session,
+            commands::mail::ai::mail_resume_session,
+            commands::mail::ai::mail_list_sessions,
+            commands::mail::ai::mail_summarize_thread,
+            commands::mail::ai::mail_translate_message,
+            commands::mail::ai::mail_check_phishing,
+            commands::mail::ai::mail_quick_draft_reply,
+            commands::mail::links::mail_list_space_links,
+            commands::mail::links::mail_link_thread_to_space,
+            commands::mail::links::mail_set_space_link_state,
+            commands::mail::links::mail_list_space_rules,
+            commands::mail::links::mail_save_space_rule,
+            commands::mail::links::mail_delete_space_rule,
+            commands::mail::links::mail_links_for_space,
+            commands::mail::links::mail_links_for_task,
+            commands::mail::links::mail_open_space_session,
+            commands::mail::links::mail_create_task_in_space,
         ])
         .setup(|app| {
             // The on-disk dirs are named `archimedes` (NOT the bundle
@@ -802,6 +910,7 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
         // flush at quit loses rows, which is the one outcome this module was
         // built to avoid, so it says so rather than returning silently.
         flush_batched(handle, "exit");
+        shutdown_mail(handle);
         if let Some(wm) = handle.try_state::<Arc<WorkerManager>>() {
             let wm = wm.inner().clone();
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -839,6 +948,34 @@ pub(crate) fn flush_batched<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, whe
         debuglog::log(&format!(
             "batching flush ({where_}) FAILED — buffered rows this interval are lost: {e}"
         ));
+    }
+}
+
+/// Cancels and drains Mail background sync/outbox workers via managed state.
+/// Shared by `RunEvent::Exit` and `commands::update`'s relaunch teardown because
+/// both terminate via `std::process::exit` (skipping `Drop`).
+pub(crate) fn shutdown_mail<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+    let Some(mail) = handle.try_state::<Arc<mail::MailService>>() else {
+        return;
+    };
+    shutdown_mail_service(mail.inner().clone());
+}
+
+/// Runs [`mail::MailService::shutdown`] synchronously whether or not the caller
+/// is already inside an active Tokio runtime (spawning a dedicated OS thread in
+/// the nested-runtime case so `Runtime::block_on` never panics).
+pub(crate) fn shutdown_mail_service(mail: Arc<mail::MailService>) {
+    let run = move || match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt.block_on(mail.shutdown()),
+        Err(e) => debuglog::log(&format!("mail shutdown: no runtime to drain workers: {e}")),
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let _ = std::thread::spawn(run).join();
+    } else {
+        run();
     }
 }
 
@@ -1198,5 +1335,41 @@ mod tests {
              is missing from the {} bytes after `{anchor}`",
             statement.len(),
         );
+    }
+
+    struct NoopEventSink;
+    impl crate::agent::EventSink for NoopEventSink {
+        fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+    }
+
+    fn temp_mail_service() -> (tempfile::TempDir, std::sync::Arc<crate::mail::MailService>) {
+        let dir = tempfile::TempDir::new().expect("tempdir for shutdown_mail test");
+        let svc = std::sync::Arc::new(
+            crate::mail::MailService::open(dir.path(), std::sync::Arc::new(NoopEventSink))
+                .expect("MailService opens"),
+        );
+        (dir, svc)
+    }
+
+    #[tokio::test]
+    async fn shutdown_mail_service_works_inside_active_tokio_runtime() {
+        let (_dir, svc) = temp_mail_service();
+        let bg_handle = tauri::async_runtime::handle().inner().clone();
+        crate::mail::sync::start_background_workers(svc.clone(), bg_handle);
+        assert!(!svc.sync_cancel().is_cancelled());
+
+        super::shutdown_mail_service(svc.clone());
+
+        assert!(svc.sync_cancel().is_cancelled());
+    }
+
+    #[test]
+    fn shutdown_mail_service_works_outside_tokio_runtime() {
+        let (_dir, svc) = temp_mail_service();
+        assert!(!svc.sync_cancel().is_cancelled());
+
+        super::shutdown_mail_service(svc.clone());
+
+        assert!(svc.sync_cancel().is_cancelled());
     }
 }

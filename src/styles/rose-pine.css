@@ -461,7 +461,7 @@
   --color-inspector: var(--color-chat); /* the right-hand pane: one plane with the transcript */
   --color-composer: #fffaf3; /* the composer island — a raised plane, as `surface` says */
   --color-brand: #907aa9; /* iris: the spec's link/hint accent, and the focus ring (4.02 as a boundary) */
-  --color-accent: #f4ede8; /* highlightLow, the pale hover-ish step (default light's analogue) */
+  --color-accent: #d7827e; /* rose: dawn's own rose, and main's --color-accent — the one accent ROLE both readings share. Was #f4ede8 = highlightLow, a BACKGROUND role ("cursor line") painted as text; it was also this block's own --color-chat, so the label rendered invisible on the plane it sits on. Shares its hex with --color-terminal-cyan here exactly as .theme-rose-pine-dark already shares #ebbcba between --color-accent and --color-terminal-cyan; the ANSI table reuses the scheme's syntax hues by construction and no terminal token paints UI. */
   --color-find-highlight: color-mix(in oklab, #ea9d34 30%, transparent);
   --color-find-highlight-active: #ea9d34; /* gold */
   /* DEPARTURE 2, and the reason is a measurement: the role table says borders take

@@ -11,7 +11,9 @@ import {
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { alertSoundUrl, playAlertCue } from "@/lib/alertSound";
 import { SettingsDataRow, SettingsGroupCard, SettingsRow } from "./primitives";
+import LinuxCompatCard from "./LinuxCompatCard";
 
 /** The General section's props (every piece of state stays in `SettingsPage`). */
 interface GeneralSectionProps {
@@ -25,6 +27,9 @@ interface GeneralSectionProps {
   onToggleTool: (name: string) => void;
   /** Re-trigger the guided onboarding flow from Step 1. */
   onRunOnboarding?: () => void;
+  /** The OS (`getAppInfo().platform`); the Linux compatibility card renders only
+   *  on `"linux"`. `null`/absent until known = not offered. */
+  platform?: string | null;
 }
 
 /**
@@ -37,6 +42,17 @@ interface GeneralSectionProps {
  */
 const ATTENTION_DELAYS: number[] = [5, 15, 30, 60];
 
+/** The dropdown's options, in display order. Deliberately NOT a union type: a hand-edited
+ *  `settings.json` is a real producer and there is no clamping layer, so an id outside this list
+ *  must still render as stored (see the `SelectValue` children, and `ATTENTION_DELAYS` above). */
+const ALERT_SOUNDS: { value: string; label: string }[] = [
+  { value: "system", label: "System default" },
+  { value: "none", label: "None" },
+  { value: "pop", label: "Message pop" },
+  { value: "chime", label: "Chime" },
+  { value: "alert", label: "Alert" },
+];
+
 /** The General section: the MCP mention toggle / session naming / attention alerts / tools. */
 export default function GeneralSection({
   settings,
@@ -45,6 +61,7 @@ export default function GeneralSection({
   onSave,
   onToggleTool,
   onRunOnboarding,
+  platform,
 }: GeneralSectionProps): ReactElement | null {
   if (settings === null) return null;
   return (
@@ -171,6 +188,74 @@ export default function GeneralSection({
           </Select>
         }
       />
+      {/* The alert's AUDIBLE cue (ADR 0133). The app plays the clip itself, and
+          the copy says so: the notification server was deliberately told to be
+          quiet, because an Attention alert can only fire while this window is
+          UNFOCUSED — the user is looking elsewhere, so a silent banner is
+          invisible by construction and the sound is the whole point of the event.
+          The preview plays the SAME `/sounds/<id>.mp3` file an alert plays, which
+          is why the row can honestly promise "the preview is the sound you will
+          hear": both go through `lib/alertSound.ts`'s one preset map.
+
+          `system` is the one option this app cannot honour — it means the
+          notification server's own sound, which the app suppressed — so it
+          previews nothing, and the button says `No sound to preview` rather than
+          looking dead. `none` is an explicit silence and previews nothing for the
+          same structural reason: `alertSoundUrl` has no entry for it. */}
+      <SettingsRow
+        label="Alert sound"
+        description="The sound the app plays when an alert arrives, for the times you are not looking at this window. The app plays it itself rather than the system notification, so the cue arrives even when notifications are silent. Play preview plays the same file an alert plays."
+        control={
+          <div className="flex items-center gap-2">
+            <Select
+              value={settings.attentionAlertSound}
+              onValueChange={(value) => {
+                onSave({ attentionAlertSound: value });
+                // The pick is HEARD at the moment it is made. Fire-and-forget:
+                // a cue never blocks, and an id the map has no clip for plays
+                // nothing without throwing (`playAlertCue` swallows it).
+                playAlertCue(value);
+              }}
+            >
+              <SelectTrigger aria-label="Alert sound" className="w-48">
+                <SelectValue>
+                  {/* The no-clamping rule, copied from the delay row above: a
+                      hand-edited `settings.json` can hold an id this list never
+                      heard of, and Radix would render the PLACEHOLDER for a value
+                      with no matching item. Name the stored value instead — the
+                      document stays untouched either way, and `lib/alertSound.ts`
+                      is the only place that decides silence. */}
+                  {ALERT_SOUNDS.some(
+                    (s) => s.value === settings.attentionAlertSound,
+                  )
+                    ? undefined
+                    : settings.attentionAlertSound}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {ALERT_SOUNDS.map((sound) => (
+                  <SelectItem key={sound.value} value={sound.value}>
+                    {sound.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => playAlertCue(settings.attentionAlertSound)}
+              // The one rule this button reads is the SAME lookup the cue player
+              // uses, so "there is nothing to preview" can never disagree with
+              // "pressing it does nothing".
+              disabled={alertSoundUrl(settings.attentionAlertSound) === undefined}
+            >
+              {alertSoundUrl(settings.attentionAlertSound) === undefined
+                ? "No sound to preview"
+                : "Play preview"}
+            </Button>
+          </div>
+        }
+      />
       {/* The enabled-tools list (the tool filter — `[]` = all tools: "none
           checked" is a valid, meaningful state, it means all).
           AS OF ADR 0102 / issue #183 D2 this list is the COMPOSED set: the
@@ -219,6 +304,9 @@ export default function GeneralSection({
         )}
       </SettingsDataRow>
     </SettingsGroupCard>
+    {platform === "linux" && (
+      <LinuxCompatCard settings={settings} onSave={onSave} />
+    )}
     {onRunOnboarding && (
       <SettingsGroupCard>
         <SettingsRow

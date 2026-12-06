@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
-import SpacesList from "./SpacesList";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import ModeSwitcher from "./ModeSwitcher";
 import { resetUpdateStore, runCheck } from "@/lib/updateStore";
 import { checkUpdate } from "@/lib/update";
 
@@ -14,31 +14,26 @@ vi.mock("@/lib/update", () => ({
   listenUpdateProgress: vi.fn(),
 }));
 
-// The pane's mount-time reads. Each resolves to the value the pane already
-// degrades to, so it renders without a real `invoke` (which rejects in jsdom).
-// The settings fixture is reached through a DYNAMIC import inside the factory,
-// the route `SpacesList.test.tsx` uses: a top-level import is hoisted past the
-// `vi.mock` call and the factory would read it before it exists.
-vi.mock("../lib/tauri", async () => {
-  const actual = await vi.importActual<Record<string, unknown>>("../lib/tauri");
-  const { makeSettings } = await import("../test/fixtures/settings");
-  return {
-    ...actual,
-    getSettings: vi.fn().mockResolvedValue(makeSettings()),
-    listModels: vi.fn().mockResolvedValue([]),
-    listTools: vi.fn().mockResolvedValue([]),
-    listSkills: vi.fn().mockResolvedValue([]),
-    listSessions: vi.fn().mockResolvedValue([]),
-    listSpaces: vi.fn().mockResolvedValue([]),
-    listAgentDefinitionReports: vi.fn().mockResolvedValue([]),
-    saveSettings: vi.fn().mockResolvedValue(undefined),
-  };
-});
-
 const mockedCheck = vi.mocked(checkUpdate);
 
-/** The Settings door, by its accessible name (`Settings` — the label is the name). */
-const settingsDoor = (): HTMLElement => screen.getByRole("button", { name: /Settings/ });
+const renderSwitcher = () =>
+  render(
+    <ModeSwitcher
+      mode="spaces"
+      currentView="workspace"
+      primaryMode="spaces"
+      mailEnabled
+      chatEnabled
+      onSelectSpaces={vi.fn()}
+      onSelectMail={vi.fn()}
+      onSelectChat={vi.fn()}
+      onToggleSettings={vi.fn()}
+    />,
+  );
+
+/** The Settings door, by its accessible name (`aria-label="Settings"`). */
+const settingsDoor = (): HTMLElement =>
+  screen.getByRole("button", { name: "Settings" });
 
 beforeEach(() => {
   resetUpdateStore();
@@ -50,9 +45,9 @@ afterEach(() => {
   cleanup();
 });
 
-describe("SpacesList — the Settings door carries the update dot (ADR 0121)", () => {
+describe("ModeSwitcher — the Settings door carries the update dot (ADR 0121)", () => {
   it("renders no update dot while nothing is on offer", async () => {
-    render(<SpacesList />);
+    renderSwitcher();
     await act(async () => {});
     expect(screen.queryByRole("img", { name: "Update available" })).toBeNull();
   });
@@ -64,7 +59,7 @@ describe("SpacesList — the Settings door carries the update dot (ADR 0121)", (
       notes: null,
       date: null,
     });
-    render(<SpacesList />);
+    renderSwitcher();
     await act(async () => {
       await runCheck({ silent: true });
     });
@@ -73,7 +68,7 @@ describe("SpacesList — the Settings door carries the update dot (ADR 0121)", (
     // stays `Settings`, and the dot is found through the door it belongs to.
     const door = dot.closest("button");
     expect(door).toBeTruthy();
-    expect(within(door as HTMLElement).getByText("Settings")).toBeTruthy();
+    expect(door?.getAttribute("aria-label")).toBe("Settings");
   });
 
   it("uses the plan's markup: a relative icon wrapper holding the icon and the dot", async () => {
@@ -83,7 +78,7 @@ describe("SpacesList — the Settings door carries the update dot (ADR 0121)", (
       notes: null,
       date: null,
     });
-    render(<SpacesList />);
+    renderSwitcher();
     await act(async () => {
       await runCheck({ silent: true });
     });
@@ -103,12 +98,12 @@ describe("SpacesList — the Settings door carries the update dot (ADR 0121)", (
       notes: null,
       date: null,
     });
-    render(<SpacesList />);
+    renderSwitcher();
     await act(async () => {
       await runCheck({ silent: true });
     });
     expect(screen.getByRole("img", { name: "Update available" })).toBeTruthy();
-    expect(settingsDoor().textContent).toContain("Settings");
+    expect(settingsDoor().getAttribute("aria-label")).toBe("Settings");
   });
 
   it("clears the dot when an up-to-date answer replaces the offer", async () => {
@@ -118,7 +113,7 @@ describe("SpacesList — the Settings door carries the update dot (ADR 0121)", (
       notes: null,
       date: null,
     });
-    render(<SpacesList />);
+    renderSwitcher();
     await act(async () => {
       await runCheck({ silent: false });
     });

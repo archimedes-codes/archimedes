@@ -80,6 +80,10 @@ mod advise_outcome;
 mod archive;
 mod auto_guards;
 mod board;
+// The Chat tenant's marker table is its own production sibling
+// (`db/chat_sessions.rs`), so it gets its own same-named child (ADR 0113's mirror
+// rule names the file, not the verb).
+mod chat_sessions;
 // The forward-reachability BFS (D8/D15) has its own child because its production
 // sibling is its own file — the mirror rule names the file, not the verb.
 mod edges;
@@ -103,5 +107,11 @@ mod spaces;
 // why they carry subject names and not the production file's name.
 mod stage_lifecycle;
 mod stage_setters;
+mod task_assistant;
 mod tasks;
+// The generic narrowed-tenant exclusion is its own production sibling
+// (`db/tenant_filter.rs`), so it gets its own same-named child. Its filters are
+// hand-built in the child — the mechanism names no tenant, so it needs no engine
+// to test.
+mod tenant_filter;
 mod workflow_runs;

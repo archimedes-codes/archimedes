@@ -870,6 +870,23 @@ export interface SessionsState {
   stalled: Record<string, { at: number; crashLog: string | null } | undefined>;
   /** Mark a session stalled (the `session-stalled` event — the `StalledPayload` shape: `sessionId` + `at` + `crashLog`). */
   markStalled: (sessionId: string, at: number, crashLog: string | null) => void;
+  /** Clear the stalled flag for one session — the counterpart of `markStalled`.
+   *
+   *  `resumeSession` below clears it as part of its own multi-field `set`, so
+   *  this exists for the callers that resume through a DIFFERENT command and
+   *  still need the flag to stop claiming a dead Worker. The narrowed tenants are
+   *  those callers: a Mail or Chat resume re-spawns the Worker through its own
+   *  tenant command, so nothing else ever clears the flag, and a stale `stalled`
+   *  entry then mis-drives any liveness test built on it. `store/chat.ts` uses it
+   *  exactly that way — its attached-chat registry treats `stalled` as "this
+   *  Worker is gone, resume it again", and that rule is only sound if the resume
+   *  that fixed the stall also clears it.
+   *
+   *  Deliberately does NOT touch `compacting`: `markStalled` clears it because a
+   *  crashed Worker never emits the closing `compaction_update`, and a resume
+   *  starts a fresh Worker whose compaction state is not yet known — clearing it
+   *  twice would be a second, unrelated claim. */
+  clearStalled: (sessionId: string) => void;
 
   addSession: (info: SessionInfo) => void;
   /**
@@ -1412,6 +1429,9 @@ export const useSessions = create<SessionsState>((set, get) => ({
       // on a session that can no longer compact.
       compacting: { ...state.compacting, [sessionId]: undefined },
     })),
+
+  clearStalled: (sessionId) =>
+    set((state) => ({ stalled: { ...state.stalled, [sessionId]: undefined } })),
 
   addSession: (info) =>
     set((state) => ({
@@ -2660,12 +2680,16 @@ export const useSessions = create<SessionsState>((set, get) => ({
     // `sessions.ready` at turn start (Task 4), so by the time this line runs the
     // column that carries the claim is already `0` and the next board read will say
     // so. What is here is the RENDER half, and it exists because of one scheduling
-    // fact: `useTaskBoardAutoRefresh` re-reads the board only on `inTurn`'s FALLING
-    // edge. Nothing repaints during a turn, so a bell left in the slot would be worn
-    // for the whole of the turn that disproves it — and `cardMarkOf` ranks `ready`
-    // ABOVE `running`, which is exactly the "running but ready" card the owner
-    // rejected on a real board. This call bridges the gap between the column being
-    // cleared and the board being read again.
+    // fact: `useTaskBoardAutoRefresh` re-reads the board on the FALLING edge of the
+    // in-turn COUNT and on the board-write tick — so a turn that runs without settling
+    // a turn or running a board verb repaints nothing, and a bell left in the slot
+    // would be worn for the whole of the turn that disproves it. (What the card WEARS
+    // during that turn is the rollup's question, not this one's: `cardMarkOf` tests
+    // `running` BEFORE `ready` — `sessionStatusRollup.ts` returns `running` and never
+    // reaches the `ready` test — so a card whose rollup is running shows the dot, and
+    // the stale bell shows again the moment the rollup stops being running, which is
+    // exactly the "running but ready" pair the owner rejected.) This call bridges the
+    // gap between the column being cleared and the board being read again.
     //
     // Why the mark is an explicit slot and not a derivation: `ready && !inTurn` makes
     // it vanish for the duration of a turn and REAPPEAR when the turn settles, which

@@ -265,6 +265,11 @@ const TAURI_PUBLIC_API = [
   // `AccessRule`/`AccessDirection` precedent); its wrapper
   // `listenAttentionAlertClicked` DOES, among the `listen*` entries below.
   "AttentionAlertClickedPayload",
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` payload — the
+  // logical preset id Rust hands the renderer. TYPE-ONLY: it vanishes at
+  // runtime, so `TAURI_RUNTIME_API` does NOT gain it; its wrapper
+  // `listenAttentionAlertSound` DOES, among the `listen*` entries below.
+  "AttentionAlertSoundPayload",
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes, added ON
   // PURPOSE per the header above. TYPE-ONLY — they vanish at runtime, so
   // `TAURI_RUNTIME_API` does NOT gain them (the `AccessRule`/`AccessDirection`
@@ -314,8 +319,24 @@ const TAURI_PUBLIC_API = [
   "ChainStop",
   "attentionArm",
   "attentionDisarm",
+  "LinuxSettings",
+  "playAlertSound",
   "authMcpServer",
   "cancelSession",
+  // (ADR 0135) The Chat Client Mode — the third narrowed session tenant. The three
+  // command wrappers are RUNTIME values and enter BOTH lists; the one TYPE name they
+  // traffic in, `ChatSessionRecord`, is TYPE-ONLY and lives HERE alone (the
+  // `AccessRule`/`AccessDirection` precedent, and the `TaskAssistantSessionRecord`
+  // whose shape it mirrors). They land in the SAME commit as their
+  // `generate_handler!` entries and their `src/lib/tauri.ts` re-export lines, because
+  // `scripts/check-commands.sh` reddens a registration with no wrapper and a wrapper
+  // with no registration — and it has no allowlist arm in either direction.
+  "ChatFilePolicy",
+  "ChatSessionRecord",
+  "ChatSettings",
+  "chatStartSession",
+  "chatResumeSession",
+  "chatListSessions",
   "CloseReasonStr",
   "closeSession",
   "compactSession",
@@ -399,6 +420,11 @@ const TAURI_PUBLIC_API = [
   // traffics in, `AttentionAlertClickedPayload`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
   "listenAttentionAlertClicked",
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` listener — a
+  // RUNTIME value (a function), so it enters BOTH lists; the payload type it
+  // traffics in, `AttentionAlertSoundPayload`, is TYPE-ONLY and lives in
+  // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
+  "listenAttentionAlertSound",
   "listenInteractiveEvent",
   "listenInteractiveRequest",
   "listenInteractiveRequestClose",
@@ -551,12 +577,16 @@ const TAURI_PUBLIC_API = [
   // leaves through this barrel.
   "TaskNumberRow",
   "TaskBadge",
+  "TaskAssistantSessionRecord",
   "TeamDto",
   "testMcpServer",
   "testSearchProvider",
   // (spec D3/D9/D12) The app-wide **Task badge** read — a RUNTIME value, so it is
   // here AND in `TAURI_RUNTIME_API` (the `writeArtifact`/`getArtifact` precedent).
   "taskNumbers",
+  "taskAssistantStartSession",
+  "taskAssistantResumeSession",
+  "taskAssistantListSessions",
   // (issue #180 D1, spec §1, ADR 0100) The artifact WRITE wrapper — a RUNTIME
   // value (the two TYPE names it traffics in, `Artifact`/`ArtifactMeta`, are
   // declared above and stay out of the runtime list).
@@ -596,6 +626,95 @@ const TAURI_PUBLIC_API = [
   // Rust `Serialize` type it mirrors rather than as `WorkflowRunRowDto`, on the
   // `SpaceRow` rule the board block states.
   "WorkflowRunRow",
+  // Mail Mode Phase 1 wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  "ProviderKind",
+  "AuthKind",
+  "AccountSyncStatus",
+  "MailAccount",
+  "EmailAddress",
+  "MailIdentity",
+  "Mailbox",
+  "SmartCategory",
+  "AuthHeaderResult",
+  "MailAttachment",
+  "MailMessage",
+  "MailSpaceLinkState",
+  "MailSpaceLinkSource",
+  "MailSpaceLink",
+  "SpaceMailRule",
+  "MailThreadSummary",
+  "MailThreadDetail",
+  "DraftInput",
+  "SavedDraft",
+  "OutboxStatus",
+  "OutboxEntry",
+  "MailMutation",
+  "MailPreviewAction",
+  "MailSettings",
+  "DownloadedAttachment",
+  "MailSyncUpdatedPayload",
+  "MailAccountStatusPayload",
+  "MailOutboxUpdatedPayload",
+  "MailDraftReadyPayload",
+  // Mail Mode Phase 2 & 3 AI/Handoff wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
+  "MailSessionRecord",
+  "ThreadSummaryResult",
+  "TranslationResult",
+  "PhishingCheckResult",
+  "QuickDraftResult",
+  "OpenSpaceSessionResult",
+  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
+  "mailListAccounts",
+  "mailListIdentities",
+  "mailConnectFastmailOauth",
+  "mailConnectApiToken",
+  "mailDisconnectAccount",
+  "mailSyncNow",
+  "mailGetSettings",
+  "mailSaveSettings",
+  "mailListMailboxes",
+  "mailListThreads",
+  "mailGetThread",
+  "mailSearch",
+  "mailMutateMessages",
+  "mailSaveDraft",
+  // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
+  // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
+  // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
+  "mailDeleteDraft",
+  // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
+  // saved body before the composer is editable, because seeding from the outbox row
+  // alone opened an empty composer whose first autosave destroyed the real draft.
+  // RUNTIME value returning `DraftInput`, so it enters BOTH lists like every other
+  // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
+  // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
+  // move a pinned name.
+  "mailGetDraft",
+  "mailQueueSend",
+  "mailCancelSend",
+  "mailListOutbox",
+  "mailDownloadAttachment",
+  "mailStartSession",
+  "mailResumeSession",
+  "mailListSessions",
+  "mailSummarizeThread",
+  "mailTranslateMessage",
+  "mailCheckPhishing",
+  "mailQuickDraftReply",
+  "mailListSpaceLinks",
+  "mailLinkThreadToSpace",
+  "mailSetSpaceLinkState",
+  "mailListSpaceRules",
+  "mailSaveSpaceRule",
+  "mailDeleteSpaceRule",
+  "mailLinksForSpace",
+  "mailLinksForTask",
+  "mailOpenSpaceSession",
+  "mailCreateTaskInSpace",
+  "listenMailSyncUpdated",
+  "listenMailAccountStatus",
+  "listenMailOutboxUpdated",
+  "listenMailDraftReady",
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
@@ -608,8 +727,16 @@ const TAURI_PUBLIC_API = [
 const TAURI_RUNTIME_API = [
   "attentionArm",
   "attentionDisarm",
+  "playAlertSound",
   "authMcpServer",
   "cancelSession",
+  // (ADR 0135) The Chat Client Mode's three session wrappers — all three are RUNTIME
+  // values, so all three enter here alongside `TAURI_PUBLIC_API`, in the same commit
+  // as their `generate_handler!` entries (the gate reddens either half alone). The
+  // TYPE they answer with, `ChatSessionRecord`, stays in `TAURI_PUBLIC_API` alone.
+  "chatStartSession",
+  "chatResumeSession",
+  "chatListSessions",
   "closeSession",
   "compactSession",
   // (Task board, ADR 0090) The board wrappers. The SIX companion type names
@@ -657,6 +784,11 @@ const TAURI_RUNTIME_API = [
   // traffics in, `AttentionAlertClickedPayload`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
   "listenAttentionAlertClicked",
+  // (attention-alert cue, ADR 0133) The `attention-alert-sound` listener — a
+  // RUNTIME value (a function), so it enters BOTH lists; the payload type it
+  // traffics in, `AttentionAlertSoundPayload`, is TYPE-ONLY and lives in
+  // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
+  "listenAttentionAlertSound",
   "listenInteractiveEvent",
   "listenInteractiveRequest",
   "listenInteractiveRequestClose",
@@ -779,6 +911,9 @@ const TAURI_RUNTIME_API = [
   // (`TaskNumberRow`, `TaskBadge`) are in `TAURI_PUBLIC_API` ONLY, the
   // `Artifact`/`ArtifactMeta` precedent.
   "taskNumbers",
+  "taskAssistantStartSession",
+  "taskAssistantResumeSession",
+  "taskAssistantListSessions",
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact command wrappers.
   // Both are RUNTIME values, so both enter this list AND `TAURI_PUBLIC_API`; the
   // two TYPE names they traffic in (`Artifact`, `ArtifactMeta`) are in
@@ -786,6 +921,58 @@ const TAURI_RUNTIME_API = [
   // wrapper is a model-facing tool — D1 is the human surface (see
   // `commands::tasks::tests::artifacts::d1_ships_no_model_facing_artifact_verb`).
   "writeArtifact",
+  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
+  "mailListAccounts",
+  "mailListIdentities",
+  "mailConnectFastmailOauth",
+  "mailConnectApiToken",
+  "mailDisconnectAccount",
+  "mailSyncNow",
+  "mailGetSettings",
+  "mailSaveSettings",
+  "mailListMailboxes",
+  "mailListThreads",
+  "mailGetThread",
+  "mailSearch",
+  "mailMutateMessages",
+  "mailSaveDraft",
+  // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
+  // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
+  // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
+  "mailDeleteDraft",
+  // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
+  // saved body before the composer is editable, because seeding from the outbox row
+  // alone opened an empty composer whose first autosave destroyed the real draft.
+  // RUNTIME value returning `DraftInput`, so it enters BOTH lists like every other
+  // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
+  // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
+  // move a pinned name.
+  "mailGetDraft",
+  "mailQueueSend",
+  "mailCancelSend",
+  "mailListOutbox",
+  "mailDownloadAttachment",
+  "mailStartSession",
+  "mailResumeSession",
+  "mailListSessions",
+  "mailSummarizeThread",
+  "mailTranslateMessage",
+  "mailCheckPhishing",
+  "mailQuickDraftReply",
+  "mailListSpaceLinks",
+  "mailLinkThreadToSpace",
+  "mailSetSpaceLinkState",
+  "mailListSpaceRules",
+  "mailSaveSpaceRule",
+  "mailDeleteSpaceRule",
+  "mailLinksForSpace",
+  "mailLinksForTask",
+  "mailOpenSpaceSession",
+  "mailCreateTaskInSpace",
+  "listenMailSyncUpdated",
+  "listenMailAccountStatus",
+  "listenMailOutboxUpdated",
+  "listenMailDraftReady",
 ];
 
 describe("the scanner actually reads the tree", () => {
@@ -1230,12 +1417,174 @@ describe("the scanner actually reads the tree", () => {
     // 80 -> 81 for `components/onboarding/OnboardingFlow.test.tsx`.
     // 81 -> 82 for `components/settings/SkillsSection.test.tsx`.
     // 82 -> 83 for `components/SubagentWorkspace.test.tsx`.
-    expect(mockers).toHaveLength(83);
+    // 83 -> 83 (net 0): added `App.mail.test.tsx` (+1/+1) and dropped the unused
+    // barrel mock from `components/SpacesList.updateDot.test.tsx` (-1/-1) when the
+    // update dot moved onto `ModeSwitcher`.
+    // 83 -> 84 for `src/store/mail.test.ts` (+1/+1, spreads `vi.importActual`).
+    // 84 -> 85 for `src/components/mail/MailWorkspace.test.tsx` (+1/+1, spreads `vi.importActual`).
+    // 85 -> 86 for `src/store/mailAi.test.ts` (+1/+1, spreads `vi.importActual`).
+    // 86 -> 87 for `src/store/mailLinks.test.ts` (+1/+1, spreads `vi.importActual`).
+    // 87 -> 89 for `src/components/mail/MailComposer.test.tsx` and
+    // `src/components/mail/MailThreadList.test.tsx` (+2/+2, both spread
+    // `vi.importActual`). Both mount a real mail component over the real stores:
+    // the composer to hold a debounced `mailSaveDraft` open past its timer, the
+    // list to drive the paged `mailListThreads` fetch from a click. Neither adds
+    // a barrel IPC wrapper or a wire type, so both pinned API lists below are
+    // untouched. NO mocker is REMOVED.
+    // 89 -> 90 for `src/components/mail/MailReadingPane.test.tsx` (+1/+1, spreads
+    // `vi.importActual`): it mounts the reading pane to hold the Reply seed, which
+    // is an IPC-shaped payload assertion and cannot be made against the store
+    // alone. Unlike the two above, THIS commit does add a barrel IPC wrapper
+    // (`mailDeleteDraft`) and three wire types on `MailMessage`, so both pinned API
+    // lists below DO move — the wrapper is a RUNTIME value and enters both, and the
+    // three fields are members of an already-pinned interface rather than new names,
+    // so no TYPE name moves. NO mocker is REMOVED.
+    // 90 -> 91 for `src/components/mail/UndoSendToast.test.tsx` (+1/+1, spreads
+    // `vi.importActual`): the outbox toast had no test file at all — it was covered
+    // only through `MailWorkspace.test.tsx`, which is exactly why its
+    // `status === "queued"` filter could swallow a `failed` row unnoticed, since the
+    // workspace test only ever queues. It mounts the toast to render a `failed` and
+    // a `sending` entry, and it mocks the barrel because the toast's Retry reaches
+    // the wire through the store's `mailQueueSend`. It adds NO barrel IPC wrapper
+    // and NO wire type (`editDraft`, `draftSeedFromMessage` and
+    // `draftSeedFromOutboxEntry` are `store/mail` exports, not barrel ones, and
+    // `QueueSendParams` lives in the store too), so BOTH pinned API lists below are
+    // untouched. NO mocker is REMOVED.
+    // 91 -> 92 for `src/store/mailDraftRepair.test.ts` (+1/+1, spreads
+    // `vi.importActual`): a NEW store test file, added because `store/mail.test.ts`
+    // sits 56 code lines under the 1,000-line test ratchet and draft REPAIR is its own
+    // subject. It mocks the barrel the documented way because repairing a draft is a
+    // `mailGetDraft` read. THIS commit also adds a barrel IPC wrapper
+    // (`mailGetDraft`, round-2 FIX-1), so BOTH pinned API lists above DO move — the
+    // wrapper is a RUNTIME value and enters both. No new TYPE name moves:
+    // `DraftInput` is already pinned, and `SavedDraft.cleanupWarning` (FIX-5) is a
+    // MEMBER of an already-pinned interface. NO mocker is REMOVED.
+    // 92 -> 93 for `src/store/mailComposerIdentity.test.ts` (+1/+1, spreads
+    // `vi.importActual`): a NEW store test file for the composer identity invariant
+    // (PR #245 wave 8b — `saveDraft` / `discardDraft` / `editDraft` / `queueSend`
+    // each writing the composer they RESUMED into instead of the one they started
+    // for). It is a separate file for the same reason `mailDraftRepair.test.ts` is:
+    // `store/mail.test.ts` sits 37 code lines under the 1,000-line test gate and
+    // composer identity is its own subject. It needs the seam because every case
+    // DEFERS the awaited wrapper — `mailSaveDraft`, `mailDeleteDraft`,
+    // `mailGetDraft`, `mailQueueSend` — opens a different composer while it is
+    // pending, and resolves it; a test that cannot hold a wrapper open cannot
+    // interleave, and a guard test that does not interleave proves nothing. THIS
+    // commit adds NO barrel IPC wrapper and NO wire type (the guard lives in
+    // `store/mailComposerIdentity.ts`, the third draft mapper moved to
+    // `lib/mailDraftSeeds.ts`, and both are store/lib exports, not barrel ones), so
+    // BOTH pinned API lists above are untouched. NO mocker is REMOVED.
+    // 93 -> 95 for TWO new `src/store` test files (+2/+2, both spread
+    // `vi.importActual`), PR #245 wave 9: `mailListPaging.test.ts` (the thread-list
+    // request identity — a page may only append to the list it was fetched for, and a
+    // refresh re-fetches the loaded range) and `mailAccountSwitch.test.ts` (account
+    // loss has ONE owner, so the `disconnected` event and the disconnect command can
+    // arrive in either order). Separate files for the standing reason:
+    // `store/mail.test.ts` sits 37 code lines under the 1,000-line test gate, and
+    // these are two subjects of their own. Both need the seam because every case
+    // DEFERS the awaited wrapper — `mailListThreads`, `mailListMailboxes`,
+    // `mailDisconnectAccount` — moves the view while it is pending, then resolves it;
+    // a test that cannot hold a wrapper open cannot interleave, and a guard test that
+    // does not interleave proves nothing. THIS commit adds NO barrel IPC wrapper and
+    // NO wire type (the list token lives in `lib/mailPaging.ts` and the account-loss
+    // decision in `store/mailAccountLoss.ts`, and `listVersion` / `settleAccountLoss`
+    // are STORE fields, not barrel ones), so BOTH pinned API lists above are
+    // untouched. NO mocker is REMOVED.
+    // 96 -> 97 for `src/App.boardWrite.test.tsx` (+1/+1, spreads `vi.importActual`):
+    // the mid-turn board-write raiser's wiring file. It mounts `App`, walks into the
+    // Tasks view and pushes a real `tool_call` / `tool_call_update` pair through the
+    // callback `App` handed `listenSessionUpdate`, because the seam that raises
+    // `store/boardWriteSignal` is `App`'s own `createBatchedSessionUpdate` callback and
+    // no component test can see it. It carries `App.workflows.test.tsx`'s WHOLE boot
+    // mock list for the reason that file's header gives: this factory spreads
+    // `importActual`, so an un-mocked boot fetch or `listen*` reaches the real
+    // `invoke`/`listen()` and rejects in jsdom. It adds NO new `listen*` registration
+    // to `App.tsx` and NO barrel IPC wrapper and NO wire type (the raiser is a
+    // `store/boardWriteSignal` export, not a barrel one), so BOTH pinned API lists
+    // above are untouched. NO mocker is REMOVED.
+    // 97 -> 98 and 96 -> 97 for `src/hooks/useAttentionAlertSound.ts`'s test file
+    // (+1/+1, spreads `vi.importActual`), ADR 0133 (2026-12-05): the new
+    // app-scoped Attention-alert CUE listener (`useAttentionAlertSound`), which
+    // registers `listenAttentionAlertSound` and hands the payload's preset id to
+    // `lib/alertSound.ts`'s `playAlertCue`. It mocks the barrel the documented way
+    // because its registration IS a barrel wrapper, and it spreads `importActual`
+    // like every sibling hook test. BOTH census numbers move for the ONE reason
+    // this pin allows — a new test file — and nothing else moves here: the wrapper
+    // and the payload type this commit adds to the barrel are pinned in the two
+    // API lists above (the wrapper is a RUNTIME value and enters both; the payload
+    // is TYPE-ONLY and enters `TAURI_PUBLIC_API` alone), and `lib/alertSound.ts` is
+    // deliberately NOT a barrel export (the `attentionFocusSignal.ts` precedent), so
+    // it adds no name to either list. NO mocker is REMOVED.
+    // (ADR 0135 — the Chat Client Mode's IPC surface) This commit lands the three
+    // `chat_*` commands, their three wrappers and their `generate_handler!` entries,
+    // and it adds NO test file at all: the wrappers' tests ARE the two pinned API
+    // lists above plus `scripts/check-commands.sh`, so the census stays 96 and the
+    // `vi.importActual` half stays 95. Both API lists DO move — the three wrappers are
+    // RUNTIME values and enter both, while the one wire type, `ChatSessionRecord`, is
+    // TYPE-ONLY and enters `TAURI_PUBLIC_API` alone.
+    // 96 -> 98 for the Chat surface (the store and the workspace), TWO new mockers:
+    // `src/store/chat.test.ts` and `src/components/chat/ChatWorkspace.test.tsx`. Each
+    // needs the seam for its own reason and neither can borrow the other's mock
+    // across a module boundary. The store's whole subject is WHICH wrapper is called
+    // with WHAT (`chat_start_session` takes no argument at all, and the optimistic
+    // `sendPrompt` must be observable while the command is STILL in flight), which is
+    // an assertion about a call and needs a spy rather than a real `invoke`. The
+    // workspace mounts the real surface over the real stores, so an un-mocked
+    // `chat_list_sessions` rejects in jsdom and writes its sentence into the store's
+    // `error` cell that the render then paints — the noisy-green shape the seam exists
+    // to refuse. BOTH spread `vi.importActual`, so the spread half moves 95 -> 97 and
+    // the one wholesale replacement is STILL `hooks/useWindowMaximized.test.ts`.
+    // The feature's THIRD new test file, `src/components/chat/ChatSidebar.test.tsx`,
+    // is NOT a mocker: the rail reads its list from `useChat` and dispatches two store
+    // actions, so every case is a store/prop assertion and the actions are replaced
+    // with `vi.fn()`s on the store instead — the shape `MailSessionSidecar.test.tsx`
+    // uses for the same kind of component, and the same reading
+    // `workflowEdgeWrite.test.ts` and `TaskCardReady.test.tsx` carry above. The
+    // barrel's OWN surface is UNCHANGED by this commit: the surface adds no IPC
+    // wrapper and no wire type, it consumes the three `chat_*` wrappers Task 3 landed,
+    // so both pinned API lists below are untouched.
+    // 98 -> 99 (2026-12-05, "feat: mount the Chat mode in App") for
+    // `src/App.chat.test.tsx`, ONE new mocker: the file that pins `App`'s three
+    // `mode === "chat"` arms. It needs the seam for the reason every `App*.test.tsx`
+    // mocker does — its factory spreads `vi.importActual`, so a boot fetch or `listen*`
+    // left un-mocked reaches the real `invoke`, and the boot `Promise.all` rejection is
+    // swallowed by `App`'s own `.catch`, which reddens EVERY case in the file looking
+    // unrelated (the trap that file's header records, and the reason its factory is
+    // `App.mail.test.tsx`'s wholesale rather than a narrowed list). Its three `chat_*`
+    // wrappers are the only additions to that list: `ChatWorkspace`'s mount effect calls
+    // `chat_list_sessions`, and an un-mocked one rejects and paints its sentence over
+    // the surface under test. It SPREADS `vi.importActual`. NO mocker is REMOVED.
+    //
+    // ---- merge with `main` (PRs #249 and #250), resolved at the merge ----
+    // The clause block above this line and the one below it were written
+    // INDEPENDENTLY off the same 96/95 base. `main`'s reasons "96 + 1 + 1 = 98",
+    // which counted ONE mocker from this branch; this branch actually added THREE,
+    // so that arithmetic is wrong here even though its reasoning was sound when
+    // written. Taking either side's number would pin a false count — the exact
+    // failure this pin exists to catch — so BOTH clause blocks are kept verbatim
+    // (each is the record of a different file's reason to exist) and only the two
+    // numbers below move. `main` added TWO mockers (`App.boardWrite.test.tsx`,
+    // `hooks/useAttentionAlertSound.ts`'s test file); THIS branch added THREE
+    // (`store/chat.test.ts`, `components/chat/ChatWorkspace.test.tsx`,
+    // `App.chat.test.tsx`). All FIVE survive the merge, so the 96 base moves by
+    // five — and all five SPREAD `vi.importActual`, so the spread half moves by
+    // five too. The one wholesale replacement is STILL
+    // `hooks/useWindowMaximized.test.ts`, and NO mocker is REMOVED.
+    //
+    // THE TWO NUMBERS ARE A MEASUREMENT, NOT ARITHMETIC: the walk was RUN after the
+    // merge and these are what it reported. That is this pin's own rule — a census
+    // computed from a clause rather than from the sweep is a green build asserting a
+    // count nobody counted.
+    // `src/store/mailOptimistic.test.ts` now mocks `@/lib/tauri` (spreading
+    // `vi.importActual`) to exercise `executeOptimisticMutation` rollback and
+    // overlapping-mutation behavior directly through `useMail`: 101 → 102
+    // mockers, 100 → 101 spreading `vi.importActual`.
+    expect(mockers).toHaveLength(102);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(82);
+    ).toBe(101);
   });
 });
 

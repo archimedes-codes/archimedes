@@ -106,20 +106,43 @@ workflow can do — is writing notes a person would read.
      --repo "<owner>/<repo>" \
      --out latest.json \
      --notes "<the new one-liner>" \
+     --arch darwin-universal \
      ${require_args[@]+"${require_args[@]}"}
    gh release upload vX.Y.Z latest.json --clobber
    ```
 
-   Five of those six flags are enforced by the script itself, which names the one
-   you forgot: `--sigs-dir` (where the `--dir sigs` download put the signatures —
+   **`--arch darwin-universal` is not optional on this path, and forgetting it is
+   destructive rather than merely wrong.** The macOS updater payload name carries no
+   arch (`tauri-bundler` tars `Archimedes.app` and adds `.tar.gz`), so the composer
+   refuses a `*.app.tar.gz.sig` it cannot assign a key to — and every refusal
+   removes `--out`. So the command above, with the flag omitted, exits 1 **and
+   deletes the `latest.json` that step 4 downloaded on purpose**. Measured on this
+   tree with a realistic universal asset set: exit 1, the previously-present
+   `latest.json` gone. Step 3 has already rewritten the release body by then, so the
+   release page shows the new notes, the app keeps showing the old ones, and the file
+   you would re-upload is no longer on disk. Pass the flag even on a release with no
+   macOS asset: it is a selector, not a requirement, and with no `*.app.tar.gz.sig`
+   present it claims no darwin slot and changes nothing.
+
+   A comment here would not be a fix, so both call sites of this composer — this
+   block and `release.yml`'s "Compose latest.json" step — are pinned to pass the
+   same `--arch` value by `scripts/compose-updater-manifest.test.sh` ("THE CALL
+   SITES"), which reads both files as text and strips comments before asserting.
+
+   The flags the script enforces by refusing to run without them are
+   `--sigs-dir` (where the `--dir sigs` download put the signatures —
    signatures only, never installers), `--version` (bare `X.Y.Z`, never
    `v`-prefixed), `--tag` (the `v` form; the URLs are pinned to it), `--repo`, and
    `--out` (where `latest.json` was just downloaded, which is what makes the
-   refusal behaviour below matter). `--notes` is the sixth, and the script DOES
+   refusal behaviour below matter). `--notes` is NOT one of them, and the script DOES
    accept its absence — which is exactly why the workflow passes
    `${NOTES_SUMMARY:-Archimedes $TAG}` rather than omitting it: an empty `notes` is
    legal JSON that passes self-validation, and the in-app panel renders it as the
    whole update description. Pass the one-line summary, never the markdown body.
+   `--arch` is enforced neither always nor never but **conditionally** — required
+   the moment a darwin signature is on disk, inert when none is — which is why it
+   belongs in this block unconditionally and why nothing in the script will remind
+   you if you drop it from a release that has no macOS asset yet.
    **The quotes around the two angle-bracket placeholders above are load-bearing, not
    punctuation:** an UNQUOTED `<owner>/<repo>` is two bash redirections, not an
    argument, so pasting the block never runs the command at all — `<owner` is an
@@ -323,7 +346,104 @@ workflow can do — is writing notes a person would read.
   client reads as `release-not-found`. Hence `release.yml` publishes LAST,
   after the manifest is uploaded.
 
-- **macOS packaging is gated on the `APPLE_*` signing secrets** and is silently
-  skipped while they are absent — the matrix rows exist in `release.yml` but
-  the step gate refuses, so "no macOS asset" on a release means no secrets, not
-  a failed build.
+- **macOS packaging is gated on the six `APPLE_*` signing secrets** and is silently
+  skipped while any of them is absent — the `macos-latest` matrix row exists in
+  `release.yml` but the step gate refuses, so "no macOS asset" on a release means
+  no secrets, not a failed build. The gate prints which names are unset. (Six, not
+  five: `APPLE_SIGNING_IDENTITY` is optional to `tauri-bundler`, which infers the
+  identity from the certificate, but the gate tests it too, so omitting it skips
+  the whole row rather than falling back to inference.) The macOS
+  row builds `--target universal-apple-darwin`: **one** payload and **one**
+  signature, because the `.app.tar.gz` payload name cannot hold two archs (the
+  composer refuses two `*.app.tar.gz.sig` files with "two signatures claim the same
+  platform"), and `--arch darwin-universal` on the composer fans that one signature
+  out to `darwin-aarch64` **and** `darwin-x86_64`. A `darwin-universal` key is
+  never emitted — `tauri-plugin-updater`'s `updater_arch()` is `cfg!(target_arch)`,
+  so a fat binary asks for one of the two arch keys and a universal key would be
+  unreachable.
+- **`APPLE_CERTIFICATE` must be a PKCS#12 container `Security.framework` can parse,
+  and the error it gives when it is not one says the opposite of the truth.**
+  OpenSSL 3 and 4 default to `PBES2 / PBKDF2 / AES-256-CBC` with a **SHA-256 MAC**;
+  macOS cannot import that, and `security import` reports
+  `SecKeychainItemImport: MAC verification failed during PKCS12 import (wrong
+  password?)`. The diagnosis is wrong, and that is what makes this expensive: the
+  password IS correct, so `openssl pkcs12 -info -noout -passin …` verifies cleanly
+  on the machine that made the file, every local check passes, and the failure
+  lands **25 minutes into the macOS build** — after both arches have compiled, in
+  the one step no rehearsal exercises, because dispatch mode appends `--no-sign`
+  and never reaches the keychain. Hit live on the v0.16.1 tag run. Diagnose the
+  container, not the password:
+
+  ```bash
+  openssl pkcs12 -in Certificates.p12 -info -noout -passin pass:YOUR_PW 2>&1 | grep -i shrouded
+  ```
+
+  `pbeWithSHA1And3-KeyTripleDES-CBC` imports; `PBES2, PBKDF2, AES-256-CBC` does not.
+  Re-export in the shape the runner accepts (`-keypbe PBE-SHA1-3DES -certpbe
+  PBE-SHA1-3DES -macalg sha1`), or export from Keychain Access, which uses the
+  legacy shape. **If the password is lost, the file is not the only copy of the
+  identity**: with the leaf certificate and its private key as PEM the keystore can
+  be rebuilt without it, and the password is then verified by a negative control —
+  confirm a deliberately wrong password is REJECTED, because a `.p12` that opens
+  with any password is not a password check. Pair the rebuilt keystore before
+  uploading by comparing `openssl pkey -pubout` against `openssl x509 -pubkey`, and
+  give it `-name "Developer ID Application: <you> (TEAMID)"` so the friendlyName
+  also satisfies `sign.rs`'s `contains(APPLE_SIGNING_IDENTITY)` check. Add Apple's
+  intermediate to the chain — a single-certificate keystore works for `codesign` but
+  leaves verifiers to fetch it themselves.
+- **`APPLE_API_KEY` is the 10-character KEY ID, not the key.** The private key is a
+  `.p8` file, and `tauri-bundler` reads it from `APPLE_API_KEY_PATH` — there is no
+  `APPLE_API_KEY_CONTENT` in Tauri. That name is this repo's, and the "Write the
+  App Store Connect API key" step is what turns it into a path. Without that step
+  the bundler searches `./private_keys`, `~/private_keys`, `~/.private_keys` and
+  `~/.appstoreconnect/private_keys`, finds nothing, and fails **after** a full
+  release compile with "could not find API key file".
+- **`bundle.macOS.entitlements` is unset and `hardened_runtime` defaults to `true`**
+  (`tauri-utils`'s `MacConfig::default()`; the CLI injects entitlements only for the
+  deep-link plugin, `interface/rust.rs`), so the signed binary gets the hardened
+  runtime with no extra entitlements. That is the standard Tauri default and is
+  probably right, but it is **unverified on real hardware here**. `ci.yml` DOES have a
+  `macos-latest` matrix leg, but it runs `cargo fmt`/`clippy`/`test` and
+  `pnpm test`/`build` only — it never runs `tauri build`, so it never bundles, never
+  invokes `codesign`, and never notarizes. Nothing between this config and a real
+  Mac is exercised by CI, and this repo runs a JS engine (`rquickjs`) plus WebKitGTK
+  semantics, so a JIT or unsigned-executable-memory entitlement may turn out to be
+  needed. The symptom is not a red build: it is a `.app` that launches and then dies
+  on the user's Mac, or a notarization rejection. **On the first macOS release,
+  download the published `.dmg` and confirm the app starts.** This is an AFTER
+  step, not a gate: `publish` has no `environment:` approval, so compose → upload
+  → `--draft=false` run as one automatic sequence and there is no pause in which a
+  human could install anything. An earlier revision of this bullet said "before
+  publishing", which described a gate that does not exist.
+  - **Status after v0.16.1, the first macOS release: signing, notarization and the
+    updater signature are PROVEN; the launch is not.** Proven on the published
+    artifacts — `codesign` ran on the binary, the `.app` and the `.dmg`; notarization
+    returned `status Accepted`; `Contents/MacOS/` holds the `archimedes` universal
+    binary and nothing else; and the published `.sig` verifies as an Ed25519
+    signature over the BLAKE2b-512 of `Archimedes_0.16.1_universal.app.tar.gz` under
+    the committed pubkey `2C0BB905F9BAB271`, so installed Macs will accept the
+    update. **Not proven: that the app launches.** Notarization does not execute the
+    app — it scans for malware and checks the signature — so an `Accepted` ticket is
+    not evidence about `allow-jit` or `allow-unsigned-executable-memory`. The
+    download-and-start check is still owed on a real Mac.
+  - **Why accepting that is defensible for the FIRST macOS release specifically:**
+    there is no installed macOS population to break, and a Mac that cannot launch
+    the app was never going to reach the updater. The manifest's `darwin-*` keys
+    are independent of the `windows-*` and `linux-*` keys, so existing installs on
+    the shipped platforms are unaffected by a bad darwin payload. A notarization
+    rejection is strictly better still — the OS refuses the download and nothing
+    ships broken.
+  - **The fix-forward is a patch release:** add `src-tauri/entitlements.plist` and
+    point `bundle.macOS.entitlements` at it. `interface/rust.rs` only builds and
+    merges its own entitlements when `plugins.deep-link.desktop` is configured with
+    domains; this repo configures only `plugins.updater`, so the `else` arm applies
+    and whatever plist you name is passed to `codesign` **verbatim**. Today's
+    default for that arm is `None`, so supplying one is purely additive — but
+    nothing is merged in to rescue you either, so the file must carry every
+    entitlement the app needs.
+  - **This does NOT extend to a macOS release that already has users.** Once
+    `darwin-*` keys are serving installs, a bad entitlements change is an
+    in-place update to a non-launching app, and the automatic publish above stops
+    being a reasonable default. Adding `environment:` with required reviewers to
+    the `publish` job is the correct response at that point, and it is a change to
+    every platform's ceremony, so make it deliberately rather than mid-release.

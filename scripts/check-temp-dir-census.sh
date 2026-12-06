@@ -226,6 +226,19 @@ refresh-	src-tauri/src/agent/session/mod.rs
 router-todos-	src-tauri/src/agent/session/router.rs
 crashsel-	src-tauri/src/agent/session/router.rs
 crashlog-test-	src-tauri/src/agent/crashlog.rs
+# The Chat Client Mode's private workspace (the third narrowed session tenant).
+# `chat-session-` dirs are minted by the TESTS in
+# `src-tauri/src/agent/session/chat_workspace.rs` (and its sibling
+# `chat_session.rs` / `tests/chat_isolation.rs` scratch fixtures); the PRODUCTION
+# path creates `chat-workspace/` under the app data dir and mints no temp dir at
+# all, so a `chat-session-*` dir on disk means a test process, not the app. The
+# row shipped in Task 2, BEFORE its minter existed, precisely so the first run that
+# minted the name would not also have to explain it: the census is a whole-temp-dir
+# DELTA and a NEW prefix is exactly what it catches, so an unattributed
+# `chat-session-*` dir would report UNATTRIBUTED — which this header defines as
+# "NEW, which is exactly what this guard is for" — and a correctly-guarded dir
+# would read as a leak.
+chat-session-	src-tauri/src/agent/session/chat_workspace.rs
 # (T8b/S8b.4-part-3) `debuglog-test-` row removed — `debuglog.rs` moved to
 # `archimedes-codes/fulcrum` and the desktop mints no `debuglog-test-*` dir.
 # T5/S5a: TWO rows repointed because the MINTER moved, not the prefix.

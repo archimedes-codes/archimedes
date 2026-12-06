@@ -4,7 +4,7 @@
 //! the crate for ONE production reason — `harness/launch.rs` named `Settings` outside any
 //! `#[cfg(test)]` block (`override_layer` took `Option<&Settings>`, `packaged_settings`
 //! built one) — and a crate file cannot name a desktop type. ADR 0122 then measured that
-//! the crate reads exactly ONE of `Settings`' 24 fields (`agent_overrides`) and the seam
+//! the crate reads exactly ONE of `Settings`' 28 fields (`agent_overrides`) and the seam
 //! was narrowed to the `HashMap<String, AgentOverrideFields>` it always actually read.
 //! Nothing in the crate names either type now, so the only thing still publishing them was
 //! a version pin — and that pin made every new desktop setting cost a `cargo publish`, a
@@ -13,8 +13,8 @@
 //!
 //! THE CONTRACT THIS FILE MUST NOT MOVE. The field set, the field ORDER and every serde
 //! attribute are what `src/lib/tauri/types.ts`'s `AppSettings` and the `settings.json` on
-//! existing users' disks are written against: 24 fields, 23 serialized camelCase keys
-//! (`subagent_models` is `skip_serializing`), 22 of them REQUIRED by `AppSettings`
+//! existing users' disks are written against: 28 fields, 27 serialized camelCase keys
+//! (`subagent_models` is `skip_serializing`), 26 of them REQUIRED by `AppSettings`
 //! (`subagentDeadBoundSecs` is serialized but read in Rust only, at `lib.rs:173`, and has
 //! no TS counterpart). `config.rs`'s `settings_round_trip_with_the_new_fields` pins the
 //! serialized key set; `tests/fulcrum_seams.rs` pins the values that cross the IPC
@@ -32,7 +32,7 @@
 
 use std::collections::HashMap;
 
-use fulcrum_harness::policy::FilePolicy;
+use fulcrum_harness::policy::{AccessPolicy, FilePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -61,8 +61,218 @@ fn default_font_size() -> u32 {
     14
 }
 
+fn default_chat_reads_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
+
+fn default_chat_writes_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
+
+fn default_chat_shell_policy() -> AccessPolicy {
+    AccessPolicy::Ask
+}
+
+/// Dedicated file & shell access policy for Chat Sessions (Settings → Chat).
+///
+/// Separate from `Settings::file_policy` (coding Spaces) and deliberately
+/// fail-safe on partial JSON: every missing direction defaults to a confined
+/// posture (`reads: Sandboxed`, `writes: Sandboxed`, `shell: Ask`) instead of
+/// `FilePolicy::default()`'s all-`Allow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatFilePolicy {
+    #[serde(default = "default_chat_reads_policy")]
+    pub reads: AccessPolicy,
+    #[serde(default = "default_chat_writes_policy")]
+    pub writes: AccessPolicy,
+    #[serde(default = "default_chat_shell_policy")]
+    pub shell: AccessPolicy,
+}
+
+impl Default for ChatFilePolicy {
+    fn default() -> Self {
+        Self {
+            reads: default_chat_reads_policy(),
+            writes: default_chat_writes_policy(),
+            shell: default_chat_shell_policy(),
+        }
+    }
+}
+
+impl ChatFilePolicy {
+    /// Convert to the engine's `FilePolicy` with no global coding path rules.
+    pub fn to_file_policy(&self) -> FilePolicy {
+        FilePolicy {
+            reads: self.reads,
+            writes: self.writes,
+            shell: self.shell,
+            rules: Vec::new(),
+        }
+    }
+}
+
+/// User-configurable options for Chat Mode (Settings → Chat).
+///
+/// Safe by default: all elevated capabilities (`allow_file_edits`, `allow_shell`,
+/// `allow_codemode`, `allow_subagents`, `allow_mcp`) ship `false`, model and
+/// thinking defaults fall back to the app defaults (`None`), and `file_policy`
+/// starts at `reads: Sandboxed, writes: Sandboxed, shell: Ask`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSettings {
+    /// Default model for fresh Chat Sessions (`"provider/id"`). `None` falls
+    /// back to `Settings::default_model` → catalog default.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Default thinking level for fresh Chat Sessions. `None` falls back to
+    /// the standard model/app thinking chain.
+    #[serde(default)]
+    pub default_thinking_level: Option<String>,
+    /// Opt-in: include `write` and `edit` in Chat Sessions' allowlist.
+    #[serde(default)]
+    pub allow_file_edits: bool,
+    /// Opt-in: include `bash` in Chat Sessions' allowlist.
+    #[serde(default)]
+    pub allow_shell: bool,
+    /// Opt-in: include `codemode` in Chat Sessions' allowlist.
+    #[serde(default)]
+    pub allow_codemode: bool,
+    /// Opt-in: include `subagent` in Chat Sessions' allowlist and enable subagent dispatch.
+    #[serde(default)]
+    pub allow_subagents: bool,
+    /// Opt-in: include `mcp` in Chat Sessions' allowlist and expose configured MCP servers.
+    #[serde(default)]
+    pub allow_mcp: bool,
+    /// Dedicated Chat file & shell access policy (independent of coding Spaces).
+    #[serde(default)]
+    pub file_policy: ChatFilePolicy,
+}
+
+impl ChatSettings {
+    /// Effective `FilePolicy` sent to a Chat Worker for the given live tool set.
+    ///
+    /// `reads` always uses `self.file_policy.reads` because read tools are
+    /// always enabled. For `writes` and `shell`, `fulcrum-harness` evaluates the
+    /// pre-dispatch `FilePolicy` gate BEFORE `is_tool_enabled`, so a confined
+    /// tier (`Ask` / `Sandboxed`) on a verb the Worker does NOT advertise would
+    /// block waiting on a permission prompt (or hang in tests) for a disabled
+    /// tool. Passing `AccessPolicy::Allow` for any inactive verb lets
+    /// `is_tool_enabled` reject it immediately without prompting.
+    ///
+    /// **Subagent delegation**: a Chat session with `subagent` enabled can hand
+    /// `write`, `edit`, or `bash` to a child via the explicit `tools` argument,
+    /// and children inherit the parent's `FilePolicy`. Whenever `subagent` is
+    /// active, BOTH `writes` and `shell` keep `self.file_policy` even if the
+    /// parent itself lacks `write`/`edit`/`bash`.
+    ///
+    /// * When `enabled_tools` is `None` (no live Worker allowlist supplied),
+    ///   activity follows `self.allow_subagents` / `self.allow_file_edits` /
+    ///   `self.allow_shell`.
+    /// * When `enabled_tools` is `Some(tools)` (at start/resume, or when pushing
+    ///   a config update to a live Worker whose `enabled_tools` are fixed for
+    ///   its lifetime), activity follows whether the Worker actually holds
+    ///   `subagent`, `write`/`edit`, or `bash`. That prevents all three hazards:
+    ///   a Worker without `bash` or `subagent` never hangs on a permission
+    ///   prompt, a Worker started WITH `bash` or `subagent` never widens to
+    ///   `Allow` when toggles are turned off mid-session, and a Worker that can
+    ///   delegate tools to children never hands them relaxed `Allow` policies.
+    pub fn effective_file_policy_for_tools(&self, enabled_tools: Option<&[String]>) -> FilePolicy {
+        let subagents_active = match enabled_tools {
+            Some(tools) => tools.iter().any(|t| t == "subagent"),
+            None => self.allow_subagents,
+        };
+        let writes_active = subagents_active
+            || match enabled_tools {
+                Some(tools) => tools.iter().any(|t| t == "write" || t == "edit"),
+                None => self.allow_file_edits,
+            };
+        let shell_active = subagents_active
+            || match enabled_tools {
+                Some(tools) => tools.iter().any(|t| t == "bash"),
+                None => self.allow_shell,
+            };
+        FilePolicy {
+            reads: self.file_policy.reads,
+            writes: if writes_active {
+                self.file_policy.writes
+            } else {
+                AccessPolicy::Allow
+            },
+            shell: if shell_active {
+                self.file_policy.shell
+            } else {
+                AccessPolicy::Allow
+            },
+            rules: Vec::new(),
+        }
+    }
+
+    /// Effective `FilePolicy` derived solely from this `ChatSettings` snapshot.
+    pub fn effective_file_policy(&self) -> FilePolicy {
+        self.effective_file_policy_for_tools(None)
+    }
+}
+
 fn default_theme() -> String {
     "dark".to_string()
+}
+
+/// Linux-only compatibility switches (Settings → General, shown on Linux only).
+///
+/// These become process env vars (`GDK_BACKEND`, `WEBKIT_*`) that GTK / WebKitGTK
+/// read ONCE at startup, so the values are applied by `crate::linux_env` before
+/// Tauri initialises and a change needs a restart. Permissive strings read
+/// VERBATIM (the `primary_mode` rule): anything unrecognised means the default,
+/// judged at the use site, so a typo cannot fail the whole settings load.
+///
+/// * `display_backend`: `"auto"` | `"x11"` (`GDK_BACKEND=x11`, i.e. XWayland).
+/// * `webkit_renderer`: `"default"` | `"shm"` (`WEBKIT_DMABUF_RENDERER_FORCE_SHM`)
+///   | `"disable-dmabuf"` (`WEBKIT_DISABLE_DMABUF_RENDERER`). ONE choice, because
+///   the two DMABUF variables are hierarchical, never both (README → Linux
+///   Rendering).
+/// * `disable_compositing`: `WEBKIT_DISABLE_COMPOSITING_MODE=1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxSettings {
+    #[serde(default = "default_display_backend")]
+    pub display_backend: String,
+    #[serde(default = "default_webkit_renderer")]
+    pub webkit_renderer: String,
+    #[serde(default)]
+    pub disable_compositing: bool,
+}
+
+fn default_display_backend() -> String {
+    "auto".to_string()
+}
+
+fn default_webkit_renderer() -> String {
+    "default".to_string()
+}
+
+impl Default for LinuxSettings {
+    fn default() -> Self {
+        Self {
+            display_backend: default_display_backend(),
+            webkit_renderer: default_webkit_renderer(),
+            disable_compositing: false,
+        }
+    }
+}
+
+/// The serde missing-field default for `primary_mode`: `"spaces"`. A named
+/// function for the same reason as `default_theme` — `#[serde(default)]` on a
+/// `String` would mean the EMPTY string, which is neither mode.
+fn default_primary_mode() -> String {
+    "spaces".to_string()
+}
+
+/// The serde missing-field default for `attention_alert_sound`: `"pop"`. A named
+/// function for the same reason as `default_primary_mode` — `#[serde(default)]` on a
+/// `String` would mean the EMPTY string, which is no preset at all.
+fn default_attention_sound() -> String {
+    "pop".to_string()
 }
 
 /// The serde missing-field default for a `true`-by-default bool (the shape of
@@ -202,8 +412,9 @@ pub struct Settings {
     /// The working-indicator spinner style (the `braille-loader` variant name,
     /// e.g. `"typing"` / `"pendulum"`): the animation the chat's top working
     /// indicator runs while the agent is busy. `None` = the frontend's
-    /// `typing` default (a pre-feature file — `#[serde(default)]`, no
-    /// migration).
+    /// `random` default (a pre-feature file — `#[serde(default)]`, no
+    /// migration). The frontend resolves the default, not here: the value is
+    /// stored verbatim so an out-of-vocabulary string survives the round trip.
     #[serde(default)]
     pub spinner_style: Option<String>,
     /// The **Transcript**'s empty-state animation: `"off"` / `"static"` /
@@ -248,6 +459,27 @@ pub struct Settings {
     /// sanity ceiling in `commands::attention`.
     #[serde(default = "default_attention_delay_secs")]
     pub attention_alert_delay_secs: u64,
+    /// The clip an Attention alert plays: `"system" | "none" | "pop" | "chime" |
+    /// "alert"`, plus any other string a hand-edited `settings.json` holds. A
+    /// permissive string read VERBATIM — the `primary_mode` rule: the judgement
+    /// (what an unrecognisable id plays) lives at the USE site, so a typo in
+    /// `settings.json` cannot fail the whole settings load.
+    ///
+    /// `"pop"` is the default, and that IS a deliberate change for existing users:
+    /// the alert is NOT silent today on Linux — an empty hint map means "server
+    /// default", so the desktop's own notification sound plays — so upgrading
+    /// replaces whatever the desktop was cueing with one clip every install shares.
+    /// That is acceptable because an alert nobody hears is the failure this feature
+    /// exists to fix: one consistent cue beats a cue that may be nothing.
+    ///
+    /// This DEPARTS from `mail_mode_enabled`'s "a default must not change anyone's
+    /// behaviour" rule, and the two are not the same case: `mailModeEnabled` gates
+    /// a SURFACE reachable only through that switch, so anyone using Mail already
+    /// wrote the field and no default can surprise them. The sound is applied to an
+    /// event every user already receives, so there is no population that merely
+    /// "never opted in" — the only question is which clip they hear.
+    #[serde(default = "default_attention_sound")]
+    pub attention_alert_sound: String,
     /// The ADR 0055 **Dead bound**: SECONDS a **Subagent session** may stay
     /// silent with no tool execution outstanding before it is reaped as Dead.
     /// It bounds UNEXPLAINED SILENCE **as the Supervisor observes it** (the gap
@@ -262,6 +494,81 @@ pub struct Settings {
     /// `session_naming_reasoning` precedent).
     #[serde(default = "default_subagent_dead_bound_secs")]
     pub subagent_dead_bound_secs: u64,
+    /// Whether the **Mail** segment is offered in the mode switcher at the top of
+    /// the sidebar. A plain `#[serde(default)]` — so `false`: Mail is something a
+    /// person turns on in Settings rather than something that appears under them.
+    ///
+    /// OFF IS STABLE PERMANENTLY, and the obvious-seeming reason to flip it to
+    /// `default_true` once Mail ships is WRONG, so do not "correct" it then. The
+    /// argument for flipping is that a released build shows the button, so a
+    /// `false` default would hide a feature an upgrading person is using — and
+    /// that is the same reasoning `session_naming_enabled` and
+    /// `attention_alerts_enabled` use, which is what makes it look authoritative.
+    /// It fails here because those two were ON for people who never wrote the
+    /// field, whereas Mail is reachable ONLY through this switch: anyone using it
+    /// has `"mailModeEnabled": true` written explicitly in their `settings.json`,
+    /// because this field is serialized unconditionally (no `skip_serializing`;
+    /// pinned by the round-trip below, which asserts the key is emitted even when
+    /// the value is `false`). A serde default is consulted only for a MISSING
+    /// field, so it can never override a stored `true`, and no upgrade can hide
+    /// Mail from someone who enabled it. `default_true` would change the behaviour
+    /// of exactly one population — people who never opted in.
+    ///
+    /// This is the ONE gate on entering Mail Mode: with it off the segment is
+    /// not rendered, `App`'s launch-mode effect can never select it, and
+    /// `openThreadFromDeepLink` refuses a **Space**-to-**Mail** thread handoff.
+    /// Mail data and the account itself are untouched — re-enabling restores
+    /// everything, which is why this is a visibility switch and not a disable.
+    #[serde(default)]
+    pub mail_mode_enabled: bool,
+    /// Which of the workspace modes the switcher renders FIRST and the app opens
+    /// in: `"spaces" | "mail" | "chat"`.
+    /// `#[serde(default = "default_primary_mode")]` = `"spaces"`, the mode the
+    /// app has opened in since before Mail Mode existed, so the default
+    /// preserves today's behaviour exactly.
+    ///
+    /// **Settings is always the LAST segment** and is not expressible here —
+    /// this key chooses between the WORKSPACE modes only.
+    ///
+    /// A permissive string read VERBATIM, the `theme` / `empty_state_animation`
+    /// rule (no clamping layer): anything outside the three known values means
+    /// Spaces, and that judgement lives at the USE site so a hand-edited typo
+    /// cannot fail the whole settings load.
+    #[serde(default = "default_primary_mode")]
+    pub primary_mode: String,
+    /// Whether the Chat segment is offered at all. Defaults to **`true`**.
+    ///
+    /// Deliberately the OPPOSITE default from `mail_mode_enabled`, which shipped
+    /// `false` because Mail is unusable without live JMAP credentials and a
+    /// button into an unconfigured feature is a trap. Chat needs nothing: its
+    /// workspace directory is `create_dir_all`'d on first use and its tool
+    /// allowlist is fixed. A feature that ships switched off is a feature that
+    /// did not ship.
+    ///
+    /// The `true` default is safe for the reason `mail_mode_enabled`'s `false`
+    /// is: a serde default is consulted ONLY for a missing key, so anyone who
+    /// turns Chat off has `"chatEnabled": false` written to disk — and this
+    /// field carries no `skip_serializing_if`, so the off-switch persists.
+    ///
+    /// LAST in the struct so the field order matches `src/lib/tauri/types.ts`'s
+    /// `AppSettings`, whose last key is `chatEnabled`: that file's header makes
+    /// the order contractual, and this branch had put the Rust field between
+    /// `mail_mode_enabled` and `primary_mode` while the TS key went last.
+    #[serde(default = "default_true")]
+    pub chat_enabled: bool,
+    /// Per-mode Chat configuration: model/thinking defaults, opt-in capabilities
+    /// (file edits, shell, codemode, subagents, MCP), and dedicated file/shell
+    /// access policy. Defaults to the safe sandboxed posture.
+    #[serde(default)]
+    pub chat: ChatSettings,
+    /// Explicit ordering of workspace modes in the switcher (`["spaces", "mail", "chat"]`).
+    /// `None` preserves pre-feature `primaryMode`-first ordering.
+    #[serde(default)]
+    pub mode_order: Option<Vec<String>>,
+    /// Linux-only compatibility env vars (see [`LinuxSettings`]). LAST, matching
+    /// `AppSettings.linux` in `src/lib/tauri/types.ts`.
+    #[serde(default)]
+    pub linux: LinuxSettings,
 }
 
 impl Settings {
@@ -319,7 +626,16 @@ impl Default for Settings {
             session_naming_reasoning: None,
             attention_alerts_enabled: true,
             attention_alert_delay_secs: default_attention_delay_secs(),
+            attention_alert_sound: default_attention_sound(),
             subagent_dead_bound_secs: default_subagent_dead_bound_secs(),
+            mail_mode_enabled: false,
+            // `true` — the opposite of `mail_mode_enabled` above, for the
+            // reasons on the field: Chat needs no credentials to be useful.
+            chat_enabled: true,
+            primary_mode: default_primary_mode(),
+            chat: ChatSettings::default(),
+            mode_order: None,
+            linux: LinuxSettings::default(),
         }
     }
 }
@@ -389,5 +705,396 @@ mod tests {
         let font = FontSettings::default();
         assert_eq!(font.ui_family, Some("\"Noto Sans\"".to_string()));
         assert_eq!(font.code_family, Some("\"Fira Code\"".to_string()));
+    }
+
+    #[test]
+    fn mail_mode_enabled_ships_off_so_a_pre_feature_file_has_no_button() {
+        // `#[serde(default)]` means what it says: a file with no `mailModeEnabled`
+        // reads as DISABLED, so Mail is opted into rather than acquired on
+        // upgrade. This stays correct once Mail ships, because the opt-in is
+        // PERSISTED, not remembered in memory -- see the field's doc comment, and
+        // the `mail_mode_opt_in_is_persisted...` case below, which is what makes
+        // that argument true rather than merely plausible.
+        assert!(!Settings::default().mail_mode_enabled);
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(!file.mail_mode_enabled);
+        // The explicit ON value round-trips under the camelCase wire key — the
+        // opt-in direction matters as much as the default now that it is the only
+        // way to reach the mode at all.
+        let on: Settings = serde_json::from_str(r#"{ "mailModeEnabled": true }"#).unwrap();
+        assert!(on.mail_mode_enabled);
+        // The explicit OFF value round-trips too.
+        let off: Settings = serde_json::from_str(r#"{ "mailModeEnabled": false }"#).unwrap();
+        assert!(!off.mail_mode_enabled);
+        let settings = Settings {
+            mail_mode_enabled: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"mailModeEnabled\":false"),
+            "camelCase key: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn mail_mode_opt_in_is_persisted_so_no_upgrade_can_undo_it() {
+        // THE CLAIM that makes `default = false` safe permanently rather than only
+        // until Mail ships: a person who turns Mail on has the choice WRITTEN to
+        // disk, so the missing-field default is never consulted for them again and
+        // no future release can hide Mail by leaving this default at `false`.
+        // Serialize a document where the user opted in, the way `save_settings`
+        // does, and require the key to be PRESENT in the bytes -- not merely equal
+        // after an in-memory round trip, which would pass even under
+        // `skip_serializing_if = "std::ops::Not::not"` and would therefore prove
+        // nothing about what lands in `settings.json`.
+        let opted_in = Settings {
+            mail_mode_enabled: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&opted_in).unwrap();
+        assert!(
+            json.contains("\"mailModeEnabled\":true"),
+            "the opt-in must be written to disk, not defaulted: {json}"
+        );
+        // And a file produced that way still reads as ENABLED when the DEFAULT is
+        // false -- the stored value wins over the default, which is the whole
+        // argument. Read it back through the missing-field path too, so a future
+        // change to the default is caught here rather than in someone's upgrade.
+        let reopened: Settings = serde_json::from_str(&json).unwrap();
+        assert!(reopened.mail_mode_enabled);
+        assert_ne!(
+            reopened.mail_mode_enabled,
+            Settings::default().mail_mode_enabled,
+            "if this ever fails the stored `true` stopped beating the default"
+        );
+    }
+
+    #[test]
+    fn primary_mode_defaults_to_spaces_and_round_trips_in_camel_case() {
+        // `"spaces" | "mail"`. The DEFAULT is `"spaces"` because that is the mode
+        // the app has always opened in — `appMode` does not persist `mode`, so
+        // every launch lands on Spaces, and this key must not change that for
+        // anyone who never sets it.
+        assert_eq!(Settings::default().primary_mode, "spaces");
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(file.primary_mode, "spaces");
+        let mail: Settings = serde_json::from_str(r#"{ "primaryMode": "mail" }"#).unwrap();
+        assert_eq!(mail.primary_mode, "mail");
+        let settings = Settings {
+            primary_mode: "mail".to_string(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"primaryMode\":\"mail\""),
+            "camelCase key: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        // A hand-edited value is read VERBATIM — the `theme` /
+        // `empty_state_animation` no-clamping rule. Validation lives at the USE
+        // site (the switcher treats anything but `"mail"` as Spaces), not here,
+        // so a typo in `settings.json` cannot fail the whole load.
+        let junk: Settings = serde_json::from_str(r#"{ "primaryMode": "Mail" }"#).unwrap();
+        assert_eq!(junk.primary_mode, "Mail");
+    }
+
+    #[test]
+    fn attention_sound_defaults_to_pop_and_is_read_verbatim() {
+        // `"system" | "none" | "pop" | "chime" | "alert"`. The DEFAULT is `"pop"`
+        // deliberately, and it is a CHANGE for existing users: the alert is not
+        // silent today on Linux (an empty hint map means "server default"), so
+        // every upgrade swaps the desktop's own cue for one shared clip — see the
+        // field's doc comment for why that is the acceptable direction.
+        assert_eq!(Settings::default().attention_alert_sound, "pop");
+        // A pre-feature file (the field simply absent) reads as `"pop"`, NOT as
+        // the empty string `#[serde(default)]` on a `String` would give.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(file.attention_alert_sound, "pop");
+        let settings = Settings {
+            attention_alert_sound: "chime".to_string(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"attentionAlertSound\":\"chime\""),
+            "camelCase key: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        // Read VERBATIM — the `primary_mode` no-clamping rule: the judgement about
+        // what an unrecognisable id plays lives at the USE site, so a typo in
+        // `settings.json` cannot fail the whole load.
+        let junk: Settings = serde_json::from_str(r#"{ "attentionAlertSound": "Pop" }"#).unwrap();
+        assert_eq!(junk.attention_alert_sound, "Pop");
+    }
+
+    #[test]
+    fn chat_enabled_ships_on_so_a_pre_feature_file_has_the_chat_segment() {
+        // The OPPOSITE default from `mail_mode_enabled` above, and deliberately
+        // so. Mail shipped `false` because it is unreachable without live JMAP
+        // credentials — a button into an unconfigured feature is a trap. Chat
+        // needs nothing: its workspace directory is `create_dir_all`'d on first
+        // use and its tool allowlist is fixed. A feature that ships switched off
+        // is a feature that did not ship.
+        assert!(Settings::default().chat_enabled);
+        // THE case the default exists for: a `settings.json` written before
+        // Chat existed has no `chatEnabled` key, and it must still get the
+        // segment.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(file.chat_enabled);
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.chat_enabled);
+        // And an explicit `false` is honoured — this is a visibility switch the
+        // user may turn OFF, not a constant.
+        let off: Settings = serde_json::from_str(r#"{ "chatEnabled": false }"#).unwrap();
+        assert!(!off.chat_enabled);
+    }
+
+    #[test]
+    fn chat_enabled_round_trips_in_camel_case() {
+        // The wire key is `chatEnabled` (`#[serde(rename_all = "camelCase")]` on
+        // the struct), and the field carries NO `skip_serializing_if`, so the
+        // user's choice is WRITTEN to disk rather than re-derived from the
+        // default on every load. That matters precisely because the default is
+        // `true`: a `skip`-ed `false` would come back as `true` on the next
+        // launch and the switch would be un-persistable.
+        let settings = Settings {
+            chat_enabled: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains("\"chatEnabled\":false"),
+            "camelCase key, and the OFF value must survive the save: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        assert!(
+            !back.chat_enabled,
+            "the stored `false` beats the `true` default"
+        );
+        // The `true` direction is emitted too (no conditional serialization).
+        let on = Settings::default();
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(
+            json.contains("\"chatEnabled\":true"),
+            "camelCase key: {json}"
+        );
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), on);
+    }
+
+    #[test]
+    fn chat_settings_default_to_safe_sandboxed_posture_even_on_partial_json() {
+        let def = Settings::default().chat;
+        assert_eq!(def.default_model, None);
+        assert_eq!(def.default_thinking_level, None);
+        assert!(!def.allow_file_edits);
+        assert!(!def.allow_shell);
+        assert!(!def.allow_codemode);
+        assert!(!def.allow_subagents);
+        assert!(!def.allow_mcp);
+        assert_eq!(def.file_policy.reads, AccessPolicy::Sandboxed);
+        assert_eq!(def.file_policy.writes, AccessPolicy::Sandboxed);
+        assert_eq!(def.file_policy.shell, AccessPolicy::Ask);
+
+        // Pre-feature settings.json with no `chat` key at all.
+        let missing: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(missing.chat, def);
+
+        // Partial `chat.filePolicy` must keep omitted directions fail-safe,
+        // NOT `FilePolicy::default()`'s all-`Allow`.
+        let partial: Settings = serde_json::from_str(
+            r#"{ "chat": { "allowShell": true, "filePolicy": { "reads": "allow" } } }"#,
+        )
+        .unwrap();
+        assert!(partial.chat.allow_shell);
+        assert!(!partial.chat.allow_file_edits);
+        assert_eq!(partial.chat.file_policy.reads, AccessPolicy::Allow);
+        assert_eq!(partial.chat.file_policy.writes, AccessPolicy::Sandboxed);
+        assert_eq!(partial.chat.file_policy.shell, AccessPolicy::Ask);
+    }
+
+    #[test]
+    fn chat_settings_round_trip_in_camel_case() {
+        let settings = Settings {
+            chat: ChatSettings {
+                default_model: Some("anthropic/claude-sonnet-4".to_string()),
+                default_thinking_level: Some("medium".to_string()),
+                allow_file_edits: true,
+                allow_shell: true,
+                allow_codemode: true,
+                allow_subagents: true,
+                allow_mcp: true,
+                file_policy: ChatFilePolicy {
+                    reads: AccessPolicy::Allow,
+                    writes: AccessPolicy::Ask,
+                    shell: AccessPolicy::Sandboxed,
+                },
+            },
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        for key in [
+            "\"chat\"",
+            "\"defaultModel\":\"anthropic/claude-sonnet-4\"",
+            "\"defaultThinkingLevel\":\"medium\"",
+            "\"allowFileEdits\":true",
+            "\"allowShell\":true",
+            "\"allowCodemode\":true",
+            "\"allowSubagents\":true",
+            "\"allowMcp\":true",
+            "\"filePolicy\":{\"reads\":\"allow\",\"writes\":\"ask\",\"shell\":\"sandboxed\"}",
+        ] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn linux_settings_default_to_no_overrides_and_round_trip_in_camel_case() {
+        let def = LinuxSettings::default();
+        assert_eq!(def.display_backend, "auto");
+        assert_eq!(def.webkit_renderer, "default");
+        assert!(!def.disable_compositing);
+        // A pre-feature file, and a partial `linux` block, both fall back per field.
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.linux, def);
+        let partial: Settings =
+            serde_json::from_str(r#"{ "linux": { "displayBackend": "x11" } }"#).unwrap();
+        assert_eq!(partial.linux.display_backend, "x11");
+        assert_eq!(partial.linux.webkit_renderer, "default");
+        let settings = Settings {
+            linux: LinuxSettings {
+                display_backend: "x11".to_string(),
+                webkit_renderer: "shm".to_string(),
+                disable_compositing: true,
+            },
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        for key in [
+            "\"linux\"",
+            "\"displayBackend\":\"x11\"",
+            "\"webkitRenderer\":\"shm\"",
+            "\"disableCompositing\":true",
+        ] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+    }
+
+    #[test]
+    fn mode_order_defaults_to_none_and_round_trips_in_camel_case() {
+        assert_eq!(Settings::default().mode_order, None);
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.mode_order, None);
+
+        let ordered = Settings {
+            mode_order: Some(vec![
+                "chat".to_string(),
+                "mail".to_string(),
+                "spaces".to_string(),
+            ]),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&ordered).unwrap();
+        assert!(
+            json.contains(r#""modeOrder":["chat","mail","spaces"]"#),
+            "got {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ordered);
+    }
+
+    #[test]
+    fn chat_effective_file_policy_gates_writes_and_shell_on_active_tools() {
+        let disabled = ChatSettings::default();
+        assert_eq!(
+            disabled.effective_file_policy(),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Allow,
+                shell: AccessPolicy::Allow,
+                rules: Vec::new(),
+            }
+        );
+
+        let enabled = ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        };
+        assert_eq!(
+            enabled.effective_file_policy(),
+            FilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
+
+        // Live worker allowlist overrides the settings toggles: a worker holding
+        // `write` + `bash` keeps its confined axes even when toggles are off,
+        // while a worker holding only `read` stays `Allow` on writes/shell even
+        // when toggles are turned on.
+        let with_tools = vec!["read".to_string(), "write".to_string(), "bash".to_string()];
+        assert_eq!(
+            disabled.effective_file_policy_for_tools(Some(&with_tools)),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
+        let read_only = vec!["read".to_string()];
+        assert_eq!(
+            enabled.effective_file_policy_for_tools(Some(&read_only)),
+            FilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Allow,
+                shell: AccessPolicy::Allow,
+                rules: Vec::new(),
+            }
+        );
+
+        // Subagents can delegate `write`/`edit`/`bash` to children that inherit
+        // the parent's `FilePolicy`, so `allow_subagents: true` (or a live
+        // allowlist containing `"subagent"`) must preserve both `writes` and
+        // `shell` even when `allow_file_edits` and `allow_shell` are off.
+        let subagents_only = ChatSettings {
+            allow_subagents: true,
+            ..ChatSettings::default()
+        };
+        assert_eq!(
+            subagents_only.effective_file_policy(),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
+        let with_subagent = vec!["read".to_string(), "subagent".to_string()];
+        assert_eq!(
+            disabled.effective_file_policy_for_tools(Some(&with_subagent)),
+            FilePolicy {
+                reads: AccessPolicy::Sandboxed,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+                rules: Vec::new(),
+            }
+        );
     }
 }

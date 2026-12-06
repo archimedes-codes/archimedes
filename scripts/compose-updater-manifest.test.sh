@@ -1007,6 +1007,229 @@ lonely_status=0
 assert_eq "a broken checkout leaves the downloaded manifest alone (cleanup is for refusals, not for a tool that never started)" \
   "intact-previous" "$(previous_manifest_state "$lonely_out")"
 
+# ---------------------------------------------------------------------------
+# 18. DARWIN UNIVERSAL — one signed payload must serve BOTH Apple arch keys.
+#
+# The macOS release asset name is the one updater payload name that does not
+# carry a version or an arch on disk (`tauri-bundler`'s `bundle_update_macos`
+# tars `bundle/macos/{product_name}.app` and adds `.tar.gz`), which is why the
+# per-arch `--arch` selector exists at all: nothing in the bare name says which
+# Mac it runs on. `tauri-action` renames the uploaded asset with the arch it
+# built for (`getAssetName` appends `_{arch}` for `.app.tar.gz`), so a
+# `--target universal-apple-darwin` build lands as
+# `Archimedes_0.2.0_universal.app.tar.gz{,.sig}` — ONE file, ONE signature,
+# runnable on both archs.
+#
+# The manifest still needs TWO keys, because the client never asks for
+# `darwin-universal`: `tauri-plugin-updater`'s `updater_arch()` reports
+# `aarch64` or `x86_64` (it is `cfg!(target_arch)`, the compile-time arch of the
+# running process, and a universal binary runs as one or the other), so a
+# `darwin-universal` key would be dead weight no installed client can look up.
+# Hence one payload claimed by both keys, and `--arch darwin-universal` is the
+# caller saying "this payload is fat".
+#
+# The two refusals below are the hazard that makes the flag worth guarding
+# rather than free-form: a universal payload composed with `--arch darwin-arm64`
+# produces a manifest with NO `darwin-x86_64` key, so every Intel install is
+# silently frozen on its current version — the exact failure the existing
+# "guessing would silently serve one Apple silicon build to every Mac" message
+# names, arriving from the opposite direction. And a single-arch payload
+# composed as `darwin-universal` publishes an arm64-only binary to Intel Macs,
+# which is worse than a missing update: it downloads, verifies, and crashes at
+# launch. The asset name is the only evidence in a signatures-only `--sigs-dir`
+# about what the payload actually is, so it is what both guards read.
+# ---------------------------------------------------------------------------
+universal_sig="Archimedes_0.2.0_universal.app.tar.gz.sig"
+universal_payload="Archimedes_0.2.0_universal.app.tar.gz"
+
+dir="$tmp_root/darwin-universal"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+assert_eq "--arch darwin-universal exits 0" "0" "$status"
+assert_manifest_eq "darwin-universal emits the darwin-aarch64 key" \
+  '.platforms | has("darwin-aarch64")' "true"
+assert_manifest_eq "and the darwin-x86_64 key" \
+  '.platforms | has("darwin-x86_64")' "true"
+assert_manifest_eq "one universal payload yields exactly two keys" \
+  '.platforms | keys | sort | join(" ")' "darwin-aarch64 darwin-x86_64"
+assert_manifest_eq "darwin-aarch64 serves the universal payload" \
+  ".platforms[\"darwin-aarch64\"].url" "$base_url/$universal_payload"
+assert_manifest_eq "darwin-x86_64 serves the SAME universal payload" \
+  ".platforms[\"darwin-x86_64\"].url" "$base_url/$universal_payload"
+# Both keys must carry the one signature byte-for-byte: two archs claiming two
+# DIFFERENT signatures would mean two payloads under one name, and the second
+# key would be pointing at bytes the first key's signature does not cover.
+assert_manifest_eq "both keys carry the single signature verbatim" \
+  "[.platforms[\"darwin-aarch64\"].signature, .platforms[\"darwin-x86_64\"].signature] | unique | length" "1"
+
+# The universal pair composes with the other platforms rather than replacing them.
+dir="$tmp_root/darwin-universal-with-others"
+make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+assert_eq "a universal darwin sig composes alongside Windows and Linux" "0" "$status"
+assert_manifest_eq "eight keys: the five per-installer ones, the rpm, and both darwin archs" \
+  '.platforms | keys | sort | join(" ")' \
+  "darwin-aarch64 darwin-x86_64 linux-x86_64 linux-x86_64-appimage linux-x86_64-deb linux-x86_64-rpm windows-x86_64 windows-x86_64-nsis"
+
+# `--require-payload` must accept the universal payload name, because release.yml
+# feeds it every installer the release-side gate accepted and that list now
+# includes the universal `.app.tar.gz`.
+dir="$tmp_root/darwin-universal-required"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+  --arch darwin-universal --require-payload "$universal_payload"
+assert_eq "--require-payload accepts the universal payload name" "0" "$status"
+
+# A universal payload without `--arch` still refuses — the pre-existing rule is
+# unchanged, and this pins that adding the new selector did not make the flag
+# optional.
+dir="$tmp_root/darwin-universal-without-arch"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+assert_fails "a universal payload with no --arch still exits 1"
+
+# The two refusals.
+dir="$tmp_root/universal-payload-narrow-arch"
+make_sigs_dir "$dir/sigs" "$universal_sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-arm64
+assert_fails "a universal payload composed as --arch darwin-arm64 exits 1"
+assert_contains "and the refusal names the fix" "--arch darwin-universal" "$output"
+assert_contains "and says which key would be MISSING" "darwin-x86_64" "$output"
+assert_eq "no manifest survives the universal payload narrowed to one arch" \
+  "no" "$(path_exists "$out_file")"
+
+dir="$tmp_root/single-arch-payload-universal-arch"
+make_sigs_dir "$dir/sigs" "Archimedes_0.2.0_aarch64.app.tar.gz.sig"
+out_file="$dir/out/latest.json"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+assert_fails "a single-arch payload composed as --arch darwin-universal exits 1"
+assert_contains "and the refusal names the offending payload" "aarch64" "$output"
+assert_eq "no manifest survives a single-arch payload dressed as universal" \
+  "no" "$(path_exists "$out_file")"
+
+# The pre-existing per-arch path is untouched by any of the above: a bare
+# `Archimedes.app.tar.gz.sig` (the name the CLI puts ON DISK, which carries no
+# arch spelling at all) with `--arch darwin-arm64` remains a legitimate
+# composition — see case 7.
+
+# ---------------------------------------------------------------------------
+# 19. THE CALL SITES — every place that runs this composer must pass `--arch`.
+#
+# `docs/agents/releasing.md` step 4 is a command block a HUMAN pastes into a
+# terminal during a release ceremony: re-compose `latest.json` over the
+# downloaded one so Settings → Updates shows the new notes. It duplicates the
+# `publish` job's invocation rather than calling it, because the whole point of
+# step 4 is that no workflow runs it for you.
+#
+# That duplication is now load-bearing in a way it was not before darwin
+# payloads existed. The composer REFUSES a `*.app.tar.gz.sig` with no `--arch`
+# (case 7), and `fail()` removes `--out` on every refusal — so a call site that
+# drifts does not merely fail, it deletes the `latest.json` that step had just
+# downloaded on purpose. Measured on this tree with a realistic universal asset
+# set: exit 1, and the previously-present `latest.json` gone. The release page
+# has already been rewritten by step 3, so the human sees the new notes on
+# GitHub and the app keeps showing the old ones — and the file that would have
+# to be re-uploaded is no longer on disk to upload.
+#
+# So the flag is pinned from the OUTSIDE, the same way
+# `scripts/check-release-signatures.test.sh` case 13 pins the compose step's
+# ordering and its `--require-payload` expansion: read the two files as TEXT,
+# extract each invocation, assert on the text. A comment in the doc block is not
+# a fix, so the assertion runs against the block with shell comments stripped —
+# the same "mentioned is not passed" discipline case 13 records.
+# ---------------------------------------------------------------------------
+release_workflow="$test_dir/../.github/workflows/release.yml"
+releasing_doc="$test_dir/../docs/agents/releasing.md"
+for required_file in "$release_workflow" "$releasing_doc"; do
+  if [[ ! -f "$required_file" ]]; then
+    echo "FATAL: $required_file does not exist — the composer call-site pin cannot run." >&2
+    exit 1
+  fi
+done
+
+# compose_call_sites FILE — every `bash scripts/compose-updater-manifest.sh`
+# invocation in FILE, each backslash-continued argument list kept whole, printed
+# as one block terminated by `@@@END@@@`. Deliberately text-only: the doc block is
+# indented inside a markdown list item and the workflow block inside a YAML `run:`,
+# so no single parse handles both, and a parser that has to know both shapes is a
+# parser that can silently match neither.
+compose_call_sites() {
+  awk '
+    /bash scripts\/compose-updater-manifest\.sh/ { collecting = 1; print; next }
+    collecting {
+      print
+      if ($0 !~ /\\[[:space:]]*$/) { collecting = 0; print "@@@END@@@" }
+    }
+  ' "$1"
+}
+
+# strip_shell_comments BLOCK — drop whole-line comments, so a commented-out flag
+# cannot satisfy the pin. Trailing `# …` is left alone on purpose: an argument
+# value like `--notes "…# …"` is real content, and this pin is about a flag being
+# present as LIVE code, not about a line being tidy.
+strip_shell_comments() {
+  printf '%s\n' "$1" | grep -v '^[[:space:]]*#' || true
+}
+
+for site_file in "$release_workflow" "$releasing_doc"; do
+  site_name="${site_file##*/}"
+  sites="$(compose_call_sites "$site_file")"
+  # `|| true` on every grep here, and it is load-bearing: `grep -c` exits 1 when
+  # the count is zero and `grep -oE` exits 1 on no match, and under the harness's
+  # `set -e` an assignment from a command substitution that fails aborts the whole
+  # file. Without it, the exact drift this case exists to catch — a call site that
+  # vanished — would kill the run before printing a single FAIL. (Same idiom as
+  # `gh_calls()` in scripts/check-release-signatures.test.sh.)
+  site_count=$(printf '%s\n' "$sites" | grep -c '@@@END@@@' || true)
+
+  # Exactly ONE call site each. Zero means the extractor went blind (a renamed
+  # script, a reindented block) and every assertion below would pass vacuously —
+  # the failure mode case 17 pins against for the matcher extractor. Two means
+  # someone added a second manual recipe, and the next `--arch`-shaped change
+  # would have to find both.
+  assert_eq "$site_name holds exactly one composer invocation" "1" "$site_count"
+
+  live="$(strip_shell_comments "$sites")"
+  # The flag, and the VALUE, not just the word `--arch`: a call site that passes
+  # `--arch darwin-arm64` satisfies a bare `--arch` pin and re-creates the
+  # Intel-frozen manifest case 18 exists to prevent.
+  assert_contains "$site_name passes --arch to the composer" "--arch" "$live"
+  assert_contains "$site_name passes --arch darwin-universal specifically" \
+    "--arch darwin-universal" "$live"
+done
+
+# Both call sites must name the SAME arch selector. They can each be internally
+# consistent and still disagree with each other — switching the pipeline to
+# per-arch rows while the manual recipe still says `darwin-universal` (or the
+# reverse) is exactly that, and the manual path would then fail on a release the
+# workflow just published successfully.
+workflow_arch="$(compose_call_sites "$release_workflow" | grep -oE '[-][-]arch [^ \n]+' | head -1 || true)"
+doc_arch="$(compose_call_sites "$releasing_doc" | grep -oE '[-][-]arch [^ \n]+' | head -1 || true)"
+assert_eq "the workflow and the manual recipe agree on the arch selector" \
+  "$workflow_arch" "$doc_arch"
+
+# The manual recipe is the path `--require-payload` was written for (ADR 0052's
+# amendment: step 4 never runs the release-side gate, so the composer-side
+# expectation list is the only protection there). Pin its expansion in the doc
+# block too, with the same token case 13 pins in the workflow — a doc edit that
+# copies the workflow's new `--arch` line and drops the accumulator expansion
+# would otherwise be invisible.
+assert_contains "the manual recipe still EXPANDS the --require-payload accumulator" \
+  '${require_args[@]+"${require_args[@]}"}' "$(strip_shell_comments "$(compose_call_sites "$releasing_doc")")"
+# The accumulator is BUILT above the invocation, so it is deliberately NOT inside
+# the extracted call-site block — this reads the whole file, and `grep -c … == 1`
+# rather than a substring test, so a second drifted recipe in the same doc would
+# also be caught.
+for accumulator_file in "$release_workflow" "$releasing_doc"; do
+  assert_eq "${accumulator_file##*/} builds the --require-payload accumulator exactly once" "1" \
+    "$(grep -cF 'require_args+=(--require-payload "$payload")' "$accumulator_file" || true)"
+done
+
 if ((failures > 0)); then
   echo
   echo "$failures check(s) failed" >&2

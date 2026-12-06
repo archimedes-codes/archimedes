@@ -107,6 +107,26 @@ pub fn production<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Delivery {
     }
     Arc::new(move |text: &AlertText| {
         let outcome = plugin_delivery(&app, text);
+        // The cue, on a send that was not refused (ADR 0133) — the same three
+        // lines the bus transport runs, for the same reason: the renderer cannot
+        // decide when to make noise because the focus drop happens in Rust.
+        //
+        // NOTE the deliberate ABSENCE of a `.sound(...)` call on the builder in
+        // [`plugin_delivery`], which will read like an oversight and is not one.
+        // On Windows an unrecognised name is a parse error that maps to `None`,
+        // and `None` renders `<audio silent="true"/>` — passing a nice sound name
+        // there does not pick a different sound, it MUTES the toast. macOS already
+        // plays nothing, because no `.sound()` call means `notify-rust` passes
+        // `None` to `maybe_sound`, which writes `""` and fails its own guard. So
+        // the notification stays silent on BOTH platforms by design, and the cue
+        // emitted here is the only sound either one makes for an Attention alert.
+        if let Some(sound) = super::cue_for(&outcome, &text.sound) {
+            let _ = app.emit(
+                "attention-alert-sound",
+                serde_json::json!({ "sound": sound }),
+            );
+            debuglog::log(&super::cue_trace(sound));
+        }
         debuglog::log(&super::delivery_trace(&outcome));
     })
 }

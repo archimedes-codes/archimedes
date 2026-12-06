@@ -46,594 +46,7 @@ use rusqlite::{params, Connection, Transaction};
 // resolves unchanged.
 pub use fulcrum_harness::store_rows::{MessageRow, SessionRow};
 
-use fulcrum_harness::seams::StoreError;
-// (T5/S4, Step B-bis) The clock moved to `fulcrum_harness::clock` — this file's
-// private copy and `agent/normalize.rs`'s `pub(crate)` copy were byte-identical
-// duplicates, and the trait's `now_ms` would have been a third. Importing the
-// one definition (rather than a one-line wrapper) leaves NO second body to drift:
-// the timestamps this file writes and the `DisplayRow.created_at` the crate
-// stamps are the same clock by construction.
 use fulcrum_harness::clock::now_ms;
-
-/// Errors surfaced by the persistence layer.
-///
-/// Stays desktop, and STAYS THREE-VARIANT: `Sqlite(#[from] rusqlite::Error)` is
-/// why `DbError` could not move to the crate at all (Step B-bis), and the desktop
-/// keeps needing the variant — `agent/errors.rs:171` matches on it to build the
-/// IPC error envelope. The crate sees only the two variants its own errors can
-/// be; see the `impl From<DbError> for StoreError` below and
-/// `fulcrum_harness::StoreError`'s docs for the measurement that makes collapsing
-/// the third admissible.
-#[derive(Debug, thiserror::Error)]
-pub enum DbError {
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("json error: {0}")]
-    Json(#[from] serde_json::Error),
-}
-
-/// The `DbError → StoreError` map the seam runs through (Step B-bis):
-/// `Sqlite(_) → Io`, `Io → Io`, `Json → Json`.
-///
-/// The mapping is a LOSS, so it is licensed only by the measurement recorded on
-/// `StoreError`: no code inside the crate ever matches `Sqlite` — the crate-side
-/// sites CONSTRUCT `Json` (`harness/store.rs:220`) or `Io` (`worker/store.rs:62`,
-/// which stays desktop through T8 anyway), and the single `match` on
-/// `DbError::Sqlite` is `agent/errors.rs:171`, which is desktop-only and keeps the
-/// full `DbError`. A SQLite failure that reaches the engine surfaces as
-/// `"io error: sqlite error: …"`; today the only crate-side consumer of a
-/// persistence error is `TranscriptPersister`, which `eprintln!`s it and
-/// continues, so nothing branches on the distinction.
-///
-/// Kept as a `From` impl rather than inlined per method so a future need to tell
-/// a locked database from a missing disk has ONE place to add a `Sqlite` variant —
-/// and does not get `rusqlite` into the crate by accident.
-impl From<DbError> for StoreError {
-    fn from(e: DbError) -> Self {
-        match e {
-            // Stringified through `DbError`'s OWN `Display`, not the bare
-            // `rusqlite::Error`, so the sentence keeps its `sqlite error: `
-            // prefix and degrades to "io error: sqlite error: …" rather than
-            // silently dropping which layer failed. `io::Error::other` is the
-            // constructor for "an error that is not an OS errno" and preserves
-            // the wrapped value's `Display`.
-            DbError::Sqlite(inner) => {
-                StoreError::Io(std::io::Error::other(format!("sqlite error: {inner}")))
-            }
-            DbError::Io(e) => StoreError::Io(e),
-            DbError::Json(e) => StoreError::Json(e),
-        }
-    }
-}
-
-/// The error a board/artifact HOST TOOL answers with (ADR 0102 / issue #183 D1).
-///
-/// This type is what `fulcrum_harness::seams::TaskStoreError` used to be for. F3
-/// deleted the crate's knowledge of Tasks — that error family included — and the
-/// frame carrying an answer now holds a bare `Result<ToolResult, String>`, because a
-/// crate with no idea what a host tool is has no business naming a host tool's
-/// failure kind. So the KINDS move here with the mapping, and the wire carries the
-/// sentence: the crate turns this type's `Display` into the failed tool result the
-/// model reads verbatim.
-///
-/// The three kinds are kept rather than collapsed into one `String`, for two
-/// reasons. First, `agent/host_tools/exec/mod.rs::spawn_host_call` is generic over the error
-/// its closure returns and needs ONE type to fold both `BoardError` (the six inherent
-/// verbs) and `DbError` (the board read's artifact-key enrichment) into. Second, the
-/// distinction is what the tests assert on and what a reader needs: "the card is not
-/// there", "the argument is not admissible" and "the database failed" are three
-/// different facts, and a model reacts to the first two differently.
-///
-/// `Sqlite` gets no variant of its own for the same reason `StoreError` has none — no
-/// `rusqlite` crosses into the crate — and none is needed: the `Sqlite → Io` map
-/// below preserves the `sqlite error: ` prefix through `Display`, so WHICH layer
-/// failed survives inside the sentence.
-///
-/// Lives in `storage` and NOT in `agent`, because it is built at the storage boundary,
-/// beside the two `From` impls that are its whole substance — and `storage` never
-/// names `crate::agent` (measured: zero occurrences), so a type the storage error
-/// family owns cannot move up without inverting that edge.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum HostToolError {
-    /// The call named a card (or a Space, or a Stage) that is not there.
-    #[error("{message}")]
-    NotFound { message: String },
-    /// The call was well-formed and still not admissible: a key outside the artifact
-    /// grammar, a markdown over the size cap, a title that cleans to nothing, a slug
-    /// no column answers to.
-    #[error("{message}")]
-    Invalid { message: String },
-    /// The storage layer itself failed — including a board call still running at the
-    /// deadline, and a blocking task that died mid-call.
-    #[error("{message}")]
-    Io { message: String },
-}
-
-/// The `DbError → HostToolError` map the host-tool executors run through.
-///
-/// Lossy like the `StoreError` map beside it, and licensed by the same measurement:
-/// `DbError` stays three-variant and DESKTOP-only (`Sqlite` is never constructible
-/// crate-side), so this path only ever sees the three arms its own error type can
-/// express.
-///
-/// `Sqlite → Io` with the sentence preserved through `Display` (the
-/// `io error: sqlite error: …` degradation the map above documents — the model
-/// reads this `message` as its tool result, so WHICH layer failed has to survive);
-/// `Io → Io`; `Json → Invalid`, because a JSON failure is a malformed row
-/// rather than an I/O failure, and folding it into `Io` would tell a model to retry a
-/// write that will fail identically every time.
-impl From<DbError> for HostToolError {
-    fn from(e: DbError) -> Self {
-        match e {
-            DbError::Sqlite(inner) => HostToolError::Io {
-                message: format!("sqlite error: {inner}"),
-            },
-            DbError::Io(e) => HostToolError::Io {
-                message: e.to_string(),
-            },
-            DbError::Json(e) => HostToolError::Invalid {
-                message: e.to_string(),
-            },
-        }
-    }
-}
-
-/// One field of a patch: leave it, write this value, or clear it to NULL.
-///
-/// The third state is the point. `Db::edit_task` used to take `Option<&str>` and
-/// `COALESCE` the result, which made `NULL` mean "do not change it" and left no value
-/// that could blank a column — so a card could never stop naming a deleted file
-/// (`finish` deletes `docs/roadmap/*` on ship, ADR 0100).
-pub enum FieldPatch<'a> {
-    /// Do not touch the column.
-    Keep,
-    /// Write this value.
-    Set(&'a str),
-    /// Write NULL.
-    Clear,
-}
-
-impl<'a> FieldPatch<'a> {
-    /// Which of the three states this is, as the SQL `CASE` discriminant:
-    /// `0 = Keep`, `1 = Set`, `2 = Clear`.
-    ///
-    /// PRIVATE on purpose: the command layer builds the enum and never learns the
-    /// encoding. The statement is fixed-arity (one `execute!`, no built SQL string)
-    /// precisely so a patch cannot become an injection surface, and that only holds
-    /// while the mode is a bound parameter rather than a formatted one.
-    fn mode(&self) -> i64 {
-        match self {
-            FieldPatch::Keep => 0,
-            FieldPatch::Set(_) => 1,
-            FieldPatch::Clear => 2,
-        }
-    }
-
-    /// The value to bind, or `""` when the mode will not read it.
-    ///
-    /// `""` is not a meaningful answer for `Keep`/`Clear` — the `CASE` picks the
-    /// column or `NULL` and never looks at this slot — so no caller can mistake it
-    /// for "write the empty string". That is `FieldPatch::Set("")`'s job.
-    fn value(&self) -> &'a str {
-        match self {
-            FieldPatch::Set(s) => s,
-            FieldPatch::Keep | FieldPatch::Clear => "",
-        }
-    }
-}
-
-/// Why a Task-board write was refused.
-///
-/// A SEPARATE error type from [`DbError`], and not an accident of taste:
-/// `DbError` documents itself as STAYING THREE-VARIANT because it is the crate
-/// persistence seam's type (`impl From<DbError> for StoreError` above), and the
-/// board needs two absence cases the seam has no business carrying — a card
-/// that is not there, and a stage slug that is not one of this Space's columns.
-/// Widening `DbError` would push both across the seam into `StoreError`, where
-/// the engine would have to be told about kanban rows.
-///
-/// Stays a plain enum with no serde derive: the wire route is
-/// `TasksError` in `agent/errors.rs` (ADR 0063 — the WIRE owns the envelope, and
-/// `agent/errors.rs` is where every IPC family lives), reached through the
-/// `From<BoardError> for TasksError` table in `agent/board_error_map.rs`. This type
-/// is the storage→command boundary, one step below the wire.
-#[derive(Debug, thiserror::Error)]
-pub enum BoardError {
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-
-    /// No `tasks` row with this id. Absence is a rejection here (a WRITE was
-    /// asked for), where the READ path (`get_task`) answers `Ok(None)` — the
-    /// `find_space`/`set_space_trusted` split in `spaces.rs` (the sibling the split
-    /// moved those two verbs to), carried over.
-    #[error("no task with id {0}")]
-    MissingTask(String),
-
-    /// No `stages` row for this `(space_path, slug)`. Carries the slugs that DO
-    /// exist: ADR 0090's first Consequence is that a bad slug must come back
-    /// naming the valid ones, so a caller (a model, especially) self-corrects
-    /// without a schema-discovery round trip — `stages` cannot be a JSON-Schema
-    /// enum because `tool_specs()` returns a static `Vec`.
-    #[error("no stage {wanted} in this space (valid stages: {available})")]
-    MissingStage {
-        wanted: String,
-        /// Comma-joined, in `sort_order`. A string rather than a `Vec` so the
-        /// `Display` sentence is the whole answer.
-        available: String,
-    },
-
-    /// `delete_stage` refuses while the Stage holds cards. A Task whose
-    /// `stage_slug` names no row is INVISIBLE to `get_board` — which groups by
-    /// Stage — yet keeps costing money through its Sessions, so the cards would
-    /// survive a delete unreachable rather than die with it. That is ADR 0090's
-    /// no-foreign-key consequence, and it is why SQLite cannot catch this for us.
-    /// The sentence names the count AND the slugs they could move to, so the
-    /// caller has the whole answer in one round trip.
-    #[error(
-        "stage {slug} has {count} card(s) — delete or move them first (valid stages: {available})"
-    )]
-    StageNotEmpty {
-        slug: String,
-        count: i64,
-        available: String,
-    },
-
-    /// `delete_stage` refuses while another Stage's `next_slugs` names this one
-    /// (ADR 0099's Consequence). The alternative — drop the dangling slug at read
-    /// time — is rejected there by name: a silently-shrunk workflow is the
-    /// failure this repo keeps documenting. The sentence names the pointing
-    /// Stages, so the user knows which graph to edit rather than guessing.
-    #[error(
-        "stage {slug} cannot be deleted — another stage's transitions lead here ({referrers})"
-    )]
-    StageReferenced { slug: String, referrers: String },
-
-    /// `delete_stage` refuses the last column. `create_task`'s "no explicit stage
-    /// lands in the first stage" fallback and `get_board`'s payload shape both
-    /// assume at least one row exists, so a board with zero columns is a board
-    /// that cannot accept a card.
-    #[error("stage {slug} is this space's last column and cannot be deleted")]
-    LastStage { slug: String },
-
-    /// `delete_stage` refuses the Archive slug, and the reason it is FORCED rather than tidy is the
-    /// seed: `archive::seed_archive_stage` re-inserts the row on every board read and every
-    /// card-creating write, so a delete that succeeded would revive the column silently on the next
-    /// read — the board would show a column the person had just deleted, with nothing in the log to
-    /// explain it. A column that cannot be deleted is honest; one that returns after you delete it is
-    /// a bug report (ADR 0124's Consequence, which names this refusal as bought by the no-migration
-    /// choice rather than chosen for symmetry with `LastStage` beside it).
-    ///
-    /// Refused FIRST among the write's preconditions — before the destination check and before the
-    /// card count — so a refused Archive delete neither relocates a card nor removes a row, which is
-    /// the same refuse-before-write rule the three #179 refusals beside it follow. The sentence below
-    /// is what the person reads verbatim, and it says WHY rather than just refusing.
-    #[error(
-        "stage {slug} is the Archive and cannot be deleted — it is a fixture column (ADR 0124)"
-    )]
-    ArchiveUndeletable { slug: String },
-
-    /// `create_stage` refuses a slug collision rather than suffixing it. A silent
-    /// `spike-2` is a slug nobody typed, and a slug is the thing a card's
-    /// `<task stage="…">` block and `move_task`'s error both report (spec §5), so
-    /// inventing one is inventing a name the user never chose.
-    #[error("a stage with slug {slug} already exists in this space (valid slugs: {available})")]
-    StageSlugTaken { slug: String, available: String },
-
-    /// `create_stage` refuses a label that derives no slug at all (spec §5). The
-    /// command layer refuses this earlier with a friendlier sentence; the storage
-    /// layer refuses it too, because it is the last writer and cannot trust its
-    /// caller to have mangled the text first.
-    #[error("cannot create a stage with an empty slug")]
-    EmptyStageSlug,
-
-    /// ADR 0099's Strict-workflow gate: the move is not an edge of the FROM
-    /// Stage's `next_slugs`. Only reachable when `spaces.board_strict = 1`. The
-    /// sentence names the legal destinations, which is the whole UI this needs —
-    /// `store/tasks.ts` already reverts an optimistic drag on rejection and
-    /// renders this message.
-    #[error("cannot move to {to} from {from} — allowed: {allowed}")]
-    StrictMoveRefused {
-        from: String,
-        to: String,
-        allowed: String,
-    },
-
-    /// D7's forward gate: a MODEL asked `move_task` to take a card to a column the
-    /// graph says is REACHABLE from the one it is in, and forward moves are
-    /// `mark_done`'s alone. Only reachable for the `MoveAuthor::Model` door
-    /// (`storage/db/tasks.rs`) — a person's drag is unrestricted (D11) and this
-    /// variant is not constructible from that door.
-    ///
-    /// THE SENTENCE IS THE DELIVERABLE, not a diagnostic, and it is written to the
-    /// same rule [`BoardError::StrictMoveRefused`]'s doc states — naming what is
-    /// legal "is the whole UI this needs". A model that gets a bare "not allowed"
-    /// retries with a different column; one that is told which verb does the move
-    /// stops calling this one. So it names the origin and the destination (the two
-    /// things it just asked about), names `mark_done` TWICE (once as the door, once
-    /// as the call to make), states the condition for making it ("when the work is
-    /// finished and a person should look at it"), and closes with what THIS verb is
-    /// still for — backward and sideways moves — so the refusal does not read as
-    /// "the board is locked".
-    ///
-    /// TWO WORDS ARE BANNED from it, and the ban is not stylistic:
-    /// `agent/host_tools/tests/surface.rs`'s `no_host_tool_spec_names_read_or_subagent`
-    /// scans whole spec text for `read` and `subagent` because a spec containing
-    /// either makes `worker_e2e`'s `!tools_section.contains("read")` assertion pass
-    /// while proving nothing. `ready` contains `read`, and so do `thread`, `already`,
-    /// `spread` and `reads` — the obvious word for the destination column of a board
-    /// is therefore unusable here, as is any sentence about what the Session has
-    /// "already" done. `agent/host_tools/tests/verbs.rs` pins the two substrings on
-    /// THIS sentence, because the refusal text travels as a tool RESULT and a future
-    /// rewording that reaches for "ready" would otherwise redden only the Windows
-    /// leg's grep, far from the edit.
-    #[error(
-        "cannot move {task_id} forward from {from} to {to}: forward moves go through `mark_done`, \
-         which flags the Session and advances the card. Call `mark_done` when the work is finished \
-         and a person should look at it; move backward or sideways with this verb."
-    )]
-    ForwardMoveRefused {
-        task_id: String,
-        from: String,
-        to: String,
-    },
-
-    /// `move_task` refuses an ARCHIVE destination under `MoveAuthor::Model`, whatever
-    /// the graph says, and the reason it is FORCED rather than tidy is the cascade:
-    /// arriving in the Archive flags every Session linked to the card and closes the
-    /// live ones, and running that needs the `SessionManager` — which `storage` cannot
-    /// name (`db/advise.rs`'s header records that edge as measured). The cascade lives
-    /// in `commands/tasks/archive_cascade.rs`, reached from `move_task_inner` and
-    /// `delete_stage_inner`. The model's door (`agent/host_tools/exec/board.rs`) holds
-    /// an `Arc<Db>` and NO `SessionManager`, so a card it filed would read
-    /// `archived: true` off the derived column with every linked Session still live —
-    /// the invariant ADR 0124 valued above the delete-relocation symmetry.
-    ///
-    /// WHY THE FORWARD GATE ABOVE IS NOT ENOUGH, which is what this variant exists to
-    /// answer. `ForwardMoveRefused` refuses a destination the graph says is REACHABLE,
-    /// and on the DEFAULT board the Archive is reachable because the seed inserts it at
-    /// `MAX(sort_order) + 1` and the `sort_order + 1` fallback walks into it. That is a
-    /// refusal that belongs to the board's SHAPE and not to the door. The fallback
-    /// applies per row and never over a configured `Some(vec)`
-    /// (`storage/db/edges.rs`), and `reorder_stages` writes any `sort_order` it is
-    /// handed with no Archive check (`storage/db/stages.rs`), so a Space whose owner
-    /// drew its own edges, a `sort_order` hole left by a deleted column, or a board
-    /// dragged with the Archive first all leave `archive` UNreachable — and a model's
-    /// move then lands. This arm is checked BEFORE the walk, so the plan's "no tool
-    /// verb can move a card into or launch a Session in the Archive" holds on every
-    /// board shape rather than on the one a fresh install has. SECOND IN THE CHAIN and
-    /// not first, though: the `board_strict` gate above the `match` on the author reads
-    /// the card's row and may answer `StrictMoveRefused` on a strict Space before this
-    /// arm is consulted — it refuses too, so nothing lands either way.
-    ///
-    /// THE SENTENCE IS THE DELIVERABLE, as [`BoardError::ForwardMoveRefused`]'s doc
-    /// argues for the gate beside it, and it carries the same two banned substrings'
-    /// ban for the same reason (`agent/host_tools/tests/verbs.rs`). It names WHO can do
-    /// the move — a person, by dragging the card — so a model told this does not retry
-    /// with a different column or conclude the board is locked. `(ADR 0124)` stays OUT
-    /// of it on purpose: this sentence reaches a model, and no model-facing arm in this
-    /// enum cites an ADR; `ArchiveUndeletable` beside it does, because that one is what
-    /// a PERSON reads when their delete is refused.
-    ///
-    /// WHAT THE SENTENCE IS ABOUT, and the one thing it deliberately does NOT cover —
-    /// read this before "fixing" the wording back into a claim about the Archive in
-    /// general. This refusal is about a MOVE: an existing card, filed elsewhere, that
-    /// something is trying to bring into the Archive. A card BORN in the Archive is
-    /// legal, and by decision rather than by oversight. `Db::create_task`'s
-    /// explicit-slug arm validates `stage_slug_exists` and nothing more
-    /// (`db/tasks.rs`), so `create_task(space, title, None, Some("archive"))` is
-    /// admitted, and `agent/host_tools/exec/board.rs` passes `stage_slug` straight
-    /// through, so a model can reach it. Two reasons that stays open:
-    ///
-    ///   * it is INERT. A card created there has never stood in a column a Session
-    ///     could have been launched from, so `task_sessions` holds no row for it and
-    ///     the cascade this variant exists to protect has nothing to flag and nothing
-    ///     to close — the invariant ADR 0124 cares about holds trivially. That is not
-    ///     an argument, it is pinned: `db/tests/archive.rs`'s
-    ///     `a_card_born_in_the_archive_has_no_linked_sessions_to_cascade` reads the
-    ///     table and asserts the zero, with a linked-card control beside it so the
-    ///     assertion cannot pass on a broken read;
-    ///   * refusing it would be a NEW WIRE REFUSAL — a fresh sentence on a verb that
-    ///     today answers `Ok` — bought to close a case that harms nothing, which is
-    ///     exactly the trade ADR 0124 declined.
-    ///
-    /// So the sentence says MOVE and not FILE. An earlier wording said "only a person
-    /// files a card in the Archive", and that is FALSE as written: filing by creation is
-    /// open to a model. A refusal whose sentence overstates its own reach is worse than
-    /// a narrow one, because the model reading it learns the wrong rule and then cannot
-    /// predict its own tools.
-    #[error("cannot move {task_id} to {to}: only a person may move a card into the Archive")]
-    ArchiveMoveRefused { task_id: String, to: String },
-
-    /// `set_stage_next` refuses a slug equal to its own origin. A self-loop is a
-    /// button that moves a card to the column it is already in — a control that
-    /// appears to do something and does nothing.
-    #[error("stage {slug} cannot lead to itself")]
-    SelfLoop { slug: String },
-
-    /// `set_stage_next` refuses an outcome list whose LENGTH differs from the slug
-    /// list it is meant to label. The two columns are POSITIONAL — index `i` of
-    /// `next_outcomes` names the edge at index `i` of `next_slugs` — so a
-    /// length mismatch is not a cosmetic off-by-one, it is a graph whose labels
-    /// point at the wrong edges, and the shift is invisible from the board: the
-    /// card still moves, it just moves on the wrong claim.
-    ///
-    /// Refused rather than truncated or padded, and that is the standing rule for a
-    /// half-set, not a preference. Padding with `null` would accept "3 edges, 2
-    /// labels" and silently unlabel the last one — a workflow that shrank, which is
-    /// the failure ADR 0099 refuses twice over. Truncating would DROP a destination
-    /// nobody asked to drop. Both are the invented-state move
-    /// `require_position_pair`'s half-coordinate and `stages.prompt_prefix`'s
-    /// invented empty string each refuse, and the refusal is total: nothing is
-    /// written, so a rejected call cannot leave the two columns disagreeing.
-    ///
-    /// Both counts ride the variant because the caller's question is "which of my
-    /// two lists did I get wrong", and a sentence naming one number cannot answer
-    /// that. `available`-style slug lists are deliberately NOT carried: the slugs
-    /// are already valid here (each was checked above), so echoing them would add
-    /// noise to the one number that is the actual answer.
-    #[error(
-        "stage {slug} got {outcomes} edge label(s) for {slugs} edge(s) — \
-         next_outcomes must have EXACTLY one entry per next_slugs entry, \
-         using null for an edge that carries no label"
-    )]
-    EdgeOutcomeCount {
-        slug: String,
-        slugs: usize,
-        outcomes: usize,
-    },
-
-    /// `write_artifact` refuses a key outside `[a-z0-9][a-z0-9-]{0,39}`.
-    ///
-    /// The payload is the offending key VERBATIM (never cleaned), because a
-    /// caller that invented the key is the only party that can fix it and it must
-    /// see exactly what it sent. The sentence below is byte-identical to
-    /// `TasksError::BadArtifactKey`'s in `agent/errors.rs`, and that is a
-    /// requirement rather than tidiness: the command layer maps this arm onto that
-    /// variant FIELD-FOR-FIELD, so a person who breaks the rule gets one sentence
-    /// whichever layer caught it (ADR 0063 — the message is what the user reads).
-    ///
-    /// The grammar's `{0,39}` is escaped `{{0,39}}` for the same reason
-    /// `TasksError`'s is: unescaped, the `Display` derive reads it as a format
-    /// argument and prints a width instead of the rule.
-    #[error("artifact key `{key}` is not [a-z0-9][a-z0-9-]{{0,39}}")]
-    BadArtifactKey { key: String },
-
-    /// `write_artifact` refuses a markdown over [`Db::MAX_ARTIFACT_MARKDOWN_BYTES`].
-    ///
-    /// Refused, NEVER truncated. Both numbers ride the variant (and the command
-    /// layer re-emits them as `size`/`max` envelope keys, ADR 0063) so a caller
-    /// learns how far over it went without parsing prose. The sentence matches
-    /// `TasksError::ArtifactTooLarge`'s byte-for-byte, for the same reason as
-    /// [`BoardError::BadArtifactKey`]'s does.
-    #[error("artifact is {size} bytes, which exceeds the {max} bytes (256 KB) limit")]
-    ArtifactTooLarge { size: usize, max: usize },
-
-    /// `create_task` / `edit_task` refuse a title that [`crate::text::clean_title`]
-    /// cleans to nothing (`""`, `"   "`, `"\n"`, and — the ones a naive
-    /// `trim().is_empty()` lets through — the bare quote pairs `"\"\""` and `"''"`).
-    ///
-    /// No payload, in the same style as [`BoardError::EmptyStageSlug`]: there is no
-    /// number to report and no name to echo back, because the offending value is
-    /// nothing. The sentence below is byte-identical to `TasksError::EmptyTitle`'s
-    /// in `agent/errors.rs`, and that is a requirement rather than tidiness — the
-    /// same argument [`BoardError::BadArtifactKey`]'s docblock makes: the command
-    /// layer maps this arm onto that variant FIELD-FOR-FIELD, so a person who breaks
-    /// the rule gets ONE sentence whichever door caught it (ADR 0063 — the message is
-    /// what the user reads).
-    #[error("task title is empty after trimming")]
-    EmptyTitle,
-}
-
-/// The `BoardError → HostToolError` map the host-tool executors run through
-/// (issue #180, re-pointed at the desktop's own error type by ADR 0102 / #183 D1).
-///
-/// THIS IS THE MODEL-FACING SENTENCE FACTORY. Every board refusal a model can reach
-/// through a host tool passes through here exactly once, and `BoardError`'s `Display`
-/// is the sentence it reads — so a `#[error(...)]` edit and this table cannot drift,
-/// and `docs/features/task-board-known-gaps.md` §2 cites the wording this produces.
-///
-/// Four arms carry the refusals a board VERB can reach through a host tool, and the
-/// rest is the honest catch-all for the variants no verb can produce — see below.
-///
-/// - `MissingTask` → `NotFound`: a WRITE against a card that is not there. This is
-///   the variant `write_artifact`'s dangling-id gate raises, and `NotFound` exists
-///   for exactly that question.
-/// - `MissingStage` → `Invalid`: a bad slug is a malformed ARGUMENT, not an
-///   absence — the destination column may well exist in another Space. The
-///   sentence keeps `available`, because ADR 0090's first Consequence is that a bad
-///   slug must name the valid ones so a model self-corrects without a
-///   discovery round trip, and that sentence is what the model reads.
-/// - `StrictMoveRefused` → `Invalid`, likewise: the call was well-formed and the
-///   Space's own workflow gate refused it. `allowed` rides for the same reason.
-/// - `ForwardMoveRefused` → `Invalid` for the SAME reason and not a new one: the
-///   arguments parsed, the card and both columns exist, and the Space's graph plus
-///   D7 make the move inadmissible for THIS door. It is emphatically not `NotFound`
-///   — nothing is missing — and not `Io`, which would tell the model to retry a
-///   write that refuses identically forever. `Invalid`'s own definition
-///   ("well-formed and still not admissible") is exactly a policy refusal, and the
-///   sentence that arrives is `BoardError`'s `Display`, which is the deliverable:
-///   it teaches the model to call `mark_done` instead.
-/// - `Sqlite` → `Io`, with the same sentence preservation as the `DbError` map
-///   above.
-///
-/// The catch-all exists because `move_task` is not the only verb-shaped method on
-/// this type and the match has to be exhaustive over an enum the command layer
-/// grows. `StageNotEmpty`, `StageReferenced`, `LastStage`, `ArchiveUndeletable`,
-/// `StageSlugTaken`, `EmptyStageSlug`, `SelfLoop` and `EdgeOutcomeCount` are all
-/// STAGE-management refusals, and there is no stage HOST tool at all — the seven
-/// verbs are board and artifact, never stage. Folding them into `Invalid` rather
-/// than panicking is
-/// deliberate: a future verb that starts raising one gets a correct-if-generic
-/// sentence, where a `unreachable!` would panic inside a `spawn_blocking` and turn a
-/// storage refusal into the `JoinError` the router reports as `Io`.
-///
-/// `BadArtifactKey` and `ArtifactTooLarge` sit in the SAME arm but for the opposite
-/// reason: they ARE reachable, because `write_artifact` is a host tool and storage
-/// enforces both rules for every door to `task_artifacts`. `Invalid`'s own doc names
-/// exactly those two failures, so the mapping is the one the variant was written for.
-///
-/// `EmptyTitle` belongs with THAT paragraph, not with the stage refusals above it.
-/// It is REACHABLE — `create_task` and `edit_task` are both host tools, and both
-/// refuse a title that cleans to nothing before they touch a connection. `Invalid`'s
-/// definition is "the call was well-formed and still not admissible", and a title is
-/// exactly that: the arguments parsed, the card id is fine, and the label is not a
-/// label. Documenting this arm under the stage paragraph would leave a docblock
-/// arguing against the code beside it.
-impl From<BoardError> for HostToolError {
-    fn from(e: BoardError) -> Self {
-        // `Display` IS the sentence the model reads, so it is rendered ONCE from
-        // the variant that arrived and then dispatched on — never re-spelled per
-        // arm, which is how a `#[error(...)]` edit and a mapping table drift apart.
-        // (`Sqlite` needs no `format!` here for the same reason: the variant's own
-        // `Display` already carries the `sqlite error: ` prefix.)
-        let sentence = e.to_string();
-        match e {
-            BoardError::MissingTask(_) => HostToolError::NotFound { message: sentence },
-            BoardError::Sqlite(_) => HostToolError::Io { message: sentence },
-            // The two artifact refusals are MALFORMED ARGUMENTS, not absences, and
-            // `Invalid`'s own doc names them (a key outside the artifact grammar, a
-            // markdown over the size cap) — this arm is what makes that sentence
-            // true. The grammar and the numbers ride in `Display`, which is what the
-            // model reads as the tool result. `EmptyTitle` rides here too, and NOT
-            // for the reason the stage refusals below do: it is REACHABLE, because
-            // `create_task` and `edit_task` are host tools. A title that cleans to
-            // nothing is a well-formed call whose argument is not admissible, which
-            // is `Invalid`'s own definition.
-            BoardError::BadArtifactKey { .. }
-            | BoardError::ArtifactTooLarge { .. }
-            | BoardError::EmptyTitle
-            | BoardError::MissingStage { .. }
-            | BoardError::StrictMoveRefused { .. }
-            // D7's forward gate, and it is REACHABLE — `move_task` is a host tool
-            // and this is the refusal that model's door gets. See the doc bullet
-            // above: a well-formed call the Space's graph refuses is `Invalid`'s
-            // own definition, and the sentence is the teaching text.
-            | BoardError::ForwardMoveRefused { .. }
-            | BoardError::StageNotEmpty { .. }
-            | BoardError::StageReferenced { .. }
-            | BoardError::LastStage { .. }
-            // ADR 0124's fixture refusal, and it rides the SAME arm for the SAME reason: there is
-            // no stage HOST tool at all, so this refusal is unreachable through a model's door
-            // today. It is here because the match is exhaustive over an enum the storage layer
-            // grows, and a `unreachable!` would panic inside a `spawn_blocking` and turn a storage
-            // refusal into the `JoinError` the router reports as `Io`.
-            | BoardError::ArchiveUndeletable { .. }
-            // ADR 0124's Archive door for a MODEL, and unlike the two refusals above it
-            // this one IS REACHABLE — `move_task` is a host tool and this is the refusal
-            // its Archive destination gets on a board the forward gate cannot see
-            // (see the variant's doc). `Invalid` for the same reason as
-            // `ForwardMoveRefused` beside it: the arguments parsed, the card and the
-            // column exist, and the door is what makes the move inadmissible.
-            | BoardError::ArchiveMoveRefused { .. }
-            | BoardError::StageSlugTaken { .. }
-            | BoardError::EmptyStageSlug
-            | BoardError::SelfLoop { .. }
-            | BoardError::EdgeOutcomeCount { .. } => HostToolError::Invalid { message: sentence },
-        }
-    }
-}
 
 /// Run `add` inside ONE transaction iff `table.column` is absent (probed via
 /// `pragma_table_info`).
@@ -1718,6 +1131,41 @@ CREATE TABLE IF NOT EXISTS search_provider_keys (
     provider_id TEXT PRIMARY KEY,
     api_key     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_assistant_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    space_path TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_assistant_sessions_space
+    ON task_assistant_sessions(space_path, created_at DESC);
+-- The Chat Client Mode's marker table (the third narrowed session tenant).
+--
+-- The Task Assistant shape, not Mail's: it lives in THIS database with the SAME
+-- cascade clause, so a Chat marker cannot outlive its Session, cannot drift from
+-- it, and needs no hand-written cleanup verb. (`mail_sidecar` lives beside the
+-- mailbox for the reason ADR 0132 gives — it is Mail's database, not this one —
+-- and that is exactly the drift this table exists to avoid for the new tenant.)
+--
+-- NO `space_path`, and that is the difference from `task_assistant_sessions`
+-- rather than an omission: a Task Assistant session runs IN the Space, so the
+-- Space is what lists it. A Chat session runs in its OWN private directory, so it
+-- belongs to no Space and the exclusion is carried by the tenant filter
+-- (`tenant_filter.rs`) — the marker table answers only "is this Session a Chat
+-- session", never "whose".
+--
+-- `created_at` and NOT `last_active_at`: the list is ordered by when the Chat
+-- session began, and `record_chat_session` deliberately does not move an existing
+-- row (see that method) so a resume cannot reorder the user's list.
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);
+-- The pair order is the read's ORDER BY, spelled as an index so the list read is
+-- an index scan and not a sort. `session_id` is the tie-break the PRIMARY KEY
+-- already makes unique, and `idx_task_assistant_sessions_space` above sets the
+-- precedent for carrying it. Like that one, an INDEX gets NO `gate` entry.
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_created
+    ON chat_sessions(created_at DESC, session_id DESC);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1828,10 +1276,16 @@ mod archive;
 mod artifacts;
 mod auto_guards;
 mod board;
+// The Chat Client Mode's marker rows (the third narrowed session tenant) are their
+// own subject: the table, its idempotent record verb, and the id set the tenant
+// filter reads. Shape copied from `task_assistant` — same database, same cascade —
+// and it carries NO `space_path` for the reason that file's header states.
+mod chat_sessions;
 // The edge GRAPH question (forward reachability) is its own subject: it reads the
 // `stages` rows the `stages` sibling writes but answers a traversal question none
 // of those verbs ask, and its only caller is `tasks.rs`'s `move_task`.
 mod edges;
+mod errors;
 mod messages;
 mod migrations;
 mod parent_link;
@@ -1851,8 +1305,43 @@ mod session_card;
 mod sessions;
 mod spaces;
 mod stages;
+mod task_assistant;
 mod tasks;
+// The narrowed-tenant session exclusion is its OWN subject, not a third copy in
+// each of the two surfaces that need it: the two shipped tenants hand-copied a
+// `retain` block into `list_sessions` and into `session_recency_rows_filtered`, the
+// two must agree ("the contract", `db/sessions.rs`), and a third tenant copied it a
+// third time. This child is the mechanism both sites call.
+mod tenant_filter;
 mod workflow_runs;
+
+pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
+pub use task_assistant::TaskAssistantSessionRecord;
+
+// The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP
+// widening (`pub use` here, then the name in `storage/mod.rs`'s `pub use db::{…}`)
+// is what makes it nameable at all: `mod db;` is PRIVATE in `storage/mod.rs`, so a
+// `pub` item in a private sibling is unreachable past `storage/` without both lines
+// — and a `pub` item that IS reachable is exported from the lib crate, which is why
+// `dead_code` cannot fire on it and why no `allow(dead_code)` belongs here. Its
+// first non-test caller is Task 5.
+pub use chat_sessions::ChatSessionRecord;
+
+// The narrowed-tenant exclusion mechanism's three verbs, widened for the same
+// mechanical reason as the record above. `Db::chat_session_ids`,
+// `Db::task_assistant_session_ids` and `Db::mail_sidecar_session_ids` are inherent
+// methods on the already-re-exported `Db` and need no line; these three are free
+// functions in a private sibling, so without BOTH hops the two call sites
+// (`agent/session/mod.rs::list_sessions` and
+// `commands/history.rs::session_recency_rows_filtered`) cannot spell them — and
+// until Task 7 wires them they have no non-test caller, which is exactly the case
+// a missing second hop would turn into a `dead_code` error under CI's `-D
+// warnings`. `cwd_matches` stays behind this module: it is `pub(crate)`, it is
+// reached through the two filters that call it, and a `pub use` of a `pub(crate)`
+// item would widen an internal helper into crate API for no consumer.
+pub use tenant_filter::{
+    apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, fold_cwd_exclusions, TenantFilter,
+};
 
 // `Db::open`'s gates and one-time backfills run these data steps.
 use migrations::{

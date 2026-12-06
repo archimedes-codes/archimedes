@@ -24,18 +24,37 @@ describe("pickRandomVariant", () => {
 });
 
 describe("useSpinnerStyle", () => {
-  it("resolves fixed styles and falls back to typing when unset", () => {
+  it("resolves fixed styles and falls back to RANDOM when unset", () => {
+    // Unset is random now (it used to be the fixed `typing`), so it takes the
+    // same path as the `"random"` sentinel: with `rand → 0` the first render
+    // lands on index 0 of the gallery, and it re-picks when the quip rotates.
     const { result, rerender } = renderHook(
       ({ style, quip }: { style: string | null | undefined; quip: string }) =>
         useSpinnerStyle(style, quip, zeroRand),
       { initialProps: { style: null as string | null | undefined, quip: "Q1" } },
     );
-    expect(result.current).toBe("typing");
+    expect(result.current).toBe(V0);
 
-    rerender({ style: "pendulum", quip: "Q2" });
+    // Unset and the explicit sentinel are the SAME behaviour, not two defaults.
+    const explicit = renderHook(
+      ({ quip }: { quip: string }) =>
+        useSpinnerStyle(RANDOM_SPINNER_STYLE, quip, zeroRand),
+      { initialProps: { quip: "Q1" } },
+    );
+    expect(explicit.result.current).toBe(result.current);
+
+    // A rotating quip re-picks, exactly as the sentinel does.
+    rerender({ style: null, quip: "Q2" });
+    expect(result.current).toBe(V1);
+    expect(result.current).not.toBe(V0);
+
+    rerender({ style: "pendulum", quip: "Q3" });
     expect(result.current).toBe("pendulum");
 
-    rerender({ style: "unknown-variant", quip: "Q3" });
+    // An out-of-vocabulary value still normalizes — the no-clamping-on-read
+    // rule lives HERE at the use site, because the backend stores the string
+    // verbatim.
+    rerender({ style: "unknown-variant", quip: "Q4" });
     expect(result.current).toBe("breathe");
   });
 

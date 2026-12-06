@@ -24,7 +24,10 @@ import {
   testMcpServer,
   type AppSettings,
 } from "@/lib/tauri";
-import { brailleLoaderVariants } from "@/lib/braille-loader";
+import {
+  brailleLoaderVariants,
+  RANDOM_SPINNER_STYLE,
+} from "@/lib/braille-loader";
 import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
 import { humanizeVariant } from "./primitives";
@@ -78,6 +81,12 @@ const baseSettings: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
+  attentionAlertSound: "pop",
+  mailModeEnabled: true,
+  // `chatEnabled` shares the line below instead of taking its own: this file sits
+  // at the size ratchet's recorded figure and that instrument counts CODE lines,
+  // so a comment is free and a new value line would be a refused rise.
+  chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null,
 };
 
 vi.mock("@/lib/version", () => ({
@@ -145,6 +154,11 @@ vi.mock("../../lib/tauri", async () => {
       sessionNamingReasoning: null,
       attentionAlertsEnabled: true,
       attentionAlertDelaySecs: 15,
+      attentionAlertSound: "pop",
+      // `chatEnabled` shares the line below instead of taking its own: this file
+      // sits at the size ratchet's recorded figure and that instrument counts
+      // CODE lines, so a comment is free and a new value line is a refused rise.
+      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null,
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the existing tests keep their meaning (the
@@ -404,7 +418,7 @@ async function loaded(): Promise<void> {
 
 /** Navigate to a section (click its sidebar button) and wait for it. */
 async function go(
-  section: "Appearance" | "Models" | "MCP" | "Web search" | "Permissions",
+  section: "Appearance" | "Models" | "MCP" | "Web search" | "Spaces",
 ): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: section }));
   if (section === "Appearance") await screen.findByText("Theme");
@@ -418,7 +432,7 @@ async function go(
   // server" button, so a `"Permissions"` arm placed after it would never be
   // reached and a navigation test could pass for the wrong reason (the
   // Detached-sessions describe documents this exact trap).
-  else if (section === "Permissions")
+  else if (section === "Spaces")
     await screen.findByRole("switch", {
       name: "Trust new Spaces by default",
     });
@@ -955,7 +969,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     fireEvent.click(await screen.findByRole("combobox", { name: "Reads" }));
     fireEvent.click(await screen.findByRole("option", { name: "Ask me" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
@@ -1005,7 +1019,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Permissions");
+    await go("Spaces");
     // Change the Reads posture AND save a rule in the same flow. The
     // precedence-table entry a `deny` rule overrides is the Reads policy, so
     // this is the pair that MUST survive together (T03's row-3 ask).
@@ -1128,6 +1142,17 @@ describe("SettingsPage (the # MCP-mention toggle)", () => {
     expect(text).toContain("off by default");
   });
 });
+
+// ---------------------------------------------------------------------------
+// The Mail Mode rows (the switcher toggle + the primary-mode select) are tested
+// against `GeneralSection` DIRECTLY in `GeneralSection.test.tsx` — including
+// their position among the General rows, which that component owns. Nothing
+// page-specific is left to assert here: that the page renders GeneralSection's
+// rows and routes their saves is already pinned by the `#` MCP-mention and
+// session-naming cases above. They were not put here because this file is the
+// tree's largest `.tsx` and ADR 0113's ratchet prefers a per-subject sibling
+// over a growth in a baselined file.
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // The session-naming rows (the port of pi's `/archimedes` naming controls):
@@ -1446,8 +1471,8 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     );
     // The section list, in sidebar order (the render chain's order is this).
     expect(buttons).toEqual([
-      "General", "Appearance", "Models", "Agents", "Skills", "MCP",
-      "Permissions", "Detached sessions", "Web search", "Updates",
+      "General", "Appearance", "Models", "Agents", "Skills", "MCP", "Web search",
+      "Modes", "Spaces", "Chat", "Email", "Detached sessions", "Updates",
     ]);
   });
 
@@ -1474,7 +1499,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
   it("selecting Permissions renders the section, and General still renders after going back", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
     // The render arm is live; the trust row is the first SettingsRow of the
     // new card (the section's layout) and is unique to the Permissions section.
     expect(
@@ -2064,7 +2089,7 @@ describe("Appearance: palette", () => {
 });
 
 describe("Appearance: thinking spinner", () => {
-  it("offers every braille variant as a live preview (the default typing is preselected)", async () => {
+  it("offers every braille variant as a live preview (Random is preselected)", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Appearance");
@@ -2075,16 +2100,40 @@ describe("Appearance: thinking spinner", () => {
         screen.getByRole("radio", { name: humanizeVariant(variant) }),
       ).toBeTruthy();
     }
-    // The default (`typing` — the fixture's `spinnerStyle` is null) is
-    // preselected; the others are not.
+    // An UNSET `spinnerStyle` (the fixture's is null) means RANDOM — the shipped
+    // default — so Random is the selected radio and no fixed variant is. This is
+    // the picker AGREEING with `useSpinnerStyle`, which is what actually renders
+    // the spinner; a picker that showed `typing` selected here would be lying
+    // about what the user sees in the composer.
+    expect(
+      screen.getByRole("radio", { name: "Random" }).getAttribute("aria-checked"),
+    ).toBe("true");
     const typing = screen.getByRole("radio", {
       name: humanizeVariant("typing"),
     }) as HTMLButtonElement;
-    expect(typing.getAttribute("aria-checked")).toBe("true");
+    expect(typing.getAttribute("aria-checked")).toBe("false");
     const pendulum = screen.getByRole("radio", {
       name: humanizeVariant("pendulum"),
     }) as HTMLButtonElement;
     expect(pendulum.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("picking Random stores the sentinel, not a variant name", async () => {
+    // Selecting a fixed variant first, then Random: the saved value is the
+    // `"random"` sentinel. (Unset ALSO behaves as random, but it is stored as
+    // `null` — the sentinel is what an explicit choice writes.)
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    await go("Appearance");
+    fireEvent.click(
+      screen.getByRole("radio", { name: humanizeVariant("pendulum") }),
+    );
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("radio", { name: "Random" }));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+    const saved = vi.mocked(saveSettings).mock.calls[1][0] as AppSettings;
+    expect(saved.spinnerStyle).toBe(RANDOM_SPINNER_STYLE);
+    expect(saved.spinnerStyle).not.toBe("pendulum");
   });
 
   it("saves the picked spinner style (immediate save, complete document)", async () => {

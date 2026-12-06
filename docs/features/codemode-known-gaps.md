@@ -142,7 +142,7 @@ ADR 0089's threat model.
 
 ## 5. The MCP half of the bridge has never been executed
 
-`grep mcp src-tauri/src/agent/harness/loop/tests/codemode.rs` found zero hits at the review.
+`grep mcp harness/loop/tests/codemode.rs` (in the `fulcrum-harness` crate this tree pins — the number is read from `src-tauri/Cargo.toml`; that file sat under the desktop's `src-tauri/src/agent/…` path at the time of the review and moved engine-side since) found zero hits at the review.
 So these are production code with zero execution: `dispatch_nested`'s MCP arm (including the
 `MCP_TIMEOUT` bound and the race against the turn token), the MCP half of `search_tools`
 (`server_names` → `list_tools` → the `skipped` aggregation) and of `describe_tool`. The
@@ -232,7 +232,8 @@ Read off the tree, not from a plan. Each is a branch that exists and no test rea
 ## 10. Smaller things, deliberately not fixed
 
 - `searchTools` / `describeTool` re-implement the MCP match predicate over `McpManager`'s
-  public API instead of reusing `agent/mcp/tool.rs`'s helpers, which are module-private. Fine
+  public API instead of reusing the `fulcrum-harness` crate's `mcp/tool.rs` helpers (the version
+  this tree pins is read from `src-tauri/Cargo.toml`), which are module-private. Fine
   for two callers; expose one shared matcher if a third appears.
 - No ranking for discovery — case-insensitive substring matching, no BM25. The spec deferred
   ranking.

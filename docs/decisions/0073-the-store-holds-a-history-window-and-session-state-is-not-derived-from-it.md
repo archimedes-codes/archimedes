@@ -18,7 +18,7 @@ superseded-by:
 >
 > **The first pass at this move missed the 7 `src-tauri/` sites** (paged history in `commands/history.rs`,
 > the `todos_json` migration and updates in `storage/db.rs`, the Supervisor's event-router persistence in
-> `agent/persist.rs`) because the sweep grepped `docs/` and `src/` and assumed the Rust hits were uniform.
+> `fulcrum:src/persist.rs`) because the sweep grepped `docs/` and `src/` and assumed the Rust hits were uniform.
 > They were not — which is the same failure the counts above were written to prevent. If you are here to
 > renumber something else, grep the whole tree including `src-tauri/`.
 

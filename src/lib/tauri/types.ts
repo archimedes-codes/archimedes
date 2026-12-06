@@ -481,9 +481,11 @@ export interface AdvanceVerdict {
  * WHY THE DECISION IS IN RATHER THAN DERIVED HERE, stated once because the whole
  * architecture follows from it: at settle time the renderer CANNOT answer "did this
  * Session claim?". `beginTurn` withdraws the claimant, the ready-mark feed drops
- * anything older than the last clear (so a `markDone` that lands MID-turn is not
- * painted until the turn settles), there is no board slice at all in the chain's
- * primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
+ * anything older than the last clear (a `markDone` that lands MID-turn CAN now be
+ * painted before the turn settles — the tick-triggered `refresh` is dispatched AFTER
+ * the ready-fence was raised, so its ticket is the current one; `store/interactive.ts`
+ * owns that argument and it is not restated here), there is no board slice at all in
+ * the chain's primary case, and `ready` is not in `SESSION_COLUMNS` with `SessionRow`
  * crates.io-pinned. Rust answers it because `sessions.ready` is its own column — and it
  * answers it from the DATABASE rather than the slice, which is the defect that left
  * `workflow_runs` holding zero rows against 456 Sessions in a week.
@@ -618,6 +620,32 @@ export interface TaskRow {
    *  pin)` in `src/store/tasks.test.ts` pins DECLARATION order, so a name added anywhere
    *  but the end reddens that file. Rust twin: `pub archived: bool`. */
   archived: boolean;
+}
+
+/** One recorded per-Space Task Assistant sidecar session. */
+export interface TaskAssistantSessionRecord {
+  sessionId: string;
+  spacePath: string;
+  createdAt: number;
+  title: string | null;
+}
+
+/** One recorded **Chat** session (ADR 0135) — the third narrowed session tenant's
+ *  marker row, joined with any generated title.
+ *
+ *  Deliberately WITHOUT a `spacePath`, and that absence is the shape of the answer: a
+ *  Task Assistant session runs IN a Space, so the Space is what lists it, while a Chat
+ *  session runs in its own private `chat-workspace/` directory and belongs to no Space.
+ *  `chat_list_sessions` is therefore app-wide, like `taskNumbers`, and takes no argument.
+ *
+ *  Rust twin: `pub struct ChatSessionRecord` (`storage/db/chat_sessions.rs`),
+ *  `#[serde(rename_all = "camelCase")]`, declaration order `session_id`, `created_at`,
+ *  `title` — mirrored here in the same order. `title` is nullable because the read
+ *  LEFT JOINs `sessions` (the marker is the durable fact, the title the decoration). */
+export interface ChatSessionRecord {
+  sessionId: string;
+  createdAt: number;
+  title: string | null;
 }
 
 
@@ -1519,6 +1547,33 @@ export interface WebSettings {
  * Mirrors the Rust `Settings` struct's camelCase shape exactly (a
  * `saveSettings` round-trip loses no field).
  */
+/** Dedicated file & shell access policy for Chat Sessions (Settings → Chat). */
+export interface ChatFilePolicy {
+  reads: AccessPolicy;
+  writes: AccessPolicy;
+  shell: AccessPolicy;
+}
+
+/** Per-mode Chat configuration (`Settings::chat` in Rust). */
+export interface ChatSettings {
+  /** Default model for fresh Chat Sessions (`"provider/id"`), or `null` for the app default. */
+  defaultModel: string | null;
+  /** Default thinking level for fresh Chat Sessions, or `null` for the standard default. */
+  defaultThinkingLevel: string | null;
+  /** Opt-in: include `write` and `edit` in Chat Sessions' allowlist. */
+  allowFileEdits: boolean;
+  /** Opt-in: include `bash` in Chat Sessions' allowlist. */
+  allowShell: boolean;
+  /** Opt-in: include `codemode` in Chat Sessions' allowlist. */
+  allowCodemode: boolean;
+  /** Opt-in: include `subagent` in Chat Sessions' allowlist and enable subagent dispatch. */
+  allowSubagents: boolean;
+  /** Opt-in: include `mcp` in Chat Sessions' allowlist and expose configured MCP servers. */
+  allowMcp: boolean;
+  /** Dedicated Chat file & shell access policy (independent of coding Spaces). */
+  filePolicy: ChatFilePolicy;
+}
+
 export interface AppSettings {
   /** "system" follows the OS scheme live (the `matchMedia` listener in theme.ts). */
   theme: "system" | "dark" | "light";
@@ -1562,7 +1617,7 @@ export interface AppSettings {
    * Agents modal throw for every user who has never pinned anything.
    */
   agentOverrides: AgentOverrides;
-  /** The working-indicator spinner style (a `braille-loader` variant name, e.g. `"typing"` / `"pendulum"`); `null` = the `typing` default. */
+  /** The working-indicator spinner style (a `braille-loader` variant name, e.g. `"typing"` / `"pendulum"`, or the `"random"` sentinel); `null` = the `random` default, i.e. the same as `"random"` (resolved by `useSpinnerStyle`). */
   spinnerStyle: string | null;
   /** The empty-state animation (`"off"` / `"static"` / `"animated"`); `null` = the `"animated"` default. `prefers-reduced-motion` may pin `"animated"` to `"static"`, never un-`off` a deliberate `"off"` (ADR 0070). */
   emptyStateAnimation: string | null;
@@ -1602,6 +1657,73 @@ export interface AppSettings {
   attentionAlertsEnabled: boolean;
   /** Seconds between an attention trigger and the alert (default 15). Read at arm time: changing it does not re-time a countdown already running. */
   attentionAlertDelaySecs: number;
+  /** Attention alert sound: `"system" | "none" | "pop" | "chime" | "alert"`, plus any other string a hand-edited `settings.json` holds (read verbatim; anything unrecognisable plays nothing). Default `"pop"`. */
+  attentionAlertSound: string;
+  /**
+   * Whether the **Mail** segment is offered in the mode switcher at the top of the sidebar.
+   * ON by default (`default = "default_true"`), so a `settings.json` written
+   * before this key existed keeps showing the button the person is already
+   * using — Mail Mode shipped in this release, and a plain `#[serde(default)]`
+   * would read that same file as `false` and hide it on an upgrade nobody asked
+   * for.
+   *
+   * This is the ONE gate on entering Mail Mode: off, the segment is not
+   * rendered, the launch-mode effect cannot select it, and a **Space**'s
+   * linked-mail handoff is refused. Accounts and mail data are untouched, so
+   * this is a visibility switch, not a disable.
+   */
+  mailModeEnabled: boolean;
+  /**
+   * Which mode the switcher renders FIRST and the app OPENS in. `"spaces"` is
+   * the default because that is what every launch has done since before Mail
+   * Mode existed, and `appMode` does not persist `mode` — without this key a
+   * Mail-first person would still land on Spaces every time.
+   *
+   * **Settings is always LAST** and is not a valid value here: this chooses
+   * between the three workspace modes only.
+   *
+   * An inline union, the `theme` precedent in this same interface (a permissive
+   * string on the wire, read verbatim, no clamping layer). Anything OUTSIDE the
+   * three known values means Spaces, and that judgement lives at the use site,
+   * so a hand-edited typo cannot fail the settings load.
+   */
+  primaryMode: "spaces" | "mail" | "chat";
+  /**
+   * Whether the **Chat** segment is offered in the mode switcher at the top of
+   * the sidebar. ON by default (`default = "default_true"`), the OPPOSITE of
+   * `mailModeEnabled`'s `false` — Mail is unusable without live JMAP
+   * credentials, so its button ships hidden, while Chat needs nothing (its
+   * workspace directory is created on first use and its tool allowlist is
+   * fixed). A feature that ships switched off is a feature that did not ship.
+   *
+   * A `settings.json` written before this key existed reads as `true`, and that
+   * is safe for the same reason Mail's `false` is: a serde default is consulted
+   * ONLY for a missing key, so anyone who turns Chat off has `"chatEnabled":
+   * false` on disk — the field carries no `skip_serializing_if`.
+   *
+   * The TypeScript mirror of the Rust `Settings::chat_enabled`
+   * (`src-tauri/src/config/settings_types.rs`).
+   */
+  chatEnabled: boolean;
+  /** Per-mode Chat configuration (model/thinking defaults, opt-in capabilities,
+   *  and dedicated file/shell access policy). Mirror of Rust `Settings::chat`. */
+  chat: ChatSettings;
+  /** Explicit ordering of workspace modes in the switcher (Settings → Modes).
+   *  `null` falls back to `primaryMode`-first ordering. */
+  modeOrder: ("spaces" | "mail" | "chat")[] | null;
+  /** Linux-only compatibility env vars (Settings → General, Linux only). Mirror of
+   *  Rust `Settings::linux`; applied at startup, so a change needs a restart.
+   *  OPTIONAL here (the backend always serialises it) so the many hand-written
+   *  settings literals in tests need no edit. */
+  linux?: LinuxSettings;
+}
+
+/** Mirror of Rust `LinuxSettings`. Strings are read verbatim by the backend;
+ *  anything unrecognised means the default. */
+export interface LinuxSettings {
+  displayBackend: "auto" | "x11";
+  webkitRenderer: "default" | "shm" | "disable-dmabuf";
+  disableCompositing: boolean;
 }
 
 
@@ -2041,6 +2163,11 @@ export interface WindowFrameState {
  *  click raises the window, then names the Session to open). */
 export interface AttentionAlertClickedPayload {
   token: string;
+}
+
+/** The `attention-alert-sound` payload: the logical preset id, verbatim from `settings.json`. Not text — nothing here trims, caps, or validates it (ADR 0135). */
+export interface AttentionAlertSoundPayload {
+  sound: string;
 }
 
 

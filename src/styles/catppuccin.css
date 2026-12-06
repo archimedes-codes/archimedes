@@ -231,16 +231,33 @@
  *    the two light plateaux (3.25 / 3.49) and is recorded short on the three
  *    greys below them. Recorded as a departure because it is one.
  * 2. `--color-accent` IS ROSEWATER, not an accent the ramp could not use.
- *    `--color-accent` has ONE `text-accent` consumer and NO fill consumer at all
- *    (zero uses of the accent token as a background anywhere in `src/` — stated by
- *    count rather than by class name, because Tailwind v4 compiles a utility
- *    quoted in a comment into the shipped build); Lavender has five levels' worth
+ *    The claim this bullet used to make — that `--color-accent` had ONE `text-accent`
+ *    consumer and NO fill consumer at all — is no longer true of anything: ADR 0131
+ *    took the accent's text role away, the utility's last two consumer sites are gone, and
+ *    the name survives here as history of what the token was used for, not as a count
+ *    of anything live. The name is kept SPELLABLE for the durable-history reason and
+ *    for no other. The mechanism this bullet used to give for keeping it — Tailwind v4
+ *    scans comments, so deleting the name would change the sheet — is measurably FALSE:
+ *    an `.css` file is not a source type the shipped build scans, so a CSS comment
+ *    mints nothing. Rewriting all four `src/styles/` spellings into an unspellable form
+ *    and rebuilding produced a BYTE-IDENTICAL sheet (177,534 bytes, md5 319dfffc…); the
+ *    rule disappears only when the prose in a SCANNED source type is broken instead —
+ *    today that is this repo's `.md` research text, and neutralising that alone drops
+ *    the rule to 0 and the sheet to 177,495 bytes. `src/styles/kanagawa.css` records the
+ *    same finding and is the in-repo authority for it. What the token is for now: a
+ *    FILL hue, declared in every reading, with no consumer of its own today. The zero-fill
+ *    figure is still stated by count rather than by class name, keeping the
+ *    `src/styles/kanagawa.css` convention of naming surfaces by token in prose. That
+ *    convention is kept because it costs nothing and is the more precise reference, NOT
+ *    because naming a fill utility in a comment would mint it — it would not, for the
+ *    measured reason just given, and no fill utility of this token's appears in the
+ *    sheet today. Lavender has five levels' worth
  *    of job to do in the thinking ramp, where neighbours must be ≥ 25° apart in
  *    hue. With Lavender spent on the accent, the best ramp the remaining published
  *    hues allows separates two
  *    cool neighbours by 19.2° (Sky 189.2° → Teal 170.0°); spending the vestigial
- *    accent instead lifts the worst gap to 28.5°. A hue with one consumer lost to
- *    a family whose whole rationale is distinguishability.
+ *    accent instead lifts the worst gap to 28.5°. A hue whose only job was the
+ *    retired text role, spent on a family whose whole rationale is distinguishability.
  * 3. THE ANSI TABLE IS NOT OWNED. Catppuccin publishes NO ANSI hexes. The style
  *    guide GENERATES the brights from a formula over the named colours ("lightness
  *    × 0.94, chroma + 8, hue + 2" for the dark flavours) and maps black/white
@@ -459,8 +476,17 @@
    * reverse of Dracula's `primary-foreground`, which needed white because its
    * Purple is a mid-tone. */
   --color-primary-foreground: #1e1e2e;
-  /* Rosewater — departure 2. One `text-accent` consumer (13.86 on the page, 12.95
-   * on the slab), spent so the thinking ramp can keep Lavender and stay ≥ 25° between
+  /* Rosewater — departure 2. This used to record ONE `text-accent` consumer
+   * (13.86 on the page, 12.95 on the slab); that consumer count is zero now — ADR
+   * 0131 retired the accent's text role and both sites moved to the neutral caption
+   * ladder. The figures are kept as the measurement of what was given up, and the
+   * utility name stays spelled here for the durable-history reason only: a name inside
+   * a CSS comment contributes NOTHING to the build (the shipped build takes no candidate
+   * from a `.css` file at all — re-measured here by neutralising all four such spellings
+   * and rebuilding to a byte-identical sheet, and measured the same way in
+   * `src/styles/kanagawa.css`), so deleting this one would neither remove the rule nor
+   * cost anything in `dist/`. What the token is for now: a FILL hue, declared in every
+   * reading, spent so the thinking ramp can keep Lavender and stay ≥ 25° between
    * neighbours. */
   --color-accent: #f5e0dc; /* Rosewater */
   /* status — the style guide's General Usage table assigns Success/Warnings/
@@ -696,17 +722,17 @@
   --color-foreground-subtle: #5c5f77; /* Subtext 1: 5.53 on Base, 4.05 on the chrome band — recorded */
   --color-foreground-subtlest: #6c6f85; /* Subtext 0: 4.37 on Base, 3.20 on the chrome band — recorded */
   --color-foreground-inverse: #eff1f5; /* Base — the flavour's lightest */
-  /* accent — Mauve, the flavour's accent hue and its focus ring. 4.45 on the page,
-   * 4.79 on the Base plateau (it is also `--color-brand`/`--color-primary`, where
-   * Base ink on it reads 4.79), so unlike `default-dark`'s `#001d3d` (1.07 on that
-   * reading's page) the one
-   * `text-accent` consumer is legible here without a special case. */
+  /* brand / primary — Mauve, the flavour's accent hue and its focus ring. 4.45 on
+   * the page, 4.79 on the Base plateau (Base ink on it reads 4.79), so unlike
+   * `default-dark`'s `#001d3d` (1.07 on that reading's page) this pair carries ink
+   * as well as hue. These numbers grade THIS pair; `--color-accent` a few lines
+   * below is a different hue and is documented on its own declaration. */
   --color-brand: #8839ef;
   --color-primary: #8839ef;
   /* Base ink on a Latte accent too: Base on Mauve is 4.79 and Text on Mauve is
    * 1.47, so the "On Accent: Base" rule survives the flavour flip. */
   --color-primary-foreground: #eff1f5;
-  --color-accent: #dc8a78; /* Rosewater — see departure 2 in the header */
+  --color-accent: #209fb5; /* Sapphire — a LATTE syntax hue, published, declared by nothing else here. Was Rosewater #dc8a78, which the style guide documents as Cursor/Macros/color17 and whose General Usage table says "On Accent | Base" — a FILL, not an ink. Departure 2 stands unchanged: Lavender belongs to the thinking ramp, not the accent. */
   /* status — Latte's are DARK by design (it is a light flavour) and the style
    * guide names exactly one hue for each role, so the walls below are published
    * values against published values. Every number is the worst reading in its

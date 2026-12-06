@@ -1,9 +1,13 @@
 pub mod agents;
 pub mod attention;
+// The Chat Client Mode's three session commands (ADR 0135). Alphabetical: `chat`
+// sorts before `clipboard` (`h` < `l`).
+pub mod chat;
 pub mod clipboard;
 pub mod files;
 pub mod history;
 pub mod key_focus;
+pub mod mail;
 pub mod mcp;
 pub mod open;
 // The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings
@@ -14,6 +18,7 @@ pub mod settings;
 pub mod skill_remotes;
 pub mod skills;
 pub mod spaces;
+pub mod task_assistant;
 pub mod tasks;
 pub mod update;
 pub mod update_progress;

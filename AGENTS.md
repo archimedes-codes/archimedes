@@ -91,7 +91,10 @@ same commit. A floated CLI changes shipped output — desktop entries, bundle
 metadata — that no local build reproduces. The reason is live, not historical:
 an older CLI exports the now-deprecated `STATIC_VCRUNTIME` (2.11.4 still does,
 2.12.2 no longer does) and a newer `tauri-build` turns that into a
-`cargo:warning=` (`tauri-build` 2.7.2, `src/lib.rs:939-941`). The skew is easy to miss because cargo replays a build
+`cargo:warning=` (`tauri-build` 2.7.2 — that crate's own `tauri-build/src/lib.rs:939-941`, in
+your cargo registry, NOT a path inside this repo: this checkout's `src-tauri/src/lib.rs` has a
+line 939 and it is the closing `);` of an unrelated magic-link test, and the pinned engine
+crate's `src/lib.rs` is far too short to have one at all). The skew is easy to miss because cargo replays a build
 script's stored warnings from before the fix, so check the two versions rather
 than trusting the warning.
 
@@ -363,6 +366,20 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   `git rev-parse --short` emits, and why `git fetch origin <sha>` proves nothing)
   are in `docs/agents/repo-gotchas.md`; the decision and its rejected
   alternatives: ADR 0125.
+- **A source-path anchor that names an engine symbol is rank 1 only if the same sentence names
+  the tree the file lives in.** The engine extraction moved a large part of what used to sit
+  under `src-tauri/src/agent/` into the published engine crate, and it was **partial** — a
+  sibling in the same directory can have stayed while the file you cite left — so a directory
+  is never evidence that a file inside it is still here, and no "everything under that
+  directory moved" claim is safe. A re-anchor therefore names the crate and **never its
+  version**: the number is read from `src-tauri/Cargo.toml` (confirmed against the repo-root
+  `Cargo.lock`) at the moment you need it, because a version quoted in this file goes stale the
+  instant a release bumps the pin — the `docs/agents/census.md` discipline, measure when you
+  need it. The moved / mixed / still-present split for the files one dated report covered is
+  `docs/reviews/2026-10-04-codebase-improvement.md` line 3, and it is that report's own
+  population, not a general map of the engine; the instrument, the spelling rule and the whole
+  measured anchor population are `docs/research/engine-side-symbol-anchors-the-classification.md`,
+  and the decision is ADR 0125's amendment of 2026-12-03.
 - **`gh api` writes its error body to STDOUT, not stderr** — so `2>/dev/null`
   does not suppress a 404/422, and a `-n "$(...)"` truthiness test is **true for
   every failure**. Branch on exit status

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BellRingIcon, CheckIcon, CopyIcon } from "lucide-react";
+import { BellRingIcon, CheckIcon, CopyIcon, MailIcon } from "lucide-react";
 import { IpcErrorLine } from "../IpcErrorLine";
 import { MutedCaption } from "../MutedCaption";
 import { SessionStatusMark } from "../SessionStatusMark";
@@ -15,9 +15,10 @@ import {
 } from "../ui/select";
 import { absoluteTimeFromInstant, relativeTimeFromInstant } from "../../lib/sessionTime";
 import { cardMarkOf } from "../../lib/sessionStatusRollup";
+import { cn } from "../lib/utils";
 import { useCopyButton } from "../../hooks/useCopyButton";
 import type { SessionStatus } from "../../hooks/useSessionStatus";
-import type { StageWithTasks, TaskRow } from "../../lib/tauri";
+import type { MailSpaceLink, StageWithTasks, TaskRow } from "../../lib/tauri";
 
 export interface TaskDetailPropertiesProps {
   task: TaskRow;
@@ -39,6 +40,12 @@ export interface TaskDetailPropertiesProps {
   moveError: string | null;
   moveNote: string | null;
   specError: string | null;
+  linkedMail?: readonly MailSpaceLink[];
+  /** False when Mail Mode is switched off in Settings: the chips stay VISIBLE (a
+   *  link the person created is not deleted by hiding a mode) but are inert and
+   *  say why, so the control is not a silent no-op. */
+  mailOpenable?: boolean;
+  onOpenMailThread?: (accountId: string, threadId: string) => void;
 }
 
 /**
@@ -61,11 +68,16 @@ export function TaskDetailProperties({
   moveError,
   moveNote,
   specError,
+  linkedMail,
+  mailOpenable = true,
+  onOpenMailThread,
 }: TaskDetailPropertiesProps) {
   const mark = cardMarkOf({ sessionStatus: status, ready });
   const money = moneyOf(costUsd);
   // A slug with no column still needs an option, so `SelectValue` shows the slug.
   const hasColumn = columns?.some((c) => c.stage.slug === task.stageSlug) ?? false;
+  const activeLinkedMail =
+    linkedMail?.filter((link) => link.state !== "dismissed") ?? [];
 
   return (
     <aside
@@ -143,6 +155,55 @@ export function TaskDetailProperties({
         onEditingChange={onEditingChange}
         error={specError}
       />
+
+      {activeLinkedMail.length > 0 && (
+        <div
+          data-testid="property-row"
+          data-property="linked-mail"
+          className="flex min-w-0 flex-col gap-1"
+        >
+          <MutedCaption>Linked mail</MutedCaption>
+          <div className="flex min-w-0 flex-col gap-1">
+            {activeLinkedMail.map((link) => (
+              <button
+                key={link.id}
+                type="button"
+                data-testid="linked-mail-chip"
+                // DISABLED, NOT HIDDEN, AND NOT SILENT. The link is a thing the
+                // person created, so hiding the row would read as data loss when
+                // the cause is a switch in Settings; and leaving it clickable
+                // would be worse, because `openThreadFromDeepLink` refuses the
+                // handoff while Mail is off and the click would do nothing at
+                // all. `disabled` removes it from the tab order, and the title
+                // says WHY. Both the `disabled` attribute and the guard are
+                // kept: the guard is the backstop for any other caller.
+                disabled={!mailOpenable}
+                title={
+                  mailOpenable
+                    ? link.reason || `Open mail thread ${link.threadId}`
+                    : "Mail is switched off in Settings"
+                }
+                onClick={() => {
+                  if (mailOpenable) onOpenMailThread?.(link.accountId, link.threadId);
+                }}
+                className={cn(
+                  "flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1 text-left text-ui-xs text-foreground-subtle transition-colors",
+                  // `cursor-pointer` and the hover ink only when it can be used:
+                  // an affordance must not promise what the control will not do.
+                  mailOpenable
+                    ? "cursor-pointer hover:bg-surface-hover hover:text-foreground"
+                    : "cursor-not-allowed opacity-60",
+                )}
+              >
+                <MailIcon aria-hidden className="size-3 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
+                  {link.reason || link.threadId}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 border-t border-border pt-3">
         <div data-testid="property-row" data-property="updated" className="flex min-w-0 flex-col gap-1">

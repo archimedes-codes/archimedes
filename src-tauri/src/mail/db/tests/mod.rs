@@ -1,0 +1,736 @@
+//! Unit tests for `mail.db` (WAL, accounts, messages/FTS5, links, LRU) — and the
+//! `mod` declarations of ADR 0113's mirror children.
+//!
+//! This file used to be `mail/db/tests.rs`. A `tests.rs` SIBLING is classified as
+//! PRODUCTION by the size ratchet (only a `tests/` DIRECTORY is the test class), so
+//! the file was ratcheted at 700 against a 1,000 test gate — and the outbox cases
+//! pushed it over. The documented shape is `mod tests;` + a `tests/` directory
+//! (`find src-tauri/src -name 'tests.rs'` is supposed to report 0 sites; this was one
+//! of them), so the move is the fix and the mirror child `tests/outbox.rs` is where
+//! the queue-row subject lives.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+use crate::mail::db::{MailDb, MailSyncState};
+use crate::mail::types::{
+    AccountSyncStatus, AuthHeaderResult, AuthKind, EmailAddress, MailAccount, MailAttachment,
+    MailIdentity, MailMessage, MailSettings, MailSpaceLink, MailSpaceLinkSource,
+    MailSpaceLinkState, Mailbox, OutboxEntry, OutboxStatus, ProviderKind, SmartCategory,
+    SpaceMailRule,
+};
+
+mod outbox;
+
+fn seed_account(db: &MailDb, id: &str) {
+    db.upsert_account(&MailAccount {
+        id: id.into(),
+        provider: ProviderKind::FastmailJmap,
+        auth_kind: AuthKind::OAuth,
+        email: format!("{id}@fastmail.com"),
+        display_name: Some("Test User".into()),
+        jmap_account_id: Some("u100".into()),
+        status: AccountSyncStatus::Idle,
+        last_error: None,
+        last_synced_at: None,
+        credential_backend: "keyring".into(),
+    })
+    .expect("seed account");
+}
+
+fn sample_msg(
+    id: &str,
+    thread_id: &str,
+    received_at: i64,
+    subject: &str,
+    body: &str,
+) -> MailMessage {
+    MailMessage {
+        id: id.into(),
+        account_id: "acc_1".into(),
+        thread_id: thread_id.into(),
+        mailbox_ids: vec!["mb_inbox".into()],
+        from: vec![EmailAddress {
+            name: Some("Alice".into()),
+            email: "alice@example.com".into(),
+        }],
+        to: vec![EmailAddress {
+            name: None,
+            email: "bob@fastmail.com".into(),
+        }],
+        cc: vec![],
+        bcc: vec![],
+        reply_to: vec![],
+        subject: subject.into(),
+        received_at,
+        sent_at: Some(received_at),
+        preview: body.into(),
+        text_body: Some(body.into()),
+        html_body_sanitized: Some(format!("<p>{body}</p>")),
+        has_remote_images: false,
+        is_seen: false,
+        is_flagged: false,
+        is_draft: false,
+        smart_category: SmartCategory::People,
+        auth_results: Some(AuthHeaderResult {
+            spf: Some("pass".into()),
+            dkim: Some("pass".into()),
+            dmarc: Some("pass".into()),
+            raw: Some("spf=pass".into()),
+        }),
+        list_unsubscribe: None,
+        message_id: None,
+        in_reply_to: vec![],
+        references: vec![],
+        attachments: vec![],
+    }
+}
+
+#[test]
+fn file_backed_db_opens_with_wal_and_foreign_keys() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("nested").join("mail.db");
+    let db = MailDb::open(&path).expect("open mail.db");
+    let conn = db.lock_conn();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("journal_mode");
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .expect("foreign_keys");
+    assert_eq!(mode.to_lowercase(), "wal");
+    assert_eq!(fk, 1);
+    drop(conn);
+
+    let _db2 = MailDb::open(&path).expect("reopen mail.db idempotently");
+}
+
+#[test]
+fn account_identity_sync_state_and_settings_round_trip() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    let acc = MailAccount {
+        id: "acc_1".into(),
+        provider: ProviderKind::FastmailJmap,
+        auth_kind: AuthKind::OAuth,
+        email: "alice@fastmail.com".into(),
+        display_name: Some("Alice".into()),
+        jmap_account_id: Some("u42".into()),
+        status: AccountSyncStatus::Idle,
+        last_error: None,
+        last_synced_at: Some(1_000),
+        credential_backend: "keyring".into(),
+    };
+    db.upsert_account(&acc).expect("upsert account");
+    assert_eq!(db.get_account("acc_1").unwrap(), Some(acc));
+    assert_eq!(db.list_accounts().unwrap().len(), 1);
+
+    db.update_account_status("acc_1", AccountSyncStatus::Error, Some("timeout"), None)
+        .expect("update status");
+    let updated = db.get_account("acc_1").unwrap().unwrap();
+    assert_eq!(updated.status, AccountSyncStatus::Error);
+    assert_eq!(updated.last_error.as_deref(), Some("timeout"));
+    assert_eq!(updated.last_synced_at, Some(1_000));
+
+    let identities = vec![MailIdentity {
+        id: "id_1".into(),
+        account_id: "acc_1".into(),
+        name: "Alice".into(),
+        email: "alice@fastmail.com".into(),
+        reply_to: vec![EmailAddress {
+            name: Some("Alice Reply".into()),
+            email: "reply@fastmail.com".into(),
+        }],
+        text_signature: "-- Alice".into(),
+        html_signature: "<p>Alice</p>".into(),
+        may_delete: false,
+    }];
+    db.replace_identities("acc_1", &identities).unwrap();
+    assert_eq!(db.list_identities("acc_1").unwrap(), identities);
+
+    let sync = MailSyncState {
+        account_id: "acc_1".into(),
+        mailbox_state: "mb_1".into(),
+        thread_state: "th_2".into(),
+        email_state: "em_3".into(),
+        updated_at_ms: 5_000,
+    };
+    db.set_sync_state(&sync).unwrap();
+    assert_eq!(db.get_sync_state("acc_1").unwrap(), Some(sync));
+
+    assert_eq!(db.get_settings().unwrap(), MailSettings::default());
+    let custom = MailSettings {
+        undo_send_secs: 15,
+        translation_model: Some("claude-sonnet".into()),
+        sync_days: 30,
+        max_bootstrap_threads: 200,
+        blob_cache_mb: 128,
+        ..MailSettings::default()
+    };
+    db.save_settings(&custom).unwrap();
+    assert_eq!(db.get_settings().unwrap(), custom);
+
+    assert!(db.delete_account("acc_1").unwrap());
+    assert_eq!(db.get_account("acc_1").unwrap(), None);
+    assert_eq!(db.get_sync_state("acc_1").unwrap(), None);
+}
+
+#[test]
+fn mail_sessions_and_blob_lru_eviction() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    db.record_mail_session("sess_sidecar", "acc_1", "t1", "mail_sidecar")
+        .unwrap();
+    db.record_mail_session("sess_handoff", "acc_1", "t1", "space_handoff")
+        .unwrap();
+    assert!(db
+        .record_mail_session("sess_bad", "acc_1", "t1", "unknown")
+        .is_err());
+
+    assert_eq!(
+        db.mail_sidecar_session_ids().unwrap(),
+        HashSet::from(["sess_sidecar".to_string()])
+    );
+    assert_eq!(
+        db.list_mail_sessions(Some("acc_1"), Some("t1"))
+            .unwrap()
+            .len(),
+        2
+    );
+
+    db.touch_blob("acc_1", "b1", Path::new("/cache/b1"), 100, 10)
+        .unwrap();
+    db.touch_blob("acc_1", "b2", Path::new("/cache/b2"), 100, 20)
+        .unwrap();
+    db.touch_blob("acc_1", "b3", Path::new("/cache/b3"), 100, 30)
+        .unwrap();
+    db.touch_blob("acc_1", "b1", Path::new("/cache/b1"), 100, 40)
+        .unwrap();
+
+    let evicted = db.evict_blobs_to_cap(150).unwrap();
+    assert_eq!(
+        evicted,
+        vec![PathBuf::from("/cache/b2"), PathBuf::from("/cache/b3")]
+    );
+    assert!(db.get_blob("acc_1", "b2").unwrap().is_none());
+    assert!(db.get_blob("acc_1", "b3").unwrap().is_none());
+    assert!(db.get_blob("acc_1", "b1").unwrap().is_some());
+}
+
+#[test]
+fn mailbox_crud_and_thread_aggregation_and_fts5_search() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    let mb_inbox = Mailbox {
+        id: "mb_inbox".into(),
+        account_id: "acc_1".into(),
+        name: "Inbox".into(),
+        parent_id: None,
+        role: Some("inbox".into()),
+        sort_order: 1,
+        total_emails: 2,
+        unread_emails: 1,
+        total_threads: 1,
+        unread_threads: 1,
+    };
+    let mb_archive = Mailbox {
+        id: "mb_archive".into(),
+        account_id: "acc_1".into(),
+        name: "Archive".into(),
+        parent_id: None,
+        role: Some("archive".into()),
+        sort_order: 2,
+        total_emails: 0,
+        unread_emails: 0,
+        total_threads: 0,
+        unread_threads: 0,
+    };
+    db.replace_mailboxes("acc_1", &[mb_archive.clone(), mb_inbox])
+        .unwrap();
+    assert_eq!(db.list_mailboxes("acc_1").unwrap()[0].id, "mb_inbox");
+    db.delete_mailboxes("acc_1", &["mb_archive".into()])
+        .unwrap();
+    assert_eq!(db.list_mailboxes("acc_1").unwrap().len(), 1);
+    db.upsert_mailboxes("acc_1", &[mb_archive]).unwrap();
+    assert_eq!(db.list_mailboxes("acc_1").unwrap().len(), 2);
+
+    let mut m1 = sample_msg(
+        "m1",
+        "t1",
+        1000,
+        "Quarterly invoice-42",
+        "Please review Q4 numbers",
+    );
+    m1.is_seen = true;
+    m1.attachments = vec![MailAttachment {
+        blob_id: "blob_pdf".into(),
+        part_id: Some("p1".into()),
+        name: Some("invoice.pdf".into()),
+        mime_type: "application/pdf".into(),
+        size: 1024,
+        cid: None,
+        is_inline: false,
+    }];
+    let mut m2 = sample_msg(
+        "m2",
+        "t1",
+        2000,
+        "Quarterly invoice-42",
+        "Updated total attached",
+    );
+    m2.is_flagged = true;
+    m2.from = vec![EmailAddress {
+        name: Some("Carol".into()),
+        email: "carol@example.com".into(),
+    }];
+    let mut m3 = sample_msg("m3", "t2", 1500, "Weekly Rust digest", "New crate releases");
+    m3.mailbox_ids = vec!["mb_archive".into()];
+    m3.smart_category = SmartCategory::Newsletters;
+
+    db.upsert_messages_and_rebuild_threads("acc_1", &[m1, m2, m3])
+        .unwrap();
+
+    let inbox = db
+        .list_threads("acc_1", Some("mb_inbox"), None, false, 50, 0)
+        .unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].message_count, 2);
+    assert_eq!(inbox[0].unread_count, 1);
+    assert!(inbox[0].is_flagged);
+    assert!(inbox[0].has_attachments);
+    assert_eq!(inbox[0].participants.len(), 2);
+
+    let newsletters = db
+        .list_threads(
+            "acc_1",
+            None,
+            Some(SmartCategory::Newsletters),
+            false,
+            50,
+            0,
+        )
+        .unwrap();
+    assert_eq!(newsletters.len(), 1);
+    assert_eq!(newsletters[0].id, "t2");
+
+    assert!(db
+        .list_threads("acc_1", None, None, true, 50, 0)
+        .unwrap()
+        .is_empty());
+    db.upsert_confirmed_link(&MailSpaceLink {
+        id: "lnk_1".into(),
+        account_id: "acc_1".into(),
+        thread_id: "t1".into(),
+        space_path: "/repo/app".into(),
+        task_id: None,
+        state: MailSpaceLinkState::Confirmed,
+        source: MailSpaceLinkSource::Manual,
+        reason: "pinned".into(),
+        confidence: 1.0,
+        updated_at_ms: 999,
+    })
+    .unwrap();
+    let linked = db.list_threads("acc_1", None, None, true, 50, 0).unwrap();
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].space_links.len(), 1);
+
+    let detail = db.get_thread("acc_1", "t1").unwrap().expect("thread t1");
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(detail.messages[0].attachments.len(), 1);
+
+    let hits = db
+        .search_fts("acc_1", "invoice-42 carol@example.com", None, false, 20)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "t1");
+    assert!(db
+        .search_fts("acc_1", "   ", None, false, 20)
+        .unwrap()
+        .is_empty());
+
+    db.destroy_messages("acc_1", &["m2".into()]).unwrap();
+    let after_one = db.get_thread("acc_1", "t1").unwrap().unwrap();
+    assert_eq!(after_one.summary.message_count, 1);
+    assert!(!after_one.summary.is_flagged);
+    assert_eq!(after_one.summary.unread_count, 0);
+
+    db.destroy_messages("acc_1", &["m1".into()]).unwrap();
+    assert!(db.get_thread("acc_1", "t1").unwrap().is_none());
+    assert!(db
+        .search_fts("acc_1", "invoice", None, false, 20)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn outbox_lifecycle_undo_send_and_due_selection() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    let mk = |id: &str, send_at_ms: i64| OutboxEntry {
+        id: id.into(),
+        account_id: "acc_1".into(),
+        draft_email_id: format!("draft_{id}"),
+        identity_id: "id_1".into(),
+        subject: "Hello".into(),
+        to_summary: "bob@example.com".into(),
+        send_at_ms,
+        status: OutboxStatus::Queued,
+        attempts: 0,
+        last_error: None,
+        created_at_ms: 1000,
+    };
+    db.enqueue_outbox(&mk("o1", 2000)).unwrap();
+    db.enqueue_outbox(&mk("o2", 5000)).unwrap();
+    db.enqueue_outbox(&mk("o3", 3000)).unwrap();
+
+    assert!(db.cancel_outbox("o1").unwrap());
+    assert!(!db.cancel_outbox("o1").unwrap());
+    assert_eq!(
+        db.get_outbox_entry("o1").unwrap().unwrap().status,
+        OutboxStatus::Cancelled
+    );
+
+    let due = db.due_outbox_entries(4000).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, "o3");
+
+    assert!(db.mark_outbox_sending("o3").unwrap());
+    assert!(!db.cancel_outbox("o3").unwrap());
+    assert_eq!(db.get_outbox_entry("o3").unwrap().unwrap().attempts, 1);
+
+    db.mark_outbox_sent("o3").unwrap();
+    assert_eq!(
+        db.get_outbox_entry("o3").unwrap().unwrap().status,
+        OutboxStatus::Sent
+    );
+
+    assert!(db.mark_outbox_sending("o2").unwrap());
+    db.mark_outbox_failed("o2", "503 unavailable").unwrap();
+    let active = db.list_active_outbox(Some("acc_1")).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].status, OutboxStatus::Failed);
+}
+
+#[test]
+fn suggested_links_never_overwrite_confirmed_or_dismissed_and_rules_crud() {
+    let db = MailDb::open_in_memory().expect("in-memory db");
+    seed_account(&db, "acc_1");
+
+    let mut s1 = MailSpaceLink {
+        id: "l1".into(),
+        account_id: "acc_1".into(),
+        thread_id: "t1".into(),
+        space_path: "/repo/a".into(),
+        task_id: None,
+        state: MailSpaceLinkState::Suggested,
+        source: MailSpaceLinkSource::Heuristic,
+        reason: "repo name in subject".into(),
+        confidence: 0.75,
+        updated_at_ms: 1000,
+    };
+    assert!(db.upsert_suggested_link(&s1).unwrap());
+    s1.reason = "stronger match".into();
+    assert!(db.upsert_suggested_link(&s1).unwrap());
+
+    assert!(db
+        .set_link_state("l1", MailSpaceLinkState::Confirmed, 2000)
+        .unwrap());
+    let overwrite = MailSpaceLink {
+        id: "l1_new".into(),
+        reason: "clobbered".into(),
+        ..s1.clone()
+    };
+    assert!(!db.upsert_suggested_link(&overwrite).unwrap());
+    let rows = db.list_links_for_thread("acc_1", "t1").unwrap();
+    assert_eq!(rows[0].state, MailSpaceLinkState::Confirmed);
+    assert_eq!(rows[0].reason, "stronger match");
+
+    let s2 = MailSpaceLink {
+        id: "l2".into(),
+        thread_id: "t2".into(),
+        ..s1
+    };
+    assert!(db.upsert_suggested_link(&s2).unwrap());
+    assert!(db
+        .set_link_state("l2", MailSpaceLinkState::Dismissed, 2500)
+        .unwrap());
+    assert!(!db.upsert_suggested_link(&s2).unwrap());
+    assert_eq!(db.list_links_for_space("/repo/a", false).unwrap().len(), 1);
+    assert_eq!(db.list_links_for_space("/repo/a", true).unwrap().len(), 2);
+
+    db.upsert_confirmed_link(&MailSpaceLink {
+        task_id: Some("task_99".into()),
+        source: MailSpaceLinkSource::Manual,
+        ..s2
+    })
+    .unwrap();
+    assert_eq!(db.list_links_for_task("task_99").unwrap().len(), 1);
+
+    let rule = SpaceMailRule {
+        id: "r1".into(),
+        space_path: "/repo/a".into(),
+        pattern_type: "domain".into(),
+        pattern: "fastmail.com".into(),
+        created_at_ms: 1000,
+    };
+    db.save_space_rule(&rule).unwrap();
+    assert_eq!(db.list_space_rules(Some("/repo/a")).unwrap(), vec![rule]);
+    assert!(db.delete_space_rule("r1").unwrap());
+    assert!(!db.delete_space_rule("r1").unwrap());
+}
+
+#[test]
+fn html_only_fts_duplicate_attachments_fts_filters_and_session_url_migration() {
+    // 1. Legacy DB without session_url column migrates cleanly on MailDb::open.
+    let dir = TempDir::new().unwrap();
+    let legacy_path = dir.path().join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE mail_accounts (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                auth_kind TEXT NOT NULL,
+                email TEXT NOT NULL,
+                display_name TEXT,
+                jmap_account_id TEXT,
+                status TEXT NOT NULL,
+                last_error TEXT,
+                last_synced_at INTEGER,
+                credential_backend TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+    }
+    let db = MailDb::open(&legacy_path).expect("migrates legacy mail_accounts");
+    seed_account(&db, "acc_1");
+    db.set_account_session_url("acc_1", "https://custom.jmap.example/.well-known/jmap")
+        .unwrap();
+    assert_eq!(
+        db.get_account_session_url("acc_1").unwrap().as_deref(),
+        Some("https://custom.jmap.example/.well-known/jmap")
+    );
+
+    // 2. HTML-only message (text_body = None) + duplicate attachment key upserts & indexes FTS5.
+    let mut html_only = sample_msg("m_html", "t_html", 3000, "Receipts", "preview");
+    html_only.text_body = None;
+    html_only.html_body_sanitized =
+        Some("<div><p>Unique <b>quasar-token</b> inside HTML</p></div>".into());
+    html_only.mailbox_ids = vec!["mb_archive".into()];
+    html_only.is_seen = false;
+    let dup_att = MailAttachment {
+        blob_id: "b_dup".into(),
+        part_id: Some("p1".into()),
+        name: Some("a.pdf".into()),
+        mime_type: "application/pdf".into(),
+        size: 10,
+        cid: None,
+        is_inline: false,
+    };
+    html_only.attachments = vec![dup_att.clone(), dup_att];
+
+    let mut seen_inbox = sample_msg("m_seen", "t_seen", 4000, "Receipts", "quasar-token seen");
+    seen_inbox.mailbox_ids = vec!["mb_inbox".into()];
+    seen_inbox.is_seen = true;
+
+    db.upsert_messages_and_rebuild_threads("acc_1", &[html_only, seen_inbox])
+        .unwrap();
+
+    // Control chars (\0) are stripped safely; unseen_only + mailbox_id filter BEFORE LIMIT=1.
+    let hits = db
+        .search_fts("acc_1", "quasar\0-token", Some("mb_archive"), true, 1)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "t_html");
+}
+
+#[test]
+fn outbox_recovers_stuck_sending_rows_as_failed() {
+    let db = MailDb::open_in_memory().unwrap();
+    seed_account(&db, "acc_1");
+    let entry = OutboxEntry {
+        id: "o_stuck".into(),
+        account_id: "acc_1".into(),
+        draft_email_id: "d1".into(),
+        identity_id: "id1".into(),
+        subject: "Crash".into(),
+        to_summary: "bob@example.com".into(),
+        send_at_ms: 100,
+        status: OutboxStatus::Queued,
+        attempts: 0,
+        last_error: None,
+        created_at_ms: 50,
+    };
+    db.enqueue_outbox(&entry).unwrap();
+    assert!(db.mark_outbox_sending("o_stuck").unwrap());
+
+    let recovered = db.recover_stuck_sending_outbox().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].status, OutboxStatus::Failed);
+    assert!(recovered[0]
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("interrupted while sending"));
+}
+
+/// RFC 5322/5256 threading needs the ORIGINAL's `Message-ID` in `In-Reply-To`, so
+/// `mail.db` has to persist the three header fields a reply is built from. Two
+/// halves, and the second is the one that bites real users:
+///   * a message ingested with a Message-ID round-trips it back out of `get_thread`
+///     and `get_messages_by_ids` (the two readers the composer's reply seed uses);
+///   * a database written BEFORE these columns existed upgrades on `MailDb::open`
+///     and answers with sane defaults rather than an SQL error on every read.
+#[test]
+fn message_id_and_threading_headers_round_trip_and_legacy_db_upgrades() {
+    let dir = TempDir::new().unwrap();
+
+    // --- 1. A legacy database, shaped the way HEAD~ shaped mail_messages. -----
+    let legacy_path = dir.path().join("legacy-headers.db");
+    {
+        let conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE mail_messages (
+                id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                mailbox_ids_json TEXT NOT NULL,
+                from_json TEXT NOT NULL,
+                to_json TEXT NOT NULL,
+                cc_json TEXT NOT NULL,
+                bcc_json TEXT NOT NULL,
+                reply_to_json TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                received_at INTEGER NOT NULL,
+                sent_at INTEGER,
+                preview TEXT NOT NULL,
+                text_body TEXT,
+                html_body_sanitized TEXT,
+                has_remote_images INTEGER NOT NULL,
+                is_seen INTEGER NOT NULL,
+                is_flagged INTEGER NOT NULL,
+                is_draft INTEGER NOT NULL,
+                smart_category TEXT NOT NULL,
+                auth_results_json TEXT,
+                list_unsubscribe TEXT,
+                headers_json TEXT NOT NULL,
+                PRIMARY KEY (account_id, id)
+            );",
+        )
+        .unwrap();
+    }
+
+    let db = MailDb::open(&legacy_path).expect("migrates legacy mail_messages");
+    seed_account(&db, "acc_1");
+
+    // The upgrade defaults sanely: a row written by the OLD writer (which had no
+    // such fields) reads back as "no Message-ID known", not as an error and not as
+    // an empty string that would slip into an In-Reply-To header.
+    let mut legacy_row = sample_msg("m_legacy", "t_headers", 5000, "Pre-migration", "old body");
+    legacy_row.message_id = None;
+    legacy_row.in_reply_to = vec![];
+    legacy_row.references = vec![];
+    db.upsert_messages_and_rebuild_threads("acc_1", &[legacy_row])
+        .unwrap();
+    let loaded = db
+        .get_messages_by_ids("acc_1", &["m_legacy".to_string()])
+        .unwrap();
+    assert_eq!(loaded.len(), 1, "the pre-migration row still reads back");
+    assert_eq!(loaded[0].message_id, None);
+    assert_eq!(loaded[0].in_reply_to, Vec::<String>::new());
+    assert_eq!(loaded[0].references, Vec::<String>::new());
+
+    // --- 2. The round trip. ---------------------------------------------------
+    let mut msg = sample_msg("m_hdr", "t_headers", 6000, "Threading", "new body");
+    msg.message_id = Some("<abc123@fastmail.com>".into());
+    msg.in_reply_to = vec!["<parent0@example.com>".into()];
+    msg.references = vec!["<root@example.com>".into(), "<parent0@example.com>".into()];
+    db.upsert_messages_and_rebuild_threads("acc_1", &[msg])
+        .unwrap();
+
+    let by_ids = db
+        .get_messages_by_ids("acc_1", &["m_hdr".to_string()])
+        .unwrap();
+    assert_eq!(by_ids.len(), 1);
+    assert_eq!(
+        by_ids[0].message_id.as_deref(),
+        Some("<abc123@fastmail.com>"),
+        "get_messages_by_ids must hand back the stored Message-ID"
+    );
+    assert_eq!(
+        by_ids[0].in_reply_to,
+        vec!["<parent0@example.com>".to_string()]
+    );
+    assert_eq!(
+        by_ids[0].references,
+        vec![
+            "<root@example.com>".to_string(),
+            "<parent0@example.com>".to_string()
+        ]
+    );
+
+    let thread = db
+        .get_thread("acc_1", "t_headers")
+        .unwrap()
+        .expect("the thread is there");
+    let reply_target = thread
+        .messages
+        .iter()
+        .find(|m| m.id == "m_hdr")
+        .expect("the message is in its thread");
+    assert_eq!(
+        reply_target.message_id.as_deref(),
+        Some("<abc123@fastmail.com>"),
+        "get_thread is the reader the composer seeds a reply from"
+    );
+    assert_eq!(
+        reply_target.references,
+        vec![
+            "<root@example.com>".to_string(),
+            "<parent0@example.com>".to_string()
+        ]
+    );
+
+    // --- 3. The upsert must not freeze the values. ----------------------------
+    // A re-sync that learns the headers LATER (the first fetch asked for fewer
+    // properties) must be able to fill them in — an `ON CONFLICT DO UPDATE` set
+    // that omits them would strand the NULL forever, and every reply to that
+    // message would silently fall back to the JMAP id.
+    let mut refilled = sample_msg("m_hdr", "t_headers", 6000, "Threading", "new body");
+    refilled.message_id = Some("<abc123@fastmail.com>".into());
+    refilled.in_reply_to = vec!["<parent0@example.com>".into()];
+    refilled.references = vec!["<root@example.com>".into()];
+    db.upsert_messages_and_rebuild_threads("acc_1", &[refilled, late_with_no_headers()])
+        .unwrap();
+    let after = db
+        .get_messages_by_ids("acc_1", &["m_late".to_string()])
+        .unwrap();
+    assert_eq!(after[0].message_id, None, "still unknown, as written");
+    let mut late_filled = after[0].clone();
+    late_filled.message_id = Some("<late@fastmail.com>".into());
+    db.upsert_messages_and_rebuild_threads("acc_1", &[late_filled])
+        .unwrap();
+    let after2 = db
+        .get_messages_by_ids("acc_1", &["m_late".to_string()])
+        .unwrap();
+    assert_eq!(
+        after2[0].message_id.as_deref(),
+        Some("<late@fastmail.com>"),
+        "ON CONFLICT DO UPDATE must carry the new Message-ID, not keep the stale NULL"
+    );
+    drop(db);
+}
+
+/// A row whose threading headers are all unknown, for the "later write wins" leg.
+fn late_with_no_headers() -> MailMessage {
+    let mut late = sample_msg("m_late", "t_headers", 7000, "Late headers", "body");
+    late.message_id = None;
+    late.in_reply_to = vec![];
+    late.references = vec![];
+    late
+}
