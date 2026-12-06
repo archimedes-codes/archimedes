@@ -1860,7 +1860,11 @@ export type AgentToolKey =
   /** The `permission:`-block `ask:` KEY — the SAME spelling as the advertised
    *  `ask` tool, not a different word. A whole-tool `ask: deny` removes the
    *  child's `ask` tool by the advertisement-drop route (no gate verdict —
-   *  `policy_verdict` answers `None`); see ADR 0128. */
+   *  `policy_verdict` answers `None`), but ONLY where some rung produced a tool
+   *  list that names it — the definition's `tools:`, a settings
+   *  `agentOverrides[].tools`, or an explicit `subagent({tools: […]})` param.
+   *  With no such list there is nothing to drop and the deny does nothing.
+   *  See ADR 0136. */
   | "ask"
   | "webSearch"
   | "fetchContent"
