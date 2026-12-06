@@ -32,11 +32,20 @@ use super::{SessionManager, SessionStartOverrides};
 /// write tools (`bash`, `write`, `edit`, `sudo_exec`), orchestration tools
 /// (`subagent`, `codemode`, `mcp`, `ask`, `mark_done`, `manage_todo_list`), and
 /// all mail tools.
+///
+/// `tag_task` is IN, and the reason it can be is that trust is not the axis
+/// `MoveAuthor` reasons about: a `Person` is not more trusted than a `Model` for a
+/// board write, the model is the intended author of most moves, and what this tenant
+/// is refused is a specific affordance (shell, file write, orchestration) rather than
+/// the fields of a card. The verb still runs the refusing predicate — a tag has to
+/// resolve against a `#` Mention token exactly — so a model that writes `Auth` is
+/// refused the same way a command is.
 pub const TASK_ASSISTANT_TOOLS: &[&str] = &[
     "list_board",
     "get_task",
     "create_task",
     "edit_task",
+    "tag_task",
     "move_task",
     "get_artifact",
     "write_artifact",

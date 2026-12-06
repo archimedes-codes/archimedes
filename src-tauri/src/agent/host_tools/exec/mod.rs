@@ -164,6 +164,12 @@ async fn exec(
         "move_task" => board::move_task(db, params).await,
         "get_artifact" => board::get_artifact(db, params).await,
         "write_artifact" => board::write_artifact(db, params).await,
+        // The board verb that is NOT one of the seven above: `edit_task`'s two-state
+        // wire has no spelling for "blank it", so a card's tag set — the one card
+        // value that IS replaceable as a unit, and therefore the one that has a clear
+        // — gets its own verb rather than a third state bolted onto `edit_task`. It
+        // forwards `tags` to `Db::set_task_tags` WHOLE; storage owns the split-and-trim.
+        "tag_task" => board::tag_task(db, params).await,
         // The ONE verb whose subject is the calling Session, so the ONE verb the
         // frame identity is threaded into. The board verbs above take a card id from
         // `params` because a card is not the caller; this one takes the SUBJECT from the

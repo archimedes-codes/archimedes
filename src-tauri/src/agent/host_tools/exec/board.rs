@@ -213,6 +213,35 @@ pub(super) async fn edit_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult
     row_result("edited", row)
 }
 
+/// `tag_task` — replace a card's tag set.
+///
+/// `params`: `{ task_id, tags }`, both required. `tags` is a comma-separated string
+/// (no array wire precedent on a board verb); an empty string CLEARS the set.
+///
+/// IT DOES NOT SPLIT OR TRIM. The raw string goes to `Db::set_task_tags`, which owns
+/// the normalisation: this verb and the Tauri command in `commands/tasks.rs` are two
+/// doors to one cell, and a per-caller trim is how they drift into writing `"a, b"`
+/// where the other writes `"a,b"` for the same intent. `storage/db/tags.rs` states the
+/// rule at its own setter for the same reason.
+///
+/// AN EMPTY `tags` STRING IS A CLEAR, and that is the ONE place this verb can clear.
+/// `edit_task` below refuses all clears by design —
+/// `docs/research/edit-task-cannot-clear-a-field.md` — and the difference is not an
+/// oversight to reconcile: a title is a field of a card, where a tag set is a VALUE
+/// that is replaceable as a unit, so "empty" has exactly one reading here and two for
+/// a title. `encode_tags(&[])` is NULL, never `""`.
+pub(super) async fn tag_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult, HostToolError> {
+    let task_id = req_str(params, "task_id")?.to_string();
+    let tags = req_str(params, "tags")?.to_string();
+    let db = db.clone();
+    // `spawn_host_call` because rusqlite is a blocking driver, and `row_result`
+    // because the answer is a card: `set_task_tags` re-reads the row it just wrote
+    // (the `create_task`/`edit_task` convention), so the row that comes back IS the
+    // row that is stored and `details.task.tags` cannot drift from the cell.
+    let row = spawn_host_call("tag_task", move || Db::set_task_tags(&db, &task_id, &tags)).await?;
+    row_result("tagged", row)
+}
+
 /// `move_task` — move a card to another stage.
 ///
 /// `params`: `{ space_path, task_id, to_stage }`, all required.

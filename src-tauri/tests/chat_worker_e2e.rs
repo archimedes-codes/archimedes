@@ -58,7 +58,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// leaving that list, which is the failure this assertion exists to catch. The
 /// engine's own surface census does the same thing for the same reason
 /// (`tool_specs.rs`'s `ADVERTISED_SET`: "FROZEN … so it is spelled out and not
-/// derived"). 24 names, in the const's order.
+/// derived"). 25 names, in the const's order.
 const CHAT_ADVERTISED_SET: &[&str] = &[
     "read",
     "grep",
@@ -72,6 +72,7 @@ const CHAT_ADVERTISED_SET: &[&str] = &[
     "get_task",
     "create_task",
     "edit_task",
+    "tag_task",
     "move_task",
     "get_artifact",
     "write_artifact",
@@ -1126,11 +1127,11 @@ async fn the_builder_installs_the_chat_workspace_directory_it_is_given() {
     }
 }
 
-/// The composed surface the tenant narrows FROM: 19 engine specs ++ 17 host specs.
+/// The composed surface the tenant narrows FROM: 19 engine specs ++ 18 host specs.
 ///
 /// Not a duplicate of the crate's 26-name census (which cannot see the desktop's
 /// specs) nor of `host_tools/tests/surface.rs`: this one pins the number the Chat
-/// allowlist's 23 names are a SUBSET of, so a host verb leaving `host_tool_specs()`
+/// allowlist's 25 names are a SUBSET of, so a host verb leaving `host_tool_specs()`
 /// reddens with the Chat story attached to it rather than only as crate-side
 /// arithmetic.
 #[test]
@@ -1140,14 +1141,14 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
     surface.extend(host_tool_specs().into_iter().map(|spec| spec.name));
     assert_eq!(
         surface.len(),
-        36,
-        "the composed advertised set moved — the default Chat allowlist's 24 names are a \
+        37,
+        "the composed advertised set moved — the default Chat allowlist's 25 names are a \
          subset of exactly this surface"
     );
     assert_eq!(
         CHAT_ADVERTISED_SET.len(),
-        24,
-        "the default Chat allowlist is 24 names — a change here is a change to the tenant's \
+        25,
+        "the default Chat allowlist is 25 names — a change here is a change to the tenant's \
          capability, not a refactor"
     );
     for name in CHAT_ADVERTISED_SET {

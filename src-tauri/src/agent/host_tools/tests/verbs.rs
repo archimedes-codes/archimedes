@@ -24,7 +24,10 @@ use serde_json::json;
 use crate::agent::host_tools::{exec, run};
 use crate::storage::Db;
 
-async fn seeded(prefix: &str) -> (crate::test_support::ScratchDir, Arc<Db>, String) {
+/// `pub(super)` for the same reason as [`text_of`] below: `tests/tags.rs` — the
+/// `tag_task` mirror child — seeds through it too, and a second copy of this four-line
+/// fixture would be a second owner of what a seeded card is.
+pub(super) async fn seeded(prefix: &str) -> (crate::test_support::ScratchDir, Arc<Db>, String) {
     let dir = crate::test_support::ScratchDir::in_env_temp(prefix, "db");
     let db = Arc::new(Db::open(&dir.join("db.sqlite")).expect("a temp db opens"));
     let space = "/host-tools/verbs";

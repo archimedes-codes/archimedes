@@ -51,10 +51,10 @@
 //! The 26 names a Session was advertised at 0.7.0 are the SAME 26 and their owners
 //! moved underneath; that invariance is what makes "the crate forgets Tasks exist" a
 //! safe claim, and `tests/worker_e2e.rs` re-verifies it against the real rendered
-//! `<tools>` section. The ten verbs this repo wrote — `mark_done`,
-//! `specstream_search`, the six draft-only Mail verbs, and the two Tier-2 Space
-//! verbs — are the ADDITIONS: names no 0.7.0 Session ever saw, appended after the
-//! seven, so the composed set is 36. None of them can be spelled like an engine verb:
+//! `<tools>` section. The eleven verbs this repo wrote — `mark_done`,
+//! `specstream_search`, the six draft-only Mail verbs, the two Tier-2 Space
+//! verbs, and `tag_task` — are the ADDITIONS: names no 0.7.0 Session ever saw, appended after the
+//! seven, so the composed set is 37. None of them can be spelled like an engine verb:
 //! `host_entries` DROPS a host spec whose name `tool_specs()` already carries, and
 //! `web_search` in particular is one of the crate's 19, which is why the desktop's
 //! Search verb is `specstream_search`.
@@ -84,12 +84,12 @@ mod specs;
 #[cfg(test)]
 mod tests;
 
-/// The seventeen host `ToolSpec`s — the desktop's half of the advertised tool surface.
+/// The eighteen host `ToolSpec`s — the desktop's half of the advertised tool surface.
 ///
 /// This is what rides `StartEnv::host_tools` on every Session's envelope, and the
 /// engine composes it onto its own 19 built-ins: nine core verbs (seven board /
-/// artifact, `mark_done`, `specstream_search`) plus the eight Mail / Space-context
-/// verbs of ADR 0131 / ADR 0132.
+/// artifact, `mark_done`, `specstream_search`), the eight Mail / Space-context
+/// verbs of ADR 0131 / ADR 0132, and `tag_task`.
 ///
 /// `pub` rather than `pub(crate)` for ONE reason outside the crate: an integration
 /// test that drives a real Worker has to build the SAME envelope production builds,

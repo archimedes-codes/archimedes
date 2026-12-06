@@ -75,10 +75,15 @@ pub const CHAT_SESSION_TOOLS: &[&str] = &[
     "specstream_search",
     // Board (owner's call, ADR 0135 D2). `write_artifact` writes a SQLite row,
     // never a file; `mark_done` advances a real card and is called out there.
+    // `tag_task` is the twenty-fifth name, and it is there by DECISION, not by
+    // refactor: the model is the intended author of most board moves, so what this
+    // tenant may write is a card's tag set through the same refusing predicate the
+    // Tauri command runs. The length pin below moves 24 -> 25 with it, on purpose.
     "list_board",
     "get_task",
     "create_task",
     "edit_task",
+    "tag_task",
     "move_task",
     "get_artifact",
     "write_artifact",
@@ -97,7 +102,7 @@ pub const CHAT_SESSION_TOOLS: &[&str] = &[
 ];
 
 /// Computes the effective Chat Session tool allowlist for a given `ChatSettings`:
-/// starts with the 24 default `CHAT_SESSION_TOOLS`, appends any capabilities
+/// starts with the 25 default `CHAT_SESSION_TOOLS`, appends any capabilities
 /// the user explicitly opted into in Settings → Chat (`allow_file_edits` →
 /// `write`/`edit`, `allow_shell` → `bash`, `allow_codemode` → `codemode`,
 /// `allow_subagents` → `subagent`, `allow_mcp` → `mcp`), and intersects with
@@ -610,13 +615,13 @@ mod tests {
     fn every_chat_session_tool_exists_and_excludes_forbidden_verbs() {
         // Composed the way the ENGINE composes it (`builtins() ++
         // host_entries(env.host_tools)`), which is what
-        // `host_tools/tests/surface.rs` pins at 36 names: the 19 engine specs
-        // plus the 17 desktop host verbs.
+        // `host_tools/tests/surface.rs` pins at 37 names: the 19 engine specs
+        // plus the 18 desktop host verbs.
         let mut surface: HashSet<String> = tool_specs().into_iter().map(|s| s.name).collect();
         surface.extend(host_tool_specs().into_iter().map(|s| s.name));
         assert_eq!(
             surface.len(),
-            36,
+            37,
             "the composed advertised set moved — this test's premise is the surface \
              `host_tools/tests/surface.rs` pins"
         );
@@ -628,10 +633,13 @@ mod tests {
                  host_tool_specs()"
             );
         }
+        // 24 -> 25 is a CAPABILITY CHANGE and not a refactor: `tag_task` joins the
+        // default Chat allowlist because the owner ruled the model may write a card's
+        // tags. The pin's own words are the reason it is a pin and not a constant.
         assert_eq!(
             CHAT_SESSION_TOOLS.len(),
-            24,
-            "the default Chat allowlist is 24 names — a change here is a change to the tenant's \
+            25,
+            "the default Chat allowlist is 25 names — a change here is a change to the tenant's \
              capability, not a refactor"
         );
         for forbidden in [
