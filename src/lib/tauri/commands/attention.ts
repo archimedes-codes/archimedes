@@ -41,3 +41,11 @@ export async function attentionDisarm(): Promise<void> {
   // No payload: the Rust command takes only its `State<Arc<AttentionTimer>>`.
   await invoke("attention_disarm");
 }
+
+
+/** Play a preset alert cue natively on Linux (avoiding WebKitGTK's GStreamer
+ *  `<audio>` abort in AppImages). Returns `true` when handled natively (Linux),
+ *  `false` on Windows/macOS where the webview falls back to `new Audio(...)`. */
+export async function playAlertSound(sound: string): Promise<boolean> {
+  return invoke<boolean>("play_alert_sound", { sound });
+}

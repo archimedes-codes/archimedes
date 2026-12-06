@@ -319,6 +319,8 @@ const TAURI_PUBLIC_API = [
   "ChainStop",
   "attentionArm",
   "attentionDisarm",
+  "LinuxSettings",
+  "playAlertSound",
   "authMcpServer",
   "cancelSession",
   // (ADR 0135) The Chat Client Mode — the third narrowed session tenant. The three
@@ -725,6 +727,7 @@ const TAURI_PUBLIC_API = [
 const TAURI_RUNTIME_API = [
   "attentionArm",
   "attentionDisarm",
+  "playAlertSound",
   "authMcpServer",
   "cancelSession",
   // (ADR 0135) The Chat Client Mode's three session wrappers — all three are RUNTIME

@@ -729,6 +729,7 @@ pub fn run() {
             commands::files::list_completion_entries,
             commands::attention::attention_arm,
             commands::attention::attention_disarm,
+            commands::attention::play_alert_sound,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,

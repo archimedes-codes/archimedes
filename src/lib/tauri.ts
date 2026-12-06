@@ -464,6 +464,7 @@ export {
 export {
   attentionArm,
   attentionDisarm,
+  playAlertSound,
 } from "./tauri/commands/attention";
 
 export {

@@ -227,6 +227,7 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
+ "webkit2gtk",
  "wiremock",
  "zbus 5.19.0",
 ]
