@@ -34,7 +34,11 @@ boundary minus the actual trailing-content width via a `ResizeObserver`;
 hidden chips stay mounted, CSS-hidden) + total change stats + a red `XCircle`
 failure cue when any member failed; while any member is pending, the chip list
 is replaced by the latest member's chip. Expanded: the per-file cards indented
-under a left border.
+under a left border. `write`/`edit` is the ONLY kind of run that produces this
+card — a run of ≥2 tool calls that is anything else, interleaved
+`agent-thought` rows included, folds instead into the `WorkingGroupCard`
+(`Worked · N steps` when settled, `Working` + the latest step rolling inline
+while any member is pending).
 
 **Auto behaviors**:
 
@@ -64,10 +68,34 @@ under a left border.
   `Failed` word carry the state. `failed` takes the past tense too.
 - **Grouping is a pure render concern**: `groupConsecutiveFileWrites`
   (`src/lib/toolGroups.ts`) folds the message array per render into `single` /
-  `changes-group` units at both render sites (`ChatStream`, `SubagentPanel`).
-  The store is untouched, so live streaming (a write joins the run mid-turn)
-  and reloads are consistent. Only `write`/`edit` group — `ask` anchoring in
-  `ChatStream` is unaffected (an `ask` tool call can never be in a group).
+  `changes-group` / `tool-group` units. It has **six call sites**, and only
+  **five** of them group: `ChatStream`, Chat-mode `ChatWorkspace`,
+  `ScratchpadWorkspace`, `MailSessionSidecar` and `TaskAssistantSidecar` pass
+  messages alone and keep collapsing. `SubagentTranscript` (rendered by
+  `SubagentDetailHost`) passes the second argument, `flat`, and folds nothing —
+  one `single` unit per work message, in source order — because that view is
+  the ONLY place a subagent's tool calls are visible at all: the router filters
+  `is_subagent` rows out of `list_sessions`, so a collapsed `Worked` /
+  `Changes` row there would put every step of a child's work one click away
+  and nowhere else in the app. (Both collapsing branches sit behind the same
+  `tools.length >= 2 && !flat` guard, so `flat` cannot leak a group through the
+  other one.) The store is untouched, so live streaming (a write joins the run
+  mid-turn) and reloads are consistent.
+- **What counts as a member is a tool-name rule, not a file-write rule.** This
+  bullet used to state a file-write rule and a corollary drawn from it — that
+  `write`/`edit` were the only tools that group, and that an `ask` call therefore
+  could never sit inside a group. PR #256 falsified that and nobody re-read this
+  doc when it landed. The rule today lives in three names in
+  `src/lib/toolGroups.ts`: `isWorkMessage`
+  makes **every** tool call whose title is NOT in `UNGROUPED_TOOLS` **and every
+  `agent-thought`** a work message, so an interleaved `bash` / `read` / `grep`
+  joins the run and its reasoning travels with it; `UNGROUPED_TOOLS`
+  (`subagent` / `codemode` / `ask`) is the whole exception list — those never
+  group anywhere, which is still why `ask` anchoring in `ChatStream` is
+  unaffected, though by membership rather than by the old file-write rule; and
+  `CHANGE_TOOLS` (`write` / `edit`) only picks between the two group cards, it
+  does not decide whether a run folds. A run folds at **≥2 tool calls**,
+  whatever they are.
 - **Change stats are `edit`-only** (ZCode's `getChangeStat` semantics): a naive
   line count of `newText` / `oldText` summed over the `edits[]` — no diff
   parsing, no stats for write/bash.

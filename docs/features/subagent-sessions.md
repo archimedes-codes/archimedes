@@ -1,7 +1,53 @@
 ---
 status: live
-last-verified: 2026-11-23
+last-verified: 2026-12-07
 verified-by: >-
+  2026-12-07: the new § Presentation paragraph and the two corrected bullets in the sibling
+  `tool-card-zcode-style.md` (the second file carries NO front matter and so makes no claim of its
+  own) — measured on this tree, in the worktree
+  `archimedes-subagent-transcript-ungroup-impl` on `feature/subagent-transcript-ungroup` at
+  `e8f45691`, which carries the `flat` change and the five leak-guard tests; NOT copied from the
+  plan or the run's reports. READ, not executed, of `src/lib/toolGroups.ts` (`CHANGE_TOOLS`,
+  `UNGROUPED_TOOLS`, `isWorkMessage`, both collapsing branches and the one `tools.length >= 2 && !flat`
+  guard), `src/components/SubagentTranscript.tsx` (the sole `true`-passing call site and the
+  `entry.status !== "running"` gate on the metrics line), `src/lib/toolOutput.ts` (`editChangeStat`'s
+  `title !== "edit"` early return, `fileSummaries`), `src/components/WorkingGroupCard.tsx`
+  (`Worked · N steps`, the live `Working` + latest-step line, `summarizeFileChanges`),
+  `src/components/ChangesGroupCard.tsx`, `src/components/ToolCallCard.tsx` (the `files[0].path` chip),
+  `src/components/SubagentDetailHost.tsx` (the `flex-1 overflow-y-auto` body and the 64 px auto-pin
+  threshold), `src/components/chat/MessageList.tsx`, `src/components/chat/TranscriptUnitList.tsx` and
+  `src/lib/subagentSheetLayout.test.ts` (which test lists this file as its only prose source, which is
+  what makes it the ONE doc-scanning suite); and the front matter of `docs/agents/repo-gotchas.md`,
+  whose front-matter rules this stamp follows.
+  COMMANDS RUN, output as written: `grep -rn 'groupConsecutiveFileWrites' src/ --include=*.tsx` gives
+  **six** production call sites and exactly one passing `true` (`SubagentTranscript.tsx`);
+  `grep -c 'scrollToBottom\|scroll-to-bottom\|scrollToIndex'
+  src/components/SubagentDetailHost.tsx src/components/chat/MessageList.tsx` gives **0** and **11**,
+  and the bare word `scrollToBottom` alone is in NEITHER file — its only two occurrences in `src/` are
+  `autoscrollToBottom` inside `MessageList.scroll.test.tsx`'s Virtuoso mock, so that narrower check
+  reads 0-and-0 and makes the gap look absent; the eleven are nine `scrollToIndex` calls plus the
+  `data-testid="scroll-to-bottom-button"` and `aria-label="Scroll to bottom"` pair that
+  `MessageList.tsx` renders. The dead-path re-count the 2026-11-23 stamp's own bookkeeping rests on is
+  run and reported further down this stamp, split across the front matter and the body.
+  `grep -rn 'SubagentPanel' src/` finds it **only** in a test comment describing the modal Task 1
+  deleted, so `src/lib/subagentSheetLayout.test.ts` is the one suite that READS a doc and it reads the
+  BODY, not this front matter — nothing in `src/` parses this file's front
+  matter and no test reads `docs/` beyond that one body scan, so a green suite proves nothing here and
+  the greps above are the instrument. RUN GREEN in the same sitting: `npx vitest run
+  src/lib/subagentSheetLayout.test.ts` and `bash scripts/check-file-size.sh`; the full `pnpm test` was
+  NOT run here, the orchestrator owns the final gate. The 2026-11-23 stamp above is RE-READ and NOT
+  re-measured: the delivery-address / origin-address generalisation in "Metrics are real" and its ADR
+  0117 and `fulcrum-harness` 0.6.0 citations, the `a_subagents_task_request_is_answered_in_the_child_and_not_the_parent`
+  test it names, the liveness rule (ADR 0055), the client half, the persistence re-verification and the
+  pre-ADR 0025 driver history are all OUT of this stamp's scope. The one dead path that stamp scopes to
+  the BODY of this file — the crate path spelled out just above — STILL has exactly **1** occurrence
+  there, re-counted on this sitting with `tail -n +5` over this file piped to `grep -c` for that path,
+  while the same count over the front-matter half is **0**; the front matter grew by this stamp, so
+  re-read where its closing `---` sits (`grep -n '^---$'`) rather than trusting a fixed offset. That is
+  one self-reference fewer than the 2026-11-23 stamp's own bookkeeping predicts: it claimed the whole
+  file held **1**, which would leave this new stamp zero, but a stamp that had NAMED the path would put
+  the whole-file count at **2** and the body at **1**. So the body reading — the one that stamp says it
+  measured — is what was re-measured and what is quoted, and the sentence above stands as written.
   2026-11-23 pass over the addressing rule and two dead paths — the **delivery address** / **origin address** generalisation in "Metrics are real" (ADR 0117) and the corrected `worker/manager/pump.rs` and `worker/manager/mod.rs` paths are prose, so nothing here was RE-RUN and no test reads `docs/`. What was RE-READ at this HEAD — `docs/decisions/0117-*.md` in full, both `CONTEXT.md` entries, `src-tauri/Cargo.toml` pinning `fulcrum-harness` 0.6.0 at the time of that measurement (2026-11-23; the desktop now pins a later crate — this clause is dated, not current, and nothing else in this stamp was re-verified against it), and the crate extract's `worker/manager/pump.rs` (where `delivery_id` is computed) and `worker/manager/mod.rs` (where `DEFAULT_SUBAGENT_DEAD_BOUND` lives), which is what the two path fixes cite now that `src-tauri/src/agent/worker/` is a pure re-export shell with no `manager.rs`; that dead path `src-tauri/src/agent/worker/manager.rs` is GONE from the BODY prose — everything below the front-matter greps **0** for it — and this sentence is its ONLY remaining occurrence in this file, so a `grep -c` over the WHOLE file gives **1** and that 1 is this assertion quoting the very path it scopes itself to, NOT a regression (the check is therefore stated over the body, which is what was measured). The one test the new prose names, `a_subagents_task_request_is_answered_in_the_child_and_not_the_parent`, was READ in `src-tauri/tests/worker_e2e.rs` and NOT executed here, and its failing-message quote is carried from that test's own mutation note. The liveness rule (ADR 0055 — the drive's race, the `SubagentLiveness` signal, the gate-close and failure-`reason` wiring) and the client half carry their earlier stamp and were not re-measured, and the pre-ADR 0025 driver prose below stays HISTORY except for the one dead path corrected in it — the earlier stamp on that half was the `feature/harness-cost-close-out` wave-end six-command gate, measured at implement time. Re-measured the SAME sitting 2026-11-23 for one overclaim this file was carrying in the board seam's bound entry — "every path that fails to answer records an always-on `diagnostics` line" was FALSE as an unqualified universal. `grep -c "diagnostics::record(" src-tauri/src/agent/session/router.rs` gives **5** lines and FOUR call sites (re-measured 2026-11-25, and the fifth is the arm's own comment naming the census, which is exactly the trap this file's board-seam entry warns about — a comment that names a needle moves the count, so RE-RUN the command rather than carrying this number) — the trailing paren is what makes a line a call site, because the bare symbol greps **6** in that file and the extra lines are a doc comment and a test comment, not paths — and all four sit inside the `WorkerInboundEvent::HostToolCall` arm (the `TaskRequest` arm this sentence named was renamed with the frame pair by ADR 0102 / issue #183), which the arm-scoped instrument proves without a single drifting line number (`sed -n '/WorkerInboundEvent::HostToolCall {/,/WorkerInboundEvent::Exited(code)/p' src-tauri/src/agent/session/router.rs | grep -c "diagnostics::record("` gives the same **5** lines / **4** sites — the range's start pattern moved with the frame name, since `TaskRequest` no longer exists), and they cover only the four paths the arm's own comment scopes them to, its words being "every path below that fails to answer" — an unroutable child frame, a missing `WorkerManager`, a `handle_for` miss, and a `send_inbound_frame` `Err`. A panic inside the spawned answering task (the `JoinHandle` is dropped and tokio swallows it) and a `tokio::spawn` on a shutting-down runtime (the task never runs) leave NO trace. The entry then said the deadline is landed BESIDE those two rather than instead of them, and THAT WAS ALSO FALSE — corrected in the same entry the same sitting, found by reading where the bound is armed instead of trusting the paragraph it had been written into; `with_board_deadline` is awaited INSIDE the spawned future (`tokio::spawn` to `run_task_call` to `spawn_board` to `with_board_deadline`), so a task that panics or never runs never reaches it, and the **Dead bound** does not cover them either because it is disarmed while a `tool_call_id` is outstanding, which is exactly a parked child's state. Those two are covered by NEITHER mechanism and the entry now names them as the residual this seam does not close. The record claim itself is now scoped with the arm comment's OWN words — "every path below that fails to answer" — rather than paraphrased as a quotation. Nothing else in this entry was re-measured and no test reads `docs/`, so the greps above ARE the instrument. Runs in that sitting, for the sibling doc's claims — `cargo test --lib -- a_board_call an_unanswerable unroutable a_subagents a_main_frame` gives **6 passed** and `cargo test --test worker_e2e` gives **13 passed**, which is what makes it safe to say the deadline and the four `record` sites still behave as described here. The render `timeoutMs` figure the sibling `task-board-known-gaps.md` had been citing as 5000 was found to be TEST code and is corrected THERE, not here — this file never cited it.
 re-verified: 2026-11-23 — the PERSISTENCE clauses only (the intro "ephemeral" parenthetical, "The driver task" steps 2/3/7 and the PRE-ADR 0025 note under it, and "Trust inheritance"), against ADR 0025 and ADR 0118; the 2026-11-23 stamp above is RE-READ and NOT re-measured — the delivery-address / origin-address generalisation in "Metrics are real", its ADR 0117 and `fulcrum-harness` 0.6.0 citations, the `a_subagents_task_request_is_answered_in_the_child_and_not_the_parent` test it names, the liveness rule (ADR 0055) and the client half are all OUT of this re-verification's scope, and the remaining in-process plumbing names in the driver-task history list are still unrepaired
 ---
@@ -418,6 +464,34 @@ toggle collapses it, because no toggle exists. Grouping is session-level: every
 `SubagentDelegatingCard` in a session lists all of that session's subagent
 rows (the `subagent-session-started` payload carries no `toolCallId`), while
 the activity preview resolves only from each card's own `rawOutput.details`.
+
+The SHEET's body shows **one row per tool-call step**: `SubagentTranscript`
+calls `groupConsecutiveFileWrites` with its `flat` second argument, so no run is
+folded and every step — and every interleaved thought — is its own row in source
+order. The five other call sites still collapse, and what that costs HERE is
+stated rather than buried. A collapsed group carried `N steps`, the group's
+duration and an aggregate `+A -R`; **none of the three has a per-row analogue**.
+`ChangesGroupCard`'s one-line-every-file chip list is gone too — a `ToolCallCard`
+names `files[0]` only — and that one chip is what a row gets even when a call
+touched several files, since `fileSummaries` returns at most one entry — and
+**`write` contributes no per-row stat at all**
+(`editChangeStat` returns `undefined` unless the title is `edit`), so the
+diffstat of a run of five writes is unrecoverable by summing anything on screen.
+What survives is the metrics line (tokens / cost / duration), and it is
+**close-time only**: it is gated on the entry no longer being `running`, so no
+timing shows anywhere in the pane WHILE a subagent runs. What this deliberately
+does NOT fix is the pane it lands in — its transcript body is uncapped and
+**non-virtualized** (the only production `react-virtuoso` import in `src/` is
+`MessageList.tsx`) and carries **no jump-to-bottom control**:
+`SubagentDetailHost.tsx` contains none of `scrollToBottom`, `scroll-to-bottom` or
+`scrollToIndex` (`grep -c` over that file and over `MessageList.tsx` gives 0 and
+11), while `MessageList` ships a floating one — `aria-label="Scroll to bottom"`
+at `data-testid="scroll-to-bottom-button"` — driven by
+`scrollToIndex({ index: "LAST", align: "end" })` (nine calls). The sheet does
+auto-pin while it is near the bottom. Ungrouping makes long runs longer, so that
+gap is worse than it was and is still a separate card; this paragraph exists so
+the gap is not lost when the plan family that produced it is deleted —
+`docs/roadmap/` plans are working memory.
 
 ### Side pane todo boards
 
