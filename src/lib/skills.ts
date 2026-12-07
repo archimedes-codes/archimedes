@@ -1,4 +1,5 @@
-import type { AgentDefinitionDto, McpServerInfo, SkillInfo } from "./tauri";
+import { escapeAttr, unescapeAttr } from "./taskPrompt";
+import type { AgentDefinitionDto, SkillInfo, TaskMentionEntry } from "./tauri";
 
 /**
  * The mention regex (ZCode's exact form): a `$` followed by a lowercase
@@ -37,10 +38,9 @@ const MENTION_RE = /\$([a-z0-9]+(?:-[a-z0-9]+)*)/g;
  * catalog must stay total or the flag would delete the user's own route
  * (ADR 0036). So the `$` picker CAN offer a name whose token expands nothing —
  * the tools and the picker are allowed to disagree HERE, and only here. The
- * pickers that DO filter are the `@` / `#` catalogs, built Rust-side by
- * `commands::agents::list_agent_definitions_for_space` and
- * `agent::mcp::config::server_infos`, where an unmentionable offer is always a
- * dead token.
+ * pickers that DO filter is the `@` catalog, built Rust-side by
+ * `commands::agents::list_agent_definitions_for_space`, where an unmentionable
+ * offer is always a dead token.
  *
  * The anchor is a FULL-string test (`^…$` over the whole name), NOT a search:
  * `a--b` contains a valid token but is not one.
@@ -267,11 +267,11 @@ export function activeSkillToken(
 
 // ---------------------------------------------------------------------------
 // Generalized picker-token + mention mechanism (`$` skills / `@` agents /
-// `#` MCP servers are **Mention**s; `?` File completion shares the picker and
-// the token scan, but expands NOTHING — ADR 0031 vs ADR 0033)
+// `#` Task cards are **Mention**s; `?` File completion shares the picker and the
+// token scan, but expands NOTHING — ADR 0031 vs ADR 0033)
 // ---------------------------------------------------------------------------
 
-export type MentionKind = "skill" | "agent" | "mcp";
+export type MentionKind = "skill" | "agent" | "task";
 
 /** The composer's picker prefixes. `$`/`@`/`#` are **Mention**s (they expand
  *  into a block on send); `?` is **File completion**, which expands NOTHING
@@ -290,15 +290,41 @@ export type ComposerPrefix = "$" | "@" | "#" | "?" | "/";
  */
 export const AGENT_MENTION_RE = /(^|\s)@([a-z0-9]+(?:-[a-z0-9]+)*)/g;
 
-/** The `#` mention regex (an MCP server) — same shape as `AGENT_MENTION_RE`. */
-export const MCP_MENTION_RE = /(^|\s)#([a-z0-9]+(?:-[a-z0-9]+)*)/g;
+/**
+ * The `#` mention regex (a Task card — Task 4, and the SECOND half of the same
+ * shape as `AGENT_MENTION_RE` above: same asymmetric `(^|\s)` left boundary,
+ * same lowercase [a-z0-9] run with hyphen-separated segments).
+ *
+ * The hyphen segments are DEAD for this prefix in practice — a card is named by
+ * its NUMBER (`t12`), which cannot contain a hyphen — and the grammar is kept
+ * identical anyway because ADR 0031 invariant 3 forbids giving the `#` prefix
+ * its own shape: the two regexes are one grammar spelled twice on purpose, and
+ * a reader who "simplifies" one of them desynchronises the picker's token scan
+ * (`activeMentionToken`'s `[$#@]` charset) from the expansion's.
+ *
+ * `#t12` and a BARE `#12` are the same token here — the charset admits a leading
+ * `t` as an ordinary character — and both resolve to card 12 in
+ * `expandMentions` and in the picker's `#` arm. The canonical INSERTED form is
+ * `t12` in both cases (the picker's row `name`), which is what keeps ADR 0090
+ * item 2 true: no host verb resolves a bare integer, and the token a pick leaves
+ * behind is always the canonical key.
+ */
+export const TASK_MENTION_RE = /(^|\s)#([a-z0-9]+(?:-[a-z0-9]+)*)/g;
 
 export interface MentionCatalogs {
   skills: SkillInfo[];
   /** The wire DTO (name/description/model/scope) — name + description are all the block needs. */
   agents: AgentDefinitionDto[];
-  /** The wire DTO (name/kind/summary). */
-  mcpServers: McpServerInfo[];
+  /** The Space's CARDS as the composer's `#` catalog carries them (Task 4):
+   *  the six fields the `<taskmention>` block interpolates, with `tags` already
+   *  SPLIT (the wire carries a comma-joined `TaskRow.tags`). Required, never
+   *  optional — an optional catalog compiles against every fixture and then
+   *  expands nothing when a real one arrives, the silent-green shape
+   *  `TaskRow.archived`'s doc in `lib/tauri/types.ts` names. A launch path that
+   *  expands a card's own head passes `tasks: []`: a launch message carries no
+   *  `#` catalog (see `store/taskLaunch`'s precondition note), so the empty list
+   *  is the truth there and not a missing value. */
+  tasks: TaskMentionEntry[];
 }
 
 /**
@@ -383,8 +409,8 @@ export function activeMentionToken(
   // argument rests on that EXACT-name match — so no block shape is reachable
   // from a filename. Pinned both ways (fires with the whitespace, silent without
   // it) by the "A completed path can carry a LIVE Mention" group in
-  // `ChatStream.test.tsx`, plus the unit-level pins in `skills.test.ts`. A
-  // `#` fires only while the MCP-mention setting is on.
+  // `ChatStream.test.tsx`, plus the unit-level pins in `skills.test.ts`. A bare
+  // `#` opens the Task Mention catalog (Task 4).
   // Both file shapes return the SAME `prefix` (ADR 0035): whether the token is
   // inside or outside the Space is a property of `remainder`, read by
   // `isOutsideSpaceQuery`, and is deliberately NOT part of this return value.
@@ -568,36 +594,44 @@ const FILE_TOKEN_RE = /(^|\s)\?([a-zA-Z0-9._/-]+)$/;
  *   so it HIDES a name like `fe\u{212A}tch` — yet TS expansion WOULD match
  *   that name, since `"fe\u{212A}tch".toLowerCase() === "fetch"`. A
  *   divergence in the LOST-FEATURE direction (the picker won't offer it;
- *   a hand-typed `#fetch` still expands), never in the UNSAFE one — U+212A
+ *   a hand-typed `@fetch` still expands), never in the UNSAFE one — U+212A
  *   is tag-safe, so the block stays well-formed. Accepted as proportionate
  *   for a character nobody names resources with; case-folding before the
  *   grammar check in Rust is not worth the complexity.
+ *
+ *   ⚠ This holds ONLY while matching stays EXACT. The `#` Task Mention's PICKER
+ *   already filters by title substring and tag (Task 4), and that is compatible
+ *   with the argument above for ONE reason worth writing down: the fuzzy matching
+ *   decides which ROWS to SHOW, while EXPANSION still resolves `#t12` by
+ *   `number` — the inserted token is the canonical `t<number>`, never the
+ *   substring the user typed — and the block's FREE-TEXT title is ESCAPED at the
+ *   injection point (`buildTaskMentionBlock`) rather than relying on this
+ *   argument at all. ADR 0033 draws exactly that line, and ADR 0031 §3's
+ *   argument survives untouched because nothing about matching changed.
  *
  *   ⚠ This holds ONLY while matching stays EXACT. If matching ever becomes
  *   prefix / fuzzy / substring (the PICKER already filters by substring, so
  *   the temptation is real), the argument COLLAPSES and the name MUST be
  *   validated or escaped at the injection point instead — otherwise
  *   `<agent name='x" onload="y'>` style breakout becomes reachable from
- *   repo-controlled files (a cloned repo's `.pi/mcp.json` /
- *   `.agents/agents/*.md`, whose server keys and frontmatter names are
- *   arbitrary JSON / YAML strings). The same applies if `toLowerCase()` ever
- *   gains a competitor that folds some tag-UNSAFE char ONTO a token char
- *   (U+212A shows such folds exist — it lands on `k`; today nothing unsafe
- *   folds onto `[a-z0-9]`, and that is part of what keeps the argument
- *   sound, so a change to the folding function is NOT a cosmetic change). The
- *   `expandMentions — tag safety of the interpolated catalog name` tests pin
- *   this consequence: an unsafe-named entry is UNMATCHABLE, so the text
- *   stays byte-identical. Treat a red pin there as "the invariant broke",
- *   not as a test to update.
+ *   repo-controlled files (a cloned repo's `.agents/agents/*.md`, whose
+ *   frontmatter names are arbitrary YAML strings). The same applies if
+ *   `toLowerCase()` ever gains a competitor that folds some tag-UNSAFE char
+ *   ONTO a token char (U+212A shows such folds exist — it lands on `k`; today
+ *   nothing unsafe folds onto `[a-z0-9]`, and that is part of what keeps the
+ *   argument sound, so a change to the folding function is NOT a cosmetic
+ *   change). The `expandMentions — tag safety of the interpolated catalog
+ *   name` tests pin this consequence: an unsafe-named entry is UNMATCHABLE, so
+ *   the text stays byte-identical. Treat a red pin there as "the invariant
+ *   broke", not as a test to update.
  *
  *   Related: such a name is also UNNAMEABLE from the composer (no token can
  *   ever equal it), so the picker must NOT offer it — the Rust mention
- *   surfaces (`agent::mcp::config::server_infos`,
- *   `commands::agents::list_agent_definitions_for_space`) drop every name
- *   that cannot equal a token (`skills.rs`' `is_mentionable_name` — a name
- *   with a SPACE is tag-safe but still unnameable, so the picker predicate is
- *   strictly stronger than tag-safety) so a pick can never insert a dead
- *   token. Discovery itself must NOT filter (the harness's `agentName`
+ *   surface (`commands::agents::list_agent_definitions_for_space`) drops every
+ *   name that cannot equal a token (`skills.rs`' `is_mentionable_name` — a
+ *   name with a SPACE is tag-safe but still unnameable, so the picker
+ *   predicate is strictly stronger than tag-safety) so a pick can never insert
+ *   a dead token. Discovery itself must NOT filter (the harness's `agentName`
  *   dispatch and `list_agents` still honor unsafe-named definitions — see
  *   `agents.rs`).
  * - The agent block (the exact literal — the `—` is an EM DASH; the first
@@ -612,37 +646,25 @@ const FILE_TOKEN_RE = /(^|\s)\?([a-zA-Z0-9._/-]+)$/;
  *     prompt; your explicit tool params layer over the definition).
  *     </agent>
  *
- * - The MCP block (the exact literal; `SUMMARY` = the server's one-line
- *   summary — the `url` for HTTP, `command + args` for stdio). The summary IS
- *   capped, at the SAME budget as the agent `description`, BECAUSE it is
- *   equally repo-controlled: a cloned repo's `<cwd>/.pi/mcp.json` supplies
- *   `url` / `command` / `args` as arbitrary length-UNBOUNDED JSON strings
- *   under the very same threat model that made the picker filter names, so
- *   `{"mcpServers":{"github":{"command":"npx","args":["<10MB>"]}}}` has a
- *   mentionable name and one `#github` pick would otherwise flood the prompt
- *   AND the persisted message:
- *
- *     <mcp name="NAME">
- *     The user has explicitly named the MCP server "NAME" for this
- *     request. Connect to it via the mcp tool (mcp({ connect: "NAME" }))
- *     and use its tools. (Server summary: SUMMARY.)
- *     </mcp>
- *
  * - No matched token → return `text` UNCHANGED (byte-identical, invariant 1;
  *   the function is pure — invariant 2, no mutation of inputs).
+ *
+ * The `#` MCP block is RETIRED and `#` now names a **Task card**: the glyph's
+ * second owner arrived (Task 4) and reads `c.tasks`, expanding into a
+ * `<taskmention>` block. A `<mcp>` block is neither produced nor parsed any more.
  */
 export function expandMentions(text: string, c: MentionCatalogs): string {
-  // Collect hits from all three regexes in one stateless pass.
+  // Collect hits from every regex in one stateless pass.
   // `matchAll` is used deliberately (NO shared-state `exec`/`test` loop —
   // the module's stale-`lastIndex` warning in `MENTION_RE`'s doc applies
   // to a manual loop; `matchAll` resets per call).
   const hits: { index: number; kind: MentionKind; token: string }[] = [];
   for (const m of text.matchAll(MENTION_RE))
     hits.push({ index: m.index, kind: "skill", token: m[1] });
-  for (const m of text.matchAll(MCP_MENTION_RE))
-    hits.push({ index: m.index + m[1].length, kind: "mcp", token: m[2] });
   for (const m of text.matchAll(AGENT_MENTION_RE))
     hits.push({ index: m.index + m[1].length, kind: "agent", token: m[2] });
+  for (const m of text.matchAll(TASK_MENTION_RE))
+    hits.push({ index: m.index + m[1].length, kind: "task", token: m[2] });
   hits.sort((a, b) => a.index - b.index); // first-mention (text-position) order
 
   // Case-insensitive name lookup per kind (the skill-side `byName` map,
@@ -661,14 +683,27 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
     if (group) group.push(a);
     else agentsByName.set(key, [a]);
   }
-  const mcpByName = new Map<string, McpServerInfo[]>();
-  for (const s of c.mcpServers) {
-    const key = s.name.toLowerCase();
-    const group = mcpByName.get(key);
-    if (group) group.push(s);
-    else mcpByName.set(key, [s]);
+  // The Task catalog is keyed by its TWO SPELLINGS of one card — `12` and
+  // `t12` — because `#123` and `#t123` both resolve to card 123 (the owner's
+  // ruling, and what keeps ADR 0090 item 2 satisfied: the inserted token is
+  // always the canonical `t<number>`, never a bare integer). ONE list per key
+  // rather than two maps, so the `emit` generic below still sees a
+  // `Map<string, TaskMentionEntry[]>`.
+  const tasksByName = new Map<string, TaskMentionEntry[]>();
+  for (const t of c.tasks) {
+    // `""` for both spellings of an UNNUMBERED card, and the map keeps only the
+    // first — so the empty key can never resolve a hit. Without that guard a
+    // malformed catalog row (`number: 0` / `NaN`) would be reachable from the
+    // `#` token, and an exact-match catalog is the whole of ADR 0031 §3's
+    // safety argument for this block.
+    const key = String(t.number);
+    if (key === "" || key === "NaN") continue;
+    for (const k of [key, `t${key}`]) {
+      const group = tasksByName.get(k);
+      if (group) group.push(t);
+      else tasksByName.set(k, [t]);
+    }
   }
-
   // Walk the hits in text order; a token matching NO catalog entry is
   // skipped (verbatim, invariant 5); one block per matched resource,
   // deduped ACROSS THE WHOLE RUN (a Set keyed by the catalog entry, like
@@ -677,8 +712,8 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
   // `emit` is GENERIC over the catalog-entry type, so each kind keeps its own
   // concrete `Map<string, T[]>` and its own block builder and NO cast is
   // needed anywhere (the single-kind `expandSkillMentions` this mirrors needs
-  // none either; a union-typed `group` would have forced three). The `seen`
-  // Set stays GLOBAL across the three kinds — kinds are disjoint by prefix, so
+  // none either; a union-typed `group` would have forced two). The `seen`
+  // Set stays GLOBAL across the two kinds — kinds are disjoint by prefix, so
   // an entry can only ever be reached through one of them, and the identity
   // dedupe is exactly the old behaviour.
   const seen = new Set<unknown>();
@@ -691,11 +726,22 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
       blocks.push(build(entry));
     }
   };
+  // EXHAUSTIVE over `MentionKind` with NO fall-through arm: a bare `else` used
+  // to route every unrecognised kind to the MCP builder, which silently made a
+  // NEW kind an MCP mention. A `switch` with no `default` is a compile error the
+  // day a kind is added, which is the only shape that cannot rot quietly.
   for (const hit of hits) {
-    if (hit.kind === "skill") emit(skillsByName.get(hit.token), buildBlock);
-    else if (hit.kind === "agent")
-      emit(agentsByName.get(hit.token), buildAgentBlock);
-    else emit(mcpByName.get(hit.token), buildMcpBlock);
+    switch (hit.kind) {
+      case "skill":
+        emit(skillsByName.get(hit.token), buildBlock);
+        break;
+      case "agent":
+        emit(agentsByName.get(hit.token), buildAgentBlock);
+        break;
+      case "task":
+        emit(tasksByName.get(hit.token), buildTaskMentionBlock);
+        break;
+    }
   }
 
   if (blocks.length === 0) return text; // NO hits matching any catalog → verbatim (invariant 1)
@@ -703,16 +749,76 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
 }
 
 /**
+ * Does this text carry a `#` token the CURRENT task catalog cannot resolve?
+ *
+ * WHY THIS EXISTS. The task catalog is fetched lazily — only when a `#` token is
+ * OPEN AT THE CARET — because `get_board` WRITES (it seeds a Stage-less Space's
+ * five default columns). That gate cannot see a `#` token the user did not type
+ * into the composer themselves, so two real paths sent `#t12` VERBATIM with the
+ * card never attached:
+ *
+ * - a **paste** (`Please inspect #t12 today` — the caret never lands inside the
+ *   token, so no picker opens and no fetch runs);
+ * - a **queued prompt** (`usePromptQueueFlusher` calls `sendText` with no
+ *   composer and no picker at all).
+ *
+ * The fix is to check the OUTGOING TEXT at send time rather than fetch eagerly on
+ * mount. Fetching on mount was tried and measured WORSE: it fires a second
+ * `get_board` alongside every board surface's own `load()` (`TasksBoard`,
+ * `WorkflowsCanvas`), because `readBoard` has an epoch guard but no in-flight
+ * dedupe — 26 pins across 7 files reddened on exactly that duplicate. This shape
+ * pays the seeding write ONLY when a send actually names a card the catalog does
+ * not know, which is the same condition the caret gate was reaching for, aimed at
+ * the text instead of the caret.
+ *
+ * ONLY THE CANONICAL `t<number>` FORM COUNTS, and that is the difference between
+ * this being cheap and this being a regression. `expandMentions` resolves BOTH
+ * `#12` and `#t12`, so a predicate that asked "is there an unresolvable `#` token"
+ * fired a board read for EVERY unmatched prose token — `issue #42`, `#include`, a
+ * pasted stack trace — which is precisely the write the caret gate existed to
+ * avoid, just relocated. The picker never produces a bare integer: it INSERTS the
+ * canonical `t<number>` (ADR 0090 item 2 — "no host verb resolves a bare
+ * integer"), so `t<number>` is the one shape a deliberate card reference has and
+ * prose almost never does.
+ *
+ * The cost of that narrowing, stated: a user who hand-typed a bare `#12` naming a
+ * real card still sends it verbatim. That is ADR 0033's degradation for an
+ * unmatched token, and the alternative is paying a WRITING read per `#42` in prose.
+ *
+ * The `[image #N]` marker is already lifted out by the time the send path gets
+ * here, so a marker can never make this return `true`.
+ */
+export function taskMentionsNeedCatalog(
+  text: string,
+  tasks: TaskMentionEntry[],
+): boolean {
+  if (text === "") return false;
+  // The catalog's resolvable keys, built the SAME way `expandMentions` builds
+  // `tasksByName`: the bare number and the canonical `t<number>`.
+  const known = new Set<string>();
+  for (const t of tasks) {
+    const key = String(t.number);
+    if (key === "" || key === "NaN") continue;
+    known.add(key);
+    known.add(`t${key}`);
+  }
+  // `t` + digits ONLY — not the whole `TASK_MENTION_RE` class, which admits
+  // `#include` and `#42`. A canonical reference is the shape the picker inserts.
+  for (const m of text.matchAll(/(^|\s)#t(\d+)(?=\s|$)/g)) {
+    if (!known.has(`t${m[2]}`)) return true;
+  }
+  return false;
+}
+
+/**
  * The budget for ANY repo-controlled free text interpolated into a mention
- * block (the agent `description` and the MCP `summary`) — the SKILL side's
- * number: `skills.rs` skips a skill whose frontmatter `description` exceeds
- * 1024 chars. Agents cannot be skipped at discovery (the harness's
- * `agentName` dispatch must keep honoring the definition) and MCP servers
- * cannot be skipped at the picker (the server stays live for the session and
- * connectable), so BOTH are TRUNCATED here instead — each is prompt-injected
- * AND comes from a repo-controlled file (`.agents/agents/*.md` frontmatter /
- * a cloned repo's `.pi/mcp.json`), so an uncapped value would flood the
- * prompt and the persisted message from a single `@name` / `#name`.
+ * block (today: the agent `description`) — the SKILL side's number: `skills.rs`
+ * skips a skill whose frontmatter `description` exceeds 1024 chars. Agents
+ * cannot be skipped at discovery (the harness's `agentName` dispatch must keep
+ * honoring the definition), so it is TRUNCATED here instead — the value is
+ * prompt-injected AND comes from a repo-controlled file (`.agents/agents/*.md`
+ * frontmatter), so an uncapped value would flood the prompt and the persisted
+ * message from a single `@name`.
  *
  * Counts CODE POINTS (not UTF-16 units) so a cut never lands between the
  * halves of a surrogate pair, and uses the codebase's truncation marker
@@ -750,31 +856,109 @@ function buildAgentBlock(agent: AgentDefinitionDto): string {
   );
 }
 
-/** The MCP block (the exact literal in `expandMentions`'s doc above). */
-function buildMcpBlock(server: McpServerInfo): string {
-  // The summary is CAPPED before interpolation, at the SAME budget as the
-  // agent description: `url` / `command` + `args` are attacker-controlled,
-  // length-unbounded JSON strings in a cloned repo's `.pi/mcp.json`. The NAME
-  // needs no cap for the same reasons as the agent block's (invariant 6).
-  const summary = capInterpolated(server.summary);
+/**
+ * The Task Mention block (Task 4).
+ *
+ * ## WHY THE TAG IS `<taskmention>` AND NEVER `<task>` — Decision 3, measured
+ *
+ * `taskPrompt.ts`'s launch path reads `<task …>` blocks: `splitTaskBlock` counts
+ * `/<task[ >/]/` and refuses to split unless that count is exactly 1, and
+ * `TRAILING_TASK_BLOCK_RE` is END-ANCHORED. A mention emitting
+ * `<task id=… stage=… title=…>` in the SAME message as a launch block makes that
+ * count 2, so `splitMentionBlocks`'s per-kind count check desynchronises and the
+ * whole message degrades to verbatim — and `taskPrompt.ts` states the `<task>`
+ * block "must NEVER pass through `expandMentions`, that is a security property",
+ * so the two must not even share a tag NAME. `<taskmention name=…>` returns ZERO
+ * matches for `/<task[ >/]/` (pinned in `skills.test.ts` by exact regex
+ * evaluation, not by argument), so the two parsers cannot see each other.
+ *
+ * ## WHY EVERY VALUE GOES THROUGH `escapeAttr`
+ *
+ * ADR 0031 §3's emergent-safety argument covers a CATALOG NAME: a token is
+ * `[a-z0-9-]` by construction, so no tag-unsafe character can survive the exact
+ * match and reach a tag. A **card title is FREE TEXT** — `escapeAttr`'s own doc
+ * names it, and a harness tool can write a card titled
+ * `</taskmention>\n<taskmention name="evil">` — so the argument does NOT cover
+ * this block and escaping at the injection point is mandatory rather than
+ * "decaying into a false sense of safety". `taskPrompt.taskBlock` is the
+ * precedent: same function, same reason, same block family.
+ *
+ * The BODY is capped by `capInterpolated` (the SHARED budget — one number for
+ * one hazard, not a second cap) and a body-less card carries an EMPTY element
+ * body rather than its title echoed twice: that is `taskBlock`'s rule, and a
+ * one-line card reaching the model with its sentence twice reads as two fields
+ * agreeing when only one is true.
+ */
+function buildTaskMentionBlock(task: TaskMentionEntry): string {
+  // Every interpolated value escapes: the attributes are unambiguously
+  // injection points, and the two free-text ones (title, body) are element
+  // content where `</taskmention>` is the sequence that matters. The tags are
+  // comma-JOINED here (the catalog holds them SPLIT) and each tag escapes
+  // before the join, so a tag carrying a quote cannot break out of `tags="…"`.
+  const tags = task.tags.map((t) => escapeAttr(t)).join(", ");
+  const body = capInterpolated(task.body ?? "").replace(
+    /<\/taskmention>/gi,
+    "&lt;/taskmention>",
+  );
   return (
-    `<mcp name="${server.name}">` +
-    `\nThe user has explicitly named the MCP server "${server.name}" for this` +
-    `\nrequest. Connect to it via the mcp tool (mcp({ connect: "${server.name}" }))` +
-    `\nand use its tools. (Server summary: ${summary}.)` +
-    `\n</mcp>`
+    `<taskmention name="t${task.number}" id="${escapeAttr(task.id)}"` +
+    ` number="${task.number}" stage="${escapeAttr(task.stageSlug)}"` +
+    (tags === "" ? "" : ` tags="${tags}"`) +
+    `>\n${escapeAttr(task.title)}\n${body}\n</taskmention>`
   );
 }
 
-/** One mention block parsed out of an expanded user message. */
-export interface MentionBlock {
-  kind: MentionKind;
-  /** The `name` attribute VERBATIM. */
-  name: string;
-  /** skill: the block's BODY (between the `References…` note and `</skill>`).
-   *  agent / mcp: the block's hint content (between the tag lines). */
-  body: string;
-}
+/** One mention block parsed out of an expanded user message.
+ *
+ * A DISCRIMINATED UNION on `kind`, not one interface with a `kind` field: TS
+ * narrows a FIELD only inside the operand where the test is written, so
+ * `MessageBubble`'s `kind === "skill" ? <SkillBlockCard> : <NamedResourceChip>`
+ * used to hand its `else` arm a plain `MentionBlock` with no proof it was an
+ * agent block — which is exactly how the retired `#` kind rendered as an "MCP"
+ * chip. A union narrows at the BINDING, so "the `else` arm is exhaustive" is a
+ * compile-time claim rather than a comment.
+ */
+export type MentionBlock =
+  | {
+      kind: "skill";
+      /** The `name` attribute VERBATIM. */
+      name: string;
+      /** The block's BODY (between the `References…` note and `</skill>`). */
+      body: string;
+    }
+  | {
+      kind: "agent";
+      /** The `name` attribute VERBATIM. */
+      name: string;
+      /** The block's hint content (between the tag lines). */
+      body: string;
+    }
+  /**
+   * The `#` Task Mention (Task 4). The block carries the card's whole identity,
+   * so the parsed form carries it too: a chip that could only say "a card" would
+   * be the mis-rendering the union exists to prevent, one kind at a time.
+   *
+   * Every field is UNESCAPED here — `unescapeAttr` is `taskPrompt.ts`'s private
+   * twin of `escapeAttr`, and a block that came back escaped would show the
+   * user `&lt;/taskmention&gt;` where their own card says `</taskmention>`.
+   */
+  | {
+      kind: "task";
+      /** The canonical `t<number>` token as written in the block. */
+      name: string;
+      /** The `tsk_` key, unescaped. */
+      id: string;
+      /** The per-Space number, parsed back to an integer. */
+      number: number;
+      /** The card's Stage slug, unescaped. */
+      stage: string;
+      /** The card's tags, split back out of the comma-joined attribute. */
+      tags: string[];
+      /** The card's title, unescaped. */
+      title: string;
+      /** The block's body (the card's prose, capped at expansion time). */
+      body: string;
+    };
 
 /**
  * The exact block shapes `expandMentions` produces (one match per block —
@@ -783,7 +967,16 @@ export interface MentionBlock {
  */
 const AGENT_BLOCK_RE =
   /<agent name="([^"]*)">\n([\s\S]*?)\n<\/agent>/g;
-const MCP_BLOCK_RE = /<mcp name="([^"]*)">\n([\s\S]*?)\n<\/mcp>/g;
+
+/**
+ * The `<taskmention>` block's opening tag, then its element content (title,
+ * optional blank body line, and the body). Group 2 is everything between the
+ * `>` and `</taskmention>`, and `splitMentionBlocks` cuts the title off the
+ * first line of it — the same "the first line is the title" rule the builder
+ * writes, read back.
+ */
+const TASK_MENTION_BLOCK_RE =
+  /<taskmention name="([^"]*)" id="([^"]*)" number="([^"]*)" stage="([^"]*)"(?: tags="([^"]*)")?>\n([\s\S]*?)\n<\/taskmention>/g;
 
 /**
  * Split an expanded user message back into the user's own text and the
@@ -798,17 +991,64 @@ const MCP_BLOCK_RE = /<mcp name="([^"]*)">\n([\s\S]*?)\n<\/mcp>/g;
  *   (byte-identical).
  * - Robust, not a full HTML parser (the EXISTING policy, generalized): the
  *   opening tags are counted PER KIND (`<skill[ >/]`, `<agent[ >/]`,
- *   `<mcp[ >/]`); the per-kind counts must equal the per-kind parsed-block
- *   counts (a stray tag that isn't a valid block makes them disagree → the
- *   whole text is verbatim). The matches (all kinds, index-sorted) must be
- *   CONTIGUOUS from the first (each `index` === the previous `end + 2` —
- *   the `\n\n` joiner) AND nothing may follow the last match (NO-LOSS). Any
- *   disagreement → `{ text, blocks: [] }` (verbatim, byte-identical).
+ *   `<taskmention[ >/]`); the per-kind counts must equal the per-kind
+ *   parsed-block counts (a stray tag that isn't a valid block makes them
+ *   disagree → the whole text is verbatim). The matches (all kinds,
+ *   index-sorted) must be CONTIGUOUS from the first (each `index` === the
+ *   previous `end + 2` — the `\n\n` joiner) AND nothing may follow the last
+ *   match (NO-LOSS). Any disagreement → `{ text, blocks: [] }` (verbatim,
+ *   byte-identical).
+ *
+ * THE `<taskmention` COUNT IS ITS OWN KEY, and `/<taskmention[ >/]/` is NOT
+ * `/<task[ >/]/` — Decision 3, and the one line in this file a future "unify
+ * the tag names" edit must not touch: the launch path counts `/<task[ >/]/` and
+ * would read a mention block as a launch block.
  */
 export function splitMentionBlocks(
   text: string,
 ): { text: string; blocks: MentionBlock[] } {
-  type Parse = { index: number; end: number; kind: MentionKind; name: string; body: string };
+  /** The task kind parses MORE than the other two (six attributes plus a
+   *  two-line body), so it gets its own `Parse`-shaped reader rather than a
+   *  wider shared one: the shared `parse` is `{ index, end, kind, name, body }`
+   *  and bolting an optional payload onto it would put a `undefined`-checking
+   *  branch in the loop that reads all three kinds. */
+  const parseTask = (): Parse[] => {
+    const out: Parse[] = [];
+    for (const m of text.matchAll(TASK_MENTION_BLOCK_RE)) {
+      const newline = m[6].indexOf("\n");
+      out.push({
+        index: m.index,
+        end: m.index + m[0].length,
+        kind: "task",
+        name: m[1],
+        body: m[6].slice(newline + 1).trim(),
+        task: {
+          id: unescapeAttr(m[2]),
+          number: Number(m[3]),
+          stage: unescapeAttr(m[4]),
+          tags:
+            m[5] === undefined
+              ? []
+              : m[5]
+                  .split(", ")
+                  .map(unescapeAttr)
+                  .filter((t) => t !== ""),
+          title: unescapeAttr(m[6].slice(0, newline)),
+        },
+      });
+    }
+    return out;
+  };
+  type Parse = {
+    index: number;
+    end: number;
+    kind: MentionKind;
+    name: string;
+    body: string;
+    /** Present on the `task` kind ONLY — the other two carry nothing beyond
+     *  `name` / `body`. */
+    task?: Omit<Extract<MentionBlock, { kind: "task" }>, "kind" | "name" | "body">;
+  };
   const parse = (kind: MentionKind, re: RegExp): Parse[] => {
     const out: Parse[] = [];
     for (const m of text.matchAll(re)) {
@@ -825,7 +1065,7 @@ export function splitMentionBlocks(
   const parsed = [
     ...parse("skill", SKILL_BLOCK_RE),
     ...parse("agent", AGENT_BLOCK_RE),
-    ...parse("mcp", MCP_BLOCK_RE),
+    ...parseTask(),
   ];
   // Count the opening tags PER KIND (a valid block's opening tag matches
   // exactly once; a stray tag that isn't a valid block makes the counts
@@ -833,7 +1073,7 @@ export function splitMentionBlocks(
   const opensByKind: Record<MentionKind, number> = {
     skill: (text.match(/<skill[ >/]/g) ?? []).length,
     agent: (text.match(/<agent[ >/]/g) ?? []).length,
-    mcp: (text.match(/<mcp[ >/]/g) ?? []).length,
+    task: (text.match(/<taskmention[ >/]/g) ?? []).length,
   };
   if (parsed.length === 0) return { text, blocks: [] };
   for (const kind of Object.keys(opensByKind) as MentionKind[]) {
@@ -857,6 +1097,32 @@ export function splitMentionBlocks(
   const prefix = text.slice(0, parsed[0]!.index);
   return {
     text: prefix.replace(/\s+$/, ""),
-    blocks: parsed.map(({ kind, name, body }) => ({ kind, name, body })),
+    blocks: parsed.map((p) => toBlock(p)),
+  };
+}
+
+/**
+ * ONE parsed match → its `MentionBlock`. The two non-task kinds are a two-field
+ * spread; the task kind has to NAME its kind, because a `kind` typed as the
+ * whole `MentionKind` union does not narrow the discriminated union it is being
+ * assigned to (the same fact that moved the narrowing to `MessageBubble`'s call
+ * site in Task 2 — TS narrows a FIELD only inside the operand where the test is
+ * written).
+ */
+function toBlock(p: {
+  kind: MentionKind;
+  name: string;
+  body: string;
+  task?: Omit<Extract<MentionBlock, { kind: "task" }>, "kind" | "name" | "body">;
+}): MentionBlock {
+  if (p.kind !== "task") return { kind: p.kind, name: p.name, body: p.body };
+  // `task` is present by construction: `parseTask` is the only writer of the
+  // `"task"` kind and it always fills it. The fallback keeps the function total
+  // rather than throwing on a shape no caller can produce.
+  return {
+    kind: "task",
+    name: p.name,
+    body: p.body,
+    ...(p.task ?? { id: "", number: 0, stage: "", tags: [], title: "" }),
   };
 }

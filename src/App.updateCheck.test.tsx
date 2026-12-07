@@ -42,7 +42,6 @@ vi.mock("./lib/tauri", async () => {
     listSkills: ok([]),
     listAgentDefinitionsForSpace: ok([]),
     listAgentDefinitionReports: ok([]),
-    listMcpServersEffective: ok([]),
     listSpaceListing: ok({ entries: [], truncated: false }),
     listCompletionEntries: ok({ entries: [], truncated: false }),
     listModels: ok([]),

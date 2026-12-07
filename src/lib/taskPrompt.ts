@@ -139,7 +139,20 @@ export function escapeAttr(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function unescapeAttr(value: string): string {
+/**
+ * THE INVERSE of [`escapeAttr`], and EXPORTED for the `<taskmention>` reader in
+ * `lib/skills.ts` (Task 4). That block escapes its free-text title at the
+ * injection point, so the display-side split has to undo it — a chip that showed
+ * `&lt;/taskmention&gt;` where the user's own card says `</taskmention>` would be
+ * worse than one that showed the raw text.
+ *
+ * Exporting it is the reason there is ONE escape rule per block family rather
+ * than two, which is the whole argument this module's header makes about
+ * `escapeAttr` itself. The order matters and is the exact inverse: `&` LAST on
+ * the way out, FIRST on the way back, or `&amp;lt;` would decode to `&lt;`
+ * instead of `<`.
+ */
+export function unescapeAttr(value: string): string {
   return value
     .replace(/&quot;/g, '"')
     .replace(/&gt;/g, ">")

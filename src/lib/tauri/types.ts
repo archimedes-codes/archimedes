@@ -112,6 +112,46 @@ export interface SpaceRow {
 }
 
 
+/**
+ * ONE CARD as the composer's `#` **Task Mention** catalog carries it — the six
+ * fields the picker and the `<taskmention>` block need, and NOT a [`TaskRow`].
+ *
+ * WHY A NARROWED ROW rather than the board's `TaskRow` / `TaskCardView`: the
+ * catalog is read out of `useTasks.getState().boardsBySpace[spacePath]`, whose
+ * `TaskRow.tags` is the WIRE shape (comma-JOINED, `""` for no tags) while the
+ * picker filters a TAG LIST and the block interpolates `tags="a, b"`. Splitting
+ * the string is a catalog concern (`hooks/useMentionCatalogs`' `toTaskMentionEntry`)
+ * and doing it once, at the catalog boundary, keeps the join/split pair from
+ * being re-derived at three call sites — and keeps this type from quietly
+ * becoming "TaskRow with one field renamed", which is how a wire type and a view
+ * type drift into each other.
+ *
+ * `body` is nullable exactly as `TaskRow.body` is: a card with no prose has NO
+ * body, and the block's empty element body is the truth (the title is not
+ * echoed into it — `taskPrompt.taskBlock`'s rule, restated for the mention).
+ *
+ * DELIBERATELY NOT A WIRE TYPE: no Rust struct mirrors it and `get_board` never
+ * answers one, so it enters `lib/tauri.ts`'s type-only list without entering
+ * `TAURI_RUNTIME_API`. It is a CLIENT-side shape living beside the wire shapes,
+ * on the `SpaceCheck` / `TaskBadge` precedent (a TS-only type in this file is
+ * already the norm — see `TaskBadge`, `SessionRecency`).
+ */
+export interface TaskMentionEntry {
+  /** The `tsk_<uuid>` key — resolved globally, never the `number` (ADR 0090). */
+  id: string;
+  /** The per-Space, 1-based label: `T12` to a person, `t12` as a mention token. */
+  number: number;
+  title: string;
+  /** The card's tags, SPLIT — `TaskRow.tags`' comma-joined form parsed at the
+   *  catalog boundary. Empty for a card with no tags. */
+  tags: string[];
+  /** The card's current Stage slug — the column a mention names. */
+  stageSlug: string;
+  /** The card's prose, `null` when it has none. */
+  body: string | null;
+}
+
+
 /** The folder-check result (camelCase over IPC). */
 export interface SpaceCheck {
   canonicalPath: string;
@@ -620,6 +660,22 @@ export interface TaskRow {
    *  pin)` in `src/store/tasks.test.ts` pins DECLARATION order, so a name added anywhere
    *  but the end reddens that file. Rust twin: `pub archived: bool`. */
   archived: boolean;
+  /** The card's tags, comma-joined in insertion order — the PARSED form of the
+   *  nullable `tasks.tags` column, possibly EMPTY (`""` for a card with no tags).
+   *
+   *  A plain `string` and NOT `string | null`, and that is deliberate: the column
+   *  is NULL for an empty list, but the storage layer publishes the PARSED form as a
+   *  plain `String`, so the TS side needs no null check. An optional field here would
+   *  compile against every fixture and render nothing when real data arrives — the
+   *  silent-green shape `archived`'s doc above names.
+   *
+   *  LAST, for the same reason `archived` is: the Rust field order and the
+   *  `TASK_COLUMNS` column both append it, and the declaration-order pin in
+   *  `src/store/tasks.test.ts` reddens on a name added anywhere but the end. Rust
+   *  twin: `pub tags: String` in `src-tauri/src/storage/db/rows.rs`. Grammar and
+   *  encoding live in `src-tauri/src/storage/db/tags.rs` — a tag is a KEY, so
+   *  writes refuse and never clean. */
+  tags: string;
 }
 
 /** One recorded per-Space Task Assistant sidecar session. */
@@ -1626,27 +1682,12 @@ export interface AppSettings {
   /** The web tools' configuration (search API keys, proxy, default Search provider). */
   web: WebSettings;
   /**
-   * (ADR 0031 follow-up) Whether the composer's `#` trigger names an MCP
-   * server. OFF by default: `#` is the ONE prefix that collides with pasted
-   * developer text — `#include`, an issue number `#123` and `#hashtag` all
-   * satisfy the token grammar, so an accidental expansion lands whenever a
-   * server shares such a name. `$` and `@` stay always on.
-   *
-   * Gates the TRIGGER only (the picker rows + the send-path expansion, both
-   * fed an EMPTY MCP catalog when off). It does NOT gate the DISPLAY: a
-   * message persisted while the trigger was on keeps rendering its `<mcp>`
-   * chip. The backend emits it with `#[serde(default)]`, so a pre-feature
-   * `settings.json` reads as `false`.
-   */
-  mcpMentionsEnabled: boolean;
-  /**
    * Session naming (ported from pi-archimedes' `session-name`): the master
    * switch for the title request the desktop fires after a session's first
    * exchange. ON by default — pi ships naming on, so the backend's serde
-   * default is `true` and a pre-feature `settings.json` reads as enabled
-   * (unlike `mcpMentionsEnabled`, whose default is `false`). The required
-   * modifier is safe for the same reason: the backend always emits it via
-   * `#[serde(default)]`.
+   * default is `true` and a pre-feature `settings.json` reads as enabled. The
+   * required modifier is safe for the same reason: the backend always emits it
+   * via `#[serde(default)]`.
    */
   sessionNamingEnabled: boolean;
   /** The model used to write session names: the composed key `"provider/id"` (a hand-edited `"provider/id:<level>"` is tolerated); `null` = the session's own model. */
@@ -2004,15 +2045,6 @@ export interface AgentDefinitionReportDto {
    *  "this layer named no tool" — which the row would render as `runs: —` and
    *  read as inheritance. That is the lie ADR 0126 exists to stop. */
   toolsRefused: string[];
-}
-
-
-/** One effective MCP server (camelCase over IPC — the Rust `McpServerInfo`). */
-export interface McpServerInfo {
-  name: string;
-  kind: "http" | "stdio";
-  /** The `url` (HTTP) or `command + args` (stdio). */
-  summary: string;
 }
 
 

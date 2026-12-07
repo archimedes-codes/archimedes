@@ -171,12 +171,18 @@ import { useTaskAssistant } from "./taskAssistant";
  */
 
 /** The board verbs whose execution changes what `get_board` returns. Reads are absent
- *  on purpose: `list_board` / `get_task` / `get_artifact` change nothing. */
+ *  on purpose: `list_board` / `get_task` / `get_artifact` change nothing.
+ *
+ *  `tag_task` is one of the writes, and the definition is what admits it rather than
+ *  any judgement about importance: a card's tag set is part of what `get_board`
+ *  answers (`BoardRow` carries `tags`), so a `tag_task` that raised nothing left an
+ *  open Task detail dialog rendering the OLD tags for the rest of the turn. */
 export const BOARD_WRITE_TOOLS: readonly string[] = [
   "create_task",
   "edit_task",
   "move_task",
   "write_artifact",
+  "tag_task",
   "mark_done",
 ];
 

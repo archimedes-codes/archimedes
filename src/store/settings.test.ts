@@ -47,7 +47,6 @@ const FULL_SETTINGS: AppSettings = {
     defaultProvider: "auto",
     proxy: "",
   },
-  mcpMentionsEnabled: false,
   sessionNamingEnabled: true,
   sessionNamingModel: null,
   sessionNamingReasoning: null,

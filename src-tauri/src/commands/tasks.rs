@@ -430,6 +430,11 @@ fn stage_slug_from_label(label: &str) -> String {
 /// code-line count the size ratchet will not let grow by one), applied here once
 /// instead of once per command.
 ///
+/// `pub(super)` rather than private because `commands/task_tags.rs` — the card's
+/// TAGS write, split out of this file because this file sits at its size baseline —
+/// crosses exactly the same two layers and answers on exactly the same wire family.
+/// Re-deriving it there would be the second spelling of one rule.
+///
 /// The `JoinError` arm is UNTESTABLE for the reason `spaces.rs` states: the
 /// closure is pure against an `Arc<Db>` and owned arguments, so it panics only
 /// on a genuine mutex poison. It is stated, not implied, and mapped rather than
@@ -439,7 +444,7 @@ fn stage_slug_from_label(label: &str) -> String {
 /// handle types but NOT that error, so naming the concrete type here would mean
 /// importing it past the module the file's own dialect says to speak. `Display`
 /// is the only thing the arm needs.
-fn board_call<T, E: std::fmt::Display>(
+pub(super) fn board_call<T, E: std::fmt::Display>(
     joined: Result<Result<T, crate::storage::BoardError>, E>,
 ) -> Result<T, TasksError> {
     match joined {

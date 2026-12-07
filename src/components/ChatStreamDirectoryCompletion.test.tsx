@@ -37,7 +37,6 @@ import ChatStream from "./ChatStream";
 import {
   sendPrompt,
   listSkills,
-  listMcpServersEffective,
   listAgentDefinitionsForSpace,
   listSpaceListing,
   listCompletionEntries,
@@ -47,7 +46,6 @@ import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import {
   seedLiveSession,
-  seedMcpMentionsOn,
   flush,
   deferred,
 } from "../test/chatStreamFixtures";
@@ -145,18 +143,11 @@ vi.mock("../lib/tauri", async () => {
         scope: "user",
       },
     ]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([
-      {
-        name: "postgres",
-        kind: "stdio",
-        summary: "npx -y x-mcp",
-      },
-    ]),
     // The `?` File-completion listing (ADR 0033). Mocked because EVERY
     // session-mounting test in this file calls it (the catalog hook fetches
     // unconditionally), and the `?` tests need to control the payload per
     // test — including a DEFERRED promise for the in-flight case. Empty by
-    // default so the pre-existing `$`/`@`/`#` tests see no file rows.
+    // default so the pre-existing `$`/`@` tests see no file rows.
     listSpaceListing: vi.fn().mockResolvedValue({ entries: [], truncated: false }),
     // The out-of-Space Directory completion rows (ADR 0035). Mocked for the
     // same reason as `listSpaceListing`, and it is NOT optional: the composer
@@ -1611,8 +1602,8 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
   // guarantee IS a behaviour, so it is pinned here by driving the component the
   // way a user drives it.
   //
-  // THE GUARANTEE: the picker is SHARED, the filters are not. The three
-  // **Mention** prefixes (`$` skills / `@` agents / `#` MCP servers) filter on a
+  // THE GUARANTEE: the picker is SHARED, the filters are not. The two
+  // **Mention** prefixes (`$` skills / `@` agents) filter on a
   // case-insensitive name SUBSTRING; BOTH `?` arms — the Space **Listing** and
   // out-of-Space **Directory completion** — filter with `fuzzyMatch`, a
   // SUBSEQUENCE, because a path query is path-shaped (`src/comp/Form` must reach
@@ -1648,10 +1639,10 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
      *  why the expected primary line is spelled out per arm below. */
     const DIR = "/home/u/dir/";
 
-    /** Seed all FOUR catalogs with the same two names — plus an UPPERCASED
+    /** Seed all catalogs with the same two names — plus an UPPERCASED
      *  variant of the control, which is the only way to reach the CASE side of
      *  either filter from the keyboard: a Mention NEEDLE cannot contain an
-     *  uppercase letter (`[$#@][a-z0-9-]*` will not form a token), so
+     *  uppercase letter (`[$@][a-z0-9-]*` will not form a token), so
      *  case-insensitivity is only reachable through a catalog NAME whose case
      *  differs from the needle. */
     function seedDiscriminatingCatalogs(): void {
@@ -1674,11 +1665,6 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
         { name: DISCRIMINATING_NAME, description: "D", model: null, scope: "user" },
         { name: CONTROL_NAME, description: "C", model: null, scope: "user" },
         { name: "Deploy", description: "U", model: null, scope: "user" },
-      ]);
-      vi.mocked(listMcpServersEffective).mockResolvedValue([
-        { name: DISCRIMINATING_NAME, kind: "stdio", summary: "D" },
-        { name: CONTROL_NAME, kind: "stdio", summary: "C" },
-        { name: "Deploy", kind: "stdio", summary: "U" },
       ]);
       // The Listing rows are Space-RELATIVE names verbatim, and `deploy` /
       // `Deploy` are BOTH offered by `dep` (it is a substring and a subsequence
@@ -1738,11 +1724,10 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
     it("a Mention filter is a SUBSTRING: it offers the control, never the subsequence-only name",
       async () => {
         seedLiveSession();
-        seedMcpMentionsOn();
         seedDiscriminatingCatalogs();
         render(<ChatStream />);
         const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-        for (const prefix of ["$", "@", "#"] as const) {
+        for (const prefix of ["$", "@"] as const) {
           // (a) the control appears, so this prefix's catalog is live and
           // rendering — the negative half below now means something. (`Deploy`
           // is a substring hit on `dep` too.)
@@ -1774,7 +1759,6 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
         // from the catalog side, because the Mention grammar will not form an
         // uppercase NEEDLE token at all.
         seedLiveSession();
-        seedMcpMentionsOn();
         seedDiscriminatingCatalogs();
         render(<ChatStream />);
         const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -1790,7 +1774,7 @@ describe("ChatStream — out-of-Space Directory completion (ADR 0035)", () => {
           ["ploy", [CONTROL_NAME, "Deploy"]],
           ["de", [CONTROL_NAME, "Deploy"]],
         ] as const) {
-          for (const prefix of ["$", "@", "#"] as const) {
+          for (const prefix of ["$", "@"] as const) {
             await typeAndWait(textarea, `${prefix}${needle}`, expected[0]!);
             expect(primaryLines(), `${prefix}${needle}`).toEqual([...expected]);
           }

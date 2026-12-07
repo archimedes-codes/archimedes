@@ -30,7 +30,7 @@ import { useSubagents } from "./subagents";
 // run the real dismiss-then-file ORDER rather than call the reducer directly.
 import { onSessionClosed } from "./sessionLifecycle";
 import { expandMentions } from "../lib/skills";
-import type { AgentDefinitionDto, HistoryPage, McpServerInfo } from "../lib/tauri";
+import type { AgentDefinitionDto, HistoryPage } from "../lib/tauri";
 import {
   loadHistory,
   setSessionArchived,
@@ -2687,23 +2687,16 @@ describe("resumeSession (history reload race)", () => {
         model: null,
         scope: "user",
       };
-      const mcp: McpServerInfo = {
-        name: "postgres",
-        kind: "stdio",
-        summary: "npx -y x-mcp",
-      };
       // The REAL expanded shape (built by the production builder, not a
       // hand-written literal).
-      const expanded = expandMentions("ping @scout and #postgres", {
+      const expanded = expandMentions("ping @scout", {
         skills: [],
         agents: [agent],
-        mcpServers: [mcp],
+        tasks: [],
       });
-      // Precondition: the fixture really is the block shape (two blocks, one
-      // per new kind) — otherwise this test would degrade to the plain-text
-      // case already covered above.
+      // Precondition: the fixture really is the block shape — otherwise this
+      // test would degrade to the plain-text case already covered above.
       expect(expanded).toContain('<agent name="scout">');
-      expect(expanded).toContain('<mcp name="postgres">');
 
       useSessions.setState({
         activeSessionId: "s1",
@@ -2785,7 +2778,7 @@ describe("resumeSession (history reload race)", () => {
       const expanded = expandMentions("ping @scout", {
         skills: [],
         agents: [agent],
-        mcpServers: [],
+        tasks: [],
       });
       useSessions.setState({
         activeSessionId: "s1",

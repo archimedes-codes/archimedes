@@ -83,7 +83,6 @@ vi.mock("../lib/tauri", async () => {
     setSessionConfigOption: vi.fn(),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi
       .fn()
       .mockResolvedValue({ entries: [], truncated: false }),
@@ -121,8 +120,10 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
-  // and `false` is every card outside the Archive.
+  // and `false` is every card outside the Archive. `tags` is the parsed cell, `""`
+  // for a card with no tags.
   archived: false,
+  tags: "",
 });
 
 /** A card that OWNS `sessionIds` — the link list is what both marks are read

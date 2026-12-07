@@ -6,7 +6,6 @@ import type { Message } from "../store/sessions";
 import { expandMentions, expandSkillMentions } from "../lib/skills";
 import type {
   AgentDefinitionDto,
-  McpServerInfo,
   SkillInfo,
 } from "../lib/tauri";
 import { useSubagents } from "../store/subagents";
@@ -34,16 +33,6 @@ function makeAgent(overrides: Partial<AgentDefinitionDto> = {}): AgentDefinition
     description: "Fast recon.",
     model: null,
     scope: "user",
-    ...overrides,
-  };
-}
-
-/** An `McpServerInfo` fixture (the `#`-mention catalog row). */
-function makeMcp(overrides: Partial<McpServerInfo> = {}): McpServerInfo {
-  return {
-    name: "postgres",
-    kind: "stdio",
-    summary: "npx -y x-mcp",
     ...overrides,
   };
 }
@@ -207,9 +196,7 @@ describe("MessageBubble", () => {
       kind: "user",
       text: expandMentions("ping @scout", {
         skills: [],
-        agents: [makeAgent()],
-        mcpServers: [],
-      }),
+        agents: [makeAgent()], tasks: [] }),
       at: 1,
     };
     render(<MessageBubble message={message} />);
@@ -223,9 +210,7 @@ describe("MessageBubble", () => {
       kind: "user",
       text: expandMentions("ping @scout", {
         skills: [],
-        agents: [makeAgent()],
-        mcpServers: [],
-      }),
+        agents: [makeAgent()], tasks: [] }),
       at: 1,
     };
     const { container } = render(<MessageBubble message={message} />);
@@ -692,9 +677,7 @@ describe("MessageBubble", () => {
         kind: "user",
         text: expandMentions("ping @scout", {
           skills: [],
-          agents: [makeAgent()],
-          mcpServers: [],
-        }),
+          agents: [makeAgent()], tasks: [] }),
         at: 1,
       };
       const { container } = render(<MessageBubble message={message} />);
@@ -715,27 +698,6 @@ describe("MessageBubble", () => {
       expect(container.querySelectorAll(".bg-input")).toHaveLength(1);
     });
 
-  it("an_mcp_block_renders_the_named_by_the_user_chip", () => {
-    const message: Message = {
-      kind: "user",
-      text: expandMentions("query #postgres", {
-        skills: [],
-        agents: [],
-        mcpServers: [makeMcp()],
-      }),
-      at: 1,
-    };
-    const { container } = render(<MessageBubble message={message} />);
-    expect(screen.getByTestId("user-band").textContent).toBe("query #postgres");
-    expect(screen.getByText("MCP")).toBeTruthy();
-    expect(screen.getByText("postgres")).toBeTruthy();
-    expect(screen.getByText("named by the user")).toBeTruthy();
-    // No collapse affordance, and the hint body is not rendered.
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByText(/Connect to it via the mcp tool/)).toBeNull();
-    expect(container.querySelectorAll(".bg-input")).toHaveLength(1);
-  });
-
   it("a_skill_block_still_renders_the_collapsible_card",
     () => {
       // Regression: the skill card (icon / collapse behaviour) is UNCHANGED
@@ -744,9 +706,7 @@ describe("MessageBubble", () => {
         kind: "user",
         text: expandMentions("fix $debug", {
           skills: [makeSkill()],
-          agents: [],
-          mcpServers: [],
-        }),
+          agents: [], tasks: [] }),
         at: 1,
       };
       render(<MessageBubble message={message} />);
@@ -765,36 +725,32 @@ describe("MessageBubble", () => {
       expect(screen.getByText("Step 1. Step 2.")).toBeTruthy();
     });
 
-  it("a_mixed_message_renders_the_card_and_both_chips_in_order",
+  it("a_mixed_message_renders_the_card_and_the_chip_in_order",
     () => {
       const message: Message = {
         kind: "user",
-        text: expandMentions("x $debug @scout #postgres", {
+        text: expandMentions("x $debug @scout", {
           skills: [makeSkill()],
-          agents: [makeAgent()],
-          mcpServers: [makeMcp()],
-        }),
+          agents: [makeAgent()], tasks: [] }),
         at: 1,
       };
       const { container } = render(<MessageBubble message={message} />);
       expect(screen.getByTestId("user-band").textContent).toBe(
-        "x $debug @scout #postgres",
+        "x $debug @scout",
       );
-      // First-mention order: the skill card, then the agent chip, then the
-      // MCP chip (the block rows are the `.bg-input` elements).
+      // First-mention order: the skill card, then the agent chip (the block
+      // rows are the `.bg-input` elements).
       const rows = [...container.querySelectorAll(".bg-input")];
-      expect(rows).toHaveLength(3);
+      expect(rows).toHaveLength(2);
       expect(rows[0]!.textContent).toContain("Skill");
       expect(rows[0]!.textContent).toContain("debug");
       expect(rows[1]!.textContent).toContain("Agent");
       expect(rows[1]!.textContent).toContain("scout");
-      expect(rows[2]!.textContent).toContain("MCP");
-      expect(rows[2]!.textContent).toContain("postgres");
-      // Both chips carry the soft-hint suffix; the card does not collapse
+      // The chip carries the soft-hint suffix; the card does not collapse
       // anything but the skill body (collapsed by default).
-      expect(screen.getAllByText("named by the user")).toHaveLength(2);
+      expect(screen.getAllByText("named by the user")).toHaveLength(1);
       expect(screen.queryByText("Step 1. Step 2.")).toBeNull();
-      // Only the skill card is a button (the chips have no affordance).
+      // Only the skill card is a button (the chip has no affordance).
       expect(screen.getAllByRole("button")).toHaveLength(1);
     });
 
@@ -814,7 +770,7 @@ describe("MessageBubble", () => {
 
   // --- ADR 0033: a `?` File-completion path renders VERBATIM (no chip, no
   // card, nothing stripped). The pin for the OTHER half of the split — the
-  // picker shares `MentionRow`/`selectMention` with the three Mentions, so the
+  // picker shares `MentionRow`/`selectMention` with the two Mentions, so the
   // risk is drift into the DISPLAY path as much as into `expandMentions`. The
   // block-rendering tests above are deliberately left untouched: they are the
   // positive control that the chip/card path still works, and this one is the
@@ -823,8 +779,8 @@ describe("MessageBubble", () => {
   it("a user message containing a ? path renders VERBATIM with no chip and no card", () => {
     // The persisted text is what `send()` wrote — i.e. `expandMentions` output.
     // Fed through the REAL expander with every catalog populated (a `readme`
-    // entry in all three, so a `?`-aware expansion would have produced a block
-    // to render here), so this pins the END-TO-END display consequence rather
+    // entry in both, so a `?`-aware expansion would have produced a block to
+    // render here), so this pins the END-TO-END display consequence rather
     // than a hand-written string.
     const drafts = [
       "read ?README.md",
@@ -839,9 +795,7 @@ describe("MessageBubble", () => {
         kind: "user",
         text: expandMentions(draft, {
           skills: [makeSkill({ name: "readme" }), makeSkill({ name: "file" })],
-          agents: [makeAgent({ name: "readme" }), makeAgent({ name: "file" })],
-          mcpServers: [makeMcp({ name: "readme" }), makeMcp({ name: "file" })],
-        }),
+          agents: [makeAgent({ name: "readme" }), makeAgent({ name: "file" })], tasks: [] }),
         at: 1,
       };
       const { container, unmount } = render(<MessageBubble message={message} />);
@@ -870,9 +824,7 @@ describe("MessageBubble", () => {
       kind: "user",
       text: expandMentions("ask @scout about ?README.md", {
         skills: [makeSkill()],
-        agents: [makeAgent()],
-        mcpServers: [makeMcp()],
-      }),
+        agents: [makeAgent()], tasks: [] }),
       at: 1,
     };
     const { container } = render(<MessageBubble message={message} />);

@@ -573,7 +573,6 @@ pub fn run() {
             // runs neither it nor any other `scripts/*.test.sh`.
             commands::search_providers::get_search_provider_keys,
             commands::search_providers::set_search_provider_key,
-            commands::mcp::list_mcp_servers_effective,
             commands::agents::list_agent_definitions_for_space,
             commands::agents::list_agent_definition_reports,
             commands::spaces::list_spaces,
@@ -702,6 +701,18 @@ pub fn run() {
             // the Session through the SAME path plain `start_session` uses, the
             // `Db` records the `task_sessions` link.
             commands::tasks::start_task_session,
+            // The card's TAGS (spec: the tags column). A card's tag set, replaced
+            // wholesale, and it is a SEPARATE command rather than a fourth `edit_task`
+            // parameter for two reasons the file's own header states: a tag set is
+            // replaceable as a unit where a title is not (so the clear posture differs —
+            // `""` means "no tags", with no KEEP/CLEAR/WRITE three-state for
+            // `tauri::ipc::Request` to disambiguate), and `commands/tasks.rs` sits at
+            // its 735-code-line size baseline, so growing it needs a ledger diff rather
+            // than a commit. Registered HERE because a name missing from this list
+            // compiles clean and is simply unreachable — the trap `workflow_run_open`
+            // shipped as, above. The `tag_task` host verb is the model's door to the
+            // SAME cell (`Db::set_task_tags`); neither door normalises the string.
+            commands::task_tags::set_task_tags,
             // The Session→Task badge read (spec D3). Takes `Arc<Db>` alone — no
             // SessionManager, no sink: it is one app-wide SELECT and nothing else.
             commands::tasks::task_numbers,

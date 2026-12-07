@@ -158,6 +158,29 @@ export async function editTask(
   return invoke<TaskRow>("edit_task", { taskId, title, body, specPath });
 }
 
+/** Replace a card's tag set. An empty string clears it.
+ *
+ * A SEPARATE verb and NOT a fourth argument on `editTask`, for the two reasons the
+ * Rust command states (`src-tauri/src/commands/task_tags.rs`): a tag set is
+ * REPLACEABLE as a unit where a title is not, so the clear posture differs — `""` is
+ * the ONE reading of "no tags" here, where `edit_task` must still tell an absent
+ * argument (KEEP) from a `null` (CLEAR) — and `src-tauri/src/commands/tasks.rs` sits
+ * at its size baseline, so a fourth parameter there is a ledger diff rather than a
+ * commit. `editTask`'s three-state above is untouched by this.
+ *
+ * NO TRIM HERE EITHER. The string goes over the wire EXACTLY as the caller wrote it,
+ * like `tag_task` (the model's door to the same cell): the split-and-trim lives in
+ * `Db::set_task_tags` and in no caller, because two doors that each normalised would
+ * write `"a, b"` where the other writes `"a,b"` for the same intent. A malformed tag
+ * REJECTS with the sentence `storage/db/tags.rs` writes; the cell keeps its old set,
+ * since storage refuses before it takes the connection lock.
+ *
+ * The answer is the row `Db::set_task_tags` re-read after the write, so the tags on it
+ * are the ones STORED (already split and joined, comma-separated, `""` for no tags). */
+export async function setTaskTags(taskId: string, tags: string): Promise<TaskRow> {
+  return invoke<TaskRow>("set_task_tags", { taskId, tags });
+}
+
 /** Move a card to another column and run that column's `on_enter`.
  *
  * `boostNote` on the result is a WARNING, not a failure — see the module header.

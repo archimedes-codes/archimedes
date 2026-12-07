@@ -4,6 +4,7 @@ import { useTasks } from "./tasks";
 import {
   editTask,
   getBoard,
+  setTaskTags,
   type StageDto,
   type StageWithTasks,
   type TaskCardView,
@@ -35,6 +36,7 @@ vi.mock("../lib/tauri", async () => {
     ...actual,
     getBoard: vi.fn(),
     editTask: vi.fn(),
+    setTaskTags: vi.fn(),
   };
 });
 
@@ -76,6 +78,7 @@ const task = (
   createdAt: 1,
   updatedAt: 1,
   archived: false,
+  tags: "",
   ...over,
 });
 
@@ -92,6 +95,7 @@ const linked = (): TaskCardView => ({
     title: "Old title",
     body: "old body",
     specPath: "docs/old.md",
+    tags: "old,tag",
   }),
   sessions: links,
   costUsd: 1.75,
@@ -123,12 +127,20 @@ const stored = (over: Partial<TaskRow> = {}): TaskRow =>
     title: "New title",
     body: "new body",
     specPath: "docs/new.md",
+    tags: "old,tag",
     updatedAt: 99,
     ...over,
   });
 
 const slice = (space = SPACE): StageWithTasks[] | undefined =>
   useTasks.getState().boardsBySpace[space];
+
+/** `setTaskTags`'s answer: the row `Db::set_task_tags` re-read after the write, so
+ *  the split-and-trim already applied and the `updated_at` already stamped. */
+const tagged = (tags: string): TaskRow =>
+  stored({ title: "Old title", body: "old body", specPath: "docs/old.md", tags });
+
+const cardTags = (id: string): string | undefined => cardOf(id)?.task.tags;
 
 const cardOf = (id: string): TaskCardView | undefined =>
   (slice() ?? []).flatMap((c) => c.tasks).find((t) => t.task.id === id);
@@ -138,6 +150,7 @@ beforeEach(async () => {
   useTasks.getState().reset();
   vi.mocked(getBoard).mockReset();
   vi.mocked(editTask).mockReset();
+  vi.mocked(setTaskTags).mockReset();
   vi.mocked(getBoard).mockImplementation(async (space: string) =>
     space === SPACE ? board() : [{ stage: stage("backlog", OTHER), tasks: [] }],
   );
@@ -324,5 +337,142 @@ describe("editTask on a refusal (the writeArtifact pattern)", () => {
       log.mockRestore();
     }
     expect(slice()).toBe(before);
+  });
+});
+
+describe("setTaskTags: a separate action, on the slice, with the string untouched", () => {
+  it("forwards the RAW string with no trim — `\" a , b \"` is not the caller's to tidy", async () => {
+    // ONE normalisation rule, ONE owner, and it is storage: `Db::set_task_tags`
+    // owns the split-and-trim so the Tauri command and the `tag_task` host verb
+    // cannot write `"a, b"` where the other writes `"a,b"` for the same intent.
+    // The mocked answer carries the set storage would have stored, so the raw string
+    // is ALSO what reaches the paint — one case for both halves of "untouched".
+    vi.mocked(setTaskTags).mockResolvedValue(tagged("a,b"));
+    await useTasks.getState().setTaskTags(SPACE, "t1", " a , b ");
+    expect(setTaskTags).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(setTaskTags).mock.calls[0]).toStrictEqual(["t1", " a , b "]);
+    expect(cardTags("t1")).toBe("a,b");
+  });
+
+  it("PAINTS the new tags on the card's slice — no `get_board` refetch needed", async () => {
+    // THE `withCardText` TRAP, asserted on the SLICE. A tag omitted from that
+    // paint list compiles clean and silently never repaints, so the card shows a
+    // stale tag until the next board read. The assertion is on the card's `tags`,
+    // not on the call: "the IPC was called" is true of a broken paint too.
+    const before = slice()!;
+    expect(cardTags("t1")).toBe("old,tag");
+    const reads = vi.mocked(getBoard).mock.calls.length;
+    vi.mocked(setTaskTags).mockResolvedValue(tagged("auth,bug"));
+    await useTasks.getState().setTaskTags(SPACE, "t1", "auth,bug");
+    expect(cardTags("t1")).toBe("auth,bug");
+    // And the repaint is the store's own: no second board read bought it.
+    expect(vi.mocked(getBoard).mock.calls.length).toBe(reads);
+    expect(slice()).not.toBe(before);
+  });
+
+  it("paints an EMPTY string as a cleared set, the way a cleared body paints null", async () => {
+    vi.mocked(setTaskTags).mockResolvedValue(tagged(""));
+    await useTasks.getState().setTaskTags(SPACE, "t1", "");
+    expect(cardTags("t1")).toBe("");
+  });
+
+  it("paints NOTHING else: the row's title/body/specPath do not ride along", async () => {
+    // The command re-reads the row, so a wholesale `task: row` would look legal and
+    // would be the bug `withCardText`'s doc warns about. `setTaskTags` owns ONE
+    // field, so it paints ONE field.
+    vi.mocked(setTaskTags).mockResolvedValue(
+      stored({ title: "Re-read title", body: "re-read body", tags: "auth" }),
+    );
+    await useTasks.getState().setTaskTags(SPACE, "t1", "auth");
+    const card = cardOf("t1")!;
+    expect(card.task.tags).toBe("auth");
+    expect(card.task.title).toBe("Old title");
+    expect(card.task.body).toBe("old body");
+    expect(card.task.specPath).toBe("docs/old.md");
+    // The wrapper's board-only fields survive, the same as `editTask`'s do.
+    expect(card.sessions).toBe(links);
+    expect(card.costUsd).toBe(1.75);
+    expect(card.artifactKeys).toEqual(["spec"]);
+  });
+
+  it("leaves every OTHER card and Space's slice as the SAME object", async () => {
+    const before = slice()!;
+    const other = slice(OTHER)!;
+    vi.mocked(setTaskTags).mockResolvedValue(tagged("auth"));
+    await useTasks.getState().setTaskTags(SPACE, "t1", "auth");
+    const after = slice()!;
+    expect(after[1]).toBe(before[1]);
+    expect(after[0]!.tasks[1]).toBe(before[0]!.tasks[1]);
+    expect(slice(OTHER)).toBe(other);
+  });
+
+  it("resolves the very row the command answered, and writes no `error` on success", async () => {
+    const row = tagged("auth,bug");
+    vi.mocked(setTaskTags).mockResolvedValue(row);
+    await expect(
+      useTasks.getState().setTaskTags(SPACE, "t1", "auth,bug"),
+    ).resolves.toBe(row);
+    expect(useTasks.getState().error).toBe(null);
+  });
+
+  it("paints nothing for a card the board does not hold, and still resolves the row", async () => {
+    const before = slice()!;
+    vi.mocked(setTaskTags).mockResolvedValue(tagged("auth"));
+    const row = await useTasks.getState().setTaskTags(SPACE, "nope", "auth");
+    expect(row.tags).toBe("auth");
+    expect(slice()).toBe(before);
+  });
+
+  it("writes through for a Space whose board is not loaded, without inventing a slice", async () => {
+    vi.mocked(setTaskTags).mockResolvedValue(tagged("auth"));
+    const row = await useTasks.getState().setTaskTags("/p/unloaded", "t1", "auth");
+    expect(row.tags).toBe("auth");
+    expect(useTasks.getState().boardsBySpace).not.toHaveProperty("/p/unloaded");
+  });
+
+  it("reads the slice AFTER the await: a board reloaded mid-flight is the one patched", async () => {
+    // The same race `editTask`'s case pins: a copy of the slice taken before the
+    // command would write the older board back over a live reload.
+    let settle!: (row: TaskRow) => void;
+    vi.mocked(setTaskTags).mockReturnValue(
+      new Promise<TaskRow>((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const pending = useTasks.getState().setTaskTags(SPACE, "t1", "auth");
+    vi.mocked(getBoard).mockResolvedValue([
+      {
+        stage: stage("doing"),
+        tasks: [bare(task("t1", 1, "doing", { tags: "old,tag" }))],
+      },
+    ]);
+    await useTasks.getState().load(SPACE);
+    settle(tagged("auth"));
+    await pending;
+    const doing = (slice() ?? []).find((c) => c.stage.slug === "doing")!;
+    expect(doing.tasks[0]!.task.tags).toBe("auth");
+    expect(doing.tasks[0]!.task.stageSlug).toBe("doing");
+  });
+
+  it("on a refusal writes `error` AND REJECTS with the original error, leaving the slice identical", async () => {
+    const refusal = {
+      kind: "not_found",
+      message: 'tag "Auth" is not a tag — lowercase a-z, digits and hyphens, 1-40 characters',
+    };
+    vi.mocked(setTaskTags).mockRejectedValue(refusal);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const before = slice()!;
+    try {
+      await expect(
+        useTasks.getState().setTaskTags(SPACE, "t1", "Auth"),
+      ).rejects.toBe(refusal);
+      expect(useTasks.getState().error).toBe(refusal.message);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0]![1]).toBe(refusal);
+    } finally {
+      log.mockRestore();
+    }
+    expect(slice()).toBe(before);
+    expect(cardTags("t1")).toBe("old,tag");
   });
 });

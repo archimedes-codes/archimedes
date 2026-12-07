@@ -75,6 +75,7 @@ const task = (over: Partial<TaskRow> = {}): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   archived: false,
+  tags: "",
   ...over,
 });
 

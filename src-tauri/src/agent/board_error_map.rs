@@ -198,6 +198,23 @@ impl From<BoardError> for TasksError {
             // `the_storage_title_refusal_keeps_the_command_envelope_exactly` pins
             // the whole envelope with the two doors against each other.
             BoardError::EmptyTitle => TasksError::EmptyTitle,
+            // A bad card tag (`db/tags.rs`'s refusing predicate) rides `NotFound`
+            // with the Stage and move refusals above it, NOT variant-to-variant
+            // like `BadArtifactKey` — and the difference is the frozen family,
+            // not taste: `TasksError` HAS a `BadArtifactKey` twin for the
+            // artifact key, and `tasks_error_kinds_are_frozen_and_complete`
+            // (`src-tauri/tests/error_wire_gate.rs`) freezes the family at SIX
+            // entries, so there is no `BadTaskTag` twin to map onto and adding a
+            // seventh is refused. `NotFound` is where this tree already puts a
+            // policy refusal whose sentence IS the answer — the same ruling the
+            // `ForwardMoveRefused` arm above records for `TasksError::Invalid`.
+            // The `format!` below is BYTE-IDENTICAL to `BoardError::BadTaskTag`'s
+            // `#[error(...)]` text, because this file's own rule is that the wire
+            // message is written HERE, in one place — a re-spelled sentence with
+            // no pin is a sentence that drifts green.
+            BoardError::BadTaskTag { tag } => TasksError::NotFound(format!(
+                "tag {tag:?} is not a tag — lowercase a-z, digits and hyphens, 1-40 characters"
+            )),
         }
     }
 }

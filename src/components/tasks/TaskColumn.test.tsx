@@ -65,6 +65,7 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   updatedAt: 1,
   // REQUIRED on the wire type since ADR 0124, derived in the read from `stage_slug`.
   archived: stageSlug === ARCHIVE_STAGE_SLUG,
+  tags: "",
 });
 
 const card = (id: string, number: number, stageSlug: string): TaskCardView => ({

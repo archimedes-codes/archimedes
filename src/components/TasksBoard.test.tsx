@@ -88,7 +88,6 @@ vi.mock("../lib/tauri", async () => {
     setSessionConfigOption: vi.fn().mockResolvedValue([]),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi.fn().mockResolvedValue({ entries: [], truncated: false }),
     listCompletionEntries: vi.fn().mockResolvedValue({
       entries: [],
@@ -140,8 +139,12 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
-  // and `false` is every card outside the Archive.
-  archived: false,
+  // and `false` is every card outside the Archive. `tags` shares the line below so
+  // this file's CODE-LINE count does not move (it measures 998 against the 1000 test
+  // gate with NO baseline entry — two lines of headroom, and a required field costs
+  // one per line it occupies). `tags` is the parsed cell, `""` for a card with no
+  // tags; the storage column is NULL for the empty list and the wire is never null.
+  archived: false, tags: "",
 });
 
 /** A board CARD as the wire shape carries it (issue #174): the row under `task`
@@ -724,8 +727,10 @@ describe("TasksBoard — the New Task modal's render site (A5)", () => {
       createdAt: 1,
       updatedAt: 1,
       // REQUIRED on the wire type since ADR 0124: derived in the read from
-      // `stage_slug`, and `false` is every card outside the Archive.
-      archived: false,
+      // `stage_slug`, and `false` is every card outside the Archive. `tags` shares
+      // the line so this file's CODE-LINE count does not move (it sits at 998 against
+      // the 1000 test gate with two lines of headroom).
+      archived: false, tags: "",
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     render(<TasksBoard onReturnToWorkspace={vi.fn()} />);

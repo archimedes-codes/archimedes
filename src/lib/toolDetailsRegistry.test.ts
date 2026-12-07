@@ -1363,6 +1363,14 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
           // `false` is the honest value for a `doing` card. The key order matches
           // `shape.rs`'s `expected(&[…])` list, which is the wire's serialisation order.
           archived: false,
+          // `archived` rides in BOTH arms and so does `tags`: every arm that answers with
+          // a card says the same thing about tags — comma-joined in insertion order, `""`
+          // HERE for a card that carries none, never `null` (`TaskRow::tags` is a plain
+          // `String`, the join of a nullable cell), `BoardRow` re-stating it at its literal
+          // because the storage row never crosses the host boundary whole. `shape.rs` now
+          // pins the read set at THIRTEEN keys against the write arm's TWELVE, `artifactKeys`
+          // being the only difference between them.
+          tags: "",
         },
       ],
     },
@@ -1375,9 +1383,15 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     ],
     registerKeys: ["task"],
     payload: {
-      // The `get_task` shape, because it is the wider of the two: the write verbs'
-      // `TaskRow` is this DTO minus `artifactKeys` (a write touched no artifact, so
-      // its answer says nothing about them). A `null` here would be the wrong
+      // The `get_task` shape, because it is the wider of the two: the write verbs' `TaskRow`
+      // is this SAME DTO minus `artifactKeys` ALONE — a write touched no artifact, so its
+      // answer says nothing about them, because `row_result` serialises the storage row
+      // directly and the storage row has no such column. `tags` is NOT part of that
+      // difference any more: the write arm carried it for free through that direct
+      // serialisation, the two read DTOs did not name it at their mapping literals until
+      // 8c092b85 re-stated it in `exec/board.rs`, and a model could then tag a card through
+      // `tag_task` and read no tags back. All three arms carry it now, and `artifactKeys` is
+      // the only key the wider arm has that the narrower lacks. A `null` would be the wrong
       // fixture — `artifactKeys` is `Vec<String>`, so an artifact-less card is `[]`.
       task: {
         id: "tsk_1a2b",
@@ -1391,12 +1405,21 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
         createdAt: 1,
         updatedAt: 2,
         artifactKeys: [],
-        // The twelfth key, same as the `board` row above and for the same reason
-        // (ADR 0124: derived from `stage_slug`, always emitted). The narrower arm the
-        // comment above names — the write verbs' `TaskRow` — is this SAME list MINUS
-        // `artifactKeys`, so `archived` rides in BOTH arms; `shape.rs` pins the
-        // narrower set at eleven keys including it.
+        // The twelfth key, same as the `board` row above and for the same reason (ADR 0124:
+        // derived from `stage_slug`, always emitted). The narrower arm the comment above
+        // names — the write verbs' `TaskRow` — is this SAME list MINUS `artifactKeys` ALONE,
+        // so `archived` and `tags` BOTH ride both arms and the two differ by one key and no
+        // other; `shape.rs` pins the wider set at THIRTEEN keys, the narrower at TWELVE, and
+        // asserts the gap between the counts is exactly one.
         archived: false,
+        // The thirteenth and last key, the same field and value as the board row above: every
+        // arm that answers with a card says the same thing about tags — comma-joined in
+        // insertion order, `""` for a card that carries none, never `null`, because
+        // `TaskRow::tags` is a plain `String` and the storage layer publishes `parse_tags`'
+        // join of the nullable cell. `TaskDetail` re-states it at its own literal in
+        // `exec/board.rs` rather than inheriting it, so a fixture without this key is one key
+        // short of what `get_task` answers on the wire.
+        tags: "",
       },
     },
   },

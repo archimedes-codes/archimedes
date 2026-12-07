@@ -99,7 +99,6 @@ vi.mock("./lib/tauri", async () => {
     // values are what the hook degrades to anyway, so the composer renders
     // exactly as it did before.
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi.fn().mockResolvedValue({
       entries: [],
       truncated: false,
@@ -139,7 +138,6 @@ vi.mock("./lib/tauri", async () => {
         defaultProvider: "auto",
         proxy: "",
       },
-      mcpMentionsEnabled: false,
       sessionNamingEnabled: true,
       sessionNamingModel: null,
       sessionNamingReasoning: null,
@@ -2464,7 +2462,9 @@ describe("App (the Task board view)", () => {
               // baselined file growing by one code line, while `archived` is REQUIRED on
               // the wire type (ADR 0124, derived in the read from `stage_slug`). A `//`
               // line is not a code line, so the note is affordable and the field is not.
-              updatedAt: 1, archived: false,
+              // `tags` rides the same line for the same reason: REQUIRED on the wire
+              // type, the parsed cell, `""` for a card with no tags.
+              updatedAt: 1, archived: false, tags: "",
             },
             sessions: [
               { taskId: "tsk_x", sessionId: "s1", stageSlug: "backlog" },

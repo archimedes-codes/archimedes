@@ -266,6 +266,28 @@ impl Db {
             |row| row.get(0),
         )?;
         conn.execute_batch(SCHEMA)?;
+        // (the card tags) `tasks.tags` is a column `CREATE TABLE IF NOT
+        // EXISTS` does NOT re-run on a pre-existing table, so a database
+        // created before the column existed would throw `no such column:
+        // tags` on its first read. The ALTER lives HERE as a probe-guarded
+        // DATA step — the shape `migrations.rs` holds its four gate DATA STEPS
+        // in, which call no gate — and NOT as a `gate(` call, because
+        // `tasks` arrives whole from `SCHEMA` and
+        // `the_three_task_tables_are_in_schema_and_have_no_gate_entry`
+        // forbids a gate naming it (no fixture creates a legacy `tasks` table,
+        // so the `SCHEMA_WITHOUT_*` remedy is structurally unavailable).
+        // Crash-idempotent by construction: a crash between the probe and the
+        // ALTER leaves the column absent and the next open retries; a second
+        // open skips the ALTER entirely. Nullable, no DEFAULT — an absent cell
+        // is the empty tag list, never `""` (`db/tags.rs` owns the encoding).
+        let has_tags: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_tags == 0 {
+            conn.execute_batch("ALTER TABLE tasks ADD COLUMN tags TEXT")?;
+        }
         // A chain interrupted by a process restart: close every run still open.
         //
         // WHY THIS EXISTS. A `workflow_runs` row is OPENED by `Db::workflow_run_step`
@@ -1004,7 +1026,17 @@ CREATE TABLE IF NOT EXISTS tasks (
     stage_slug TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    -- The card's tags: ONE TEXT cell, comma-joined, insertion order, no
+    -- trailing comma, no spaces, NULL when the card has none (an EMPTY LIST is
+    -- NULL, never `""` — `""` would be a write of an empty tag list). Nullable
+    -- with no DEFAULT: a new card has no tags, and the ALTER for pre-existing
+    -- databases lives in `open` as a probe-guarded DATA step, NOT a gated
+    -- column — `tasks` arrives whole from `SCHEMA`, so
+    -- `the_three_task_tables_are_in_schema_and_have_no_gate_entry` forbids a
+    -- gate naming it, and no fixture creates a legacy `tasks` table to omit a
+    -- column from. Encoding lives in `db/tags.rs`
+    tags TEXT
 );
 CREATE TABLE IF NOT EXISTS task_sessions (
     task_id TEXT NOT NULL,
@@ -1305,6 +1337,11 @@ mod session_card;
 mod sessions;
 mod spaces;
 mod stages;
+// The card-tag subject (the `tasks.tags` column's grammar predicate, cell
+// encoding and refusing setter) is its own sibling — ADR 0113's split on a
+// subject boundary, the same rule that gave `artifacts` and `stages` their own
+// files.
+mod tags;
 mod task_assistant;
 mod tasks;
 // The narrowed-tenant session exclusion is its OWN subject, not a third copy in

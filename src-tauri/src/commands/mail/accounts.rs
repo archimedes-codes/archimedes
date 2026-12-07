@@ -265,12 +265,23 @@ mod tests {
 
         let cancel = CancellationToken::new();
         cancel.cancel();
+        // CANCELLED, and NOT `Cancelled | Network(_)`. The two-way spelling this
+        // replaces accepted either, which is what let the real defect hide: with the
+        // cancel gate absent from `run_fastmail_oauth_flow`, this call reached the
+        // PRODUCTION opener and opened a browser tab on a live Fastmail authorize URL.
+        // `Network` caught that on a runner with no internet, so the test read as
+        // passing while a machine WITH one opened the tab. An assertion that accepts
+        // both outcomes cannot tell "cancelled" from "went to the network and failed".
+        //
+        // (The gate now lives in the flow, so this call makes no request at all and
+        // the `Network` arm would be unreachable — MEASURED: ~0.01 s, versus seconds
+        // with the gate deleted.)
         let oauth_err = mail_connect_fastmail_oauth_inner(&svc, cancel)
             .await
             .expect_err("cancelled oauth token fails");
         assert!(
-            matches!(oauth_err, MailError::Cancelled | MailError::Network(_)),
-            "expected Cancelled or Network, got {oauth_err:?}"
+            matches!(oauth_err, MailError::Cancelled),
+            "a cancelled token must fail AS cancelled and make no network call, got {oauth_err:?}"
         );
 
         svc.db().upsert_account(&sample_account("acc_del")).unwrap();

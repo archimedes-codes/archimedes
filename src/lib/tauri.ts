@@ -55,6 +55,12 @@ export type {
   SessionInfo,
   SpaceRow,
   SpaceCheck,
+  // (Task 4) The composer's `#` Task Mention catalog row — a CLIENT-side shape
+  // (no Rust struct mirrors it; `get_board` answers `StageWithTasks`), so it is
+  // TYPE-ONLY like every entry in this list and does not enter
+  // `TAURI_RUNTIME_API`. It sits beside `SpaceCheck`/`TaskBadge` on the
+  // "a TS-only type lives in `types.ts`" precedent.
+  TaskMentionEntry,
   CloseReasonStr,
   // (task07a / finding 4) The compaction trigger vocabulary. TYPE-ONLY — it
   // vanishes at runtime, so `TAURI_RUNTIME_API` does NOT gain it (the
@@ -116,7 +122,6 @@ export type {
   AgentPermissionRules,
   AgentToolKey,
   AgentUnsupportedReason,
-  McpServerInfo,
   ShadowedSkill,
   ShadowedAgent,
   SkillInfo,
@@ -343,6 +348,16 @@ export {
   createTask,
   getTask,
   editTask,
+  // The card's TAGS write, and it is a SEPARATE wrapper rather than a fourth
+  // argument on `editTask` for the two reasons the Rust command's own header
+  // states: a tag set is replaceable as a unit where a title is not (so `""` is a
+  // write of the empty set and there is no KEEP/CLEAR/WRITE three-state for
+  // `tauri::ipc::Request` to disambiguate), and `src-tauri/src/commands/tasks.rs`
+  // sits at its 735-code-line size baseline. It answers the already-pinned
+  // `TaskRow`, so no new TYPE name enters with it. The literal
+  // `invoke("set_task_tags")` inside the wrapper is what `check-commands.sh`
+  // counts as that command's consumer.
+  setTaskTags,
   moveTask,
   reorderTasks,
   linkSession,
@@ -445,7 +460,6 @@ export {
   listSkills,
   listAgentDefinitionsForSpace,
   listAgentDefinitionReports,
-  listMcpServersEffective,
   listSpaceListing,
   listCompletionEntries,
 } from "./tauri/commands/catalogs";

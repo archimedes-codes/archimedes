@@ -140,6 +140,7 @@ describe("applyWorkflowToSpace", () => {
               createdAt: 1,
               updatedAt: 1,
               archived: false,
+              tags: "",
             },
             sessions: [],
             costUsd: null,

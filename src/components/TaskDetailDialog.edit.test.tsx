@@ -11,11 +11,11 @@ import {
   editTask,
   listAgentDefinitionsForSpace,
   listCompletionEntries,
-  listMcpServersEffective,
   listSkills,
   listSpaceListing,
   loadHistory,
   moveTask,
+  setTaskTags,
   type StageWithTasks,
   type TaskRow,
 } from "../lib/tauri";
@@ -38,13 +38,13 @@ vi.mock("../lib/tauri", async () => {
     getBoard: vi.fn(),
     moveTask: vi.fn(),
     editTask: vi.fn(),
+    setTaskTags: vi.fn(),
     getArtifact: vi.fn(),
     externalOpen: vi.fn(),
     reorderTasks: vi.fn(),
     loadHistory: vi.fn(),
     listSkills: vi.fn(),
     listAgentDefinitionsForSpace: vi.fn(),
-    listMcpServersEffective: vi.fn(),
     listSpaceListing: vi.fn(),
     listCompletionEntries: vi.fn(),
     startTaskSession: vi.fn(),
@@ -71,6 +71,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_600_000,
     archived: false,
+    tags: "",
     ...overrides,
   };
 }
@@ -159,6 +160,16 @@ function titleButton(): HTMLElement {
   return screen.getByTitle("Click to edit title");
 }
 
+/** The Properties column's tags row. */
+function tagsRow(): HTMLElement {
+  return dialog().querySelector('[data-property="tags"]') as HTMLElement;
+}
+
+/** The tags row's resting value button — the click-to-edit control. */
+function tagsValue(): HTMLElement {
+  return tagsRow().querySelector('[data-testid="tags-value"]') as HTMLElement;
+}
+
 beforeEach(() => {
   resetStores();
   useTasks.getState().reset();
@@ -168,7 +179,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(listSkills).mockResolvedValue([]);
   vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
-  vi.mocked(listMcpServersEffective).mockResolvedValue([]);
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });
@@ -181,6 +191,13 @@ beforeEach(() => {
       body: body === undefined ? "A card should open a modal." : body,
       specPath: specPath === undefined ? "/w/alpha/docs/spec.md" : specPath,
     }),
+  );
+  // The tags command, answering the row `Db::set_task_tags` re-reads: the raw string
+  // echoed back VERBATIM (the wire shape is comma-joined and the split-and-trim is
+  // storage's, so a mock that tidied it would hide a caller-side trim) with a fresh
+  // `updatedAt`.
+  vi.mocked(setTaskTags).mockImplementation(async (id, tags) =>
+    taskRow({ id, tags, updatedAt: 1_700_001_200_000 }),
   );
   seedBoard(taskRow());
 });
@@ -395,6 +412,168 @@ describe("TaskDetailDialog — inline editing", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(editTask).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+    expect(within(tagsRow()).queryByRole("textbox")).toBeNull();
+  });
+});
+
+describe("TaskDetailDialog — tags", () => {
+  it("clicking the tags value opens an input seeded with the comma-joined tags", () => {
+    seedBoard(taskRow({ tags: "auth,bug" }));
+    renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox") as HTMLInputElement;
+    expect(input.value).toBe("auth,bug");
+  });
+
+  it("shows a placeholder when the card has no tags", () => {
+    renderHarness();
+    expect(tagsValue().textContent).toContain("Add tags…");
+  });
+
+  it("Enter calls setTaskTags with the string EXACTLY as typed — no trim, storage owns that", async () => {
+    // `" a , b "` reaches the command verbatim. The split-and-trim lives in
+    // `Db::set_task_tags` and in NO caller: the Tauri command and the `tag_task`
+    // host verb are two doors to one cell, and a per-caller trim is how they drift
+    // into writing `"a, b"` where the other writes `"a,b"` for the same intent.
+    renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: " a , b " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(setTaskTags).toHaveBeenCalledWith(TASK_ID, " a , b "));
+    expect(editTask).not.toHaveBeenCalled();
+  });
+
+  it("the card shows the new tags WITHOUT a reload — asserted on the store slice", async () => {
+    // THE `withCardText` TRAP. `withCardText` paints only a fixed list of fields, so a
+    // tag omitted from it compiles clean and silently never repaints: the IPC would
+    // still have been called and the card would still read the old set. So this
+    // asserts on the slice `TasksBoard` re-derives the dialog's `task` prop from.
+    renderHarness();
+    expect(
+      useTasks.getState().boardsBySpace[SPACE]!.flatMap((c) => c.tasks)[0]!.task.tags,
+    ).toBe("");
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "auth,bug" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(
+        useTasks.getState().boardsBySpace[SPACE]!.flatMap((c) => c.tasks)[0]!.task.tags,
+      ).toBe("auth,bug"),
+    );
+    // …and the dialog reads the same slice, so the resting control shows them too.
+    await waitFor(() => expect(tagsValue().textContent).toBe("auth,bug"));
+  });
+
+  it("clearing the field calls setTaskTags with an empty string", async () => {
+    seedBoard(taskRow({ tags: "auth" }));
+    renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(setTaskTags).toHaveBeenCalledWith(TASK_ID, ""));
+    await waitFor(() =>
+      expect(
+        useTasks.getState().boardsBySpace[SPACE]!.flatMap((c) => c.tasks)[0]!.task.tags,
+      ).toBe(""),
+    );
+  });
+
+  it("an unchanged set closes the editor without calling setTaskTags", async () => {
+    seedBoard(taskRow({ tags: "auth,bug" }));
+    renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "auth,bug" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(setTaskTags).not.toHaveBeenCalled());
+    await waitFor(() => expect(within(tagsRow()).queryByRole("textbox")).toBeNull());
+  });
+
+  it("a malformed tag is refused CLIENT-SIDE: no command, the editor stays open, an alert says why", async () => {
+    // THE SHIPPED GRAMMAR, the tighter of the two the plan's prose describes:
+    // `[a-z0-9]([a-z0-9-]*[a-z0-9])?`, so `a--b`, `auth-` and `-auth` are out. The
+    // client check exists for the fast refusal ONLY — `Db::set_task_tags` is the
+    // authority, and a client check LOOSER than that one is worse than none.
+    // ONE render for the whole table: re-rendering inside the loop leaves the earlier
+    // dialogs mounted, and `getByRole("textbox")` would then be ambiguous — or, worse,
+    // find the STALE editor and pass for the wrong reason.
+    renderHarness();
+    const bad: [string, string][] = [
+      ["a capitalised tag", "Auth"],
+      ["an underscore", "a_b"],
+      ["a leading hash", "#auth"],
+      ["a doubled hyphen", "a--b"],
+      ["a trailing hyphen", "auth-"],
+      ["a leading hyphen", "-auth"],
+      ["an empty tag between two commas", "auth,,bug"],
+      ["a 41-character tag", "a".repeat(41)],
+    ];
+    for (const [name, typed] of bad) {
+      // Open, type, commit, and the row is still open with the draft — so the next
+      // case types into the SAME editor rather than reopening one.
+      fireEvent.click(tagsValue());
+      const input = within(tagsRow()).getByRole("textbox") as HTMLInputElement;
+      fireEvent.change(input, { target: { value: typed } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(setTaskTags, name).not.toHaveBeenCalled();
+      expect(input.value, name).toBe(typed);
+      expect(tagsRow().textContent, name).toContain("lowercase a-z");
+      // Escape back to the resting state for the next row in the table.
+      fireEvent.keyDown(input, { key: "Escape" });
+    }
+  });
+
+  it("a well-formed multi-segment tag IS accepted: `a-1`, `a1-b`, `x`", async () => {
+    renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "a-1,a1-b,x" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(setTaskTags).toHaveBeenCalledWith(TASK_ID, "a-1,a1-b,x"));
+  });
+
+  it("a REJECTED save keeps the editor open with the draft and shows its error", async () => {
+    vi.mocked(setTaskTags).mockRejectedValue({
+      kind: "not_found",
+      message: 'tag "Auth" is not a tag — lowercase a-z, digits and hyphens, 1-40 characters',
+    });
+    renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "auth" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(tagsRow().textContent).toContain("is not a tag"),
+    );
+    expect(within(tagsRow()).getByRole("textbox")).toBeTruthy();
+  });
+
+  it("Escape cancels the tags editor without calling setTaskTags or onClose", () => {
+    const { onClose } = renderHarness();
+    fireEvent.click(tagsValue());
+    const input = within(tagsRow()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "discarded" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(setTaskTags).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(tagsRow()).queryByRole("textbox")).toBeNull();
+  });
+
+  it("an open tags editor BLOCKS the modal's Escape: the first closes it, the second closes the modal", () => {
+    // The dialog's `onEscapeKeyDown` cannot see the row's own `editing` state, so the
+    // row reports it upward the way `SpecPathRow` reports its own — and a click-to-edit
+    // input is the same trap the header's has: a second Escape must reach the modal.
+    const { onClose } = renderHarness();
+    fireEvent.click(tagsValue());
+    expect(within(tagsRow()).getByRole("textbox")).toBeTruthy();
+    fireEvent.keyDown(dialog(), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(tagsRow()).queryByRole("textbox")).toBeNull();
+    fireEvent.keyDown(dialog(), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 

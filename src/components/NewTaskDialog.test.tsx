@@ -19,7 +19,6 @@ import {
   createTask,
   listAgentDefinitionsForSpace,
   listCompletionEntries,
-  listMcpServersEffective,
   listSkills,
   listSpaceListing,
   loadHistory,
@@ -73,7 +72,6 @@ vi.mock("../lib/tauri", async () => {
     setSessionConfigOption: vi.fn(),
     listSkills: vi.fn(),
     listAgentDefinitionsForSpace: vi.fn(),
-    listMcpServersEffective: vi.fn(),
     listSpaceListing: vi.fn(),
     listCompletionEntries: vi.fn(),
     loadHistory: vi.fn(),
@@ -109,6 +107,7 @@ const taskRow = (over: Partial<TaskRow> = {}): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   archived: false,
+  tags: "",
   ...over,
 });
 
@@ -217,7 +216,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(listSkills).mockResolvedValue([skill("research")]);
   vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
-  vi.mocked(listMcpServersEffective).mockResolvedValue([]);
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });

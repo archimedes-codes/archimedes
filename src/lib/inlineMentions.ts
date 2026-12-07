@@ -2,9 +2,9 @@ export type InlineMentionKind =
   | "text"
   | "skill"
   | "agent"
-  | "mcp"
   | "command"
-  | "file";
+  | "file"
+  | "task";
 
 export interface InlineMentionSegment {
   kind: InlineMentionKind;
@@ -13,7 +13,12 @@ export interface InlineMentionSegment {
 
 const SKILL_RE = /^\$([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const AGENT_RE = /^@([a-z0-9]+(?:-[a-z0-9]+)*)$/;
-const MCP_RE = /^#([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+// The `#` Task Mention chip (Task 4): `#t12` AND the bare `#12` both chip, so
+// the two spellings the picker offers read identically in the overlay and in a
+// sent bubble. The grammar is the shared mention charset — no hyphen can occur
+// in a card number, but the shape is kept identical to `SKILL_RE`/`AGENT_RE`
+// because ADR 0031 invariant 3 forbids giving one prefix its own token shape.
+const TASK_RE = /^#([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const COMMAND_RE = /^\/([a-z][a-z0-9-]*)$/;
 const HAS_LETTER_RE = /[a-z]/;
 const URL_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
@@ -50,8 +55,12 @@ function classifyWord(raw: string): { kind: InlineMentionKind; core: string; tai
   if (AGENT_RE.test(core) && HAS_LETTER_RE.test(core)) {
     return { kind: "agent", core, tail };
   }
-  if (MCP_RE.test(core) && HAS_LETTER_RE.test(core)) {
-    return { kind: "mcp", core, tail };
+  // NO `HAS_LETTER_RE` guard here, and the asymmetry with `@` is deliberate: a
+  // card token is a NUMBER, so `#3` is a real token and requiring a letter would
+  // leave the bare spelling unchipped while `#t3` chipped — two renderings of one
+  // token in one draft.
+  if (TASK_RE.test(core)) {
+    return { kind: "task", core, tail };
   }
   if (COMMAND_RE.test(core)) {
     return { kind: "command", core, tail };
@@ -69,7 +78,7 @@ function classifyWord(raw: string): { kind: InlineMentionKind; core: string; tai
 
 /**
  * Splits a prompt string into plain-text and inline-mention segments (`$skill`,
- * `@agent`, `#mcp`, `/command`, and file paths) while preserving EVERY character
+ * `@agent`, `/command`, and file paths) while preserving EVERY character
  * and whitespace byte-for-byte (`segments.map(s => s.text).join("") === text`).
  */
 export function tokenizeInlineMentions(text: string): InlineMentionSegment[] {

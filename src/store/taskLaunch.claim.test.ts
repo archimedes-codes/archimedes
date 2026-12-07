@@ -109,6 +109,7 @@ function taskRow(overrides: Partial<TaskRow> = {}): TaskRow {
     createdAt: 1,
     updatedAt: 1,
     archived: false,
+    tags: "",
     ...overrides,
   };
 }

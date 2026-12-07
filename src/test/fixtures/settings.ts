@@ -43,7 +43,6 @@ import type { AppSettings } from "../../lib/tauri";
  * whose serde defaults differ from the zero value are the ones that matter:
  * `sessionNamingEnabled` is `true`, `attentionAlertsEnabled` is `true`,
  * `mailModeEnabled` is `false`, `primaryMode` is `"spaces"`, `chatEnabled` is `true`,
- * `mcpMentionsEnabled` is `false`,
  * `filePolicy` is all-`allow`, `palette` is `null` meaning `"default"`), so a test
  * seeded with the default is describing a document a user can actually have.
  *
@@ -105,7 +104,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     defaultProvider: "auto",
     proxy: "",
   },
-  mcpMentionsEnabled: false,
   sessionNamingEnabled: true,
   sessionNamingModel: null,
   sessionNamingReasoning: null,

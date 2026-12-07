@@ -73,10 +73,11 @@ fn the_derived_archived_expression_and_the_slug_const_agree() {
     );
     assert_eq!(
         TASK_COLUMNS.len(),
-        11,
-        "the expression is the ELEVENTH entry — appended LAST so no positional index in \
-         `create_task`'s `INSERT`, `move_task`'s `UPDATE` or `delete_stage`'s bulk relocation \
-         moves, the same convention `next_outcomes` and `ready` each followed"
+        12,
+        "the expression is the ELEVENTH entry — `tags` appended as the TWELFTH and LAST — \
+         so no positional index in `create_task`'s `INSERT`, `move_task`'s `UPDATE` or \
+         `delete_stage`'s bulk relocation moves, the same convention `next_outcomes` and \
+         `ready` each followed"
     );
 }
 

@@ -107,7 +107,7 @@ fn details_of(result: &crate::agent::tools::ToolResult, verb: &str) -> Value {
 async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     let (_dir, db, task_id) = seeded("ht-shape-keysets-", true).await;
 
-    // `details.board[]` — the 12 keys of the fixture's one row.
+    // `details.board[]` — the 13 keys of the fixture's one row.
     let board = run(
         &db,
         None,
@@ -133,6 +133,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
             "updatedAt",
             "artifactKeys",
             "archived",
+            "tags",
         ]),
         "`details.board`'s row keys must be EXACTLY the fixture's — the frozen 40-key \
          tuple in toolDetailsRegistry.test.ts describes this payload"
@@ -163,8 +164,9 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
             "updatedAt",
             "artifactKeys",
             "archived",
+            "tags",
         ]),
-        "`details.task` (the `TaskDetail` arm) is the same 12 keys as a board row"
+        "`details.task` (the `TaskDetail` arm) is the same 13 keys as a board row"
     );
 
     // `details.moveOutcome` — all three, in the fixture's spelling.
@@ -307,6 +309,16 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     // The write verbs' `details.task` is that SAME key list MINUS `artifactKeys` —
     // the fixture documents both arms ("the write verbs' `TaskRow` is this DTO minus
     // `artifactKeys`"), so the narrower set is pinned too rather than inferred.
+    //
+    // `tags` NOW RIDES ALL THREE ARMS, and the asymmetry this comment used to record
+    // is gone: `row_result` serialises the storage [`TaskRow`] DIRECTLY, so the
+    // column crossed the host wire on a WRITE answer for free, while the two READ arms
+    // answer with the explicit DTOs (`BoardRow` / `TaskDetail`) re-stated field by
+    // field in `exec/board.rs` — and those two literals did not name the field, so a
+    // model could tag a card through `tag_task` and then read no tags back through
+    // `list_board`/`get_task`. Re-stating it at both read literals closed the loop,
+    // and the two lists above and below are now the same thirteen names MINUS
+    // `artifactKeys` on the write side.
     let created = run(
         &db,
         None,
@@ -328,6 +340,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
         "createdAt",
         "updatedAt",
         "archived",
+        "tags",
     ]);
     assert_eq!(
         keys_of(&details_of(&created, "create_task")["task"]),
@@ -336,7 +349,51 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     );
     write_keys.sort();
     write_keys.dedup();
-    assert_eq!(write_keys.len(), 11, "the narrower arm is 11 keys, not 12");
+    assert_eq!(write_keys.len(), 12, "the narrower arm is 12 keys, not 11");
+
+    // THE ASYMMETRY CHECK, INVERTED: every arm that answers with a card now carries
+    // `tags`, and the check that exists to keep that true is the ONE that reddens when
+    // a field is added to a row DTO and forgotten in its twin. It used to grade the
+    // two lists against each other and find the `tags` asymmetry real; it now grades
+    // the same two lists and finds them agreeing on `tags` — the check is kept and its
+    // direction flipped, because a future field on `BoardRow` alone, or on
+    // `TaskDetail` alone, or on the storage `TaskRow` alone, fails here with both key
+    // sets side by side instead of shipping green.
+    let read_keys = expected(&[
+        "id",
+        "spacePath",
+        "number",
+        "title",
+        "body",
+        "specPath",
+        "stageSlug",
+        "sortOrder",
+        "createdAt",
+        "updatedAt",
+        "artifactKeys",
+        "archived",
+        "tags",
+    ]);
+    assert!(
+        read_keys.contains(&"tags".to_string()) && write_keys.contains(&"tags".to_string()),
+        "BOTH card arms carry `tags`: the two read DTOs (`BoardRow` / `TaskDetail`) \
+         re-state the storage row's parsed value at their literals in `exec/board.rs`, \
+         and the write arm gets it from `row_result` serialising the storage `TaskRow` \
+         directly. A read arm that loses it lets a model write a tag it can never read \
+         back — read {read_keys:?} vs write {write_keys:?}"
+    );
+    assert_eq!(
+        read_keys.len(),
+        13,
+        "the wider arm is 13 keys: the narrower twelve PLUS `artifactKeys`, which is \
+         the only difference left between them"
+    );
+    assert_eq!(
+        read_keys.len() - write_keys.len(),
+        1,
+        "and the two arms differ by EXACTLY one key — `artifactKeys` alone. Any other \
+         count means a field entered one arm and not its twin"
+    );
 }
 
 /// The key set of a JSON object, sorted, for the equality assertions above.
@@ -680,5 +737,128 @@ async fn an_artifact_write_answer_is_meta_only_under_the_pinned_key() {
         envelope.get("bytes").is_none(),
         "`bytes` must not appear at the TOP level of the envelope — that spelling \
          belongs to the fs `write` tool. Got: {envelope}"
+    );
+}
+
+/// THE WRITE-THEN-READ LOOP, PINNED: both READ arms carry `tags`.
+///
+/// WHY THIS IS ITS OWN TEST AND NOT ONLY THE KEY-SET PIN ABOVE. That pin proves the
+/// KEY exists, and a key-set assertion cannot see a wrong value — the exact gap the
+/// sibling tests name for `archived` ("neither can see a WRONG value"). And a key
+/// that is merely DEFAULTED at the mapping literal passes the key-set pin: `""` is
+/// what an unmapped `String` holds, so a literal that forgets the field ships a board
+/// whose every card reads as untagged. Both arms are pinned because they are two
+/// WRITTEN-OUT literals of two DIFFERENT structs (`BoardRow` and `TaskDetail`) in
+/// `exec/board.rs`, so one arm can be fixed and the other left behind.
+///
+/// The mutation this exists for: a card the model just tagged, read back through
+/// `list_board`/`get_task` and answered as if it had no tags. The write arm cannot
+/// regress — `row_result` serialises the storage `TaskRow` directly, so the column
+/// rides it for free — which is exactly why the asymmetry used to exist and why the
+/// loop could not close: a model could set a tag and not read one back.
+#[tokio::test]
+async fn the_read_arms_carry_the_tags_a_write_put_on_the_card() {
+    let (_dir, db, task_id) = seeded("ht-shape-tags-", false).await;
+
+    // ── the value arm: tags WRITTEN through the verb the gap is about ─────────
+    run(
+        &db,
+        None,
+        false,
+        "tag_task",
+        json!({ "task_id": task_id.clone(), "tags": "auth,bug" }),
+    )
+    .await
+    .expect("tag_task over the host-tool path");
+
+    // `get_task`'s `TaskDetail` literal.
+    let detail = run(
+        &db,
+        None,
+        false,
+        "get_task",
+        json!({ "task_id": task_id.clone() }),
+    )
+    .await
+    .expect("get_task");
+    let detail = details_of(&detail, "get_task")["task"].clone();
+    assert_eq!(
+        detail.get("tags"),
+        Some(&json!("auth,bug")),
+        "`get_task` must carry the card's tags. The read answers with the explicit \
+         `TaskDetail` literal, NOT the storage row, so a `tags` that is absent or \
+         empty here means the literal dropped the field — a model that just tagged a \
+         card cannot read its own tag back, and the write-then-read loop cannot \
+         close. Got: {detail}"
+    );
+
+    // `list_board`'s `BoardRow` literal — the OTHER mapping site, and the one a
+    // model searches a board by.
+    let board = run(
+        &db,
+        None,
+        false,
+        "list_board",
+        json!({ "space_path": "/host-tools/shape" }),
+    )
+    .await
+    .expect("list_board");
+    let rows = details_of(&board, "list_board")["board"]
+        .as_array()
+        .expect("the board is a JSON array")
+        .clone();
+    assert_eq!(rows.len(), 1, "one card, got {rows:?}");
+    assert_eq!(
+        rows[0].get("tags"),
+        Some(&json!("auth,bug")),
+        "`list_board`'s rows carry the same parsed value — `BoardRow` is a SECOND \
+         written-out literal of a SECOND struct, so fixing one arm and not the other \
+         is a real possibility and this is where it shows. Got: {:?}",
+        rows[0]
+    );
+
+    // ── the empty arm: `""`, never null and never an absent key ──────────────
+    //
+    // The other direction, and the one that proves the field is CARRIED rather than
+    // present by luck: a card nobody has tagged must answer the empty string the
+    // storage row holds (`TaskRow::tags` is a plain `String`, and
+    // `encode_tags(&[])` is NULL, which a read reports as `""`).
+    db.set_task_tags(&task_id, "").expect("seed the clear");
+    let cleared = run(
+        &db,
+        None,
+        false,
+        "get_task",
+        json!({ "task_id": task_id.clone() }),
+    )
+    .await
+    .expect("get_task");
+    let cleared = details_of(&cleared, "get_task")["task"].clone();
+    assert_eq!(
+        cleared.get("tags"),
+        Some(&json!("")),
+        "an untagged card answers `\"\"` — NOT `null`, NOT an absent key. A plain \
+         `String` on `TaskRow` is the reason the TS side needs no null check, and a \
+         read arm that dropped the field would answer exactly the same shape as an \
+         untagged card. Got: {cleared}"
+    );
+    let cleared_board = run(
+        &db,
+        None,
+        false,
+        "list_board",
+        json!({ "space_path": "/host-tools/shape" }),
+    )
+    .await
+    .expect("list_board");
+    let cleared_board_details = details_of(&cleared_board, "list_board");
+    let cleared_rows = cleared_board_details["board"]
+        .as_array()
+        .expect("the board is a JSON array");
+    assert_eq!(
+        cleared_rows[0].get("tags"),
+        Some(&json!("")),
+        "and the board row agrees with the detail row — the two literals carry the \
+         same field or the board and the dialog describe one card two ways"
     );
 }

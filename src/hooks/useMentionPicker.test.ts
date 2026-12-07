@@ -6,8 +6,8 @@ import {
   type CompletionDirDto,
   type CompletionEntryDto,
   type ListingDto,
-  type McpServerInfo,
   type SkillInfo,
+  type TaskMentionEntry,
 } from "../lib/tauri";
 import { IPC_EVENTS } from "../lib/ipc/events";
 import { useMentionPicker, type MentionPickerState } from "./useMentionPicker";
@@ -52,10 +52,6 @@ function agent(name: string): AgentDefinitionDto {
   return { name, description: `${name} agent`, model: null, scope: "space" };
 }
 
-function mcp(name: string): McpServerInfo {
-  return { name, kind: "stdio", summary: `npx -y ${name}` };
-}
-
 function listing(entries: string[], truncated = false): ListingDto {
   return { entries, truncated };
 }
@@ -78,7 +74,6 @@ function dir(entries: CompletionEntryDto[], truncated = false): CompletionDirDto
 
 const SKILLS = [skill("alpha-skill"), skill("beta-tool"), skill("gamma")];
 const AGENTS = [agent("alpha-agent"), agent("reviewer")];
-const MCP = [mcp("postgres"), mcp("redis")];
 
 // --- the harness ------------------------------------------------------------
 
@@ -89,10 +84,9 @@ interface HarnessProps {
   picker: { prefix: "$" | "@" | "#" | "?" | "/"; query: string; index: number } | null;
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
-  mcpServers: McpServerInfo[];
+  tasks: TaskMentionEntry[];
   files: ListingDto;
   completion: CompletionDirDto;
-  mcpMentionsEnabled: boolean;
 }
 
 type Seed = Partial<HarnessProps>;
@@ -103,10 +97,12 @@ function mount(seed: Seed = {}) {
     picker: seed.picker ?? null,
     skills: seed.skills ?? SKILLS,
     agents: seed.agents ?? AGENTS,
-    mcpServers: seed.mcpServers ?? MCP,
+    // EMPTY by default: the `#` arm's own tests live in
+    // `useMentionPicker.task.test.ts`, and a catalog here would make this file's
+    // "`#` names NOTHING" pin assert about a catalog it does not own.
+    tasks: seed.tasks ?? [],
     files: seed.files ?? listing([]),
     completion: seed.completion ?? dir([]),
-    mcpMentionsEnabled: seed.mcpMentionsEnabled ?? false,
   };
   // A REAL textarea: `selectMention` and the insert-skill handler both read the
   // caret, and jsdom stores it faithfully. It is the CONTROLLED input, so its
@@ -137,10 +133,9 @@ function mount(seed: Seed = {}) {
         setPicker,
         skills: p.skills,
         agents: p.agents,
-        mcpServers: p.mcpServers,
+        tasks: p.tasks,
         files: p.files,
         completion: p.completion,
-        mcpMentionsEnabled: p.mcpMentionsEnabled,
       });
       // The harness's one job beyond wiring: keep the textarea's value in step
       // with the draft, which is what `ComposerRow`'s `value={draft}` does. It
@@ -235,27 +230,38 @@ describe("useMentionPicker — one picker, filtered to the ACTIVE prefix's catal
     h.cleanup();
   });
 
-  it("`#` yields NO rows while the MCP trigger is off, and the server's `summary` when it is on", () => {
-    // The `#` gate IS the catalog: an empty MCP catalog means no rows, so the
-    // picker renders nothing and no keyboard branch intercepts a key — Enter
-    // still sends.
-    const off = mount({
+  it("`#` reads the TASK catalog and NEVER falls through to the skills arm", () => {
+    // Task 4 re-pointed this prefix at the Space's cards. The assertion that
+    // still matters HERE is the NEGATIVE one: a `#` token must not reach the
+    // `skills.map(…)` fall-through below, which would list every skill on a bare
+    // `#` (an empty query matches every name) and swallow Enter. With this file's
+    // EMPTY default Task catalog the arm answers "no rows" — and the positive
+    // half (rows for a real catalog, tag/title matching, `#12` vs `#t12`) is
+    // `useMentionPicker.task.test.ts`'s subject, not this file's.
+    const h = mount({
       draft: "#pos",
       picker: { prefix: "#", query: "pos", index: 0 },
-      mcpMentionsEnabled: false,
     });
-    expect(off.result.current.filtered).toEqual([]);
-    off.cleanup();
+    expect(h.result.current.filtered).toEqual([]);
+    h.cleanup();
 
-    const on = mount({
-      draft: "#pos",
-      picker: { prefix: "#", query: "pos", index: 0 },
-      mcpMentionsEnabled: true,
+    // The same claim on a BARE `#`, the shape that would leak the whole catalog.
+    const bare = mount({
+      draft: "#",
+      picker: { prefix: "#", query: "", index: 0 },
     });
-    expect(on.result.current.filtered.map((r) => [r.name, r.description])).toEqual([
-      ["postgres", "npx -y postgres"],
+    expect(bare.result.current.filtered).toEqual([]);
+    bare.cleanup();
+
+    // And the fall-through is real, so the pin above is not vacuous: the SAME
+    // draft under `$` lists the skills whose NAME carries `po` — `beta-tool`,
+    // whose description does but whose name does not (the `$` filter is
+    // name-only).
+    const dollar = mount({ draft: "$al", picker: { prefix: "$", query: "al", index: 0 } });
+    expect(dollar.result.current.filtered.map((r) => r.name)).toEqual([
+      "alpha-skill",
     ]);
-    on.cleanup();
+    dollar.cleanup();
   });
 
   it("`/` lists the Composer commands on an EXACT case-sensitive startsWith", () => {

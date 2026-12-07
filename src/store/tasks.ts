@@ -5,6 +5,7 @@ import {
   getBoard as getBoardCommand,
   linkSession as linkSessionCommand,
   reorderTasks as reorderTasksCommand,
+  setTaskTags as setTaskTagsCommand,
   // T3's ten (issue #179 §8.1 + issue #180 D1) plus the FIVE the workflow graph and
   // the canvas add (`setStageAuto`, `setStagePromptPrefix`, `setStagePosition`,
   // `getAutoGuards`, `setAutoGuards`) —
@@ -209,6 +210,28 @@ interface BoardState extends BoardSlice {
     spacePath: string,
     taskId: string,
     patch: { title?: string; body?: string | null; specPath?: string | null },
+  ) => Promise<TaskRow>;
+  /** Replace a card's TAG SET wholesale — a separate action because the command is
+   *  separate (`set_task_tags`, not a fourth `editTask` argument): a tag set is
+   *  replaceable as a unit where a title is not, so `""` is "this is the set now,
+   *  and it is empty" and there is no KEEP / CLEAR / WRITE three-state to forward.
+   *
+   *  `tags` is forwarded to the wrapper UNTOUCHED — no trim, no split. Storage owns
+   *  the encoding: `Db::set_task_tags` splits, trims and refuses any survivor outside
+   *  the tag grammar, and it is the ONE owner so that this action and the `tag_task`
+   *  host verb (two doors to one cell) cannot write different spellings of the same
+   *  intent.
+   *
+   *  `spacePath` only locates the board slice; it is not sent to the command.
+   *  Resolves the STORED `TaskRow` (the row storage re-read after the write) and
+   *  paints `tags` onto the card in place — the field `withCardText` names, so a tag
+   *  written here is on the card WITHOUT a `get_board` refetch. On a refusal (a
+   *  malformed tag, an unknown id) it writes `error` AND REJECTS with the original
+   *  error, so the editor keeps its draft and shows the sentence locally. */
+  setTaskTags: (
+    spacePath: string,
+    taskId: string,
+    tags: string,
   ) => Promise<TaskRow>;
   /** Record that a Session belongs to a card. Writes no board state. */
   linkSession: (
@@ -622,16 +645,27 @@ const withStage = (
 
 /** Merge a stored row's TEXT fields onto the ONE card it names, leaving the
  *  wrapper's other fields (`sessions`, `costUsd`, `artifactKeys`), the row's
- *  `stageSlug`/`sortOrder`, every other card and every other column alone. Only
- *  `title`, `body`, `specPath` and `updatedAt` are taken from `row` — stage and
- *  order belong to `moveTask`/`reorderWithinStage`, and a wholesale `task: row`
- *  could revert an in-flight optimistic move. A slice that does not hold the card
- *  (a board reloaded mid-edit) is returned UNCHANGED (same array), so the caller
- *  can tell "nothing to paint" by identity. */
+ *  `stageSlug`/`sortOrder`, every other card and every other column alone. `editTask`
+ *  takes `title`, `body`, `specPath` and `updatedAt` from `row`; `setTaskTags` takes
+ *  `tags` and `updatedAt` and NOTHING else — stage and order belong to
+ *  `moveTask`/`reorderWithinStage`, and a wholesale `task: row` could revert an
+ *  in-flight optimistic move. A slice that does not hold the card (a board reloaded
+ *  mid-edit) is returned UNCHANGED (same array), so the caller can tell "nothing to
+ *  paint" by identity.
+ *
+ *  THE PAINT LIST IS THE WHOLE CONTRACT, and it is a silent one: a field the command
+ *  writes but this list does not name compiles clean and simply never repaints, so the
+ *  card shows the OLD value until the next `get_board`. That is why `tags` is here
+ *  rather than left for a later read to cover — a tag written from the Task detail
+ *  dialog has to be on the card without a refetch. Adding a writable card field means
+ *  adding it HERE. */
 const withCardText = (
   columns: StageWithTasks[],
   taskId: string,
-  row: TaskRow,
+  /** Every field to paint, from whichever stored row the command answered. A field
+   *  the object does not name is left as the card has it — which is how one walk
+   *  serves both writers without either borrowing the other's field list. */
+  paint: Partial<Pick<TaskRow, "title" | "body" | "specPath" | "tags" | "updatedAt">>,
 ): StageWithTasks[] => {
   const at = columns.findIndex((c) =>
     c.tasks.some((t) => t.task.id === taskId),
@@ -643,16 +677,7 @@ const withCardText = (
           ...c,
           tasks: c.tasks.map((t) =>
             t.task.id === taskId
-              ? {
-                  ...t,
-                  task: {
-                    ...t.task,
-                    title: row.title,
-                    body: row.body,
-                    specPath: row.specPath,
-                    updatedAt: row.updatedAt,
-                  },
-                }
+              ? { ...t, task: { ...t.task, ...paint } }
               : t,
           ),
         }
@@ -906,7 +931,50 @@ export const useTasks = create<BoardState>((set, get) => ({
     // already happened, only the paint is skipped.
     const columns = get().boardsBySpace[spacePath];
     if (columns) {
-      const next = withCardText(columns, taskId, row);
+      const next = withCardText(columns, taskId, {
+        title: row.title,
+        body: row.body,
+        specPath: row.specPath,
+        updatedAt: row.updatedAt,
+      });
+      if (next !== columns) paint(set, spacePath, next);
+    }
+    return row;
+  },
+
+  setTaskTags: async (spacePath, taskId, tags) => {
+    // `tags` goes to the wrapper UNTOUCHED — no trim, no split, no normalise, not
+    // even a `.trim()` on the whole string. ONE normalisation rule and ONE owner,
+    // and the owner is storage: `Db::set_task_tags` splits, trims, drops empties and
+    // then refuses any survivor outside the tag grammar. This action's twin is the
+    // `tag_task` host verb, which forwards the raw string the same way, and the two
+    // are DOORS to ONE cell — a trim here would write `"a, b"` where the other door
+    // writes `"a,b"` for the same intent. `""` is a real write: "this is the set
+    // now, and it is empty".
+    let row: TaskRow;
+    try {
+      row = await setTaskTagsCommand(taskId, tags);
+    } catch (err) {
+      // The `editTask` pattern: `error` for the surfaces that already read it, and
+      // the REJECTION for the caller that has to keep its draft open and say why.
+      set({ error: describeIpcError(err) });
+      console.error(`Failed to set tags for task ${taskId}:`, err);
+      throw err;
+    }
+    // The slice read AFTER the await, for the reason `editTask` gives: a load or a
+    // move may have replaced the board while the command was in flight. A card the
+    // slice does not hold is left alone — the write happened, only the paint is
+    // skipped. THE PAINT NAMES TWO FIELDS and not the row: `tags`, the one this
+    // action owns, and the `updated_at` the write stamped (a stale "Updated" beside a
+    // changed tag set is the same lie as a stale tag). The re-read row's `title` /
+    // `body` / `specPath` are deliberately NOT taken — a row this action re-read while
+    // some other write was landing must not paint over it.
+    const columns = get().boardsBySpace[spacePath];
+    if (columns) {
+      const next = withCardText(columns, taskId, {
+        tags: row.tags ?? "",
+        updatedAt: row.updatedAt,
+      });
       if (next !== columns) paint(set, spacePath, next);
     }
     return row;

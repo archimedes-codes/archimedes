@@ -137,7 +137,12 @@ describe("transcriptRewind", () => {
         },
       ],
       agents: [],
-      mcpServers: [],
+      // `tasks` REPLACES the retired `mcpServers` field (ADR 0137): `#` names a
+      // Task card now, and `MentionCatalogs` REQUIRES it, so an empty catalog is
+      // `tasks: []`. Written here rather than left out because the interface has no
+      // `default` on the switch — the no-silent-green rule
+      // `MentionCatalogs.tasks`'s doc states.
+      tasks: [],
     });
     expect(expanded).not.toContain('<skill name="deploy"');
     expect(resend.endsWith(hostile)).toBe(true);

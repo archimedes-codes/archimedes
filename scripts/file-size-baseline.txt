@@ -19,5 +19,5 @@
 743	src-tauri/src/mail/sync.rs
 737	src/components/settings/EmailSection.tsx
 735	src-tauri/src/commands/tasks.rs
-714	src-tauri/src/agent/session/chat_session.rs
+715	src-tauri/src/agent/session/chat_session.rs
 704	src/store/mail.ts

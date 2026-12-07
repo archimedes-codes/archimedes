@@ -87,7 +87,6 @@ vi.mock("../lib/tauri", async () => {
     setSessionConfigOption: vi.fn(),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi
       .fn()
       .mockResolvedValue({ entries: [], truncated: false }),
@@ -132,6 +131,7 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   archived: false,
+  tags: "",
 });
 
 const card = (id: string, number: number, stageSlug: string): TaskCardView => ({

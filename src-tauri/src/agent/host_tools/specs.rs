@@ -1,4 +1,4 @@
-//! The SEVENTEEN host `ToolSpec`s, as the DESKTOP advertises them.
+//! The EIGHTEEN host `ToolSpec`s, as the DESKTOP advertises them.
 //!
 //! Seven of them were `fulcrum-harness` 0.7.0's `harness/tool_specs.rs` entries 20–26.
 //! F3 deleted them from the crate (`tool_specs()` 26 → 19) and ADR 0102 §2.3 moves the
@@ -15,6 +15,10 @@
 //! The remaining eight are Mail Mode: six draft-only Mail verbs (ADR 0131) and two
 //! Tier-2 Space context/link verbs (ADR 0132). None has a 0.7.0 ancestor either, so
 //! the byte-identity rule reaches none of them and all eight APPEND after the ninth.
+//!
+//! The eighteenth is `tag_task`, the first board verb added since `mark_done`. It has
+//! no 0.7.0 ancestor, so it APPENDS after those sixteen — at the END, which is the
+//! only position that keeps the rule above about the seven intact.
 //!
 //! # The seven texts are carried over VERBATIM, and that is a correctness rule
 //!
@@ -426,6 +430,38 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "task_id": { "type": "string", "description": "Optional active task id within the Space" }
                 },
                 "required": ["account_id", "conversation_id", "space_path", "reason"]
+            }),
+        },
+        // The eighteenth, and the first board verb since `mark_done` to have a
+        // parameter the model has to SPELL rather than pick. Its subject is a card's
+        // tag set, which is not a field the card can hold one of — a set is
+        // replaceable as a unit, so this verb can CLEAR (an empty `tags` string) where
+        // `edit_task` refuses every clear; see `exec::board::tag_task`.
+        //
+        // `tags` is a STRING and not an array on purpose: every model-written card
+        // field today is a string, there is no array-valued wire precedent on a board
+        // verb, and the raw text goes to `Db::set_task_tags` WHOLE — storage owns the
+        // split-and-trim, because this verb and the Tauri command are two doors to one
+        // cell and a per-caller trim is how they drift into writing "a, b" for "a,b".
+        //
+        // The vocabulary obeys the substring ban above, and the obvious phrasing for
+        // the replace semantics is a TRAP: "replacing any it already has" is what this
+        // comment first said, and `already` contains `read` (a-l-**read**-y) — one of
+        // the measured traps the ban's own paragraph in this file's header names. So
+        // the shipped wording drops the word rather than the meaning, and "whatever"
+        // and "tags" are spelled here because they are clean where "ready", "thread"
+        // and "spread" are not.
+        ToolSpec {
+            name: "tag_task".into(),
+            description: "Set the tags on a task card by id, replacing whatever tags it has."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "The task id" },
+                    "tags": { "type": "string", "description": "Comma-separated lowercase tags, e.g. \"auth,bug\"" }
+                },
+                "required": ["task_id", "tags"]
             }),
         },
     ]

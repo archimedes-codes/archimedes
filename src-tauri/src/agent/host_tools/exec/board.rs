@@ -74,6 +74,12 @@ pub(super) async fn list_board(db: &Arc<Db>, params: &Value) -> Result<ToolResul
                     // bool on the storage row; a `stage_slug == "archive"` here would
                     // be a SECOND owner of a fact SQL already computes once.
                     archived: row.archived,
+                    // Carried, and NOT re-parsed: `TaskRow::tags` is already
+                    // `parse_tags`' comma-joined form (possibly `""`), and the
+                    // split-and-trim belongs to `Db::set_task_tags` alone. Re-stating
+                    // the field here is the whole of the fix — a read arm that omits
+                    // it lets a model write a tag it can never read back.
+                    tags: row.tags,
                 })
             })
             .collect::<Result<Vec<BoardRow>, BoardError>>()
@@ -124,6 +130,11 @@ pub(super) async fn get_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult,
                     // `TaskDetail`, not the storage row, so the field has to be
                     // re-stated HERE as well or the `true` arm never reaches a model.
                     archived: row.archived,
+                    // As on `list_board`: the parsed comma-joined tags, carried and
+                    // never re-split here. `Db::get_task` returns `TaskRow::tags`
+                    // already parsed (`""` for an untagged card), and the
+                    // split-and-trim has exactly one owner, `Db::set_task_tags`.
+                    tags: row.tags,
                 })
             })
             .transpose()
@@ -131,22 +142,29 @@ pub(super) async fn get_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult,
     .await?;
 
     match row {
-        Some(t) => Ok(ToolResult::ok_text(
-            format!(
-                "#{} [{}] {} — {}{}\nbody: {}",
-                t.number,
-                t.stage_slug,
-                t.id,
-                t.title,
-                if t.artifact_keys.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (artifacts: {})", t.artifact_keys.join(", "))
-                },
-                t.body.as_deref().unwrap_or("(none)"),
-            ),
-            Some(to_details("task", &t)?),
-        )),
+        Some(t) => {
+            // The tag clause comes from the SAME helper `board_line` uses, so the
+            // two read arms cannot drift into two wordings of "no tags" — and the
+            // sentence names the tags, which `details` alone never did (the engine
+            // documents `details` as the UI's and `content` as the LLM's).
+            Ok(ToolResult::ok_text(
+                format!(
+                    "#{} [{}] {} — {}{}\n{}\nbody: {}",
+                    t.number,
+                    t.stage_slug,
+                    t.id,
+                    t.title,
+                    if t.artifact_keys.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (artifacts: {})", t.artifact_keys.join(", "))
+                    },
+                    tags_clause(&t.tags),
+                    t.body.as_deref().unwrap_or("(none)"),
+                ),
+                Some(to_details("task", &t)?),
+            ))
+        }
         // Asking for what is not there is an ANSWER, not an error: absence is what
         // the storage read returns for a missing row, and an `is_error` result
         // invites the model to retry the same id.
@@ -211,6 +229,35 @@ pub(super) async fn edit_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult
     })
     .await?;
     row_result("edited", row)
+}
+
+/// `tag_task` — replace a card's tag set.
+///
+/// `params`: `{ task_id, tags }`, both required. `tags` is a comma-separated string
+/// (no array wire precedent on a board verb); an empty string CLEARS the set.
+///
+/// IT DOES NOT SPLIT OR TRIM. The raw string goes to `Db::set_task_tags`, which owns
+/// the normalisation: this verb and the Tauri command in `commands/tasks.rs` are two
+/// doors to one cell, and a per-caller trim is how they drift into writing `"a, b"`
+/// where the other writes `"a,b"` for the same intent. `storage/db/tags.rs` states the
+/// rule at its own setter for the same reason.
+///
+/// AN EMPTY `tags` STRING IS A CLEAR, and that is the ONE place this verb can clear.
+/// `edit_task` below refuses all clears by design —
+/// `docs/research/edit-task-cannot-clear-a-field.md` — and the difference is not an
+/// oversight to reconcile: a title is a field of a card, where a tag set is a VALUE
+/// that is replaceable as a unit, so "empty" has exactly one reading here and two for
+/// a title. `encode_tags(&[])` is NULL, never `""`.
+pub(super) async fn tag_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult, HostToolError> {
+    let task_id = req_str(params, "task_id")?.to_string();
+    let tags = req_str(params, "tags")?.to_string();
+    let db = db.clone();
+    // `spawn_host_call` because rusqlite is a blocking driver, and `row_result`
+    // because the answer is a card: `set_task_tags` re-reads the row it just wrote
+    // (the `create_task`/`edit_task` convention), so the row that comes back IS the
+    // row that is stored and `details.task.tags` cannot drift from the cell.
+    let row = spawn_host_call("tag_task", move || Db::set_task_tags(&db, &task_id, &tags)).await?;
+    row_result("tagged", row)
 }
 
 /// `move_task` — move a card to another stage.
@@ -327,7 +374,28 @@ pub(super) async fn write_artifact(
     ))
 }
 
-/// The board row's one-line summary (title, number, stage, artifact KEY names).
+/// The card's tag clause, in the form BOTH read arms name it.
+///
+/// `ToolResult::details` is documented in the engine's own `tools/types.rs` as
+/// "Structured details the UI renders", and `content` as "The content blocks the
+/// LLM sees" — so a DTO carrying `tags` does NOT make the model aware of them.
+/// Both arms call THIS and neither spells the clause itself, because the two must
+/// not drift into two wordings of "no tags": one helper is one owner.
+///
+/// An EMPTY set reads as `no tags` and never as an empty clause, so "this card is
+/// untagged" is distinguishable from "this reader forgot the field".
+fn tags_clause(tags: &str) -> String {
+    if tags.is_empty() {
+        "no tags".to_string()
+    } else {
+        // `Db::parse_tags` is the ONE owner of splitting a cell, and it is LENIENT
+        // on read — a hand-edited cell must not crash a board read. Re-splitting
+        // here would be a second owner of that rule.
+        format!("tags: {}", Db::parse_tags(Some(tags)).join(", "))
+    }
+}
+
+/// The board row's one-line summary (title, number, stage, artifact KEY names, tags).
 /// Never any markdown — the row does not carry any, and this is the sentence that
 /// tells the model to go fetch one.
 fn board_line(r: &BoardRow) -> String {
@@ -337,7 +405,12 @@ fn board_line(r: &BoardRow) -> String {
         format!("artifacts: {}", r.artifact_keys.join(", "))
     };
     format!(
-        "#{} [{}] {} — {} ({})",
-        r.number, r.stage_slug, r.id, r.title, artifacts
+        "#{} [{}] {} — {} ({}); {}",
+        r.number,
+        r.stage_slug,
+        r.id,
+        r.title,
+        artifacts,
+        tags_clause(&r.tags)
     )
 }

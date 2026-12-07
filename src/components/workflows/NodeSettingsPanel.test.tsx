@@ -12,7 +12,6 @@ import {
   getBoardStrict,
   listAgentDefinitionsForSpace,
   listCompletionEntries,
-  listMcpServersEffective,
   listSkills,
   listSpaceListing,
   setAutoGuards,
@@ -59,7 +58,6 @@ vi.mock("../../lib/tauri", async () => {
     setStagePromptPrefix: vi.fn(),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listMcpServersEffective: vi.fn().mockResolvedValue([]),
     listSpaceListing: vi.fn().mockResolvedValue({ entries: [], truncated: false }),
     listCompletionEntries: vi.fn().mockResolvedValue({
       entries: [],
@@ -95,8 +93,11 @@ const task = (id: string, number: number, stageSlug: string): TaskRow => ({
   createdAt: 1,
   updatedAt: 1,
   // REQUIRED on the wire type since ADR 0124: derived in the read from `stage_slug`,
-  // and `false` is every card outside the Archive.
+  // and `false` is every card outside the Archive. `tags` is the parsed cell, `""`
+  // for a card with no tags — the storage column is NULL for the empty list and
+  // the wire is never null.
   archived: false,
+  tags: "",
 });
 
 const card = (id: string, number: number, stageSlug: string): TaskCardView => ({
@@ -151,7 +152,6 @@ beforeEach(() => {
   }
   vi.mocked(listSkills).mockResolvedValue([]);
   vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
-  vi.mocked(listMcpServersEffective).mockResolvedValue([]);
   vi.mocked(listSpaceListing).mockResolvedValue({ entries: [], truncated: false });
   vi.mocked(listCompletionEntries).mockResolvedValue({
     entries: [],

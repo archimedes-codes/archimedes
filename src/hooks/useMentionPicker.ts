@@ -12,8 +12,8 @@ import type {
   AgentDefinitionDto,
   CompletionDirDto,
   ListingDto,
-  McpServerInfo,
   SkillInfo,
+  TaskMentionEntry,
 } from "../lib/tauri";
 import type { MentionRow } from "../components/chat/ComposerMentions";
 
@@ -25,11 +25,13 @@ import type { MentionRow } from "../components/chat/ComposerMentions";
  *
  * ## The four prefixes and their three semantics
  *
- * `$` skills / `#` MCP servers / `@` agents are **Mention**s (ADR 0031 — they
+ * `$` skills / `@` agents / `#` Task cards are **Mention**s (ADR 0031 — they
  * expand into a block on send); `?` is **File completion** (ADR 0033 — it
  * inserts a path and expands NOTHING); `/` is a **Composer command** (ADR 0044
- * — CONSUMED on send, no prompt, nothing expanded). ONE picker, filtered to the
- * ACTIVE prefix's catalog; the meaning is not shared.
+ * — CONSUMED on send, no prompt, nothing expanded). `#` is the glyph's SECOND
+ * owner: the MCP mention that held it was retired, and Task 4 re-pointed it at
+ * the active Space's cards (`useMentionCatalogs`' `tasks` row). ONE picker,
+ * filtered to the ACTIVE prefix's catalog; the meaning is not shared.
  *
  * ## What this hook does NOT own (each is a measured boundary, not taste)
  *
@@ -124,13 +126,14 @@ export interface UseMentionPickerArgs {
   setPicker: (picker: MentionPickerState | null) => void;
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
-  mcpServers: McpServerInfo[];
+  /** The Space's CARDS — the `#` Task Mention catalog (Task 4), from
+   *  `useMentionCatalogs`' `tasks` row (board-cache-first, fetched only on a
+   *  miss with a `#` token open). */
+  tasks: TaskMentionEntry[];
   /** The Space's cached `?` Listing (ADR 0033). */
   files: ListingDto;
   /** The ONE directory's rows for an out-of-Space `?` token (ADR 0035). */
   completion: CompletionDirDto;
-  /** Whether the `#` trigger names an MCP server (ADR 0031's follow-up). */
-  mcpMentionsEnabled: boolean;
 }
 
 export function useMentionPicker(args: UseMentionPickerArgs): {
@@ -150,10 +153,9 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
     setPicker,
     skills,
     agents,
-    mcpServers,
+    tasks: taskCatalog,
     files,
     completion,
-    mcpMentionsEnabled,
   } = args;
   // The `$`/`#`/`@`/`?`-trigger picker cell (the active token (incl. its
   // prefix) + the highlighted row) arrives from the caller and is handed back
@@ -203,11 +205,11 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
   // Returns the bounded rows AND the UNBOUNDED match count (the "too many
   // matches" note needs to know the cap actually trimmed something).
   const pickerRows = useMemo(() => {
-    // ONE picker, filtered to the ACTIVE prefix's catalog only (a `$`/`#`/`@`
+    // ONE picker, filtered to the ACTIVE prefix's catalog only (a `$`/`@`
     // never mixes in one open list): map the matching catalog to `MentionRow`
-    // (skills/agents carry `description`, the MCP servers carry their one-line
-    // `summary`, and every `?` row — of either shape — carries NO description,
-    // so it renders on one line). A Space `?` row puts the Space-RELATIVE path
+    // (skills/agents carry `description`, and every `?` row — of either shape —
+    // carries NO description, so it renders on one line). A Space `?` row puts
+    // the Space-RELATIVE path
     // in `name`; an OUT-OF-SPACE row puts the ABSOLUTE path in `name` (that is
     // what gets inserted) and the abbreviated `~/…` in `label` (ADR 0035).
     const prefix = picker?.prefix ?? "$";
@@ -235,14 +237,6 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
     if (picker && !draft.includes(`${picker.prefix}${picker.query}`)) {
       return { rows: [], matched: 0, live: false };
     }
-    // The `#` gate (see the `mcpMentionsEnabled` note above): with the trigger
-    // off, the MCP catalog is EMPTY, so `#` yields no rows → the picker renders
-    // nothing and the keyboard branches (gated on `filtered.length > 0`) never
-    // intercept a key — Enter still sends. `mcpMentionsEnabled` is a DEP below,
-    // so flipping the setting re-derives the rows LIVE (no remount, and the
-    // catalog FETCH is not gated — see the `mcpMentionsEnabled` note in
-    // `ChatStream`).
-    const mcpCatalog = mcpMentionsEnabled ? mcpServers : [];
     const query = picker?.query ?? "";
     // `?` is File completion (ADR 0033) — the ONE non-Mention prefix, listed
     // FIRST so it never falls through to the skills catalog. The `key` carries
@@ -341,10 +335,11 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
     // `/` is a **Composer command** (ADR 0044) — the fourth prefix on this
     // picker and the third semantics: a command row is CONSUMED on send, it
     // expands nothing and reaches no Agent. The arm MUST come before the
-    // `prefix === "#" ? …` chain below, whose fall-through is `skills.map(…)`: a
-    // `/` token that reached it would list every skill (an empty `/` query
-    // matches every name). And the rows are built HERE rather than inside that
-    // chain, because the chain ends in a shared case-INSENSITIVE name-SUBSTRING
+    // `prefix === "@" ? … : skills.map(…)` chain below, whose fall-through is
+    // `skills.map(…)`: a `/` token that reached it would list every skill (an
+    // empty `/` query matches every name). And the rows are built HERE rather
+    // than inside that chain, because the chain ends in a shared
+    // case-INSENSITIVE name-SUBSTRING
     // filter — routing commands through it would silently replace the EXACT,
     // case-sensitive `startsWith` the grammar uses with a fuzzy match, and
     // `/COMP` would offer a row the dispatcher then refuses to run.
@@ -369,27 +364,71 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
       // a test rather than implemented twice.
       return { rows, matched: rows.length, live: true };
     }
+    // `#` names a **Task card** (Task 4 — the glyph's second owner, after the
+    // retired MCP mention). It is an explicit arm and NOT a fall-through: the
+    // chain below ends in `skills.map(…)`, so letting `#` reach it would list
+    // every skill on a bare `#` (an empty query matches every name) — the exact
+    // bug the `/` arm's comment above exists to prevent.
+    //
+    // THE ROW carries BOTH halves of ADR 0035's show-vs-insert split, on the
+    // existing `label` field and with NO new field on `MentionRow`: INSERT the
+    // canonical `t<number>` token (the token grammar is lowercase-only, and the
+    // inserted token is always the canonical catalog key — ADR 0090 item 2: no
+    // host verb resolves a bare integer), SHOW the Task badge form `T<number>` so
+    // `#123` and `#t123` both read as `T12` in the list.
+    //
+    // THE FILTER IS A SHOW-SIDE FILTER, and that distinction is ADR 0033's: fuzzy
+    // or partial matching may decide which ROWS to SHOW, while EXPANSION stays
+    // `name.toLowerCase() === token`. So this arm matches on a TITLE SUBSTRING or
+    // a TAG, and it returns early — the shared case-insensitive name-SUBSTRING
+    // filter at the bottom of the memo is NOT reused here, because `r.name` is
+    // `t12` and filtering on it would make the title/tag search impossible.
+    //
+    // NO CAP, for the same reason the Mention branch below has none: a sliced row
+    // is a row no keyboard user can reach, and `pickerNote` is `?`-only, so a
+    // capped Task catalog would arrive with no explanation line.
+    if (prefix === "#") {
+      const rows: MentionRow[] = taskCatalog.map((t) => ({
+        key: `t${t.number}`,
+        prefix: "#" as const,
+        // INSERT the canonical token; the token grammar is lowercase-only.
+        name: `t${t.number}`,
+        // SHOW the Task badge form, so `#123` and `#t123` both read as `T12`.
+        label: `T${t.number}`,
+        description: t.title,
+      }));
+      const q = query.toLowerCase();
+      const matchedRows = rows.filter((_, i) => {
+        const t = taskCatalog[i]!;
+        return (
+          // The two NUMBER spellings resolve to the same card, and both insert
+          // the canonical `t<number>` (the row above already holds it).
+          q === String(t.number) ||
+          q === `t${t.number}` ||
+          t.title.toLowerCase().includes(q) ||
+          t.tags.some((tag) => tag.includes(q))
+        );
+      });
+      return {
+        rows: matchedRows,
+        matched: matchedRows.length,
+        live: true,
+      };
+    }
     const rows: MentionRow[] =
-      prefix === "#"
-        ? mcpCatalog.map((s) => ({
-            key: s.name,
-            prefix: "#",
-            name: s.name,
-            description: s.summary,
+      prefix === "@"
+        ? agents.map((a) => ({
+            key: a.name,
+            prefix: "@",
+            name: a.name,
+            description: a.description,
           }))
-        : prefix === "@"
-          ? agents.map((a) => ({
-              key: a.name,
-              prefix: "@",
-              name: a.name,
-              description: a.description,
-            }))
-          : skills.map((s) => ({
-              key: s.name,
-              prefix,
-              name: s.name,
-              description: s.description,
-            }));
+        : skills.map((s) => ({
+            key: s.name,
+            prefix,
+            name: s.name,
+            description: s.description,
+          }));
     const matchedRows = rows.filter((r) =>
       r.name.toLowerCase().includes(query.toLowerCase()),
     );
@@ -397,7 +436,7 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
     // for `?`'s unbounded SUBSEQUENCE filter over a whole-Space listing whose
     // rows are cheap to narrow by typing a couple more characters; the Mention
     // catalogs are name-SUBSTRING filters over the (small, user-owned) skills /
-    // agents / MCP catalogs, and this branch keeps the shipped status quo
+    // agents catalogs, and this branch keeps the shipped status quo
     // BYTE-IDENTICAL to before File completion. Capping it here would make
     // every row past the cap unreachable forever with no explanation — the cap
     // is a slice INSIDE this memo, so a sliced row is a row no keyboard user
@@ -410,7 +449,7 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
     // so a long list is a scrollbar instead of a column running off the top of
     // the window.
     return { rows: matchedRows, matched: matchedRows.length, live: true };
-    // `files` is a DEP for the same reason `agents`/`mcpServers` are: a Space
+    // `files` is a DEP for the same reason `agents` is: a Space
     // switch (or a late first listing) must re-derive the rows LIVE, with no
     // extra keystroke. `completion` is a dep for the identical reason on the
     // other side of the branch: a directory listing that LANDS (the first fetch
@@ -425,7 +464,7 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
     // sides. NO COUNT IS WRITTEN HERE ON PURPOSE — it said seven, and the group
     // has grown since. `outside`/`segment` are NOT deps: they are pure functions
     // of `picker`, which is one.
-  }, [skills, agents, mcpServers, files, completion, mcpMentionsEnabled, picker, draft]);
+  }, [skills, agents, taskCatalog, files, completion, picker, draft]);
   const filtered = pickerRows.rows;
   // The picker's one explanation line (never a row — see `ComposerMentions`).
   // Only ever for `?`: the only catalog that is bounded twice over (the walk
