@@ -180,3 +180,81 @@ describe("groupConsecutiveFileWrites", () => {
     expect(groupConsecutiveFileWrites([])).toEqual([]);
   });
 });
+
+describe("groupConsecutiveFileWrites — flat", () => {
+  it("a write + edit run yields singles, not one changes-group", () => {
+    const units = groupConsecutiveFileWrites(
+      [tool("t1", "write", 1), tool("t2", "edit", 2)],
+      true,
+    );
+    expect(units.map((u) => u.kind)).toEqual(["single", "single"]);
+    if (units[0].kind === "single") {
+      expect(units[0].message.kind).toBe("tool-call");
+    }
+    if (units[1].kind === "single") {
+      expect(units[1].message.kind).toBe("tool-call");
+    }
+  });
+
+  it("a bash + read run yields singles, not one tool-group", () => {
+    const units = groupConsecutiveFileWrites(
+      [tool("t1", "bash", 1), tool("t2", "read", 2)],
+      true,
+    );
+    expect(units.map((u) => u.kind)).toEqual(["single", "single"]);
+    if (units[0].kind === "single" && units[1].kind === "single") {
+      expect(
+        units.map(
+          (u) => (u.kind === "single" && u.message.kind === "tool-call"
+            ? u.message.title
+            : "(other)"),
+        ),
+      ).toEqual(["bash", "read"]);
+    }
+  });
+
+  it("an interleaved agent-thought survives as its own single, in source order", () => {
+    // THIS is the assertion that catches a flat path emitting from `tools`
+    // (the `run.filter` binding) instead of from `run`: `tools` drops every
+    // interleaved thought, so a run emitted from it silently DELETES the
+    // child's reasoning from the view. Two of the three units here are
+    // thoughts, and none of the existing tests would notice their absence.
+    const units = groupConsecutiveFileWrites(
+      [
+        tool("t1", "bash", 1),
+        thought(2),
+        tool("t2", "read", 3),
+        thought(4, "th2"),
+        tool("t3", "grep", 5),
+      ],
+      true,
+    );
+    expect(units.map((u) => u.kind)).toEqual([
+      "single",
+      "single",
+      "single",
+      "single",
+      "single",
+    ]);
+    expect(
+      units.map((u) => (u.kind === "single" ? u.message.kind : "(group)")),
+    ).toEqual([
+      "tool-call",
+      "agent-thought",
+      "tool-call",
+      "agent-thought",
+      "tool-call",
+    ]);
+  });
+
+  it("the default is unchanged — a one-argument call still folds write + edit", () => {
+    // The 13 tests above pin the default only INDIRECTLY; this one states it
+    // directly, so the pin names itself against a future defaulted parameter.
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "write", 1),
+      tool("t2", "edit", 2),
+    ]);
+    expect(units).toHaveLength(1);
+    expect(units[0].kind).toBe("changes-group");
+  });
+});
