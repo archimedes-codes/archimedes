@@ -79,10 +79,12 @@ impl EventSink for StageSink {
 /// `target/debug`, the same shape `archive.rs` and `board.rs` use.
 ///
 /// `AGENTS.md`: **`cargo test --lib` does not rebuild `fake_worker`**, so run
-/// `cargo build --all-targets` first or this spawns a stale fixture. The test
-/// below asserts an ABSENCE, so a stale binary that silently lost the
-/// `Inbound::Compact` arm would report green having observed nothing — which is
-/// why its premise is proven by a LIVE control move (below) rather than assumed.
+/// `cargo build --all-targets` first or this spawns a stale fixture. The one
+/// read this test makes of the fixture is its `worker spawn:` announcement in
+/// `supervisor.log`; the compaction frame itself is an UNPINNED GAP at this
+/// layer, recorded in
+/// `stages.rs::a_relocation_into_a_compact_column_owes_no_compaction`'s doc
+/// comment.
 struct StageFixtureFactory;
 
 impl WorkerFactory for StageFixtureFactory {
@@ -101,10 +103,14 @@ fn fixture_path() -> PathBuf {
 /// A real `SessionManager` + `WorkerManager` pair over the same `Db`, built
 /// through public API only — a copy of `archive.rs::build_managers`.
 ///
-/// `attach_worker_manager` is load-bearing HERE more than anywhere else this
-/// shape is copied: `compact_session` reads the manager FIRST and answers
-/// `Ok(false)` for a Session that is not live, so an un-attached or non-live
-/// manager makes the marker assertion vacuous instead of false.
+/// `attach_worker_manager` is load-bearing HERE for the fixture's premise: the
+/// test asserts `wm.test_is_attached(&subject.session_id)` right after
+/// `start_session`, so a real Worker is attached to the SUBJECT's Session — one
+/// a real boost would reach. What the test observes is the `worker spawn:`
+/// witness, the cards' new stage, and the unchanged DB fingerprint; the
+/// compaction frame is an UNPINNED GAP, recorded in
+/// `stages.rs::a_relocation_into_a_compact_column_owes_no_compaction`'s doc
+/// comment.
 fn build_managers(dir: &Path, db: Arc<Db>) -> (Arc<SessionManager>, Arc<WorkerManager>) {
     let sink: Arc<dyn EventSink> = Arc::new(StageSink);
     let mut manager = SessionManager::new(dir.to_path_buf());
