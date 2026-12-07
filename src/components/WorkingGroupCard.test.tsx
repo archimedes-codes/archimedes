@@ -165,4 +165,55 @@ describe("WorkingGroupCard", () => {
     expect(container.querySelector(".border-l")).not.toBeNull();
     expect(screen.getByText("pnpm test")).toBeTruthy();
   });
+
+  it("preserves original start time across sequential pending -> settled -> pending -> settled transitions", () => {
+    stubMatchMedia();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    try {
+      const { rerender } = render(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "bash", 2, "pending", { command: "pnpm test" }),
+          ]}
+        />,
+      );
+
+      vi.advanceTimersByTime(3000);
+      rerender(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "bash", 2, "completed", { command: "pnpm test" }),
+          ]}
+        />,
+      );
+      expect(screen.getByText("3 seconds")).toBeTruthy();
+
+      rerender(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "bash", 2, "completed", { command: "pnpm test" }),
+            tool("t3", "read", 3, "pending", { path: "/a/b.ts" }),
+          ]}
+        />,
+      );
+
+      vi.advanceTimersByTime(2000);
+      rerender(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "bash", 2, "completed", { command: "pnpm test" }),
+            tool("t3", "read", 3, "completed", { path: "/a/b.ts" }),
+          ]}
+        />,
+      );
+      expect(screen.getByText("5 seconds")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

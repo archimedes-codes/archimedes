@@ -1610,12 +1610,15 @@ describe("the scanner actually reads the tree", () => {
     // `sendPrompt` through it, and the race and turn-settle assertions need to park
     // those calls on a deferred. It spreads `vi.importActual` too, so the spread half
     // moves with it.
-    expect(mockers).toHaveLength(104);
+    // And 104 → 105 (spread 102 → 103) for PR #256: `src/store/scratchpad.test.ts`,
+    // which mocks the barrel with `vi.importActual` to test overlapping per-Space
+    // starts and image-bearing sends directly through `useScratchpad`.
+    expect(mockers).toHaveLength(105);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(102);
+    ).toBe(103);
   });
 });
 

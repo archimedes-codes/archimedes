@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactElement } from "react";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
+import { cn } from "../lib/utils";
 
 const FRAME_INTERVAL_MS = 1000 / 24;
 const STATIC_TIME_SEC = 4.2;
@@ -263,7 +264,10 @@ export default function AsciiPlasma({
     <div
       ref={wrapperRef}
       data-testid="ascii-plasma"
-      className="pointer-events-none absolute inset-0 overflow-hidden"
+      className={cn(
+        "pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-500",
+        paused ? "opacity-15" : "opacity-100",
+      )}
       aria-hidden="true"
     >
       <canvas ref={canvasRef} className="block h-full w-full" aria-hidden="true" />

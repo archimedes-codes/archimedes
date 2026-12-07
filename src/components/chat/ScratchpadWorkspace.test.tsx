@@ -10,6 +10,8 @@ const mockClear = vi.fn();
 const mockPromote = vi.fn();
 const mockSendPrompt = vi.fn();
 const mockCancel = vi.fn();
+const mockCompact = vi.fn();
+const mockListSkills = vi.fn();
 
 vi.mock("../../lib/tauri", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/tauri")>();
@@ -20,6 +22,8 @@ vi.mock("../../lib/tauri", async (importOriginal) => {
     scratchpadPromoteSession: (...args: unknown[]) => mockPromote(...args),
     sendPrompt: (...args: unknown[]) => mockSendPrompt(...args),
     cancelSession: (...args: unknown[]) => mockCancel(...args),
+    compactSession: (...args: unknown[]) => mockCompact(...args),
+    listSkills: (...args: unknown[]) => mockListSkills(...args),
   };
 });
 
@@ -39,6 +43,9 @@ describe("ScratchpadWorkspace", () => {
     mockPromote.mockReset();
     mockSendPrompt.mockReset();
     mockCancel.mockReset();
+    mockCompact.mockReset();
+    mockListSkills.mockReset();
+    mockListSkills.mockResolvedValue([]);
     useSessions.setState({ activeSpacePath: "/tmp/my-space" });
   });
 
@@ -111,5 +118,88 @@ describe("ScratchpadWorkspace", () => {
 
     expect(useScratchpad.getState().sessionsBySpace["/tmp/my-space"]).toBeUndefined();
     expect(useSessions.getState().messages["sp-1"]).toBeUndefined();
+  });
+
+  it("intercepts /compact and calls compactSession without calling sendPrompt", async () => {
+    mockCompact.mockResolvedValue(true);
+    useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
+
+    render(<ScratchpadWorkspace />);
+
+    const composer = screen.getByLabelText("Scratchpad message");
+    fireEvent.change(composer, { target: { value: "/compact keep decisions" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockCompact).toHaveBeenCalledWith("sp-1", "keep decisions");
+    });
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("expands $skill mentions before calling sendPrompt", async () => {
+    mockStart.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+    mockListSkills.mockResolvedValue([
+      {
+        name: "review",
+        description: "Review changes",
+        path: "/tmp/my-space/.agents/skills/review/SKILL.md",
+        source: "space",
+      },
+    ]);
+
+    render(<ScratchpadWorkspace />);
+    await waitFor(() => {
+      expect(mockListSkills).toHaveBeenCalledWith("/tmp/my-space");
+    });
+
+    const composer = screen.getByLabelText("Scratchpad message");
+    fireEvent.change(composer, { target: { value: "please run $review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const sentText = mockSendPrompt.mock.calls[0][1] as string;
+    expect(sentText).toContain('<skill name="review"');
+  });
+
+  it("sends pasted image attachments via sendPrompt", async () => {
+    mockStart.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ScratchpadWorkspace />);
+
+    const composer = screen.getByLabelText("Scratchpad message");
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "clip.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(composer, {
+      clipboardData: {
+        files: [file],
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+        types: ["Files"],
+        getData: () => "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const [, , images] = mockSendPrompt.mock.calls[0];
+    expect(images).toEqual([
+      expect.objectContaining({
+        name: "clip.png",
+        mimeType: "image/png",
+        data: expect.any(String),
+      }),
+    ]);
   });
 });

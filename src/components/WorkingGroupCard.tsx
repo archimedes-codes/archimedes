@@ -84,25 +84,26 @@ export default function WorkingGroupCard({
   const [open, setOpen] = useState(false);
   const anyPending = messages.some((m) => m.status === "pending");
   const anyFailed = messages.some((m) => m.status === "failed");
-  const startTimeRef = useRef<number | null>(anyPending ? Date.now() : null);
+  const firstStartTimeRef = useRef<number | null>(
+    anyPending ? Date.now() : null,
+  );
   const [liveDurationSec, setLiveDurationSec] = useState<number | undefined>(
     undefined,
   );
 
   useEffect(() => {
     if (anyPending) {
-      if (startTimeRef.current === null) {
-        startTimeRef.current = Date.now();
+      if (firstStartTimeRef.current === null) {
+        firstStartTimeRef.current = Date.now();
       }
       return;
     }
-    if (startTimeRef.current !== null) {
+    if (firstStartTimeRef.current !== null) {
       const elapsedSec = Math.max(
         1,
-        Math.round((Date.now() - startTimeRef.current) / 1000),
+        Math.round((Date.now() - firstStartTimeRef.current) / 1000),
       );
       setLiveDurationSec(elapsedSec);
-      startTimeRef.current = null;
     }
   }, [anyPending]);
 

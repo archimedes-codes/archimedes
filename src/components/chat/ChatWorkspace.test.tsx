@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 // The barrel is mocked by PATH and spreads `vi.importActual` (the documented
 // shape `src/lib/tauriBarrel.test.ts` enforces). This file mounts the real
@@ -29,6 +29,8 @@ vi.mock("../../lib/tauri", async () => {
     // The rewind IPC (Resend / Edit). Mocked so a rewind here never reaches a real
     // `invoke`; the race tests park it on a deferred to control when it settles.
     rewindSession: vi.fn(),
+    compactSession: vi.fn(),
+    listSkills: vi.fn(),
   };
 });
 
@@ -89,6 +91,7 @@ describe("ChatWorkspace", () => {
     vi.clearAllMocks();
     resetStores();
     mockList.mockResolvedValue([]);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
     // `vi.clearAllMocks()` clears the implementation too, and the Stop handler
     // chains `.catch` on the returned promise — a bare `vi.fn()` returns
     // `undefined` there and the click would throw.
@@ -544,6 +547,7 @@ describe("ChatWorkspace — the rewind race (Greptile #255 P1: wrong chat)", () 
     resetStores();
     mockList.mockResolvedValue([]);
     mockCancelSession.mockResolvedValue(undefined);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -605,6 +609,7 @@ describe("ChatWorkspace — sending overlaps the rewind (Greptile #255 P1)", () 
     resetStores();
     mockList.mockResolvedValue([]);
     mockCancelSession.mockResolvedValue(undefined);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -638,5 +643,114 @@ describe("ChatWorkspace — sending overlaps the rewind (Greptile #255 P1)", () 
       resolve();
       await new Promise((r) => setTimeout(r, 0));
     });
+  });
+});
+
+describe("ChatWorkspace — composer parity (/compact, mentions, images)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    mockList.mockResolvedValue([]);
+    mockCancelSession.mockResolvedValue(undefined);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("intercepts /compact and calls compactSession instead of sendPrompt", async () => {
+    vi.mocked(tauri.compactSession).mockResolvedValue(true);
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace" });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "/compact focus on API" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    await flushMicrotasks();
+
+    expect(tauri.compactSession).toHaveBeenCalledWith("chat_1", "focus on API");
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("expands $skill mentions before calling sendPrompt", async () => {
+    vi.mocked(tauri.listSkills).mockResolvedValue([
+      {
+        name: "review",
+        description: "Review changes",
+        path: "/app-data/chat-workspace/.agents/skills/review/SKILL.md",
+        dir: "/app-data/chat-workspace/.agents/skills/review",
+        scope: "space",
+        body: "Review carefully.",
+        disableModelInvocation: false,
+        shadowed: [],
+      },
+    ]);
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-skills" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await waitFor(() => {
+      expect(tauri.listSkills).toHaveBeenCalledWith(
+        "/app-data/chat-workspace-skills",
+      );
+    });
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "run $review please" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const sentText = mockSendPrompt.mock.calls[0][1] as string;
+    expect(sentText).toContain('<skill name="review"');
+  });
+
+  it("sends pasted image attachments via sendPrompt", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-images" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [file],
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+        types: ["Files"],
+        getData: () => "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const [, , images] = mockSendPrompt.mock.calls[0];
+    expect(images).toEqual([
+      expect.objectContaining({
+        name: "shot.png",
+        mimeType: "image/png",
+        data: expect.any(String),
+      }),
+    ]);
   });
 });

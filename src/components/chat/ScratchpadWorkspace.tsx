@@ -11,13 +11,22 @@ import {
   stackedAskRequests,
   turnDiffs as deriveTurnDiffs,
 } from "../../lib/chatSessionDerivations";
+import {
+  draftIsMarkerOnly,
+  readAttachmentAsBase64,
+  type ImageRef,
+} from "../../lib/chatAttachments";
+import { parseComposerCommand } from "../../lib/composerCommands";
+import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import type { Message } from "../../lib/sessionTypes";
 import { dirPartOfOutsideQuery, isOutsideSpaceQuery } from "../../lib/skills";
+import { compactSession, getBoard } from "../../lib/tauri";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { useChatAttachments } from "../../hooks/useChatAttachments";
 import { useChildGates } from "../../hooks/useChildGates";
 import {
+  flattenBoard,
   useCompletionDir,
   useMentionCatalogs,
 } from "../../hooks/useMentionCatalogs";
@@ -32,7 +41,9 @@ import { usePermissions } from "../../store/permissions";
 import { useScratchpad } from "../../store/scratchpad";
 import { useSessions } from "../../store/sessions";
 import { useSettings } from "../../store/settings";
+import { useTasks } from "../../store/tasks";
 import { IpcErrorLine } from "../IpcErrorLine";
+import { MutedCaption } from "../MutedCaption";
 import SidePane from "../SidePane";
 import { SpaceCwdProvider } from "../SpaceCwd";
 import { Button } from "../ui/button";
@@ -61,7 +72,9 @@ export default function ScratchpadWorkspace({
   const scratchpadSession = useScratchpad((s) =>
     activeSpacePath ? s.sessionsBySpace[activeSpacePath] : undefined,
   );
-  const startingSpace = useScratchpad((s) => s.startingSpace);
+  const isStarting = useScratchpad((s) =>
+    Boolean(activeSpacePath && s.startingBySpace[activeSpacePath]),
+  );
   const promoting = useScratchpad((s) => s.promoting);
   const clearing = useScratchpad((s) => s.clearing);
   const error = useScratchpad((s) => s.error);
@@ -71,7 +84,6 @@ export default function ScratchpadWorkspace({
   const promoteSpace = useScratchpad((s) => s.promoteSpace);
 
   const sessionId = scratchpadSession?.sessionId ?? null;
-  const isStarting = Boolean(activeSpacePath && startingSpace === activeSpacePath);
 
   const liveMessages = useSessions((s) =>
     sessionId ? s.messages[sessionId] : undefined,
@@ -128,10 +140,12 @@ export default function ScratchpadWorkspace({
 
   const {
     attachments,
+    attachmentsRef,
     handlePaste,
     handleDrop,
     handleAttachClick,
     removeAttachment,
+    clearAll,
   } = useChatAttachments({
     setDraft,
     setError: setAttachmentError,
@@ -192,12 +206,100 @@ export default function ScratchpadWorkspace({
 
   const handleSubmit = useCallback(async () => {
     if (!activeSpacePath || !composerEnabled || composerLocked) return;
-    const text = draft.trim();
-    if (!text) return;
+    const trimmed = draft.trim();
+    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
+
+    const command = parseComposerCommand(trimmed);
+    if (command) {
+      setDraft("");
+      setPicker(null);
+      if (command.name === "compact" && sessionId) {
+        const live = await compactSession(sessionId, command.args || null);
+        if (!live) {
+          useSessions
+            .getState()
+            .addSystemLine(
+              sessionId,
+              "Nothing to compact — this session is not open.",
+            );
+        }
+      }
+      return;
+    }
+
+    let images: ImageRef[] | undefined;
+    if (hasImages) {
+      try {
+        const read = await Promise.all(
+          attachments.map(async (att) => ({
+            id: att.id,
+            name: att.filename,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+            data: await readAttachmentAsBase64(att),
+          })),
+        );
+        const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
+        const reconciled = read.filter((i) => liveIds.has(i.id));
+        if (reconciled.length === 0) {
+          if (!trimmed || draftIsMarkerOnly(trimmed)) return;
+        } else {
+          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
+            name,
+            mimeType,
+            sizeBytes,
+            data,
+          }));
+        }
+      } catch {
+        setAttachmentError("Failed to read an attached image");
+        return;
+      }
+    }
+
+    const expanded = await expandDraftMentions({
+      rawText: trimmed,
+      skills,
+      agents,
+      tasks,
+      catalogIsCold: () =>
+        useTasks.getState().boardsBySpace[activeSpacePath] === undefined,
+      ensureTaskCatalog: async () => {
+        if (useTasks.getState().boardsBySpace[activeSpacePath] !== undefined) {
+          return null;
+        }
+        try {
+          return flattenBoard(await getBoard(activeSpacePath));
+        } catch {
+          return null;
+        }
+      },
+    });
+
+    setAttachmentError(null);
     setDraft("");
     setPicker(null);
-    await sendPrompt(activeSpacePath, text);
-  }, [activeSpacePath, composerEnabled, composerLocked, draft, sendPrompt]);
+    if (images && images.length > 0) {
+      clearAll();
+      await sendPrompt(activeSpacePath, expanded, images);
+    } else {
+      await sendPrompt(activeSpacePath, expanded);
+    }
+  }, [
+    activeSpacePath,
+    agents,
+    attachments,
+    attachmentsRef,
+    clearAll,
+    composerEnabled,
+    composerLocked,
+    draft,
+    hasImages,
+    sendPrompt,
+    sessionId,
+    skills,
+    tasks,
+  ]);
 
   const handlePromote = useCallback(async () => {
     if (!activeSpacePath || !canPromote) return;
@@ -232,9 +334,9 @@ export default function ScratchpadWorkspace({
               <h1 className="text-ui-base font-medium text-foreground">
                 Scratchpad
               </h1>
-              <span className="truncate text-ui-xs text-foreground-subtlest">
+              <MutedCaption className="truncate">
                 Incognito · not saved unless promoted
-              </span>
+              </MutedCaption>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <Button

@@ -8,16 +8,40 @@
 //! coding session.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::agent::harness::{build_main_prompt, tool_specs, PromptContext};
+use crate::agent::host_tools::host_tool_specs;
+use crate::config::load_settings;
 
 use super::overrides::SessionStartOverrides;
 use super::{EventSink, SessionError, SessionInfo, SessionManager};
 
-/// Builds the system prompt for an ephemeral per-Space Scratchpad session.
-pub(crate) fn build_scratchpad_system_prompt(space_path: &str) -> String {
-    let mut prompt = String::from(
-        "You are in a Scratchpad — an ephemeral, incognito session inside this Space.\n\
+/// Builds the full system prompt for an ephemeral per-Space Scratchpad session
+/// by constructing the standard main prompt (`<tools>`, `<rules>`, project
+/// `AGENTS.md`/`CLAUDE.md`, and discovered `<skills>`) and appending the
+/// Scratchpad guidance section.
+pub(crate) fn build_scratchpad_system_prompt(cwd: &Path, enabled_tools: &[String]) -> String {
+    let agent_dir = crate::skills::home_dir()
+        .map(|h| h.join(".pi/agent"))
+        .unwrap_or_default();
+    let skills = crate::skills::discover_skills(Some(cwd));
+    let mut specs = tool_specs();
+    specs.extend(host_tool_specs());
+    if !enabled_tools.is_empty() {
+        specs.retain(|spec| enabled_tools.iter().any(|name| name == &spec.name));
+    }
+    let mut prompt = build_main_prompt(&PromptContext {
+        cwd,
+        agent_dir: &agent_dir,
+        tools: &specs,
+        skills: &skills,
+    });
+    let _ = write!(
+        prompt,
+        "\n\n<scratchpad>\n\
+         You are in a Scratchpad — an ephemeral, incognito session inside this Space.\n\
          \n\
          Important context:\n\
          - This conversation is NOT saved to session history and will be discarded when cleared \
@@ -27,9 +51,12 @@ pub(crate) fn build_scratchpad_system_prompt(space_path: &str) -> String {
          - If the user asks for substantial file writes, code edits, or multi-step implementation \
          work, briefly ask whether they would like to promote this Scratchpad to a regular \
          Session (using the \"Save as Session\" button) or create a Task card instead, unless \
-         they explicitly want to proceed right here in the Scratchpad.\n",
+         they explicitly want to proceed right here in the Scratchpad.\n\
+         \n\
+         Active Space path: {}\n\
+         </scratchpad>",
+        cwd.display()
     );
-    let _ = writeln!(prompt, "\nActive Space path: {space_path}");
     prompt
 }
 
@@ -47,7 +74,8 @@ impl SessionManager {
         let db = self.driver.db.clone().ok_or_else(|| {
             SessionError::Io("Scratchpad requires an attached database".to_string())
         })?;
-        let prompt = build_scratchpad_system_prompt(&cwd_str);
+        let settings = load_settings(&self.config_dir);
+        let prompt = build_scratchpad_system_prompt(&cwd, &settings.enabled_tools);
         let overrides = SessionStartOverrides {
             system_prompt: Some(prompt),
             skip_upsert_space: true,
@@ -119,11 +147,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scratchpad_system_prompt_steers_write_work_to_session_or_task() {
-        let prompt = build_scratchpad_system_prompt("/tmp/my-space");
+    fn scratchpad_system_prompt_preserves_main_prompt_project_instructions_and_appends_guidance() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("AGENTS.md"),
+            "SCRATCHPAD_TEST_PROJECT_RULE_42: always run tests.",
+        )
+        .expect("write AGENTS.md");
+
+        let prompt = build_scratchpad_system_prompt(tmp.path(), &[]);
+        assert!(prompt.contains("<tools>"), "missing main prompt <tools>");
+        assert!(prompt.contains("<rules>"), "missing main prompt <rules>");
+        assert!(
+            prompt.contains("SCRATCHPAD_TEST_PROJECT_RULE_42: always run tests."),
+            "missing project AGENTS.md instructions"
+        );
+        assert!(prompt.contains("<scratchpad>"));
         assert!(prompt.contains("Scratchpad"));
         assert!(prompt.contains("Save as Session"));
         assert!(prompt.contains("Task"));
-        assert!(prompt.contains("/tmp/my-space"));
+        assert!(prompt.contains(&tmp.path().display().to_string()));
+    }
+
+    #[test]
+    fn scratchpad_system_prompt_respects_enabled_tools_filter() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prompt = build_scratchpad_system_prompt(tmp.path(), &["read".to_string()]);
+        assert!(prompt.contains("- read:"));
+        assert!(!prompt.contains("- bash:"));
     }
 }

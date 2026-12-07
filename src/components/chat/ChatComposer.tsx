@@ -1,5 +1,13 @@
 import { useRef, useState, type RefObject } from "react";
+import {
+  draftIsMarkerOnly,
+  readAttachmentAsBase64,
+  type ImageRef,
+} from "../../lib/chatAttachments";
+import { parseComposerCommand } from "../../lib/composerCommands";
+import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import { dirPartOfOutsideQuery, isOutsideSpaceQuery } from "../../lib/skills";
+import { compactSession } from "../../lib/tauri";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { useChatAttachments } from "../../hooks/useChatAttachments";
 import {
@@ -71,10 +79,12 @@ export default function ChatComposer({
 
   const {
     attachments,
+    attachmentsRef,
     handlePaste,
     handleDrop,
     handleAttachClick,
     removeAttachment,
+    clearAll,
   } = useChatAttachments({
     setDraft,
     setError: setAttachmentError,
@@ -112,11 +122,77 @@ export default function ChatComposer({
     });
 
   const submit = async () => {
+    if (inTurn || isLoading || rewinding) return;
     const trimmed = draft.trim();
-    if (!trimmed || inTurn || isLoading || rewinding) return;
+    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
+
+    const command = parseComposerCommand(trimmed);
+    if (command) {
+      setDraft("");
+      setPicker(null);
+      if (command.name === "compact" && activeSessionId) {
+        const live = await compactSession(
+          activeSessionId,
+          command.args || null,
+        );
+        if (!live) {
+          useSessions
+            .getState()
+            .addSystemLine(
+              activeSessionId,
+              "Nothing to compact — this session is not open.",
+            );
+        }
+      }
+      return;
+    }
+
+    let images: ImageRef[] | undefined;
+    if (hasImages) {
+      try {
+        const read = await Promise.all(
+          attachments.map(async (att) => ({
+            id: att.id,
+            name: att.filename,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+            data: await readAttachmentAsBase64(att),
+          })),
+        );
+        const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
+        const reconciled = read.filter((i) => liveIds.has(i.id));
+        if (reconciled.length === 0) {
+          if (!trimmed || draftIsMarkerOnly(trimmed)) return;
+        } else {
+          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
+            name,
+            mimeType,
+            sizeBytes,
+            data,
+          }));
+        }
+      } catch {
+        setAttachmentError("Failed to read an attached image");
+        return;
+      }
+    }
+
+    const expanded = await expandDraftMentions({
+      rawText: trimmed,
+      skills,
+      agents,
+      tasks,
+    });
+
+    setAttachmentError(null);
     setDraft("");
     setPicker(null);
-    await sendPrompt(trimmed);
+    if (images && images.length > 0) {
+      clearAll();
+      await sendPrompt(expanded, images);
+    } else {
+      await sendPrompt(expanded);
+    }
   };
 
   return (

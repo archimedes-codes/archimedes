@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ImageRef } from "../lib/chatAttachments";
 import { describeIpcError } from "../lib/ipcError";
 import type { Message } from "../lib/sessionTypes";
 import {
@@ -116,7 +117,7 @@ export interface ChatState {
    *  `attachedSessionIds`: leaving a chat does not close its Worker, and a later
    *  click back into it must still be refused. */
   clearActiveSession: () => void;
-  sendPrompt: (text: string) => Promise<void>;
+  sendPrompt: (text: string, images?: ImageRef[]) => Promise<void>;
   /** Interrupt the ACTIVE chat's in-flight turn (`cancel_session`).
    *
    *  The Chat surface has no Escape handler — that key belongs to `ChatStream`,
@@ -591,9 +592,10 @@ export const useChat = create<ChatState>((set, get) => {
       }
     },
 
-    sendPrompt: async (text) => {
+    sendPrompt: async (text, images) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
+      const hasImages = Boolean(images && images.length > 0);
+      if (!trimmed && !hasImages) return;
       setError(null);
 
       // The first prompt is what mints the session: a person who has never
@@ -606,14 +608,22 @@ export const useChat = create<ChatState>((set, get) => {
       }
 
       const sessions = useSessions.getState();
-      sessions.addUserMessage(sessionId, trimmed);
+      const imageRefs = hasImages ? images : undefined;
+      if (imageRefs) {
+        sessions.addUserMessage(sessionId, trimmed, imageRefs);
+      } else {
+        sessions.addUserMessage(sessionId, trimmed);
+      }
       sessions.beginTurn(sessionId);
 
       // Unawaited: Rust `send_prompt` resolves only when the turn settles, and
       // does not echo a `user_message_chunk` back to the frontend. Awaiting it
       // here is the bug — the composer would stay locked for the whole turn and
       // the user's own line would arrive late.
-      void sendPrompt(sessionId, trimmed)
+      const call = imageRefs
+        ? sendPrompt(sessionId, trimmed, imageRefs)
+        : sendPrompt(sessionId, trimmed);
+      void call
         .then((stopReason) => {
           useSessions.getState().turnCompleted(sessionId, stopReason);
           // REFRESH THE RAIL, and why this is a re-read rather than an event

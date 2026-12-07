@@ -677,6 +677,10 @@ function App() {
   }, [returnToWorkspaceNonce]);
 
   const spaceCwd = useActiveSpaceCwd();
+  const selectMode = (next: "spaces" | "mail" | "chat") => {
+    setMode(next);
+    if (view === "settings") setView("workspace");
+  };
 
   return (
     <div
@@ -927,25 +931,10 @@ function App() {
             unreadMailCount={unreadMailCount}
             spacesWorking={spacesWorking}
             chatWorking={chatWorking}
-            onSelectSpaces={() => {
-              setMode("spaces");
-              if (view === "settings") setView("workspace");
-            }}
-            onSelectMail={() => {
-              setMode("mail");
-              if (view === "settings") setView("workspace");
-            }}
-            onSelectChat={() => {
-              setMode("chat");
-              // THE SAME TWO-LINE SHAPE as the two callbacks above, and it fixes a dead
-              // click. The content ternary tests `view === "settings"` FIRST, so the
-              // `SettingsPage` arm SHADOWS the `mode === "chat"` arm (just as it shadows
-              // `mode === "mail"`): with Settings open, `setMode("chat")` alone moves the
-              // mode and leaves SettingsPage on screen, so the segment reads as doing
-              // nothing. Leaving Settings is therefore the callback's job, exactly as it
-              // is for Spaces and Mail. `App.chat.test.tsx` pins both directions.
-              if (view === "settings") setView("workspace");
-            }}
+            onSelectSpaces={() => selectMode("spaces")}
+            onSelectMail={() => selectMode("mail")}
+            // Leaving Settings is the callback's job (SettingsPage shadows mode arms).
+            onSelectChat={() => selectMode("chat")}
             onToggleSettings={() =>
               setView((current) =>
                 current === "settings" ? "workspace" : "settings",
@@ -1040,9 +1029,7 @@ function App() {
               onOpenWorkflows={() => setView("workflows")}
             />
           ) : view === "scratchpad" ? (
-            <ScratchpadWorkspace
-              onPromotedToSession={() => setView("workspace")}
-            />
+            <ScratchpadWorkspace onPromotedToSession={() => setView("workspace")} />
           ) : view === "workflows" ? (
             // The **Workflows** canvas — the graph the same per-Space column set
             // forms — in place of the chat column AND the Side pane, exactly as the
