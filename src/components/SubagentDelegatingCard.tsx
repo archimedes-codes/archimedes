@@ -405,7 +405,7 @@ export default function SubagentDelegatingCard({
 }) {
   const entries = useSubagents((s) => s.entries);
   const select = useSubagentSelection((s) => s.select);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const { targetTasks, targetSessionIds, inputItems, progressList, resultsList } =

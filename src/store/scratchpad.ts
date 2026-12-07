@@ -5,6 +5,7 @@ import {
   scratchpadPromoteSession,
   scratchpadStartSession,
   sendPrompt as ipcSendPrompt,
+  setSessionConfigOption,
   type SessionInfo,
 } from "../lib/tauri";
 import type { ImageRef } from "../lib/chatAttachments";
@@ -27,6 +28,12 @@ export interface ScratchpadStore {
     spacePath: string,
     text: string,
     images?: ImageRef[],
+  ) => Promise<void>;
+  /** Update a session config option (e.g. model / thinking level) for `spacePath`, starting a session lazily if absent. */
+  setConfigOption: (
+    spacePath: string,
+    optionId: string,
+    value: string,
   ) => Promise<void>;
   /** Interrupt the active Scratchpad turn for `spacePath`. */
   cancelTurn: (spacePath: string) => Promise<void>;
@@ -120,6 +127,27 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
           useSessions.getState().turnCompleted(sessionId, "error");
           set({ error: describeIpcError(err) });
         });
+    },
+
+    setConfigOption: async (spacePath, optionId, value) => {
+      const info = await get().ensureSession(spacePath);
+      if (!info) return;
+      const options = await setSessionConfigOption(
+        info.sessionId,
+        optionId,
+        value,
+      );
+      set((state) => {
+        const current = state.sessionsBySpace[spacePath];
+        if (!current || current.sessionId !== info.sessionId) return {};
+        return {
+          sessionsBySpace: {
+            ...state.sessionsBySpace,
+            [spacePath]: { ...current, configOptions: options },
+          },
+        };
+      });
+      useSessions.getState().applyConfigOptions(info.sessionId, options);
     },
 
     cancelTurn: async (spacePath) => {

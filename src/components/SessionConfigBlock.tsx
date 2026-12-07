@@ -71,7 +71,7 @@ import {
   TooltipTrigger,
 } from "./ui/tooltip";
 import { useSessions } from "../store/sessions";
-import { setSessionConfigOption } from "../lib/tauri";
+import { setSessionConfigOption, type SessionConfigOption } from "../lib/tauri";
 import {
   contextPercentOf,
   contextRampFor,
@@ -140,6 +140,8 @@ import {
  */
 export default function SessionConfigBlock({
   sessionId,
+  configOptionsOverride,
+  onSetConfigOption,
 }: {
   /** Which **Session** these lines read AND write.
    *
@@ -177,6 +179,12 @@ export default function SessionConfigBlock({
    *  and WRITE — because a picker that reads the right Session but writes the
    *  wrong one is the half that loses data. */
   sessionId?: string | null;
+  /** Optional config options for sessions kept outside `useSessions`'s three lists
+   *  (e.g. Scratchpad and Chat mode). */
+  configOptionsOverride?: SessionConfigOption[] | null;
+  /** Optional config setter for surfaces that own their own session lifecycle
+   *  (e.g. lazily starting a Scratchpad or Chat session on model selection). */
+  onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
 }) {
   // The one id every line below keys off. Declared BEFORE the selectors that
   // read it, and the hook is called UNCONDITIONALLY: `sessionId ??
@@ -191,9 +199,13 @@ export default function SessionConfigBlock({
   // returns the stored array (or `null`), `contextUsageOf` a stored object (or
   // `undefined`) — never a fresh literal. Both are `null`-safe, so a pre-send
   // modal with no Session and no override gets the no-config render.
-  const configOptions = useSessions((s) =>
+  const storeConfigOptions = useSessions((s) =>
     sessionConfigOptionsOf(s, targetId),
   );
+  const configOptions =
+    configOptionsOverride !== undefined
+      ? configOptionsOverride
+      : storeConfigOptions;
   const contextUsage = useSessions((s) =>
     contextUsageOf(s, targetId),
   );
@@ -214,11 +226,15 @@ export default function SessionConfigBlock({
   // Session it names, never the workspace's selection.
   const onSet = useCallback(
     async (optionId: string, value: string) => {
+      if (onSetConfigOption) {
+        await onSetConfigOption(optionId, value);
+        return;
+      }
       if (!targetId) return;
       const options = await setSessionConfigOption(targetId, optionId, value);
       applyConfigOptions(targetId, options);
     },
-    [targetId, applyConfigOptions],
+    [onSetConfigOption, targetId, applyConfigOptions],
   );
 
   const contextPercent = contextPercentOf(contextUsage);
@@ -279,11 +295,56 @@ export default function SessionConfigBlock({
       })),
     [catalogModels, configuredProviderIds],
   );
+  const effectiveModelOption = useMemo<SessionConfigOption | null>(() => {
+    if (modelOption) return modelOption;
+    if (!onSetConfigOption || catalogItems.length === 0) return null;
+    return {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: settings?.defaultModel ?? catalogItems[0]?.value ?? "",
+      options: [],
+    };
+  }, [modelOption, onSetConfigOption, catalogItems, settings?.defaultModel]);
   const thinkingOption = findConfigOption(
     configOptions,
     "thought_level",
     "thought_level",
   );
+  const effectiveThinkingOption = useMemo<SessionConfigOption | undefined>(() => {
+    if (thinkingOption) return thinkingOption;
+    if (!onSetConfigOption || !effectiveModelOption) return undefined;
+    const modelValue =
+      typeof effectiveModelOption.currentValue === "string"
+        ? effectiveModelOption.currentValue
+        : "";
+    const matched = catalogModels.find(
+      (m) => `${m.provider}/${m.id}` === modelValue,
+    );
+    const levels = matched?.thinkingLevels ?? [];
+    if (levels.length === 0) return undefined;
+    const preferred =
+      settings?.defaultThinkingLevels?.[modelValue] ??
+      settings?.defaultThinkingLevel;
+    const currentValue =
+      preferred && levels.includes(preferred) ? preferred : levels[0];
+    return {
+      id: "thought_level",
+      category: "thought_level",
+      name: "Thinking",
+      type: "select",
+      currentValue,
+      options: levels.map((l) => ({ value: l, name: l })),
+    };
+  }, [
+    thinkingOption,
+    onSetConfigOption,
+    effectiveModelOption,
+    catalogModels,
+    settings?.defaultThinkingLevels,
+    settings?.defaultThinkingLevel,
+  ]);
   // The token counts as TEXT (the number is what the bar shows; these are
   // what the assistive tech and the tooltip carry). `undefined` until the
   // first usage frame — the same gate as the label itself.
@@ -316,7 +377,7 @@ export default function SessionConfigBlock({
         <div className="min-w-0">
           <SessionConfigSelect
             kind="model"
-            option={modelOption ?? null}
+            option={effectiveModelOption}
             onSet={onSet}
             items={catalogItems}
             fullWidth
@@ -335,11 +396,11 @@ export default function SessionConfigBlock({
             `findConfigOption` returns `undefined` for every no-level state
             (option absent / empty options / no config options at all), so the
             same rule covers "we do not know the config" — one rule, no stub. */}
-        {thinkingOption && (
+        {effectiveThinkingOption && (
           <div className="min-w-0">
             <SessionConfigSelect
               kind="thinking"
-              option={thinkingOption}
+              option={effectiveThinkingOption}
               onSet={onSet}
               fullWidth
             />

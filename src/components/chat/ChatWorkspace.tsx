@@ -83,6 +83,8 @@ export default function ChatWorkspace() {
   const isLoadingHistory = useChat((s) => s.loading);
   const error = useChat((s) => s.error);
   const loadSessions = useChat((s) => s.loadSessions);
+  const activeConfigOptions = useChat((s) => s.activeConfigOptions);
+  const setChatConfigOption = useChat((s) => s.setConfigOption);
   const resumedHistory = useChat((s) =>
     activeSessionId ? s.resumedHistory[activeSessionId] : undefined,
   );
@@ -355,6 +357,8 @@ export default function ChatWorkspace() {
         sessionId={activeSessionId}
         storedTitleOverride={activeChatTitle}
         messagesOverride={messages}
+        configOptionsOverride={activeConfigOptions}
+        onSetConfigOption={setChatConfigOption}
       />
     </SpaceCwdProvider>
   );

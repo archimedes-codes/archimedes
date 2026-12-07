@@ -86,7 +86,12 @@ export const TranscriptUnitRow = memo(function TranscriptUnitRow({
     return wrap(<ChangesGroupCard messages={unit.messages} />);
   }
   if (unit.kind === "tool-group") {
-    return wrap(<WorkingGroupCard messages={unit.messages} />);
+    return wrap(
+      <WorkingGroupCard
+        messages={unit.messages}
+        isStreaming={inTurn && isLast}
+      />,
+    );
   }
 
   const message = unit.message;

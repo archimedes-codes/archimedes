@@ -9,7 +9,9 @@ import {
   chatStartSession,
   loadHistory,
   sendPrompt,
+  setSessionConfigOption,
   type ChatSessionRecord,
+  type SessionConfigOption,
   type SessionInfo,
 } from "../lib/tauri";
 import { rowToMessages } from "../lib/transcript/reducer";
@@ -97,6 +99,7 @@ export interface ChatState {
   workspaceDir: string | null;
   sessions: ChatSessionRecord[];
   resumedHistory: Record<string, Message[]>;
+  activeConfigOptions: SessionConfigOption[] | null;
   loading: boolean;
   error: string | null;
 
@@ -118,6 +121,8 @@ export interface ChatState {
    *  click back into it must still be refused. */
   clearActiveSession: () => void;
   sendPrompt: (text: string, images?: ImageRef[]) => Promise<void>;
+  /** Update a config option (e.g. model / thinking level) for the active Chat session, starting one lazily if none is active. */
+  setConfigOption: (optionId: string, value: string) => Promise<void>;
   /** Interrupt the ACTIVE chat's in-flight turn (`cancel_session`).
    *
    *  The Chat surface has no Escape handler — that key belongs to `ChatStream`,
@@ -211,6 +216,7 @@ export const useChat = create<ChatState>((set, get) => {
    *  always safe (the surface falls back to its no-session state) where a rollback
    *  that guesses a dead chat is the defect this set exists to remove. */
   const failedResumeIds = new Set<string>();
+  const configOptionsBySession = new Map<string, SessionConfigOption[]>();
 
   /** Take the tenant-wide loading lock for one resume and return its release.
    *
@@ -261,6 +267,10 @@ export const useChat = create<ChatState>((set, get) => {
    *  adding Chat ids to `useSessions`'s three session lists (ADR 0135). */
   const hydrateSessionInfo = (info: SessionInfo) => {
     if (info.configOptions) {
+      configOptionsBySession.set(info.sessionId, info.configOptions);
+      if (get().activeSessionId === info.sessionId) {
+        set({ activeConfigOptions: info.configOptions });
+      }
       useSessions.getState().applyConfigOptions(info.sessionId, info.configOptions);
     }
     if (info.contextUsage) {
@@ -282,6 +292,7 @@ export const useChat = create<ChatState>((set, get) => {
     workspaceDir: null,
     sessions: [],
     resumedHistory: {},
+    activeConfigOptions: null,
     loading: false,
     error: null,
 
@@ -465,7 +476,10 @@ export const useChat = create<ChatState>((set, get) => {
             // `liveGone && pageGone` asserts — so the alternative was showing the
             // PREVIOUS chat's messages while this one's loaded. `loading` locks the
             // composer for the duration.
-            set({ activeSessionId: sessionId });
+            set({
+              activeSessionId: sessionId,
+              activeConfigOptions: configOptionsBySession.get(sessionId) ?? null,
+            });
             const releaseReRead = acquireResume();
             try {
               const page = await loadHistory(sessionId);
@@ -492,7 +506,10 @@ export const useChat = create<ChatState>((set, get) => {
           // When the transcript IS still here we deliberately do not re-read it —
           // the merged view is already correct, and a re-read would replace a
           // longer live transcript with the older page.
-          set({ activeSessionId: sessionId });
+          set({
+            activeSessionId: sessionId,
+            activeConfigOptions: configOptionsBySession.get(sessionId) ?? null,
+          });
           return;
         }
         // STALLED: fall through and re-attach. `markAttached` is idempotent, so
@@ -506,7 +523,10 @@ export const useChat = create<ChatState>((set, get) => {
       // id after both would let whichever request RESOLVES LAST win the selection,
       // which is whichever Worker spawns faster — clicking A and then B could land
       // on A, and the next prompt would go to a chat nobody picked.
-      set({ activeSessionId: sessionId });
+      set({
+        activeSessionId: sessionId,
+        activeConfigOptions: configOptionsBySession.get(sessionId) ?? null,
+      });
       const releaseResume = acquireResume();
       try {
         const info = await chatResumeSession(sessionId);
@@ -655,6 +675,20 @@ export const useChat = create<ChatState>((set, get) => {
         });
     },
 
+    setConfigOption: async (optionId, value) => {
+      let sessionId = get().activeSessionId;
+      if (!sessionId) {
+        sessionId = await get().startSession();
+        if (!sessionId) return;
+      }
+      const options = await setSessionConfigOption(sessionId, optionId, value);
+      configOptionsBySession.set(sessionId, options);
+      if (get().activeSessionId === sessionId) {
+        set({ activeConfigOptions: options });
+      }
+      useSessions.getState().applyConfigOptions(sessionId, options);
+    },
+
     cancelTurn: async () => {
       // The id is read HERE, at click time, exactly the way
       // `store/sessions.ts`'s `stopSession` reads `inTurn` at click time: a value
@@ -681,7 +715,7 @@ export const useChat = create<ChatState>((set, get) => {
       // which is the only reason a resume that fails after this click cannot put
       // the dismissed chat back. `attachedSessionIds` is untouched on purpose.
       resumeToken += 1;
-      set({ activeSessionId: null });
+      set({ activeSessionId: null, activeConfigOptions: null });
     },
 
     clearError: () => setError(null),

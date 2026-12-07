@@ -1,15 +1,47 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRightIcon, WrenchIcon, XCircleIcon } from "lucide-react";
-import type { ToolCallMessage } from "../lib/toolGroups";
+import type { ToolCallMessage, WorkStepMessage } from "../lib/toolGroups";
 import { basenameOfPath } from "../lib/paths";
-import { fileSummaries, toolVerb } from "../lib/toolOutput";
+import { editChangeStat, fileSummaries, toolVerb } from "../lib/toolOutput";
 import { summarizeToolCallHeader } from "../lib/toolHeaderSummary";
+import DiffCount from "./DiffCount";
 import { QueuedSummaryContent } from "./QueuedSummaryContent";
+import {
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
+  resolveReasoningStreamingSummary,
+} from "./Reasoning";
 import { TRANSCRIPT_ROW } from "./lib/transcriptRow";
 import { cn } from "./lib/utils";
 import ToolCallCard from "./ToolCallCard";
 
 const SHELL_TOOLS = new Set(["bash", "powershell", "sudo_exec"]);
+const CHANGE_TOOLS = new Set(["write", "edit"]);
+
+function summarizeFileChanges(tools: ToolCallMessage[]): {
+  fileCount: number;
+  stat: { added: number; removed: number } | undefined;
+} {
+  const paths = new Set<string>();
+  let added = 0;
+  let removed = 0;
+  for (const m of tools) {
+    if (!CHANGE_TOOLS.has(m.title)) continue;
+    for (const f of fileSummaries(m.title, m.rawInput)) {
+      paths.add(f.path);
+    }
+    const s = editChangeStat(m.title, m.rawInput);
+    if (s) {
+      added += s.added;
+      removed += s.removed;
+    }
+  }
+  return {
+    fileCount: paths.size,
+    stat: added > 0 || removed > 0 ? { added, removed } : undefined,
+  };
+}
 
 function stepCountLabel(n: number): string {
   return `${n} step${n === 1 ? "" : "s"}`;
@@ -28,7 +60,7 @@ export function formatWorkDuration(seconds: number): string {
   return `${mins}m ${rem}s`;
 }
 
-function timestampSpanSeconds(messages: ToolCallMessage[]): number | undefined {
+function timestampSpanSeconds(messages: WorkStepMessage[]): number | undefined {
   if (messages.length < 2) return undefined;
   const firstAt = messages[0].at;
   const lastAt = messages[messages.length - 1].at;
@@ -78,12 +110,21 @@ function summarizeLatestStep(msg: ToolCallMessage): {
  */
 export default function WorkingGroupCard({
   messages,
+  isStreaming = false,
 }: {
-  messages: ToolCallMessage[];
+  messages: WorkStepMessage[];
+  isStreaming?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const anyPending = messages.some((m) => m.status === "pending");
-  const anyFailed = messages.some((m) => m.status === "failed");
+  const toolMessages = messages.filter(
+    (m): m is ToolCallMessage => m.kind === "tool-call",
+  );
+  const latest = messages[messages.length - 1];
+  const trailingThoughtStreaming =
+    isStreaming && latest?.kind === "agent-thought";
+  const anyPending =
+    toolMessages.some((m) => m.status === "pending") || trailingThoughtStreaming;
+  const anyFailed = toolMessages.some((m) => m.status === "failed");
   const firstStartTimeRef = useRef<number | null>(
     anyPending ? Date.now() : null,
   );
@@ -108,9 +149,23 @@ export default function WorkingGroupCard({
   }, [anyPending]);
 
   const durationSec = liveDurationSec ?? timestampSpanSeconds(messages);
-  const latest = messages[messages.length - 1];
+  const fileChanges = summarizeFileChanges(toolMessages);
   const latestStep =
-    anyPending && !open && latest ? summarizeLatestStep(latest) : null;
+    anyPending && !open && latest
+      ? latest.kind === "tool-call"
+        ? {
+            key: `tool-step:${latest.id}`,
+            ...summarizeLatestStep(latest),
+            refresh: `${latest.status}`,
+          }
+        : {
+            key: `thought-step:${latest.messageId}`,
+            verb: "Thinking",
+            detail: resolveReasoningStreamingSummary(latest.text)?.text,
+            isMono: false,
+            refresh: latest.text,
+          }
+      : null;
 
   return (
     <div className="flex w-full flex-col" data-working-group-row="">
@@ -144,8 +199,8 @@ export default function WorkingGroupCard({
               data-working-latest="true"
             >
               <QueuedSummaryContent
-                contentKey={`tool-step:${latest.id}`}
-                contentRefreshVersion={`${latest.status}:${latestStep.detail ?? ""}`}
+                contentKey={latestStep.key}
+                contentRefreshVersion={`${latestStep.refresh}:${latestStep.detail ?? ""}`}
                 primaryText={
                   <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden text-ui-sm">
                     <span className="shrink-0 text-foreground-subtle">
@@ -171,7 +226,7 @@ export default function WorkingGroupCard({
           <>
             <span className="shrink-0 text-foreground-subtlest">·</span>
             <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
-              {stepCountLabel(messages.length)}
+              {stepCountLabel(toolMessages.length)}
             </span>
             {!anyPending && durationSec !== undefined && (
               <>
@@ -179,6 +234,16 @@ export default function WorkingGroupCard({
                 <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
                   {formatWorkDuration(durationSec)}
                 </span>
+              </>
+            )}
+            {!anyPending && fileChanges.fileCount > 0 && (
+              <>
+                <span className="shrink-0 text-foreground-subtlest">·</span>
+                <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
+                  {fileChanges.fileCount} file
+                  {fileChanges.fileCount === 1 ? "" : "s"} changed
+                </span>
+                {fileChanges.stat && <DiffCount stat={fileChanges.stat} />}
               </>
             )}
           </>
@@ -195,16 +260,29 @@ export default function WorkingGroupCard({
       </button>
       {open && (
         <div className="ml-2 mt-1 space-y-2 border-l border-border pl-3.5">
-          {messages.map((m, i) => (
-            <ToolCallCard
-              key={m.id ?? i}
-              title={m.title}
-              status={m.status}
-              diff={m.diff}
-              rawInput={m.rawInput}
-              rawOutput={m.rawOutput}
-            />
-          ))}
+          {messages.map((m, i) =>
+            m.kind === "agent-thought" ? (
+              <Reasoning
+                key={`thought:${m.messageId}:${i}`}
+                isStreaming={isStreaming && i === messages.length - 1}
+                autoCollapseKey={
+                  isStreaming && i === messages.length - 1 ? null : "complete"
+                }
+              >
+                <ReasoningTrigger streamingText={m.text} />
+                <ReasoningContent>{m.text}</ReasoningContent>
+              </Reasoning>
+            ) : (
+              <ToolCallCard
+                key={m.id ?? i}
+                title={m.title}
+                status={m.status}
+                diff={m.diff}
+                rawInput={m.rawInput}
+                rawOutput={m.rawOutput}
+              />
+            ),
+          )}
         </div>
       )}
     </div>

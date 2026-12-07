@@ -82,6 +82,7 @@ export default function ScratchpadWorkspace({
   const cancelTurn = useScratchpad((s) => s.cancelTurn);
   const clearSpace = useScratchpad((s) => s.clearSpace);
   const promoteSpace = useScratchpad((s) => s.promoteSpace);
+  const setScratchpadConfigOption = useScratchpad((s) => s.setConfigOption);
 
   const sessionId = scratchpadSession?.sessionId ?? null;
 
@@ -346,6 +347,14 @@ export default function ScratchpadWorkspace({
     void clearSpace(activeSpacePath);
   }, [activeSpacePath, canClear, clearSpace]);
 
+  const handleSetConfigOption = useCallback(
+    async (optionId: string, value: string) => {
+      if (!activeSpacePath) return;
+      await setScratchpadConfigOption(activeSpacePath, optionId, value);
+    },
+    [activeSpacePath, setScratchpadConfigOption],
+  );
+
   return (
     <SpaceCwdProvider cwd={activeSpacePath}>
       <div className="flex min-w-0 flex-1 flex-col">
@@ -482,6 +491,8 @@ export default function ScratchpadWorkspace({
         sessionId={sessionId}
         storedTitleOverride="Scratchpad"
         messagesOverride={messages}
+        configOptionsOverride={scratchpadSession?.configOptions ?? null}
+        onSetConfigOption={activeSpacePath ? handleSetConfigOption : undefined}
       />
     </SpaceCwdProvider>
   );

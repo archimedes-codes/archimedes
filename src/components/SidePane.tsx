@@ -4,6 +4,7 @@ import { basenameOfPath } from "../lib/paths";
 import { sessionFieldOf } from "../lib/sessionLookup";
 import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
+import type { SessionConfigOption } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
 import ChecklistPanel from "./ChecklistPanel";
 import { cn } from "./lib/utils";
@@ -76,12 +77,19 @@ export interface SidePaneProps {
   /** Optional transcript messages for sessions whose resumed history lives outside
    *  `useSessions.messages` (e.g. Chat's merged transcript). */
   messagesOverride?: Message[];
+  /** Optional config options for sessions kept outside `useSessions`'s three lists
+   *  (e.g. Scratchpad and Chat mode). */
+  configOptionsOverride?: SessionConfigOption[] | null;
+  /** Optional config setter for surfaces that own their own session lifecycle. */
+  onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
 }
 
 export default function SidePane({
   sessionId,
   storedTitleOverride,
   messagesOverride,
+  configOptionsOverride,
+  onSetConfigOption,
 }: SidePaneProps = {}) {
   const [width, setWidthState] = useState(initialWidth);
 
@@ -313,6 +321,8 @@ export default function SidePane({
           the Model stub and an empty 0% track. */}
       <SessionConfigBlock
         sessionId={sessionId === undefined ? undefined : activeSessionId}
+        configOptionsOverride={configOptionsOverride}
+        onSetConfigOption={onSetConfigOption}
       />
     </div>
   );
