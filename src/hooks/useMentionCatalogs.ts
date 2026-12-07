@@ -192,6 +192,17 @@ export function toTaskMentionEntry(card: TaskRow): TaskMentionEntry {
  * the user asked for that Space's cards by name — and it must not be "optimised"
  * away by moving the read back to mount time.
  *
+ * ⚠ THAT GATE CANNOT SEE A `#` TOKEN THE USER DID NOT TYPE AT THE CARET, and
+ * there is a SECOND trigger beside it rather than a replacement for it. A paste
+ * never opens a picker (the caret is not inside the token) and a queued prompt
+ * has no composer at all, so `sendText` asks for a read of its own — narrowed to
+ * the canonical `t<digits>` so a `#42` in prose buys nothing. See
+ * `taskMentionsNeedCatalog` and `catalogIsCold` for the two constraints on it:
+ * the narrowing, and the synchronous gate that keeps the common send off the
+ * await. Fetching on MOUNT instead was measured and is worse — every board
+ * surface already calls `load()`, `readBoard` has no in-flight dedupe, and the
+ * duplicate reddened 26 pins across 7 files.
+ *
  * ## ⚠ THE CATALOG IS A SNAPSHOT, AND THAT IS VISIBLE BEHAVIOUR
  *
  * A tag written in the Task detail dialog does NOT appear in the `#` picker
