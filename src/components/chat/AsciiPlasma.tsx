@@ -266,7 +266,7 @@ export default function AsciiPlasma({
       data-testid="ascii-plasma"
       className={cn(
         "pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-500",
-        paused ? "opacity-15" : "opacity-100",
+        paused ? "opacity-0" : "opacity-100",
       )}
       aria-hidden="true"
     >

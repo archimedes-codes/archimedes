@@ -35,6 +35,7 @@ vi.mock("../../lib/tauri", async () => {
 });
 
 import * as tauri from "../../lib/tauri";
+import * as chatAttachments from "../../lib/chatAttachments";
 import type { Message } from "../../lib/sessionTypes";
 import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
@@ -750,6 +751,207 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
         name: "shot.png",
         mimeType: "image/png",
         data: expect.any(String),
+      }),
+    ]);
+  });
+
+  it("ignores a second submit while an async image read is in flight (double-submit lock)", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-lock" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    let resolveRead!: (v: string) => void;
+    const readSpy = vi
+      .spyOn(chatAttachments, "readAttachmentAsBase64")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveRead = r;
+          }),
+      );
+
+    try {
+      render(<ChatWorkspace />);
+      await flushMicrotasks();
+
+      const textarea = screen.getByRole("textbox", { name: /Chat/ });
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "dup.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          files: [file],
+          items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+      });
+
+      const sendBtn = screen.getByRole("button", { name: /Send/ });
+      fireEvent.click(sendBtn);
+      fireEvent.click(sendBtn);
+
+      await act(async () => {
+        resolveRead("AAAA");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("aborts sending without wiping the draft if the draft changes during an async image read", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-stale" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    let resolveRead!: (v: string) => void;
+    const readSpy = vi
+      .spyOn(chatAttachments, "readAttachmentAsBase64")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveRead = r;
+          }),
+      );
+
+    try {
+      render(<ChatWorkspace />);
+      await flushMicrotasks();
+
+      const textarea = screen.getByRole("textbox", {
+        name: /Chat/,
+      }) as HTMLTextAreaElement;
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "stale.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          files: [file],
+          items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+      // User edits the draft before the read resolves.
+      fireEvent.change(textarea, { target: { value: "actually wait" } });
+
+      await act(async () => {
+        resolveRead("AAAA");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(mockSendPrompt).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("actually wait");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("preserves attached images on Chat rewind Resend", async () => {
+    const img = {
+      name: "diagram.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+      data: btoa("PNG!"),
+    };
+    const userMsg: Message = {
+      kind: "user",
+      text: "check this [image #1]",
+      images: [img],
+      at: 400,
+    };
+    seedResumed("chat_1", [
+      userMsg,
+      { kind: "agent-text", messageId: "a4", text: "looks good", at: 401 },
+    ]);
+    useChat.setState({
+      sessions: [makeChatRecord("chat_1")],
+      workspaceDir: "/app-data/chat-workspace-resend-img",
+    });
+    vi.mocked(tauri.rewindSession).mockResolvedValueOnce(undefined);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByTestId("resend-user-message"));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSendPrompt).toHaveBeenCalledWith(
+      "chat_1",
+      "check this [image #1]",
+      [img],
+    );
+  });
+
+  it("restores attached images into ChatComposer on Chat rewind Edit", async () => {
+    const img = {
+      name: "mockup.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+      data: btoa("PNG!"),
+    };
+    const userMsg: Message = {
+      kind: "user",
+      text: "update this [image #1]",
+      images: [img],
+      at: 500,
+    };
+    seedResumed("chat_1", [
+      userMsg,
+      { kind: "agent-text", messageId: "a5", text: "done", at: 501 },
+    ]);
+    useChat.setState({
+      sessions: [makeChatRecord("chat_1")],
+      workspaceDir: "/app-data/chat-workspace-edit-img",
+    });
+    vi.mocked(tauri.rewindSession).mockResolvedValueOnce(undefined);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByTestId("edit-user-message"));
+
+    await waitFor(() => {
+      const textarea = screen.getByRole("textbox", {
+        name: /Chat/,
+      }) as HTMLTextAreaElement;
+      expect(textarea.value).toBe("update this [image #1]");
+    });
+    // Restored image thumbnail is staged and sent on submit.
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const [, sentText, sentImages] = mockSendPrompt.mock.calls[0];
+    expect(sentText).toBe("update this [image #1]");
+    expect(sentImages).toEqual([
+      expect.objectContaining({
+        name: "mockup.png",
+        mimeType: "image/png",
+        data: img.data,
       }),
     ]);
   });

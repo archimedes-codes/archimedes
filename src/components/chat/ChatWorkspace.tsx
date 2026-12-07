@@ -7,6 +7,7 @@ import {
   stackedAskRequests,
   turnDiffs as deriveTurnDiffs,
 } from "../../lib/chatSessionDerivations";
+import type { ImageRef } from "../../lib/chatAttachments";
 import type { Message } from "../../lib/sessionTypes";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import type { UserMessage } from "../../lib/transcriptRewind";
@@ -190,6 +191,9 @@ export default function ChatWorkspace() {
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const restoreImagesRef = useRef<
+    ((images: ReadonlyArray<ImageRef>) => void) | null
+  >(null);
 
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
@@ -206,6 +210,9 @@ export default function ChatWorkspace() {
         // to the chat on screen now, so this rewound chat's prose must not land in it.
         if (useChat.getState().activeSessionId !== targetSessionId) return;
         setDraft(res.editableText);
+        if (res.images && res.images.length > 0) {
+          restoreImagesRef.current?.(res.images);
+        }
         requestAnimationFrame(() => composerRef.current?.focus());
       } catch (e) {
         setRewindError(describeIpcError(e));
@@ -229,7 +236,11 @@ export default function ChatWorkspace() {
         // Resend rewound. So the guard must hold here, or the prompt lands in the
         // chat the user switched to (Greptile #255 P1: wrong chat).
         if (useChat.getState().activeSessionId !== targetSessionId) return;
-        await useChat.getState().sendPrompt(res.resendText);
+        if (res.images && res.images.length > 0) {
+          await useChat.getState().sendPrompt(res.resendText, res.images);
+        } else {
+          await useChat.getState().sendPrompt(res.resendText);
+        }
       } catch (e) {
         setRewindError(describeIpcError(e));
       } finally {
@@ -336,6 +347,7 @@ export default function ChatWorkspace() {
           draft={draft}
           onDraftChange={setDraft}
           textareaRef={composerRef}
+          restoreImagesRef={restoreImagesRef}
           rewinding={rewinding}
         />
       </div>

@@ -32,6 +32,8 @@ export interface ChatComposerProps {
   draft?: string;
   onDraftChange?: (value: string) => void;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Restores persisted images on Edit rewind into this composer's staged attachments. */
+  restoreImagesRef?: RefObject<((images: ReadonlyArray<ImageRef>) => void) | null>;
   /** A rewind (Resend / Edit) is in flight for this chat. */
   rewinding?: boolean;
 }
@@ -43,6 +45,7 @@ export default function ChatComposer({
   draft: controlledDraft,
   onDraftChange,
   textareaRef: externalRef,
+  restoreImagesRef,
   rewinding = false,
 }: ChatComposerProps = {}) {
   const activeSessionId = useChat((s) => s.activeSessionId);
@@ -69,6 +72,7 @@ export default function ChatComposer({
   draftRef.current = draft;
   const sessionIdRef = useRef(activeSessionId);
   sessionIdRef.current = activeSessionId;
+  const submittingRef = useRef(false);
   const [, setAttachmentError] = useState<string | null>(null);
 
   useAutoGrowComposer(textareaRef, draft);
@@ -85,6 +89,7 @@ export default function ChatComposer({
     handleAttachClick,
     removeAttachment,
     clearAll,
+    restorePersistedImages,
   } = useChatAttachments({
     setDraft,
     setError: setAttachmentError,
@@ -94,6 +99,9 @@ export default function ChatComposer({
     imageCapable,
     composerEnabled,
   });
+  if (restoreImagesRef) {
+    restoreImagesRef.current = restorePersistedImages;
+  }
   const hasImages = attachments.length > 0 && imageCapable;
 
   const [picker, setPicker] = useState<MentionPickerState | null>(null);
@@ -122,76 +130,97 @@ export default function ChatComposer({
     });
 
   const submit = async () => {
-    if (inTurn || isLoading || rewinding) return;
-    const trimmed = draft.trim();
+    if (submittingRef.current || inTurn || isLoading || rewinding) return;
+    const capturedDraft = draftRef.current;
+    const trimmed = capturedDraft.trim();
     if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
 
-    const command = parseComposerCommand(trimmed);
-    if (command) {
-      setDraft("");
-      setPicker(null);
-      if (command.name === "compact" && activeSessionId) {
-        const live = await compactSession(
-          activeSessionId,
-          command.args || null,
-        );
-        if (!live) {
-          useSessions
-            .getState()
-            .addSystemLine(
-              activeSessionId,
-              "Nothing to compact — this session is not open.",
-            );
+    const targetSessionId = activeSessionId;
+    submittingRef.current = true;
+    try {
+      const command = parseComposerCommand(trimmed);
+      if (command) {
+        setDraft("");
+        setPicker(null);
+        if (command.name === "compact" && targetSessionId) {
+          const live = await compactSession(
+            targetSessionId,
+            command.args || null,
+          );
+          if (!live) {
+            useSessions
+              .getState()
+              .addSystemLine(
+                targetSessionId,
+                "Nothing to compact — this session is not open.",
+              );
+          }
         }
-      }
-      return;
-    }
-
-    let images: ImageRef[] | undefined;
-    if (hasImages) {
-      try {
-        const read = await Promise.all(
-          attachments.map(async (att) => ({
-            id: att.id,
-            name: att.filename,
-            mimeType: att.mimeType,
-            sizeBytes: att.sizeBytes,
-            data: await readAttachmentAsBase64(att),
-          })),
-        );
-        const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
-        const reconciled = read.filter((i) => liveIds.has(i.id));
-        if (reconciled.length === 0) {
-          if (!trimmed || draftIsMarkerOnly(trimmed)) return;
-        } else {
-          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
-            name,
-            mimeType,
-            sizeBytes,
-            data,
-          }));
-        }
-      } catch {
-        setAttachmentError("Failed to read an attached image");
         return;
       }
-    }
 
-    const expanded = await expandDraftMentions({
-      rawText: trimmed,
-      skills,
-      agents,
-      tasks,
-    });
+      let images: ImageRef[] | undefined;
+      if (hasImages) {
+        try {
+          const read = await Promise.all(
+            attachments.map(async (att) => ({
+              id: att.id,
+              name: att.filename,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              data: await readAttachmentAsBase64(att),
+            })),
+          );
+          if (
+            useChat.getState().activeSessionId !== targetSessionId ||
+            draftRef.current !== capturedDraft
+          ) {
+            return;
+          }
+          const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
+          const reconciled = read.filter((i) => liveIds.has(i.id));
+          if (reconciled.length === 0) {
+            if (!trimmed || draftIsMarkerOnly(trimmed)) return;
+          } else {
+            images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
+              name,
+              mimeType,
+              sizeBytes,
+              data,
+            }));
+          }
+        } catch {
+          if (useChat.getState().activeSessionId === targetSessionId) {
+            setAttachmentError("Failed to read an attached image");
+          }
+          return;
+        }
+      }
 
-    setAttachmentError(null);
-    setDraft("");
-    setPicker(null);
-    if (images && images.length > 0) {
-      clearAll();
-      await sendPrompt(expanded, images);
-    } else {
-      await sendPrompt(expanded);
+      const expanded = await expandDraftMentions({
+        rawText: trimmed,
+        skills,
+        agents,
+        tasks,
+      });
+      if (
+        useChat.getState().activeSessionId !== targetSessionId ||
+        draftRef.current !== capturedDraft
+      ) {
+        return;
+      }
+
+      setAttachmentError(null);
+      setDraft("");
+      setPicker(null);
+      if (images && images.length > 0) {
+        clearAll();
+        await sendPrompt(expanded, images);
+      } else {
+        await sendPrompt(expanded);
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 

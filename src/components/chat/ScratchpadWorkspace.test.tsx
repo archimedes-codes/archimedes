@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as chatAttachments from "../../lib/chatAttachments";
 import { resetStores } from "../../test/resetStores";
 import { useSessions } from "../../store/sessions";
 import { useScratchpad } from "../../store/scratchpad";
@@ -201,5 +202,63 @@ describe("ScratchpadWorkspace", () => {
         data: expect.any(String),
       }),
     ]);
+  });
+
+  it("aborts sending without clearing the draft if activeSpacePath changes during an async image read", async () => {
+    mockStart.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    let resolveRead!: (v: string) => void;
+    const readSpy = vi
+      .spyOn(chatAttachments, "readAttachmentAsBase64")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveRead = r;
+          }),
+      );
+
+    try {
+      render(<ScratchpadWorkspace />);
+
+      const composer = screen.getByLabelText(
+        "Scratchpad message",
+      ) as HTMLTextAreaElement;
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "space.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(composer, {
+        clipboardData: {
+          files: [file],
+          items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+      });
+
+      const draftBefore = composer.value;
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      // Switch Space while the image read is still pending.
+      await act(async () => {
+        useSessions.setState({ activeSpacePath: "/tmp/other-space" });
+      });
+      await act(async () => {
+        resolveRead("AAAA");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(mockSendPrompt).not.toHaveBeenCalled();
+      expect(composer.value).toBe(draftBefore);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });

@@ -131,6 +131,9 @@ export default function ScratchpadWorkspace({
   draftRef.current = draft;
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
+  const activeSpacePathRef = useRef(activeSpacePath);
+  activeSpacePathRef.current = activeSpacePath;
+  const submittingRef = useRef(false);
 
   useAutoGrowComposer(composerRef, draft);
 
@@ -205,85 +208,115 @@ export default function ScratchpadWorkspace({
   );
 
   const handleSubmit = useCallback(async () => {
-    if (!activeSpacePath || !composerEnabled || composerLocked) return;
-    const trimmed = draft.trim();
-    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
-
-    const command = parseComposerCommand(trimmed);
-    if (command) {
-      setDraft("");
-      setPicker(null);
-      if (command.name === "compact" && sessionId) {
-        const live = await compactSession(sessionId, command.args || null);
-        if (!live) {
-          useSessions
-            .getState()
-            .addSystemLine(
-              sessionId,
-              "Nothing to compact — this session is not open.",
-            );
-        }
-      }
+    if (
+      submittingRef.current ||
+      !activeSpacePath ||
+      !composerEnabled ||
+      composerLocked
+    ) {
       return;
     }
+    const capturedDraft = draftRef.current;
+    const trimmed = capturedDraft.trim();
+    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
 
-    let images: ImageRef[] | undefined;
-    if (hasImages) {
-      try {
-        const read = await Promise.all(
-          attachments.map(async (att) => ({
-            id: att.id,
-            name: att.filename,
-            mimeType: att.mimeType,
-            sizeBytes: att.sizeBytes,
-            data: await readAttachmentAsBase64(att),
-          })),
-        );
-        const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
-        const reconciled = read.filter((i) => liveIds.has(i.id));
-        if (reconciled.length === 0) {
-          if (!trimmed || draftIsMarkerOnly(trimmed)) return;
-        } else {
-          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
-            name,
-            mimeType,
-            sizeBytes,
-            data,
-          }));
+    const targetSpacePath = activeSpacePath;
+    submittingRef.current = true;
+    try {
+      const command = parseComposerCommand(trimmed);
+      if (command) {
+        setDraft("");
+        setPicker(null);
+        if (command.name === "compact" && sessionId) {
+          const live = await compactSession(sessionId, command.args || null);
+          if (!live) {
+            useSessions
+              .getState()
+              .addSystemLine(
+                sessionId,
+                "Nothing to compact — this session is not open.",
+              );
+          }
         }
-      } catch {
-        setAttachmentError("Failed to read an attached image");
         return;
       }
-    }
 
-    const expanded = await expandDraftMentions({
-      rawText: trimmed,
-      skills,
-      agents,
-      tasks,
-      catalogIsCold: () =>
-        useTasks.getState().boardsBySpace[activeSpacePath] === undefined,
-      ensureTaskCatalog: async () => {
-        if (useTasks.getState().boardsBySpace[activeSpacePath] !== undefined) {
-          return null;
-        }
+      let images: ImageRef[] | undefined;
+      if (hasImages) {
         try {
-          return flattenBoard(await getBoard(activeSpacePath));
+          const read = await Promise.all(
+            attachments.map(async (att) => ({
+              id: att.id,
+              name: att.filename,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              data: await readAttachmentAsBase64(att),
+            })),
+          );
+          if (
+            activeSpacePathRef.current !== targetSpacePath ||
+            draftRef.current !== capturedDraft
+          ) {
+            return;
+          }
+          const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
+          const reconciled = read.filter((i) => liveIds.has(i.id));
+          if (reconciled.length === 0) {
+            if (!trimmed || draftIsMarkerOnly(trimmed)) return;
+          } else {
+            images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
+              name,
+              mimeType,
+              sizeBytes,
+              data,
+            }));
+          }
         } catch {
-          return null;
+          if (activeSpacePathRef.current === targetSpacePath) {
+            setAttachmentError("Failed to read an attached image");
+          }
+          return;
         }
-      },
-    });
+      }
 
-    setAttachmentError(null);
-    setDraft("");
-    setPicker(null);
-    if (images && images.length > 0) {
-      clearAll();
-      await sendPrompt(activeSpacePath, expanded, images);
-    } else {
-      await sendPrompt(activeSpacePath, expanded);
+      const expanded = await expandDraftMentions({
+        rawText: trimmed,
+        skills,
+        agents,
+        tasks,
+        catalogIsCold: () =>
+          useTasks.getState().boardsBySpace[targetSpacePath] === undefined,
+        ensureTaskCatalog: async () => {
+          if (
+            useTasks.getState().boardsBySpace[targetSpacePath] !== undefined
+          ) {
+            return null;
+          }
+          try {
+            return flattenBoard(await getBoard(targetSpacePath));
+          } catch {
+            return null;
+          }
+        },
+      });
+      if (
+        activeSpacePathRef.current !== targetSpacePath ||
+        draftRef.current !== capturedDraft
+      ) {
+        return;
+      }
+
+      setAttachmentError(null);
+      setDraft("");
+      setPicker(null);
+      if (images && images.length > 0) {
+        clearAll();
+        await sendPrompt(targetSpacePath, expanded, images);
+      } else {
+        await sendPrompt(targetSpacePath, expanded);
+      }
+    } finally {
+      submittingRef.current = false;
     }
   }, [
     activeSpacePath,
@@ -293,7 +326,6 @@ export default function ScratchpadWorkspace({
     clearAll,
     composerEnabled,
     composerLocked,
-    draft,
     hasImages,
     sendPrompt,
     sessionId,
