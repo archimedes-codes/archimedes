@@ -237,6 +237,27 @@ pub async fn run_fastmail_oauth_flow(
     cancel: CancellationToken,
     timeout: Duration,
 ) -> Result<StoredCredential, MailError> {
+    // THE CANCEL GATE, and it is at the TOP because `cancel` is otherwise consulted
+    // exactly ONCE, in `callback.wait` below — which is AFTER discovery, dynamic
+    // client registration and PKCE. A pre-cancelled token therefore changed nothing:
+    // the flow still spent real HTTP against a REAL discovery host, still registered a
+    // REAL OAuth client, and still reached `open_browser`.
+    //
+    // MEASURED, not inferred, with the gate deleted and the production opener
+    // instrumented: `commands::mail::accounts`'s
+    // `connect_validation_disconnect_and_sync_errors_inner` — a UNIT test — fired
+    // `open_browser` with a live `https://api.fastmail.com/oauth/authorize?...` URL
+    // carrying a `client_id` Fastmail had just issued it. With the gate the same call
+    // returns in ~0.01 s and touches no socket; without it the leg takes seconds and
+    // opens a tab. (It does NOT hang for `OAUTH_FLOW_TIMEOUT`: `callback.wait` also
+    // sees the cancelled token, so the wait ends at once — the tab is the damage, not
+    // the stall.)
+    //
+    // Checked before ANY I/O so "cancelled" means cancelled: no round-trip, no
+    // registration, and above all no tab.
+    if cancel.is_cancelled() {
+        return Err(MailError::Cancelled);
+    }
     let meta = discover_oauth_metadata(client, discovery_url).await?;
     let registration = meta
         .registration_endpoint
