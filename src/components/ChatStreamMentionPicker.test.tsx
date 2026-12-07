@@ -47,6 +47,7 @@ import {
   type AgentDefinitionDto,
   type ListingDto,
   type StageDto,
+  type StageWithTasks,
   type TaskCardView,
   type TaskRow,
 } from "../lib/tauri";
@@ -60,6 +61,7 @@ import {
   seedLiveSession,
   seedLiveSessionWithImages,
   pasteToComposer,
+  deferred,
   flush,
   waitForCatalog,
 } from "../test/chatStreamFixtures";
@@ -1852,4 +1854,56 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(sent).toContain('name="t12"');
     });
 
+  // THE STALE-DRAFT WINDOW. `sendText` used to run synchronously to `sendPrompt`,
+  // so `send()`'s draft/session guards were already past when it ran; an `await` on
+  // the send path opens a window none of them covers. These two pin the AWAIT, not
+  // the mention: make the read unconditional (warm store included) and the warm one
+  // reddens, because a draft edited mid-read would be wiped by `setDraft("")`.
+  it("a warm catalog does NOT await, so a draft edited mid-send is not wiped",
+    async () => {
+      seedLiveSession();
+      // WARM: the slice is present, so the sync gate keeps `sendText` off its
+      // async arm. `#t99` is canonical and UNKNOWN, so the predicate fires.
+      useTasks.setState({
+        boardsBySpace: {
+          "/home/u/proj": [
+            { stage: mentionStage(), tasks: [mentionCard(12, "Ship it", "")] },
+          ],
+        },
+      });
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "look at #t99" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      // SYNCHRONOUS: no `await` between click and send. Had the read awaited,
+      // `sendPrompt` would not have been called yet.
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "look at #t99");
+      expect(vi.mocked(getBoard)).not.toHaveBeenCalled();
+    });
+
+  // THE COLD HALF of the same pair: with the store empty the read is IN FLIGHT, so
+  // nothing is sent until it lands — and the mention then expands. (`beforeEach`
+  // mocks `getBoard` with card 12, so the honest cold-path outcome is an EXPANSION,
+  // not the verbatim degradation; an earlier draft asserted the wrong half.)
+  it("a COLD catalog awaits the read, then expands the card it finds",
+    async () => {
+      seedLiveSession();
+      useTasks.setState({ boardsBySpace: {} });
+      const gate = deferred<StageWithTasks[]>();
+      vi.mocked(getBoard).mockReturnValueOnce(gate.promise);
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "inspect #t12" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(sendPrompt).not.toHaveBeenCalled();
+      gate.resolve([
+        { stage: mentionStage(), tasks: [mentionCard(12, "Ship it", "")] },
+      ]);
+      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+      expect(vi.mocked(sendPrompt).mock.calls[0]![1]).toContain("<taskmention");
+    });
 });

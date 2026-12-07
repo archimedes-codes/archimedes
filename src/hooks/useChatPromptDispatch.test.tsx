@@ -588,6 +588,7 @@ function renderHookLike(): { result: UseChatPromptDispatchResult } {
       tasks: [],
       // Never called on this fixture: the stub's empty catalog plus an empty
       // draft means no send ever reaches the on-demand loader.
+      catalogIsCold: () => false,
       ensureTaskCatalog: async () => null,
       moveOutForSend: () => {},
       restoreHeldForSend: () => {},

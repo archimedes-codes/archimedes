@@ -19,6 +19,7 @@ import {
 } from "../lib/skills";
 import { groupConsecutiveFileWrites } from "../lib/toolGroups";
 import { useSessions } from "../store/sessions";
+import { useTasks } from "../store/tasks";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
 import { useSettings } from "../store/settings";
@@ -555,8 +556,24 @@ export default function ChatStream() {
     // `flattenBoard` is imported rather than restated: the picker's rows and this
     // loader must apply the SAME wire→view cut or they can disagree about which
     // cards exist.
+    // SYNCHRONOUS, and that is the whole point: `sendText` must not enter its
+    // async arm when there is nothing to read, because `await` yields even
+    // resolving to `null` — which would reopen the stale-draft window.
+    catalogIsCold: () =>
+      spacePath !== null &&
+      useTasks.getState().boardsBySpace[spacePath] === undefined,
     ensureTaskCatalog: async () => {
       if (spacePath === null) return null;
+      // NO READ when the board slice is already in the store. `tasks` is built from
+      // that same slice, so a re-read cannot answer a question the catalog has
+      // already answered — and it would put an `await` on the send path for a token
+      // that simply names a card which does not exist. The caller only reaches here
+      // when the catalog could not resolve a canonical `#t<digits>`, so "store warm"
+      // means the honest answer is "there is no such card", not "read again".
+      //
+      // (This is what keeps the await rare rather than routine: opening a Space's
+      // board fills `boardsBySpace`, so the common send never awaits.)
+      if (useTasks.getState().boardsBySpace[spacePath] !== undefined) return null;
       try {
         return flattenBoard(await getBoard(spacePath));
       } catch (err) {
