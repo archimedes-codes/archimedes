@@ -76,13 +76,71 @@ describe("groupConsecutiveFileWrites", () => {
     }
   });
 
-  it("non-file tools never group (bash + read → two single units)", () => {
+  it("consecutive non-file tools fold into one tool-group (bash + read)", () => {
     const units = groupConsecutiveFileWrites([
       tool("t1", "bash", 1),
       tool("t2", "read", 2),
     ]);
-    expect(units).toHaveLength(2);
-    for (const u of units) expect(u.kind).toBe("single");
+    expect(units).toHaveLength(1);
+    expect(units[0].kind).toBe("tool-group");
+    if (units[0].kind === "tool-group") {
+      expect(units[0].messages.map((m) => m.title)).toEqual(["bash", "read"]);
+    }
+  });
+
+  it("a single non-file tool stays a single unit", () => {
+    const units = groupConsecutiveFileWrites([tool("t1", "bash", 1)]);
+    expect(units).toHaveLength(1);
+    expect(units[0].kind).toBe("single");
+  });
+
+  it("agent-text breaks a tool-group run", () => {
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "bash", 1),
+      tool("t2", "read", 2),
+      text(3),
+      tool("t3", "grep", 4),
+      tool("t4", "bash", 5),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual([
+      "tool-group",
+      "single",
+      "tool-group",
+    ]);
+  });
+
+  it("special tools (subagent, codemode, ask) stay single and break tool-group runs", () => {
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "bash", 1),
+      tool("t2", "read", 2),
+      tool("t3", "subagent", 3),
+      tool("t4", "codemode", 4),
+      tool("t5", "ask", 5),
+      tool("t6", "grep", 6),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual([
+      "tool-group",
+      "single",
+      "single",
+      "single",
+      "single",
+    ]);
+  });
+
+  it("write/edit and other tools form separate adjacent groups", () => {
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "read", 1),
+      tool("t2", "grep", 2),
+      tool("t3", "edit", 3),
+      tool("t4", "write", 4),
+      tool("t5", "bash", 5),
+      tool("t6", "bash", 6),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual([
+      "tool-group",
+      "changes-group",
+      "tool-group",
+    ]);
   });
 
   it("an empty array yields no units", () => {

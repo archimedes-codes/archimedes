@@ -45,6 +45,7 @@ import MailEventBridge from "./components/mail/MailEventBridge";
 import MailWorkspace from "./components/mail/MailWorkspace";
 import ChatSidebar from "./components/chat/ChatSidebar";
 import ChatWorkspace from "./components/chat/ChatWorkspace";
+import ScratchpadWorkspace from "./components/chat/ScratchpadWorkspace";
 import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
@@ -715,7 +716,7 @@ function App() {
           own — its `Back` was retired as redundant, not replaced by this. */}
       <div
         data-tauri-drag-region="deep"
-        className="flex h-10 shrink-0 items-center bg-frame pr-2"
+        className="flex h-9 shrink-0 items-center bg-frame pt-1 pr-2"
         data-testid="chrome-bar"
       >
         {view === "settings" || onboardingOpen ? (
@@ -966,6 +967,7 @@ function App() {
             ) : (
               <SpacesList
                 embedded
+                onOpenScratchpad={() => setView("scratchpad")}
                 onOpenBoard={() => setView("board")}
                 onOpenWorkflows={() => setView("workflows")}
                 onReturnToWorkspace={() => setView("workspace")}
@@ -1036,6 +1038,10 @@ function App() {
             <TasksBoard
               onReturnToWorkspace={() => setView("workspace")}
               onOpenWorkflows={() => setView("workflows")}
+            />
+          ) : view === "scratchpad" ? (
+            <ScratchpadWorkspace
+              onPromotedToSession={() => setView("workspace")}
             />
           ) : view === "workflows" ? (
             // The **Workflows** canvas — the graph the same per-Space column set

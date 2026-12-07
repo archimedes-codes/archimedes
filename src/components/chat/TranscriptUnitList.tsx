@@ -1,6 +1,7 @@
 import { memo, useMemo, type ReactNode } from "react";
 import MessageBubble from "../MessageBubble";
 import ChangesGroupCard from "../ChangesGroupCard";
+import WorkingGroupCard from "../WorkingGroupCard";
 import AskQuestionCard, { isAskRowRenderable } from "../AskQuestionCard";
 import { cn } from "../lib/utils";
 import type { RenderUnit } from "../../lib/toolGroups";
@@ -83,6 +84,9 @@ export const TranscriptUnitRow = memo(function TranscriptUnitRow({
 
   if (unit.kind === "changes-group") {
     return wrap(<ChangesGroupCard messages={unit.messages} />);
+  }
+  if (unit.kind === "tool-group") {
+    return wrap(<WorkingGroupCard messages={unit.messages} />);
   }
 
   const message = unit.message;

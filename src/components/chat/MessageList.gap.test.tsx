@@ -152,25 +152,21 @@ describe("the transcript's vertical rhythm", () => {
     expect(extra(prose!)).toEqual(["pt-3"]);
   });
 
-  it("thinking → chat keeps the tight base gap (unchanged)", () => {
+  it("thinking → chat keeps the uniform 12px gap above and below", () => {
     const [thoughtRow, prose] = rows([
       single(thought("th")),
       single(text("a")),
     ]);
     expect(extra(thoughtRow!)).toEqual([]);
     expect(extra(prose!)).toEqual(["pt-3"]);
-    // The tight 4px between the `Thought` and its reply lives INSIDE the row,
-    // on the reply's band: `-mt-2` (−8px) against the `pt-3`/`gap-3` (12px)
-    // base is the only way below 12px, because a flex margin adds to a gap and
-    // can never subtract from it. `mb-5` then opens the gap UNDER the reply to
-    // 12 + 20 = 32px, the same air a user message leaves below it.
     const band = prose!.querySelector('[data-testid="agent-band"]');
     expect(band).not.toBeNull();
     const bandTokens = band!.className.split(/\s+/);
-    expect(bandTokens).toContain("-mt-2");
+    expect(bandTokens).not.toContain("-mt-2");
+    expect(bandTokens).toContain("w-fit");
     const actions = prose!.querySelector('[data-testid="message-actions"]');
     expect(actions).not.toBeNull();
-    expect(actions!.className.split(/\s+/)).toContain("mb-5");
+    expect(actions!.className.split(/\s+/)).not.toContain("mb-5");
   });
 
   it("chat → thinking also stays tight", () => {

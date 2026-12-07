@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ListTodoIcon,
+  NotebookPenIcon,
   PlusIcon,
   WorkflowIcon,
 } from "lucide-react";
@@ -153,12 +154,15 @@ const NO_SESSION_IDS: string[] = [];
 
 
 export default function SpacesList({
+  onOpenScratchpad,
   onOpenBoard,
   onOpenWorkflows,
   onReturnToWorkspace,
   currentView = "workspace",
   embedded = false,
 }: {
+  /** Open the per-Space ephemeral **Scratchpad** (`App`'s `"scratchpad"` view). */
+  onOpenScratchpad?: () => void;
   /** Open the **Task board** (`App`'s `"board"` view). OPTIONAL, and the optionality
    *  is load-bearing rather than convenient: the overwhelming majority of this pane's
    *  render sites in its two test files call bare `<SpacesList />` (`grep -rn
@@ -435,6 +439,25 @@ export default function SpacesList({
     <>
       <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-1 px-3 pt-2 pb-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="default"
+          aria-pressed={currentView === "scratchpad"}
+          onClick={() =>
+            currentView === "scratchpad"
+              ? onReturnToWorkspace?.()
+              : onOpenScratchpad?.()
+          }
+          className={cn(
+            SIDEBAR_COMMAND_BUTTON,
+            PANE_COMMAND_ROW,
+            currentView === "scratchpad" && "bg-selected",
+          )}
+        >
+          <NotebookPenIcon className="size-4" />
+          <span className="flex-1 text-left">Scratchpad</span>
+        </Button>
         {/* The **Workflows** canvas's door, FIRST in the row and therefore ABOVE
             `Tasks` — the owner's placement, and the reason this box now holds two
             doors rather than one. The order is a claim about discovery: the graph is

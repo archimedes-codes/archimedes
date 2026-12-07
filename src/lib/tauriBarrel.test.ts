@@ -493,6 +493,9 @@ const TAURI_PUBLIC_API = [
   "resumeSession",
   "rewindSession",
   "saveSettings",
+  "scratchpadClearSession",
+  "scratchpadPromoteSession",
+  "scratchpadStartSession",
   "sendPrompt",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
   // `getSearchProviderKeys` answers and the reason that row is write-only: NO key
@@ -849,6 +852,9 @@ const TAURI_RUNTIME_API = [
   "resumeSession",
   "rewindSession",
   "saveSettings",
+  "scratchpadClearSession",
+  "scratchpadPromoteSession",
+  "scratchpadStartSession",
   "sendPrompt",
   "sessionRecency",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key WRITE — the second of the
@@ -1604,7 +1610,7 @@ describe("the scanner actually reads the tree", () => {
     // `sendPrompt` through it, and the race and turn-settle assertions need to park
     // those calls on a deferred. It spreads `vi.importActual` too, so the spread half
     // moves with it.
-    expect(mockers).toHaveLength(103);
+    expect(mockers).toHaveLength(104);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),

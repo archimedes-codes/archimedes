@@ -1526,14 +1526,14 @@ describe("SpacesList (archive, ADR 0016)", () => {
   // -- (a `for` over expanded/collapsed); the collapsed state is retired with the
   // -- pane's collapse flag, so it is pinned once, for the one state the pane has. --
 
-  it("the command row above the list is Workflows then Tasks", () => {
+  it("the command row above the list is Scratchpad, Workflows, then Tasks", () => {
     render(<SpacesList />);
     const tasksRow = screen.getByRole("button", { name: "Tasks" }).parentElement!;
     expect(
       [...tasksRow.querySelectorAll("button")].map(
         (b) => b.textContent?.trim() ?? "",
       ),
-    ).toEqual(["Workflows", "Tasks"]);
+    ).toEqual(["Scratchpad", "Workflows", "Tasks"]);
   });
 
   it("the Tasks command sits outside the list scroller (D2: the door never scrolls away)", () => {

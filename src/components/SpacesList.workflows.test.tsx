@@ -73,7 +73,7 @@ describe("the Workflows door", () => {
     const row = screen.getByRole("button", { name: "Tasks" }).parentElement!;
     expect(
       [...row.querySelectorAll("button")].map((b) => b.textContent?.trim() ?? ""),
-    ).toEqual(["Workflows", "Tasks"]);
+    ).toEqual(["Scratchpad", "Workflows", "Tasks"]);
     // And the two are genuinely one box — a door appended to the command band
     // BELOW the list would satisfy "present" while being nowhere near Tasks.
     expect(

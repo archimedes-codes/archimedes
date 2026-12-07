@@ -430,7 +430,7 @@ pub(crate) fn session_recency_rows_filtered(
         // Space-scoped: it runs IN a real Space, so it has no private `cwd` to fall
         // back on and its marker table is the whole evidence.
         TenantFilter {
-            session_ids: db.task_assistant_session_ids().unwrap_or_default(),
+            session_ids: db.hidden_space_session_ids().unwrap_or_default(),
             cwd_keys: None,
         },
         TenantFilter {

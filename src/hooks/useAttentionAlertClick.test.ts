@@ -58,7 +58,7 @@ vi.mock("../lib/tauri", async () => {
 // because it declares the union. The host below never names `"workflows"` in a case, and
 // it does not need to: step 2 of the hook's five leaves whatever non-workspace arm is up,
 // so an arm added later is covered by the FUNCTIONAL updater rather than by a case here.
-type View = "workspace" | "settings" | "board" | "workflows";
+type View = "workspace" | "settings" | "board" | "workflows" | "scratchpad";
 
 /** The host: owns the `view` state whose setter the hook is handed, and paints
  *  the committed value so a case can assert the view switch. */

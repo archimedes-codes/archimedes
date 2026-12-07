@@ -242,6 +242,7 @@ export const EMPTY_STATE_ANIMATION_OPTIONS = [
   { value: "off", label: "Off" },
   { value: "static", label: "Static" },
   { value: "animated", label: "Animated" },
+  { value: "circle", label: "Circle" },
 ] as const;
 
 /**
@@ -266,11 +267,11 @@ export function EmptyStateAnimationPicker({
   ariaLabel = "Empty-session animation",
 }: {
   value: string | null;
-  onChange: (setting: "off" | "static" | "animated") => void;
+  onChange: (setting: "off" | "static" | "animated" | "circle") => void;
   ariaLabel?: string;
 }): ReactElement {
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className="grid grid-cols-3 gap-1.5">
+    <div role="radiogroup" aria-label={ariaLabel} className="grid grid-cols-4 gap-1.5">
       {EMPTY_STATE_ANIMATION_OPTIONS.map((option) => {
         const selected = value === option.value;
         return (

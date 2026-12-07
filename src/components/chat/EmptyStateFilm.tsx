@@ -28,6 +28,7 @@ import {
   type GlyphSink,
 } from "../../lib/archimedes-film/compositor";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
+import AsciiPlasma from "./AsciiPlasma";
 
 /**
  * The film's frame budget: 24 fps.
@@ -283,6 +284,15 @@ const EMPTY_LAYOUT: FilmLayout = { box: null, tier: null, advanceRatio: 0 };
  * conversation exists.
  */
 export default function EmptyStateFilm(props: EmptyStateFilmProps): ReactElement | null {
+  // In production (no injected WebGL test engine), render the circular ASCII
+  // plasma directly — zero WebGL/three.js overhead and works on every webview.
+  if (props.createEngine === undefined) {
+    return <AsciiPlasma setting={props.setting} />;
+  }
+  return <LegacyEmptyStateFilm {...props} />;
+}
+
+function LegacyEmptyStateFilm(props: EmptyStateFilmProps): ReactElement | null {
   const { setting, glyphColor } = props;
 
   const reducedMotion = usePrefersReducedMotion();

@@ -17,9 +17,11 @@ import { mergeChatTranscript, useChat } from "../../store/chat";
 import { isInteractivePause, useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
 import { useSessions } from "../../store/sessions";
+import { useSettings } from "../../store/settings";
 import { IpcErrorLine } from "../IpcErrorLine";
 import SidePane from "../SidePane";
 import { SpaceCwdProvider } from "../SpaceCwd";
+import AsciiPlasma from "./AsciiPlasma";
 import ChatComposer from "./ChatComposer";
 import MessageList from "./MessageList";
 
@@ -62,6 +64,9 @@ const NO_MESSAGES: Message[] = [];
  */
 export default function ChatWorkspace() {
   const activeSessionId = useChat((s) => s.activeSessionId);
+  const emptyStateAnimation = useSettings(
+    (s) => s.settings?.emptyStateAnimation ?? null,
+  );
   // THIS SURFACE'S OWN FOLDER, and why it has to be overridden here rather than
   // inherited. `App` mounts ONE `SpaceCwdProvider` around the whole content
   // ternary, fed from the SELECTED CODING session — so the value this component
@@ -261,11 +266,16 @@ export default function ChatWorkspace() {
             // submit calls `useChat.getState().sendPrompt(text)`, which starts a
             // session when there is none, so the FIRST PROMPT is what mints it. That
             // is this card's `done-when` path and `ChatWorkspace.test.tsx` pins it.
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
-              <p className="text-ui-base text-foreground-subtle">
-                Ask the agent anything — your first message starts the chat.
-              </p>
-              <IpcErrorLine error={error} className="mt-2" />
+            <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
+              {emptyStateAnimation !== "off" && (
+                <AsciiPlasma setting={emptyStateAnimation} offText="" />
+              )}
+              <div className="relative z-10 rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
+                <p className="text-ui-base text-foreground-subtle">
+                  Ask the agent anything — your first message starts the chat.
+                </p>
+                <IpcErrorLine error={error} className="mt-2" />
+              </div>
             </div>
           ) : (
             <>
@@ -295,6 +305,7 @@ export default function ChatWorkspace() {
                 onResendUserMessage={handleResendUserMessage}
                 onEditUserMessage={handleEditUserMessage}
                 userActionsDisabled={workingOrInTurn || isLoadingHistory || rewinding}
+                emptyStateAnimation={emptyStateAnimation}
                 // `emptyStateAnimation` is OMITTED, deliberately: its documented
                 // default is `"off"`, which is what a plain chat transcript wants (no
                 // WebGL film, no scene chunk). `ChatStream` threads the settings value

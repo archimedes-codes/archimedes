@@ -35,6 +35,7 @@ const ALL_VIEWS = {
   settings: true,
   board: true,
   workflows: true,
+  scratchpad: true,
 } satisfies Record<AppView, true>;
 
 const VIEW_NAMES = Object.keys(ALL_VIEWS).sort();
@@ -43,7 +44,13 @@ describe("the App view union", () => {
   it("enumerates the four arms the app routes", () => {
     // Spelled out one arm at a time rather than as a length, so a failure names the
     // arm that appeared or vanished instead of reporting `4 !== 5`.
-    expect(VIEW_NAMES).toEqual(["board", "settings", "workflows", "workspace"]);
+    expect(VIEW_NAMES).toEqual([
+      "board",
+      "scratchpad",
+      "settings",
+      "workflows",
+      "workspace",
+    ]);
   });
 
   it("has a door in `SpacesList` for every arm it enumerates", () => {
@@ -53,6 +60,6 @@ describe("the App view union", () => {
     // arm ever needs a door, this is the line that has to be re-derived, and the
     // runtime pin that catches a door that was NOT added is
     // `SpacesList.workflows.test.tsx`'s `aria-pressed` case.
-    expect(VIEW_NAMES).toHaveLength(4);
+    expect(VIEW_NAMES).toHaveLength(5);
   });
 });

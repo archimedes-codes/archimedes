@@ -12,7 +12,7 @@ export const START_INDEX = 100_000;
 function firstMessageOf(units: RenderUnit[]): Message | undefined {
   const first = units[0];
   if (!first) return undefined;
-  return first.kind === "changes-group" ? first.messages[0] : first.message;
+  return first.kind === "single" ? first.message : first.messages[0];
 }
 
 function firstKeyOf(units: RenderUnit[]): string | undefined {

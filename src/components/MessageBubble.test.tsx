@@ -257,11 +257,7 @@ describe("MessageBubble", () => {
     expect(root!.className).toContain("leading-[1.75]");
   });
 
-  it("carries -mt-2 on the band and mb-5 on the bottom-left action bar", () => {
-    // `-mt-2` (−8px) against the `gap-3`/`pt-3` (12px) base closes a `Thought`
-    // → reply pair to 4px; `mb-5` (20px) sits below `message-actions` so the
-    // action bar hugs the bottom-left corner of the reply while keeping 32px
-    // clearance below the whole message.
+  it("shrink-wraps short replies and keeps symmetric transcript spacing (no -mt-2 or mb-5)", () => {
     const message: Message = {
       kind: "agent-text",
       messageId: "m1",
@@ -270,14 +266,16 @@ describe("MessageBubble", () => {
     };
     render(<MessageBubble message={message} />);
     const tokens = screen.getByTestId("agent-band").className.split(/\s+/);
-    expect(tokens).toContain("-mt-2");
+    expect(tokens).toContain("w-fit");
+    expect(tokens).toContain("max-w-full");
     expect(tokens).toContain("bg-composer");
     expect(tokens).toContain("rounded-xl");
+    expect(tokens).not.toContain("-mt-2");
     expect(tokens).not.toContain("my-5");
 
     const actionTokens = screen.getByTestId("message-actions").className.split(/\s+/);
     expect(actionTokens).toContain("mt-1.5");
-    expect(actionTokens).toContain("mb-5");
+    expect(actionTokens).not.toContain("mb-5");
   });
 
   it("returns a fragment (band + message-actions), so the markdown root keeps its DOM path", () => {

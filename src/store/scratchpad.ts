@@ -1,0 +1,143 @@
+import { create } from "zustand";
+import {
+  cancelSession,
+  scratchpadClearSession,
+  scratchpadPromoteSession,
+  scratchpadStartSession,
+  sendPrompt as ipcSendPrompt,
+  type SessionInfo,
+} from "../lib/tauri";
+import { describeIpcError } from "../lib/ipcError";
+import { useSessions } from "./sessions";
+
+export interface ScratchpadStore {
+  /** Live in-memory Scratchpad session per Space path (never persisted to session list). */
+  sessionsBySpace: Record<string, SessionInfo>;
+  startingSpace: string | null;
+  promoting: boolean;
+  clearing: boolean;
+  error: string | null;
+
+  /** Return the active Scratchpad session for `spacePath`, starting one lazily if absent. */
+  ensureSession: (spacePath: string) => Promise<SessionInfo | null>;
+  /** Send a prompt to the Scratchpad for `spacePath`, starting one lazily on the first message. */
+  sendPrompt: (spacePath: string, text: string) => Promise<void>;
+  /** Interrupt the active Scratchpad turn for `spacePath`. */
+  cancelTurn: (spacePath: string) => Promise<void>;
+  /** Close and delete the Scratchpad session for `spacePath`, leaving it blank. */
+  clearSpace: (spacePath: string) => Promise<void>;
+  /** Promote the Scratchpad session for `spacePath` into a normal persistent Session. */
+  promoteSpace: (spacePath: string) => Promise<string | null>;
+  /** Clear any transient error banner. */
+  clearError: () => void;
+}
+
+export const useScratchpad = create<ScratchpadStore>((set, get) => ({
+  sessionsBySpace: {},
+  startingSpace: null,
+  promoting: false,
+  clearing: false,
+  error: null,
+
+  ensureSession: async (spacePath) => {
+    const existing = get().sessionsBySpace[spacePath];
+    if (existing) return existing;
+    set({ startingSpace: spacePath, error: null });
+    try {
+      const info = await scratchpadStartSession(spacePath);
+      set((state) => ({
+        sessionsBySpace: { ...state.sessionsBySpace, [spacePath]: info },
+        startingSpace:
+          state.startingSpace === spacePath ? null : state.startingSpace,
+      }));
+      return info;
+    } catch (err) {
+      set((state) => ({
+        startingSpace:
+          state.startingSpace === spacePath ? null : state.startingSpace,
+        error: describeIpcError(err),
+      }));
+      return null;
+    }
+  },
+
+  sendPrompt: async (spacePath, text) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    set({ error: null });
+    const info = await get().ensureSession(spacePath);
+    if (!info) return;
+    const sessionId = info.sessionId;
+    const sessions = useSessions.getState();
+    sessions.addUserMessage(sessionId, trimmed);
+    sessions.beginTurn(sessionId);
+    void ipcSendPrompt(sessionId, trimmed)
+      .then((stopReason) => {
+        useSessions.getState().turnCompleted(sessionId, stopReason);
+      })
+      .catch((err) => {
+        useSessions.getState().turnCompleted(sessionId, "error");
+        set({ error: describeIpcError(err) });
+      });
+  },
+
+  cancelTurn: async (spacePath) => {
+    const existing = get().sessionsBySpace[spacePath];
+    if (!existing) return;
+    try {
+      await cancelSession(existing.sessionId);
+    } catch (err) {
+      set({ error: describeIpcError(err) });
+    }
+  },
+
+  clearSpace: async (spacePath) => {
+    const existing = get().sessionsBySpace[spacePath];
+    if (!existing) return;
+    set({ clearing: true, error: null });
+    try {
+      await scratchpadClearSession(existing.sessionId);
+      set((state) => {
+        const next = { ...state.sessionsBySpace };
+        delete next[spacePath];
+        return { sessionsBySpace: next, clearing: false };
+      });
+      useSessions.setState((state) => {
+        const nextMessages = { ...state.messages };
+        delete nextMessages[existing.sessionId];
+        const nextInTurn = { ...state.inTurn };
+        delete nextInTurn[existing.sessionId];
+        return { messages: nextMessages, inTurn: nextInTurn };
+      });
+    } catch (err) {
+      set({ clearing: false, error: describeIpcError(err) });
+    }
+  },
+
+  promoteSpace: async (spacePath) => {
+    const existing = get().sessionsBySpace[spacePath];
+    if (!existing) return null;
+    set({ promoting: true, error: null });
+    try {
+      await scratchpadPromoteSession(existing.sessionId);
+      set((state) => {
+        const next = { ...state.sessionsBySpace };
+        delete next[spacePath];
+        return { sessionsBySpace: next, promoting: false };
+      });
+      useSessions.setState((state) => ({
+        sessions: [
+          existing,
+          ...state.sessions.filter((s) => s.sessionId !== existing.sessionId),
+        ],
+        activeSessionId: existing.sessionId,
+      }));
+      return existing.sessionId;
+    } catch (err) {
+      set({ promoting: false, error: describeIpcError(err) });
+      return null;
+    }
+  },
+
+  clearError: () => set({ error: null }),
+}));
