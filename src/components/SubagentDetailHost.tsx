@@ -5,6 +5,8 @@ import { cleanModelName, formatThinkingIndicator } from "../lib/toolOutput";
 import { unmatchedAgentTooltip } from "../lib/subagentActivity";
 import { useSubagents } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
+import { useQueuedPrompts } from "../store/queuedPrompts";
+import { flushSubagentQueuedPrompts } from "../store/subagentFollowUp";
 import { useSessions } from "../store/sessions";
 import { useInteractive } from "../store/interactive";
 import { usePermissions } from "../store/permissions";
@@ -222,7 +224,26 @@ export default function SubagentDetailHost() {
               startedAt={selected.startedAt}
             />
           </main>
-          <QueueRows sessionId={selected.sessionId} />
+          <QueueRows
+            sessionId={selected.sessionId}
+            onSendNow={(promptId) => {
+              const promoted = useQueuedPrompts
+                .getState()
+                .promoteToHead(selected.sessionId, promptId);
+              if (!promoted) return;
+              if (selected.status === "running") {
+                void cancelSession(selected.sessionId).catch((err) => {
+                  console.error("Failed to stop subagent:", err);
+                });
+              } else {
+                void flushSubagentQueuedPrompts(
+                  selected.sessionId,
+                  selected.parentSessionId,
+                  selected.agentName,
+                );
+              }
+            }}
+          />
           <SubagentComposer
             entry={selected}
             onBackToParent={() => select(null)}

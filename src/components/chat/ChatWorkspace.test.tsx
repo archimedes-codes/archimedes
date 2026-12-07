@@ -26,6 +26,9 @@ vi.mock("../../lib/tauri", async () => {
     // is called WITH, which is the whole point of the `SpaceCwdProvider` this
     // surface nests -- and the real one would `invoke` Tauri in jsdom.
     externalOpen: vi.fn(),
+    // The rewind IPC (Resend / Edit). Mocked so a rewind here never reaches a real
+    // `invoke`; the race tests park it on a deferred to control when it settles.
+    rewindSession: vi.fn(),
   };
 });
 
@@ -51,6 +54,11 @@ function makeSessionInfo(sessionId: string): tauri.SessionInfo {
     title: null,
     costUsd: null,
   };
+}
+
+/** A Chat rail row (`store/chat`'s `sessions` is `ChatSessionRecord[]`, not `SessionInfo`). */
+function makeChatRecord(sessionId: string): tauri.ChatSessionRecord {
+  return { sessionId, createdAt: 1, title: null };
 }
 
 /** Seed the store the way `resumeSession` leaves it: a hydrated history page. */
@@ -513,5 +521,122 @@ describe("ChatWorkspace", () => {
     const composer = screen.getByTestId("chat-composer");
     expect(within(composer).getByTestId("working-indicator")).toBeTruthy();
     expect(within(composer).getByRole("status").textContent).toContain("Agent working");
+  });
+});
+
+/**
+ * Greptile #255 P1: a Resend or Edit that straddles a chat switch must not write
+ * into the chat the user moved to. The rewind is an await (it restarts the worker),
+ * so the active chat can change under it. Each case parks the rewind on a deferred,
+ * switches chats, then settles the rewind and asserts the other chat was untouched.
+ */
+describe("ChatWorkspace — the rewind race (Greptile #255 P1: wrong chat)", () => {
+  function deferredRewind() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    mockList.mockResolvedValue([]);
+    mockCancelSession.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("does not send chat A's resent prompt into chat B when the user switches mid-rewind", async () => {
+    const userA: Message = { kind: "user", text: "resend me", at: 100 };
+    seedResumed("chat_A", [userA, { kind: "agent-text", messageId: "a1", text: "ok", at: 101 }]);
+    useChat.setState({ sessions: [makeChatRecord("chat_A"), makeChatRecord("chat_B")] });
+    const gate = deferredRewind();
+    vi.mocked(tauri.rewindSession).mockReturnValueOnce(gate.promise);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+    fireEvent.click(screen.getByTestId("resend-user-message"));
+    // Chat A's rewind is parked. The user clicks over to chat B.
+    await act(async () => {
+      useChat.setState({ activeSessionId: "chat_B" });
+    });
+    await act(async () => {
+      gate.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // Nothing was sent for A's resend, and certainly not into B.
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    expect(useChat.getState().activeSessionId).toBe("chat_B");
+  });
+
+  it("does not put chat A's edited prose into chat B's composer when the user switches mid-rewind", async () => {
+    const userA: Message = { kind: "user", text: "edit me please", at: 200 };
+    seedResumed("chat_A", [userA, { kind: "agent-text", messageId: "a2", text: "ok", at: 201 }]);
+    useChat.setState({ sessions: [makeChatRecord("chat_A"), makeChatRecord("chat_B")] });
+    const gate = deferredRewind();
+    vi.mocked(tauri.rewindSession).mockReturnValueOnce(gate.promise);
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+    fireEvent.click(screen.getByTestId("edit-user-message"));
+    await act(async () => {
+      useChat.setState({ activeSessionId: "chat_B" });
+    });
+    await act(async () => {
+      gate.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    // The composer must NOT carry A's prose into B.
+    const textarea = screen.getByRole("textbox", { name: /Chat/ }) as HTMLTextAreaElement;
+    expect(textarea.value).toBe("");
+  });
+});
+
+describe("ChatWorkspace — sending overlaps the rewind (Greptile #255 P1)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    mockList.mockResolvedValue([]);
+    mockCancelSession.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("disables the Send button and refuses a submit while a rewind is in flight", async () => {
+    const userA: Message = { kind: "user", text: "resend me", at: 300 };
+    seedResumed("chat_A", [userA, { kind: "agent-text", messageId: "a3", text: "ok", at: 301 }]);
+    useChat.setState({ sessions: [makeChatRecord("chat_A")] });
+    let resolve!: () => void;
+    vi.mocked(tauri.rewindSession).mockReturnValueOnce(
+      new Promise<void>((r) => {
+        resolve = r;
+      }),
+    );
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+    fireEvent.click(screen.getByTestId("resend-user-message"));
+    // Rewind parked. Type a follow-up and try to send it.
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "follow-up" } });
+    const send = screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    });
   });
 });

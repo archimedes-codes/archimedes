@@ -13,6 +13,9 @@ import {
 // consumers into `hooks/useChatPromptDispatch` / `hooks/usePromptQueueFlusher`
 // (issue #135 §2). `cancelSession` stays: the Esc effect below is its consumer.
 import { cancelSession, getBoard } from "../lib/tauri";
+import { describeIpcError } from "../lib/ipcError";
+import type { UserMessage } from "../lib/transcriptRewind";
+import { rewindTranscriptToUserMessage } from "../store/transcriptRewind";
 import {
   dirPartOfOutsideQuery,
   isOutsideSpaceQuery,
@@ -20,6 +23,7 @@ import {
 import { groupConsecutiveFileWrites } from "../lib/toolGroups";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
+import { useQueuedPrompts } from "../store/queuedPrompts";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
 import { useSettings } from "../store/settings";
@@ -236,7 +240,15 @@ export default function ChatStream() {
 
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [rewinding, setRewinding] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // The `<task>` block a rewind held back from the composer on Edit (Greptile
+  // #255 P1: edit drops task details). The composer shows only the prose, so the
+  // block lives here and `send()` re-attaches it when the edited prompt is
+  // submitted. Keyed by session so a switch can never attach one session's block
+  // to another session's prompt; cleared by the session-switch effect below.
+  const pendingTaskBlockRef = useRef<{ sessionId: string; rawBlock: string } | null>(null);
+
   // The attachment lifecycle (state, refs, handlers and the held-for-send map)
   // moved to `hooks/useChatAttachments` (issue #135 §1). The hook call sits in
   // this UNCONDITIONAL block, before the `!activeSessionId` early return below —
@@ -290,6 +302,7 @@ export default function ChatStream() {
     releaseHeldForSend,
     clearAll,
     clearStaged,
+    restorePersistedImages,
   } = useChatAttachments({
     setDraft,
     setError,
@@ -355,6 +368,9 @@ export default function ChatStream() {
     const left = prevSessionIdRef.current;
     prevSessionIdRef.current = activeSessionId;
     clearAll();
+    // An Edit-held `<task>` block belongs to the session it was rewound in. It is
+    // dropped on a switch so it can never be attached to another session's prompt.
+    pendingTaskBlockRef.current = null;
     // A turn still in flight in the session we just left: its held
     // attachments can never be restored there (this effect already cleared the
     // composer) and can never be restored here, so release them now. `left`
@@ -585,6 +601,10 @@ export default function ChatStream() {
     restoreHeldForSend,
     releaseHeldForSend,
     clearStaged,
+    pendingTaskBlock: pendingTaskBlockRef.current,
+    consumeTaskBlock: () => {
+      pendingTaskBlockRef.current = null;
+    },
   });
   usePromptQueueFlusher({
     flushRef,
@@ -607,6 +627,129 @@ export default function ChatStream() {
     key: activeSessionId ?? "",
     onIdle: () => flushRef.current(),
   });
+
+  const handleEditUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      const targetSessionId = activeSessionIdRef.current;
+      if (!targetSessionId || composerLocked || rewinding) return;
+      // THE DOUBLE-SEND CLAIM, taken BEFORE the rewind (Greptile #255 P1: sending
+      // overlaps the rewind). Rust removes `row.live` while it restarts the worker,
+      // so a normal send or a queue Flush that lands in that window would fail.
+      // Both `send()` and `flushHead()` check this same Set, so claiming it here
+      // blocks both without marking the session busy: `inTurn` and `composerLocked`
+      // stay false, and the rewind is not treated as a cancellable turn.
+      if (sendingSessionsRef.current.has(targetSessionId)) return;
+      sendingSessionsRef.current.add(targetSessionId);
+      // Disarm any block a PREVIOUS Edit left behind, before this rewind can fail. A
+      // failed rewind never reaches the assignment below, so without this an earlier
+      // Edit's `<task>` block would survive and attach to the next send.
+      pendingTaskBlockRef.current = null;
+      setRewinding(true);
+      setError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        // The live-session guard (Greptile #255 P1: wrong chat). Checked AFTER the
+        // await: a switch during the rewind must not write this chat's prose into
+        // the one the user moved to.
+        if (!res || activeSessionIdRef.current !== targetSessionId) return;
+        setDraft(res.editableText);
+        // The `<task>` block is not visible in the composer, so it is held here and
+        // re-attached by `send()` when the user submits the edited prompt.
+        pendingTaskBlockRef.current =
+          res.taskBlockRaw !== null
+            ? { sessionId: targetSessionId, rawBlock: res.taskBlockRaw }
+            : null;
+        // Restore the attached images with the draft. Without this the edited
+        // turn is sent with no images and an image-only message is left with
+        // nothing to send (Greptile #255 P1: edit drops attached images).
+        if (res.images && res.images.length > 0) {
+          restorePersistedImages(res.images);
+        }
+        requestAnimationFrame(() => composerRef.current?.focus());
+      } catch (e) {
+        setError(describeIpcError(e));
+      } finally {
+        sendingSessionsRef.current.delete(targetSessionId);
+        setRewinding(false);
+      }
+    },
+    [composerLocked, rewinding, messages, restorePersistedImages],
+  );
+
+  const handleResendUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      const targetSessionId = activeSessionIdRef.current;
+      if (!targetSessionId || composerLocked || rewinding) return;
+      // The double-send claim, taken before the rewind (see `handleEditUserMessage`).
+      if (sendingSessionsRef.current.has(targetSessionId)) return;
+      sendingSessionsRef.current.add(targetSessionId);
+      setRewinding(true);
+      setError(null);
+      // Set immediately before `sendText`, which is the only place a turn is opened.
+      // The catch needs it for the same reason `usePromptQueueFlusher` does: a
+      // rewind or resume failure happens BEFORE any turn exists, and settling then
+      // would overwrite the previous turn's stop reason.
+      let dispatched = false;
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        // The live-session guard, after the await (see `handleEditUserMessage`).
+        if (!res || activeSessionIdRef.current !== targetSessionId) return;
+        if (!isLive) {
+          if (!canResume) {
+            setError("This session cannot be resumed.");
+            return;
+          }
+          await useSessions.getState().resumeSession(targetSessionId);
+          if (activeSessionIdRef.current !== targetSessionId) return;
+        }
+        const resendImages = res.images?.map((img, i) => ({
+          id: `rewind-${i}-${img.name}`,
+          name: img.name,
+          mimeType: img.mimeType,
+          sizeBytes: img.sizeBytes,
+          data: img.data,
+        }));
+        // `resendText` keeps the `<task>` block verbatim; `sendText` re-expands the
+        // mentions and leaves the block alone (Greptile #255 P1: resend drops task).
+        dispatched = true;
+        const stopReason = await sendText(targetSessionId, res.resendText, resendImages, () => {});
+        // `sendText` opens the turn but never settles it (its caller owns that), so
+        // settle it here on success — the same as `send()` and the flusher. Without
+        // it `inTurn` stays true and the composer and message actions stay locked
+        // (Greptile #255 P1: resend leaves chat locked).
+        if (stopReason !== null) {
+          useSessions.getState().turnCompleted(targetSessionId, stopReason);
+        }
+      } catch (e) {
+        // A rejection from `sendText` came after `beginTurn`, so settle the turn.
+        // Earlier failures never opened one, so they must not overwrite the previous
+        // stop reason.
+        if (dispatched) useSessions.getState().turnCompleted(targetSessionId, "end_turn");
+        setError(describeIpcError(e));
+      } finally {
+        sendingSessionsRef.current.delete(targetSessionId);
+        setRewinding(false);
+      }
+    },
+    [composerLocked, rewinding, messages, isLive, canResume, sendText],
+  );
+
+  const handleSendQueuedNow = useCallback(
+    (promptId: string) => {
+      const sid = activeSessionIdRef.current;
+      if (!sid) return;
+      const promoted = useQueuedPrompts.getState().promoteToHead(sid, promptId);
+      if (!promoted) return;
+      if (composerLocked) {
+        // Interrupt the in-flight turn/compaction so `useSessionIdleEdge`
+        // flushes our promoted head immediately on settle.
+        void cancelSession(sid);
+      } else {
+        flushRef.current();
+      }
+    },
+    [composerLocked],
+  );
 
   if (!activeSessionId) {
     return (
@@ -681,6 +824,9 @@ export default function ChatStream() {
         emptyStateAnimation={emptyStateAnimation}
         focusRequest={attentionFocusRequest}
         onStartReached={handleStartReached}
+        onResendUserMessage={handleResendUserMessage}
+        onEditUserMessage={handleEditUserMessage}
+        userActionsDisabled={composerLocked || rewinding}
       />
 
       {error && <IpcErrorLine error={error} className="mb-2 px-3" />}
@@ -691,7 +837,7 @@ export default function ChatStream() {
           is a `shrink-0` SIBLING in normal flow, so `main`'s load-bearing
           `min-h-0` is untouched and a row can never float over a **Gate** card or
           the streaming answer. */}
-      <QueueRows sessionId={activeSessionId} />
+      <QueueRows sessionId={activeSessionId} onSendNow={handleSendQueuedNow} />
       {/* The composer island (see the column comment): a SIBLING of the
           transcript, not its child. It stays LAST in DOM order, so tab order
           and the "composer is at the bottom" reading order are unchanged. */}
@@ -712,7 +858,7 @@ export default function ChatStream() {
         handleDrop={handleDrop}
         handleAttachClick={handleAttachClick}
         send={send}
-        composerEnabled={composerEnabled}
+        composerEnabled={composerEnabled && !rewinding}
         composerLocked={composerLocked}
         imageCapable={imageCapable}
         hasImages={hasImages}

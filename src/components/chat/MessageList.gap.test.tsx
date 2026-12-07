@@ -18,15 +18,14 @@ import { resetStores } from "../../test/resetStores";
 // that barrel, a count this diagnostic task may not move.
 
 /**
- * The transcript's VERTICAL RHYTHM (ZCode's model: rows carry no padding and
- * the container owns the spacing — `gap-4` between work items, `gap-5` where
- * prose meets the work block, never per-row `py-*`).
+ * The transcript's VERTICAL RHYTHM: every transcript surface in the app
+ * (main chat, Chat mode, Subagent view, Mail Assistant, Task Assistant) shares
+ * the same compact, uniform `12px` (`gap-3` / `pt-3`) rhythm between rows via
+ * `TranscriptUnitRow` / `TranscriptUnitList`.
  *
- * The ask: tool calls need more air around them than `Thought`/prose do —
- * prose and thinking stay as tight as they are, and a tool row gets a hidden
- * (margin, not border/band) breathing gap on each side it touches. So the gap
- * is a function of the PAIR: `base + breathing` whenever either neighbour is
- * a tool row, `base` otherwise.
+ * Rows carry no padding of their own and never add an extra `pt-7` breathing
+ * gap around tool calls — consecutive tool calls and thoughts read as a tight,
+ * scannable stream, matching the subagent transcript everywhere.
  */
 
 const text = (id: string): Message => ({
@@ -142,15 +141,15 @@ describe("the transcript's vertical rhythm", () => {
     expect(tokens).toContain("max-w-full");
   });
 
-  it("prose → tool: the tool row gets the breathing gap", () => {
+  it("prose → tool: uses the uniform compact gap (no extra breathing padding)", () => {
     const [prose, toolRow] = rows([single(text("a")), single(tool("t1"))]);
     expect(extra(prose!)).toEqual([]);
-    expect(extra(toolRow!)).toEqual(["pt-7"]);
+    expect(extra(toolRow!)).toEqual(["pt-3"]);
   });
 
-  it("tool → prose: the breathing gap is symmetric (it is the PAIR that is airy, not the tool row)", () => {
+  it("tool → prose: uses the uniform compact gap symmetrically", () => {
     const [, prose] = rows([single(tool("t1")), single(text("a"))]);
-    expect(extra(prose!)).toEqual(["pt-7"]);
+    expect(extra(prose!)).toEqual(["pt-3"]);
   });
 
   it("thinking → chat keeps the tight base gap (unchanged)", () => {
@@ -160,18 +159,18 @@ describe("the transcript's vertical rhythm", () => {
     ]);
     expect(extra(thoughtRow!)).toEqual([]);
     expect(extra(prose!)).toEqual(["pt-3"]);
-    // The wrapper carries NO margin on purpose — the breathing `mt-4` is a
-    // property of a pair that touches a TOOL row, and a `Thought` is not one.
-    // The tight 4px between the `Thought` and its reply therefore lives INSIDE
-    // the row, on the reply's band: `-mt-2` (−8px) against the container's
-    // `gap-3` (12px) is the only way below 12px, because a flex margin adds to a
-    // gap and can never subtract from it. `mb-5` then opens the gap UNDER the
-    // reply to 12 + 20 = 32px, the same air a user message leaves below it.
+    // The tight 4px between the `Thought` and its reply lives INSIDE the row,
+    // on the reply's band: `-mt-2` (−8px) against the `pt-3`/`gap-3` (12px)
+    // base is the only way below 12px, because a flex margin adds to a gap and
+    // can never subtract from it. `mb-5` then opens the gap UNDER the reply to
+    // 12 + 20 = 32px, the same air a user message leaves below it.
     const band = prose!.querySelector('[data-testid="agent-band"]');
     expect(band).not.toBeNull();
     const bandTokens = band!.className.split(/\s+/);
     expect(bandTokens).toContain("-mt-2");
-    expect(bandTokens).toContain("mb-5");
+    const actions = prose!.querySelector('[data-testid="message-actions"]');
+    expect(actions).not.toBeNull();
+    expect(actions!.className.split(/\s+/)).toContain("mb-5");
   });
 
   it("chat → thinking also stays tight", () => {
@@ -179,21 +178,21 @@ describe("the transcript's vertical rhythm", () => {
     expect(extra(thoughtRow!)).toEqual(["pt-3"]);
   });
 
-  it("tool → tool keeps ONE breathing gap (a run of tool calls is a steady 28px, not alternating)", () => {
+  it("tool → tool keeps the uniform 12px gap (a run of tool calls stays compact)", () => {
     const [, second] = rows([single(tool("t1")), single(tool("t2"))]);
-    expect(extra(second!)).toEqual(["pt-7"]);
+    expect(extra(second!)).toEqual(["pt-3"]);
   });
 
-  it("a folded `Changes` group counts as a tool row", () => {
+  it("a folded `Changes` group uses the same uniform 12px gap", () => {
     const group: RenderUnit = {
       kind: "changes-group",
       messages: [tool("t1", "edit"), tool("t2", "write")] as never,
     };
     const [, prose] = rows([group, single(text("a"))]);
-    expect(extra(prose!)).toEqual(["pt-7"]);
+    expect(extra(prose!)).toEqual(["pt-3"]);
   });
 
-  it("the FIRST row gets no breathing gap (the container's own padding is its air)", () => {
+  it("the FIRST row gets no top gap (the container's own padding is its air)", () => {
     const [first] = rows([single(tool("t1")), single(text("a"))]);
     expect(extra(first!)).toEqual([]);
   });
@@ -303,7 +302,7 @@ describe("the transcript's vertical rhythm", () => {
       resetStores();
       // The same two units, but the store HOLDS the request and it carries a
       // question — so the guard stays out of the way and the ask row keeps the
-      // `pt-7` breathing gap the rhythm tests above pin for a tool pair.
+      // uniform `pt-3` gap the rhythm tests above pin.
       useSessions.setState({ messages: { s1: [tool("t1"), tool("call_ask")] } });
       const live: InteractiveRequestData = {
         requestId: "req-live",
@@ -328,9 +327,8 @@ describe("the transcript's vertical rhythm", () => {
       expect(allRows).toHaveLength(2);
       const askRow = allRows[1]!;
       expect(askRow.textContent).toContain("Which color?");
-      // Tool → tool, so the row that DOES draw keeps the breathing gap, and it
-      // is still the flex column every other row is.
-      expect(extra(askRow)).toEqual(["pt-7"]);
+      // Uniform 12px rhythm, and still the flex column every other row is.
+      expect(extra(askRow)).toEqual(["pt-3"]);
       expect(askRow.className.split(/\s+/)).toEqual(
         expect.arrayContaining(["flex", "flex-col", "min-w-0", "max-w-full", "px-4"]),
       );

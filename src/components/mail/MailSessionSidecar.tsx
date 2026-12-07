@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Bot, Plus, X } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import { describeIpcError } from "../../lib/ipcError";
 import type { Message } from "../../lib/sessionTypes";
+import type { UserMessage } from "../../lib/transcriptRewind";
+import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
 import { mergeMailTranscript, useMailAi } from "../../store/mailAi";
 import { useSessions } from "../../store/sessions";
+import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import { IpcErrorLine } from "../IpcErrorLine";
-import MessageBubble from "../MessageBubble";
+import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
 import {
@@ -53,6 +57,8 @@ export default function MailSessionSidecar() {
   );
 
   const [draft, setDraft] = useState("");
+  const [rewinding, setRewinding] = useState(false);
+  const [rewindError, setRewindError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   useAutoGrowComposer(textareaRef, draft);
@@ -69,6 +75,7 @@ export default function MailSessionSidecar() {
       ),
     [historyMessages, liveMessages],
   );
+  const units = useMemo(() => groupConsecutiveFileWrites(messages), [messages]);
 
   // THE PICKER IS FILTERED, THE STORE IS NOT. `list_mail_sessions` returns both
   // `mail_sidecar` and `space_handoff` records, but `resume_mail_session` refuses
@@ -89,13 +96,64 @@ export default function MailSessionSidecar() {
 
   const submit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || isInTurn) return;
+    // `rewinding` joins the guard: a send during a rewind would hit a session whose
+    // live worker is being restarted (Greptile #255 P1: sending overlaps the rewind).
+    if (!trimmed || isInTurn || rewinding) return;
     setDraft("");
     void sendMailPrompt(trimmed, {
       accountId: activeAccountId,
       threadId: activeThreadId,
     });
   };
+
+  const handleEditUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      if (!activeMailSessionId || isInTurn || rewinding) return;
+      // Captured BEFORE the await; the guard below compares the live selection to it.
+      const targetSessionId = activeMailSessionId;
+      setRewinding(true);
+      setRewindError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res) return;
+        // The user moved to another session during the rewind: this session's prose
+        // must not land in the composer that now belongs to the one on screen.
+        if (useMailAi.getState().activeMailSessionId !== targetSessionId) return;
+        setDraft(res.editableText);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      } catch (e) {
+        setRewindError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [activeMailSessionId, isInTurn, rewinding, messages],
+  );
+
+  const handleResendUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      if (!activeMailSessionId || isInTurn || rewinding) return;
+      const targetSessionId = activeMailSessionId;
+      setRewinding(true);
+      setRewindError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res) return;
+        // `sendMailPrompt` sends to the LIVE active session, so the guard must hold
+        // or the prompt lands in the session the user switched to.
+        if (useMailAi.getState().activeMailSessionId !== targetSessionId) return;
+        await sendMailPrompt(res.resendText, {
+          accountId: activeAccountId,
+          threadId: activeThreadId,
+        });
+      } catch (e) {
+        setRewindError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [activeMailSessionId, isInTurn, rewinding, messages, sendMailPrompt, activeAccountId, activeThreadId],
+  );
 
   return (
     <aside
@@ -172,14 +230,14 @@ export default function MailSessionSidecar() {
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            {messages.map((message, index) => (
-              <MessageBubble
-                key={`${message.kind}-${index}-${message.at}`}
-                message={message}
-                isStreaming={isInTurn && index === messages.length - 1}
-                sessionId={activeMailSessionId ?? undefined}
-              />
-            ))}
+            <TranscriptUnitList
+              units={units}
+              inTurn={isInTurn}
+              sessionId={activeMailSessionId ?? undefined}
+              onResendUserMessage={handleResendUserMessage}
+              onEditUserMessage={handleEditUserMessage}
+              userActionsDisabled={isInTurn || rewinding}
+            />
             <div ref={scrollEndRef} />
           </div>
         )}
@@ -189,7 +247,9 @@ export default function MailSessionSidecar() {
         data-testid="mail-sidecar-composer"
         className="relative m-1 shrink-0 rounded-xl bg-composer p-3"
       >
-        {aiError ? <IpcErrorLine error={aiError} className="mb-2" /> : null}
+        {aiError || rewindError ? (
+          <IpcErrorLine error={aiError ?? rewindError} className="mb-2" />
+        ) : null}
         <textarea
           ref={textareaRef}
           value={draft}
@@ -212,7 +272,7 @@ export default function MailSessionSidecar() {
             type="button"
             size="icon-md"
             aria-label="Send message"
-            disabled={isInTurn || draft.trim() === ""}
+            disabled={isInTurn || rewinding || draft.trim() === ""}
             onClick={submit}
             className="bg-primary text-primary-foreground"
           >
