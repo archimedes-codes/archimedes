@@ -453,3 +453,66 @@ describe("AgentMarkdown — the img override keeps every attribute except src", 
     expect(img.getAttribute("title")).toBe("Monthly totals");
   });
 });
+
+describe("AgentMarkdown — one render per top-level block", () => {
+  // The streaming cost item 4 removes: `react-markdown`'s `Markdown` is a plain
+  // function component with no memo cache, so it parses whatever string it is
+  // handed on EVERY call. With the whole message in one call, a reply that grows
+  // to 80 steps re-parses all 80 steps ~60x a second; with one call per block
+  // only the trailing block — the one that is actually growing — carries that.
+  // The property is the one `markdownBlocks`' stability contract sells: a block
+  // is append-only during a stream, so the EARLIER blocks' output must not move.
+  //
+  // Asserted on the RENDERED TREE, not on `react-markdown`'s call counts: this
+  // file does not mock the renderer (unlike `MessageBubble.test.tsx`), and a
+  // count assertion here would test the renderer's internals rather than this
+  // component. Block boundaries are what the tree's top level shows.
+
+  /** The root div's top-level children — one per block, in document order. */
+  const blocks = (root: HTMLElement): Element[] =>
+    Array.from(root.children);
+
+  it("renders one top-level container per block, and a fenced block with a blank line stays one", () => {
+    const { container } = renderAgentText("one\n\ntwo\n\nthree");
+    const root = markdownRoot(container);
+    const topLevel = blocks(root);
+    expect(topLevel.length).toBe(3);
+    expect(topLevel.map((block) => block.textContent)).toEqual([
+      "one",
+      "two",
+      "three",
+    ]);
+
+    // A fence's blank line is INSIDE the block, so a fenced block holding one is
+    // still a single top-level container — the split rule's carve-out, asserted
+    // through the tree rather than through `markdownBlocks` directly.
+    const fenced = renderAgentText("para\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nafter");
+    const fencedTopLevel = blocks(markdownRoot(fenced.container));
+    expect(fencedTopLevel.length).toBe(3);
+    expect(fencedTopLevel[1].querySelector("code")!.textContent).toBe(
+      "const a = 1;\n\nconst b = 2;",
+    );
+  });
+
+  it("leaves an earlier block's HTML untouched while the trailing block grows", () => {
+    const { container, rerender } = renderAgentText("## Heading\n\nfirst paragraph");
+    const root = markdownRoot(container);
+    expect(blocks(root).length).toBe(2);
+    const before = blocks(root)[0].innerHTML;
+    expect(before).toContain("Heading");
+
+    rerender(
+      <SpaceCwdProvider cwd={null}>
+        <AgentMarkdown text={"## Heading\n\nfirst paragraph\n\nsecond para, still growing"} />
+      </SpaceCwdProvider>,
+    );
+
+    const grownRoot = markdownRoot(container);
+    const grown = blocks(grownRoot);
+    expect(grown.length).toBe(3);
+    // The earlier block did not move and did not change: same HTML, same text.
+    expect(grown[0].innerHTML).toBe(before);
+    expect(grown[0].textContent).toBe("Heading");
+    expect(grown[2].textContent).toBe("second para, still growing");
+  });
+});

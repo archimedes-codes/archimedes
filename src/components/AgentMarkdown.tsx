@@ -14,6 +14,7 @@ import {
   shikiThemesToLoad,
 } from "../lib/palettes";
 import { fileIconFor } from "../lib/fileIcons";
+import { markdownBlocks } from "../lib/markdownBlocks";
 import { cn } from "./lib/utils";
 import { useCopyButton } from "../hooks/useCopyButton";
 
@@ -536,18 +537,42 @@ export function AgentMarkdown({
     [resolveLink],
   );
 
+  // The whole message parsed at once was the per-frame cost: `react-markdown`'s
+  // `Markdown` is a plain function component, not a hook, so it runs
+  // `createProcessor` → `parse` → `runSync` → `post` synchronously on EVERY
+  // call, with no cache anywhere in the package. A reply that grows is therefore
+  // re-parsed whole, once per animation frame, and the work grows with the reply —
+  // one 80-step message re-parsing all 80 steps ~60 times a second. Splitting the
+  // string by top-level block gives the renderer only the block it is handed, and
+  // the growth happens in ONE block: the trailing one.
+  //
+  // `markdownBlocks`' stability contract is what makes the keying below correct —
+  // an append lands inside the LAST block and never renumbers or re-cuts an earlier
+  // one (its module header, "THE STABILITY CONTRACT"), so `key={index}` re-renders
+  // the block that grew and leaves the DOM of every settled block in place. Blocks
+  // are passed VERBATIM (only their surrounding blank lines are trimmed), so an
+  // indented code line inside a block stays code.
+  //
+  // ONE `components` map is reused for every block: it is already stable on
+  // `[resolveLink]`, and building it per block would rebuild the map on every
+  // render — a regression against the cost this change exists to remove.
+  const blocks = markdownBlocks(text);
+
   return (
     <div className="[overflow-wrap:anywhere] min-w-0 max-w-full text-ui-base leading-[1.75] tracking-wide [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
       {/* `remark-gfm` is NOT included by default in react-markdown v10 —
        * without it GFM tables (and strikethrough / task lists) fall back to
        * raw pipe text, which is what made tables look broken in the chat. */}
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={components}
-        urlTransform={safeUrlTransform}
-      >
-        {text}
-      </ReactMarkdown>
+      {blocks.map((block, index) => (
+        <ReactMarkdown
+          key={index}
+          remarkPlugins={[remarkGfm]}
+          components={components}
+          urlTransform={safeUrlTransform}
+        >
+          {block}
+        </ReactMarkdown>
+      ))}
     </div>
   );
 }
