@@ -58,6 +58,8 @@ import { useTasks } from "../store/tasks";
 import { IPC_EVENTS } from "../lib/ipc/events";
 import {
   seedLiveSession,
+  seedLiveSessionWithImages,
+  pasteToComposer,
   flush,
   waitForCatalog,
 } from "../test/chatStreamFixtures";
@@ -1713,5 +1715,102 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(scrolled().slice(mark)).toEqual([after[0]]);
       expect(scrollStub.mock.calls[mark]![0]).toEqual({ block: "nearest" });
       expect(scrolled().slice(mark)).not.toContain(before[0]!);
+    });
+  // ---------------------------------------------------------------------
+  // THE `[image #N]` COLLISION, with a card that ACTUALLY matches.
+  //
+  // `ChatStream.test.tsx`'s marker group was weakened when the MCP mention
+  // retired: its collision case lost the "a catalog entry is named `3`" seeding
+  // along with the MCP catalog, so `[image #3]` stayed unexpanded for the WRONG
+  // reason — no card was numbered 3, so nothing could match even if the mask in
+  // `send()` stopped working entirely. A guard that passes because the collision
+  // is impossible is not a guard.
+  //
+  // This is the case that one: a card LITERALLY numbered 3 exists, a real `#`
+  // mention rides the same draft, and the marker must survive byte-exact while
+  // the real mention still expands. The mask in `send()` lifts markers out BEFORE
+  // expansion and restores them AFTER, so both hold at once.
+  // ---------------------------------------------------------------------
+  it("a marker never expands into a mention block when a card carries its number",
+    async () => {
+      seedLiveSessionWithImages();
+      // THE COLLISION, seeded: a card numbered **1**, because the marker is
+      // POSITIONAL — one staged image yields `[image #1]`, never `[image #3]`.
+      //
+      // THE CARD MUST NOT BE NAMED ANYWHERE ELSE IN THE DRAFT, and that took two
+      // failed attempts to see. An earlier draft wrote `see #t1 and [image #1]`
+      // and PASSED WITH THE MASK DISABLED — it proved nothing, for a reason worth
+      // recording: `expandMentions`'s `seen` Set dedupes by CATALOG ENTRY, so the
+      // real mention's `#t1` and the marker's `#1` both resolve to card 1 and emit
+      // ONE block. The marker was free to expand and the assertion could not tell.
+      // (Measured with the mask removed: the sent text was BYTE-IDENTICAL.)
+      //
+      // So the discriminating shape is a marker whose number names a card the draft
+      // never mentions by name.
+      useTasks.setState({
+        boardsBySpace: {
+          "/home/u/proj": [
+            {
+              stage: mentionStage(),
+              tasks: [
+                mentionCard(1, "A card the marker's number collides with", ""),
+              ],
+            },
+          ],
+        },
+      });
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      pasteToComposer([
+        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
+      ]);
+      // THE MARKER ONLY. No `#t1` anywhere: the marker's `#1` is the sole `#`
+      // token in the draft and card 1 exists, so a broken mask expands it.
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "[image #1]" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+      const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
+      // BYTE-EXACT: the marker round-trips and appends NO block. Remove the mask
+      // in `useChatPromptDispatch` and this becomes a `<taskmention name="1">`
+      // block — the mutation check that makes this a guard rather than a pin.
+      expect(sent).toBe("[image #1]");
+      expect(sent).not.toContain("<taskmention");
+    });
+
+  it("a real mention beside a marker still expands while the marker stays exact",
+    async () => {
+      seedLiveSessionWithImages();
+      // THE COMPLEMENT. Card 7 is named as `#t7`; the marker is `#1` and NO card
+      // is numbered 1 here, so this pins the other half: the mask does not merely
+      // suppress a colliding card, it leaves a REAL mention working.
+      useTasks.setState({
+        boardsBySpace: {
+          "/home/u/proj": [
+            {
+              stage: mentionStage(),
+              tasks: [mentionCard(7, "A real mention beside the marker", "")],
+            },
+          ],
+        },
+      });
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      pasteToComposer([
+        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
+      ]);
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "see #t7 and [image #1]" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+      const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
+      // THE MASK DID NOT DISABLE THE REAL MENTION.
+      expect(sent).toContain("<taskmention");
+      expect(sent).toContain('name="t7"');
+      // The marker survived the round trip, in place, and added no block.
+      expect(sent.startsWith("see #t7 and [image #1]")).toBe(true);
+      expect(sent.match(/<taskmention/g)).toHaveLength(1);
     });
 });
