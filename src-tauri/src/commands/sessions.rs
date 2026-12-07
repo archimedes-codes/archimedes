@@ -192,6 +192,25 @@ pub async fn resume_session(
     )
 }
 
+/// Rewind a session's history back to strictly before the
+/// `trailing_user_count`-th user message from the end (1 = rewind the latest
+/// user message and everything after it). Truncates both SQLite tables and
+/// transparently restarts a live Worker against the rewound history.
+#[tauri::command]
+pub async fn rewind_session(
+    sink: State<'_, Arc<dyn EventSink>>,
+    state: State<'_, Arc<SessionManager>>,
+    session_id: String,
+    trailing_user_count: usize,
+) -> Result<(), crate::agent::SessionError> {
+    logged(
+        "rewind_session",
+        state
+            .rewind_session(&session_id, trailing_user_count, sink.inner())
+            .await,
+    )
+}
+
 /// Set a session config option (model / thinking level), returning the
 /// re-synthesized config options. A LIVE session gets the change over IPC; a
 /// session with no live Worker (stored / cleanly closed / crashed) has it

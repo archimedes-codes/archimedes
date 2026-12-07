@@ -220,6 +220,25 @@ describe("QueueRow display state", () => {
     expect(entry()?.state).toBe("editing");
   });
 
+  it("renders the Send now icon when onSendNow is provided and hides it while leaving", () => {
+    const onSendNow = vi.fn();
+    const { rerender } = render(
+      <QueueRow sessionId={SESSION} prompt={prompt()} onSendNow={onSendNow} />,
+    );
+    const sendBtn = screen.getByRole("button", { name: "Send queued prompt now" });
+    fireEvent.click(sendBtn);
+    expect(onSendNow).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <QueueRow
+        sessionId={SESSION}
+        prompt={prompt({ leaving: "sent" })}
+        onSendNow={onSendNow}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Send queued prompt now" })).toBeNull();
+  });
+
   it("marks the entry as leaving-deleted when the trash is clicked", async () => {
     render(<Harness sessionId={SESSION} />);
     fireEvent.click(screen.getByRole("button", { name: "Delete queued prompt" }));

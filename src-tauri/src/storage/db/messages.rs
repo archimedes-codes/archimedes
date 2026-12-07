@@ -248,4 +248,89 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+
+    /// Atomically rewind a session's display (`messages`) AND provider
+    /// (`native_messages`) transcripts back to strictly BEFORE the
+    /// `trailing_user_count`-th user message from the end (1 = remove the
+    /// latest user message and everything after it; 2 = remove the latest
+    /// two user messages and everything after them; etc.).
+    ///
+    /// Preserves the `role = 'system'` row in `native_messages` so resuming
+    /// the Worker after rewinding to the very first user turn (or past a
+    /// compaction boundary) starts from the original system prompt.
+    ///
+    /// Returns the number of display `messages` rows deleted, or `0` when
+    /// `trailing_user_count` is `0` or exceeds the stored user-message count
+    /// (no rows deleted in either case).
+    ///
+    /// PANICS ON A POISONED MUTEX: guards `Db`'s single shared
+    /// `rusqlite::Connection` across one atomic transaction (AGENTS.md).
+    pub fn rewind_session_messages(
+        &self,
+        session_id: &str,
+        trailing_user_count: usize,
+    ) -> Result<usize, DbError> {
+        if trailing_user_count == 0 {
+            return Ok(0);
+        }
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+
+        let user_ids: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM messages
+                 WHERE session_id = ?1 AND kind = 'user'
+                 ORDER BY id DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id, trailing_user_count as i64], |r| {
+                    r.get::<_, i64>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        if user_ids.len() < trailing_user_count {
+            return Ok(0);
+        }
+        let cutoff_id = *user_ids.last().expect("user_ids is non-empty");
+        let deleted_display = tx.execute(
+            "DELETE FROM messages WHERE session_id = ?1 AND id >= ?2",
+            params![session_id, cutoff_id],
+        )?;
+
+        let native_user_seqs: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                "SELECT seq FROM native_messages
+                 WHERE session_id = ?1 AND role = 'user'
+                 ORDER BY seq DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id, trailing_user_count as i64], |r| {
+                    r.get::<_, i64>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+
+        if native_user_seqs.len() == trailing_user_count {
+            let cutoff_seq = *native_user_seqs
+                .last()
+                .expect("native_user_seqs is non-empty");
+            tx.execute(
+                "DELETE FROM native_messages WHERE session_id = ?1 AND seq >= ?2",
+                params![session_id, cutoff_seq],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM native_messages WHERE session_id = ?1 AND role != 'system'",
+                params![session_id],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(deleted_display)
+    }
 }

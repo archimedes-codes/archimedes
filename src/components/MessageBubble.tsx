@@ -1,9 +1,9 @@
 import { memo, useState } from "react";
 import {
   BotIcon,
-  CheckIcon,
   ChevronRightIcon,
-  CopyIcon,
+  PencilIcon,
+  RotateCcwIcon,
   ServerIcon,
   WandSparklesIcon,
 } from "lucide-react";
@@ -16,10 +16,10 @@ import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import DiffBlock from "./DiffBlock";
 import { AgentMarkdown, COPY_GLYPH_WALL } from "./AgentMarkdown";
 import { InlineMentionText } from "./chat/InlineMentionText";
+import { MessageActionFooter } from "./chat/MessageActionFooter";
 import { TaskPromptCard } from "./chat/TaskPromptCard";
 import { MutedCaption } from "./MutedCaption";
 import { cn } from "./lib/utils";
-import { useCopyButton } from "../hooks/useCopyButton";
 import { Reasoning, ReasoningTrigger, ReasoningContent } from "./Reasoning";
 import { Button } from "./ui/button";
 
@@ -192,75 +192,20 @@ function NamedResourceChip({ block }: { block: MentionBlock }) {
  * and reads its root as `container.firstElementChild` — the band is this
  * component's, so one more element on that path would shift those assertions).
  */
-function AgentText({ text }: { text: string }) {
-  // Copy → confirm for 1.5s, owned by `useCopyButton` (the timer, the
-  // restart-on-second-click and the unmount cleanup all live there now). The
-  // BUTTON stays below, at the call site — see the hook's doc-comment for why.
-  // The PROP is what gets copied, so the clipboard receives the markdown
-  // SOURCE — backticks, table pipes and all. Reading the rendered DOM back
-  // would hand over the text with its markup stripped.
-  const { copied, copy: handleCopy } = useCopyButton(text);
-
+function AgentText({ text, at }: { text: string; at: number }) {
   return (
     <>
-      {/* THE MARGINS, and why one of them is NEGATIVE.
-          `MessageList`'s scroll container is `flex flex-col gap-3` (12px), and a
-          flex item's margins ADD to a gap — they can never subtract from it, so
-          `mt-0` cannot pull this reply closer to the `Thought` above it than
-          12px. `-mt-2` (−8px) is the only way to reach the agreed 4px:
-          12 − 8 = 4. `mb-5` (20px) then measures 12 + 20 = 32px below the reply,
-          which is the gap a user message already produces under its own band
-          (`user-message` carries `my-5`, pinned in `MessageBubble.test.tsx`).
-          DO NOT "clean up" the negative margin: removing it does not break the
-          layout tests, it silently re-separates the `Thought` row from the reply
-          it belongs to — back to 12px, and the pair reads as two rows again.
-          They live on the BAND (not on a unit wrapper as in `case "user"`)
-          because `agent-text` has no siblings; the user case must put `my-5` on
-          its unit precisely because its mention cards and image grid are
-          siblings that a band margin would push away. */}
+      {/* `-mt-2` (−8px) against the transcript's `gap-3` / `pt-3` (12px) base
+          closes a `Thought` → reply pair to 4px. The bottom clearance (`mb-5`)
+          lives on `MessageActionFooter` below so the copy button and timestamp
+          hug the bottom-left corner of the reply instead of floating 20px away. */}
       <div
         data-testid="agent-band"
-        className="-mt-2 mb-5 rounded-xl bg-composer px-3 py-2 text-ui-base text-foreground"
+        className="-mt-2 rounded-xl bg-composer px-3 py-2 text-ui-base text-foreground"
       >
         <AgentMarkdown text={text} />
       </div>
-      {/* OUTSIDE and BELOW the band, always visible, and pushed to the END
-          (right) edge: the reply's surface is the message, the button is a tool
-          on it — inside the band it would sit on the composer fill and compete
-          with the last line of prose. Under the band reads as a caption for
-          what it produced, not a control before it. The distinct accessible
-          name (`Copy code` belongs to a code fence) is what lets a test tell
-          the two buttons apart in one render. */}
-      <Button
-        type="button"
-        variant="ghost"
-        size="default"
-        onClick={handleCopy}
-        aria-label={copied ? "Copied" : "Copy response"}
-        title={copied ? "Copied" : "Copy response"}
-        data-testid="copy-response"
-        // `self-end`: the row wrapper is a `flex-col` (MessageList), whose
-        // children default to `stretch`, so without this the 12px icon sat at
-        // the START of a button as wide as the column. Aligning to the cross-
-        // axis end both shrinks the hit area to the icon and right-aligns it —
-        // `w-fit` alone would have kept it on the left, and `ml-auto` is a
-        // margin fighting stretch where alignment is the lever. `<Button>`'s
-        // base spells no `self-*`, so this survives the merge untouched, and
-        // `MessageBubble.test.tsx` reads it straight off this node's className.
-        // C7: `COPY_GLYPH_WALL` is what keeps the box the size of the icon — the
-        // size's `h-7 px-2` would have made it a 28px tall plate with the glyph
-        // centred in it, and `self-end` alone cannot undo that.
-        className={cn(
-          COPY_GLYPH_WALL,
-          "self-end shrink-0 text-foreground-subtle hover:text-foreground",
-        )}
-      >
-        {copied ? (
-          <CheckIcon className="size-3" />
-        ) : (
-          <CopyIcon className="size-3" />
-        )}
-      </Button>
+      <MessageActionFooter text={text} at={at} className="mt-1.5 mb-5 pl-3" />
     </>
   );
 }
@@ -275,6 +220,9 @@ export default memo(
     message,
     isStreaming = false,
     sessionId,
+    onResendUserMessage,
+    onEditUserMessage,
+    userActionsDisabled = false,
   }: {
     message: Message;
     isStreaming?: boolean;
@@ -284,6 +232,12 @@ export default memo(
      * `subagent` tool call, so the `subagent` branch is never taken there).
      */
     sessionId?: string;
+    /** Rewind chat history to strictly before this user message and resend it. */
+    onResendUserMessage?: (message: Extract<Message, { kind: "user" }>) => void;
+    /** Rewind chat history to strictly before this user message and load it into the composer to edit. */
+    onEditUserMessage?: (message: Extract<Message, { kind: "user" }>) => void;
+    /** Disable user-message Resend/Edit actions (e.g. while a turn or rewind is in flight). */
+    userActionsDisabled?: boolean;
   }) {
     switch (message.kind) {
       case "user": {
@@ -344,42 +298,26 @@ export default memo(
         const { text: withoutTask, task: taskBlock } = splitTaskBlock(message.text);
         const { text, blocks } = splitMentionBlocks(withoutTask);
         return (
-          // THE UNIT carries the 20px, not the band. The mention rows and the
-          // image grid below are SIBLINGS of the band (annotations of this
-          // message, 8px under it via `mt-2`), so a `my-5` on the BAND would
-          // land between a sentence and its own annotations: measured, they sat
-          // 28px from the sentence they describe and 12px from the next row of
-          // the NEXT message — the association inverts. On the unit the band
-          // keeps its 8px neighbours (re-measured: 8px) and the whole user
-          // message stands apart.
-          // This div is a flex ITEM of `MessageList`'s row wrapper, so it
-          // starts a new formatting context and its children's `mt-2` stays
-          // INSIDE it rather than collapsing out — hence a text-only message
-          // begins exactly at the band (measured: unit.top == band.top, 32px
-          // under a plain neighbour = 20 + the container's `gap-3`), and a
-          // text-less one (images only) begins 20px down with its images a
-          // further 8px below that. The 20px also stacks on the breathing
-          // `mt-4` next to a tool row: 48px, measured.
-          <div className="my-5" data-testid="user-message">
+          <div className="my-5 flex flex-col items-end" data-testid="user-message">
             {text === "" ? null : (
               // An image-only message has no text: an empty band would be a
               // padded stripe with nothing in it — a paint artefact, not a
-              // message. See the block comment above for the width, the fill
-              // and the no-border decision.
+              // message. Shrink-wraps to content (`w-fit max-w-[85%]`) and sits
+              // right-aligned via the parent's `items-end`.
               <div
                 data-testid="user-band"
-                className="whitespace-pre-wrap rounded-xl bg-composer px-3 py-2 [overflow-wrap:anywhere] text-ui-base text-foreground"
+                className="w-fit max-w-[85%] whitespace-pre-wrap rounded-xl bg-composer px-3 py-2 [overflow-wrap:anywhere] text-ui-base text-foreground"
               >
                 <InlineMentionText text={text} mode="bubble" />
               </div>
             )}
             {taskBlock && (
-              <div className={cn(text !== "" && "mt-2")}>
+              <div className={cn("max-w-[85%]", text !== "" && "mt-2")}>
                 <TaskPromptCard task={taskBlock} />
               </div>
             )}
             {blocks.length > 0 && (
-              <div className="mt-2 flex flex-col gap-2">
+              <div className="mt-2 flex max-w-[85%] flex-col items-end gap-2">
                 {blocks.map((block, i) =>
                   block.kind === "skill" ? (
                     <SkillBlockCard key={i} block={block} />
@@ -390,7 +328,7 @@ export default memo(
               </div>
             )}
             {message.images && message.images.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-2">
+              <div className="mt-2 flex max-w-[85%] flex-wrap justify-end gap-2">
                 {message.images.map((img, i) => (
                   <img
                     key={i}
@@ -402,12 +340,55 @@ export default memo(
                 ))}
               </div>
             )}
+            {(onResendUserMessage || onEditUserMessage) && (
+              <div
+                data-testid="user-message-actions"
+                className="mt-1.5 flex items-center gap-2 self-end pr-3"
+              >
+                {onResendUserMessage && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="default"
+                    disabled={userActionsDisabled}
+                    onClick={() => onResendUserMessage(message)}
+                    aria-label="Resend message"
+                    title="Resend message"
+                    data-testid="resend-user-message"
+                    className={cn(
+                      COPY_GLYPH_WALL,
+                      "shrink-0 text-foreground-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+                    )}
+                  >
+                    <RotateCcwIcon className="size-3" />
+                  </Button>
+                )}
+                {onEditUserMessage && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="default"
+                    disabled={userActionsDisabled}
+                    onClick={() => onEditUserMessage(message)}
+                    aria-label="Edit message"
+                    title="Edit message"
+                    data-testid="edit-user-message"
+                    className={cn(
+                      COPY_GLYPH_WALL,
+                      "shrink-0 text-foreground-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+                    )}
+                  >
+                    <PencilIcon className="size-3" />
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         );
       }
 
       case "agent-text":
-        return <AgentText text={message.text} />;
+        return <AgentText text={message.text} at={message.at} />;
 
       case "agent-thought":
         return (
@@ -438,6 +419,7 @@ export default memo(
                 rawInput={message.rawInput}
                 rawOutput={message.rawOutput}
                 sessionId={sessionId ?? ""}
+                at={message.at}
               />
             ) : (
               <ToolCallCard

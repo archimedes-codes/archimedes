@@ -493,6 +493,7 @@ const TAURI_PUBLIC_API = [
   "respondInteractiveRequest",
   "respondPermission",
   "resumeSession",
+  "rewindSession",
   "saveSettings",
   "sendPrompt",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
@@ -836,6 +837,7 @@ const TAURI_RUNTIME_API = [
   "respondInteractiveRequest",
   "respondPermission",
   "resumeSession",
+  "rewindSession",
   "saveSettings",
   "sendPrompt",
   "sessionRecency",
@@ -1579,12 +1581,18 @@ describe("the scanner actually reads the tree", () => {
     // `vi.importActual`) to exercise `executeOptimisticMutation` rollback and
     // overlapping-mutation behavior directly through `useMail`: 101 → 102
     // mockers, 100 → 101 spreading `vi.importActual`.
-    expect(mockers).toHaveLength(102);
+    // And 102 → 103 for the Greptile #255 rewind fix: ONE new test file,
+    // `src/components/ChatStream.rewind.test.tsx`, which mocks the barrel the
+    // documented way because the Resend / Edit paths reach `rewindSession` and
+    // `sendPrompt` through it, and the race and turn-settle assertions need to park
+    // those calls on a deferred. It spreads `vi.importActual` too, so the spread half
+    // moves with it.
+    expect(mockers).toHaveLength(103);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(101);
+    ).toBe(102);
   });
 });
 

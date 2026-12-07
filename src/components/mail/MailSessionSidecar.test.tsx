@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { Message } from "../../lib/sessionTypes";
+import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
 import { useMailAi } from "../../store/mailAi";
 import { useSessions } from "../../store/sessions";
 import { resetStores } from "../../test/resetStores";
 import MailSessionSidecar from "./MailSessionSidecar";
+
+// The rewind is parked per test (a deferred), so each race case controls when the
+// Resend / Edit await settles. This mocks the store helper, not the `lib/tauri`
+// barrel, so the barrel mocker census is unaffected.
+vi.mock("../../store/transcriptRewind", () => ({
+  rewindTranscriptToUserMessage: vi.fn(),
+}));
 
 describe("MailSessionSidecar", () => {
   beforeEach(() => {
@@ -221,5 +230,116 @@ describe("MailSessionSidecar", () => {
     });
     expect(useSessions.getState().activeSessionId).toBe("space_sess_1");
     expect(useSessions.getState().activeSpacePath).toBe("/tmp/space");
+  });
+});
+
+/**
+ * Greptile #255 P1: a Mail Resend or Edit that straddles a session switch must not
+ * write into the session the user moved to, and a send must not overlap a rewind.
+ */
+describe("MailSessionSidecar — the rewind race (Greptile #255 P1)", () => {
+  const rewind = vi.mocked(rewindTranscriptToUserMessage);
+
+  function parkRewind(result: unknown): { settle: () => void } {
+    let settle!: () => void;
+    rewind.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settle = () => resolve(result as never);
+        }),
+    );
+    return { settle: () => settle() };
+  }
+
+  function seedUserTurn(sessionId: string, text: string) {
+    const user: Message = { kind: "user", text, at: 500 };
+    useSessions.setState({
+      messages: { [sessionId]: [user, { kind: "agent-text", messageId: "m", text: "ok", at: 501 }] },
+      inTurn: {},
+    });
+    return user;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("does not resend chat A's prompt into the session the user switched to mid-rewind", async () => {
+    seedUserTurn("mail_A", "resend me");
+    const sendMailPrompt = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({ activeAccountId: "acc_1", activeThreadId: "t1" });
+    useMailAi.setState({
+      loadMailSessions: vi.fn().mockResolvedValue(undefined),
+      sendMailPrompt,
+      activeMailSessionId: "mail_A",
+    });
+    const parked = parkRewind({ rawText: "resend me", editableText: "resend me", resendText: "resend me", taskBlockRaw: null, images: undefined });
+
+    render(<MailSessionSidecar />);
+    fireEvent.click(screen.getByTestId("resend-user-message"));
+    // The user switches to session B while A's rewind is parked.
+    await act(async () => {
+      useMailAi.setState({ activeMailSessionId: "mail_B" });
+    });
+    await act(async () => {
+      parked.settle();
+      await Promise.resolve();
+    });
+
+    expect(sendMailPrompt).not.toHaveBeenCalled();
+  });
+
+  it("does not put chat A's edited prose into the composer after the user switched sessions", async () => {
+    seedUserTurn("mail_A", "edit me");
+    useMail.setState({ activeAccountId: "acc_1", activeThreadId: "t1" });
+    useMailAi.setState({
+      loadMailSessions: vi.fn().mockResolvedValue(undefined),
+      activeMailSessionId: "mail_A",
+    });
+    const parked = parkRewind({ rawText: "edit me", editableText: "edit me", resendText: "edit me", taskBlockRaw: null, images: undefined });
+
+    render(<MailSessionSidecar />);
+    fireEvent.click(screen.getByTestId("edit-user-message"));
+    await act(async () => {
+      useMailAi.setState({ activeMailSessionId: "mail_B" });
+    });
+    await act(async () => {
+      parked.settle();
+      await Promise.resolve();
+    });
+
+    const textarea = screen.getByPlaceholderText(/Ask Mail Assistant/i) as HTMLTextAreaElement;
+    expect(textarea.value).toBe("");
+  });
+
+  it("refuses a submit and disables Send while a rewind is in flight", async () => {
+    seedUserTurn("mail_A", "resend me");
+    const sendMailPrompt = vi.fn().mockResolvedValue(undefined);
+    useMail.setState({ activeAccountId: "acc_1", activeThreadId: "t1" });
+    useMailAi.setState({
+      loadMailSessions: vi.fn().mockResolvedValue(undefined),
+      sendMailPrompt,
+      activeMailSessionId: "mail_A",
+    });
+    const parked = parkRewind({ rawText: "resend me", editableText: "resend me", resendText: "resend me", taskBlockRaw: null, images: undefined });
+
+    render(<MailSessionSidecar />);
+    fireEvent.click(screen.getByTestId("resend-user-message"));
+    const textarea = screen.getByPlaceholderText(/Ask Mail Assistant/i) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "follow-up" } });
+    const send = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
+    expect(sendMailPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      parked.settle();
+      await Promise.resolve();
+    });
   });
 });

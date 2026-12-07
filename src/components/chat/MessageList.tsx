@@ -1,16 +1,17 @@
-import { memo, useMemo, useRef, useEffect, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useEffect, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChevronDown } from "lucide-react";
-import MessageBubble from "../MessageBubble";
-import ChangesGroupCard from "../ChangesGroupCard";
-import AskQuestionCard, { isAskRowRenderable } from "../AskQuestionCard";
 import TranscriptFooter, { transcriptFooterIsEmpty } from "./TranscriptFooter";
+import {
+  TRANSCRIPT_ROW_TOP_CLASS,
+  TranscriptUnitRow,
+} from "./TranscriptUnitList";
 import EmptyStateFilm from "./EmptyStateFilm";
 import { Spinner } from "../ui/spinner";
 import { cn } from "../lib/utils";
 import type { RenderUnit } from "../../lib/toolGroups";
+import type { UserMessage } from "../../lib/transcriptRewind";
 import type { PermissionPromptData } from "../../store/permissions";
-import { useInteractive } from "../../store/interactive";
 import type { InteractiveRequestData } from "../../store/interactive";
 import type { ChildGate } from "../../hooks/useChildGates";
 import { isInlineChildGate } from "../../hooks/useChildGates";
@@ -26,11 +27,6 @@ import {
   isTranscriptShort,
   scrollElementToBottom,
 } from "./transcriptScrollHelpers";
-
-/** A unit that reads as a TOOL ROW (a tool call, or a folded `Changes` group). */
-function isToolUnit(unit: RenderUnit): boolean {
-  return unit.kind === "changes-group" || unit.message.kind === "tool-call";
-}
 
 interface VirtuosoContext {
   loadingMore: boolean;
@@ -145,6 +141,9 @@ export interface MessageListProps {
    * `openSession` is what makes it mount.
    */
   focusRequest?: AttentionFocusRequest | null;
+  onResendUserMessage?: (message: UserMessage) => void;
+  onEditUserMessage?: (message: UserMessage) => void;
+  userActionsDisabled?: boolean;
 }
 
 const BOTTOM_THRESHOLD = 80;
@@ -187,6 +186,9 @@ interface TranscriptScrollerProps {
   onStartReached: () => void;
   /** See `MessageListProps.focusRequest` — passed straight through. */
   focusRequest?: AttentionFocusRequest | null;
+  onResendUserMessage?: (message: UserMessage) => void;
+  onEditUserMessage?: (message: UserMessage) => void;
+  userActionsDisabled?: boolean;
 }
 
 /**
@@ -263,6 +265,9 @@ function TranscriptScroller({
   loadingMore,
   onStartReached,
   focusRequest = null,
+  onResendUserMessage,
+  onEditUserMessage,
+  userActionsDisabled,
 }: TranscriptScrollerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollerElementRef = useRef<HTMLElement | null>(null);
@@ -852,86 +857,18 @@ function TranscriptScroller({
         itemContent={(index, unit) => {
           if (!unit) return null;
           const i = index - firstItemIndex;
-          const prev = units[i - 1];
-          const breathes = i > 0 && prev !== undefined && (isToolUnit(prev) || isToolUnit(unit));
-          const paddingClass = i === 0 ? "" : breathes ? "pt-7" : "pt-3";
-          // The row wrapper. `paddingClass` is `""` for the FIRST unit, so the old
-          // hand-rolled version needed `.trim()` to keep a trailing space out of
-          // the attribute. `cn` supplies that for free — `clsx` drops the empty
-          // string and `tailwind-merge` emits no gap — which is why the `.trim()`
-          // is gone rather than carried over. `MessageList.gap.test.tsx:123` reads
-          // this list through `split(/\s+/).filter((c) => /^pt-/)`; a stray leading
-          // or trailing space would arrive there as an empty token and the filter
-          // would still be right, but the attribute would be dirty for a human
-          // reading devtools, so it is asserted below that nothing regressed.
-          const wrap = (child: ReactNode) => {
-            // DEFENCE-IN-DEPTH, NOT THE FIX. Every call site hands `wrap` a JSX
-            // ELEMENT, so this arm never fires today — a child component's own
-            // `return null` happens during render, after `wrap` has already built
-            // the row (that is exactly why the issue #86 guard lives at the
-            // anchored call site, below). This exists only for a FUTURE call site
-            // that passes a literal `null`/`undefined` and would otherwise get a
-            // padded empty row.
-            if (child === null || child === undefined) return null;
-            return (
-              <div
-                data-testid="message-row"
-                className={cn("flex min-w-0 max-w-full flex-col px-4", paddingClass)}
-              >
-                {child}
-              </div>
-            );
-          };
-          if (unit.kind === "changes-group") {
-            return wrap(<ChangesGroupCard messages={unit.messages} />);
-          }
-          const message = unit.message;
-          if (message.kind === "tool-call") {
-            const anchored = askRequests.find(
-              (r) => r.source === "main" && r.toolCallId === message.id,
-            );
-            if (anchored) {
-              // THE FIX for issue #86 ("empty/blank instead of hidden"), and it
-              // lives HERE at the call site rather than inside `wrap`, because
-              // `wrap` receives a JSX ELEMENT: `<AskQuestionCard …/>` is a
-              // non-null object and the card's own `return null` happens LATER,
-              // during render, where `wrap` cannot observe it. A `child === null`
-              // guard in `wrap` alone would compile, pass review, and change
-              // nothing. So the row evaluates the SAME predicate the card uses
-              // (`isAskRowRenderable` — one rule, two callers; a duplicated
-              // condition here is the bug returning) on the request it looks up
-              // exactly as the card does (`requests[sessionId]` by `requestId`),
-              // and emits NO row when it has nothing to draw: a dismissed request
-              // (the anchor's `tool-call` message outlives the answer) or a
-              // zero-question one would otherwise stay a padded `px-4` +
-              // `pt-3`/`pt-7` div holding nothing.
-              //
-              // READ ON DEMAND, not subscribed — this component subscribes to
-              // nothing today (see the `emptyStateAnimation` doc) and the store
-              // read is only ever needed at this moment. It cannot be stale: the
-              // `askRequests` prop is derived from THIS SAME store slice by
-              // `ChatStream`, so any change to the session's request list
-              // re-renders here and re-runs this lookup.
-              const request = (
-                useInteractive.getState().requests[activeSessionId] ?? []
-              ).find((r) => r.requestId === anchored.requestId);
-              if (!isAskRowRenderable(request)) return null;
-              return wrap(
-                <AskQuestionCard
-                  sessionId={activeSessionId}
-                  requestId={anchored.requestId}
-                />,
-              );
-            }
-          }
-          return wrap(
-            <MessageBubble
-              message={message}
-              isStreaming={
-                message.kind === "agent-thought" && inTurn && i === units.length - 1
-              }
+          return (
+            <TranscriptUnitRow
+              unit={unit}
+              isLast={i === units.length - 1}
+              inTurn={inTurn}
               sessionId={activeSessionId}
-            />,
+              askRequests={askRequests}
+              onResendUserMessage={onResendUserMessage}
+              onEditUserMessage={onEditUserMessage}
+              userActionsDisabled={userActionsDisabled}
+              className={cn("px-4", i > 0 && TRANSCRIPT_ROW_TOP_CLASS)}
+            />
           );
         }}
       />
@@ -984,6 +921,9 @@ const MessageList = memo(function MessageList({
   onStartReached,
   emptyStateAnimation = "off",
   focusRequest = null,
+  onResendUserMessage,
+  onEditUserMessage,
+  userActionsDisabled,
 }: MessageListProps) {
   const emptyRef = useRef<HTMLDivElement>(null);
   const inlineGateCount = childGates.filter(isInlineChildGate).length;
@@ -1080,6 +1020,9 @@ const MessageList = memo(function MessageList({
       loadingMore={loadingMore}
       onStartReached={onStartReached}
       focusRequest={focusRequest}
+      onResendUserMessage={onResendUserMessage}
+      onEditUserMessage={onEditUserMessage}
+      userActionsDisabled={userActionsDisabled}
     />
   );
 });

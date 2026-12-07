@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   anchoredAskRequestIds,
   classifyInteractiveRequests,
@@ -9,6 +9,9 @@ import {
 } from "../../lib/chatSessionDerivations";
 import type { Message } from "../../lib/sessionTypes";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
+import type { UserMessage } from "../../lib/transcriptRewind";
+import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
+import { describeIpcError } from "../../lib/ipcError";
 import { useChildGates } from "../../hooks/useChildGates";
 import { mergeChatTranscript, useChat } from "../../store/chat";
 import { isInteractivePause, useInteractive } from "../../store/interactive";
@@ -178,6 +181,59 @@ export default function ChatWorkspace() {
     prompts.length > 0 ||
     interactiveRequests.some((r) => isInteractivePause(r.method));
 
+  const [draft, setDraft] = useState("");
+  const [rewinding, setRewinding] = useState(false);
+  const [rewindError, setRewindError] = useState<string | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleEditUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      if (!activeSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
+      // Captured BEFORE the await. The guard below compares the LIVE selection
+      // against this, so a chat switch during the rewind is detected (Greptile #255 P1).
+      const targetSessionId = activeSessionId;
+      setRewinding(true);
+      setRewindError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res) return;
+        // The user moved to another chat during the rewind: the composer belongs
+        // to the chat on screen now, so this rewound chat's prose must not land in it.
+        if (useChat.getState().activeSessionId !== targetSessionId) return;
+        setDraft(res.editableText);
+        requestAnimationFrame(() => composerRef.current?.focus());
+      } catch (e) {
+        setRewindError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [activeSessionId, workingOrInTurn, isLoadingHistory, rewinding, messages],
+  );
+
+  const handleResendUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      if (!activeSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
+      const targetSessionId = activeSessionId;
+      setRewinding(true);
+      setRewindError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res) return;
+        // `useChat.sendPrompt` sends to the LIVE selection, not the chat this
+        // Resend rewound. So the guard must hold here, or the prompt lands in the
+        // chat the user switched to (Greptile #255 P1: wrong chat).
+        if (useChat.getState().activeSessionId !== targetSessionId) return;
+        await useChat.getState().sendPrompt(res.resendText);
+      } catch (e) {
+        setRewindError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [activeSessionId, workingOrInTurn, isLoadingHistory, rewinding, messages],
+  );
+
   return (
     // ADR 0097: the chrome is `bg-frame` and EVERYTHING THAT HAPPENS is an ISLAND,
     // so this surface is one `m-1 rounded-xl bg-chat` slab (matching `ChatStream`)
@@ -236,6 +292,9 @@ export default function ChatWorkspace() {
                 isLoadingHistory={isLoadingHistory}
                 generation={generation}
                 onStartReached={handleStartReached}
+                onResendUserMessage={handleResendUserMessage}
+                onEditUserMessage={handleEditUserMessage}
+                userActionsDisabled={workingOrInTurn || isLoadingHistory || rewinding}
                 // `emptyStateAnimation` is OMITTED, deliberately: its documented
                 // default is `"off"`, which is what a plain chat transcript wants (no
                 // WebGL film, no scene chunk). `ChatStream` threads the settings value
@@ -249,8 +308,8 @@ export default function ChatWorkspace() {
                 // Attention snapshot's vocabulary (the alert navigates through
                 // `openSession`, which belongs to the coding surface).
               />
-              {error ? (
-                <IpcErrorLine error={error} className="mb-2 px-3" />
+              {error || rewindError ? (
+                <IpcErrorLine error={error ?? rewindError} className="mb-2 px-3" />
               ) : null}
             </>
           )}
@@ -259,6 +318,10 @@ export default function ChatWorkspace() {
           agentState={agentState}
           workingOrInTurn={workingOrInTurn}
           compacting={compacting}
+          draft={draft}
+          onDraftChange={setDraft}
+          textareaRef={composerRef}
+          rewinding={rewinding}
         />
       </div>
       <SidePane

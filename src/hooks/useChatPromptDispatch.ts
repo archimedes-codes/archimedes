@@ -4,6 +4,12 @@ import { sendPrompt, compactSession, type StopReason } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import { parseComposerCommand } from "../lib/composerCommands";
 import { expandMentions } from "../lib/skills";
+import { splitTaskBlock } from "../lib/taskPrompt";
+import {
+  attachTaskBlock,
+  extractTrailingTaskBlock,
+} from "../lib/transcriptRewind";
+
 import {
   agentSupportsImages,
   draftIsMarkerOnly,
@@ -120,6 +126,18 @@ export interface UseChatPromptDispatchArgs {
   ) => void;
   releaseHeldForSend: (targetSessionId: string) => void;
   clearStaged: () => void;
+  /**
+   * The `<task>` block a rewind held back on Edit (Greptile #255 P1). Read-only
+   * here: `send()` re-attaches it to the prose it sends and consumes it ONLY once
+   * the send has committed, so every early return (a stale draft, a failed read,
+   * a queued or compacted prompt) leaves it in place for the next submit. The
+   * `sessionId` is checked against the send's target, so a block can never leak
+   * across sessions.
+   */
+  pendingTaskBlock?: { sessionId: string; rawBlock: string } | null;
+  /** Called once the send that carried `pendingTaskBlock` has committed (the
+   * user row was written), so the block is spent. */
+  consumeTaskBlock?: () => void;
 }
 
 export interface UseChatPromptDispatchResult {
@@ -162,6 +180,8 @@ export function useChatPromptDispatch(
     restoreHeldForSend,
     releaseHeldForSend,
     clearStaged,
+    pendingTaskBlock,
+    consumeTaskBlock,
   } = args;
   // The re-entrancy flag for `resume` — the ONE cell this hook owns (see header).
   const [resuming, setResuming] = useState(false);
@@ -201,6 +221,16 @@ export function useChatPromptDispatch(
     images: SendTextImages | undefined,
     onCommitted: (sentIds: Set<string>) => void,
   ): Promise<StopReason | null> => {
+    // THE `<task>` BLOCK IS SPLIT OFF BEFORE EXPANSION, and that is a security
+    // property, not tidiness (see `lib/taskPrompt.ts`'s `buildLaunchMessage`).
+    // A Task title is free text, so a `$token` in it must never expand into a
+    // skill block: `expandMentions` appends its blocks at the END of the text it
+    // is given, which would also put a skill block after the task block. So the
+    // trailing block is lifted out, only the prose is expanded, and the block is
+    // re-attached verbatim below. A message with no trailing block is unaffected.
+    const taskBlockRaw = extractTrailingTaskBlock(rawText);
+    const proseRaw =
+      taskBlockRaw === null ? rawText : splitTaskBlock(rawText).text;
     // EXPANSION: expand `$` / `@` / `#` mentions into their block forms
     // BEFORE both `addUserMessage` and `sendPrompt` (the REFINEMENT — the
     // live bubble, the persisted record, and the agent's input must all
@@ -237,7 +267,7 @@ export function useChatPromptDispatch(
     // marker put there. What makes the design safe is the guard, not the
     // choice of codepoint.
     const marks: string[] = [];
-    const masked = rawText.replace(/\[image #(\d+)\]/g, (marker) => {
+    const masked = proseRaw.replace(/\[image #(\d+)\]/g, (marker) => {
       marks.push(marker);
       return "\uE000";
     });
@@ -253,9 +283,9 @@ export function useChatPromptDispatch(
     // A sentinel in a draft with NO marker needs no guard: nothing was masked,
     // so nothing can be mis-restored — the bounded replacer below just lets the
     // user's byte pass through, and expansion runs normally.
-    let text: string;
-    if (marks.length > 0 && rawText.includes("\uE000")) {
-      text = rawText;
+    let proseText: string;
+    if (marks.length > 0 && proseRaw.includes("\uE000")) {
+      proseText = proseRaw;
     } else {
       const expanded = expandMentions(masked, {
         skills,
@@ -269,11 +299,15 @@ export function useChatPromptDispatch(
       // pasted sentinel would ship the literal word "undefined" to the model in
       // place of the user's character. Returning the sentinel itself keeps the
       // text byte-identical to what the user had.
-      text = expanded.replace(
+      proseText = expanded.replace(
         /\uE000/g,
         () => (markIndex < marks.length ? marks[markIndex++] : "\uE000"),
       );
     }
+    // The verbatim task block goes back on AFTER expansion, joined the same way
+    // `buildLaunchMessage` joins a launch (a blank line), so the sent text is the
+    // expanded prose followed by the untouched block.
+    const text = attachTaskBlock(proseText, taskBlockRaw);
     // Every staged image was removed during the read (the composer isn't
     // locked until `beginTurn`, so a thumbnail can be removed during the
     // read): with no text there's nothing meaningful left to send; with
@@ -387,12 +421,24 @@ export function useChatPromptDispatch(
       // expansion runs at send, against the catalog of THAT moment.
       const moved = attachmentsRef.current;
       clearStaged(); // ref + state emptied; the URLs MOVE with the text (no revoke)
+      // The Edit-held `<task>` block (see `pendingTaskBlock`) travels WITH the queued
+      // text. The entry is the record of what will be sent, so the block is folded
+      // into it here, and the held copy is spent at this point: it has left the
+      // composer's hands for the queue. Without this, the block stays armed and the
+      // next unrelated prompt the user sends picks it up. `sendText` lifts the
+      // trailing block off before expansion at Flush, so it still reaches the wire
+      // verbatim and is never expanded.
+      const heldBlock =
+        pendingTaskBlock && pendingTaskBlock.sessionId === targetSessionId
+          ? pendingTaskBlock.rawBlock
+          : null;
       useQueuedPrompts.getState().enqueue(targetSessionId, {
         id: crypto.randomUUID(),
-        text: rawText,
+        text: heldBlock !== null ? attachTaskBlock(rawText, heldBlock) : rawText,
         attachments: moved,
         state: "queued",
       });
+      if (heldBlock !== null) consumeTaskBlock?.();
       setDraft("");
       return;
     }
@@ -513,12 +559,23 @@ export function useChatPromptDispatch(
       // both are synchronous ref/state writes that React 19 batches into the
       // same commit — so firing them together at `setDraft`'s old position is
       // observationally identical, not a reordering a user or a test can see.
+      // The Edit-held `<task>` block (see `pendingTaskBlock`): attached to the text
+      // `sendText` receives, so the block reaches the wire verbatim (`sendText`
+      // lifts a trailing block off before expansion). It is attached only when it
+      // belongs to THIS session, and it is consumed inside `onCommitted`, which runs
+      // right before the user row is written — the first point where the send is
+      // committed. A send that returns before that point never spends it.
+      const heldBlock =
+        pendingTaskBlock && pendingTaskBlock.sessionId === targetSessionId
+          ? pendingTaskBlock.rawBlock
+          : null;
       const stopReason = await sendText(
         targetSessionId,
-        rawText,
+        heldBlock !== null ? attachTaskBlock(rawText, heldBlock) : rawText,
         images,
         (sentIds) => {
           setDraft("");
+          if (heldBlock !== null) consumeTaskBlock?.();
           // The staged `File`/object-URL pair has NO remaining job once the
           // base64 copies are on the user message: hold exactly the sent
           // attachments OUT of `attachments` so their thumbnails leave the

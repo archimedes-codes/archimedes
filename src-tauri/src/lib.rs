@@ -523,6 +523,7 @@ pub fn run() {
             commands::sessions::respond_permission,
             commands::sessions::respond_interactive_request,
             commands::sessions::resume_session,
+            commands::sessions::rewind_session,
             commands::sessions::set_session_config_option,
             commands::sessions::cancel_session,
             commands::sessions::compact_session,

@@ -276,6 +276,7 @@ export {
   compactSession,
   closeSession,
   resumeSession,
+  rewindSession,
   cancelSession,
   setSessionConfigOption,
   listSessions,

@@ -7,11 +7,7 @@ import {
   formatTokens,
   summarizeSubagentFor,
 } from "../lib/toolOutput";
-import { Reasoning, ReasoningTrigger, ReasoningContent } from "./Reasoning";
-import MessageBubble from "./MessageBubble";
-import ChangesGroupCard from "./ChangesGroupCard";
-import ToolCallCard from "./ToolCallCard";
-import DiffBlock from "./DiffBlock";
+import { TranscriptUnitList } from "./chat/TranscriptUnitList";
 import { MutedCaption } from "./MutedCaption";
 
 /**
@@ -103,54 +99,11 @@ export function SubagentTranscript({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex flex-col gap-2">
       {messageList.length > 0 ? (
-        // `flex flex-col gap-3` — the SAME 12px base the main transcript uses,
-        // not the `space-y-1` (4px) this container used to carry. A reply's band
-        // (`AgentText` in `MessageBubble`) closes the gap to its `Thought` with
-        // a NEGATIVE `-mt-2`, and a negative margin against a 4px base produces
-        // −4px: the reply would visibly overlap the row above it. The sheet must
-        // share `MessageList`'s base for the band's 4px / 32px arithmetic to
-        // hold in both places.
-        <div className="flex flex-col gap-3">
-          {units.map((unit, i) => {
-            if (unit.kind === "changes-group") {
-              return <ChangesGroupCard key={i} messages={unit.messages} />;
-            }
-            const m = unit.message;
-            if (m.kind === "user" || m.kind === "agent-text") {
-              return <MessageBubble key={i} message={m} />;
-            }
-            if (m.kind === "agent-thought") {
-              const isStreaming =
-                entry.status === "running" && i === units.length - 1;
-              return (
-                <Reasoning
-                  key={i}
-                  isStreaming={isStreaming}
-                  autoCollapseKey={isStreaming ? null : "complete"}
-                >
-                  <ReasoningTrigger streamingText={m.text} />
-                  <ReasoningContent>{m.text}</ReasoningContent>
-                </Reasoning>
-              );
-            }
-            if (m.kind === "tool-call") {
-              return (
-                <ToolCallCard
-                  key={i}
-                  title={m.title}
-                  status={m.status}
-                  diff={m.diff}
-                  rawInput={m.rawInput}
-                  rawOutput={m.rawOutput}
-                />
-              );
-            }
-            if (m.kind === "diff") {
-              return <DiffBlock key={i} path={m.path} patch={m.patch} />;
-            }
-            return null;
-          })}
-        </div>
+        <TranscriptUnitList
+          units={units}
+          inTurn={entry.status === "running"}
+          sessionId={entry.sessionId}
+        />
       ) : progressSummary !== undefined ? (
         // The progress fallback (the subagent's activity from the
         // parent's `subagent` tool-call `details` — shown while the

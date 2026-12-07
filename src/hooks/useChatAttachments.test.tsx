@@ -366,8 +366,10 @@ describe("useChatAttachments — paste / drop / staging / remove", () => {
       "releaseHeldForSend",
       "clearAll",
       "clearStaged",
+      "restorePersistedImages",
     ].sort());
   });
+
 
   // --- Image attachments: paste / drop / thumbnail strip / capability gate. ---
 
@@ -592,6 +594,85 @@ describe("useChatAttachments — paste / drop / staging / remove", () => {
     expect(screen.queryByAltText("s.png")).toBeNull();
     // The single placeholder (the paste hint if/else is gone).
     expect(screen.getByPlaceholderText("Ask for follow-up changes")).toBeTruthy();
+  });
+});
+
+describe("useChatAttachments — restorePersistedImages (Edit restores attached images)", () => {
+  // The persisted image is base64 — the same shape `UserMessage.images` carries.
+  const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
+
+  function RestoreHarness(props: {
+    images: { name: string; mimeType: string; sizeBytes: number; data: string }[];
+  }) {
+    const [draft, setDraft] = useState("");
+    const [error, setError] = useState<string | null>(null);
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
+    const activeSessionIdRef = useRef<string | null>("s1");
+    const composerRef = useRef<HTMLTextAreaElement | null>(null);
+    const api = useChatAttachments({
+      setDraft,
+      setError,
+      draftRef,
+      activeSessionIdRef,
+      composerRef,
+      imageCapable: true,
+      composerEnabled: true,
+    });
+    return (
+      <div data-testid="composer-island">
+        <button onClick={() => api.restorePersistedImages(props.images)}>Restore</button>
+        {api.attachments.map((a) => (
+          <img key={a.id} alt={a.filename} src={a.objectUrl} />
+        ))}
+        {error && <div role="alert">{error}</div>}
+      </div>
+    );
+  }
+
+  it("restores each persisted image as a valid File with an object URL", async () => {
+
+    render(
+      <RestoreHarness
+        images={[
+          { name: "one.png", mimeType: "image/png", sizeBytes: 3, data: b64([1, 2, 3]) },
+          { name: "two.png", mimeType: "image/png", sizeBytes: 2, data: b64([9, 8]) },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+
+    expect(composerThumbs()).toEqual(["one.png", "two.png"]);
+    const imgs = document.querySelectorAll<HTMLImageElement>(
+      '[data-testid="composer-island"] img',
+    );
+    expect(imgs[0]!.getAttribute("src")).toBe("blob:mock-one.png");
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+    const created = vi.mocked(URL.createObjectURL).mock.calls.map((c) => c[0] as File);
+    expect(created[0]).toBeInstanceOf(File);
+    expect(created[0]!.name).toBe("one.png");
+    expect(created[0]!.type).toBe("image/png");
+    expect(created[0]!.size).toBe(3);
+    // The bytes survive the base64 round trip exactly.
+    expect(Array.from(new Uint8Array(await created[0]!.arrayBuffer()))).toEqual([1, 2, 3]);
+  });
+
+  it("clears previously staged attachments first, so a restore replaces rather than appends", () => {
+    render(
+      <RestoreHarness
+        images={[{ name: "only.png", mimeType: "image/png", sizeBytes: 1, data: b64([7]) }]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(composerThumbs()).toEqual(["only.png"]);
+  });
+
+  it("an empty image list restores nothing and leaves the strip untouched", () => {
+    render(<RestoreHarness images={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(composerThumbs()).toEqual([]);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 });
 

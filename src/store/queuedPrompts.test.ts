@@ -241,6 +241,31 @@ describe("updateText", () => {
   });
 });
 
+describe("promoteToHead (Send now)", () => {
+  test("moves a queued entry to index 0, clears failed, and exits editing", () => {
+    useQueuedPrompts.getState().enqueue(S1, prompt("p1"));
+    useQueuedPrompts
+      .getState()
+      .enqueue(S1, prompt("p2", { failed: true, state: "editing" }));
+    useQueuedPrompts.getState().enqueue(S1, prompt("p3"));
+
+    expect(useQueuedPrompts.getState().promoteToHead(S1, "p2")).toBe(true);
+    expect(list()?.map((p) => p.id)).toEqual(["p2", "p1", "p3"]);
+    expect(list()?.[0]?.failed).toBeUndefined();
+    expect(list()?.[0]?.state).toBe("queued");
+    expect(useQueuedPrompts.getState().takeHead(S1)?.id).toBe("p2");
+  });
+
+  test("refuses a leaving entry and unknown ids", () => {
+    useQueuedPrompts.getState().enqueue(S1, prompt("p1", { leaving: "sent" }));
+    useQueuedPrompts.getState().enqueue(S1, prompt("p2"));
+
+    expect(useQueuedPrompts.getState().promoteToHead(S1, "p1")).toBe(false);
+    expect(useQueuedPrompts.getState().promoteToHead(S1, "missing")).toBe(false);
+    expect(list()?.map((p) => p.id)).toEqual(["p1", "p2"]);
+  });
+});
+
 describe("setEditing", () => {
   test("changes only state, and does NOT clear failed (opening the editor is not a retry)", () => {
     useQueuedPrompts.getState().enqueue(S1, prompt("p1", { failed: true }));

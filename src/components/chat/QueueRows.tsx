@@ -14,7 +14,13 @@ import { useQueuedPrompts } from "../../store/queuedPrompts";
  * here sorts — a sort would silently disagree with `takeHead`, which reads the
  * same array front-to-back.
  */
-export default function QueueRows({ sessionId }: { sessionId: string }) {
+export default function QueueRows({
+  sessionId,
+  onSendNow,
+}: {
+  sessionId: string;
+  onSendNow?: (promptId: string) => void;
+}) {
   // The selector returns the stored array or `undefined` — NEVER a fresh `[]`.
   // Zustand compares selector results by reference, so a selector that
   // allocates re-renders forever (the rule stated in `useSessionStatus.ts:82`).
@@ -63,7 +69,12 @@ export default function QueueRows({ sessionId }: { sessionId: string }) {
     >
       <AnimatePresence initial={false} mode="popLayout">
         {(raw ?? []).map((prompt) => (
-          <QueueRow key={prompt.id} sessionId={sessionId} prompt={prompt} />
+          <QueueRow
+            key={prompt.id}
+            sessionId={sessionId}
+            prompt={prompt}
+            onSendNow={onSendNow ? () => onSendNow(prompt.id) : undefined}
+          />
         ))}
       </AnimatePresence>
     </div>

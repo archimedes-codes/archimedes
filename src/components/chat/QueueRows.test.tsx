@@ -166,4 +166,14 @@ describe("QueueRows", () => {
       expect(backgrounds).toEqual(["bg-composer"]);
     }
   });
+
+  it("threads onSendNow with the clicked row's prompt id", () => {
+    const onSendNow = vi.fn();
+    seed([prompt("head"), prompt("second")]);
+    render(<QueueRows sessionId={SESSION} onSendNow={onSendNow} />);
+    const sendButtons = screen.getAllByRole("button", { name: "Send queued prompt now" });
+    expect(sendButtons).toHaveLength(2);
+    fireEvent.click(sendButtons[1]!);
+    expect(onSendNow).toHaveBeenCalledWith("second");
+  });
 });

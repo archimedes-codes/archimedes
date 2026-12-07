@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { ArrowUp, SquareIcon } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { useSpinQuip } from "../../hooks/useSpinQuip";
@@ -31,13 +31,25 @@ export interface ChatComposerProps {
   agentState?: "working" | "idle" | "blocked";
   workingOrInTurn?: boolean;
   compacting?: string;
+  draft?: string;
+  onDraftChange?: (value: string) => void;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** A rewind (Resend / Edit) is in flight for this chat. Rust removes the live
+   *  worker while it restarts, so a send in this window would fail: submit is
+   *  refused and the Send button is disabled (Greptile #255 P1). */
+  rewinding?: boolean;
 }
 
 export default function ChatComposer({
   agentState,
   workingOrInTurn,
   compacting,
+  draft: controlledDraft,
+  onDraftChange,
+  textareaRef: externalRef,
+  rewinding = false,
 }: ChatComposerProps = {}) {
+
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sendPrompt = useChat((s) => s.sendPrompt);
   // `loading` is the store's "a `chat_start_session` / `chat_resume_session` is in
@@ -69,8 +81,11 @@ export default function ChatComposer({
     agentState === "blocked" ||
     Boolean(compacting);
 
-  const [draft, setDraft] = useState("");
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [uncontrolledDraft, setUncontrolledDraft] = useState("");
+  const draft = controlledDraft ?? uncontrolledDraft;
+  const setDraft = onDraftChange ?? setUncontrolledDraft;
+  const internalRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = externalRef ?? internalRef;
   useAutoGrowComposer(textareaRef, draft);
 
   // The Stop action, via the STORE rather than a direct `cancelSession` call: the
@@ -86,7 +101,7 @@ export default function ChatComposer({
 
   const submit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || inTurn || isLoading) return;
+    if (!trimmed || inTurn || isLoading || rewinding) return;
     setDraft("");
     // Fire-and-forget by contract: `sendPrompt` resolves once the optimistic
     // half has landed, and the turn itself settles on its own.
@@ -159,7 +174,7 @@ export default function ChatComposer({
             type="button"
             size="icon-md"
             aria-label="Send message"
-            disabled={inTurn || isLoading || draft.trim() === ""}
+            disabled={inTurn || isLoading || rewinding || draft.trim() === ""}
             onClick={submit}
             className="bg-primary text-primary-foreground"
           >

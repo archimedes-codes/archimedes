@@ -13,12 +13,13 @@ function formatStageLabel(slug: string): string {
  * user's opening message when starting a Session from a Task card.
  *
  * Displays the title, stage badge, and optional artifact chips in a clean
- * header, with the markdown body rendered through `AgentMarkdown` and
- * collapsible on click so long briefs stay tidy once read.
+ * header on the shared `bg-composer` surface (matching `user-band` directly
+ * above it), with the markdown body collapsed by default and expandable on
+ * click so long briefs stay tidy.
  */
 export function TaskPromptCard({ task }: { task: ParsedTaskBlock }) {
   const hasBody = task.body.length > 0;
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
 
   const headerInner = (
     <>
@@ -37,7 +38,7 @@ export function TaskPromptCard({ task }: { task: ParsedTaskBlock }) {
             {task.stage !== "" && (
               <span
                 data-testid="task-prompt-stage"
-                className="inline-flex items-center rounded-md border border-border bg-composer px-1.5 py-0.5 text-ui-xs font-medium capitalize text-foreground-subtle"
+                className="inline-flex items-center rounded-md border border-border/50 bg-chat/60 px-1.5 py-0.5 text-ui-xs font-medium capitalize text-foreground-subtle"
               >
                 {formatStageLabel(task.stage)}
               </span>
@@ -46,7 +47,7 @@ export function TaskPromptCard({ task }: { task: ParsedTaskBlock }) {
               <span
                 key={key}
                 data-testid="task-prompt-artifact"
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-composer/70 px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+                className="inline-flex items-center gap-1 rounded-md border border-border/50 bg-chat/60 px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
               >
                 <FileTextIcon className="size-3 shrink-0 text-foreground-subtlest" aria-hidden="true" />
                 {key}
@@ -70,7 +71,7 @@ export function TaskPromptCard({ task }: { task: ParsedTaskBlock }) {
   return (
     <div
       data-testid="task-prompt-card"
-      className="overflow-hidden rounded-xl border border-border bg-panel"
+      className="overflow-hidden rounded-xl bg-composer"
     >
       {hasBody ? (
         <button
@@ -78,14 +79,14 @@ export function TaskPromptCard({ task }: { task: ParsedTaskBlock }) {
           onClick={() => setOpen((prev) => !prev)}
           aria-expanded={open}
           className={cn(
-            "flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            open && "border-b border-border bg-composer/40",
+            "flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            open && "border-b border-border/50",
           )}
         >
           {headerInner}
         </button>
       ) : (
-        <div className="flex items-start gap-2.5 bg-composer/40 px-3.5 py-2.5">
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5">
           {headerInner}
         </div>
       )}

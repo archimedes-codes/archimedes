@@ -263,3 +263,126 @@ fn record_messages_batch_upserts_a_key_that_appears_twice_in_one_batch() {
          semantics as record_message)"
     );
 }
+
+#[test]
+fn rewind_session_messages_truncates_display_and_native_tables_atomically() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-rewind-", "scratch");
+    let db = Db::open(&dir.join("t.db")).expect("db should open");
+    db.record_session(&title_session("s1")).expect("record s1");
+    db.record_session(&title_session("s2")).expect("record s2");
+
+    // Seed s1 with 3 turns across both display (`messages`) and provider (`native_messages`).
+    db.record_message("s1", "user", None, r#"{"text":"u1"}"#)
+        .unwrap();
+    db.record_message("s1", "agent_message_chunk", Some("a1"), r#"{"text":"r1"}"#)
+        .unwrap();
+    db.record_message("s1", "user", None, r#"{"text":"u2"}"#)
+        .unwrap();
+    db.record_message("s1", "tool_call", Some("tc1"), r#"{"title":"bash"}"#)
+        .unwrap();
+    db.record_message("s1", "agent_message_chunk", Some("a2"), r#"{"text":"r2"}"#)
+        .unwrap();
+    db.record_message("s1", "user", None, r#"{"text":"u3"}"#)
+        .unwrap();
+    db.record_message("s1", "agent_message_chunk", Some("a3"), r#"{"text":"r3"}"#)
+        .unwrap();
+
+    db.insert_native_message("s1", 0, "system", r#"{"role":"system"}"#)
+        .unwrap();
+    db.insert_native_message("s1", 1, "user", r#"{"role":"user","content":"u1"}"#)
+        .unwrap();
+    db.insert_native_message(
+        "s1",
+        2,
+        "assistant",
+        r#"{"role":"assistant","content":"r1"}"#,
+    )
+    .unwrap();
+    db.insert_native_message("s1", 3, "user", r#"{"role":"user","content":"u2"}"#)
+        .unwrap();
+    db.insert_native_message(
+        "s1",
+        4,
+        "assistant",
+        r#"{"role":"assistant","content":"r2"}"#,
+    )
+    .unwrap();
+    db.insert_native_message("s1", 5, "user", r#"{"role":"user","content":"u3"}"#)
+        .unwrap();
+    db.insert_native_message(
+        "s1",
+        6,
+        "assistant",
+        r#"{"role":"assistant","content":"r3"}"#,
+    )
+    .unwrap();
+
+    // Unrelated session s2 must never be touched.
+    db.record_message("s2", "user", None, r#"{"text":"other"}"#)
+        .unwrap();
+    db.insert_native_message("s2", 0, "system", r#"{"role":"system"}"#)
+        .unwrap();
+    db.insert_native_message("s2", 1, "user", r#"{"role":"user","content":"other"}"#)
+        .unwrap();
+
+    // Out-of-range and 0 are safe no-ops.
+    assert_eq!(db.rewind_session_messages("s1", 0).unwrap(), 0);
+    assert_eq!(db.rewind_session_messages("s1", 99).unwrap(), 0);
+    assert_eq!(db.messages_for("s1").unwrap().len(), 7);
+    assert_eq!(db.load_native_messages("s1").unwrap().len(), 7);
+
+    // Rewind the last 2 user turns (back to strictly before u2): deletes u2, tc1, a2, u3, a3 (5 display rows).
+    let deleted = db.rewind_session_messages("s1", 2).unwrap();
+    assert_eq!(deleted, 5);
+    let display = db.messages_for("s1").unwrap();
+    assert_eq!(display.len(), 2);
+    assert_eq!(display[0].payload_json, r#"{"text":"u1"}"#);
+    assert_eq!(display[1].payload_json, r#"{"text":"r1"}"#);
+
+    let native = db.load_native_messages("s1").unwrap();
+    assert_eq!(native.len(), 3);
+    assert!(native[0].contains("system"));
+    assert!(native[1].contains("u1"));
+    assert!(native[2].contains("r1"));
+
+    // Rewind the very first remaining turn: display becomes empty, native keeps only seq 0 system prompt.
+    let deleted_first = db.rewind_session_messages("s1", 1).unwrap();
+    assert_eq!(deleted_first, 2);
+    assert!(db.messages_for("s1").unwrap().is_empty());
+    let native_after_first = db.load_native_messages("s1").unwrap();
+    assert_eq!(native_after_first.len(), 1);
+    assert!(native_after_first[0].contains("system"));
+
+    // s2 untouched.
+    assert_eq!(db.messages_for("s2").unwrap().len(), 1);
+    assert_eq!(db.load_native_messages("s2").unwrap().len(), 2);
+}
+
+#[test]
+fn rewind_session_messages_past_compaction_keeps_only_system_prompt_in_native_messages() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-rewind-compact-", "scratch");
+    let db = Db::open(&dir.join("t.db")).expect("db should open");
+    db.record_session(&title_session("s_c")).expect("record");
+
+    // 3 display user turns, but native_messages was compacted so only 1 user row survives there.
+    db.record_message("s_c", "user", None, r#"{"text":"u1"}"#)
+        .unwrap();
+    db.record_message("s_c", "user", None, r#"{"text":"u2"}"#)
+        .unwrap();
+    db.record_message("s_c", "user", None, r#"{"text":"u3"}"#)
+        .unwrap();
+    db.insert_native_message("s_c", 0, "system", r#"{"role":"system"}"#)
+        .unwrap();
+    db.insert_native_message("s_c", 1, "user", r#"{"role":"user","content":"summary"}"#)
+        .unwrap();
+    db.insert_native_message("s_c", 2, "assistant", r#"{"role":"assistant"}"#)
+        .unwrap();
+
+    // Rewinding 2 user turns (before u2) exceeds native_messages' 1 user row → keep only system.
+    let deleted = db.rewind_session_messages("s_c", 2).unwrap();
+    assert_eq!(deleted, 2);
+    assert_eq!(db.messages_for("s_c").unwrap().len(), 1);
+    let native = db.load_native_messages("s_c").unwrap();
+    assert_eq!(native.len(), 1);
+    assert!(native[0].contains("system"));
+}
