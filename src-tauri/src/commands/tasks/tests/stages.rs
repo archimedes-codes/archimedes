@@ -235,8 +235,9 @@ async fn poll_for_marker(log: &Path, needle: &str, timeout: Duration) -> String 
 /// mutation-proven: a per-card `move_task` runs the WHOLE storage verb per card, so it
 /// STAMPS each card's `updated_at` — `storage/db/tasks.rs::move_task`'s single
 /// `UPDATE tasks SET stage_slug = …, updated_at = …` is the ONLY thing that verb writes,
-/// and it writes `task_sessions` never (no production path does; the one writer is
-/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`). The relocation's bulk
+/// and it writes `task_sessions` never (the one writer is
+/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`; a deleted Session drops its
+/// link via `ON DELETE CASCADE`, a path `commands/tasks.rs` never takes). The relocation's bulk
 /// `UPDATE` (`storage/db/stages.rs`) deliberately does NOT stamp `updated_at` (a
 /// delete-forced move is not an edit), so the two diverge on that column and nowhere
 /// else.
@@ -390,10 +391,11 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
     //     writes nothing else — `storage/db/tasks.rs::move_task`'s one `UPDATE tasks`
     //     sets `stage_slug` and `updated_at` — while the bulk `UPDATE` a delete is
     //     deliberately does not. The link rows ride along in the same assertion as a
-    //     true, cheap invariant, NOT as a second signal: no production path writes
-    //     `task_sessions` outside `storage/db/board.rs::link_session`'s `INSERT OR
-    //     IGNORE`, so no per-card move could change them. This is the mutation-proven
-    //     half of the claim.
+    //     true, cheap invariant, NOT as a second signal: `task_sessions`'s ONE statement is
+    //     `storage/db/board.rs::link_session`'s `INSERT OR IGNORE` (its `session_id`
+    //     `ON DELETE CASCADE` can drop a row on Session delete — a path
+    //     `commands/tasks.rs` never takes), so no per-card move could change them. This is
+    //     the mutation-proven half of the claim.
     //   * and it does NOT claim to observe the compaction frame itself. That leg is a
     //     RECORDED GAP, not a pin: a command-layer test cannot make a Worker that is
     //     both live and past its `start` read, so no assertion over this fixture can
@@ -461,8 +463,9 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
     // not free of observable effects even when the compaction frame itself is
     // invisible: it STAMPS `updated_at` per card, and the bulk `UPDATE` the relocation
     // actually is deliberately does not. The link rows are asserted too, but as a
-    // true, cheap invariant and not as a second signal — no production path writes
-    // `task_sessions` outside `link_session`'s `INSERT OR IGNORE`. This is the
+    // true, cheap invariant and not as a second signal — `task_sessions`'s ONE statement is
+    // `link_session`'s `INSERT OR IGNORE`, and its `ON DELETE CASCADE` on `session_id` can
+    // drop a row when a Session is deleted, a path `commands/tasks.rs` never takes. This is the
     // mutation-proven half, and the doc comment above states plainly that it is NOT the
     // compaction frame.
     let after = db_fingerprint(&db);
@@ -473,8 +476,9 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
          write — `UPDATE tasks SET stage_slug = ?3, updated_at = ?4`, \
          `storage/db/tasks.rs::move_task` — is the leg that reddens under a per-card \
          loop; it never writes `task_sessions`, and the link rows are held here as an \
-         unchanged invariant, not as a second signal (no production path writes that \
-         table outside `link_session`'s `INSERT OR IGNORE`). \
+         unchanged invariant, not as a second signal (`task_sessions`'s ONE statement is \
+         `link_session`'s `INSERT OR IGNORE`, and its `ON DELETE CASCADE` can drop a row \
+         on Session delete — a path `commands/tasks.rs` never takes). \
          Before `{before}`, after `{after}` (spec §4.1)"
     );
 

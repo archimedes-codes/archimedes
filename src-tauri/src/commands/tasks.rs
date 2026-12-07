@@ -1289,8 +1289,10 @@ pub async fn reorder_stages(
 /// what it pins is the DB FINGERPRINT of the shape: a per-card `move_task` re-runs the
 /// whole storage verb per card and so STAMPS each card's `updated_at`
 /// (`storage/db/tasks.rs::move_task`'s single `UPDATE tasks SET stage_slug, updated_at`
-/// is the ONE thing that verb writes; `task_sessions` is never written outside
-/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`), while the bulk `UPDATE` a
+/// is the ONE thing that verb writes; `task_sessions`'s ONE statement is
+/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`, and its `session_id`
+/// `ON DELETE CASCADE` can drop a row when a Session is deleted — a path
+/// `commands/tasks.rs` never takes), while the bulk `UPDATE` a
 /// delete is deliberately does not — under the planted per-card loop that test reddens on
 /// `updated_at` and only there. It RECORDS, with its measurements, that the compaction
 /// frame itself is an UNPINNED GAP at this layer (nothing a command-layer test can build
