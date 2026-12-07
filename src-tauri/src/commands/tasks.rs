@@ -1287,14 +1287,17 @@ pub async fn reorder_stages(
 /// UNREPRESENTABLE on the signature.
 /// `a_relocation_into_a_compact_column_owes_no_compaction` is the behavioural one, and
 /// what it pins is the DB FINGERPRINT of the shape: a per-card `move_task` re-runs the
-/// whole storage verb per card and so moves each card's `updated_at` and rewrites its link
-/// rows, while the bulk `UPDATE` touches neither — under the planted per-card loop that
-/// test reddens. It RECORDS, with its measurements, that the compaction frame itself is an
-/// UNPINNED GAP at this layer (nothing a command-layer test can build makes a Worker both
-/// live and past its `start` read), so no test in this repo proves the compaction is never
-/// FIRED — not even the storage twin whose `task_sessions(card).len()` reads link rows and
-/// so cannot see a compaction that wrote none — and no test here proves more than that
-/// nothing would have owed one.
+/// whole storage verb per card and so STAMPS each card's `updated_at`
+/// (`storage/db/tasks.rs::move_task`'s single `UPDATE tasks SET stage_slug, updated_at`
+/// is the ONE thing that verb writes; `task_sessions` is never written outside
+/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`), while the bulk `UPDATE` a
+/// delete is deliberately does not — under the planted per-card loop that test reddens on
+/// `updated_at` and only there. It RECORDS, with its measurements, that the compaction
+/// frame itself is an UNPINNED GAP at this layer (nothing a command-layer test can build
+/// makes a Worker both live and past its `start` read), so no test in this repo proves the
+/// compaction is never FIRED — not even the storage twin whose `task_sessions(card).len()`
+/// reads link rows and so cannot see a compaction that wrote none — and no test here proves
+/// more than that nothing would have owed one.
 #[tauri::command]
 pub async fn delete_stage(
     state: State<'_, Arc<Db>>,

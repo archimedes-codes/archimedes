@@ -560,8 +560,11 @@ async fn moving_out_of_the_archive_reports_archived_false_on_the_command() {
 /// neighbour's window.
 /// `a_relocation_into_a_compact_column_owes_no_compaction` is the behavioural one, and it
 /// pins the never-per-card-move HALF of the shape as a DATABASE FINGERPRINT: a per-card
-/// `move_task` re-runs the whole storage verb per card, so it moves each card's `updated_at`
-/// and rewrites its link rows, where the bulk `UPDATE` touches neither. That test records —
+/// `move_task` re-runs the whole storage verb per card, so it STAMPS each card's
+/// `updated_at` — `storage/db/tasks.rs::move_task`'s single `UPDATE tasks SET stage_slug,
+/// updated_at` is the ONE thing that verb writes, and `task_sessions` is never written
+/// outside `storage/db/board.rs::link_session`'s `INSERT OR IGNORE` — where the bulk
+/// `UPDATE` deliberately does not. That test records —
 /// with its measurements — that the compaction FRAME itself is an UNPINNED GAP at this
 /// layer, so no test here proves a compaction is never FIRED, and neither half may be read
 /// as the other.

@@ -288,8 +288,11 @@ These are properties of the repo, not of any branch:
   the `worker-stderr:` prefix) appeared on ONE run in many. **A control that depends on a race is not a
   control.** So the shipped test RECORDS the frame as an unpinned gap at this layer and narrows its
   claim to the DB-side fingerprint that is observable and mutation-proven — a per-card `move_task`
-  re-runs the whole storage verb per card, so it moves each card's `updated_at` and rewrites its link
-  rows, while the relocation's bulk `UPDATE` touches neither.
+  re-runs the whole storage verb per card, so it STAMPS each card's `updated_at`
+  (`storage/db/tasks.rs::move_task`'s single `UPDATE tasks SET stage_slug, updated_at` is the ONE
+  thing that verb writes, and no production path writes `task_sessions` outside
+  `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`), while the relocation's bulk `UPDATE`
+  deliberately does not.
 
   **The rule that generalises, and it is the two halves together:** before trusting a source-text pin,
   mutate the thing it names and require the pin itself to redden **for its stated reason** — a false

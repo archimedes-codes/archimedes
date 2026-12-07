@@ -232,8 +232,14 @@ async fn poll_for_marker(log: &Path, needle: &str, timeout: Duration) -> String 
 ///
 /// **So the compaction frame itself is an UNPINNED GAP at this layer, and this test
 /// says so rather than reading like a guard it is not.** What it does pin is real and
-/// mutation-proven: a per-card `move_task` runs the WHOLE storage verb per card, and
-/// the two things that verb writes are the card's `updated_at` and its link rows.
+/// mutation-proven: a per-card `move_task` runs the WHOLE storage verb per card, so it
+/// STAMPS each card's `updated_at` — `storage/db/tasks.rs::move_task`'s single
+/// `UPDATE tasks SET stage_slug = …, updated_at = …` is the ONLY thing that verb writes,
+/// and it writes `task_sessions` never (no production path does; the one writer is
+/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`). The relocation's bulk
+/// `UPDATE` (`storage/db/stages.rs`) deliberately does NOT stamp `updated_at` (a
+/// delete-forced move is not an edit), so the two diverge on that column and nowhere
+/// else.
 /// Under the planted mutation (a loop of `move_task_inner` over the relocated ids, into
 /// a `compact` Archive column) this test reddens on exactly that fingerprint, with the
 /// mutation's own reach measured in the same run: `relocated.len() = 2`, two
@@ -378,10 +384,16 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
     //   * it proves the debug log is being written at all, by the fixture's own
     //     Worker announcing its spawn (witness 5) — so "the file is empty" is never
     //     mistaken for "nothing happened";
-    //   * it asserts the relocation leaves each card's `updated_at` AND its link rows
-    //     exactly as they were, which is the fingerprint a per-card `move_task` cannot
-    //     leave: that verb re-runs the whole storage verb per card, and those are the
-    //     two things it writes. This is the mutation-proven half of the claim.
+    //   * it asserts the relocation leaves each card's `updated_at` exactly as it was.
+    //     That is the fingerprint a per-card `move_task` cannot leave: that verb runs
+    //     the whole storage verb per card and STAMPS `updated_at` per card, and it
+    //     writes nothing else — `storage/db/tasks.rs::move_task`'s one `UPDATE tasks`
+    //     sets `stage_slug` and `updated_at` — while the bulk `UPDATE` a delete is
+    //     deliberately does not. The link rows ride along in the same assertion as a
+    //     true, cheap invariant, NOT as a second signal: no production path writes
+    //     `task_sessions` outside `storage/db/board.rs::link_session`'s `INSERT OR
+    //     IGNORE`, so no per-card move could change them. This is the mutation-proven
+    //     half of the claim.
     //   * and it does NOT claim to observe the compaction frame itself. That leg is a
     //     RECORDED GAP, not a pin: a command-layer test cannot make a Worker that is
     //     both live and past its `start` read, so no assertion over this fixture can
@@ -396,9 +408,12 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
          happened\". The log held:\n{spawned_witness}"
     );
     // THE DB-SIDE FINGERPRINT, taken before the relocation: each card's `updated_at`
-    // and its link rows. `updated_at` is the sharper of the two — a per-card
+    // and its link rows. `updated_at` is the signal and the only one — a per-card
     // `move_task` stamps it per card, and the bulk `UPDATE` deliberately does not
-    // (`storage/db/stages.rs` says so at the very statement it forbids becoming).
+    // (`storage/db/stages.rs` says so at the very statement it forbids becoming). The
+    // link rows are kept as a true, cheap invariant, not as a second signal: no
+    // production path writes `task_sessions` outside `storage/db/board.rs::link_session`'s
+    // `INSERT OR IGNORE`, so nothing here could move them.
     let db_fingerprint = |db: &Db| -> String {
         let mut shape = String::new();
         for id in [&card.id, &second.id] {
@@ -444,18 +459,23 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
 
     // THE CLAIM. A per-card `move_task` runs the whole storage verb per card, so it is
     // not free of observable effects even when the compaction frame itself is
-    // invisible: it stamps `updated_at` per card and rewrites each card's links. The
-    // bulk `UPDATE` the relocation actually is touches neither. This is the
-    // mutation-proven half, and the doc comment above states plainly that it is NOT
-    // the compaction frame.
+    // invisible: it STAMPS `updated_at` per card, and the bulk `UPDATE` the relocation
+    // actually is deliberately does not. The link rows are asserted too, but as a
+    // true, cheap invariant and not as a second signal — no production path writes
+    // `task_sessions` outside `link_session`'s `INSERT OR IGNORE`. This is the
+    // mutation-proven half, and the doc comment above states plainly that it is NOT the
+    // compaction frame.
     let after = db_fingerprint(&db);
     assert_eq!(
         after, before,
-        "the relocation is the BULK `UPDATE` and nothing else. A per-card `move_task` \
-         re-runs the WHOLE storage verb per card, and the two things that verb writes \
-         are the card's `updated_at` and its link rows — neither of which the bulk \
-         `UPDATE` touches (`storage/db/stages.rs` says so at the statement it forbids \
-         becoming). Before `{before}`, after `{after}` (spec §4.1)"
+        "the relocation is the BULK `UPDATE` and nothing else, so it deliberately \
+         does not stamp `updated_at` (`storage/db/stages.rs`). `Db::move_task`'s ONE \
+         write — `UPDATE tasks SET stage_slug = ?3, updated_at = ?4`, \
+         `storage/db/tasks.rs::move_task` — is the leg that reddens under a per-card \
+         loop; it never writes `task_sessions`, and the link rows are held here as an \
+         unchanged invariant, not as a second signal (no production path writes that \
+         table outside `link_session`'s `INSERT OR IGNORE`). \
+         Before `{before}`, after `{after}` (spec §4.1)"
     );
 
     wm.reap_all().await;
