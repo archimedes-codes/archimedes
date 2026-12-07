@@ -267,12 +267,13 @@ describe("raiseBoardWrite / boardWriteTick", () => {
     for (const offLate of lateOffs) offLate();
   });
 
-  it("BOARD_WRITE_TOOLS names the five writes and none of the reads", () => {
+  it("BOARD_WRITE_TOOLS names the six writes and none of the reads", () => {
     expect(BOARD_WRITE_TOOLS).toEqual([
       "create_task",
       "edit_task",
       "move_task",
       "write_artifact",
+      "tag_task",
       "mark_done",
     ]);
     // The reads are absent ON PURPOSE: `get_board` answers the same either way, so a
@@ -280,6 +281,23 @@ describe("raiseBoardWrite / boardWriteTick", () => {
     for (const read of ["list_board", "get_task", "get_artifact"]) {
       expect(BOARD_WRITE_TOOLS).not.toContain(read);
     }
+  });
+
+  // `tag_task` joins the five, and the reason it is not a "write that happens to
+  // change a row": it changes WHAT `get_board` RETURNS. The board's repaint signal
+  // is defined by that question ("The board verbs whose execution changes what
+  // `get_board` returns"), and a card's tag set is one of the things that read
+  // answers — `rows.rs`'s `BoardRow` carries `tags` on every row. So a `tag_task`
+  // that raised nothing left an open Task detail dialog showing the OLD tags for
+  // the rest of the turn: the write committed and the screen disagreed with it.
+  //
+  // Pinned by NAME in this list rather than only in the loop below, because the
+  // loop is `for (const verb of [...])` and a verb MISSING from both lists is
+  // invisible to it — the loop cannot report an absence it was never told about.
+  it("`tag_task` is a WRITE by the module's own definition, not a read", () => {
+    expect(BOARD_WRITE_TOOLS).toContain("tag_task");
+    // And it is not one of the three reads whose absence is deliberate.
+    expect(BOARD_WRITE_TOOLS).not.toContain("get_board");
   });
 });
 
@@ -415,7 +433,18 @@ describe("the recogniser: the pair, end to end", () => {
 });
 
 describe("the recogniser: which titles park", () => {
-  for (const verb of ["create_task", "edit_task", "move_task", "write_artifact", "mark_done"]) {
+  // `tag_task` is in this list for the same reason it is in `BOARD_WRITE_TOOLS`:
+  // it changes what `get_board` returns. A verb absent from BOTH the list above
+  // and this loop would be invisible to the loop — it asserts each named verb
+  // parks, never that some verb was forgotten.
+  for (const verb of [
+    "create_task",
+    "edit_task",
+    "move_task",
+    "write_artifact",
+    "tag_task",
+    "mark_done",
+  ]) {
     it(`\`${verb}\` parks and its terminal frame raises`, () => {
       liveSession("s1", "/w/alpha");
       const notify = vi.fn();
