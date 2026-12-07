@@ -257,7 +257,19 @@ function AgentText({ text, at }: { text: string; at: number }) {
 // trailing message object in the reducer — every other bubble receives the
 // SAME reference. Without this, each chunk re-rendered the whole transcript
 // (a full ReactMarkdown re-parse per agent-text bubble), which made the app
-// render real slow. Only the changed bubble re-renders now.
+// render real slow. But `memo` is only a shallow prop-equality short-circuit,
+// so "only the changed bubble re-renders" holds while EVERY prop is
+// reference-stable — and it was not: during a streamed chunk the two callbacks
+// `ChatStream.tsx` passes (`onResendUserMessage`, `onEditUserMessage`) are
+// re-minted because they carry dependencies that are not reference-stable
+// across a chunk, so on exactly these events every bubble failed this `memo`
+// and re-rendered anyway. That is the cause the sibling fix (the
+// feature/frontend-perf-items wave's Task 2) removes by stabilising those
+// handlers — the cause, not their dep arrays' contents, is the fact to check.
+// Scope of the fix, per Decision 3: stabilising the handlers restores THIS
+// memo's win; it does not extend to `TranscriptUnitRow`'s `memo`, because
+// `unit` and `askRequests` churn independently. The reducer's
+// trailing-object behaviour above is still what makes this memo worth keeping.
 export default memo(
   function MessageBubble({
     message,
