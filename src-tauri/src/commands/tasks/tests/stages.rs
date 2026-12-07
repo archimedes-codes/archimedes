@@ -241,6 +241,10 @@ async fn poll_for_marker(log: &Path, needle: &str, timeout: Duration) -> String 
 /// `UPDATE` (`storage/db/stages.rs`) deliberately does NOT stamp `updated_at` (a
 /// delete-forced move is not an edit), so the two diverge on that column and nowhere
 /// else.
+/// That divergence is only observable if the two stamps differ, so BOTH cards are seeded
+/// to a fixed past `updated_at` before `before` is read — a millisecond clock read twice
+/// inside one tick agrees with itself either way (see the seed's own comment for why
+/// nothing in this test orders the two writes).
 /// Under the planted mutation (a loop of `move_task_inner` over the relocated ids, into
 /// a `compact` Archive column) this test reddens on exactly that fingerprint, with the
 /// mutation's own reach measured in the same run: `relocated.len() = 2`, two
@@ -257,9 +261,12 @@ async fn poll_for_marker(log: &Path, needle: &str, timeout: Duration) -> String 
 /// (`commands/sessions.rs`, `agent/session/tests/mod.rs`) is the
 /// `#[allow(clippy::await_holding_lock)]` guard spanning the awaits, for the same
 /// reason — the lock is what stops a sibling's `init` repointing the log mid-test.
-/// Nothing else in this test tree holds `env_lock`, so this cannot deadlock the suite;
-/// and the guard drops the global back to DISABLED on every path, including a panic, so
-/// no sibling inherits this test's deleted log dir.
+/// The lock is shared, NOT this tree's own, and it is what serialises the two tests in
+/// the whole binary that repoint the log AND read from it: `provider_auth/refresh.rs`'s
+/// `poller_ignores_a_denied_endpoint_without_logging` now takes it too. Neither test
+/// awaits the other (each only `.await`s its own work while holding the guard), so this
+/// cannot deadlock the suite; and the guard drops the global back to DISABLED on every
+/// path, including a panic, so no sibling inherits this test's deleted log dir.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn a_relocation_into_a_compact_column_owes_no_compaction() {
@@ -316,6 +323,9 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
         "the fixture: exactly one link on the moved card"
     );
 
+    // THE FINGERPRINT'S PRECONDITION is seeded just below, beside the independent
+    // connection that does the seeding — see it there.
+
     // The DESTINATION is a `compact` column, and there is exactly one way to make
     // one from a command-layer test: a SECOND independent `rusqlite` connection to
     // the same file. `Db.conn` is private (`error[E0616]`, recorded at
@@ -337,6 +347,43 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
         rusqlite::params![space, "archive"],
     )
     .expect("make the DESTINATION a compact stage");
+
+    // THE FINGERPRINT'S PRECONDITION, and without it the DB-side leg below is a
+    // coin-flip: `updated_at` is stamped in MILLISECONDS by the crate's one clock
+    // (`fulcrum-harness`'s `now_ms`), `create_task` writes it once on `INSERT` and a
+    // per-card `move_task` writes it again — so two cards created and moved inside ONE
+    // millisecond would keep an identical `updated_at` either way, and the assertion
+    // could not tell a relocation from a per-card move. Nothing in this test orders
+    // those two writes: the Worker starts first, `poll_for_marker` returns the instant
+    // the spawn line lands (often immediately), and `delete_stage_inner` is a
+    // `spawn_blocking` hop. So BOTH cards are seeded to a fixed, long-past stamp on the
+    // SAME independent connection the `compact` write above just used. No public verb
+    // can write a stamp of one's choosing: `create_task`'s `INSERT` and the three
+    // `UPDATE tasks` that set `updated_at` (`move_task`, `update_task`,
+    // `tags.rs::set_task_tags`) all stamp `now_ms()`, and the bulk relocation
+    // deliberately does not stamp at all.
+    //
+    // The value is the 2020 epoch floor `now_ms`'s own pin uses. The seed only buys
+    // anything because it CHANGES the fingerprint, so it has to be a stamp no running
+    // clock could produce again; `0` would do the same job but reads as "unset", so the
+    // floor is kept.
+    const SEEDED_UPDATED_AT: i64 = 1_577_836_800_000;
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?3 WHERE space_path = ?1 AND stage_slug = ?2",
+        rusqlite::params![space, "doing", SEEDED_UPDATED_AT],
+    )
+    .expect("seed both cards' `updated_at` to a stamp a clock cannot re-produce");
+    for id in [&card.id, &second.id] {
+        assert_eq!(
+            db.get_task(id)
+                .expect("the seeded card read")
+                .expect("it still exists")
+                .updated_at,
+            SEEDED_UPDATED_AT,
+            "the premise of the DB-side fingerprint: the card's `updated_at` is a stamp \
+             the clock will not reproduce, so a per-card `move_task` MUST move it"
+        );
+    }
 
     // ── THE COMPACT-MARKER PATH, AND WHAT SURVIVES OF IT ──────────────────────
     //
@@ -413,9 +460,12 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
     // and its link rows. `updated_at` is the signal and the only one — a per-card
     // `move_task` stamps it per card, and the bulk `UPDATE` deliberately does not
     // (`storage/db/stages.rs` says so at the very statement it forbids becoming). The
-    // link rows are kept as a true, cheap invariant, not as a second signal: no
-    // production path writes `task_sessions` outside `storage/db/board.rs::link_session`'s
-    // `INSERT OR IGNORE`, so nothing here could move them.
+    // signal is only real because of the seed above: a millisecond clock read twice
+    // inside one tick would agree with itself either way, so the cards arrive here at a
+    // stamp the clock cannot reproduce. The link rows are kept as a true, cheap
+    // invariant, not as a second signal: no production path writes `task_sessions`
+    // outside `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`, so nothing here
+    // could move them.
     let db_fingerprint = |db: &Db| -> String {
         let mut shape = String::new();
         for id in [&card.id, &second.id] {

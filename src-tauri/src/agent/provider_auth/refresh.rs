@@ -1005,6 +1005,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn poller_ignores_a_denied_endpoint_without_logging() {
         // The suppression's OTHER half (the integration file's named test counts
@@ -1018,6 +1019,7 @@ mod tests {
             }
         }
 
+        let _log_lock = crate::test_support::env_lock();
         let dir = tempfile::tempdir().expect("a temp dir");
         let _disable = DisableDebuglogOnExit;
         debuglog::init(true, Some(dir.path().to_path_buf()));
