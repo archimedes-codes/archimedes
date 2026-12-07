@@ -42,12 +42,19 @@ export function messageKey(m: Message): string {
 
 /**
  * Checks whether a RenderUnit contains the exact Message object reference.
+ *
+ * The group members are widened to `Message[]` before searching: a `RenderUnit`
+ * group holds a union of element types (`ToolCallMessage` for `changes-group`,
+ * `WorkStepMessage` for `tool-group`), and `Array<T>.includes` on such a union
+ * resolves its parameter to the narrowest member — which then rejects the other
+ * one's elements. Widening keeps this correct for any future group member.
  */
 export function unitContainsMessage(unit: RenderUnit, target: Message): boolean {
   if (unit.kind === "single") {
     return unit.message === target;
   }
-  return unit.messages.includes(target as typeof unit.messages[number]);
+  const messages: Message[] = unit.messages;
+  return messages.includes(target);
 }
 
 /**

@@ -12,6 +12,9 @@ const tool = (
 
 const text = (at: number) => makeMessage("agent-text", { text: "x", at });
 
+const thought = (at: number, messageId = "th1") =>
+  makeMessage("agent-thought", { messageId, text: "thinking", at });
+
 describe("groupConsecutiveFileWrites", () => {
   it("a single write stays a single unit", () => {
     const units = groupConsecutiveFileWrites([tool("t1", "write", 1)]);
@@ -58,21 +61,19 @@ describe("groupConsecutiveFileWrites", () => {
     }
   });
 
-  it("write + edit + write + bash → one changes-group (3) + one single (bash)", () => {
+  it("write + edit + write + bash → one tool-group of 4 (a changes-tool does not split a run)", () => {
     const units = groupConsecutiveFileWrites([
       tool("t1", "write", 1),
       tool("t2", "edit", 2),
       tool("t3", "write", 3),
       tool("t4", "bash", 4),
     ]);
-    expect(units).toHaveLength(2);
-    expect(units[0].kind).toBe("changes-group");
-    if (units[0].kind === "changes-group") {
-      expect(units[0].messages).toHaveLength(3);
-    }
-    expect(units[1].kind).toBe("single");
-    if (units[1].kind === "single" && units[1].message.kind === "tool-call") {
-      expect(units[1].message.title).toBe("bash");
+    expect(units).toHaveLength(1);
+    expect(units[0].kind).toBe("tool-group");
+    if (units[0].kind === "tool-group") {
+      expect(
+        units[0].messages.map((m) => (m.kind === "tool-call" ? m.title : `(${m.kind})`)),
+      ).toEqual(["write", "edit", "write", "bash"]);
     }
   });
 
@@ -84,7 +85,9 @@ describe("groupConsecutiveFileWrites", () => {
     expect(units).toHaveLength(1);
     expect(units[0].kind).toBe("tool-group");
     if (units[0].kind === "tool-group") {
-      expect(units[0].messages.map((m) => m.title)).toEqual(["bash", "read"]);
+      expect(
+        units[0].messages.map((m) => (m.kind === "tool-call" ? m.title : `(${m.kind})`)),
+      ).toEqual(["bash", "read"]);
     }
   });
 
@@ -127,7 +130,36 @@ describe("groupConsecutiveFileWrites", () => {
     ]);
   });
 
-  it("write/edit and other tools form separate adjacent groups", () => {
+  it("an interleaved agent-thought joins the same tool-group (a thought alone does not)", () => {
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "bash", 1),
+      thought(2),
+      tool("t2", "read", 3),
+      thought(4, "th2"),
+      tool("t3", "grep", 5),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual(["tool-group"]);
+    if (units[0].kind === "tool-group") {
+      expect(units[0].messages.map((m) => m.kind)).toEqual([
+        "tool-call",
+        "agent-thought",
+        "tool-call",
+        "agent-thought",
+        "tool-call",
+      ]);
+    }
+  });
+
+  it("a write + thought run is not a changes-group (thoughts disqualify it)", () => {
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "write", 1),
+      thought(2),
+      tool("t2", "write", 3),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual(["tool-group"]);
+  });
+
+  it("read + grep + edit + write + bash + bash → one tool-group (no changes-group split)", () => {
     const units = groupConsecutiveFileWrites([
       tool("t1", "read", 1),
       tool("t2", "grep", 2),
@@ -136,11 +168,12 @@ describe("groupConsecutiveFileWrites", () => {
       tool("t5", "bash", 5),
       tool("t6", "bash", 6),
     ]);
-    expect(units.map((u) => u.kind)).toEqual([
-      "tool-group",
-      "changes-group",
-      "tool-group",
-    ]);
+    expect(units.map((u) => u.kind)).toEqual(["tool-group"]);
+    if (units[0].kind === "tool-group") {
+      expect(
+        units[0].messages.map((m) => (m.kind === "tool-call" ? m.title : `(${m.kind})`)),
+      ).toEqual(["read", "grep", "edit", "write", "bash", "bash"]);
+    }
   });
 
   it("an empty array yields no units", () => {

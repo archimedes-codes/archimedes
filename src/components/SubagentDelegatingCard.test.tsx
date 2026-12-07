@@ -23,6 +23,26 @@ const entry = (over: Partial<SubagentEntry>): SubagentEntry => ({
   ...over,
 });
 
+/**
+ * Opens the card's collapsed body.
+ *
+ * `SubagentDelegatingCard` DEFAULTS TO COLLAPSED (`useState(false)`) — a settled
+ * delegation is one `Worked · N steps` row until it is clicked — so a test that
+ * inspects anything INSIDE the card (the directory rows, the empty state, the
+ * ADR 0055 reason line) must expand it first, or it asserts against a body that
+ * was never rendered. Same shape as `WorkingGroupCard.test.tsx`, which clicks the
+ * header before reading the rows.
+ *
+ * Targets `ToolCallCardHeader`'s `data-testid` rather than the accessible name:
+ * the name is the tool verb plus the caller's `title`, and MEASURED across this
+ * file's 30 render sites the verb is `Delegating` or `Delegated` in 23 of them —
+ * a `/Delegating|Worked/` regex misses 23 of 30. That is the reason the
+ * attribute exists.
+ */
+function expandCard() {
+  fireEvent.click(screen.getByTestId("tool-call-toggle"));
+}
+
 beforeEach(() => {
   for (const id of Object.keys(useSubagents.getState().entries)) {
     useSubagents.getState().dismiss(id);
@@ -54,6 +74,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("Crashed")).toBeTruthy();
     expect(screen.queryByText(/subagent worker exited unexpectedly/)).toBeNull();
   });
@@ -75,6 +96,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(
       screen.getByText("Unresponsive — no output for a long period"),
     ).toBeTruthy();
@@ -100,6 +122,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("Cancelled")).toBeTruthy();
     expect(screen.queryByText("some prose the row must not show")).toBeNull();
   });
@@ -121,6 +144,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("Failed")).toBeTruthy();
     expect(screen.queryByText(/no such file/)).toBeNull();
   });
@@ -139,6 +163,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("boom")).toBeTruthy();
   });
 
@@ -166,7 +191,8 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
-    // Both agent names + both tasks render (the card is OPEN by default).
+    expandCard();
+    // Both agent names + both tasks render once the card is expanded.
     expect(screen.getByText("reviewer")).toBeTruthy();
     expect(screen.getByText("review the diff")).toBeTruthy();
     expect(screen.getByText("explorer")).toBeTruthy();
@@ -195,6 +221,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
 
     // Only Task 3 from this tool call must be displayed (header + nested row)
     expect(screen.getAllByText("Task 3: ClaimHeaderAutoDao registration")).toHaveLength(2);
@@ -237,6 +264,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         }}
       />,
     );
+    expandCard();
 
     // Shows model and formatted thinking indicator
     expect(screen.getByText("claude-3-7-sonnet")).toBeTruthy();
@@ -272,6 +300,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
 
     // Shows 30k tokens with calculated 3% context window for Gemini (1M context) and cost
     expect(screen.getByText("30k tok (3%)")).toBeTruthy();
@@ -318,6 +347,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     // 250k of 1M = 25%.
     expect(screen.getByText("250k tok (25%)")).toBeTruthy();
     // The old table would have said 64k → 391%; the clamp and the raw number
@@ -336,6 +366,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.queryByText("reviewer")).toBeNull();
     expect(screen.queryByText("review the diff")).toBeNull();
   });
@@ -348,6 +379,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("No subagents yet.")).toBeTruthy();
   });
 
@@ -380,6 +412,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         }}
       />,
     );
+    expandCard();
     // The one-line activity renders for the matching entry.
     expect(screen.getByText("read: docs/foo.md")).toBeTruthy();
     // The details change (a new tool) → the preview re-renders.
@@ -432,6 +465,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     // Nothing is selected yet.
     expect(useSubagentSelection.getState().selectedSessionId).toBeNull();
     act(() => {
@@ -480,6 +514,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         }}
       />,
     );
+    expandCard();
 
     // Shows current tool and args
     expect(screen.getByText("bash: cargo test")).toBeTruthy();
@@ -516,8 +551,9 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         }}
       />,
     );
+    expandCard();
 
-    // Completed subagents stay open by default so their status / final reply is immediately visible.
+    // Expanded, a completed child shows its status and final reply.
     expect(screen.getByText("Done")).toBeTruthy();
   });
 
@@ -546,6 +582,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         }}
       />,
     );
+    expandCard();
 
     const toggle = screen.getByTestId("subagent-response-toggle");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -593,6 +630,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         }}
       />,
     );
+    expandCard();
 
     const bubble = screen.getByTestId("subagent-card-bubble");
     const actions = screen.getByTestId("message-actions");
@@ -632,6 +670,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("coder")).toBeTruthy();
 
     act(() => {
@@ -669,6 +708,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
 
     expect(screen.getByText("subagent")).toBeTruthy();
     expect(screen.getAllByText("Task 5: UserDao case normalization")).toHaveLength(2);
@@ -708,6 +748,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
 
     // Resolves tool call from useSessions messages
     expect(screen.getByText("read: src/UserDao.java")).toBeTruthy();
@@ -745,6 +786,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
+    expandCard();
 
     expect(screen.getByText("[thinking] Checking UserDao implementation")).toBeTruthy();
   });
@@ -829,6 +871,7 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(metadataLine()).toBe("protector/gemini-3.8-flash·700 tok (0.1%)·5s·$0.02");
   });
 
@@ -857,6 +900,7 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
         sessionId="main1"
       />,
     );
+    expandCard();
     // IDENTICAL to the envelope-driven row above — one derivation, one answer.
     expect(metadataLine()).toBe("protector/gemini-3.8-flash·700 tok (0.1%)·5s·$0.02");
   });
@@ -868,6 +912,7 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
     render(
       <SubagentDelegatingCard title="subagent" status="pending" sessionId="main1" />,
     );
+    expandCard();
     expect(screen.getByRole("button", { name: "Open coder transcript" })).toBeTruthy();
   });
 
@@ -875,6 +920,7 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
     render(
       <SubagentDelegatingCard title="subagent" status="pending" sessionId="main1" />,
     );
+    expandCard();
     expect(screen.getByText("No subagents yet.")).toBeTruthy();
   });
 });
@@ -910,6 +956,7 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
         sessionId="main1"
       />,
     );
+    expandCard();
     expect(screen.getByText("no matching Agent")).toBeTruthy();
     // The tooltip is the SHARED sentence, asserted THROUGH the helper
     // (issue #47 review): the point of `unmatchedAgentTooltip` is that the
@@ -957,6 +1004,7 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
           sessionId="main1"
         />,
       );
+      expandCard();
       expect(screen.queryByText("no matching Agent")).toBeNull();
       expect(
         screen.getByRole("button", { name: "Open reviewr transcript" }),
@@ -1015,6 +1063,7 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
         sessionId="main1"
       />,
     );
+    expandCard();
   };
 
   beforeEach(() => {
@@ -1075,9 +1124,44 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
         sessionId="main1"
       />,
     );
+    expandCard();
 
     const line = metadataLine();
     expect(line).not.toContain("$0.02");
     expect(line).not.toContain("$");
+  });
+});
+
+/**
+ * The default `open` state is the contract every `expandCard()` call above
+ * depends on, and nothing pinned it: #256 flipped it to collapsed and these
+ * tests only caught up afterwards. Without this pin, flipping the default back
+ * would silently turn every `expandCard()` into a TOGGLE that CLOSES the card —
+ * a red suite whose cause points at 30 unrelated tests.
+ */
+describe("SubagentDelegatingCard (the collapsed-by-default contract)", () => {
+  it("ships COLLAPSED: the body mounts only after the header is clicked", () => {
+    useSubagents.getState().addSession(
+      entry({ sessionId: "sub1", agentName: "reviewer", task: "review the diff" }),
+    );
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="pending"
+        rawInput={{ task: "review the diff" }}
+        sessionId="main1"
+      />,
+    );
+
+    // Collapsed: neither the directory row nor the empty state is mounted.
+    expect(screen.queryByText("reviewer")).toBeNull();
+    expect(screen.queryByText("No subagents yet.")).toBeNull();
+
+    expandCard();
+
+    expect(screen.getByText("reviewer")).toBeTruthy();
+    // The task text appears twice once open — the header's one-line summary and
+    // the directory row — so assert on the COUNT rather than a single node.
+    expect(screen.getAllByText("review the diff")).toHaveLength(2);
   });
 });

@@ -447,8 +447,12 @@ describe("MessageBubble", () => {
       at: 1,
     };
     render(<MessageBubble message={message} sessionId="main1" />);
-    // The `SubagentDelegatingCard` is OPEN by default (no seeded entries →
-    // the empty-state marker, unique to it, is visible).
+    // The card ships COLLAPSED, so the empty-state marker is not on the first
+    // paint: expand via the header toggle or this asserts against a body that
+    // was never rendered.
+    fireEvent.click(screen.getByTestId("tool-call-toggle"));
+    // No seeded entries → the empty-state marker, unique to the nested
+    // `SubagentDelegatingCard`, is visible.
     expect(screen.getByText("No subagents yet.")).toBeTruthy();
     // The plain `ToolCallCard` is collapsed by default and shows "No
     // output." when expanded — toggling here must NOT surface a plain-card
@@ -492,6 +496,8 @@ describe("MessageBubble", () => {
       at: 1,
     };
     render(<MessageBubble message={message} sessionId="main1" />);
+    // The card ships COLLAPSED; the header toggle reveals the nested rows.
+    fireEvent.click(screen.getByTestId("tool-call-toggle"));
     expect(screen.getByText("reviewer")).toBeTruthy();
     expect(screen.getByText("review the diff")).toBeTruthy();
     expect(screen.queryByText("No subagents yet.")).toBeNull();

@@ -6,6 +6,7 @@ import {
   tagMessageRowId,
   unitKeys,
   unitContainsKey,
+  unitContainsMessage,
   prependedUnitCount,
 } from "./unitKeys";
 
@@ -134,6 +135,34 @@ describe("unitKeys", () => {
     });
   });
 
+  describe("unitContainsMessage", () => {
+    it("matches by reference inside a tool-group led by an agent-thought", () => {
+      const thought: Message = {
+        kind: "agent-thought",
+        messageId: "th_1",
+        text: "pondering",
+        at: 101,
+      };
+      const tool1: ToolCallMessage = {
+        kind: "tool-call",
+        id: "t1",
+        title: "bash",
+        status: "completed",
+        at: 102,
+      };
+      const unit: RenderUnit = {
+        kind: "tool-group",
+        messages: [thought, tool1],
+      };
+
+      expect(unitContainsMessage(unit, thought)).toBe(true);
+      expect(unitContainsMessage(unit, tool1)).toBe(true);
+      expect(unitContainsMessage(unit, { kind: "user", text: "hi", at: 9 })).toBe(
+        false,
+      );
+    });
+  });
+
   describe("unitContainsKey", () => {
     it("matches single unit key", () => {
       const userMsg: Message = { kind: "user", text: "hi", at: 100 };
@@ -234,6 +263,31 @@ describe("unitKeys", () => {
       ];
 
       expect(prependedUnitCount("tool:t2", units)).toBe(1);
+    });
+
+    it("matches when prevFirstMessageKey was inside a tool-group led by a thought", () => {
+      const older: Message = { kind: "user", text: "old", at: 10 };
+      const thought: Message = {
+        kind: "agent-thought",
+        messageId: "th_1",
+        text: "pondering",
+        at: 101,
+      };
+      const tool1: ToolCallMessage = {
+        kind: "tool-call",
+        id: "t1",
+        title: "bash",
+        status: "completed",
+        at: 102,
+      };
+
+      const units: RenderUnit[] = [
+        { kind: "single", message: older },
+        { kind: "tool-group", messages: [thought, tool1] },
+      ];
+
+      expect(prependedUnitCount("tool:t1", units)).toBe(1);
+      expect(prependedUnitCount("thought:th_1", units)).toBe(1);
     });
   });
 });

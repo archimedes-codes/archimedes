@@ -113,6 +113,15 @@ const COPY_BUTTON_WALL =
  * `useCopyButton`. The toggle is delegated to the caller via `onToggle` (the
  * `open` state stays in the `ToolCallCard`, which starts collapsed and changes
  * it only on this toggle).
+ *
+ * The toggle carries `data-testid="tool-call-toggle"` because a test that wants
+ * to OPEN one of these cards has no other stable handle: there is no
+ * `aria-label`, and the accessible NAME is the tool verb followed by the
+ * caller's `title` — so matching on it couples every caller's tests to the verb
+ * table. MEASURED across `SubagentDelegatingCard.test.tsx`'s 30 render sites the
+ * verb is `Delegating` or `Delegated` in 23 of them, so a `/Delegating|Worked/`
+ * regex misses 23 of 30. Every card that defaults to collapsed needs this to be
+ * inspected from the outside.
  */
 export function ToolCallCardHeader({
   title,
@@ -177,6 +186,7 @@ export function ToolCallCardHeader({
     <button
       type="button"
       onClick={onToggle}
+      data-testid="tool-call-toggle"
       className={cn("group/tool-summary", TRANSCRIPT_ROW)}
     >
       {/* The row glyph (ADR 0062): `text-row-icon`, not a foreground utility, so
