@@ -244,3 +244,117 @@ async fn tag_task_forwards_the_raw_string_without_trimming_it() {
          same intent and must write the same bytes"
     );
 }
+
+// ── The READ arms must carry tags in the TEXT, not only in `details` ──────────
+//
+// `ToolResult::details` is documented in the engine's own
+// `tools/types.rs` as "Structured details the UI renders", while `content` is
+// "The content blocks the LLM sees". So a tag that reaches only `details` is
+// invisible to the model: it cannot inspect the existing set before `tag_task`
+// REPLACES it, and it cannot read back what it just wrote. A write-then-read loop
+// that cannot close is the defect these three cases exist to keep out — the
+// previous fix carried the field on both DTOs and still left the model blind,
+// because a DTO carrying a field is not the same as the sentence naming it.
+
+/// `list_board`'s one line per card names the card's tags.
+///
+/// Asserted on the TEXT because that is the half the model reads. The mutation this
+/// kills: drop the tag clause from `board_line` and `details` still carries `tags`,
+/// so every `details`-based assertion stays green while the model goes on not
+/// knowing what a card is tagged.
+#[tokio::test]
+async fn list_board_names_the_tags_in_the_model_facing_line() {
+    let (_dir, db, task_id) = seeded("ht-tag-read-list-").await;
+    let space = "/host-tools/verbs";
+
+    run(
+        &db,
+        None,
+        false,
+        "tag_task",
+        json!({ "task_id": task_id, "tags": "auth,bug" }),
+    )
+    .await
+    .expect("tag the card first");
+
+    let board = run(
+        &db,
+        None,
+        false,
+        "list_board",
+        json!({ "space_path": space }),
+    )
+    .await
+    .expect("list_board");
+
+    let text = text_of(&board);
+    let line = text
+        .lines()
+        .find(|l| l.contains(&task_id))
+        .unwrap_or_else(|| panic!("the card's row is missing from {text:?}"));
+    assert!(
+        line.contains("tags: auth, bug"),
+        "`list_board`'s line must name the tags the model can see, got {line:?}"
+    );
+}
+
+/// `get_task`'s sentence names the card's tags.
+#[tokio::test]
+async fn get_task_names_the_tags_in_the_model_facing_sentence() {
+    let (_dir, db, task_id) = seeded("ht-tag-read-get-").await;
+
+    run(
+        &db,
+        None,
+        false,
+        "tag_task",
+        json!({ "task_id": task_id, "tags": "auth" }),
+    )
+    .await
+    .expect("tag the card first");
+
+    let detail = run(&db, None, false, "get_task", json!({ "task_id": task_id }))
+        .await
+        .expect("get_task");
+
+    let detail_text = text_of(&detail);
+    assert!(
+        detail_text.contains("tags: auth"),
+        "`get_task` must name the tags it can see, got {detail_text:?}"
+    );
+}
+
+/// An UNTAGGED card says so rather than rendering an empty clause — otherwise
+/// "no tags" and "this reader forgot the field" are the same string.
+#[tokio::test]
+async fn an_untagged_card_reads_as_no_tags_on_both_read_arms() {
+    let (_dir, db, task_id) = seeded("ht-tag-read-none-").await;
+    let space = "/host-tools/verbs";
+
+    let board = run(
+        &db,
+        None,
+        false,
+        "list_board",
+        json!({ "space_path": space }),
+    )
+    .await
+    .expect("list_board");
+    let board_text = text_of(&board);
+    let line = board_text
+        .lines()
+        .find(|l| l.contains(&task_id))
+        .expect("the card's row");
+    assert!(
+        line.contains("no tags"),
+        "an untagged card must be distinguishable from a missing field, got {line:?}"
+    );
+
+    let detail = run(&db, None, false, "get_task", json!({ "task_id": task_id }))
+        .await
+        .expect("get_task");
+    assert!(
+        text_of(&detail).contains("no tags"),
+        "`get_task` agrees with `list_board` about an untagged card"
+    );
+}

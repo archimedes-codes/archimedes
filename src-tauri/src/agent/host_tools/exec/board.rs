@@ -142,22 +142,29 @@ pub(super) async fn get_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult,
     .await?;
 
     match row {
-        Some(t) => Ok(ToolResult::ok_text(
-            format!(
-                "#{} [{}] {} — {}{}\nbody: {}",
-                t.number,
-                t.stage_slug,
-                t.id,
-                t.title,
-                if t.artifact_keys.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (artifacts: {})", t.artifact_keys.join(", "))
-                },
-                t.body.as_deref().unwrap_or("(none)"),
-            ),
-            Some(to_details("task", &t)?),
-        )),
+        Some(t) => {
+            // The tag clause comes from the SAME helper `board_line` uses, so the
+            // two read arms cannot drift into two wordings of "no tags" — and the
+            // sentence names the tags, which `details` alone never did (the engine
+            // documents `details` as the UI's and `content` as the LLM's).
+            Ok(ToolResult::ok_text(
+                format!(
+                    "#{} [{}] {} — {}{}\n{}\nbody: {}",
+                    t.number,
+                    t.stage_slug,
+                    t.id,
+                    t.title,
+                    if t.artifact_keys.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (artifacts: {})", t.artifact_keys.join(", "))
+                    },
+                    tags_clause(&t.tags),
+                    t.body.as_deref().unwrap_or("(none)"),
+                ),
+                Some(to_details("task", &t)?),
+            ))
+        }
         // Asking for what is not there is an ANSWER, not an error: absence is what
         // the storage read returns for a missing row, and an `is_error` result
         // invites the model to retry the same id.
@@ -367,7 +374,28 @@ pub(super) async fn write_artifact(
     ))
 }
 
-/// The board row's one-line summary (title, number, stage, artifact KEY names).
+/// The card's tag clause, in the form BOTH read arms name it.
+///
+/// `ToolResult::details` is documented in the engine's own `tools/types.rs` as
+/// "Structured details the UI renders", and `content` as "The content blocks the
+/// LLM sees" — so a DTO carrying `tags` does NOT make the model aware of them.
+/// Both arms call THIS and neither spells the clause itself, because the two must
+/// not drift into two wordings of "no tags": one helper is one owner.
+///
+/// An EMPTY set reads as `no tags` and never as an empty clause, so "this card is
+/// untagged" is distinguishable from "this reader forgot the field".
+fn tags_clause(tags: &str) -> String {
+    if tags.is_empty() {
+        "no tags".to_string()
+    } else {
+        // `Db::parse_tags` is the ONE owner of splitting a cell, and it is LENIENT
+        // on read — a hand-edited cell must not crash a board read. Re-splitting
+        // here would be a second owner of that rule.
+        format!("tags: {}", Db::parse_tags(Some(tags)).join(", "))
+    }
+}
+
+/// The board row's one-line summary (title, number, stage, artifact KEY names, tags).
 /// Never any markdown — the row does not carry any, and this is the sentence that
 /// tells the model to go fetch one.
 fn board_line(r: &BoardRow) -> String {
@@ -377,7 +405,12 @@ fn board_line(r: &BoardRow) -> String {
         format!("artifacts: {}", r.artifact_keys.join(", "))
     };
     format!(
-        "#{} [{}] {} — {} ({})",
-        r.number, r.stage_slug, r.id, r.title, artifacts
+        "#{} [{}] {} — {} ({}); {}",
+        r.number,
+        r.stage_slug,
+        r.id,
+        r.title,
+        artifacts,
+        tags_clause(&r.tags)
     )
 }
