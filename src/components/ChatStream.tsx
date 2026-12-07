@@ -13,12 +13,16 @@ import {
 // consumers into `hooks/useChatPromptDispatch` / `hooks/usePromptQueueFlusher`
 // (issue #135 §2). `cancelSession` stays: the Esc effect below is its consumer.
 import { cancelSession } from "../lib/tauri";
+import { describeIpcError } from "../lib/ipcError";
+import type { UserMessage } from "../lib/transcriptRewind";
+import { rewindTranscriptToUserMessage } from "../store/transcriptRewind";
 import {
   dirPartOfOutsideQuery,
   isOutsideSpaceQuery,
 } from "../lib/skills";
 import { groupConsecutiveFileWrites } from "../lib/toolGroups";
 import { useSessions } from "../store/sessions";
+import { useQueuedPrompts } from "../store/queuedPrompts";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
 import { useSettings } from "../store/settings";
@@ -255,6 +259,7 @@ export default function ChatStream() {
 
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [rewinding, setRewinding] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   // The attachment lifecycle (state, refs, handlers and the held-for-send map)
   // moved to `hooks/useChatAttachments` (issue #135 §1). The hook call sits in
@@ -589,6 +594,77 @@ export default function ChatStream() {
     onIdle: () => flushRef.current(),
   });
 
+  const handleEditUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      const targetSessionId = activeSessionIdRef.current;
+      if (!targetSessionId || composerLocked || rewinding) return;
+      setRewinding(true);
+      setError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res || activeSessionIdRef.current !== targetSessionId) return;
+        setDraft(res.editableText);
+        requestAnimationFrame(() => composerRef.current?.focus());
+      } catch (e) {
+        setError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [composerLocked, rewinding, messages],
+  );
+
+  const handleResendUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      const targetSessionId = activeSessionIdRef.current;
+      if (!targetSessionId || composerLocked || rewinding) return;
+      setRewinding(true);
+      setError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res || activeSessionIdRef.current !== targetSessionId) return;
+        if (!isLive) {
+          if (!canResume) {
+            setError("This session cannot be resumed.");
+            return;
+          }
+          await useSessions.getState().resumeSession(targetSessionId);
+          if (activeSessionIdRef.current !== targetSessionId) return;
+        }
+        const resendImages = res.images?.map((img, i) => ({
+          id: `rewind-${i}-${img.name}`,
+          name: img.name,
+          mimeType: img.mimeType,
+          sizeBytes: img.sizeBytes,
+          data: img.data,
+        }));
+        await sendText(targetSessionId, res.editableText, resendImages, () => {});
+      } catch (e) {
+        setError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [composerLocked, rewinding, messages, isLive, canResume, sendText],
+  );
+
+  const handleSendQueuedNow = useCallback(
+    (promptId: string) => {
+      const sid = activeSessionIdRef.current;
+      if (!sid) return;
+      const promoted = useQueuedPrompts.getState().promoteToHead(sid, promptId);
+      if (!promoted) return;
+      if (composerLocked) {
+        // Interrupt the in-flight turn/compaction so `useSessionIdleEdge`
+        // flushes our promoted head immediately on settle.
+        void cancelSession(sid);
+      } else {
+        flushRef.current();
+      }
+    },
+    [composerLocked],
+  );
+
   if (!activeSessionId) {
     return (
       <main className="m-1 flex min-w-0 min-h-0 flex-1 items-center justify-center rounded-xl bg-chat">
@@ -662,6 +738,9 @@ export default function ChatStream() {
         emptyStateAnimation={emptyStateAnimation}
         focusRequest={attentionFocusRequest}
         onStartReached={handleStartReached}
+        onResendUserMessage={handleResendUserMessage}
+        onEditUserMessage={handleEditUserMessage}
+        userActionsDisabled={composerLocked || rewinding}
       />
 
       {error && <IpcErrorLine error={error} className="mb-2 px-3" />}
@@ -672,7 +751,7 @@ export default function ChatStream() {
           is a `shrink-0` SIBLING in normal flow, so `main`'s load-bearing
           `min-h-0` is untouched and a row can never float over a **Gate** card or
           the streaming answer. */}
-      <QueueRows sessionId={activeSessionId} />
+      <QueueRows sessionId={activeSessionId} onSendNow={handleSendQueuedNow} />
       {/* The composer island (see the column comment): a SIBLING of the
           transcript, not its child. It stays LAST in DOM order, so tab order
           and the "composer is at the bottom" reading order are unchanged. */}

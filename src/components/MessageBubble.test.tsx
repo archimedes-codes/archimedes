@@ -126,37 +126,70 @@ describe("MessageBubble", () => {
     expect(userContainer.className).not.toContain("break-words");
   });
 
-  // --- The user's text sits on the composer's own surface (item 4) -----------
+  // --- The user's text sits on the composer's own surface, right-aligned and
+  // content-width (capped at 85%). ---
 
-  it("paints the user's text on the COMPOSER's fill, with NO shrink-wrap of its own", () => {
-    // WHAT MAKES IT FULL WIDTH is the ABSENCE of three classes, so that is
-    // what this asserts — jsdom has no layout engine, so measuring the band is
-    // not possible here. The width itself comes from `MessageList`'s `flex-col`
-    // row wrapper (children stretch), which the bubble must not override; the
-    // rendered band was checked in a real browser against the built CSS.
+  it("paints the user's text on the COMPOSER's fill, right-aligned and shrink-wrapped (not full width)", () => {
     const message: Message = { kind: "user", text: "hello", at: 1 };
     render(<MessageBubble message={message} />);
+    const unit = screen.getByTestId("user-message");
+    const unitTokens = unit.className.split(/\s+/);
+    expect(unitTokens).toContain("flex");
+    expect(unitTokens).toContain("flex-col");
+    expect(unitTokens).toContain("items-end");
+
     const band = screen.getByTestId("user-band");
-    // `bg-composer` and not `bg-input`: the palettes give them the same value
-    // TODAY and split them so a theme can move one without the other, and this
-    // surface must follow the box the text was typed in.
-    expect(band.className).toContain("bg-composer");
-    // `inline-block` shrink-wraps even inside a flex column, `self-start`
-    // overrides the stretch, `max-w-[85%]` caps the band — none of the three
-    // may creep back, because each ONE silently re-narrows it.
-    expect(band.className).not.toContain("inline-block");
-    expect(band.className).not.toContain("self-start");
-    expect(band.className).not.toContain("max-w");
-    // NO border: the user asked for the plain fill. The cost, MEASURED from
-    // rendered pixels in a real browser: fill vs chat column is 1.11 (Dracula),
-    // 1.12 (default dark), 1.08 (default light — `#ffffff` on a `#f6f6f6` column). All
-    // faint, default light faintest. Accepted knowingly; do not "fix" it by
-    // re-adding a border without asking.
+    const bandTokens = band.className.split(/\s+/);
+    expect(bandTokens).toContain("bg-composer");
+    expect(bandTokens).toContain("w-fit");
+    expect(bandTokens).toContain("max-w-[85%]");
+    expect(bandTokens).toContain("rounded-xl");
     expect(band.className).not.toContain("border");
-    // The corners STAY: the user asked to lose the border and the width cap,
-    // not the shape — a full-width band with square corners would read as a
-    // table row rather than as their message.
-    expect(band.className).toContain("rounded-xl");
+  });
+
+  it("renders Resend and Edit icons under a user message when callbacks are provided and respects disabled state", () => {
+    const onResend = vi.fn();
+    const onEdit = vi.fn();
+    const message: Message = { kind: "user", text: "retry me", at: 42 };
+    const { rerender } = render(
+      <MessageBubble
+        message={message}
+        onResendUserMessage={onResend}
+        onEditUserMessage={onEdit}
+      />,
+    );
+
+    const actions = screen.getByTestId("user-message-actions");
+    const actionTokens = actions.className.split(/\s+/);
+    expect(actionTokens).toContain("self-end");
+    expect(actionTokens).toContain("pr-3");
+    const resendBtn = screen.getByTestId("resend-user-message");
+    const editBtn = screen.getByTestId("edit-user-message");
+    expect(actions.contains(resendBtn)).toBe(true);
+    expect(actions.contains(editBtn)).toBe(true);
+
+    fireEvent.click(resendBtn);
+    expect(onResend).toHaveBeenCalledWith(message);
+    fireEvent.click(editBtn);
+    expect(onEdit).toHaveBeenCalledWith(message);
+
+    // Disabled state prevents firing while a turn/rewind is in flight.
+    onResend.mockClear();
+    onEdit.mockClear();
+    rerender(
+      <MessageBubble
+        message={message}
+        onResendUserMessage={onResend}
+        onEditUserMessage={onEdit}
+        userActionsDisabled={true}
+      />,
+    );
+    expect((screen.getByTestId("resend-user-message") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("edit-user-message") as HTMLButtonElement).disabled).toBe(true);
+
+    // Omitting both callbacks renders no action bar (e.g. read-only subagent view).
+    rerender(<MessageBubble message={message} />);
+    expect(screen.queryByTestId("user-message-actions")).toBeNull();
   });
 
   it("puts the 20px on the USER MESSAGE, not on the band", () => {
@@ -239,12 +272,11 @@ describe("MessageBubble", () => {
     expect(root!.className).toContain("leading-[1.75]");
   });
 
-  it("carries -mt-2 / mb-5 on the band (the Thought pair closes to 4px, the gap below matches a user message)", () => {
-    // `MessageList`'s scroll container is `flex flex-col gap-3` (12px) and a
-    // flex MARGIN ADDS to a gap — it can never subtract, so `mt-0` cannot pull
-    // the reply closer than 12px. `-mt-2` (−8px) is what reaches the agreed 4px
-    // (12 − 8); `mb-5` (20px) is what a user message's `my-5` measures below the
-    // user band (12 + 20 = 32px).
+  it("carries -mt-2 on the band and mb-5 on the bottom-left action bar", () => {
+    // `-mt-2` (−8px) against the `gap-3`/`pt-3` (12px) base closes a `Thought`
+    // → reply pair to 4px; `mb-5` (20px) sits below `message-actions` so the
+    // action bar hugs the bottom-left corner of the reply while keeping 32px
+    // clearance below the whole message.
     const message: Message = {
       kind: "agent-text",
       messageId: "m1",
@@ -254,18 +286,16 @@ describe("MessageBubble", () => {
     render(<MessageBubble message={message} />);
     const tokens = screen.getByTestId("agent-band").className.split(/\s+/);
     expect(tokens).toContain("-mt-2");
-    expect(tokens).toContain("mb-5");
-    // One place, the whole band shape, so a class cannot quietly leave the
-    // class list without reddening this test too.
     expect(tokens).toContain("bg-composer");
     expect(tokens).toContain("rounded-xl");
-    // The margin lives on the BAND because `agent-text` has no siblings — the
-    // user case puts `my-5` on its UNIT only because its mention cards and
-    // image grid are siblings of that band.
     expect(tokens).not.toContain("my-5");
+
+    const actionTokens = screen.getByTestId("message-actions").className.split(/\s+/);
+    expect(actionTokens).toContain("mt-1.5");
+    expect(actionTokens).toContain("mb-5");
   });
 
-  it("returns a fragment (band + button), so the markdown root keeps its DOM path", () => {
+  it("returns a fragment (band + message-actions), so the markdown root keeps its DOM path", () => {
     // `MessageBubble.markdown.test.tsx` walks
     // `container.firstElementChild.firstElementChild` to reach the markdown
     // root; wrapping the two nodes in a `<div>` would shift that path by one.
@@ -277,11 +307,12 @@ describe("MessageBubble", () => {
     };
     const { container } = render(<MessageBubble message={message} />);
     expect(container.firstElementChild).toBe(screen.getByTestId("agent-band"));
-    // The copy button is the band's SIBLING — not a wrapper child, not inside
-    // the band.
+    // The action bar is the band's SIBLING — not inside the band.
+    const actions = screen.getByTestId("message-actions");
     const button = screen.getByTestId("copy-response");
-    expect(screen.getByTestId("agent-band").contains(button)).toBe(false);
-    expect(button.parentElement).toBe(container);
+    expect(screen.getByTestId("agent-band").contains(actions)).toBe(false);
+    expect(actions.parentElement).toBe(container);
+    expect(actions.contains(button)).toBe(true);
   });
 
   it("renders the copy response button WITHOUT any hover or focus (it is always visible)", () => {
@@ -299,23 +330,24 @@ describe("MessageBubble", () => {
     ).toBeTruthy();
   });
 
-  it("sits the copy response button at the END (right) edge of the row", () => {
+  it("sits the action bar (copy + relative timestamp with hover date/time) at the bottom-left edge of the row", () => {
+    const sentAt = Date.now() - 10 * 60_000;
     const message: Message = {
       kind: "agent-text",
       messageId: "m1",
       text: "the reply",
-      at: 1,
+      at: sentAt,
     };
     render(<MessageBubble message={message} />);
-    // The row wrapper is a `flex-col` (MessageList), whose children default to
-    // `stretch` — without an explicit cross-axis alignment the icon renders at
-    // the LEFT edge, which reads as a control BEFORE the reply rather than a
-    // caption for it. Pinned as a class assertion: jsdom runs no layout, so
-    // the painted position is not directly assertable (the convention every
-    // other position-pin in this repo follows).
-    const button = screen.getByTestId("copy-response");
-    expect(button.className).toContain("self-end");
-    expect(button.className).not.toContain("self-start");
+    const actions = screen.getByTestId("message-actions");
+    const actionTokens = actions.className.split(/\s+/);
+    expect(actionTokens).toContain("self-start");
+    expect(actionTokens).toContain("pl-3");
+    expect(actionTokens).not.toContain("self-end");
+    const timestamp = screen.getByTestId("message-timestamp");
+    expect(actions.contains(timestamp)).toBe(true);
+    expect(timestamp.textContent).toBe("10m");
+    expect(timestamp.getAttribute("title")).toBeTruthy();
   });
 
   it("copies the reply's RAW markdown (not the rendered output) and confirms visibly", async () => {

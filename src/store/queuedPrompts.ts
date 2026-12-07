@@ -39,6 +39,12 @@ interface QueuedPromptsState {
   updateText: (sessionId: string, id: string, text: string) => void;
   setEditing: (sessionId: string, id: string, editing: boolean) => void;
   removeAttachment: (sessionId: string, id: string, attachmentId: string) => void;
+  /**
+   * Move a live queued prompt to the front of its session's queue (clearing
+   * `failed` and exiting `editing`) so the very next Flush dispatches it first.
+   * Refuses `leaving` entries (returns `false`).
+   */
+  promoteToHead: (sessionId: string, id: string) => boolean;
   takeHead: (sessionId: string) => QueuedPrompt | undefined;
   markLeaving: (sessionId: string, id: string, reason: "deleted") => void;
   forget: (sessionId: string, id: string) => void;
@@ -157,6 +163,32 @@ export const useQueuedPrompts = create<QueuedPromptsState>((set, get) => ({
         },
       };
     });
+  },
+
+  promoteToHead: (sessionId, id) => {
+    const list = get().bySession[sessionId];
+    if (!list) return false;
+    const target = list.find((p) => p.id === id);
+    if (!target || target.leaving) return false;
+    const promoted: QueuedPrompt = {
+      ...target,
+      state: "queued",
+      failed: undefined,
+    };
+    set((state) => {
+      const current = state.bySession[sessionId];
+      if (!current) return state;
+      const idx = current.findIndex((p) => p.id === id);
+      if (idx === -1 || current[idx].leaving) return state;
+      const rest = current.filter((p) => p.id !== id);
+      return {
+        bySession: {
+          ...state.bySession,
+          [sessionId]: [promoted, ...rest],
+        },
+      };
+    });
+    return true;
   },
 
   /**

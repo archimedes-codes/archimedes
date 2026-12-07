@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import { useSubagents } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
@@ -8,6 +8,10 @@ import { useInteractive } from "../store/interactive";
 import { useModelCatalog } from "../store/modelCatalog";
 import type { SubagentEntry } from "../store/subagents";
 import { unmatchedAgentTooltip } from "../lib/subagentActivity";
+import {
+  absoluteTimeFromInstant,
+  relativeTimeFromInstant,
+} from "../lib/sessionTime";
 
 const entry = (over: Partial<SubagentEntry>): SubagentEntry => ({
   sessionId: "sub1",
@@ -517,7 +521,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     expect(screen.getByText("Done")).toBeTruthy();
   });
 
-  it("displays the full subagent final message formatted as markdown without requiring a click", () => {
+  it("keeps the subagent final response minimized by default and expands formatted markdown on click", () => {
     useSubagents.getState().addSession(
       entry({
         sessionId: "sub-msg",
@@ -543,11 +547,72 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
 
+    const toggle = screen.getByTestId("subagent-response-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("Response");
+    expect(toggle.textContent).toContain("Findings");
+    expect(screen.queryByTestId("subagent-final-message")).toBeNull();
+    expect(screen.queryByText("Done")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const body = screen.getByTestId("subagent-final-message");
     expect(body.querySelector("h2")?.textContent).toBe("Findings");
     expect(body.querySelector("strong")?.textContent).toBe("AGENTS.md");
     expect(body.textContent).toContain("has 414 lines (28,057 bytes).");
-    expect(screen.queryByText("Done")).toBeNull();
+  });
+
+  it("renders bottom-left Copy + relative timestamp (with hover date/time) OUTSIDE the subagent bubble", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const sentAt = Date.now() - 4 * 60_000;
+    const rawReply = "## Summary\n\nAll checks passed.";
+
+    useSubagents.getState().addSession(
+      entry({
+        sessionId: "sub-actions",
+        agentName: "explore",
+        task: "inspect repo",
+        status: "completed",
+        startedAt: sentAt - 10_000,
+        endedAt: sentAt,
+      }),
+    );
+
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="completed"
+        rawInput={{ task: "inspect repo", agent: "explore" }}
+        sessionId="main1"
+        rawOutput={{
+          content: [{ type: "text", text: rawReply }],
+        }}
+      />,
+    );
+
+    const bubble = screen.getByTestId("subagent-card-bubble");
+    const actions = screen.getByTestId("message-actions");
+    // Action bar sits OUTSIDE the bg-composer bubble, aligned with its inner padding.
+    expect(bubble.contains(actions)).toBe(false);
+    const actionTokens = actions.className.split(/\s+/);
+    expect(actionTokens).toContain("self-start");
+    expect(actionTokens).toContain("pl-3");
+
+    const timestamp = screen.getByTestId("message-timestamp");
+    expect(timestamp.textContent).toBe(relativeTimeFromInstant(sentAt));
+    expect(timestamp.getAttribute("title")).toBe(absoluteTimeFromInstant(sentAt));
+
+    fireEvent.click(screen.getByTestId("copy-response"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith(rawReply);
+    expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
   });
 
   it("stays open when a running subagent finishes cleanly and collapses on click", () => {

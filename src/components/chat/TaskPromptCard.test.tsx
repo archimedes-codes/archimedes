@@ -67,22 +67,25 @@ describe("splitTaskBlock & TaskPromptCard", () => {
     expect(band.textContent).toBe("Let's work on Research.\n\n$research");
     expect(band.textContent).not.toContain("<task");
 
-    // TaskPromptCard renders title, stage badge, artifact chip, and markdown body.
+    // TaskPromptCard uses the shared bg-composer surface, starts collapsed,
+    // and shows title, stage badge, and artifact chips.
+    const card = screen.getByTestId("task-prompt-card");
+    expect(card.className.split(/\s+/)).toContain("bg-composer");
     expect(screen.getByTestId("task-prompt-title").textContent).toBe(
       "Verify device tokens so protected routes stop answering 503",
     );
     expect(screen.getByTestId("task-prompt-stage").textContent).toBe("approved");
     expect(screen.getByTestId("task-prompt-artifact").textContent).toBe("spec");
+    expect(screen.queryByTestId("task-prompt-body")).toBeNull();
+
+    // Expands and re-collapses on header click.
+    const toggle = screen.getByRole("button", { expanded: false });
+    fireEvent.click(toggle);
     const body = screen.getByTestId("task-prompt-body");
     expect(body.querySelector("h2")?.textContent).toBe("What");
     expect(body.querySelectorAll("li").length).toBe(2);
-
-    // Collapses and re-expands on header click.
-    const toggle = screen.getByRole("button", { expanded: true });
     fireEvent.click(toggle);
     expect(screen.queryByTestId("task-prompt-body")).toBeNull();
-    fireEvent.click(toggle);
-    expect(screen.getByTestId("task-prompt-body")).toBeTruthy();
   });
 
   it("renders a body-less task block cleanly without a toggle chevron", () => {

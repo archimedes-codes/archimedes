@@ -1,6 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
-import { PaperclipIcon, PencilIcon, TrashIcon } from "lucide-react";
+import { PaperclipIcon, PencilIcon, SendHorizontalIcon, TrashIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
@@ -97,9 +97,11 @@ function exitTarget(prompt: QueuedPrompt) {
 export default function QueueRow({
   sessionId,
   prompt,
+  onSendNow,
 }: {
   sessionId: string;
   prompt: QueuedPrompt;
+  onSendNow?: () => void;
 }) {
   const setEditing = useQueuedPrompts((s) => s.setEditing);
   const markLeaving = useQueuedPrompts((s) => s.markLeaving);
@@ -125,6 +127,7 @@ export default function QueueRow({
         <QueueRowBody
           sessionId={sessionId}
           prompt={prompt}
+          onSendNow={onSendNow}
           onEdit={() => setEditing(sessionId, prompt.id, true)}
           onDelete={() => markLeaving(sessionId, prompt.id, "deleted")}
         />
@@ -148,6 +151,7 @@ export default function QueueRow({
       <QueueRowBody
         sessionId={sessionId}
         prompt={prompt}
+        onSendNow={onSendNow}
         onEdit={() => setEditing(sessionId, prompt.id, true)}
         onDelete={() => markLeaving(sessionId, prompt.id, "deleted")}
       />
@@ -176,11 +180,13 @@ export default function QueueRow({
 function QueueRowBody({
   sessionId,
   prompt,
+  onSendNow,
   onEdit,
   onDelete,
 }: {
   sessionId: string;
   prompt: QueuedPrompt;
+  onSendNow?: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -252,6 +258,19 @@ function QueueRowBody({
           once the row is leaving, because there is nothing left to do to it. */}
       {!prompt.leaving && (
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {onSendNow && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Send queued prompt now"
+              title="Send now"
+              data-testid="queue-row-send-now"
+              onClick={onSendNow}
+            >
+              <SendHorizontalIcon className="size-3.5" />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

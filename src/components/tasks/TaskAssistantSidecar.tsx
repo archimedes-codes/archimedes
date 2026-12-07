@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Bot, Plus, X } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import { describeIpcError } from "../../lib/ipcError";
 import type { Message } from "../../lib/sessionTypes";
+import type { UserMessage } from "../../lib/transcriptRewind";
+import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
 import type { TaskAssistantSessionRecord } from "../../lib/tauri";
 import {
   usePermissions,
@@ -12,8 +15,9 @@ import {
   mergeTaskAssistantTranscript,
   useTaskAssistant,
 } from "../../store/taskAssistant";
+import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import { IpcErrorLine } from "../IpcErrorLine";
-import MessageBubble from "../MessageBubble";
+import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
 import PermissionPrompt from "../PermissionPrompt";
 import { SpaceCwdProvider } from "../SpaceCwd";
@@ -79,6 +83,8 @@ export default function TaskAssistantSidecar({
   );
 
   const [draft, setDraft] = useState("");
+  const [rewinding, setRewinding] = useState(false);
+  const [rewindError, setRewindError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   useAutoGrowComposer(textareaRef, draft);
@@ -96,6 +102,7 @@ export default function TaskAssistantSidecar({
       ),
     [historyMessages, liveMessages],
   );
+  const units = useMemo(() => groupConsecutiveFileWrites(messages), [messages]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView?.({ block: "end" });
@@ -107,6 +114,43 @@ export default function TaskAssistantSidecar({
     setDraft("");
     void sendPrompt(spacePath, trimmed);
   };
+
+  const handleEditUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      if (!activeSessionId || !spacePath || isInTurn || rewinding) return;
+      setRewinding(true);
+      setRewindError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(activeSessionId, messages, msg);
+        if (!res) return;
+        setDraft(res.editableText);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      } catch (e) {
+        setRewindError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [activeSessionId, spacePath, isInTurn, rewinding, messages],
+  );
+
+  const handleResendUserMessage = useCallback(
+    async (msg: UserMessage) => {
+      if (!activeSessionId || !spacePath || isInTurn || rewinding) return;
+      setRewinding(true);
+      setRewindError(null);
+      try {
+        const res = await rewindTranscriptToUserMessage(activeSessionId, messages, msg);
+        if (!res) return;
+        await sendPrompt(spacePath, res.editableText);
+      } catch (e) {
+        setRewindError(describeIpcError(e));
+      } finally {
+        setRewinding(false);
+      }
+    },
+    [activeSessionId, spacePath, isInTurn, rewinding, messages, sendPrompt],
+  );
 
   return (
     <SpaceCwdProvider cwd={spacePath}>
@@ -184,14 +228,14 @@ export default function TaskAssistantSidecar({
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {messages.map((message, index) => (
-                <MessageBubble
-                  key={`${message.kind}-${index}-${message.at}`}
-                  message={message}
-                  isStreaming={isInTurn && index === messages.length - 1}
-                  sessionId={activeSessionId ?? undefined}
-                />
-              ))}
+              <TranscriptUnitList
+                units={units}
+                inTurn={isInTurn}
+                sessionId={activeSessionId ?? undefined}
+                onResendUserMessage={handleResendUserMessage}
+                onEditUserMessage={handleEditUserMessage}
+                userActionsDisabled={!spacePath || isInTurn || rewinding}
+              />
               {activeSessionId
                 ? pendingPrompts.map((prompt) => (
                     <PermissionPrompt
@@ -210,7 +254,9 @@ export default function TaskAssistantSidecar({
           data-testid="task-assistant-composer"
           className="relative m-1 shrink-0 rounded-xl bg-composer p-3"
         >
-          {error ? <IpcErrorLine error={error} className="mb-2" /> : null}
+          {error || rewindError ? (
+            <IpcErrorLine error={error ?? rewindError} className="mb-2" />
+          ) : null}
           <textarea
             ref={textareaRef}
             value={draft}

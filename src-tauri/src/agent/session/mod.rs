@@ -72,12 +72,15 @@ mod overrides;
 // the desktop fills the parent in after the fact — from the router, which is the
 // only place that holds both ids. The verb it calls is `db/parent_link.rs`.
 mod parent_link;
+mod rewind;
 mod router;
 mod single_turn;
 mod task_assistant;
 
 pub use builder::SessionManagerBuilder;
-use overrides::{resolve_override_model, resolve_override_thinking_level, SessionStartOverrides};
+use overrides::{
+    resolve_override_model, resolve_override_thinking_level, ResumeCtx, SessionStartOverrides,
+};
 
 /// The `PermissionOutcome::Selected` option ids the desktop CONSUMES.
 ///
@@ -374,27 +377,6 @@ struct LiveWorkerSession {
     /// `TurnDisposition` for why the enum is the load-bearing half.
     disposition: Arc<StdMutex<Option<TurnDisposition>>>,
     pending_modal_ids: StdMutex<HashSet<String>>,
-}
-
-/// The resume context (the `establish_worker_session` `resume` parameter —
-/// the stored `session_id`, the resolved `model`, the stored `thinkingLevel`,
-/// the desktop's `archived` flag (ADR 0016), the stored `title` (so a resumed
-/// session's label survives the round-trip) and the stored `context_usage`).
-struct ResumeCtx {
-    session_id: String,
-    model: Model,
-    stored_level: Option<String>,
-    archived: bool,
-    /// The stored title (`None` until the naming pass writes one) — carried
-    /// so a resumed session's label survives the close/resume round-trip.
-    title: Option<String>,
-    context_usage: Option<ContextUsage>,
-    /// The stored running cost (#105) — the figure the resumed session's
-    /// next priced call ADDS to. Carried so the returned `SessionInfo` hands
-    /// it back to the Client, which seeds its live accumulator from it
-    /// (Trap 3: an unseeded accumulator restarts a resumed session's total at
-    /// that one call's cost).
-    cost_usd: Option<f64>,
 }
 
 /// The shared session-driver state. `SessionManager` (main sessions)
@@ -832,6 +814,10 @@ pub(crate) struct SessionState {
     /// `NativeHandle` used to hold: `start` / `resume` initialize it,
     /// `set_config_option` updates it when a change is applied).
     config_state: Option<NativeConfigState>,
+    /// The `SessionStartOverrides` last used to start/resume this session
+    /// (retained so `rewind_session` can re-attach a live Worker with the
+    /// identical tenant settings).
+    start_overrides: Option<SessionStartOverrides>,
     /// The session-naming bookkeeping (the naming pass runs on every
     /// `agent_end`, so it needs to know "already running / given up").
     naming: Option<naming::NamingState>,
@@ -1565,6 +1551,7 @@ impl SessionManager {
         } else {
             None
         };
+        let live_overrides = overrides.clone();
         let enabled_tools = overrides.enabled_tools.or_else(|| {
             if settings.enabled_tools.is_empty() {
                 None
@@ -1763,6 +1750,7 @@ impl SessionManager {
                 thinking_level: env.thinking.clone(),
             });
             row.enabled_tools = env.enabled_tools.clone();
+            row.start_overrides = Some(live_overrides);
             row.live = Some(LiveWorkerSession {
                 cwd: cwd.clone(),
                 close_kind: Arc::new(StdMutex::new(None)),

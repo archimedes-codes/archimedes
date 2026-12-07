@@ -41,7 +41,7 @@ const SKILL_HEADER_BEFORE = "flex w-full items-center gap-2 text-left";
 const COPY_GLYPH_BEFORE =
   "shrink-0 text-foreground-subtle hover:text-foreground";
 const COPY_RESPONSE_BEFORE =
-  "self-end shrink-0 text-foreground-subtle hover:text-foreground";
+  "shrink-0 text-foreground-subtle hover:text-foreground";
 
 /** Hazards at EVERY converted site, because each paints wherever a background,
  *  a box or a font-size is observable:
@@ -185,21 +185,19 @@ describe("MessageBubble's three buttons (C7: routed through <Button>)", () => {
     expect(svg.getAttribute("width")).toBe("24");
   });
 
-  it("the response copy glyph is a ghost/default Button and keeps its `self-end` pin", () => {
+  it("the response copy glyph is a ghost/default Button inside the bottom-left action bar", () => {
     const { container } = render(
       <MessageBubble message={agentText("the reply")} />,
     );
+    const actions = container.querySelector(
+      '[data-testid="message-actions"]',
+    ) as HTMLElement;
+    expect(actions.className).toContain("self-start");
+    expect(actions.className).not.toContain("self-end");
     const button = container.querySelector(
       '[data-testid="copy-response"]',
     ) as HTMLElement;
     expectButtonContract(button, COPY_RESPONSE_BEFORE, "default");
-    // `MessageBubble.test.tsx:317-318` reads THIS node's className directly:
-    // `toContain("self-end")` / `not.toContain("self-start")`. `<Button>`'s base
-    // spells no `self-*`, so the site's own `self-end` survives the merge. Pinned
-    // here too, so a future base that adds one is caught in the right file rather
-    // than as a mystery failure in the behaviour suite.
-    expect(button.className).toContain("self-end");
-    expect(button.className).not.toContain("self-start");
     const svg = button.querySelector("svg") as SVGSVGElement;
     expect(svg.getAttribute("class")).toContain("size-3");
     expect(svg.getAttribute("width")).toBe("24");

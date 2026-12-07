@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::agent::errors::SessionError;
 use crate::agent::harness::{Model, ModelCatalog};
 use crate::agent::policy::FilePolicy;
+use crate::types::ContextUsage;
 
 use super::{remembered_thinking_level, resolve_composed_model, resolve_native_model};
 
@@ -14,6 +15,7 @@ use super::{remembered_thinking_level, resolve_composed_model, resolve_native_mo
 /// to reuse `establish_worker_session` with a custom system prompt, narrowed
 /// or opt-in tool allowlist, subagent/MCP switches, dedicated file policy,
 /// model/thinking defaults, and zero Space registration.
+#[derive(Clone)]
 pub(super) struct SessionStartOverrides {
     pub(super) system_prompt: Option<String>,
     pub(super) enabled_tools: Option<Vec<String>>,
@@ -48,6 +50,19 @@ impl SessionStartOverrides {
             mcp_enabled: true,
         }
     }
+}
+
+/// The resume context (`establish_worker_session`'s `resume` parameter): the
+/// stored `session_id`, resolved `model`, stored `thinkingLevel`, desktop
+/// `archived` flag (ADR 0016), stored `title`, `context_usage`, and `cost_usd`.
+pub(super) struct ResumeCtx {
+    pub(super) session_id: String,
+    pub(super) model: Model,
+    pub(super) stored_level: Option<String>,
+    pub(super) archived: bool,
+    pub(super) title: Option<String>,
+    pub(super) context_usage: Option<ContextUsage>,
+    pub(super) cost_usd: Option<f64>,
 }
 
 /// Resolve a fresh session's model, preferring `override_model` (e.g.

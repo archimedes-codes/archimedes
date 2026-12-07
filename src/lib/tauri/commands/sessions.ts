@@ -75,6 +75,15 @@ export async function resumeSession(
 }
 
 
+/** Rewind a session's history back to strictly before the `trailingUserCount`-th user message from the end (1 = latest user message). */
+export async function rewindSession(
+  sessionId: string,
+  trailingUserCount: number,
+): Promise<void> {
+  return invoke("rewind_session", { sessionId, trailingUserCount });
+}
+
+
 /** Cancel the session's in-flight prompt turn (Esc). The agent resolves the open prompt with `stopReason: "cancelled"`. */
 export async function cancelSession(sessionId: string): Promise<void> {
   return invoke("cancel_session", { sessionId });

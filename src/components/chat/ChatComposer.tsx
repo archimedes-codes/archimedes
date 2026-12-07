@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { ArrowUp, SquareIcon } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { useSpinQuip } from "../../hooks/useSpinQuip";
@@ -31,12 +31,18 @@ export interface ChatComposerProps {
   agentState?: "working" | "idle" | "blocked";
   workingOrInTurn?: boolean;
   compacting?: string;
+  draft?: string;
+  onDraftChange?: (value: string) => void;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
 }
 
 export default function ChatComposer({
   agentState,
   workingOrInTurn,
   compacting,
+  draft: controlledDraft,
+  onDraftChange,
+  textareaRef: externalRef,
 }: ChatComposerProps = {}) {
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sendPrompt = useChat((s) => s.sendPrompt);
@@ -69,8 +75,11 @@ export default function ChatComposer({
     agentState === "blocked" ||
     Boolean(compacting);
 
-  const [draft, setDraft] = useState("");
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [uncontrolledDraft, setUncontrolledDraft] = useState("");
+  const draft = controlledDraft ?? uncontrolledDraft;
+  const setDraft = onDraftChange ?? setUncontrolledDraft;
+  const internalRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = externalRef ?? internalRef;
   useAutoGrowComposer(textareaRef, draft);
 
   // The Stop action, via the STORE rather than a direct `cancelSession` call: the

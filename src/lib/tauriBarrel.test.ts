@@ -493,6 +493,7 @@ const TAURI_PUBLIC_API = [
   "respondInteractiveRequest",
   "respondPermission",
   "resumeSession",
+  "rewindSession",
   "saveSettings",
   "sendPrompt",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
@@ -836,6 +837,7 @@ const TAURI_RUNTIME_API = [
   "respondInteractiveRequest",
   "respondPermission",
   "resumeSession",
+  "rewindSession",
   "saveSettings",
   "sendPrompt",
   "sessionRecency",
