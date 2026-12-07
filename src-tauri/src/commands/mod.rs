@@ -18,6 +18,13 @@ pub mod skill_remotes;
 pub mod skills;
 pub mod spaces;
 pub mod task_assistant;
+// The card TAGS command (a card's tag set, replaced wholesale). Its own file rather
+// than a fourth `edit_task` parameter because `tasks` sits at its size baseline, and
+// because a wholesale replace has no three-state for `edit_task`'s `Request` probe to
+// disambiguate — the file's own header states both. Alphabetical: `task_assistant`
+// sorts before `task_tags` (`a` < `t`), and both before `tasks` (`_` 0x5F is below
+// `s` 0x73 in ASCII, the same reason `chat` sorts before `clipboard` above).
+pub mod task_tags;
 pub mod tasks;
 pub mod update;
 pub mod update_progress;

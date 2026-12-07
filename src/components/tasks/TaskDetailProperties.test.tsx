@@ -55,7 +55,13 @@ function column(slug: string, label = slug): StageWithTasks {
 
 const COLUMNS = [column("backlog", "Backlog"), column("doing", "In Progress")];
 
-type Overrides = Partial<TaskDetailPropertiesProps>;
+/** Every override the cases below use. `Partial<…>` would let a caller omit `tagsError`
+ *  and hand the component `undefined`, which its required `string | null` refuses —
+ *  the build caught it, and a default here is the honest fix (an absent override means
+ *  "no error", which is what `null` already says). */
+type Overrides = Partial<Omit<TaskDetailPropertiesProps, "tagsError">> & {
+  tagsError?: string | null;
+};
 
 function renderProperties(overrides: Overrides = {}) {
   const props: TaskDetailPropertiesProps = {
@@ -69,9 +75,14 @@ function renderProperties(overrides: Overrides = {}) {
     onMoveStage: vi.fn(async () => {}),
     onSaveSpecPath: vi.fn(async () => {}),
     onEditingChange: vi.fn(),
+    onSaveTags: vi.fn(async () => {}),
+    onTagsEditingChange: vi.fn(),
+    onTagsCancel: vi.fn(),
+    onTagsRejected: vi.fn(),
     moveError: null,
     moveNote: null,
     specError: null,
+    tagsError: null,
     ...overrides,
   };
   const view = render(
@@ -573,5 +584,144 @@ describe("TaskDetailProperties — layout", () => {
     expect(root.className).toContain("md:border-l");
     expect(root.className).toContain("min-w-0");
     expect(root.className).toContain("break-words");
+  });
+});
+
+describe("TaskDetailProperties — tags", () => {
+  /** The tags row's resting value button. */
+  const tagsValue = (): HTMLElement =>
+    row("tags")!.querySelector('[data-testid="tags-value"]') as HTMLElement;
+
+  it("shows the tags comma-joined, and a placeholder for an empty set", () => {
+    const first = renderProperties({ task: taskRow({ tags: "auth,bug" }) });
+    // The STORED spelling, verbatim: a re-joined render would let the control silently
+    // disagree with the cell it names (a host-written `"a, b"` would print `a, b` here
+    // and `a,b` there).
+    expect(tagsValue().textContent).toBe("auth,bug");
+    // A SECOND render, unmounted first: two live `<aside>`s would make `getByTestId`
+    // below ambiguous, and the store fixture this mirrors holds exactly one card.
+    first.unmount();
+    renderProperties({ task: taskRow({ tags: "" }) });
+    expect(tagsValue().textContent).toContain("Add tags…");
+  });
+
+  it("clicking the value opens an input seeded with the joined tags and reports editing", () => {
+    const { props } = renderProperties({ task: taskRow({ tags: "auth,bug" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    expect(input.value).toBe("auth,bug");
+    expect(props.onTagsEditingChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it("Enter saves the string as typed and closes the editor", async () => {
+    const { props } = renderProperties({ task: taskRow({ tags: "auth" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "bug" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(props.onSaveTags).toHaveBeenCalledWith("bug"));
+    await waitFor(() =>
+      expect(props.onTagsEditingChange).toHaveBeenLastCalledWith(false),
+    );
+  });
+
+  it("emptying the field saves an empty string — a CLEAR, and `\"\"` is not null", async () => {
+    // Unlike the spec path there is no `null` on this wire: a tag set is replaced as
+    // a unit and `""` says "this is the set now, and it is empty".
+    const { props } = renderProperties({ task: taskRow({ tags: "auth" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(props.onSaveTags).toHaveBeenCalledWith(""));
+  });
+
+  it("an unchanged set closes without calling onSaveTags", async () => {
+    const { props } = renderProperties({ task: taskRow({ tags: "auth,bug" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    // SPACED and REORDERED, so the equality test must be over the SET and not over
+    // the text: a rewrite that changes nothing must not write, and a write would stamp
+    // `updated_at` on a card nobody changed.
+    fireEvent.change(input, { target: { value: " auth , bug " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(props.onSaveTags).not.toHaveBeenCalled());
+    await waitFor(() => expect(row("tags")!.querySelector("input")).toBeNull());
+  });
+
+  it("Escape cancels without saving", () => {
+    const { props } = renderProperties({ task: taskRow({ tags: "auth" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "discarded" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.blur(input);
+    expect(props.onSaveTags).not.toHaveBeenCalled();
+    expect(row("tags")!.querySelector("input")).toBeNull();
+    expect(props.onTagsEditingChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("a REJECTED save keeps the editor open with the draft", async () => {
+    // The rejection is storage's, so the draft is a string the client grammar ACCEPTS
+    // and the command still refuses — `"x".repeat(40)` is legal on both sides and the
+    // verb can still answer `MissingTask`. The client check is a fast refusal on a
+    // typo, not the authority, which is exactly why this case needs one.
+    const onSaveTags = vi.fn(async () => {
+      throw new Error("no task with id tsk_abc123");
+    });
+    renderProperties({ task: taskRow({ tags: "" }), onSaveTags });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "auth" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSaveTags).toHaveBeenCalledWith("auth"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(row("tags")!.querySelector("input")!.value).toBe("auth");
+  });
+
+  it("tagsError renders as an alert", () => {
+    renderProperties({ tagsError: "tag \"Auth\" is not a tag" });
+    expect(row("tags")!.textContent).toContain("tag \"Auth\" is not a tag");
+  });
+
+  // THE CLIENT CHECK, which is a FAST REFUSAL and nothing more: the authority is
+  // `Db::set_task_tags`. The table below is the SHIPPED grammar
+  // `[a-z0-9]([a-z0-9-]*[a-z0-9])?` with a 40-byte cap, so it is TIGHTER than the
+  // plan's prose — `a--b`, `auth-`, `-auth` and `a_b` are all refused there too,
+  // and a client check LOOSER than the server's would be the worse failure.
+  it.each([
+    ["a capitalised tag", "Auth"],
+    ["an underscore", "a_b"],
+    ["a leading hash", "#auth"],
+    ["a doubled hyphen", "a--b"],
+    ["a trailing hyphen", "auth-"],
+    ["a leading hyphen", "-auth"],
+    ["an empty segment between commas", "auth,,bug"],
+    ["a 41-character tag", "a".repeat(41)],
+  ])("refuses %s without calling onSaveTags at all", async (_name, typed) => {
+    const { props } = renderProperties({ task: taskRow({ tags: "" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    // NO CALL AT ALL — not even a rejected one: "the client refused it before the
+    // wire" is only provable if the save prop was never reached.
+    expect(props.onSaveTags).not.toHaveBeenCalled();
+    expect(props.onTagsRejected).toHaveBeenCalledWith(expect.stringContaining("tag"));
+    // The editor is still open with the draft, so the person can fix the typo rather
+    // than lose what they typed. The SENTENCE is not in this component: it is the
+    // parent's `tagsError`, which is the next case's job to prove.
+    expect(row("tags")!.querySelector("input")).not.toBeNull();
+  });
+
+  it("accepts the grammar's own shapes: one segment, hyphen-separated, digits", async () => {
+    const { props } = renderProperties({ task: taskRow({ tags: "" }) });
+    fireEvent.click(tagsValue());
+    const input = row("tags")!.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "x,a-1,a1-b,2024" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(props.onSaveTags).toHaveBeenCalledWith("x,a-1,a1-b,2024"),
+    );
   });
 });

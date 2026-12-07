@@ -347,6 +347,16 @@ export {
   createTask,
   getTask,
   editTask,
+  // The card's TAGS write, and it is a SEPARATE wrapper rather than a fourth
+  // argument on `editTask` for the two reasons the Rust command's own header
+  // states: a tag set is replaceable as a unit where a title is not (so `""` is a
+  // write of the empty set and there is no KEEP/CLEAR/WRITE three-state for
+  // `tauri::ipc::Request` to disambiguate), and `src-tauri/src/commands/tasks.rs`
+  // sits at its 735-code-line size baseline. It answers the already-pinned
+  // `TaskRow`, so no new TYPE name enters with it. The literal
+  // `invoke("set_task_tags")` inside the wrapper is what `check-commands.sh`
+  // counts as that command's consumer.
+  setTaskTags,
   moveTask,
   reorderTasks,
   linkSession,

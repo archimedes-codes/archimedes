@@ -518,6 +518,14 @@ const TAURI_PUBLIC_API = [
   // registration). An empty `apiKey` CLEARS the stored key, and the wrapper answers
   // `void`, so no TYPE name enters with it beyond `SearchProviderKeyDto` on the read.
   "setSearchProviderKey",
+  // The card's TAGS write (the tags column). A RUNTIME wrapper, so it is here AND in
+  // `TAURI_RUNTIME_API`, entering in the same commit as its `src/lib/tauri.ts`
+  // re-export line and its `commands/task_tags.rs` `generate_handler!` entry — this
+  // file's own rule: the three are one change and not three. It is deliberately NOT a
+  // fourth argument on `editTask`: a tag set is replaceable as a unit where a title
+  // is not, and `src-tauri/src/commands/tasks.rs` sits at its 735-code-line size
+  // baseline. It answers the already-pinned `TaskRow`, so NO TYPE name enters with it.
+  "setTaskTags",
   // (issue #179) The Strict-workflow WRITE (ADR 0099's per-Space opt-in).
   "setBoardStrict",
   "setSessionArchived",
@@ -847,6 +855,13 @@ const TAURI_RUNTIME_API = [
   // and their `generate_handler!` entry — this file's own rule: the three are one change
   // and not three.
   "setSearchProviderKey",
+  // The card's TAGS write — a RUNTIME wrapper answering the already-pinned `TaskRow`,
+  // so no TYPE name enters with it. It lands in this list in the same commit as its
+  // `src/lib/tauri.ts` re-export line and its `commands/task_tags.rs` registration,
+  // and it is a SEPARATE command rather than a fourth argument on `editTask` for the
+  // two reasons that command's header states (a wholesale replace has no
+  // KEEP/CLEAR/WRITE three-state, and `commands/tasks.rs` is at its size baseline).
+  "setTaskTags",
   "setBoardStrict",
   // (the workflow graph) The FOUR workflow wrappers — the two per-Column writes
   // (`setStageAuto`, `setStagePromptPrefix`, both answering the already-pinned

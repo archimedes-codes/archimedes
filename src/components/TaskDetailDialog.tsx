@@ -134,12 +134,17 @@ export default function TaskDetailDialog({
   // "an editor is open" from "nothing is". Each child reports every transition.
   const [titleEditing, setTitleEditing] = useState(false);
   const [specEditing, setSpecEditing] = useState(false);
+  // The tags editor's open state, reported up by `TagRow` for the same reason the two
+  // above exist: the Escape handler below cannot see a child's state, and a click-to-edit
+  // input inside a modal that closes on Escape is the trap all three are there for.
+  const [tagsEditing, setTagsEditing] = useState(false);
   // The Description draft lives HERE so it survives Overview → artifact → Overview. It
   // only counts while its textarea is mounted (Overview showing), see `bodyEditorMounted`.
   const [bodyDraft, setBodyDraft] = useState<string | null>(null);
   const [titleError, setTitleError] = useState<string | null>(null);
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [specError, setSpecError] = useState<string | null>(null);
+  const [tagsError, setTagsError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [linkedMail, setLinkedMail] = useState<MailSpaceLink[]>([]);
 
@@ -187,6 +192,10 @@ export default function TaskDetailDialog({
   // THE STORE READS, all in this file (ADR 0074). The prop is authoritative for which
   // Space the card belongs to; `task.spacePath` is the fallback for a null prop.
   const editTask = useTasks((state) => state.editTask);
+  // ALIASED, on the module's own rule that a store action sharing a name with a wire
+  // wrapper must not be imported bare — here the collision is with the action's own
+  // name, and the wrapper is not imported into this file at all.
+  const setTaskTagsAction = useTasks((state) => state.setTaskTags);
   const moveTask = useTasks((state) => state.moveTask);
   const editSpace = spacePath ?? task.spacePath;
   const boostNote = useTasks((state) =>
@@ -378,6 +387,42 @@ export default function TaskDetailDialog({
     }
   };
 
+  // THE TAG SET. Rejects on failure so the editor keeps its draft open — the same shape
+  // `saveSpecPath` has and for the same reason. It is a SEPARATE action rather than a
+  // fourth `editTask` patch, because the command is separate (`set_task_tags`, whose Rust
+  // file states both reasons), and the string is forwarded EXACTLY as typed: the
+  // split-and-trim and the grammar refusal both belong to `Db::set_task_tags`, so a
+  // normalisation here would be a second owner of a rule storage owns. The two arms
+  // that can reject are `TagRow`'s own client-side grammar check (a fast no-round-trip
+  // refusal on a typo) and storage's refusal, which arrives as a typed error and is
+  // rendered by `describeIpcError` like every other.
+  const saveTags = async (tags: string): Promise<void> => {
+    setTagsError(null);
+    try {
+      await setTaskTagsAction(editSpace, task.id, tags);
+    } catch (err) {
+      setTagsError(describeIpcError(err));
+      throw err;
+    }
+  };
+  // THE CANCEL, and the row hands it over ONCE (on mount) through `onTagsCancel`. It has
+  // to cross that boundary as a REF and not as a prop: the parent's `tagsEditing` flag
+  // and the row's own `editing` state move together, so a derived "the parent says
+  // closed" prop is `false` in exactly the case it needs to be `true`. The dialog needs
+  // it because `TagRow`'s `onBlur` COMMITS — an Escape the row received would be undone
+  // by the blur that follows it, saving the draft it was told to discard. The closure the
+  // row registers reads the card's tags at the moment it runs, not at some render's.
+  const cancelTagsRef = useRef<(() => void) | null>(null);
+  // The client-side grammar refusal lands in the SAME line a storage refusal does, so
+  // there is one error surface per field rather than two that can disagree.
+  const rejectTags = (message: string): void => {
+    setTagsError(message);
+  };
+  const cancelTagsEdit = (): void => {
+    setTagsError(null);
+    cancelTagsRef.current?.();
+  };
+
   // THE DESCRIPTION. Never rejects: on failure it keeps the draft and shows the error.
   const saveBody = async (body: string | null): Promise<void> => {
     setBodyError(null);
@@ -432,8 +477,21 @@ export default function TaskDetailDialog({
             cancelBodyEdit();
             return;
           }
-          // Title and spec-path inputs COMMIT on blur, so they can never be open-but-blurred.
-          // Keeping the modal open is enough for them.
+          // Title and spec-path inputs COMMIT on blur, so they can never be
+          // open-but-blurred. Keeping the modal open is enough for them.
+          //
+          // THE TAGS EDITOR IS NOT ONE OF THEM, and that is the whole reason it has a
+          // third flag: `TagRow` reports its open state upward (like `SpecPathRow`
+          // does) but it also has an `onBlur` that COMMITS, so an Escape reaching the
+          // input through the row would be cancelled by the blur that follows it — the
+          // row would save the draft it was told to discard. So the dialog cancels the
+          // draft HERE, before the row ever sees the key, exactly as it does for the
+          // blurred Description. A second Escape, with nothing open, closes the modal.
+          if (tagsEditing) {
+            e.preventDefault();
+            cancelTagsEdit();
+            return;
+          }
           if (titleEditing || specEditing) e.preventDefault();
         }}
       >
@@ -592,6 +650,12 @@ export default function TaskDetailDialog({
               onMoveStage={moveStage}
               onSaveSpecPath={saveSpecPath}
               onEditingChange={setSpecEditing}
+              onSaveTags={saveTags}
+              onTagsEditingChange={setTagsEditing}
+              onTagsCancel={(cancel) => {
+                cancelTagsRef.current = cancel;
+              }}
+              onTagsRejected={rejectTags}
               // ONE prop and NO new prop: `TaskDetailProperties` already renders its
               // `moveError` as an `IpcErrorLine`, which is exactly the surface the boost's
               // failure needs. The two are mutually exclusive within one move, so `??`
@@ -599,6 +663,7 @@ export default function TaskDetailDialog({
               moveError={moveError ?? moveBoostError}
               moveNote={boostNote}
               specError={specError}
+              tagsError={tagsError}
               linkedMail={linkedMail}
               mailOpenable={mailOpenable}
               onOpenMailThread={handleOpenMailThread}
