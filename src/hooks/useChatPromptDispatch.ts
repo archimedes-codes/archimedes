@@ -421,12 +421,24 @@ export function useChatPromptDispatch(
       // expansion runs at send, against the catalog of THAT moment.
       const moved = attachmentsRef.current;
       clearStaged(); // ref + state emptied; the URLs MOVE with the text (no revoke)
+      // The Edit-held `<task>` block (see `pendingTaskBlock`) travels WITH the queued
+      // text. The entry is the record of what will be sent, so the block is folded
+      // into it here, and the held copy is spent at this point: it has left the
+      // composer's hands for the queue. Without this, the block stays armed and the
+      // next unrelated prompt the user sends picks it up. `sendText` lifts the
+      // trailing block off before expansion at Flush, so it still reaches the wire
+      // verbatim and is never expanded.
+      const heldBlock =
+        pendingTaskBlock && pendingTaskBlock.sessionId === targetSessionId
+          ? pendingTaskBlock.rawBlock
+          : null;
       useQueuedPrompts.getState().enqueue(targetSessionId, {
         id: crypto.randomUUID(),
-        text: rawText,
+        text: heldBlock !== null ? attachTaskBlock(rawText, heldBlock) : rawText,
         attachments: moved,
         state: "queued",
       });
+      if (heldBlock !== null) consumeTaskBlock?.();
       setDraft("");
       return;
     }

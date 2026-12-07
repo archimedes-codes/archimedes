@@ -6,6 +6,7 @@ import { useSessions } from "../store/sessions";
 import { useChat } from "../store/chat";
 import { useMailAi } from "../store/mailAi";
 import { useTaskAssistant } from "../store/taskAssistant";
+import { useQueuedPrompts } from "../store/queuedPrompts";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { resetStores } from "../test/resetStores";
@@ -350,5 +351,93 @@ describe("ChatStream — the Edit block survives a send that never commits (Grep
     await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(1));
     const sent = sendPromptMock.mock.calls[0]![1] as string;
     expect(sent.endsWith(block)).toBe(true);
+  });
+});
+
+describe("ChatStream — an Edited prompt queued while the composer is locked keeps its <task> block (Greptile #255 summary)", () => {
+  it("a queued Edit carries the verbatim task block into the queue entry, and so onto the wire on Flush", async () => {
+    const block = taskBlock(card, []);
+    seedLiveSession();
+    useSessions.setState({
+      messages: {
+        s1: [
+          u("earlier turn", 0),
+          a("a0", "ok", 1),
+          u(`Let's work on Implement.\n\n${block}`, 2),
+          a("a1", "reply", 3),
+        ],
+      },
+    });
+    render(<ChatStream />);
+    await flush();
+
+    // Edit while the composer is still unlocked: the block is held back from the composer.
+    fireEvent.click(screen.getAllByTestId("edit-user-message")[1]!);
+    await flush();
+
+    // A turn starts before the user submits (e.g. an agent-initiated turn), so the edited
+    // prompt is QUEUED rather than sent. The block must travel with the queued prompt.
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+    });
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Let's work on Implement, but tighter." },
+    });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(sendPromptMock).not.toHaveBeenCalled();
+
+    const queued = useQueuedPrompts.getState().bySession["s1"] ?? [];
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.text.startsWith("Let's work on Implement, but tighter.")).toBe(true);
+    expect(queued[0]!.text.endsWith(block)).toBe(true);
+
+    // The turn ends: the Flush sends the queued prompt, and the block reaches the wire verbatim.
+    act(() => {
+      useSessions.getState().turnCompleted("s1", "end_turn");
+    });
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(1));
+    const sent = sendPromptMock.mock.calls[0]![1] as string;
+    expect(sent.endsWith(block)).toBe(true);
+    expect(sent).toContain('<task id="t-42"');
+  });
+
+  it("a queued Edit SPENDS the block at enqueue, so a later plain prompt is not given it a second time", async () => {
+    const block = taskBlock(card, []);
+    seedLiveSession();
+    useSessions.setState({
+      messages: {
+        s1: [
+          u("earlier turn", 0),
+          a("a0", "ok", 1),
+          u(`Let's work on Implement.\n\n${block}`, 2),
+          a("a1", "reply", 3),
+        ],
+      },
+    });
+    render(<ChatStream />);
+    await flush();
+    fireEvent.click(screen.getAllByTestId("edit-user-message")[1]!);
+    await flush();
+
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+    });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "edited" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+
+    // Let the queued prompt flush, then wait for the composer to unlock again.
+    act(() => {
+      useSessions.getState().turnCompleted("s1", "end_turn");
+    });
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useSessions.getState().inTurn["s1"]).toBeFalsy());
+
+    // A brand-new plain prompt must NOT pick up the block: it was spent at enqueue.
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "plain follow-up" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(2));
+    const followUp = sendPromptMock.mock.calls[1]![1] as string;
+    expect(followUp).toBe("plain follow-up");
+    expect(followUp).not.toContain("<task");
   });
 });
