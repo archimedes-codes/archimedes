@@ -153,9 +153,10 @@ export function agentSupportsImages(
  * The draft marker naming the Nth attachment of THIS message (1-based).
  *
  * The closing `]` is LOAD-BEARING TWICE OVER:
- *  • it ends the `#`-mention token (`MCP_MENTION_RE` in `src/lib/skills.ts`
+ *  • it ends the `#`-mention token (`TASK_MENTION_RE` in `src/lib/skills.ts`
  *    would otherwise keep a trailing marker's digits in play), and
- *  • it is what keeps a marker from OPENING the MCP picker. `activeMentionToken`
+ *  • it is what keeps a marker from OPENING the TASK picker — the one the
+ *    composer's `#` catalog lists, the Space's CARDS. `activeMentionToken`
  *    returns `null` for `look [image #3]` with the caret after the `]`, but
  *    `{prefix: "#", remainder: "3"}` for `look [image #3` — so a marker WITHOUT
  *    the bracket would pop the picker the moment the user kept typing after it,

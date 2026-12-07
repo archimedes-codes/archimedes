@@ -10,7 +10,7 @@
 //!     is a DIFFERENT tag (the rule `commands/tasks.rs` states for artifact keys);
 //!   - the grammar is `[a-z0-9][a-z0-9-]{0,39}`, the same shape an artifact key
 //!     must have, because a tag is resolved by a `#` Mention token and must
-//!     survive that tokenizer (`MCP_MENTION_RE` in `src/lib/skills.ts` is the
+//!     survive that tokenizer (`TASK_MENTION_RE` in `src/lib/skills.ts` is the
 //!     shape it has to survive).
 //!
 //! The setter takes a RAW comma-separated string and owns the split-and-trim
@@ -45,8 +45,10 @@ fn raw_tags_cell(db: &Db, task_id: &str) -> Option<String> {
 /// The table is one case per refusal SHAPE: empty (the first character cannot
 /// match `[a-z0-9]`), uppercase (the tokenizer is lowercase-only), underscore
 /// and `#` (outside the grammar entirely), a leading and an embedded hyphen
-/// (the grammar forbids both — `MCP_MENTION_RE` splits on the hyphen), 41 bytes
-/// (the cap), and a non-ASCII tag (a byte outside the grammar's alphabet).
+/// (the grammar forbids both — `TASK_MENTION_RE`'s `(?:-[a-z0-9]+)*` arm lets a
+/// hyphen only SEPARATE two alphanumeric runs, so `-auth` and `a--b` both leave
+/// an empty segment), 41 bytes (the cap), and a non-ASCII tag (a byte outside the
+/// grammar's alphabet).
 ///
 /// MUTATION: delete the refusal loop in `set_task_tags` and the error assertion
 /// reddens while the raw-cell assertion below proves nothing was written.

@@ -642,7 +642,7 @@ function TagRow({
  *  is the authority. It is deliberately the STRICTER of the two shapes the design
  *  described — a hyphen must SEPARATE two alphanumeric runs, never lead, trail or
  *  double, because a tag is resolved by a `#` Mention token and has to survive that
- *  tokenizer (`MCP_MENTION_RE`, `src/lib/skills.ts`). Byte length and not character
+ *  tokenizer (`TASK_MENTION_RE`, `src/lib/skills.ts`). Byte length and not character
  *  length: the storage cap counts bytes, and a multi-byte character is outside the
  *  alphabet before the cap is ever reached, so the two cannot disagree about what a
  *  40-byte tag is.

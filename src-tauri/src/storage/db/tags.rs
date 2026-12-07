@@ -12,7 +12,7 @@
 //!
 //! WHY THE GRAMMAR IS LOAD-BEARING AND NOT COSMETIC: a tag is resolved by a
 //! `#` Mention token, so it must survive that tokenizer
-//! (`MCP_MENTION_RE` in `src/lib/skills.ts` is the shape it has to survive),
+//! (`TASK_MENTION_RE` in `src/lib/skills.ts` is the shape it has to survive),
 //! and it is interpolated into the expansion block the same way an artifact key
 //! is (ADR 0100's argument, one field over).
 //!
@@ -48,7 +48,7 @@ impl Db {
     /// THE GRAMMAR IS THE MENTION TOKENIZER'S, NOT THE ARTIFACT KEY'S, and the
     /// difference is one hyphen rule. [`Db::artifact_key_is_well_formed`] allows
     /// any run of `[a-z0-9-]` after a `[a-z0-9]` first byte, so `a--b` and
-    /// `auth-` pass it; a `#` Mention token (`MCP_MENTION_RE` in
+    /// `auth-` pass it; a `#` Mention token (`TASK_MENTION_RE` in
     /// `src/lib/skills.ts`: `[a-z0-9]+(?:-[a-z0-9]+)*`) does NOT — a hyphen must
     /// SEPARATE two alphanumeric runs, never lead, trail or double. The plan's
     /// own rationale ("a tag is resolved by a `#` Mention token, so it must
