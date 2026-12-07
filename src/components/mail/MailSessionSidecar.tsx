@@ -96,7 +96,9 @@ export default function MailSessionSidecar() {
 
   const submit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || isInTurn) return;
+    // `rewinding` joins the guard: a send during a rewind would hit a session whose
+    // live worker is being restarted (Greptile #255 P1: sending overlaps the rewind).
+    if (!trimmed || isInTurn || rewinding) return;
     setDraft("");
     void sendMailPrompt(trimmed, {
       accountId: activeAccountId,
@@ -107,11 +109,16 @@ export default function MailSessionSidecar() {
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
       if (!activeMailSessionId || isInTurn || rewinding) return;
+      // Captured BEFORE the await; the guard below compares the live selection to it.
+      const targetSessionId = activeMailSessionId;
       setRewinding(true);
       setRewindError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(activeMailSessionId, messages, msg);
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res) return;
+        // The user moved to another session during the rewind: this session's prose
+        // must not land in the composer that now belongs to the one on screen.
+        if (useMailAi.getState().activeMailSessionId !== targetSessionId) return;
         setDraft(res.editableText);
         requestAnimationFrame(() => textareaRef.current?.focus());
       } catch (e) {
@@ -126,12 +133,16 @@ export default function MailSessionSidecar() {
   const handleResendUserMessage = useCallback(
     async (msg: UserMessage) => {
       if (!activeMailSessionId || isInTurn || rewinding) return;
+      const targetSessionId = activeMailSessionId;
       setRewinding(true);
       setRewindError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(activeMailSessionId, messages, msg);
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res) return;
-        await sendMailPrompt(res.editableText, {
+        // `sendMailPrompt` sends to the LIVE active session, so the guard must hold
+        // or the prompt lands in the session the user switched to.
+        if (useMailAi.getState().activeMailSessionId !== targetSessionId) return;
+        await sendMailPrompt(res.resendText, {
           accountId: activeAccountId,
           threadId: activeThreadId,
         });
@@ -261,7 +272,7 @@ export default function MailSessionSidecar() {
             type="button"
             size="icon-md"
             aria-label="Send message"
-            disabled={isInTurn || draft.trim() === ""}
+            disabled={isInTurn || rewinding || draft.trim() === ""}
             onClick={submit}
             className="bg-primary text-primary-foreground"
           >

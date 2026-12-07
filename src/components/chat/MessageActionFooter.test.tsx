@@ -59,3 +59,38 @@ describe("MessageActionFooter", () => {
     expect(screen.queryByTestId("message-timestamp")).toBeNull();
   });
 });
+
+describe("MessageActionFooter — the timestamp keeps moving (Greptile #255 P2)", () => {
+  it("advances the relative label as the wall clock passes, without a remount", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    const sentAt = Date.parse("2026-06-01T12:00:00Z");
+
+    render(<MessageActionFooter text="reply" at={sentAt} />);
+    // Just sent: the glance reads `now`.
+    expect(screen.getByTestId("message-timestamp").textContent).toBe("now");
+
+    // Four minutes pass with nothing re-rendering the row from outside. Advancing
+    // the fake timers moves the wall clock too, so one advance is the whole gap.
+    act(() => {
+      vi.advanceTimersByTime(4 * 60_000);
+    });
+    expect(screen.getByTestId("message-timestamp").textContent).toBe("4m");
+  });
+
+  it("releases its clock subscription on unmount, so no interval outlives the footer", () => {
+    vi.useFakeTimers();
+    const sentAt = Date.now() - 5 * 60_000;
+    const { unmount } = render(<MessageActionFooter text="reply" at={sentAt} />);
+    expect(vi.getTimerCount()).toBeGreaterThanOrEqual(1);
+    unmount();
+    // The footer was the only reader of the shared clock, so its interval is gone.
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("subscribes to no clock at all when there is no timestamp", () => {
+    vi.useFakeTimers();
+    render(<MessageActionFooter text="hello" />);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

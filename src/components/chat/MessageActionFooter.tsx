@@ -1,5 +1,6 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useCopyButton } from "../../hooks/useCopyButton";
+import { useRelativeTimeTick } from "../../hooks/useRelativeTimeTick";
 import {
   absoluteTimeFromInstant,
   relativeTimeFromInstant,
@@ -55,16 +56,30 @@ export function MessageActionFooter({
           <CopyIcon className="size-3" />
         )}
       </Button>
-      {hasTimestamp && (
-        <time
-          dateTime={new Date(at).toISOString()}
-          title={absoluteTimeFromInstant(at)}
-          data-testid="message-timestamp"
-          className="text-ui-xs leading-none text-foreground-subtlest"
-        >
-          {relativeTimeFromInstant(at)}
-        </time>
-      )}
+      {hasTimestamp && <RelativeTimestamp at={at} />}
     </div>
   );
 }
+
+/**
+ * The timestamp label. Its OWN component, so the shared clock is subscribed only
+ * when there is a timestamp to age: a footer with no `at` mounts nothing here and
+ * holds no subscription. A hook cannot be called conditionally in the footer, so
+ * the split is what keeps "no timestamp, no clock" true.
+ */
+function RelativeTimestamp({ at }: { at: number }) {
+  // Re-render once a minute so the label advances. The value is a change-detector;
+  // `relativeTimeFromInstant` reads the wall clock itself.
+  useRelativeTimeTick();
+  return (
+    <time
+      dateTime={new Date(at).toISOString()}
+      title={absoluteTimeFromInstant(at)}
+      data-testid="message-timestamp"
+      className="text-ui-xs leading-none text-foreground-subtlest"
+    >
+      {relativeTimeFromInstant(at)}
+    </time>
+  );
+}
+

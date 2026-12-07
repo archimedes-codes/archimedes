@@ -1,7 +1,9 @@
 import type { Message } from "../lib/sessionTypes";
 import { rewindSession } from "../lib/tauri";
 import {
+  buildResendText,
   extractEditableUserText,
+  extractTrailingTaskBlock,
   findUserMessageIndex,
   trailingUserCountFor,
   type UserMessage,
@@ -13,9 +15,17 @@ import { useTaskAssistant } from "./taskAssistant";
 
 export interface RewindResult {
   rawText: string;
+  /** What the composer gets on Edit: the user's prose, without the expanded
+   *  mention blocks and without the `<task>` block (that is re-attached on send). */
   editableText: string;
+  /** What Resend sends: the prose with its mention blocks stripped (re-expanded by
+   *  `sendText`) plus the `<task>` block verbatim. */
+  resendText: string;
+  /** The verbatim `<task>` block, or `null` when the message carried none. */
+  taskBlockRaw: string | null;
   images: UserMessage["images"];
 }
+
 
 /**
  * Rewind a session on the Rust backend (SQLite `messages` + `native_messages`
@@ -82,6 +92,8 @@ export async function rewindTranscriptToUserMessage(
   return {
     rawText: target.text,
     editableText: extractEditableUserText(target.text),
+    resendText: buildResendText(target.text),
+    taskBlockRaw: extractTrailingTaskBlock(target.text),
     images: target.images,
   };
 }

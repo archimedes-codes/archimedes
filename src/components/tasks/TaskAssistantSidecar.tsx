@@ -110,19 +110,40 @@ export default function TaskAssistantSidecar({
 
   const submit = () => {
     const trimmed = draft.trim();
-    if (!spacePath || !trimmed || isInTurn) return;
+    // `rewinding` joins the guard: a send during a rewind would hit a session whose
+    // live worker is being restarted (Greptile #255 P1: sending overlaps the rewind).
+    if (!spacePath || !trimmed || isInTurn || rewinding) return;
     setDraft("");
     void sendPrompt(spacePath, trimmed);
   };
 
+  // The Space on screen, read LIVE after an await. A handler's closure is the value
+  // from the render that created it, so it cannot see a Space switch that happened
+  // during the rewind; this ref is re-synced every render (the same pattern as
+  // `ChatStream`'s `activeSessionIdRef`).
+  const spacePathRef = useRef(spacePath);
+  spacePathRef.current = spacePath;
+
+  // True while the rewound session is STILL the one this sidecar is showing: the
+  // Space on screen is the Space the rewind started in, and that Space's live
+  // selection is still the session the rewind targeted. A Space switch and a
+  // session switch both make it false.
+  const stillTargeted = (targetSpacePath: string, targetSessionId: string): boolean =>
+    spacePathRef.current === targetSpacePath &&
+    (useTaskAssistant.getState().activeSessionBySpace[targetSpacePath] ?? null) ===
+      targetSessionId;
+
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
       if (!activeSessionId || !spacePath || isInTurn || rewinding) return;
+      // Captured BEFORE the await; `stillTargeted` checks them against the live state.
+      const targetSessionId = activeSessionId;
+      const targetSpacePath = spacePath;
       setRewinding(true);
       setRewindError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(activeSessionId, messages, msg);
-        if (!res) return;
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        if (!res || !stillTargeted(targetSpacePath, targetSessionId)) return;
         setDraft(res.editableText);
         requestAnimationFrame(() => textareaRef.current?.focus());
       } catch (e) {
@@ -137,12 +158,16 @@ export default function TaskAssistantSidecar({
   const handleResendUserMessage = useCallback(
     async (msg: UserMessage) => {
       if (!activeSessionId || !spacePath || isInTurn || rewinding) return;
+      const targetSessionId = activeSessionId;
+      const targetSpacePath = spacePath;
       setRewinding(true);
       setRewindError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(activeSessionId, messages, msg);
-        if (!res) return;
-        await sendPrompt(spacePath, res.editableText);
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        // `sendPrompt` resolves the session from the LIVE per-Space selection, so the
+        // guard must hold or the prompt lands in the session the user switched to.
+        if (!res || !stillTargeted(targetSpacePath, targetSessionId)) return;
+        await sendPrompt(targetSpacePath, res.resendText);
       } catch (e) {
         setRewindError(describeIpcError(e));
       } finally {
@@ -280,7 +305,7 @@ export default function TaskAssistantSidecar({
               type="button"
               size="icon-md"
               aria-label="Send message"
-              disabled={!spacePath || isInTurn || draft.trim() === ""}
+              disabled={!spacePath || isInTurn || rewinding || draft.trim() === ""}
               onClick={submit}
               className="bg-primary text-primary-foreground"
             >

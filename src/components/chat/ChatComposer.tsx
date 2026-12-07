@@ -34,6 +34,10 @@ export interface ChatComposerProps {
   draft?: string;
   onDraftChange?: (value: string) => void;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** A rewind (Resend / Edit) is in flight for this chat. Rust removes the live
+   *  worker while it restarts, so a send in this window would fail: submit is
+   *  refused and the Send button is disabled (Greptile #255 P1). */
+  rewinding?: boolean;
 }
 
 export default function ChatComposer({
@@ -43,7 +47,9 @@ export default function ChatComposer({
   draft: controlledDraft,
   onDraftChange,
   textareaRef: externalRef,
+  rewinding = false,
 }: ChatComposerProps = {}) {
+
   const activeSessionId = useChat((s) => s.activeSessionId);
   const sendPrompt = useChat((s) => s.sendPrompt);
   // `loading` is the store's "a `chat_start_session` / `chat_resume_session` is in
@@ -95,7 +101,7 @@ export default function ChatComposer({
 
   const submit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || inTurn || isLoading) return;
+    if (!trimmed || inTurn || isLoading || rewinding) return;
     setDraft("");
     // Fire-and-forget by contract: `sendPrompt` resolves once the optimistic
     // half has landed, and the turn itself settles on its own.
@@ -168,7 +174,7 @@ export default function ChatComposer({
             type="button"
             size="icon-md"
             aria-label="Send message"
-            disabled={inTurn || isLoading || draft.trim() === ""}
+            disabled={inTurn || isLoading || rewinding || draft.trim() === ""}
             onClick={submit}
             className="bg-primary text-primary-foreground"
           >

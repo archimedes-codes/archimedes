@@ -139,6 +139,13 @@ export interface UseChatAttachmentsResult {
    * no caller is handed the raw `setAttachments`.
    */
   clearStaged: () => void;
+  /**
+   * Edit's restore: stage the rewound message's persisted images (base64 → `File`
+   * + object URL) in place of whatever is staged. See the function's comment.
+   */
+  restorePersistedImages: (
+    images: ReadonlyArray<{ name: string; mimeType: string; sizeBytes: number; data: string }>,
+  ) => void;
 }
 
 export function useChatAttachments(
@@ -512,6 +519,47 @@ export function useChatAttachments(
     setAttachments([]);
   }
 
+  /**
+   * Edit's restore: rebuild the message's persisted images as STAGED attachments,
+   * so the thumbnails return and Send re-ships them (Greptile #255 P1: edit drops
+   * attached images). The rewind deletes the original turn, so its images exist
+   * nowhere else.
+   *
+   * Each image is base64 in `UserMessage.images`. It is decoded to bytes, wrapped in
+   * a `File` with the original name and MIME type, and given a fresh object URL
+   * (the thumbnail needs one). Anything already staged is cleared first and its URLs
+   * released, so the restore replaces the composer's images rather than appending
+   * to them.
+   *
+   * An image-only message (no prose) restores cleanly: the composer draft is empty,
+   * the thumbnails are staged, and `send()` lets an image-only send through
+   * (`hasImages` ignores an empty draft). The `setDraft` for the prose is the
+   * caller's, not this function's.
+   */
+  function restorePersistedImages(
+    images: ReadonlyArray<{ name: string; mimeType: string; sizeBytes: number; data: string }>,
+  ): void {
+    clearAll();
+    if (images.length === 0) return;
+    const restored: ChatComposerAttachment[] = images.map((img) => {
+      const binary = atob(img.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const file = new File([bytes], img.name, { type: img.mimeType });
+      return {
+        id: crypto.randomUUID(),
+        file,
+        filename: img.name,
+        mimeType: img.mimeType,
+        sizeBytes: img.sizeBytes,
+        objectUrl: URL.createObjectURL(file),
+      };
+    });
+    attachmentsRef.current = restored;
+    setAttachments(restored);
+  }
+
+
   function clearStaged(): void {
     // The ADR-0069 queue move: the URLs leave with the text, so NOTHING is
     // released here (releaseAttachment is deliberately NOT called). This is the
@@ -535,5 +583,6 @@ export function useChatAttachments(
     releaseHeldForSend,
     clearAll,
     clearStaged,
+    restorePersistedImages,
   };
 }

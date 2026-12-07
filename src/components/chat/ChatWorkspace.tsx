@@ -189,11 +189,17 @@ export default function ChatWorkspace() {
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
       if (!activeSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
+      // Captured BEFORE the await. The guard below compares the LIVE selection
+      // against this, so a chat switch during the rewind is detected (Greptile #255 P1).
+      const targetSessionId = activeSessionId;
       setRewinding(true);
       setRewindError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(activeSessionId, messages, msg);
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res) return;
+        // The user moved to another chat during the rewind: the composer belongs
+        // to the chat on screen now, so this rewound chat's prose must not land in it.
+        if (useChat.getState().activeSessionId !== targetSessionId) return;
         setDraft(res.editableText);
         requestAnimationFrame(() => composerRef.current?.focus());
       } catch (e) {
@@ -208,12 +214,17 @@ export default function ChatWorkspace() {
   const handleResendUserMessage = useCallback(
     async (msg: UserMessage) => {
       if (!activeSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
+      const targetSessionId = activeSessionId;
       setRewinding(true);
       setRewindError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(activeSessionId, messages, msg);
+        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res) return;
-        await useChat.getState().sendPrompt(res.editableText);
+        // `useChat.sendPrompt` sends to the LIVE selection, not the chat this
+        // Resend rewound. So the guard must hold here, or the prompt lands in the
+        // chat the user switched to (Greptile #255 P1: wrong chat).
+        if (useChat.getState().activeSessionId !== targetSessionId) return;
+        await useChat.getState().sendPrompt(res.resendText);
       } catch (e) {
         setRewindError(describeIpcError(e));
       } finally {
@@ -310,6 +321,7 @@ export default function ChatWorkspace() {
           draft={draft}
           onDraftChange={setDraft}
           textareaRef={composerRef}
+          rewinding={rewinding}
         />
       </div>
       <SidePane
