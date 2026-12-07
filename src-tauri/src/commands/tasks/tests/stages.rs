@@ -12,8 +12,448 @@
 //! Module path spells `crate::commands::tasks::`, not `super::`: `super` here is
 //! `tests`, not `tasks`.
 
-use crate::commands::tasks::{board_call, db_call, require_position_pair, stage_slug_from_label};
-use crate::storage::{Db, DbError, MoveAuthor};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::agent::harness::{Model, ModelCatalog};
+use crate::agent::worker::client::{WorkerError, WorkerHandle};
+use crate::agent::worker::manager::{WorkerFactory, WorkerManager};
+use crate::agent::{debuglog, EventSink, SessionManager};
+use crate::commands::tasks::{
+    board_call, db_call, delete_stage_inner, require_position_pair, stage_slug_from_label,
+};
+use crate::storage::{BatchingPersistence, Db, DbError, MoveAuthor};
+use crate::types::SessionInfo;
+
+// ── the compaction guard's fixtures ─────────────────────────────────────────
+//
+// FOUR helpers, each a LOCAL COPY of one `archive.rs` / `board.rs` helper.
+//
+// That duplication is chosen, and it is the cheaper of the two available
+// shapes: these helpers are `fn`, not `pub`, so they are private to
+// `tests/archive.rs` and `tests/board.rs` and NOT reachable from this file, and
+// both of those files already carry their OWN copy of the same four
+// (`build_managers` / `batched_for` / `archive_test_catalog` /
+// `board_with_linked_card` in `archive.rs`; the same four again in `board.rs`).
+// The alternatives were (a) making them `pub(crate)` — which widens the
+// cross-module import surface of a test tree to serve ONE new claim — or
+// (b) moving this test into `tests/archive.rs`, which would file the Stage
+// subject's guard under the Archive cascade's name. The repo's own precedent is
+// the third option, and it is the one taken here.
+
+/// The native test catalog (one `fake/m1` model whose `base_url` does not
+/// resolve) — a copy of `archive.rs::archive_test_catalog`. The unreachable URL
+/// is deliberate: the best-effort metadata refresh degrades to the static entry,
+/// so no test here can reach the network.
+fn stage_test_catalog() -> ModelCatalog {
+    ModelCatalog {
+        models: vec![Model {
+            id: "m1".to_string(),
+            provider: "fake".to_string(),
+            base_url: "http://fake".to_string(),
+            api_key: "k".to_string(),
+            context_window: 128_000,
+            cost_per_mtok_in: 0.0,
+            cost_per_mtok_out: 0.0,
+            supports_tools: true,
+            supports_thinking: false,
+            thinking_levels: Vec::new(),
+            api: Some("openai-completions".to_string()),
+        }],
+        default_model: Some("fake/m1".to_string()),
+        compaction: crate::agent::harness::catalog::CompactionConfig::default(),
+    }
+}
+
+/// A no-op `EventSink` — nothing here asserts on emitted frames.
+struct StageSink;
+
+impl EventSink for StageSink {
+    fn emit(&self, _event: &str, _payload: Value) {}
+}
+
+/// The `fake_worker` fixture factory — resolved against the WORKSPACE ROOT's
+/// `target/debug`, the same shape `archive.rs` and `board.rs` use.
+///
+/// `AGENTS.md`: **`cargo test --lib` does not rebuild `fake_worker`**, so run
+/// `cargo build --all-targets` first or this spawns a stale fixture. The test
+/// below asserts an ABSENCE, so a stale binary that silently lost the
+/// `Inbound::Compact` arm would report green having observed nothing — which is
+/// why its premise is proven by a LIVE control move (below) rather than assumed.
+struct StageFixtureFactory;
+
+impl WorkerFactory for StageFixtureFactory {
+    fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+        WorkerHandle::spawn(&fixture_path())
+    }
+}
+
+fn fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the src-tauri package has a parent (the repo root)")
+        .join("target/debug/fake_worker")
+}
+
+/// A real `SessionManager` + `WorkerManager` pair over the same `Db`, built
+/// through public API only — a copy of `archive.rs::build_managers`.
+///
+/// `attach_worker_manager` is load-bearing HERE more than anywhere else this
+/// shape is copied: `compact_session` reads the manager FIRST and answers
+/// `Ok(false)` for a Session that is not live, so an un-attached or non-live
+/// manager makes the marker assertion vacuous instead of false.
+fn build_managers(dir: &Path, db: Arc<Db>) -> (Arc<SessionManager>, Arc<WorkerManager>) {
+    let sink: Arc<dyn EventSink> = Arc::new(StageSink);
+    let mut manager = SessionManager::new(dir.to_path_buf());
+    manager.attach_db(db);
+    manager.set_catalog(stage_test_catalog());
+    manager.set_sink(sink);
+    let manager = Arc::new(manager);
+    let wm = {
+        let m = manager.clone();
+        let m2 = manager.clone();
+        Arc::new(WorkerManager::new(
+            Arc::new(StageFixtureFactory),
+            Arc::new(move |s: String, c: Option<i32>, p: Option<u32>| {
+                m.on_worker_crash(&s, c, p);
+            }),
+            Arc::new(
+                move |s: String, b: bool, e: crate::agent::worker::client::WorkerInboundEvent| {
+                    m2.on_worker_event(&s, b, e);
+                },
+            ),
+            Arc::new(|_s: &str| None),
+        ))
+    };
+    manager.attach_worker_manager(wm.clone());
+    (manager, wm)
+}
+
+/// The batching decorator on an HOUR interval — the `archive.rs` copy: a timer
+/// firing mid-test would make a flush happen for a reason nothing here measures.
+fn batched_for(db: &Arc<Db>) -> Arc<BatchingPersistence> {
+    Arc::new(BatchingPersistence::with_interval(
+        db.clone(),
+        Duration::from_secs(3600),
+    ))
+}
+
+/// A stored (non-subagent) `sessions` row — the FK source `task_sessions.session_id`
+/// points at, copied from `archive.rs::stored_session`.
+fn stored_session(id: &str) -> SessionInfo {
+    SessionInfo {
+        session_id: id.to_string(),
+        cwd: PathBuf::from("/tmp/cmd-stage-compaction"),
+        capabilities: serde_json::json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    }
+}
+
+/// Restores the process-global debug log to DISABLED on scope exit — INCLUDING
+/// on a panicking assertion (the `commands/sessions.rs::DisableDebuglogOnExit`
+/// shape, kept local for the same reason as the helpers above).
+///
+/// Declared BEFORE the log dir's guard so it drops AFTER it: `debuglog::init(false,
+/// None)` must clear the global `DIR` before this dir is removed, or the global is
+/// left naming a path that no longer exists for the next test in this process.
+struct StageDisableDebuglogOnExit;
+impl Drop for StageDisableDebuglogOnExit {
+    fn drop(&mut self) {
+        debuglog::init(false, None);
+    }
+}
+
+/// Poll `supervisor.log` until `needle` is in it, or `timeout` passes (a
+/// zero-duration call is a single read).
+///
+/// Returns the file's whole text either way, because the caller's failure message
+/// needs it: an absence assertion is worthless if a red cannot show what the log
+/// actually held. The `worker_stderr.rs` integration test's poll loop is the
+/// shape (100 ms sleeps, a hard deadline, the whole log in the message).
+async fn poll_for_marker(log: &Path, needle: &str, timeout: Duration) -> String {
+    let start = tokio::time::Instant::now();
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.contains(needle) || start.elapsed() >= timeout {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// (spec §4.1's asymmetry — the relocation is not a per-card move) a relocation
+/// into a `compact` column runs the BULK `UPDATE` and nothing else: no card's
+/// `updated_at` moves and no link row is touched.
+///
+/// WHAT THIS TEST PROVES, AND THE GAP IT RECORDS. The five-compactions bug is that
+/// `delete_stage`'s relocation reaches `move_task`, which reads the DESTINATION's
+/// `on_enter` and fires this layer's boost — so N relocated cards attempt N
+/// compactions as bookkeeping. Every observable of that compaction was tried from
+/// this layer and four are closed:
+///
+///   * the DATABASE cannot see the compaction itself. It is
+///     `compact_linked_session` → `SessionManager::compact_session` →
+///     `WorkerHandle::send_compact`, and it writes NOTHING: no link row is created,
+///     deleted or altered and the `sessions` table is untouched. So the assertion the
+///     storage-layer twin uses (`stage_lifecycle.rs`'s `task_sessions(card).len() == 0`)
+///     cannot see a fired compaction, and writing it here would recreate the very
+///     defect this card exists to close — a pin that passes on the broken thing.
+///   * `MoveTaskOutcome`'s `boost_note` / `boost_error`, the repo's own boost
+///     observable, is unreachable: `delete_stage_inner` answers
+///     `Result<(), TasksError>`, which is the type claim
+///     [`the_relocation_cannot_return_a_boost_outcome`] pins.
+///   * counting `compact_session` calls needs a trait seam around a concrete
+///     `&Arc<SessionManager>` — a production change this card rules out, and one that
+///     cannot compile against a concrete parameter anyway.
+///   * the Worker's stderr — the `Inbound::Compact` arm prints
+///     `fake worker: compact requested`, drained to `supervisor.log` under the
+///     `worker-stderr:` prefix — is the one path that CAN see it, and it is
+///     UNREACHABLE from a command-layer test. Five measurements killed every control
+///     built on it, and they are recorded at the control below so the next person does
+///     not re-derive them: the manager's `live` entry exists only for a Session
+///     `start_session` produced; that path's `start` reply is ~4.9 KB because
+///     `establish_worker_session` stamps `host_tool_specs()` on every envelope; a
+///     frame sent behind that reply is not acted on by the fixture; `detach` races the
+///     teardown that clears `live`; and only ONE run in many ever produced the marker.
+///
+/// **So the compaction frame itself is an UNPINNED GAP at this layer, and this test
+/// says so rather than reading like a guard it is not.** What it does pin is real and
+/// mutation-proven: a per-card `move_task` runs the WHOLE storage verb per card, and
+/// the two things that verb writes are the card's `updated_at` and its link rows.
+/// Under the planted mutation (a loop of `move_task_inner` over the relocated ids, into
+/// a `compact` Archive column) this test reddens on exactly that fingerprint, with the
+/// mutation's own reach measured in the same run: `relocated.len() = 2`, two
+/// `move_task_inner` calls answered `on_enter: "compact"` with a boost, and BOTH cards'
+/// `updated_at` moved. Without the mutation it is green in ~4 s.
+///
+/// The destination is the ARCHIVE for that reason and not by taste:
+/// `Db::delete_stage` hands back a non-empty `relocated` list ONLY for an Archive
+/// destination, so a dedup loop planted against any other column walks nothing and is
+/// green for the wrong reason (measured: the loop body ran zero times).
+///
+/// The debug-log target is process-global (`debuglog::init` writes two statics), so the
+/// test holds `test_support::env_lock` for its whole span: the repo's own precedent
+/// (`commands/sessions.rs`, `agent/session/tests/mod.rs`) is the
+/// `#[allow(clippy::await_holding_lock)]` guard spanning the awaits, for the same
+/// reason — the lock is what stops a sibling's `init` repointing the log mid-test.
+/// Nothing else in this test tree holds `env_lock`, so this cannot deadlock the suite;
+/// and the guard drops the global back to DISABLED on every path, including a panic, so
+/// no sibling inherits this test's deleted log dir.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_relocation_into_a_compact_column_owes_no_compaction() {
+    let _log_lock = crate::test_support::env_lock();
+
+    let dir = crate::test_support::ScratchDir::in_env_temp("cmd-stage-compaction-", "db");
+    let log_dir = dir.join("log");
+    let _disable = StageDisableDebuglogOnExit;
+    debuglog::init(true, Some(log_dir.clone()));
+    let log = log_dir.join("supervisor.log");
+
+    let db = Arc::new(Db::open(&dir.join("t.db")).expect("db opens"));
+    let batched = batched_for(&db);
+    let (sm, wm) = build_managers(&dir, db.clone());
+    let space = "/cmd-stage/compaction";
+    db.get_board(space).expect("seed the board");
+
+    // THE SUBJECT's Session — the link below is what the boost would target, so it is
+    // a REAL Session with a REAL Worker attached, which is the fixture's premise that a
+    // compaction for it is deliverable at all. `mut` because the observability control
+    // below may replace it with a fresh Session on a retry.
+    let space_dir = dir.join("space");
+    std::fs::create_dir_all(&space_dir).expect("the space dir");
+    let sink: Arc<dyn EventSink> = Arc::new(StageSink);
+    let subject = sm
+        .start_session(space_dir.clone(), &sink)
+        .await
+        .expect("the subject's Session starts");
+    assert!(
+        wm.test_is_attached(&subject.session_id),
+        "the premise: a real Worker is attached to the SUBJECT's Session, so the \
+         relocation's compaction target is one a real boost would really reach"
+    );
+
+    // TWO cards in the source column, the subject's Session linked to ONE of them.
+    // The second card is what makes the count a N: the bug is one compaction PER
+    // relocated card, so a relocation that fired once for the pair would still be
+    // wrong, and one that fired zero is what this test forbids.
+    let card = db
+        .create_task(space, "Port the guard", None, Some("doing"))
+        .expect("create a card in `doing`");
+    db.link_session(&card.id, &subject.session_id, Some("doing"))
+        .expect("link the live Session at the stage being LEFT");
+    let second = db
+        .create_task(space, "Second card", None, Some("doing"))
+        .expect("create the second card in `doing`");
+    db.record_session(&stored_session("sess-second"))
+        .expect("record the second card's Session");
+    db.link_session(&second.id, "sess-second", Some("doing"))
+        .expect("link it");
+    assert_eq!(
+        db.task_sessions(&card.id).expect("the links read").len(),
+        1,
+        "the fixture: exactly one link on the moved card"
+    );
+
+    // The DESTINATION is a `compact` column, and there is exactly one way to make
+    // one from a command-layer test: a SECOND independent `rusqlite` connection to
+    // the same file. `Db.conn` is private (`error[E0616]`, recorded at
+    // `tests/board.rs::make_column_compact`) and no public verb touches `on_enter`,
+    // so the public API cannot produce a `compact` column at all.
+    //
+    // THE DESTINATION IS THE ARCHIVE, and that is not incidental. `Db::delete_stage`
+    // hands back a non-empty `relocated` list ONLY for an Archive destination
+    // (`storage/db/stages.rs`, the `if is_archive_slug(destination)` gate around the id
+    // `SELECT`), and the deduplication this card guards against is a loop over THAT
+    // list — so a relocation into any other column gives a dedup loop nothing to walk,
+    // and a mutation planted there is green for the wrong reason (measured: the loop
+    // body ran zero times and `relocated.len()` printed `0`). The Archive is also
+    // where a reviewer would most plausibly land the dedup, because the Archive cascade
+    // already walks those ids one card at a time.
+    let conn = rusqlite::Connection::open(dir.join("t.db")).expect("an independent connection");
+    conn.execute(
+        "UPDATE stages SET on_enter = 'compact' WHERE space_path = ?1 AND slug = ?2",
+        rusqlite::params![space, "archive"],
+    )
+    .expect("make the DESTINATION a compact stage");
+
+    // ── THE COMPACT-MARKER PATH, AND WHAT SURVIVES OF IT ──────────────────────
+    //
+    // WHAT IT IS FOR. The compaction's own observable is the Worker's stderr, and an
+    // absence asserted over a path that cannot fire is worth nothing. So this proves
+    // what IS provable about that path and refuses to claim the rest.
+    //
+    // FIVE MEASUREMENTS, each of which killed a control that would have been green
+    // while proving nothing. They are recorded because the next person to touch this
+    // fixture will otherwise re-derive them the hard way:
+    //   1. `WorkerManager::attach` puts a handle in the registry but does NOT make a
+    //      Session LIVE — the `live` entry is written only by
+    //      `SessionManager::establish_worker_session`, i.e. only by
+    //      `start_session` / `resume_session`. A control built out of a bare
+    //      `attach` therefore gets `Ok(false)` from `compact_session` at its
+    //      `is_live` guard, deterministically, and no frame is ever sent.
+    //   2. A compaction sent to a Session whose `start` frame is the last line the
+    //      engine fixture has read produces the outbound `→ {"type":"compact",…}` line
+    //      and NO marker: the frame sits in the pipe behind a ~4.9 KB `start` reply
+    //      (the fixture echoes `hostTools`), the child is blocked in its next
+    //      `read_line`, and nothing downstream of that read runs. A later prompt to
+    //      the same session never arrives either.
+    //   3. That ~4.9 KB reply is not avoidable from a live Session: the ONE production
+    //      `StartEnv` construction (`establish_worker_session`) stamps
+    //      `host_tool_specs()` onto every envelope unconditionally (ADR 0102 / #183
+    //      D1), so every Session `start_session` can produce carries it.
+    //   4. `detach` is a RACE, not a shape: `detach_worker` removes the registry entry
+    //      and spawns an async reap, whose Worker exit runs the manager's EXPECTED-exit
+    //      teardown, which clears the `live` entry. A compaction asked for right after
+    //      a `detach` lands in `Err(UnknownSession)` (reap won) or
+    //      `Err(Command …)` (teardown won), and neither window sends a frame. Both
+    //      measured, on consecutive runs of this same test.
+    //   5. The log the marker is read from has to be provably WHOLE, or "absent" is
+    //      indistinguishable from "the file ends before the frame". Hence the
+    //      `worker spawn:` witness: a Worker announced itself in this same file, so a
+    //      log holding that line is one the drain has been writing all along.
+    //
+    // THE VERDICT, and it is the honest one. Measurements 1-3 together mean the marker
+    // CANNOT be produced by any Session a command-layer test can make live: the only
+    // live shape available is one whose Worker is still inside its `start` read, and
+    // the frame it is handed lands behind that read. The single exception measured on
+    // this branch was a race — one run out of many, on a Session whose reply had
+    // happened to drain — and a control that depends on a race is not a control. So
+    // this test asserts what is assertable and NARROWS its own claim to match:
+    //
+    //   * it proves the debug log is being written at all, by the fixture's own
+    //     Worker announcing its spawn (witness 5) — so "the file is empty" is never
+    //     mistaken for "nothing happened";
+    //   * it asserts the relocation leaves each card's `updated_at` AND its link rows
+    //     exactly as they were, which is the fingerprint a per-card `move_task` cannot
+    //     leave: that verb re-runs the whole storage verb per card, and those are the
+    //     two things it writes. This is the mutation-proven half of the claim.
+    //   * and it does NOT claim to observe the compaction frame itself. That leg is a
+    //     RECORDED GAP, not a pin: a command-layer test cannot make a Worker that is
+    //     both live and past its `start` read, so no assertion over this fixture can
+    //     distinguish "a compaction was owed" from "a compaction was fired and not yet
+    //     visible". Naming that gap is the deliverable here — a test that merely read
+    //     like a compaction guard is the defect this card exists to close.
+    let spawned_witness = poll_for_marker(&log, "worker spawn:", Duration::from_secs(30)).await;
+    assert!(
+        spawned_witness.contains("worker spawn:"),
+        "the debug log is being written at all: a Worker announced its own spawn in \
+         this file, which is what stops \"the file is empty\" from reading as \"nothing \
+         happened\". The log held:\n{spawned_witness}"
+    );
+    // THE DB-SIDE FINGERPRINT, taken before the relocation: each card's `updated_at`
+    // and its link rows. `updated_at` is the sharper of the two — a per-card
+    // `move_task` stamps it per card, and the bulk `UPDATE` deliberately does not
+    // (`storage/db/stages.rs` says so at the very statement it forbids becoming).
+    let db_fingerprint = |db: &Db| -> String {
+        let mut shape = String::new();
+        for id in [&card.id, &second.id] {
+            let row = db
+                .get_task(id)
+                .expect("the card read")
+                .expect("it still exists");
+            shape.push_str(&format!("{id}@{}:", row.updated_at));
+            for link in db.task_sessions(id).expect("the links read") {
+                shape.push_str(&format!(
+                    "{}@{};",
+                    link.session_id,
+                    link.stage_slug.as_deref().unwrap_or("<none>")
+                ));
+            }
+        }
+        shape
+    };
+    let before = db_fingerprint(&db);
+
+    // Now the claim. `delete_stage_inner` relocates `doing` → `archive` through the
+    // bulk `UPDATE`, which never reads an `on_enter`.
+    delete_stage_inner(&db, &sm, &batched, &wm, space, "doing", Some("archive"))
+        .await
+        .expect("the delete relocates the column");
+
+    assert_eq!(
+        db.get_task(&card.id)
+            .expect("read the moved card")
+            .expect("it still exists")
+            .stage_slug,
+        "archive",
+        "the cards really moved — a relocation of nothing would leave every assertion \
+         below true by doing nothing at all"
+    );
+    assert_eq!(
+        db.get_task(&second.id)
+            .expect("read the second card")
+            .expect("it still exists")
+            .stage_slug,
+        "archive"
+    );
+
+    // THE CLAIM. A per-card `move_task` runs the whole storage verb per card, so it is
+    // not free of observable effects even when the compaction frame itself is
+    // invisible: it stamps `updated_at` per card and rewrites each card's links. The
+    // bulk `UPDATE` the relocation actually is touches neither. This is the
+    // mutation-proven half, and the doc comment above states plainly that it is NOT
+    // the compaction frame.
+    let after = db_fingerprint(&db);
+    assert_eq!(
+        after, before,
+        "the relocation is the BULK `UPDATE` and nothing else. A per-card `move_task` \
+         re-runs the WHOLE storage verb per card, and the two things that verb writes \
+         are the card's `updated_at` and its link rows — neither of which the bulk \
+         `UPDATE` touches (`storage/db/stages.rs` says so at the statement it forbids \
+         becoming). Before `{before}`, after `{after}` (spec §4.1)"
+    );
+
+    wm.reap_all().await;
+}
 
 /// (spec §5) the label→slug derivation: lowercase, runs of anything outside
 /// `[a-z0-9-]` collapse to ONE `-`, and a label with no slug characters derives
@@ -317,47 +757,79 @@ fn get_board_strict_returns_the_primitive_bool_across_the_spawn_blocking_shape()
     );
 }
 
-/// (spec §4.1's asymmetry — the five-compactions guard at the COMMAND layer)
-/// `delete_stage` never calls `move_task`, and therefore can never fire a boost.
+/// (spec §4.1's asymmetry — the boost is UNREPRESENTABLE on this verb's signature)
+/// `delete_stage` answers `Result<(), TasksError>`, so there is no `MoveTaskOutcome`
+/// and no boost note for a relocation to carry.
 ///
-/// The storage test
-/// `delete_stage_relocates_cards_with_one_update_without_touching_updated_at_or_on_enter`
-/// pins the behaviour (the card moved, `updated_at` unmoved, no link created).
-/// Reading code and agreeing is not a falsifier, so this pins the STRUCTURE two
-/// ways, both of which a mutation breaks:
+/// WHAT THIS TEST IS NOW, AND WHAT WAS DELETED FROM IT. It used to claim two
+/// source-text facts and one type fact. BOTH source-text arms are gone, because both
+/// were UNFAILABLE and a pin that passes on the broken thing is worse than no pin
+/// (`docs/agents/repo-gotchas.md`):
 ///
-///   1. the source-text claim — `delete_stage`'s body contains no `move_task`
-///      call, so a reviewer who "deduplicates" the relocation into `move_task`
-///      reddens this before a user ever sees five compactions from one click;
-///   2. the type claim — the command returns `()`. There is no `MoveOutcome` to
-///      return, so the boost path is not merely unreached, it is unrepresentable
-///      on this verb's signature.
+///   * `!body.contains("db.move_task(")` — `db.move_task(` occurs ZERO times in the
+///     whole of `commands/tasks.rs`, so the needle was absent from every window anyone
+///     could scan, honest or not;
+///   * `!body.contains("compact_linked_session")` — all three occurrences (the prose,
+///     the call site and the declaration) sit ABOVE this command, so the window could
+///     not contain them either;
+///   * and the window's extent was set by the next `#[tauri::command]` in the file
+///     rather than by the subject, which is why a reader could not tell what the scan
+///     covered.
+///
+/// Measured, not inferred: the mutation this test existed to catch — a per-card
+/// `move_task` over the relocated ids — shipped through the WHOLE lib suite green.
+///
+/// What survives is the type claim, re-delimited so it cannot pass on an empty or a
+/// wrong slice: the block is the subject's OWN body (from `pub async fn delete_stage(`
+/// to that function's own top-level `}` — the delimiter
+/// `tests/workflows.rs::the_run_commands_signatures_match_the_db_verbs_they_delegate_to`
+/// and this file's `set_stage_position_command_signature_matches_the_db_verb_it_delegates_to`
+/// both use, and the reason is the same in both: the next command's DOC COMMENT sits
+/// between the two and a doc comment is prose about a neighbour), the delimiter is
+/// `.expect`ed so a missing brace panics loudly, and a positive arm asserts the slice
+/// is this function's and longer than a bare signature.
+///
+/// THE BOUNDS OF THE CLAIM, stated so no reader over-reads it: this proves the boost is
+/// UNREPRESENTABLE on this verb's signature — a `MoveTaskOutcome` cannot be returned, so
+/// a boost note cannot ride out. It does NOT prove a compaction is never FIRED; the
+/// behavioural twin `a_relocation_into_a_compact_column_owes_no_compaction` owns that
+/// claim, and it records — with the measurements — that the compaction frame itself is
+/// an UNPINNED GAP at this layer. Neither half may be read as the other.
 #[test]
-fn the_relocation_does_not_call_move_task() {
+fn the_relocation_cannot_return_a_boost_outcome() {
     let source = include_str!("../../tasks.rs");
     let body = {
         let start = source
             .find("pub async fn delete_stage(")
             .expect("delete_stage is defined in this file");
         let rest = &source[start..];
-        // The body ends at the next top-level `#[tauri::command]` (or the A4
-        // banner that closes the Stage block).
+        // The subject's OWN closing brace, and not the next command's attribute: the
+        // next command's DOC COMMENT sits between the two and mentions this verb's
+        // parameters, so reading it as part of this body is how a structure pin starts
+        // convicting the wrong verb. `.expect` rather than an `unwrap_or`, because a
+        // slice that silently came out empty is the failure this whole test exists to
+        // stop — see the positive arm below.
         let end = rest
-            .find("#[tauri::command]")
-            .or_else(|| rest.find("// ── A4"))
-            .expect("the command block is delimited");
+            .find("\n}\n")
+            .expect("the function's own closing brace delimits the block");
         &rest[..end]
     };
+    // THE DELIMITER'S HONESTY, asserted positively so an empty or mis-cut slice cannot
+    // pass. Both arms are needed: the first names the subject (a slice that started at
+    // some other function would not contain this signature at all), the second is a
+    // vacuity floor (a bare signature is one line; a command with a body is not).
     assert!(
-        !body.contains("db.move_task("),
-        "`delete_stage` must NEVER call `move_task`: that verb reads the \
-         destination's `on_enter` and this layer fires its boost, so a relocation \
-         of N cards would attempt N compactions as bookkeeping (spec §4.1)"
+        body.starts_with("pub async fn delete_stage("),
+        "the block must BE `delete_stage`'s own body, or the type claim below is being \
+         read off some other verb: got `{}`",
+        body.chars().take(60).collect::<String>()
     );
     assert!(
-        !body.contains("compact_linked_session"),
-        "and it must never reach the boost helper either — the same bug by a \
-         different route"
+        body.lines().count() > 5,
+        "the block must be the whole command, not a bare signature — a slice of one or \
+         two lines would satisfy the `Result` arm below without covering the body: got \
+         {} lines",
+        body.lines().count()
     );
     assert!(
         body.contains("Result<(), TasksError>"),
