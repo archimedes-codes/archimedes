@@ -159,6 +159,8 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
         Db::open(&app_data_dir.join("archimedes.db"))
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
     );
+    // Ephemeral Scratchpad sessions never outlive an app restart.
+    let _ = db.purge_scratchpad_sessions();
 
     // The event sink (TauriSink) is managed state so commands — and the
     // headless IPC test — can obtain it without an `AppHandle` parameter.
@@ -730,6 +732,9 @@ pub fn run() {
             commands::chat::chat_start_session,
             commands::chat::chat_resume_session,
             commands::chat::chat_list_sessions,
+            commands::scratchpad::scratchpad_start_session,
+            commands::scratchpad::scratchpad_clear_session,
+            commands::scratchpad::scratchpad_promote_session,
             commands::skills::list_skills,
             commands::skill_remotes::list_skill_remotes,
             commands::skill_remotes::install_skill_remote,

@@ -36,4 +36,4 @@
  * catches a view the pane can be TOLD about but cannot name. Both pins still earn
  * their place; only the restatements are gone.
  */
-export type AppView = "workspace" | "settings" | "board" | "workflows";
+export type AppView = "workspace" | "settings" | "board" | "workflows" | "scratchpad";

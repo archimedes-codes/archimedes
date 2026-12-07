@@ -45,6 +45,7 @@ import MailEventBridge from "./components/mail/MailEventBridge";
 import MailWorkspace from "./components/mail/MailWorkspace";
 import ChatSidebar from "./components/chat/ChatSidebar";
 import ChatWorkspace from "./components/chat/ChatWorkspace";
+import ScratchpadWorkspace from "./components/chat/ScratchpadWorkspace";
 import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
@@ -676,6 +677,10 @@ function App() {
   }, [returnToWorkspaceNonce]);
 
   const spaceCwd = useActiveSpaceCwd();
+  const selectMode = (next: "spaces" | "mail" | "chat") => {
+    setMode(next);
+    if (view === "settings") setView("workspace");
+  };
 
   return (
     <div
@@ -715,7 +720,7 @@ function App() {
           own — its `Back` was retired as redundant, not replaced by this. */}
       <div
         data-tauri-drag-region="deep"
-        className="flex h-10 shrink-0 items-center bg-frame pr-2"
+        className="flex h-9 shrink-0 items-center bg-frame pt-1 pr-2"
         data-testid="chrome-bar"
       >
         {view === "settings" || onboardingOpen ? (
@@ -926,25 +931,10 @@ function App() {
             unreadMailCount={unreadMailCount}
             spacesWorking={spacesWorking}
             chatWorking={chatWorking}
-            onSelectSpaces={() => {
-              setMode("spaces");
-              if (view === "settings") setView("workspace");
-            }}
-            onSelectMail={() => {
-              setMode("mail");
-              if (view === "settings") setView("workspace");
-            }}
-            onSelectChat={() => {
-              setMode("chat");
-              // THE SAME TWO-LINE SHAPE as the two callbacks above, and it fixes a dead
-              // click. The content ternary tests `view === "settings"` FIRST, so the
-              // `SettingsPage` arm SHADOWS the `mode === "chat"` arm (just as it shadows
-              // `mode === "mail"`): with Settings open, `setMode("chat")` alone moves the
-              // mode and leaves SettingsPage on screen, so the segment reads as doing
-              // nothing. Leaving Settings is therefore the callback's job, exactly as it
-              // is for Spaces and Mail. `App.chat.test.tsx` pins both directions.
-              if (view === "settings") setView("workspace");
-            }}
+            onSelectSpaces={() => selectMode("spaces")}
+            onSelectMail={() => selectMode("mail")}
+            // Leaving Settings is the callback's job (SettingsPage shadows mode arms).
+            onSelectChat={() => selectMode("chat")}
             onToggleSettings={() =>
               setView((current) =>
                 current === "settings" ? "workspace" : "settings",
@@ -966,6 +956,7 @@ function App() {
             ) : (
               <SpacesList
                 embedded
+                onOpenScratchpad={() => setView("scratchpad")}
                 onOpenBoard={() => setView("board")}
                 onOpenWorkflows={() => setView("workflows")}
                 onReturnToWorkspace={() => setView("workspace")}
@@ -1037,6 +1028,8 @@ function App() {
               onReturnToWorkspace={() => setView("workspace")}
               onOpenWorkflows={() => setView("workflows")}
             />
+          ) : view === "scratchpad" ? (
+            <ScratchpadWorkspace onPromotedToSession={() => setView("workspace")} />
           ) : view === "workflows" ? (
             // The **Workflows** canvas — the graph the same per-Space column set
             // forms — in place of the chat column AND the Side pane, exactly as the

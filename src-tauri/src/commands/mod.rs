@@ -9,6 +9,7 @@ pub mod history;
 pub mod key_focus;
 pub mod mail;
 pub mod open;
+pub mod scratchpad;
 // The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings
 // row uses. Alphabetical, between `open` and `sessions`.
 pub mod search_providers;

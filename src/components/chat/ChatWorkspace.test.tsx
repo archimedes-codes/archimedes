@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 // The barrel is mocked by PATH and spreads `vi.importActual` (the documented
 // shape `src/lib/tauriBarrel.test.ts` enforces). This file mounts the real
@@ -29,10 +29,13 @@ vi.mock("../../lib/tauri", async () => {
     // The rewind IPC (Resend / Edit). Mocked so a rewind here never reaches a real
     // `invoke`; the race tests park it on a deferred to control when it settles.
     rewindSession: vi.fn(),
+    compactSession: vi.fn(),
+    listSkills: vi.fn(),
   };
 });
 
 import * as tauri from "../../lib/tauri";
+import * as chatAttachments from "../../lib/chatAttachments";
 import type { Message } from "../../lib/sessionTypes";
 import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
@@ -89,6 +92,7 @@ describe("ChatWorkspace", () => {
     vi.clearAllMocks();
     resetStores();
     mockList.mockResolvedValue([]);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
     // `vi.clearAllMocks()` clears the implementation too, and the Stop handler
     // chains `.catch` on the returned promise — a bare `vi.fn()` returns
     // `undefined` there and the click would throw.
@@ -544,6 +548,7 @@ describe("ChatWorkspace — the rewind race (Greptile #255 P1: wrong chat)", () 
     resetStores();
     mockList.mockResolvedValue([]);
     mockCancelSession.mockResolvedValue(undefined);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -605,6 +610,7 @@ describe("ChatWorkspace — sending overlaps the rewind (Greptile #255 P1)", () 
     resetStores();
     mockList.mockResolvedValue([]);
     mockCancelSession.mockResolvedValue(undefined);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -638,5 +644,315 @@ describe("ChatWorkspace — sending overlaps the rewind (Greptile #255 P1)", () 
       resolve();
       await new Promise((r) => setTimeout(r, 0));
     });
+  });
+});
+
+describe("ChatWorkspace — composer parity (/compact, mentions, images)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    mockList.mockResolvedValue([]);
+    mockCancelSession.mockResolvedValue(undefined);
+    vi.mocked(tauri.listSkills).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("intercepts /compact and calls compactSession instead of sendPrompt", async () => {
+    vi.mocked(tauri.compactSession).mockResolvedValue(true);
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace" });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "/compact focus on API" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    await flushMicrotasks();
+
+    expect(tauri.compactSession).toHaveBeenCalledWith("chat_1", "focus on API");
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("expands $skill mentions before calling sendPrompt", async () => {
+    vi.mocked(tauri.listSkills).mockResolvedValue([
+      {
+        name: "review",
+        description: "Review changes",
+        path: "/app-data/chat-workspace/.agents/skills/review/SKILL.md",
+        dir: "/app-data/chat-workspace/.agents/skills/review",
+        scope: "space",
+        body: "Review carefully.",
+        disableModelInvocation: false,
+        shadowed: [],
+      },
+    ]);
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-skills" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await waitFor(() => {
+      expect(tauri.listSkills).toHaveBeenCalledWith(
+        "/app-data/chat-workspace-skills",
+      );
+    });
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "run $review please" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const sentText = mockSendPrompt.mock.calls[0][1] as string;
+    expect(sentText).toContain('<skill name="review"');
+  });
+
+  it("sends pasted image attachments via sendPrompt", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-images" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [file],
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+        types: ["Files"],
+        getData: () => "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const [, , images] = mockSendPrompt.mock.calls[0];
+    expect(images).toEqual([
+      expect.objectContaining({
+        name: "shot.png",
+        mimeType: "image/png",
+        data: expect.any(String),
+      }),
+    ]);
+  });
+
+  it("ignores a second submit while an async image read is in flight (double-submit lock)", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-lock" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    let resolveRead!: (v: string) => void;
+    const readSpy = vi
+      .spyOn(chatAttachments, "readAttachmentAsBase64")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveRead = r;
+          }),
+      );
+
+    try {
+      render(<ChatWorkspace />);
+      await flushMicrotasks();
+
+      const textarea = screen.getByRole("textbox", { name: /Chat/ });
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "dup.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          files: [file],
+          items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+      });
+
+      const sendBtn = screen.getByRole("button", { name: /Send/ });
+      fireEvent.click(sendBtn);
+      fireEvent.click(sendBtn);
+
+      await act(async () => {
+        resolveRead("AAAA");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("aborts sending without wiping the draft if the draft changes during an async image read", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-stale" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    let resolveRead!: (v: string) => void;
+    const readSpy = vi
+      .spyOn(chatAttachments, "readAttachmentAsBase64")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveRead = r;
+          }),
+      );
+
+    try {
+      render(<ChatWorkspace />);
+      await flushMicrotasks();
+
+      const textarea = screen.getByRole("textbox", {
+        name: /Chat/,
+      }) as HTMLTextAreaElement;
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "stale.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          files: [file],
+          items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+      // User edits the draft before the read resolves.
+      fireEvent.change(textarea, { target: { value: "actually wait" } });
+
+      await act(async () => {
+        resolveRead("AAAA");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      expect(mockSendPrompt).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("actually wait");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("preserves attached images on Chat rewind Resend", async () => {
+    const img = {
+      name: "diagram.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+      data: btoa("PNG!"),
+    };
+    const userMsg: Message = {
+      kind: "user",
+      text: "check this [image #1]",
+      images: [img],
+      at: 400,
+    };
+    seedResumed("chat_1", [
+      userMsg,
+      { kind: "agent-text", messageId: "a4", text: "looks good", at: 401 },
+    ]);
+    useChat.setState({
+      sessions: [makeChatRecord("chat_1")],
+      workspaceDir: "/app-data/chat-workspace-resend-img",
+    });
+    vi.mocked(tauri.rewindSession).mockResolvedValueOnce(undefined);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByTestId("resend-user-message"));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(mockSendPrompt).toHaveBeenCalledWith(
+      "chat_1",
+      "check this [image #1]",
+      [img],
+    );
+  });
+
+  it("restores attached images into ChatComposer on Chat rewind Edit", async () => {
+    const img = {
+      name: "mockup.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+      data: btoa("PNG!"),
+    };
+    const userMsg: Message = {
+      kind: "user",
+      text: "update this [image #1]",
+      images: [img],
+      at: 500,
+    };
+    seedResumed("chat_1", [
+      userMsg,
+      { kind: "agent-text", messageId: "a5", text: "done", at: 501 },
+    ]);
+    useChat.setState({
+      sessions: [makeChatRecord("chat_1")],
+      workspaceDir: "/app-data/chat-workspace-edit-img",
+    });
+    vi.mocked(tauri.rewindSession).mockResolvedValueOnce(undefined);
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    fireEvent.click(screen.getByTestId("edit-user-message"));
+
+    await waitFor(() => {
+      const textarea = screen.getByRole("textbox", {
+        name: /Chat/,
+      }) as HTMLTextAreaElement;
+      expect(textarea.value).toBe("update this [image #1]");
+    });
+    // Restored image thumbnail is staged and sent on submit.
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const [, sentText, sentImages] = mockSendPrompt.mock.calls[0];
+    expect(sentText).toBe("update this [image #1]");
+    expect(sentImages).toEqual([
+      expect.objectContaining({
+        name: "mockup.png",
+        mimeType: "image/png",
+        data: img.data,
+      }),
+    ]);
   });
 });

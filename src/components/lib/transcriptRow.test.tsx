@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TRANSCRIPT_ROW } from "./transcriptRow";
 import ToolCallCard from "../ToolCallCard";
 import ChangesGroupCard from "../ChangesGroupCard";
+import WorkingGroupCard from "../WorkingGroupCard";
 import { Reasoning, ReasoningTrigger } from "../Reasoning";
 
 /**
@@ -71,6 +72,30 @@ describe.each([
               title: "edit",
               status: "completed",
               rawInput: { path: "/a/b.ts", oldText: "x", newText: "y" },
+            },
+          ] as never}
+        />,
+      ),
+  ],
+  [
+    "the Working row",
+    () =>
+      render(
+        <WorkingGroupCard
+          messages={[
+            {
+              kind: "tool-call",
+              id: "w1",
+              title: "bash",
+              status: "completed",
+              rawInput: { command: "ls" },
+            },
+            {
+              kind: "tool-call",
+              id: "w2",
+              title: "read",
+              status: "completed",
+              rawInput: { path: "/a/b.ts" },
             },
           ] as never}
         />,

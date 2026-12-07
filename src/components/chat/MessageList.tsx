@@ -572,8 +572,8 @@ function TranscriptScroller({
   const lastUnit = units[units.length - 1];
   let tailSig = "";
   if (lastUnit) {
-    if (lastUnit.kind === "changes-group") {
-      tailSig = `changes:${lastUnit.messages.length}`;
+    if (lastUnit.kind === "changes-group" || lastUnit.kind === "tool-group") {
+      tailSig = `${lastUnit.kind}:${lastUnit.messages.length}`;
     } else {
       const m = lastUnit.message;
       if (m.kind === "agent-text" || m.kind === "agent-thought") {

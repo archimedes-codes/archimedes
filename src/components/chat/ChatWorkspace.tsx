@@ -7,6 +7,7 @@ import {
   stackedAskRequests,
   turnDiffs as deriveTurnDiffs,
 } from "../../lib/chatSessionDerivations";
+import type { ImageRef } from "../../lib/chatAttachments";
 import type { Message } from "../../lib/sessionTypes";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import type { UserMessage } from "../../lib/transcriptRewind";
@@ -17,9 +18,11 @@ import { mergeChatTranscript, useChat } from "../../store/chat";
 import { isInteractivePause, useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
 import { useSessions } from "../../store/sessions";
+import { useSettings } from "../../store/settings";
 import { IpcErrorLine } from "../IpcErrorLine";
 import SidePane from "../SidePane";
 import { SpaceCwdProvider } from "../SpaceCwd";
+import AsciiPlasma from "./AsciiPlasma";
 import ChatComposer from "./ChatComposer";
 import MessageList from "./MessageList";
 
@@ -62,6 +65,9 @@ const NO_MESSAGES: Message[] = [];
  */
 export default function ChatWorkspace() {
   const activeSessionId = useChat((s) => s.activeSessionId);
+  const emptyStateAnimation = useSettings(
+    (s) => s.settings?.emptyStateAnimation ?? null,
+  );
   // THIS SURFACE'S OWN FOLDER, and why it has to be overridden here rather than
   // inherited. `App` mounts ONE `SpaceCwdProvider` around the whole content
   // ternary, fed from the SELECTED CODING session — so the value this component
@@ -77,6 +83,8 @@ export default function ChatWorkspace() {
   const isLoadingHistory = useChat((s) => s.loading);
   const error = useChat((s) => s.error);
   const loadSessions = useChat((s) => s.loadSessions);
+  const activeConfigOptions = useChat((s) => s.activeConfigOptions);
+  const setChatConfigOption = useChat((s) => s.setConfigOption);
   const resumedHistory = useChat((s) =>
     activeSessionId ? s.resumedHistory[activeSessionId] : undefined,
   );
@@ -185,6 +193,9 @@ export default function ChatWorkspace() {
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const restoreImagesRef = useRef<
+    ((images: ReadonlyArray<ImageRef>) => void) | null
+  >(null);
 
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
@@ -201,6 +212,9 @@ export default function ChatWorkspace() {
         // to the chat on screen now, so this rewound chat's prose must not land in it.
         if (useChat.getState().activeSessionId !== targetSessionId) return;
         setDraft(res.editableText);
+        if (res.images && res.images.length > 0) {
+          restoreImagesRef.current?.(res.images);
+        }
         requestAnimationFrame(() => composerRef.current?.focus());
       } catch (e) {
         setRewindError(describeIpcError(e));
@@ -224,7 +238,11 @@ export default function ChatWorkspace() {
         // Resend rewound. So the guard must hold here, or the prompt lands in the
         // chat the user switched to (Greptile #255 P1: wrong chat).
         if (useChat.getState().activeSessionId !== targetSessionId) return;
-        await useChat.getState().sendPrompt(res.resendText);
+        if (res.images && res.images.length > 0) {
+          await useChat.getState().sendPrompt(res.resendText, res.images);
+        } else {
+          await useChat.getState().sendPrompt(res.resendText);
+        }
       } catch (e) {
         setRewindError(describeIpcError(e));
       } finally {
@@ -248,8 +266,15 @@ export default function ChatWorkspace() {
       <div className="flex min-w-0 flex-1 flex-col">
         <main
           data-testid="chat-workspace"
-          className="m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+          className="relative m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
         >
+          {emptyStateAnimation !== "off" && (
+            <AsciiPlasma
+              setting={emptyStateAnimation}
+              paused={messages.length > 0}
+              offText=""
+            />
+          )}
           {activeSessionId === null ? (
             // STATE 1 — nobody has chatted yet (or "New chat" was just clicked).
             //
@@ -261,11 +286,13 @@ export default function ChatWorkspace() {
             // submit calls `useChat.getState().sendPrompt(text)`, which starts a
             // session when there is none, so the FIRST PROMPT is what mints it. That
             // is this card's `done-when` path and `ChatWorkspace.test.tsx` pins it.
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
-              <p className="text-ui-base text-foreground-subtle">
-                Ask the agent anything — your first message starts the chat.
-              </p>
-              <IpcErrorLine error={error} className="mt-2" />
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
+              <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
+                <p className="text-ui-base text-foreground-subtle">
+                  Ask the agent anything — your first message starts the chat.
+                </p>
+                <IpcErrorLine error={error} className="mt-2" />
+              </div>
             </div>
           ) : (
             <>
@@ -295,6 +322,7 @@ export default function ChatWorkspace() {
                 onResendUserMessage={handleResendUserMessage}
                 onEditUserMessage={handleEditUserMessage}
                 userActionsDisabled={workingOrInTurn || isLoadingHistory || rewinding}
+                emptyStateAnimation={emptyStateAnimation}
                 // `emptyStateAnimation` is OMITTED, deliberately: its documented
                 // default is `"off"`, which is what a plain chat transcript wants (no
                 // WebGL film, no scene chunk). `ChatStream` threads the settings value
@@ -321,6 +349,7 @@ export default function ChatWorkspace() {
           draft={draft}
           onDraftChange={setDraft}
           textareaRef={composerRef}
+          restoreImagesRef={restoreImagesRef}
           rewinding={rewinding}
         />
       </div>
@@ -328,6 +357,8 @@ export default function ChatWorkspace() {
         sessionId={activeSessionId}
         storedTitleOverride={activeChatTitle}
         messagesOverride={messages}
+        configOptionsOverride={activeConfigOptions}
+        onSetConfigOption={setChatConfigOption}
       />
     </SpaceCwdProvider>
   );

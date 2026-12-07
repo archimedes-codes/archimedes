@@ -239,17 +239,16 @@ function TaskMentionChip({ block }: { block: MentionBlock & { kind: "task" } }) 
 function AgentText({ text, at }: { text: string; at: number }) {
   return (
     <>
-      {/* `-mt-2` (−8px) against the transcript's `gap-3` / `pt-3` (12px) base
-          closes a `Thought` → reply pair to 4px. The bottom clearance (`mb-5`)
-          lives on `MessageActionFooter` below so the copy button and timestamp
-          hug the bottom-left corner of the reply instead of floating 20px away. */}
+      {/* Symmetric spacing: rides the transcript's universal `gap-3` / `pt-3`
+          (12px) rhythm above and below, and shrink-wraps short replies with
+          `w-fit max-w-full` so brief prose doesn't stretch to an empty box. */}
       <div
         data-testid="agent-band"
-        className="-mt-2 rounded-xl bg-composer px-3 py-2 text-ui-base text-foreground"
+        className="w-fit max-w-full rounded-xl bg-composer px-3 py-2 text-ui-base text-foreground"
       >
         <AgentMarkdown text={text} />
       </div>
-      <MessageActionFooter text={text} at={at} className="mt-1.5 mb-5 pl-3" />
+      <MessageActionFooter text={text} at={at} className="mt-1.5 pl-3" />
     </>
   );
 }

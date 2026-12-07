@@ -74,6 +74,7 @@ mod overrides;
 mod parent_link;
 mod rewind;
 mod router;
+mod scratchpad;
 mod single_turn;
 mod task_assistant;
 
@@ -1827,7 +1828,7 @@ impl SessionManager {
             // no private directory — it runs IN a real Space, so excluding by `cwd`
             // there would hide the user's own work.
             let mut filters = vec![TenantFilter {
-                session_ids: db.task_assistant_session_ids().unwrap_or_default(),
+                session_ids: db.hidden_space_session_ids().unwrap_or_default(),
                 cwd_keys: None,
             }];
             if let Some(mail) = mail_service {

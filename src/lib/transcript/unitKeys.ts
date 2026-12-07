@@ -58,7 +58,7 @@ export function unitKeys(units: RenderUnit[]): string[] {
   const seenCount = new Map<string, number>();
   return units.map((unit) => {
     const firstMsg =
-      unit.kind === "changes-group" ? unit.messages[0] : unit.message;
+      unit.kind === "single" ? unit.message : unit.messages[0];
     const baseKey = firstMsg ? messageKey(firstMsg) : "";
     const count = seenCount.get(baseKey) ?? 0;
     seenCount.set(baseKey, count + 1);

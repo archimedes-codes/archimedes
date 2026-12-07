@@ -61,6 +61,10 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
       kind: "changes-group",
       messages: [toolMsg("e1", "edit"), toolMsg("e2", "write")] as never,
     };
+    const toolGroup: RenderUnit = {
+      kind: "tool-group",
+      messages: [toolMsg("w1", "bash"), toolMsg("w2", "read")] as never,
+    };
     const { container } = render(
       <TranscriptUnitList
         units={[
@@ -68,6 +72,7 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
           single(thoughtMsg("th1", "analyzing")),
           single(toolMsg("t1", "bash")),
           changesGroup,
+          toolGroup,
           single(diffMsg("src/app.ts")),
           single(textMsg("m1", "All done")),
         ]}
@@ -84,7 +89,7 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
     const rows = [
       ...(container.querySelectorAll('[data-testid="message-row"]') as NodeListOf<HTMLElement>),
     ];
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(7);
     for (const row of rows) {
       expect(row.className.split(/\s+/)).toEqual(
         expect.arrayContaining(["flex", "flex-col", "min-w-0", "max-w-full"]),
@@ -95,6 +100,7 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
     expect(screen.getByText("Thought")).toBeTruthy();
     expect(screen.getByText("Ran")).toBeTruthy();
     expect(screen.getByText("Changes")).toBeTruthy();
+    expect(screen.getByText("Worked")).toBeTruthy();
     expect(screen.getByText("src/app.ts")).toBeTruthy();
     expect(screen.getByText("All done")).toBeTruthy();
   });

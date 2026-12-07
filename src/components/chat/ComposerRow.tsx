@@ -1,5 +1,5 @@
 import { useRef, type RefObject } from "react";
-import { ArrowUp, Bot, Plus, Sparkles } from "lucide-react";
+import { ArrowUp, Bot, Plus, Sparkles, SquareIcon } from "lucide-react";
 import { cn } from "../lib/utils";
 import { Button } from "../ui/button";
 import AttachmentStrip from "./AttachmentStrip";
@@ -60,6 +60,11 @@ export default function ComposerRow({
   compacting,
   spinnerStyle,
   quip,
+  testId = "composer-island",
+  ariaLabel,
+  sendAriaLabel = "Send",
+  showStop = false,
+  onStop,
 }: {
   composerRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -120,6 +125,11 @@ export default function ComposerRow({
   compacting?: string;
   spinnerStyle: BrailleLoaderVariant;
   quip: string;
+  testId?: string;
+  ariaLabel?: string;
+  sendAriaLabel?: string;
+  showStop?: boolean;
+  onStop?: () => void;
 }) {
   const backdropRef = useRef<HTMLDivElement | null>(null);
 
@@ -180,7 +190,7 @@ export default function ComposerRow({
 
   return (
     <div
-      data-testid="composer-island"
+      data-testid={testId}
       // `shrink-0` is LOAD-BEARING. The island is now a flex ITEM of the center
       // column (it used to be a child of the `main`). Flex shrink is weighted by
       // flex-basis, and the `main` has `flex-1` (basis 0) while this has
@@ -212,6 +222,7 @@ export default function ComposerRow({
         ) : null}
         <textarea
           ref={composerRef}
+          aria-label={ariaLabel}
           value={draft}
           onScroll={(e) => {
             if (backdropRef.current) {
@@ -428,9 +439,22 @@ export default function ComposerRow({
           >
             <Plus className="size-4" />
           </Button>
+          {showStop && onStop ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Stop generating"
+              title="Stop generating"
+              onClick={onStop}
+              className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+            >
+              <SquareIcon className="size-3.5" />
+            </Button>
+          ) : null}
           <Button
             size="icon-md"
-            aria-label="Send"
+            aria-label={sendAriaLabel}
             disabled={
               !composerEnabled ||
               composerLocked ||

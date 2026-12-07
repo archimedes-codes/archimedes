@@ -1198,6 +1198,11 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
 -- precedent for carrying it. Like that one, an INDEX gets NO `gate` entry.
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_created
     ON chat_sessions(created_at DESC, session_id DESC);
+CREATE TABLE IF NOT EXISTS scratchpad_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    space_path TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1341,6 +1346,7 @@ mod stages;
 // encoding and refusing setter) is its own sibling — ADR 0113's split on a
 // subject boundary, the same rule that gave `artifacts` and `stages` their own
 // files.
+mod scratchpad;
 mod tags;
 mod task_assistant;
 mod tasks;

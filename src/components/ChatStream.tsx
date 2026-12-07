@@ -52,6 +52,7 @@ import {
 import SessionStalledBanner from "./SessionStalledBanner";
 import MessageList from "./chat/MessageList";
 import ComposerRow from "./chat/ComposerRow";
+import AsciiPlasma from "./chat/AsciiPlasma";
 import ComposerModals from "./chat/ComposerModals";
 import QueueRows from "./chat/QueueRows";
 import { IpcErrorLine } from "./IpcErrorLine";
@@ -801,7 +802,14 @@ export default function ChatStream() {
 
   return (
     <>
-      <main className="m-1 flex min-w-0 min-h-0 flex-1 flex-col rounded-xl bg-chat">
+      <main className="relative m-1 flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat">
+      {emptyStateAnimation !== "off" && (
+        <AsciiPlasma
+          setting={emptyStateAnimation}
+          paused={messages.length > 0}
+          offText=""
+        />
+      )}
       {activeSessionId && <SessionStalledBanner sessionId={activeSessionId} />}
       <MessageList
         units={units}
