@@ -1,6 +1,6 @@
 ---
 status: live
-last-verified: 2026-11-23
+last-verified: 2026-12-07
 verified-by: >-
   §1–§3 as originally recorded — each claim re-measured against the `ui-and-console-fixes` review-findings tree (landed in **PR (#164)**) rather than
   copied from the roadmap plan that recorded it (`git merge-base --is-ancestor <fix commit> v0.9.2` for the three
@@ -41,7 +41,18 @@ verified-by: >-
   `sessionFieldOf(…, "title")`, which is exactly what the salvage writes). The four per-issue commit hashes
   this file cited are gone, replaced by a content-marker check: they die with the squash-merge.
 re-verified: >-
-  2026-11-23 — §5.1 only (the wal_autocheckpoint paragraph, its two probes, and the two dead `src-tauri/src/storage/db.rs` paths PR #215 orphaned when it split that file into `storage/db/`), answered with the VACUUM measurements ADR 0118 records; §5.3's `insert_native_message` premise re-checked and still true
+  2026-11-23 — §5.1 only (the wal_autocheckpoint paragraph, its two probes, and the two dead `src-tauri/src/storage/db.rs` paths PR #215 orphaned when it split that file into `storage/db/`), answered with the VACUUM measurements ADR 0118 records; §5.3's `insert_native_message` premise re-checked and still true.
+  **2026-12-07 — §2 CORRECTED IN PLACE** against `efd5151d`, after PR (#255) (`5574e99c`, "unify transcript rhythm,
+  message actions, rewind, and queue send-now") and PR #254 (`a42c1954`) both landed and moved the row-memo
+  boundary: `MessageList`'s `itemContent` now renders a NEW memo'd `TranscriptUnitRow` (added by (#255)) instead
+  of `MessageBubble` directly, so the memo that matters at row level has NINE props, not three, and §2's
+  recommendation is not implementable as written. Re-verified a second time at `main` (`2b352bea`, after
+  PR (#256)); see the report §10 for the one thing (#256) changes. The measurement that corrects it — and the finding that
+  stabilising `unit` identity alone buys ZERO rows, because `askRequests` and the two handlers churn alongside
+  it — is `docs/research/frontend-perf-audit-verified-and-the-fix-it-ranked-first.md` §5.3. Instruments: a
+  throwaway vitest probe importing the REAL `applySessionUpdate` + `groupConsecutiveFileWrites` +
+  `TranscriptUnitRow` (probes deleted, tree clean). **§1, §3, §4 and §5 were NOT re-measured on this pass**;
+  their `2026-11-23` / `2026-11-14` stamps still carry them.
 ---
 
 # Transcript render performance — known gaps
@@ -94,6 +105,11 @@ was complaining about.
 
 ## 2. `React.memo` on a tool card is a no-op, and shipping one would have been a hollow pin
 
+> **CORRECTED 2026-12-07 — read this before acting on anything below.** PR #255 moved the row-memo boundary.
+> Three things in this section are now false, and each is marked **[CORRECTED]** inline. The measured
+> replacement is `docs/research/frontend-perf-audit-verified-and-the-fix-it-ranked-first.md` §5.3, and its
+> headline result is that **§2's own recommended fix buys zero rows** as specified.
+
 `src/components/MessageBubble.tsx` is already `memo()`'d, and the card props (`rawInput`,
 `rawOutput`, `diff`) come straight off the `message` object — so they are reference-stable exactly
 when the message is stable, which is precisely the case the existing memo already skips. A `memo()`
@@ -103,12 +119,39 @@ The props that are genuinely unstable, and why each defeats `memo`:
 
 | Component | Unstable prop | Why it is fresh |
 |---|---|---|
-| `ChangesGroupCard` | `messages` | `ChatStream` re-runs `groupConsecutiveFileWrites` per render; its own doc says "Pure — re-derived per render" |
-| `FileSummaryCard` | `diffs` | comes from the `turnDiffs` derivation, whose hook is deliberately un-memoised |
-| `ToolCallCardHeader` | `onToggle` | a fresh arrow at all three call sites |
+| `ChangesGroupCard` | `messages` | **[CORRECTED]** ~~`ChatStream` re-runs `groupConsecutiveFileWrites` per render~~ — it does **not**: `ChatStream.tsx:195` is `useMemo(…, [messages])`, as is `ChatWorkspace.tsx:148` (both re-read at `2b352bea`). PR #256 added another memoised call site (`ScratchpadWorkspace.tsx:111`), and two more exist (`MailSessionSidecar.tsx:78`, `TaskAssistantSidecar.tsx:105`). Enumerated at `2b352bea` there are **six** call sites in total and **five** are memoised; exactly one is not — `SubagentTranscript.tsx:79`, which is the report's gap 5. The wrapper really is re-minted per call (`toolGroups.ts:46,48,51` — the three `units.push({ kind: … })` sites, at `2b352bea`), but the call happens per **`messages` change**, not per render. The conclusion (unstable prop) survives; the stated cause does not. ~~`toolGroups.ts`'s own doc comment ("Pure — re-derived per render") is itself now misleading.~~ **Moot on `main`: PR #256 (`6bfc6595`) DELETED that comment** — `git show efd5151d:src/lib/toolGroups.ts` carries it at `:16`, `grep -c 're-derived' src/lib/toolGroups.ts` → **0** at `2b352bea`. Do not go looking for it. |
+| `FileSummaryCard` | `diffs` | comes from the `turnDiffs` derivation, whose hook is deliberately un-memoised — **still accurate**, verified `2026-12-07` |
+| `ToolCallCardHeader` | `onToggle` | a fresh arrow at all three call sites — **still accurate**, exactly three, verified `2026-12-07` |
 
 Shallow comparison bails on every one of these, so `memo` on those components would pass CI having
 changed nothing — the worst kind of green.
+
+**[CORRECTED] The row-level memo is no longer `MessageBubble`'s.** `MessageList`'s `itemContent`
+(`MessageList.tsx:857-873`) now renders `<TranscriptUnitRow>`, a memo'd component **added by PR #255**
+(`TranscriptUnitList.tsx:62`), shared by `MessageList` directly and by `SubagentTranscript`,
+`MailSessionSidecar` and `TaskAssistantSidecar` through `TranscriptUnitList`. It takes **NINE** props, of
+which only `unit` is message-derived:
+
+```tsx
+unit, isLast, inTurn, sessionId,
+askRequests,             // fresh per ChatStream render
+onResendUserMessage,     // fresh per render — see below
+onEditUserMessage,       // fresh per render
+userActionsDisabled,     // boolean, stable
+className                // cn() re-evaluated
+```
+
+All nine are passed by `MessageList`'s `itemContent` — none is omitted at the call site, so the count is
+**9**, not 7. (An earlier draft of the report's §5.3 said "seven"; the interface has had nine props since
+#255, in both trees it was checked in.)
+
+`MessageBubble` also gained three non-message props in #255 (`onResendUserMessage`,
+`onEditUserMessage`, `userActionsDisabled`), which is what broke the conclusion in its own memo comment
+(`MessageBubble.tsx:257-261`: *"Only the changed bubble re-renders now"*). That comment's **premise is
+still true** — the reducer splices, so untouched `Message` objects keep identity — but its conclusion has
+been false since #255, because the bubble is now reached through props that churn. **Both that comment and
+`useChatSessionDerivations.ts:25-29` ("no consumer reading identity") are load-bearing prose that is now
+wrong**, and #255 is what made them wrong.
 
 **What shipped instead (branch `feature/ui-and-console-fixes`, landed in PR #164; its CodemodeCard-collapse commit is branch-side and the squash erased it):**
 `memo(DiffBlock)` — the one unconditionally-correct candidate, two string props, value-compared —
@@ -117,11 +160,39 @@ gated behind `import.meta.env?.MODE === "test"` so it is dead-coded out of produ
 test was proven to fail without the `memo` wrap (`expected 3 to be 1`), so it is a test and not a
 decorative pin.
 
-**`open work` — the memo that would actually pay.** Making `units` content-keyed in `ChatStream`
+**[CORRECTED]** Two notes on that precedent, both measured `2026-12-07`. First, the counter has **no reset
+function** — every assertion is a *delta against a captured `before`*, because the counter is a module
+global that survives across `describe` blocks in a file. Second, **"dead-coded out of production bundles"
+overstates the mechanism**: the gate is a runtime comparison, so `let renderCount` and the increment are
+real shipped code and only the branch is unreachable. Write "gated behind `MODE === "test"`" and not
+"eliminated".
+
+**`open work` — the memo that would actually pay.** ~~Making `units` content-keyed in `ChatStream`
 (`useMemo` over the existing `unitKeys` machinery) would make `ChangesGroupCard.messages`
-reference-stable, and only then would memoizing that card stop being a no-op. That is a larger
-change than #155 scoped, so it was recorded rather than smuggled in. Anyone pursuing it should
-measure first: the benefit is real only if composer keystrokes actually re-render `ChatStream`.
+reference-stable, and only then would memoizing that card stop being a no-op.~~
+
+**[CORRECTED 2026-12-07] This recommendation does not survive measurement, in four independent ways:**
+
+1. **The machinery is not in `ChatStream` and never was.** `grep -c unitKeys src/components/ChatStream.tsx`
+   → **0**. `unitKeys` already runs inside `MessageList` (`:377`) and `TranscriptUnitList` (`:172`) — the
+   components that *consume* `units`. "Over the existing machinery" means hoisting a third derivation.
+2. **It is circular as stated.** `unitKeys(units)` derives *from* `units`, so it cannot be the memo *key*.
+   The implementable form is **wrapper-object reuse keyed on `messageKey`** ("reuse `prev[i]` when
+   `prev[i].message === next[i]`"), never "rebuild from keys" — the latter would break
+   `useFirstItemIndex`, whose own comment names the fallback-key hijack as a real hazard.
+3. **It would not stabilise row props.** Per the table above, `unit` is **1 of 9** props on the memo'd row,
+   and `askRequests` + the two handlers churn independently. **Measured: stabilising `unit` alone takes
+   row renders from 290 to 290 — zero change.** The 29× reduction is real only in a configuration that also
+   removes `MessageBubble`'s memo, which the app does not ship.
+4. **The gate it names points at the wrong array.** ~~"the benefit is real only if composer keystrokes
+   actually re-render `ChatStream`"~~ — keystrokes DO re-render `ChatStream`, but `units` is memoised on
+   `[messages]`, so keystrokes leave it **stable**. The win is available only against **streaming frames**
+   (and user sends, and history prepend), which are unconditionally frequent.
+
+That said, the underlying gap is real and is now better characterised: **the expensive per-frame work is one
+markdown parse plus one Shiki highlight, both on the ONE trailing bubble** — ~60/sec, capped by
+`src/lib/batchSessionUpdates.ts`'s rAF batcher, not the ~1000/sec input rate. Row shells are a `div` and a
+memo comparison. See the new report §5.4 and §9 for the ranking.
 
 ## 3. If `.window-state.json` shows `web-fetch-render-*` again, that is a regression
 
