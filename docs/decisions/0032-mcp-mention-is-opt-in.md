@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-10-07
-superseded-by:
+superseded-by: 0137-the-hash-prefix-names-a-task-and-the-mcp-mention-is-retired.md
 ---
 
 # The `#` MCP mention ships OFF behind a setting
