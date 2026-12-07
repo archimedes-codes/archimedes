@@ -749,6 +749,68 @@ export function expandMentions(text: string, c: MentionCatalogs): string {
 }
 
 /**
+ * Does this text carry a `#` token the CURRENT task catalog cannot resolve?
+ *
+ * WHY THIS EXISTS. The task catalog is fetched lazily — only when a `#` token is
+ * OPEN AT THE CARET — because `get_board` WRITES (it seeds a Stage-less Space's
+ * five default columns). That gate cannot see a `#` token the user did not type
+ * into the composer themselves, so two real paths sent `#t12` VERBATIM with the
+ * card never attached:
+ *
+ * - a **paste** (`Please inspect #t12 today` — the caret never lands inside the
+ *   token, so no picker opens and no fetch runs);
+ * - a **queued prompt** (`usePromptQueueFlusher` calls `sendText` with no
+ *   composer and no picker at all).
+ *
+ * The fix is to check the OUTGOING TEXT at send time rather than fetch eagerly on
+ * mount. Fetching on mount was tried and measured WORSE: it fires a second
+ * `get_board` alongside every board surface's own `load()` (`TasksBoard`,
+ * `WorkflowsCanvas`), because `readBoard` has an epoch guard but no in-flight
+ * dedupe — 26 pins across 7 files reddened on exactly that duplicate. This shape
+ * pays the seeding write ONLY when a send actually names a card the catalog does
+ * not know, which is the same condition the caret gate was reaching for, aimed at
+ * the text instead of the caret.
+ *
+ * ONLY THE CANONICAL `t<number>` FORM COUNTS, and that is the difference between
+ * this being cheap and this being a regression. `expandMentions` resolves BOTH
+ * `#12` and `#t12`, so a predicate that asked "is there an unresolvable `#` token"
+ * fired a board read for EVERY unmatched prose token — `issue #42`, `#include`, a
+ * pasted stack trace — which is precisely the write the caret gate existed to
+ * avoid, just relocated. The picker never produces a bare integer: it INSERTS the
+ * canonical `t<number>` (ADR 0090 item 2 — "no host verb resolves a bare
+ * integer"), so `t<number>` is the one shape a deliberate card reference has and
+ * prose almost never does.
+ *
+ * The cost of that narrowing, stated: a user who hand-typed a bare `#12` naming a
+ * real card still sends it verbatim. That is ADR 0033's degradation for an
+ * unmatched token, and the alternative is paying a WRITING read per `#42` in prose.
+ *
+ * The `[image #N]` marker is already lifted out by the time the send path gets
+ * here, so a marker can never make this return `true`.
+ */
+export function taskMentionsNeedCatalog(
+  text: string,
+  tasks: TaskMentionEntry[],
+): boolean {
+  if (text === "") return false;
+  // The catalog's resolvable keys, built the SAME way `expandMentions` builds
+  // `tasksByName`: the bare number and the canonical `t<number>`.
+  const known = new Set<string>();
+  for (const t of tasks) {
+    const key = String(t.number);
+    if (key === "" || key === "NaN") continue;
+    known.add(key);
+    known.add(`t${key}`);
+  }
+  // `t` + digits ONLY — not the whole `TASK_MENTION_RE` class, which admits
+  // `#include` and `#42`. A canonical reference is the shape the picker inserts.
+  for (const m of text.matchAll(/(^|\s)#t(\d+)(?=\s|$)/g)) {
+    if (!known.has(`t${m[2]}`)) return true;
+  }
+  return false;
+}
+
+/**
  * The budget for ANY repo-controlled free text interpolated into a mention
  * block (today: the agent `description`) — the SKILL side's number: `skills.rs`
  * skips a skill whose frontmatter `description` exceeds 1024 chars. Agents

@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import { sendPrompt, compactSession, type StopReason } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import { parseComposerCommand } from "../lib/composerCommands";
-import { expandMentions } from "../lib/skills";
+import { expandMentions, taskMentionsNeedCatalog } from "../lib/skills";
 import {
   agentSupportsImages,
   draftIsMarkerOnly,
@@ -113,6 +113,23 @@ export interface UseChatPromptDispatchArgs {
    *  path expands against the catalog of THAT moment (ADR 0069 stores the RAW
    *  draft for exactly this reason). */
   tasks: TaskMentionEntry[];
+  /**
+   * Resolve the Space's CARDS on demand, for a send whose outgoing text names a
+   * card the CURRENT catalog does not know. Returns the fresh rows, or `null` when
+   * nothing could be read (the send then proceeds with the catalog it had — the
+   * existing degradation, not a new failure mode).
+   *
+   * THE CALLER OWNS THIS, not the hook, because the hook holds no `spacePath`: the
+   * caller reads it from the same active-Space source the catalogs came from, so a
+   * load can never name a different Space than the picker did.
+   *
+   * WHY NOT FETCH THE CATALOG ON MOUNT INSTEAD: measured, and worse. `get_board`
+   * WRITES, `readBoard` has an epoch guard but no in-flight dedupe, and every board
+   * surface already calls `load()` — so a mount-time catalog fired a SECOND read per
+   * Space (26 pins across 7 files reddened). This is called only when
+   * `taskMentionsNeedCatalog` says the send would otherwise lose a mention.
+   */
+  ensureTaskCatalog: () => Promise<TaskMentionEntry[] | null>;
   // The `useChatAttachments` boundary — RECEIVED, never re-owned.
   moveOutForSend: (targetSessionId: string, sentIds: Set<string>) => void;
   restoreHeldForSend: (
@@ -160,6 +177,7 @@ export function useChatPromptDispatch(
     skills,
     agents,
     tasks,
+    ensureTaskCatalog,
     moveOutForSend,
     restoreHeldForSend,
     releaseHeldForSend,
@@ -254,10 +272,23 @@ export function useChatPromptDispatch(
     if (marks.length > 0 && rawText.includes("\uE000")) {
       text = rawText;
     } else {
+      // THE ON-DEMAND TASK CATALOG. The task catalog is fetched lazily (a `#`
+      // token open at the CARET), so a `#` token the user did not type into the
+      // composer — a paste, a queued prompt — arrives with an EMPTY or stale task
+      // catalog and would send VERBATIM. Ask before expanding, and load once if
+      // this text names a card we cannot resolve. `null` from the loader (no Space,
+      // a failed read) falls through to the catalog we already have, which is the
+      // existing degradation: an unresolvable token expands to nothing and the send
+      // still goes out byte-faithful.
+      let tasksForSend = tasks;
+      if (taskMentionsNeedCatalog(masked, tasks)) {
+        const loaded = await ensureTaskCatalog();
+        if (loaded !== null) tasksForSend = loaded;
+      }
       const expanded = expandMentions(masked, {
         skills,
         agents,
-        tasks,
+        tasks: tasksForSend,
       });
       let markIndex = 0;
       // BOUNDED on purpose, and it is not defensive noise: an unbounded

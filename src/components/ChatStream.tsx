@@ -12,7 +12,7 @@ import {
 // `releaseAttachment`, `type ImageRef`, `useQueuedPrompts`) moved with their ONLY
 // consumers into `hooks/useChatPromptDispatch` / `hooks/usePromptQueueFlusher`
 // (issue #135 §2). `cancelSession` stays: the Esc effect below is its consumer.
-import { cancelSession } from "../lib/tauri";
+import { cancelSession, getBoard } from "../lib/tauri";
 import {
   dirPartOfOutsideQuery,
   isOutsideSpaceQuery,
@@ -32,7 +32,11 @@ import { useActiveSpaceCwd } from "../hooks/useActiveSpaceCwd";
 import { useChildGates } from "../hooks/useChildGates";
 import { useSpinQuip } from "../hooks/useSpinQuip";
 import { useSpinnerStyle } from "../hooks/useSpinnerStyle";
-import { useMentionCatalogs, useCompletionDir } from "../hooks/useMentionCatalogs";
+import {
+  useMentionCatalogs,
+  useCompletionDir,
+  flattenBoard,
+} from "../hooks/useMentionCatalogs";
 import { useMentionPicker, type MentionPickerState } from "../hooks/useMentionPicker";
 import { useAutoGrowComposer } from "../hooks/useAutoGrowComposer";
 import { useWindowDropBackstop } from "../hooks/useWindowDropBackstop";
@@ -544,6 +548,22 @@ export default function ChatStream() {
     skills,
     agents,
     tasks,
+    // THE ON-DEMAND TASK CATALOG for a send whose text names a card the picker's
+    // catalog cannot resolve — a pasted `#t12`, or a queued prompt. Reads the board
+    // ONCE, off the send path, and returns `null` on any failure so the send falls
+    // back to the catalog it had (the existing degradation) rather than failing.
+    // `flattenBoard` is imported rather than restated: the picker's rows and this
+    // loader must apply the SAME wire→view cut or they can disagree about which
+    // cards exist.
+    ensureTaskCatalog: async () => {
+      if (spacePath === null) return null;
+      try {
+        return flattenBoard(await getBoard(spacePath));
+      } catch (err) {
+        console.error("ensureTaskCatalog failed:", err);
+        return null;
+      }
+    },
     moveOutForSend,
     restoreHeldForSend,
     releaseHeldForSend,

@@ -8,6 +8,7 @@ import {
   isMentionableSkillName,
   isOutsideSpaceQuery,
   splitMentionBlocks,
+  taskMentionsNeedCatalog,
   splitSkillBlocks,
   type MentionCatalogs,
 } from "./skills";
@@ -1822,5 +1823,34 @@ describe("isMentionableSkillName — can a `$` token ever carry this name?", () 
     const ok = makeSkill({ name: "fast-recon" });
     expect(expandSkillMentions("go $has space", [spaced])).toBe("go $has space");
     expect(expandSkillMentions("go $fast-recon", [ok])).not.toBe("go $fast-recon");
+  });
+});
+
+describe("taskMentionsNeedCatalog — the send path's on-demand task catalog", () => {
+  // WHY THIS PREDICATE IS NARROW TO `t<digits>`, pinned case by case: it decides
+  // whether a send pays a WRITING `get_board` (that read seeds a Stage-less
+  // Space's default columns). Too broad and every `#42` in pasted prose buys one —
+  // the exact write the caret gate existed to avoid, relocated.
+  it("asks for a load only on a canonical t<number> the catalog cannot resolve",
+    () => {
+      // THE CASE THAT JUSTIFIES THE FEATURE: a pasted canonical ref, catalog empty.
+      expect(taskMentionsNeedCatalog("Please inspect #t12 today", [])).toBe(true);
+      // A canonical ref the catalog DOES know costs nothing.
+      expect(taskMentionsNeedCatalog("see #t12", [TASK])).toBe(false);
+      // THE NARROWING, and each of these is a real string from this repo's own
+      // prose: none of them may buy a board read.
+      expect(taskMentionsNeedCatalog("issue #42", [])).toBe(false);
+      expect(taskMentionsNeedCatalog("a #include in pasted C", [])).toBe(false);
+      expect(taskMentionsNeedCatalog("no # tokens here", [])).toBe(false);
+      expect(taskMentionsNeedCatalog("", [])).toBe(false);
+    });
+
+  it("a #token that is not canonical never triggers a load, even unmatched", () => {
+    // `#12` (bare integer) resolves in `expandMentions` but is NOT the shape the
+    // picker inserts (ADR 0090 item 2), so a hand-typed bare integer sends
+    // verbatim rather than costing a read. Stated as the accepted cost.
+    expect(taskMentionsNeedCatalog("card #12", [])).toBe(false);
+    // Hyphenated forms are not canonical refs either.
+    expect(taskMentionsNeedCatalog("#t12-auth", [])).toBe(false);
   });
 });

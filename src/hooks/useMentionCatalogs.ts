@@ -258,8 +258,13 @@ export function useTaskMentionCatalog(
 /** A board slice → the flat card list, in column order (`sort_order`, then each
  *  column's own `tasks`). Archived cards are INCLUDED: a card in the Archive is
  *  still a card the user may name, and hiding it would make `#t12` expand to
- *  nothing with no explanation. */
-function flattenBoard(columns: StageWithTasks[]): TaskMentionEntry[] {
+ *  nothing with no explanation.
+ *
+ * EXPORTED so the send path's on-demand loader (`ChatStream`'s
+ * `ensureTaskCatalog`) applies the SAME wire→view cut rather than restating it —
+ * a second flattening is how the picker's rows and the send path's expansion would
+ * drift into disagreeing about which cards exist. */
+export function flattenBoard(columns: StageWithTasks[]): TaskMentionEntry[] {
   return columns.flatMap((column) =>
     column.tasks.map((card) => toTaskMentionEntry(card.task)),
   );

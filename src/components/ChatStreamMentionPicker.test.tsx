@@ -1813,4 +1813,43 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(sent.startsWith("see #t7 and [image #1]")).toBe(true);
       expect(sent.match(/<taskmention/g)).toHaveLength(1);
     });
+
+  // ---------------------------------------------------------------------
+  // A PASTED `#tN` — Greptile's P1. The catalog fetch is gated on a `#`
+  // token being OPEN AT THE CARET (`picker?.prefix === "#"` in ChatStream), and
+  // a paste puts the caret nowhere near the token, so the gate never opens,
+  // `getBoard` never runs, and `expandMentions` sees an EMPTY task catalog: the
+  // mention sends verbatim and the card is never attached.
+  //
+  // This test is the RED one that pins the bug. It asserts the behaviour a user
+  // would want, so it fails until the catalog is loaded from the OUTGOING TEXT
+  // rather than only from the token under the caret.
+  // ---------------------------------------------------------------------
+  it("a pasted #tN expands even though no picker was ever opened",
+    async () => {
+      seedLiveSession();
+      // THE CATALOG IS EMPTY AT MOUNT — no board in the store, so the hook must
+      // fetch. `getBoard` answers with card 12.
+      useTasks.setState({ boardsBySpace: {} });
+      vi.mocked(getBoard).mockResolvedValue([
+        {
+          stage: mentionStage(),
+          tasks: [mentionCard(12, "Ship the auth flow", "auth, bug")],
+        },
+      ]);
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      // PASTE, not typing: the caret never lands inside the token, so no `#`
+      // token is ever "open" and the picker gate never fires.
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Please inspect #t12 today" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+      const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
+      // THE ASK: the card is attached.
+      expect(sent).toContain("<taskmention");
+      expect(sent).toContain('name="t12"');
+    });
+
 });
