@@ -28,7 +28,6 @@ import {
   type GlyphSink,
 } from "../../lib/archimedes-film/compositor";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
-import AsciiPlasma from "./AsciiPlasma";
 
 /**
  * The film's frame budget: 24 fps.
@@ -284,10 +283,19 @@ const EMPTY_LAYOUT: FilmLayout = { box: null, tier: null, advanceRatio: 0 };
  * conversation exists.
  */
 export default function EmptyStateFilm(props: EmptyStateFilmProps): ReactElement | null {
-  // In production (no injected WebGL test engine), render the circular ASCII
-  // plasma directly — zero WebGL/three.js overhead and works on every webview.
+  // In production (no injected WebGL test engine), `ChatStream`, `ChatWorkspace`,
+  // and `ScratchpadWorkspace` mount the persistent `AsciiPlasma` background
+  // directly inside `<main>` (so it stays mounted and freezes in place once a
+  // conversation starts). Here we only render the centered prompt cue.
   if (props.createEngine === undefined) {
-    return <AsciiPlasma setting={props.setting} />;
+    if (props.setting === "off") return renderTextLine();
+    return (
+      <div className="relative z-10 flex h-full items-center justify-center">
+        <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
+          <p className="text-ui-base text-foreground-subtle">Send a prompt to start</p>
+        </div>
+      </div>
+    );
   }
   return <LegacyEmptyStateFilm {...props} />;
 }

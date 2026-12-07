@@ -253,8 +253,15 @@ export default function ChatWorkspace() {
       <div className="flex min-w-0 flex-1 flex-col">
         <main
           data-testid="chat-workspace"
-          className="m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+          className="relative m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
         >
+          {emptyStateAnimation !== "off" && (
+            <AsciiPlasma
+              setting={emptyStateAnimation}
+              paused={messages.length > 0}
+              offText=""
+            />
+          )}
           {activeSessionId === null ? (
             // STATE 1 — nobody has chatted yet (or "New chat" was just clicked).
             //
@@ -266,11 +273,8 @@ export default function ChatWorkspace() {
             // submit calls `useChat.getState().sendPrompt(text)`, which starts a
             // session when there is none, so the FIRST PROMPT is what mints it. That
             // is this card's `done-when` path and `ChatWorkspace.test.tsx` pins it.
-            <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
-              {emptyStateAnimation !== "off" && (
-                <AsciiPlasma setting={emptyStateAnimation} offText="" />
-              )}
-              <div className="relative z-10 rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
+              <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
                 <p className="text-ui-base text-foreground-subtle">
                   Ask the agent anything — your first message starts the chat.
                 </p>

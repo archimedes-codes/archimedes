@@ -55,8 +55,10 @@ describe("AsciiPlasma", () => {
     expect(fillText).toHaveBeenCalled();
   });
 
-  it("supports the circle mode setting", () => {
+  it("freezes without scheduling rAF when paused is true", () => {
     stubMatchMedia();
+    const raf = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", raf);
     const fillText = vi.fn();
     const clearRect = vi.fn();
     const setTransform = vi.fn();
@@ -69,8 +71,9 @@ describe("AsciiPlasma", () => {
       textBaseline: "",
     } as unknown as CanvasRenderingContext2D);
 
-    render(<AsciiPlasma setting="circle" size={240} />);
+    render(<AsciiPlasma setting="animated" paused={true} size={240} />);
     expect(screen.getByTestId("ascii-plasma")).toBeTruthy();
     expect(fillText).toHaveBeenCalled();
+    expect(raf).not.toHaveBeenCalled();
   });
 });

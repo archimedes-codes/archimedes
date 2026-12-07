@@ -217,9 +217,16 @@ export default function ScratchpadWorkspace({
       <div className="flex min-w-0 flex-1 flex-col">
         <main
           data-testid="scratchpad-workspace"
-          className="m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+          className="relative m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
         >
-          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-2.5">
+          {emptyStateAnimation !== "off" && (
+            <AsciiPlasma
+              setting={emptyStateAnimation}
+              paused={messages.length > 0}
+              offText=""
+            />
+          )}
+          <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-border bg-chat/80 px-4 py-2.5 backdrop-blur-sm">
             <div className="flex min-w-0 items-center gap-2">
               <NotebookPenIcon className="size-4 shrink-0 text-foreground-subtle" />
               <h1 className="text-ui-base font-medium text-foreground">
@@ -263,11 +270,8 @@ export default function ScratchpadWorkspace({
               </p>
             </div>
           ) : sessionId === null ? (
-            <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
-              {emptyStateAnimation !== "off" && (
-                <AsciiPlasma setting={emptyStateAnimation} offText="" />
-              )}
-              <div className="relative z-10 rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
+              <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
                 <p className="text-ui-base text-foreground-subtle">
                   Incognito chat inside this Space — explore, ask questions, or prototype freely.
                 </p>

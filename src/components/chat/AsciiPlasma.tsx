@@ -28,35 +28,33 @@ const BAYER_4X4 = [
 export interface AsciiPlasmaProps {
   /** `AppSettings.emptyStateAnimation`: `"off" | "static" | "animated" | null`. */
   setting?: string | null;
-  /** Maximum diameter in CSS pixels. Defaults to 960. */
+  /** Freeze the plasma on its current frame (e.g. once a conversation starts). */
+  paused?: boolean;
+  /** Fallback dimension when container has not been laid out yet. Defaults to 960. */
   size?: number;
-  /** Fraction of the wrapper's smaller dimension to fill (0..1). Defaults to 0.52. */
-  fillRatio?: number;
   /** Optional fallback text rendered when `setting === "off"`. */
   offText?: string;
 }
 
 /**
- * Pure Canvas2D circular ASCII plasma (classic demoscene sine-wave interference
- * mapped to ASCII density characters and soft plasma hues inside a true circle).
- *
- * Zero WebGL/three.js dependencies, 24 fps budget with visibility/focus/screen
- * idle gates, static single-frame fallback for `prefers-reduced-motion` or
- * `setting === "static"`, and clean text fallback when `setting === "off"`.
+ * Pure Canvas2D full-frame 2×4 Unicode Braille plasma with 4×4 Bayer ordered
+ * dithering. Animates at 24 fps while empty, freezes in place at zero CPU when
+ * `paused` is true (or `setting === "static"` / `prefers-reduced-motion`), and
+ * renders nothing / fallback text when `setting === "off"`.
  */
 export default function AsciiPlasma({
   setting = null,
+  paused = false,
   size = 960,
-  fillRatio = 0.52,
   offText = "Send a prompt to start",
-}: AsciiPlasmaProps): ReactElement {
+}: AsciiPlasmaProps): ReactElement | null {
   const reducedMotion = usePrefersReducedMotion();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const elapsedRef = useRef<number>(STATIC_TIME_SEC);
 
   const isOff = setting === "off";
-  const isStatic = reducedMotion || setting === "static";
-  const isCircle = setting === "circle";
+  const isStatic = paused || reducedMotion || setting === "static";
 
   useEffect(() => {
     if (isOff) return;
@@ -121,9 +119,6 @@ export default function AsciiPlasma({
 
       const subStepX = (cellW * 0.5) / scale;
       const subStepY = (cellH * 0.25) / scale;
-      // When `setting === "circle"`, mask to a centered 60%-diameter circle
-      // (radius = 0.30 * min(width, height) = 0.6 in `scale`-normalized coords).
-      const circleRadius = 0.6;
 
       for (let row = 0; row < rows; row++) {
         const baseNy = (row * cellH - halfH) / scale;
@@ -131,27 +126,16 @@ export default function AsciiPlasma({
 
         for (let col = 0; col < cols; col++) {
           const baseNx = (col * cellW - halfW) / scale;
-          let edgeFade = 1;
-          if (isCircle) {
-            const centerR = Math.hypot(
-              baseNx + subStepX,
-              baseNy + 2 * subStepY,
-            ) / circleRadius;
-            if (centerR > 1) continue;
-            edgeFade = centerR > 0.8 ? Math.max(0, (1 - centerR) / 0.2) : 1;
-          }
-
           const baseSubX = col * 2;
           let mask = 0;
           let sum = 0;
 
           for (let i = 0; i < BRAILLE_BITS.length; i++) {
             const [dx, dy, bit] = BRAILLE_BITS[i];
-            const v =
-              samplePlasma(
-                baseNx + (dx + 0.5) * subStepX,
-                baseNy + (dy + 0.5) * subStepY,
-              ) * edgeFade;
+            const v = samplePlasma(
+              baseNx + (dx + 0.5) * subStepX,
+              baseNy + (dy + 0.5) * subStepY,
+            );
             sum += v;
             const threshold = BAYER_4X4[(baseSubY + dy) & 3][(baseSubX + dx) & 3];
             if (v > threshold + 0.04) mask |= bit;
@@ -162,8 +146,7 @@ export default function AsciiPlasma({
           const norm = sum / 8;
           const hue = (250 + norm * 145 + hueDrift) % 360;
           const light = 54 + norm * 24;
-          const alpha =
-            (isCircle ? 0.08 + norm * 0.3 : 0.04 + norm * 0.16) * edgeFade;
+          const alpha = 0.04 + norm * 0.16;
           ctx.fillStyle = `hsla(${hue.toFixed(0)}, 82%, ${light.toFixed(0)}%, ${alpha.toFixed(2)})`;
           ctx.fillText(String.fromCharCode(0x2800 | mask), col * cellW, row * cellH);
         }
@@ -171,13 +154,13 @@ export default function AsciiPlasma({
     };
 
     syncSize();
-    draw(STATIC_TIME_SEC);
+    draw(elapsedRef.current);
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => {
         syncSize();
-        draw(STATIC_TIME_SEC);
+        draw(elapsedRef.current);
       });
       resizeObserver.observe(wrapper);
     }
@@ -191,7 +174,6 @@ export default function AsciiPlasma({
     let rafId: number | null = null;
     let lastTick: number | null = null;
     let accumulator = 0;
-    let elapsed = STATIC_TIME_SEC;
     let visible = !document.hidden;
     let focused = true;
     let onScreen = true;
@@ -208,9 +190,9 @@ export default function AsciiPlasma({
       accumulator += Math.max(0, now - lastTick);
       lastTick = now;
       if (accumulator < FRAME_INTERVAL_MS - 0.01) return;
-      elapsed += accumulator / 1000;
+      elapsedRef.current += accumulator / 1000;
       accumulator = 0;
-      draw(elapsed);
+      draw(elapsedRef.current);
     };
 
     const syncLoop = () => {
@@ -266,9 +248,10 @@ export default function AsciiPlasma({
       intersectionObserver?.disconnect();
       resizeObserver?.disconnect();
     };
-  }, [isOff, isStatic, isCircle, size, fillRatio]);
+  }, [isOff, isStatic, size]);
 
   if (isOff) {
+    if (!offText) return null;
     return (
       <div className="flex h-full items-center justify-center">
         <p className="text-ui-base text-foreground-subtlest">{offText}</p>
