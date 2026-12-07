@@ -955,6 +955,22 @@ pub struct BoardRow {
     /// argument" honest: a model reading the board can tell an archived card from a
     /// live one without asking, and nothing has to be told to look.
     pub archived: bool,
+    /// The card's tags in the storage row's PARSED form — comma-joined, insertion
+    /// order, possibly EMPTY (`""` for a card with no tags) and a plain `String`, so
+    /// never `null` on the wire. Carried from [`TaskRow::tags`], which is
+    /// `Db::parse_tags`' join of the nullable `tasks.tags` cell; the split-and-trim
+    /// belongs to [`Db::set_task_tags`](super::Db::set_task_tags) ALONE, so this
+    /// mapping must not re-derive or re-trim it — a second normaliser is how the two
+    /// doors to one cell drift into spelling `"a, b"` where the other writes `"a,b"`.
+    ///
+    /// RE-STATED at the mapping literal for the same reason as `archived` above: the
+    /// storage [`TaskRow`] never crosses this boundary whole, so a field that is not
+    /// written out here silently never reaches a model. That silence is the defect
+    /// this field closes — `tag_task` answers with the storage row through
+    /// `row_result`, so the column rode a WRITE for free while `list_board` and
+    /// `get_task` answered a hand-written DTO without it, and a model could set a tag
+    /// and then not read one back.
+    pub tags: String,
 }
 
 /// One card AS THE `get_task` HOST TOOL ANSWERS IT: [`TaskRow`] plus the artifact
@@ -982,6 +998,12 @@ pub struct TaskDetail {
     /// mapping literal because the lossy-twin rule means the storage [`TaskRow`]
     /// never crosses this boundary whole.
     pub archived: bool,
+    /// As on [`BoardRow`]: the parsed comma-joined tag list, possibly `""`, never
+    /// `null`, and re-stated HERE for the same reason — the storage [`TaskRow`] never
+    /// crosses this boundary whole, and a write answer carries the field through
+    /// `row_result`'s direct serialisation of that row instead. Without it a model
+    /// that tagged a card and then read the card back could not see the tag it wrote.
+    pub tags: String,
 }
 
 /// One card's move AS THE `move_task` HOST TOOL ANSWERS IT — the WIDER answer

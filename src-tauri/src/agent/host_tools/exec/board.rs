@@ -74,6 +74,12 @@ pub(super) async fn list_board(db: &Arc<Db>, params: &Value) -> Result<ToolResul
                     // bool on the storage row; a `stage_slug == "archive"` here would
                     // be a SECOND owner of a fact SQL already computes once.
                     archived: row.archived,
+                    // Carried, and NOT re-parsed: `TaskRow::tags` is already
+                    // `parse_tags`' comma-joined form (possibly `""`), and the
+                    // split-and-trim belongs to `Db::set_task_tags` alone. Re-stating
+                    // the field here is the whole of the fix — a read arm that omits
+                    // it lets a model write a tag it can never read back.
+                    tags: row.tags,
                 })
             })
             .collect::<Result<Vec<BoardRow>, BoardError>>()
@@ -124,6 +130,11 @@ pub(super) async fn get_task(db: &Arc<Db>, params: &Value) -> Result<ToolResult,
                     // `TaskDetail`, not the storage row, so the field has to be
                     // re-stated HERE as well or the `true` arm never reaches a model.
                     archived: row.archived,
+                    // As on `list_board`: the parsed comma-joined tags, carried and
+                    // never re-split here. `Db::get_task` returns `TaskRow::tags`
+                    // already parsed (`""` for an untagged card), and the
+                    // split-and-trim has exactly one owner, `Db::set_task_tags`.
+                    tags: row.tags,
                 })
             })
             .transpose()
