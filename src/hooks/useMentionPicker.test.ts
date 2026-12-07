@@ -7,6 +7,7 @@ import {
   type CompletionEntryDto,
   type ListingDto,
   type SkillInfo,
+  type TaskMentionEntry,
 } from "../lib/tauri";
 import { IPC_EVENTS } from "../lib/ipc/events";
 import { useMentionPicker, type MentionPickerState } from "./useMentionPicker";
@@ -83,6 +84,7 @@ interface HarnessProps {
   picker: { prefix: "$" | "@" | "#" | "?" | "/"; query: string; index: number } | null;
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
+  tasks: TaskMentionEntry[];
   files: ListingDto;
   completion: CompletionDirDto;
 }
@@ -95,6 +97,10 @@ function mount(seed: Seed = {}) {
     picker: seed.picker ?? null,
     skills: seed.skills ?? SKILLS,
     agents: seed.agents ?? AGENTS,
+    // EMPTY by default: the `#` arm's own tests live in
+    // `useMentionPicker.task.test.ts`, and a catalog here would make this file's
+    // "`#` names NOTHING" pin assert about a catalog it does not own.
+    tasks: seed.tasks ?? [],
     files: seed.files ?? listing([]),
     completion: seed.completion ?? dir([]),
   };
@@ -127,6 +133,7 @@ function mount(seed: Seed = {}) {
         setPicker,
         skills: p.skills,
         agents: p.agents,
+        tasks: p.tasks,
         files: p.files,
         completion: p.completion,
       });
@@ -223,12 +230,14 @@ describe("useMentionPicker — one picker, filtered to the ACTIVE prefix's catal
     h.cleanup();
   });
 
-  it("`#` names NOTHING — no rows, and NOT the skills catalog by fall-through", () => {
-    // The `#` MCP mention is retired and `#` belongs to Task cards, which a
-    // later task re-points this prefix at. Until then the arm is EXPLICITLY
-    // empty: the assertion that matters is the NEGATIVE one — a bare `#` must
-    // not fall through to the `skills.map(…)` arm below, which would list every
-    // skill (an empty-ish query matches every name) and swallow Enter.
+  it("`#` reads the TASK catalog and NEVER falls through to the skills arm", () => {
+    // Task 4 re-pointed this prefix at the Space's cards. The assertion that
+    // still matters HERE is the NEGATIVE one: a `#` token must not reach the
+    // `skills.map(…)` fall-through below, which would list every skill on a bare
+    // `#` (an empty query matches every name) and swallow Enter. With this file's
+    // EMPTY default Task catalog the arm answers "no rows" — and the positive
+    // half (rows for a real catalog, tag/title matching, `#12` vs `#t12`) is
+    // `useMentionPicker.task.test.ts`'s subject, not this file's.
     const h = mount({
       draft: "#pos",
       picker: { prefix: "#", query: "pos", index: 0 },
@@ -243,6 +252,16 @@ describe("useMentionPicker — one picker, filtered to the ACTIVE prefix's catal
     });
     expect(bare.result.current.filtered).toEqual([]);
     bare.cleanup();
+
+    // And the fall-through is real, so the pin above is not vacuous: the SAME
+    // draft under `$` lists the skills whose NAME carries `po` — `beta-tool`,
+    // whose description does but whose name does not (the `$` filter is
+    // name-only).
+    const dollar = mount({ draft: "$al", picker: { prefix: "$", query: "al", index: 0 } });
+    expect(dollar.result.current.filtered.map((r) => r.name)).toEqual([
+      "alpha-skill",
+    ]);
+    dollar.cleanup();
   });
 
   it("`/` lists the Composer commands on an EXACT case-sensitive startsWith", () => {

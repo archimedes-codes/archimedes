@@ -2692,6 +2692,7 @@ describe("resumeSession (history reload race)", () => {
       const expanded = expandMentions("ping @scout", {
         skills: [],
         agents: [agent],
+        tasks: [],
       });
       // Precondition: the fixture really is the block shape — otherwise this
       // test would degrade to the plain-text case already covered above.
@@ -2777,6 +2778,7 @@ describe("resumeSession (history reload race)", () => {
       const expanded = expandMentions("ping @scout", {
         skills: [],
         agents: [agent],
+        tasks: [],
       });
       useSessions.setState({
         activeSessionId: "s1",

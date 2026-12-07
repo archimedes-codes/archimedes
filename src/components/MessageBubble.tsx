@@ -3,6 +3,7 @@ import {
   BotIcon,
   CheckIcon,
   ChevronRightIcon,
+  ClipboardListIcon,
   CopyIcon,
   WandSparklesIcon,
 } from "lucide-react";
@@ -149,8 +150,9 @@ function SkillBlockCard({ block }: { block: SkillBlock }) {
  * The prop is narrowed to `"agent"` at the CALL SITE, so this component names
  * both of its inputs explicitly. It used to be a binary ternary whose `false`
  * arm was "MCP", which rendered ANY non-`agent` kind as an MCP chip with a
- * server icon; the `#` MCP mention is retired, and a bare `else` would hide the
- * next kind the same way.
+ * server icon — and a bare `else` would hide the next kind the same way, which is
+ * why `TaskMentionChip` below is its own component rather than a second arm of
+ * this one.
  */
 function NamedResourceChip({ block }: { block: MentionBlock & { kind: "agent" } }) {
   // `block.body` is parsed but deliberately NOT rendered: the block is a soft
@@ -166,6 +168,44 @@ function NamedResourceChip({ block }: { block: MentionBlock & { kind: "agent" } 
         {block.name}
       </span>
       <MutedCaption>named by the user</MutedCaption>
+    </div>
+  );
+}
+
+/**
+ * One `#`-Task block (Task 4): the card the user named, on the same compact
+ * single-line shape as `NamedResourceChip` above.
+ *
+ * A SEPARATE COMPONENT, and the reason is the one Task 2's union change was
+ * about: this used to be the `else` arm of a binary ternary, so ANY non-skill,
+ * non-agent kind rendered as an "MCP" chip with a server icon. Naming the kind
+ * explicitly here means a third kind cannot inherit this chip's label — it has
+ * to be added, and `MentionBlock`'s discriminated union makes the call site a
+ * compile error until it is.
+ *
+ * The chip shows the badge form (`T12`) rather than the token (`t12`), because
+ * `T<number>` is how a card is referred to out loud and the token is the
+ * machine-facing half; the Stage it sits in rides along, since "which column" is
+ * the fact a reader of a transcript actually wants next to a card number.
+ *
+ * The BODY is parsed and NOT rendered, for the same reason the agent chip does
+ * not render its hint: the block is a pointer, and the card's prose is one click
+ * away in the board. (The cap that protects the prompt is `capInterpolated` at
+ * expansion time, not this.)
+ */
+function TaskMentionChip({ block }: { block: MentionBlock & { kind: "task" } }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg bg-input px-3 py-2">
+      <ClipboardListIcon className="size-4 shrink-0 text-foreground-subtle" />
+      <span className="shrink-0 whitespace-nowrap font-medium text-foreground-subtlest">
+        Task
+      </span>
+      <span className="min-w-0 truncate font-mono text-ui-sm text-foreground-subtle">
+        T{block.number}
+      </span>
+      <MutedCaption>
+        {block.title === "" ? block.stage : block.title}
+      </MutedCaption>
     </div>
   );
 }
@@ -338,10 +378,10 @@ export default memo(
         // kind of row starts here" twice over; only the band gets these
         // margins, every other row type keeps its existing rhythm.
         //
-        // `expandMentions` appends `<skill>` / `<agent>` / `<mcp>` blocks
+        // `expandMentions` appends `<skill>` / `<agent>` / `<taskmention>` blocks
         // after the user's text; render the blocks as a collapsible card
         // (skill — collapsed by default) or a compact soft-hint chip
-        // (agent / MCP) instead of raw text — display-only, the
+        // (agent / Task) instead of raw text — display-only, the
         // persisted/sent text is unchanged. Images render as a read-only
         // thumbnail grid (the transcript is history — NO remove buttons).
         // `data:` URLs are safe here: the transcript is local.
@@ -387,11 +427,15 @@ export default memo(
                 {blocks.map((block, i) =>
                   block.kind === "skill" ? (
                     <SkillBlockCard key={i} block={block} />
-                  ) : (
-                    // The `else` is EXHAUSTIVE over the two remaining kinds, so
-                    // narrowing `block` to `"agent"` makes a future kind a
-                    // compile error HERE rather than a silently mis-rendered chip.
+                  ) : block.kind === "agent" ? (
                     <NamedResourceChip key={i} block={block} />
+                  ) : (
+                    // TWO explicit arms, no bare `else`: `MentionBlock` is a
+                    // discriminated union, so naming `"task"` here is what makes
+                    // a FOURTH kind a compile error at this line rather than a
+                    // chip that silently inherits the last one's label — the exact
+                    // defect the retired `#` MCP kind shipped with.
+                    <TaskMentionChip key={i} block={block} />
                   ),
                 )}
               </div>

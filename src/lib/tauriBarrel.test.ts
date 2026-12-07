@@ -575,6 +575,11 @@ const TAURI_PUBLIC_API = [
   // leaves through this barrel.
   "TaskNumberRow",
   "TaskBadge",
+  // (Task 4) The composer's `#` **Task Mention** catalog row — TYPE-ONLY, so it
+  // is here alone and NOT in `TAURI_RUNTIME_API` (the `TaskBadge` block above is
+  // the precedent: a TS-only view type in `lib/tauri/types.ts` leaves through
+  // this barrel and never crosses the wire).
+  "TaskMentionEntry",
   "TaskAssistantSessionRecord",
   "TeamDto",
   "testMcpServer",

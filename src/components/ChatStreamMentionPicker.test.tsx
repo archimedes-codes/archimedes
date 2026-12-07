@@ -40,16 +40,21 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import ChatStream from "./ChatStream";
 import {
   sendPrompt,
+  getBoard,
   listSkills,
   listAgentDefinitionsForSpace,
   listSpaceListing,
-  type ListingDto,
   type AgentDefinitionDto,
+  type ListingDto,
+  type StageDto,
+  type TaskCardView,
+  type TaskRow,
 } from "../lib/tauri";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import { useSessions } from "../store/sessions";
+import { useTasks } from "../store/tasks";
 import { IPC_EVENTS } from "../lib/ipc/events";
 import {
   seedLiveSession,
@@ -57,6 +62,53 @@ import {
   waitForCatalog,
 } from "../test/chatStreamFixtures";
 import { resetStores } from "../test/resetStores";
+
+/** The ONE board column the `#` Task Mention test seeds (see that test for why
+ *  the board is SEEDED rather than fetched: `get_board` WRITES). */
+const MENTION_SPACE = "/home/u/proj";
+function mentionStage(): StageDto {
+  return {
+    spacePath: MENTION_SPACE,
+    slug: "backlog",
+    label: "Backlog",
+    sortOrder: 0,
+    onEnter: "none",
+    onEnterSkill: null,
+    nextSlugs: null,
+    auto: false,
+    promptPrefix: null,
+  };
+}
+/** One card in the board's nested wire shape (`TaskCardView`), tags comma-joined
+ *  exactly as the wire carries them — the catalog hook is what splits them. */
+function mentionCard(
+  number: number,
+  title: string,
+  tags: string,
+): TaskCardView {
+  const task: TaskRow = {
+    id: `tsk_${number}`,
+    spacePath: MENTION_SPACE,
+    number,
+    title,
+    body: null,
+    specPath: null,
+    stageSlug: "backlog",
+    sortOrder: number - 1,
+    createdAt: 1,
+    updatedAt: 1,
+    archived: false,
+    tags,
+  };
+  return {
+    task,
+    sessions: [],
+    costUsd: null,
+    artifactKeys: [],
+    ready: false,
+    readySessions: [],
+  };
+}
 
 // The environment stubs `src/test/setup.tsx` does NOT provide.
 //
@@ -166,6 +218,12 @@ vi.mock("../lib/tauri", async () => {
       entries: [],
       truncated: false,
     }),
+    // The `#` Task Mention's board read (Task 4). Mocked ON PURPOSE, and it must
+    // be a spy for the negative assertion in the repointed `#` test below: the
+    // design's whole point is that a SEEDED board cache means this is NEVER
+    // called, and `get_board` WRITES (it seeds a Stage-less Space's columns).
+    // An empty board is the honest default for a Space with no cards.
+    getBoard: vi.fn().mockResolvedValue([]),
   };
 });
 
@@ -218,8 +276,9 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
   // --- Mentions: the `$`/`@`-trigger picker + the send-path expansion.
   // One picker, filtered to the active prefix's catalog; rows carry a prefix
   // badge. The send-path expansion assertions below are the `expandMentions`
-  // regressions (both catalogs). `#` is covered by the "opens NO picker" pin
-  // below rather than by a catalog row set: the glyph names nothing now.
+  // regressions (both catalogs). `#` is covered by the repointed Task-Mention pin
+  // below rather than by a catalog row set: its catalog is the BOARD's, seeded per
+  // test rather than mocked here.
 
   it("typing $ opens the mention picker with the skill rows ($ badge)", async () => {
     seedLiveSession();
@@ -415,7 +474,9 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
       expect(sent.startsWith("x $debug @scout #postgres")).toBe(true);
       // One block per kind, appended in TEXT order (first-mention order) — and
-      // `#postgres` produces NO block, because `#` names nothing now.
+      // `#postgres` produces NO block: it is a well-formed `#` token, but no card
+      // in this fixture carries the number `postgres`, and an unmatched token is
+      // verbatim (invariant 5).
       const skill = sent.indexOf('<skill name="debug"');
       const agent = sent.indexOf('<agent name="scout">');
       expect(skill).toBeGreaterThan(-1);
@@ -772,7 +833,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(desc.getAttribute("title")).toBe("Fast recon.");
       expect(desc.textContent).toBe("Fast recon.");
     });
-  it("the $ and @ triggers pick and expand while # names nothing",
+  it("the $ and @ triggers pick and expand while an unmatched # stays verbatim",
     async () => {
       seedLiveSession();
       render(<ChatStream />);
@@ -781,9 +842,10 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       // The pickers: `@` still opens (the `@` catalog is untouched).
       fireEvent.change(textarea, { target: { value: "@" } });
       expect(await screen.findByText("scout")).toBeTruthy();
-      // And a MIXED draft expands `$` + `@` but NOT `#` — one block per kind,
-      // in first-mention order, with the `#` token left verbatim in the user's
-      // text (`#` names NOTHING, not merely "off").
+      // And a MIXED draft expands `$` + `@` but NOT `#` — one block per kind, in
+      // first-mention order, with the `#` token left verbatim in the user's text:
+      // `#postgres` is a well-formed Task token that names no card in this
+      // fixture, so it is prose (invariant 5), not merely "off".
       fireEvent.change(textarea, {
         target: { value: "x $debug @scout #postgres " },
       });
@@ -1169,26 +1231,61 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     },
   );
 
-  it("typing # opens NO picker and Enter SENDS the draft (the glyph names nothing)",
+  // ---------------------------------------------------------------------
+  // REPOINTED, not deleted (Task 4). This test used to assert "typing `#` opens
+  // NO picker", which was TRUE while `#` named nothing — the state the retired
+  // `#` MCP mention left the glyph in, and a mutation-checked pin a fall-through
+  // to `skills.map(…)` could not slip past. `#` now names the Space's CARDS, so
+  // the assertion is INVERTED rather than removed: the same BARE `#` (the shape
+  // that would leak the skills catalog) opens a picker over the TASK catalog, and
+  // a `#` query that matches NO card still opens nothing and still SENDS —
+  // ADR 0033's "a picker is never a gate", which is the half of the old test that
+  // survives the feature.
+  //
+  // THE BOARD IS SEEDED, not fetched: `get_board` WRITES (it seeds a Stage-less
+  // Space's five default columns — `useTaskMentionCatalog`'s doc), so a component
+  // test must not depend on that read. Seeding `boardsBySpace` is the CACHE-HIT
+  // path, which is every Space whose board has been mounted this run.
+  // ---------------------------------------------------------------------
+  it("typing # opens the TASK picker, and a # that matches no card still SENDS",
     async () => {
       seedLiveSession();
+      useTasks.setState({
+        boardsBySpace: {
+          "/home/u/proj": [
+            {
+              stage: mentionStage(),
+              tasks: [mentionCard(12, "Ship the auth flow", "auth, bug")],
+            },
+          ],
+        },
+      });
       render(<ChatStream />);
       await waitForCatalog(listSkills);
       const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
-      // A BARE `#` is the shape that would leak the whole skills catalog if the
-      // `#` arm fell through to `skills.map(…)` — the same bug the `/` arm's
-      // comment in `useMentionPicker` exists to prevent.
+      // A BARE `#` opens the catalog — and the rows are CARDS, not skills: the
+      // skills catalog in this fixture carries other names, so a fall-through
+      // would show those instead of `T12`. And `getBoard` is NEVER called: the
+      // seeded cache is the answer, which is the property the whole lazy-fetch
+      // design turns on (a mount-time fetch would seed columns in every Space).
       fireEvent.change(textarea, { target: { value: "#" } });
-      expect(screen.queryByTestId("mention-picker")).toBeNull();
-      // And the keyboard branches are inert (they are gated on
-      // `filtered.length > 0`): Enter SENDS rather than "inserting" a row.
+      const picker = await screen.findByTestId("mention-picker");
+      await waitFor(() => expect(picker.querySelectorAll("button")).toHaveLength(1));
+      expect(picker.textContent).toContain("T12");
+      // Enter INSERTS the canonical token, lowercased — `#t12 `, never `#T12 `.
       textarea.setSelectionRange(1, 1);
       fireEvent.keyDown(textarea, { key: "Enter" });
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "#");
-      // The positive control, so "no picker" is not vacuous: `$` opens one in
-      // this very fixture.
-      fireEvent.change(textarea, { target: { value: "$" } });
-      expect(await screen.findByTestId("mention-picker")).toBeTruthy();
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+        "#t12 ",
+      );
+      // THE ADR 0033 HALF, on the same fixture: a query that matches no card opens
+      // nothing, and Enter SENDS the draft verbatim.
+      fireEvent.change(textarea, { target: { value: "#zzz" } });
+      expect(screen.queryByTestId("mention-picker")).toBeNull();
+      textarea.setSelectionRange(4, 4);
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "#zzz");
+      expect(vi.mocked(getBoard)).not.toHaveBeenCalled();
     });
 
   it("while the file listing is in flight, ? opens NO picker and Enter SENDS",

@@ -42,9 +42,10 @@ import {
 // `import { type Mock } from "vitest"` and the two fixtures
 // `PERSISTED_MCP_MESSAGE` / `seedMcpMentionsOff` went the same way for the
 // same reason. The MCP-catalog fetcher and the `#`-trigger seeder went too,
-// with the `#` MCP mention's retirement — the mask group below keeps its
-// `[image #N]` pins but no longer seeds a catalog to collide with, because `#`
-// names nothing any more. `waitForCatalog` and `listSkills` STAY.
+// with the `#` MCP mention's retirement — and the mask group below keeps its
+// `[image #N]` pins without seeding a colliding catalog, because the catalog that
+// `#` names now is the BOARD's (Task 4), not a fetch this file mocks.
+// `waitForCatalog` and `listSkills` STAY.
 import { resetStores } from "../test/resetStores";
 import {
   MONO_ADVANCE_EM,
@@ -2139,10 +2140,11 @@ describe("ChatStream — the [image #N] staging marker", () => {
   // `[image #3]` IS a syntactically valid `#` mention token, and `#` stays in
   // the composer grammar for the Task Mention. So the marker must never be
   // readable as one: the mask in `send()` lifts the markers out BEFORE the
-  // expansion and puts them back byte-exact AFTER it. `#` names nothing today
-  // (the MCP mention is retired), which makes this group a PIN ON THE MASK
-  // rather than a live collision — do not delete it on the reading that
-  // "nothing can expand a `#` any more".
+  // expansion and puts them back byte-exact AFTER it. `#` names a Task card now
+  // (Task 4), which makes this group a LIVE collision guard rather than a pin on
+  // a retired surface — do not delete it on the reading that a marker is only
+  // prose. It stays green with no board seeded because the mask runs BEFORE the
+  // expansion, so no card can match a marker's number even when one exists.
 
   it("a marker never expands into a mention block", async () => {
       seedLiveSessionWithImages();

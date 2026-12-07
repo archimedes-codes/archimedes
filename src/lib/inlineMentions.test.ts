@@ -2,21 +2,39 @@ import { describe, expect, it } from "vitest";
 import { tokenizeInlineMentions } from "./inlineMentions";
 
 describe("tokenizeInlineMentions", () => {
-  it("tokenizes skills ($), agents (@), plain # text, commands (/), and files", () => {
+  it("tokenizes skills ($), agents (@), task mentions (#), commands (/), and files", () => {
     const input =
-      "Use $add-idea-to-backlog with @explore and #github on src/App.tsx and README.md";
+      "Use $add-idea-to-backlog with @explore and #t7 on src/App.tsx and README.md";
     const segments = tokenizeInlineMentions(input);
 
     expect(segments.map((s) => s.text).join("")).toBe(input);
-    // `#github` is now PLAIN TEXT: the `#` MCP mention is retired (the glyph
-    // belongs to Task cards, which re-points it in a later task), so the
-    // tokenizer no longer carves it out as a chip.
+    // `#t7` is a TASK chip (Task 4): the glyph's second owner, after the retired
+    // MCP mention, is the Space's cards.
     expect(segments.filter((s) => s.kind !== "text")).toEqual([
       { kind: "skill", text: "$add-idea-to-backlog" },
       { kind: "agent", text: "@explore" },
+      { kind: "task", text: "#t7" },
       { kind: "file", text: "src/App.tsx" },
       { kind: "file", text: "README.md" },
     ]);
+  });
+
+  it("chips BOTH spellings of a card number and keeps an email out of it", () => {
+    // `#12` and `#t12` are the two tokens the picker offers for card 12, so both
+    // chip — an unchipped bare number beside a chipped `t`-prefixed one would be
+    // two renderings of one token. `foo@bar.com` stays TEXT (the `@` there is not
+    // at a word start), and `#github` — a word, which no card number can be —
+    // chips too, because the chip is the tokenizer's answer to "this is a `#`
+    // token", not "this resolved to a card".
+    const input = "Email foo@bar.com about #12 and #t12 and #github";
+    const segments = tokenizeInlineMentions(input);
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    expect(segments.filter((s) => s.kind === "task")).toEqual([
+      { kind: "task", text: "#12" },
+      { kind: "task", text: "#t12" },
+      { kind: "task", text: "#github" },
+    ]);
+    expect(segments.some((s) => s.kind === "agent")).toBe(false);
   });
 
   it("handles active ? file queries, absolute/home/relative paths, and strips trailing punctuation", () => {
@@ -32,9 +50,14 @@ describe("tokenizeInlineMentions", () => {
     ]);
   });
 
-  it("does not false-positive on emails, prices, issue numbers, URLs, or English slash pairs", () => {
+  it("does not false-positive on emails, prices, URLs, or English slash pairs", () => {
+    // `issue #42` is deliberately NOT in this sentence any more: `#42` IS a valid
+    // `#` token now (Task 4 chips it), so the false-positive claim no longer
+    // covers it — the `#` chip test above pins what `#42` does instead, and
+    // `ChatStream.test.tsx`'s `[image #N]` mask is what keeps a MARKER out of the
+    // expansion.
     const input =
-      "Email foo@bar.com about $100 for issue #42 at https://example.com/a/b.ts if missing/malformed or true/false";
+      "Email foo@bar.com about $100 at https://example.com/a/b.ts if missing/malformed or true/false";
     const segments = tokenizeInlineMentions(input);
 
     expect(segments).toEqual([{ kind: "text", text: input }]);

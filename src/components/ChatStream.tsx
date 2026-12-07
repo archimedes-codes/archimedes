@@ -161,9 +161,10 @@ export default function ChatStream() {
     getAttentionFocusRequest,
   );
   /**
-   * (ADR 0031's follow-up) RETIRED with the `#` MCP mention: `#` names nothing
-   * now, so there is no setting to read and no catalog to gate. A later task
-   * re-points `#` at Task cards.
+   * (ADR 0031's follow-up) The `#` MCP mention's SETTING is gone for good: the
+   * glyph's second owner (Task 4) is the Space's cards, which are not a gated
+   * catalog — every card in the active Space is nameable, so there is nothing for
+   * a toggle to switch off.
    */
   // The composer lock (`composerLocked`) moved to `useChatSessionDerivations` /
   // `lib/chatSessionDerivations.composerLockDerivations` (issue #135 §3 final) —
@@ -367,10 +368,9 @@ export default function ChatStream() {
   useWindowDropBackstop();
   useAutoGrowComposer(composerRef, draft);
 
-  // --- The prefix picker (`$` skills / `@` agents — the two Mentions — plus
-  // `?` File completion, ADR 0033, `/` Composer commands, and `#`, which names
-  // NOTHING until a later task re-points it) + the send-path expansion (which
-  // the `?` prefix never enters). ---
+  // --- The prefix picker (`$` skills / `@` agents / `#` Task cards — the three
+  // Mentions — plus `?` File completion, ADR 0033, and `/` Composer commands) +
+  // the send-path expansion (which the `?` prefix never enters). ---
   // ALL of the hooks below live in the UNCONDITIONAL top block (before the
   // `!activeSessionId` early return further down) — placing any of them after
   // the early return would change the hook count across the session/no-session
@@ -390,8 +390,6 @@ export default function ChatStream() {
   // the left pane share ONE skills fetch (same key — the skills row reuses
   // `useSkillCatalog` verbatim).
   const spacePath = useActiveSpaceCwd();
-  // The MCP catalog FETCH is gone with the `#` MCP mention; `#` names nothing.
-  const { skills, agents, files } = useMentionCatalogs(spacePath);
   // The `$`/`#`/`@`/`?`-trigger picker state (the active token (incl. its
   // prefix) + the highlighted row). The three Mention prefixes expand into a
   // block on send; `?` is File completion and expands nothing (ADR 0033).
@@ -408,6 +406,17 @@ export default function ChatStream() {
   // cell is declared here, passed in, and handed back out — the same shape as
   // `draft`/`setDraft`, and still exactly ONE state cell.
   const [picker, setPicker] = useState<MentionPickerState | null>(null);
+
+  // The four catalogs. `tasks` is the `#` Task Mention catalog (Task 4) — the
+  // active Space's cards, read out of the BOARD store — and it is the ONE of the
+  // four that is not fetched on mount: `get_board` WRITES (it seeds a Stage-less
+  // Space's five default columns), so it runs only when a `#` token is OPEN in
+  // THIS Space, which is the user asking for its cards by name. Declared AFTER
+  // the picker cell above for exactly that reason — the flag is a function of it.
+  const { skills, agents, files, tasks } = useMentionCatalogs(
+    spacePath,
+    picker?.prefix === "#",
+  );
   // --- Out-of-Space Directory completion (ADR 0035) -----------------------
   // A `?` token whose remainder begins `/`, `~/` or a Windows drive root is NOT
   // a Space query: the picker switches from the cached Space **Listing** to
@@ -480,6 +489,7 @@ export default function ChatStream() {
       setPicker,
       skills,
       agents,
+      tasks,
       files,
       completion,
     });
@@ -533,6 +543,7 @@ export default function ChatStream() {
     attachmentsRef,
     skills,
     agents,
+    tasks,
     moveOutForSend,
     restoreHeldForSend,
     releaseHeldForSend,

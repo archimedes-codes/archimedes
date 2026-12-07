@@ -112,6 +112,46 @@ export interface SpaceRow {
 }
 
 
+/**
+ * ONE CARD as the composer's `#` **Task Mention** catalog carries it — the six
+ * fields the picker and the `<taskmention>` block need, and NOT a [`TaskRow`].
+ *
+ * WHY A NARROWED ROW rather than the board's `TaskRow` / `TaskCardView`: the
+ * catalog is read out of `useTasks.getState().boardsBySpace[spacePath]`, whose
+ * `TaskRow.tags` is the WIRE shape (comma-JOINED, `""` for no tags) while the
+ * picker filters a TAG LIST and the block interpolates `tags="a, b"`. Splitting
+ * the string is a catalog concern (`hooks/useMentionCatalogs`' `toTaskMentionEntry`)
+ * and doing it once, at the catalog boundary, keeps the join/split pair from
+ * being re-derived at three call sites — and keeps this type from quietly
+ * becoming "TaskRow with one field renamed", which is how a wire type and a view
+ * type drift into each other.
+ *
+ * `body` is nullable exactly as `TaskRow.body` is: a card with no prose has NO
+ * body, and the block's empty element body is the truth (the title is not
+ * echoed into it — `taskPrompt.taskBlock`'s rule, restated for the mention).
+ *
+ * DELIBERATELY NOT A WIRE TYPE: no Rust struct mirrors it and `get_board` never
+ * answers one, so it enters `lib/tauri.ts`'s type-only list without entering
+ * `TAURI_RUNTIME_API`. It is a CLIENT-side shape living beside the wire shapes,
+ * on the `SpaceCheck` / `TaskBadge` precedent (a TS-only type in this file is
+ * already the norm — see `TaskBadge`, `SessionRecency`).
+ */
+export interface TaskMentionEntry {
+  /** The `tsk_<uuid>` key — resolved globally, never the `number` (ADR 0090). */
+  id: string;
+  /** The per-Space, 1-based label: `T12` to a person, `t12` as a mention token. */
+  number: number;
+  title: string;
+  /** The card's tags, SPLIT — `TaskRow.tags`' comma-joined form parsed at the
+   *  catalog boundary. Empty for a card with no tags. */
+  tags: string[];
+  /** The card's current Stage slug — the column a mention names. */
+  stageSlug: string;
+  /** The card's prose, `null` when it has none. */
+  body: string | null;
+}
+
+
 /** The folder-check result (camelCase over IPC). */
 export interface SpaceCheck {
   canonicalPath: string;

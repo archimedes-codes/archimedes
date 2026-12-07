@@ -585,6 +585,7 @@ function renderHookLike(): { result: UseChatPromptDispatchResult } {
       attachmentsRef,
       skills: [],
       agents: [],
+      tasks: [],
       moveOutForSend: () => {},
       restoreHeldForSend: () => {},
       releaseHeldForSend: () => {},

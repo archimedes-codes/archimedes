@@ -16,6 +16,7 @@ import { useQueuedPrompts } from "../store/queuedPrompts";
 import type {
   AgentDefinitionDto,
   SkillInfo,
+  TaskMentionEntry,
 } from "../lib/tauri";
 
 /**
@@ -107,6 +108,11 @@ export interface UseChatPromptDispatchArgs {
   // catalog of THAT moment; ADR 0069 stores the RAW draft for exactly this).
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
+  /** The Space's CARDS, for the `#` Task Mention (Task 4) — the same
+   *  `useMentionCatalogs` catalog the picker renders, passed through so the send
+   *  path expands against the catalog of THAT moment (ADR 0069 stores the RAW
+   *  draft for exactly this reason). */
+  tasks: TaskMentionEntry[];
   // The `useChatAttachments` boundary — RECEIVED, never re-owned.
   moveOutForSend: (targetSessionId: string, sentIds: Set<string>) => void;
   restoreHeldForSend: (
@@ -153,6 +159,7 @@ export function useChatPromptDispatch(
     attachmentsRef,
     skills,
     agents,
+    tasks,
     moveOutForSend,
     restoreHeldForSend,
     releaseHeldForSend,
@@ -208,15 +215,15 @@ export function useChatPromptDispatch(
     // semantically it's safe — expansion maps `""`→`""`, so `!text` is
     // identical to `!rawText`).
     //
-    // THE MASK, and why it is not cosmetic — even though `#` names NOTHING today
-    // (the MCP mention was retired): `[image #3]` IS a syntactically valid `#`
-    // token, and `#` stays in the composer grammar for the Task Mention. A
-    // marker is a `#`-prefixed number sitting in the middle of a draft, so the
-    // moment `#` gains an owner, an un-masked marker is a token the user never
-    // typed. The mask therefore stays load-bearing for a DIFFERENT owner: the
-    // markers are lifted out BEFORE the expansion and put back byte-exact AFTER
-    // it, so expansion sees no `#` token from a marker at all, and the marker
-    // text is stashed rather than re-derived, so the round trip is exact.
+    // THE MASK, and why it is not cosmetic: `[image #3]` IS a syntactically
+    // valid `#` token, and `#` now HAS an owner — the Task Mention (Task 4) — so
+    // an un-masked marker would be a card token the user never typed, expanding
+    // into a `<taskmention>` block for whichever card happens to carry that
+    // number. The markers are lifted out BEFORE the expansion and put back
+    // byte-exact AFTER it, so expansion sees no `#` token from a marker at all,
+    // and the marker text is stashed rather than re-derived, so the round trip is
+    // exact. (The mask was written while `#` named nothing, as protection against
+    // a future owner; that future arrived and the mask is now load-bearing.)
     //
     // THE SENTINEL IS PASTABLE, and that is what the collision guard below is
     // for. `\uE000` is a Private Use Area codepoint: no keyboard produces it —
@@ -250,6 +257,7 @@ export function useChatPromptDispatch(
       const expanded = expandMentions(masked, {
         skills,
         agents,
+        tasks,
       });
       let markIndex = 0;
       // BOUNDED on purpose, and it is not defensive noise: an unbounded

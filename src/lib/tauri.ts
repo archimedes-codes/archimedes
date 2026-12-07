@@ -55,6 +55,12 @@ export type {
   SessionInfo,
   SpaceRow,
   SpaceCheck,
+  // (Task 4) The composer's `#` Task Mention catalog row — a CLIENT-side shape
+  // (no Rust struct mirrors it; `get_board` answers `StageWithTasks`), so it is
+  // TYPE-ONLY like every entry in this list and does not enter
+  // `TAURI_RUNTIME_API`. It sits beside `SpaceCheck`/`TaskBadge` on the
+  // "a TS-only type lives in `types.ts`" precedent.
+  TaskMentionEntry,
   CloseReasonStr,
   // (task07a / finding 4) The compaction trigger vocabulary. TYPE-ONLY — it
   // vanishes at runtime, so `TAURI_RUNTIME_API` does NOT gain it (the

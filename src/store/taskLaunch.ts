@@ -99,21 +99,28 @@ import { advanceWorkflowChainOnSettle, sessionCostFigure } from "./workflowChain
  *    did before this change — losing the user's text to a renamed column is worse
  *    than filing it somewhere visible.
  *
- * ## `mcpServers` is EMPTY here, on purpose
+ * ## The `#` catalog is EMPTY here, on purpose
  *
  * The literal `[image #3]` marker IS a `#` mention token, and the workspace's send
- * path masks it out before expanding precisely because an MCP server named `3`
- * would otherwise get a block appended to a prompt nobody asked for. That mask lives
+ * path masks it out before expanding precisely because a card named `3` would
+ * otherwise get a block appended to a prompt nobody asked for. That mask lives
  * inside `useChatPromptDispatch.sendText`, which this module does not route through;
  * so, exactly as `NewTaskDialog` concluded, the precondition is removed instead of
- * the rule being copied. A launch message carries no image marker and no `#`
- * catalog, so nothing can match.
+ * the rule being copied: a launch message carries no image marker, and `tasks: []`
+ * means no card can match either. (The heading used to say `mcpServers`, which was
+ * the `#` glyph's FIRST owner; the Task Mention inherited the argument, because the
+ * hazard is the marker, not the catalog behind it.)
  */
 
-/** The catalogs a launch expands against. The caller already holds both (the board
- *  surface fetches them for its Mention picker), so this module takes them as an
- *  argument rather than owning a third catalog cache — `lib/` fetches, `store/`
- *  orchestrates, and neither here. */
+/** The catalogs a launch expands against — TWO, and deliberately not three. The
+ *  caller already holds both (the board surface fetches them for its Mention
+ *  picker), so this module takes them as an argument rather than owning a third
+ *  catalog cache — `lib/` fetches, `store/` orchestrates, and neither here.
+ *
+ *  The `#` Task Mention catalog is NOT one of them: a launch expands the
+ *  column's `$skill` token against `skills` and NOTHING else (see the header), so
+ *  a card catalog here would be a field nothing reads — and a field nothing reads
+ *  is a field that goes stale silently. */
 export interface TaskLaunchCatalogs {
   skills: SkillInfo[];
   agents: AgentDefinitionDto[];
@@ -1189,6 +1196,10 @@ async function sendLaunchMessage(
       ? expandMentions(head, {
           skills: catalogs.skills,
           agents: catalogs.agents,
+          // The `#` catalog is EMPTY on the launch path — see the header's
+          // "The `#` catalog is EMPTY here" section: a launch message carries no
+          // image marker and no card can match one.
+          tasks: [],
         })
       : head,
     artifactKeys,
