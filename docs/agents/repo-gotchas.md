@@ -186,7 +186,7 @@ These are properties of the repo, not of any branch:
      `mcp` spawners have no vacuity guard of their own, so only
      `childproc::target_debug_dir_is_where_cargo_actually_builds` stands between a wrong root and a
      silently-green suite.**
-- **A pin that passes on the broken thing is worse than no pin, and three shapes hide it.** Measured
+- **A pin that passes on the broken thing is worse than no pin, and four shapes hide it.** Measured
   live during the extraction: (a) a fixture path asserting `starts_with(pkg_root.parent())` **and**
   `!starts_with(pkg_root.join("target"))` — **both true of the wrong path**, so it printed "verified"
   while ~45 spawners would hit `ENOENT`; assert **equality** against the known-good root instead.
@@ -198,6 +198,120 @@ These are properties of the repo, not of any branch:
   behaviour — so to falsify a source-text lint, hoist a value into a local rather than deleting it
   (a non-compiling mutation never reaches the lint: two attempts died as `E0433`/`E0425` first).
   Aim at least one break at each NEW assert, not only the thing you already know about.
+  **(d) A window delimited by a NEIGHBOUR is set by geography, so its extent AND its verdict are both
+  owned by something the subject does not control** — added 2026-12-07 from the Stage-command card
+  worked instance below, which is (d) measured end to end. The rule it adds to (b): when you scope a
+  source-text scan to a function's own body, **check that the delimiter is the subject's own and not
+  the next item's** — `"\n}\n"` (the subject's closing brace) is; `"\n#[tauri::command]"` (the next
+  command's attribute) is not, and a doc comment sitting between the two makes the over-run *look*
+  like part of the body. `.expect` the delimiter rather than `unwrap_or`, then assert the slice's
+  FIRST LINE and a vacuity floor, so a mis-cut or empty slice cannot pass as a verdict.
+
+  **The fourth shape, measured on the Stage-command card, 2026-12-07.**
+  `commands/tasks/tests/stages.rs::the_relocation_does_not_call_move_task` claimed to prove that
+  `delete_stage`'s relocation never reaches the move verb. Both of its source-text arms were unfailable,
+  and the mutation it existed to catch shipped through the **whole lib suite green** (1382 passed / 0
+  failed). The two needles, measured — the second spelling because `grep -c` exits 1 on zero matches, so
+  a bare run reads as a failed command rather than as the finding:
+
+      grep -c 'db\.move_task(' src-tauri/src/commands/tasks.rs          → 0   (grep exits 1)
+      grep -n 'compact_linked_session' src-tauri/src/commands/tasks.rs  → 3, all ABOVE delete_stage
+
+  So neither needle could sit in ANY window anyone scanned, honest or not, and the window's own extent
+  came from the next `#[tauri::command]` in the file. That is what the fix is: the test was renamed
+  `the_relocation_cannot_return_a_boost_outcome`, both source-text arms deleted, the surviving TYPE
+  claim re-delimited on `"\n}\n"` — the idiom `tests/workflows.rs::the_run_commands_signatures_match_the_db_verbs_they_delegate_to` and this file's
+  `set_stage_position_command_signature_matches_the_db_verb_it_delegates_to` already use, for the same
+  reason (the next command's doc comment sits between the two and is prose about a neighbour) —
+  `.expect`ed so a missing brace panics, with two POSITIVE arms so the slice cannot be empty or
+  another verb's. Re-derived independently here with the slice arithmetic alone (no build, no suite),
+  because a docs task should not spend 150 G of `target/` to check a string scan:
+
+      own-brace delimiter      → 19-line slice, subject-start arm true, 19 > 5 lines, type arm true
+      neighbour-brace end      → same three arms TRUE on a 19-line slice too
+      delimiter matching nothing → Err, which the shipped `.expect` turns into a PANIC
+      one-line slice           → subject-start arm true, vacuity floor FALSE (1 line)
+
+  Read the middle row honestly: **on this subject the neighbour re-anchor reddens nothing at all,
+  because `delete_stage` really is 19 lines and its own brace really is the first `"\n}\n"` in it** —
+  the card's "re-anchoring reddens a positive arm" was measured by planting the fault, and the
+  independent re-derivation is that a neighbour delimiter is undetectable on a subject whose body
+  happens to be shorter than the gap to its neighbour. That is the defect sharpened, not softened: the
+  positive arm only fires when the over-run is long enough to push a line-count or first-line claim off,
+  so the delimiter is the only thing standing between a correct verdict and a lucky one. The card
+  recorded one limit of its own, and it stands: the `lines().count() > 5` floor is **not independently
+  falsifiable on this subject** — no real slice of `delete_stage` comes out that short, so the floor
+  protects against a future mis-cut and proves nothing about today's.
+
+  **The false RED and the false GREEN are one mistake in opposite directions, and both were measured
+  on this card's planning.** A red from an unrelated test for an unrelated reason proves nothing, and
+  two planted mutation shapes reddened one test while neither was about compaction — an ordering
+  `NotFound`, and a clobbered destination. Name the strings so the next reader can recognise the false
+  positive instead of celebrating it. The ordering one is
+  `TasksError::NotFound(format!("no stage {wanted} in this space"))` in
+  `agent/board_error_map.rs`'s `impl From<BoardError> for TasksError`, the `BoardError::MissingStage`
+  arm — **and its spelling is conditional**, which is the trap inside the trap: with no other stage
+  rows to offer you get the bare sentence, with some you get
+  `no stage {wanted} in this space (valid stages: {available})`. Measured here: `grep -rn 'stage doing'
+  src-tauri/ --include=*.rs` → **0 hits**, because the sentence is COMPOSED at runtime from a slug the
+  caller passed, so a grep for the observed error text finds no site and looks like "no such error
+  exists". Re-anchor it on the `format!` above, never on its output. The clobbered-destination shape
+  printed as an assertion diff — `left: "backlog", right: "archive"` — a destination the mutation had
+  overwritten, not a compaction that fired.
+
+  **The mirror hazard, and it is the one that costs a whole green suite:** a mutation planted against a
+  destination that never yields ids proves nothing, because a guard green under a mutation that walked
+  nothing was never tested. `Db::delete_stage` returns a non-empty `relocated` list **only** for an
+  Archive destination — an `if is_archive_slug(destination)` gate around the id `SELECT` in
+  `storage/db/stages.rs` — so the plan's own recipe for planting a per-card `move_task` loop against
+  any other column walked **zero** ids and stayed green for the wrong reason. Measured on this branch:
+  `PROREACH| relocated.len() = 0 dest = done`, test green; with `dest = archive`,
+  `relocated.len() = 2` and the loop body ran. The test that caught the real mutation,
+  `a_relocation_into_a_compact_column_owes_no_compaction`, therefore uses the ARCHIVE as its
+  destination and says so in its own doc comment rather than leaving it to taste. And the suite-wide
+  false GREEN was an empty task id: `Db::move_task` (`storage/db/tasks.rs`) counts
+  `SELECT COUNT(*) FROM tasks WHERE id = ?1`, and when the count is 0 answers
+  `BoardError::MissingTask(task_id)` before touching `on_enter`, so no compaction was ever reached and
+  the **1382-test** suite stayed green. **The reach has to be printed by the mutation itself**, or "the
+  suite is green" is indistinguishable from "the mutation never ran" — the same distinction `AGENTS.md`
+  draws for `TMPDIR` ("a command that checks less than you think still exits 0") and this file draws
+  for a `docs/roadmap/` deletion ("a green suite proves nothing about … a deletion").
+
+  **The wrong-layer observable, which generalises past pins: the observability of an effect is a
+  property of the FIXTURE, not of the assertion.** The compaction frame was believed reachable from a
+  command-layer test and it is not, for a reason no plan anticipated: `WorkerManager::attach`
+  registers a handle but does NOT create the manager's `live` entry — only
+  `SessionManager::establish_worker_session` does — and that path's `start` reply is ~4.9 KB because
+  the one production `StartEnv` construction stamps `host_tool_specs()` on every envelope (ADR 0102),
+  so a frame sent behind it is not acted on by the engine fixture; `detach` races the teardown that
+  clears `live`; and the marker (`fake worker: compact requested`, drained to `supervisor.log` under
+  the `worker-stderr:` prefix) appeared on ONE run in many. **A control that depends on a race is not a
+  control.** So the shipped test RECORDS the frame as an unpinned gap at this layer and narrows its
+  claim to the DB-side fingerprint that is observable and mutation-proven — a per-card `move_task`
+  re-runs the whole storage verb per card, so it moves each card's `updated_at` and rewrites its link
+  rows, while the relocation's bulk `UPDATE` touches neither.
+
+  **The rule that generalises, and it is the two halves together:** before trusting a source-text pin,
+  mutate the thing it names and require the pin itself to redden **for its stated reason** — a false
+  red is a mutation that broke something else — AND show the mutation REACHED the code it claims to
+  break, printing that reach rather than inferring it from a green — a false green is a mutation that
+  walked nothing. Then prefer a behavioural observation whenever the effect is reachable, and when it
+  is not, write the gap into the test's own doc comment instead of shipping a guard that reads like one.
+
+  **One more instance of the same defect, found while writing this entry: a rename's damage is not
+  confined to the sites a grep of the OLD name finds.** `commands/tasks/tests/mod.rs`'s module doc
+  still describes the `stages` subject as holding the guard the card names — the old test's name,
+  quoted in prose rather than as a symbol, which is precisely why no sweep caught it. Measured, two
+  greps of the same tree: `grep -rl the_relocation_does_not_call_move_task docs
+  src-tauri` names `docs/decisions/0114-…`, `docs/features/godfile-decomposition-closeout.md` and
+  `docs/agents/file-size.md` — and **not** `tests/mod.rs`; `grep -n 'relocation never calls'
+  src-tauri/src/commands/tasks/tests/mod.rs` finds it. The stale site renders the old guard's CLAIM in
+  prose rather than its symbol, so a symbol sweep cannot see it, and nothing fails either way — a
+  comment has no compiler. **So a rename needs a prose sweep keyed on the CLAIM as well as on the
+  symbol.** That site is left unfixed on purpose: `docs/agents/repo-gotchas.md`, `docs/decisions/0114-…`,
+  `docs/features/godfile-decomposition-closeout.md`, `docs/agents/file-size.md` and
+  `commands/tasks/tests/mod.rs` are all deliberate follow-ups for the doc-hygiene pass, and touching
+  them here would mix a prose sweep into a measurement record.
 - **`CARGO_TARGET_DIR` pointed at another checkout's `target/` breaks the `fake_worker` fixture and
   the red reads like a regression in your code.** `AGENTS.md` says a second cold Rust build in a
   sibling worktree is not affordable here (`target/` is ~150 G), and that pressure is exactly what
