@@ -1906,4 +1906,46 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
       expect(vi.mocked(sendPrompt).mock.calls[0]![1]).toContain("<taskmention");
     });
+  // THE THIRD PATH THE CAREN GATE BLINDED, and the one `usePromptQueueFlusher`
+  // owns: a queued prompt has NO composer and NO picker at all, so `active` could
+  // never be true for its text. ADR 0069 stores the RAW draft and expands at
+  // send, and the flusher calls the SAME `sendText`, so the send-time load must
+  // reach it too — asserted here because "the fix covers paste and queue" was
+  // claimed on the strength of the paste test alone.
+  it("a QUEUED #tN expands — the flush path has no picker either", async () => {
+    seedLiveSession();
+    // COLD, so the on-demand load is the only thing that can resolve it.
+    useTasks.setState({ boardsBySpace: {} });
+    vi.mocked(getBoard).mockResolvedValue([
+      { stage: mentionStage(), tasks: [mentionCard(12, "Ship it", "")] },
+    ]);
+    // A BUSY session first, then the fall: `useSessionIdleEdge` fires ONLY on a
+    // busy→idle transition ("Seed BOTH at mount, so neither the first render of
+    // an already-idle Session nor a remount is an edge"), so enqueuing into an
+    // already-idle Session never Flushes. An earlier draft of this case did
+    // exactly that and `sendPrompt` was never called — the test was wrong, not
+    // the flush path.
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+    });
+    render(<ChatStream />);
+    await waitForCatalog(listSkills);
+    // Enqueue while busy. NO typing, so no `#` token is ever open.
+    act(() => {
+      useQueuedPrompts.getState().enqueue("s1", {
+        id: "q-hash",
+        text: "queued inspect #t12",
+        attachments: [],
+        state: "queued",
+      });
+    });
+    // The turn settles, which is the edge the flush waits for.
+    act(() => {
+      useSessions.getState().turnCompleted("s1", "end_turn");
+    });
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+    const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
+    expect(sent).toContain("<taskmention");
+    expect(sent).toContain('name="t12"');
+  });
 });
