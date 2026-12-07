@@ -187,6 +187,57 @@ describe("MailSessionSidecar", () => {
     expect(useSessions.getState().activeSpacePath).toBe("/tmp/space");
   });
 
+  // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
+  // NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+  // (Task 1) because it is the only place a child's tool calls are visible at
+  // all. THE MAIL SIDECAR IS THE NEGATIVE CONTROL that proves that opt-out did
+  // not leak here. Do NOT "simplify" this pin into the subagent view's own: it
+  // asserts the collapsed row IS here on purpose. The sidecar calls the grouper
+  // with NO argument, so a default that flipped to opt-out would silently ungroup
+  // this transcript and nothing else in the suite would notice.
+  it("still folds a run of two consecutive tool calls into one collapsed group row", () => {
+    useMailAi.setState({
+      loadMailSessions: vi.fn().mockResolvedValue(undefined),
+      activeMailSessionId: "mail_sess_1",
+    });
+    useSessions.setState({
+      activeSessionId: "space_sess_1",
+      activeSpacePath: "/tmp/space",
+      messages: {
+        mail_sess_1: [
+          { kind: "user", text: "check the thread", at: 100 },
+          {
+            kind: "tool-call",
+            id: "tc-group-1",
+            title: "mail_get_thread",
+            status: "completed",
+            at: 101,
+          },
+          {
+            kind: "tool-call",
+            id: "tc-group-2",
+            title: "mail_get_blob",
+            status: "completed",
+            at: 102,
+          },
+        ],
+      },
+    });
+
+    render(<MailSessionSidecar />);
+
+    // STRUCTURAL first: the group card's OWN root marker, preferred over the
+    // word `Worked`, which is also a plausible verb elsewhere in the app.
+    expect(document.querySelectorAll("[data-working-group-row]").length).toBe(1);
+    // The header's settled verb (`anyPending ? "Working" : "Worked"` — both
+    // members are `completed`).
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // The negative half: a COLLAPSED group mounts zero step toggles (member
+    // cards render only inside `{open && …}`, `useState(false)`). Ungrouped,
+    // each step's header would emit one.
+    expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
+  });
+
   it("submits composer prompt on Enter (and Send click) without mutating Spaces active session", () => {
     const loadMailSessions = vi.fn().mockResolvedValue(undefined);
     const sendMailPrompt = vi.fn().mockResolvedValue(undefined);

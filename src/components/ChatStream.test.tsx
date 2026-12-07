@@ -2509,3 +2509,57 @@ describe("ChatStream — the empty-state film beside a non-empty prompt queue", 
     expect(screen.getByTestId("queue-rows")).toBeTruthy();
   });
 });
+
+// THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
+// NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+// (Task 1) because it is the only place a child's tool calls are visible at all,
+// and a collapsed `Worked` row would put them one click away there and nowhere
+// else. THIS FILE IS THE NEGATIVE CONTROL that proves that opt-out did not leak
+// into the main chat. Do NOT "simplify" this pin into the subagent view's own:
+// it asserts the collapsed row IS here on purpose. Every pre-existing grouping
+// assertion in the suite BYPASSES the grouper (the group-card and `MessageList`
+// tests hand-build `RenderUnit` literals; this file had no group assertion at
+// all), so nothing else would go red if the default flipped to opt-out.
+describe("ChatStream — the transcript still collapses consecutive tool calls", () => {
+  it("folds a run of two consecutive tool calls into one collapsed group row", () => {
+    seedLiveSession();
+    // DISTINCT `toolCallId`s per frame: the reducer keys a tool-call message by
+    // `id`, so two frames sharing one would collapse into a single message and
+    // the run would never reach the ≥2 threshold — a pass for the wrong reason.
+    useSessions.getState().addUserMessage("s1", "hi");
+    useSessions.getState().applySessionUpdate("s1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-group-1",
+      title: "bash",
+      status: "completed",
+    });
+    useSessions.getState().applySessionUpdate("s1", {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-group-2",
+      title: "read",
+      status: "completed",
+    });
+
+    // No `await`: `setup.tsx` wraps `Virtuoso` in a `VirtuosoMockContext.Provider`
+    // with `viewportHeight: 800`, so the rows render synchronously in jsdom —
+    // the same reason this file's other transcript tests assert straight after
+    // `render`.
+    const { container } = render(<ChatStream />);
+
+    // STRUCTURAL first: the group card's OWN root marker. Preferred over the
+    // word `Worked`, which is also a plausible verb elsewhere in the app.
+    expect(container.querySelectorAll("[data-working-group-row]").length).toBe(1);
+    // The header's settled verb (`WorkingGroupCard`: `anyPending ? "Working" :
+    // "Worked"` — both members are `completed`, so `Worked`).
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // The negative half, and the reason this pin is a real signal rather than a
+    // coincidence: `WorkingGroupCard` mounts its member `ToolCallCard`s only
+    // inside `{open && …}` and starts `useState(false)`, so a COLLAPSED group
+    // renders zero step toggles. Ungrouped, each `ToolCallCardHeader` would emit
+    // one — two of them.
+    expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
+    // Exactly TWO rows: the user message and the one group row. Three would mean
+    // the run came apart — the group row gone and each step its own row.
+    expect(container.querySelectorAll('[data-testid="message-row"]')).toHaveLength(2);
+  });
+});

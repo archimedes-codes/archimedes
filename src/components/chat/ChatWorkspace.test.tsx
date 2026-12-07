@@ -956,3 +956,58 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     ]);
   });
 });
+
+// THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
+// NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+// (Task 1) because it is the only place a child's tool calls are visible at all.
+// CHAT MODE IS THE NEGATIVE CONTROL that proves that opt-out did not leak here.
+// Do NOT "simplify" this pin into the subagent view's own: it asserts the
+// collapsed row IS here on purpose. Chat mode is one of the five consumers that
+// call the grouper with NO argument, so a default that flipped to opt-out would
+// silently ungroup this transcript and nothing else in the suite would notice.
+describe("ChatWorkspace — the transcript still collapses consecutive tool calls", () => {
+  it("folds two consecutive tool calls in the live slice into one collapsed group row", async () => {
+    seedResumed("chat_1", [{ kind: "user", text: "read two files", at: 100 }]);
+    // The run lives in the LIVE slice, which is where a real Chat turn's tool
+    // calls land — `mergeChatTranscript` splices it after the resumed page.
+    useSessions.setState({
+      messages: {
+        chat_1: [
+          {
+            kind: "tool-call",
+            id: "tc-chat-1",
+            title: "bash",
+            status: "completed",
+            at: 101,
+          },
+          {
+            kind: "tool-call",
+            id: "tc-chat-2",
+            title: "read",
+            status: "completed",
+            at: 102,
+          },
+        ],
+      },
+    });
+
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    // STRUCTURAL first: the group card's OWN root marker, preferred over the
+    // word `Worked`, which is also a plausible verb elsewhere in the app. The
+    // marker is read off `document`, not off the transcript box, because this
+    // surface's rows are virtualized and a `within()` query would be scoped to
+    // whatever slice Virtuoso mounted.
+    expect(
+      document.querySelectorAll("[data-working-group-row]").length,
+    ).toBe(1);
+    // The header's settled verb (`anyPending ? "Working" : "Worked"` — both
+    // members are `completed`).
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // The negative half: a COLLAPSED group mounts zero step toggles (member
+    // cards render only inside `{open && …}`, `useState(false)`). Ungrouped,
+    // each step's header would emit one.
+    expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
+  });
+});

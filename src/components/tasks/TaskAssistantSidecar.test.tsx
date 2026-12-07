@@ -118,6 +118,56 @@ describe("TaskAssistantSidecar", () => {
     );
   });
 
+  // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
+  // NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+  // (Task 1) because it is the only place a child's tool calls are visible at
+  // all. THE TASK SIDECAR IS THE NEGATIVE CONTROL that proves that opt-out did
+  // not leak here. Do NOT "simplify" this pin into the subagent view's own: it
+  // asserts the collapsed row IS here on purpose. The sidecar calls the grouper
+  // with NO argument, so a default that flipped to opt-out would silently ungroup
+  // this transcript and nothing else in the suite would notice.
+  it("still folds a run of two consecutive tool calls into one collapsed group row", () => {
+    useTaskAssistant.setState({
+      sidecarOpen: true,
+      loadSessions: vi.fn().mockResolvedValue(undefined),
+      activeSessionBySpace: { "/repo": "ta_1" },
+    });
+    useSessions.setState({
+      messages: {
+        ta_1: [
+          { kind: "user", text: "what changed in the board?", at: 1000 },
+          {
+            kind: "tool-call",
+            id: "tc-group-1",
+            title: "list_board",
+            status: "completed",
+            at: 1001,
+          },
+          {
+            kind: "tool-call",
+            id: "tc-group-2",
+            title: "get_task",
+            status: "completed",
+            at: 1002,
+          },
+        ],
+      },
+    });
+
+    render(<TaskAssistantSidecar spacePath="/repo" />);
+
+    // STRUCTURAL first: the group card's OWN root marker, preferred over the
+    // word `Worked`, which is also a plausible verb elsewhere in the app.
+    expect(document.querySelectorAll("[data-working-group-row]").length).toBe(1);
+    // The header's settled verb (`anyPending ? "Working" : "Worked"` — both
+    // members are `completed`).
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // The negative half: a COLLAPSED group mounts zero step toggles (member
+    // cards render only inside `{open && …}`, `useState(false)`). Ungrouped,
+    // each step's header would emit one.
+    expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
+  });
+
   it("toggles TaskAssistantSidecar from TasksBoard header button and ⌘J / Ctrl+J", () => {
     const loadSessions = vi.fn().mockResolvedValue(undefined);
     useSessions.setState({ activeSpacePath: "/repo" });

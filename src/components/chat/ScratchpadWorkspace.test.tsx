@@ -261,4 +261,50 @@ describe("ScratchpadWorkspace", () => {
       readSpy.mockRestore();
     }
   });
+
+  // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
+  // NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+  // (Task 1) because it is the only place a child's tool calls are visible at
+  // all. THE SCRATCHPAD IS THE NEGATIVE CONTROL that proves that opt-out did not
+  // leak here. Do NOT "simplify" this pin into the subagent view's own: it
+  // asserts the collapsed row IS here on purpose. The Scratchpad calls the
+  // grouper with NO argument, so a default that flipped to opt-out would
+  // silently ungroup this transcript and nothing else in the suite would notice.
+  it("still folds a run of two consecutive tool calls into one collapsed group row", () => {
+    useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
+    useSessions.setState({
+      messages: {
+        "sp-1": [
+          { kind: "user", text: "prototype it", at: 1 },
+          {
+            kind: "tool-call",
+            id: "tc-group-1",
+            title: "bash",
+            status: "completed",
+            at: 2,
+          },
+          {
+            kind: "tool-call",
+            id: "tc-group-2",
+            title: "read",
+            status: "completed",
+            at: 3,
+          },
+        ],
+      },
+    });
+
+    render(<ScratchpadWorkspace />);
+
+    // STRUCTURAL first: the group card's OWN root marker, preferred over the
+    // word `Worked`, which is also a plausible verb elsewhere in the app.
+    expect(document.querySelectorAll("[data-working-group-row]").length).toBe(1);
+    // The header's settled verb (`anyPending ? "Working" : "Worked"` — both
+    // members are `completed`).
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // The negative half: a COLLAPSED group mounts zero step toggles (member
+    // cards render only inside `{open && …}`, `useState(false)`). Ungrouped,
+    // each step's header would emit one.
+    expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
+  });
 });
