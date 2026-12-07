@@ -546,13 +546,36 @@ async fn moving_out_of_the_archive_reports_archived_false_on_the_command() {
 /// (door 2) `delete_stage` relocating a column's cards INTO the Archive cascades for
 /// ALL of them, and the relocation is still the bulk `UPDATE` storage writes.
 ///
-/// The shape half of that claim — one `UPDATE`, no per-card `move_task`, the command
-/// still answering `()` — is owned by
-/// [`super::stages::the_relocation_does_not_call_move_task`], un-edited by this task.
+/// Each half of that shape claim now has its own owner in `commands/tasks/tests/stages.rs`,
+/// and NEITHER owns the compaction not being owed. (Both are cited by path rather than as
+/// intra-doc links, on purpose and by measurement: `tests` is a private module, so a
+/// rustdoc link into it does not resolve in the default `cargo doc` run — it surfaces only
+/// as an informational "resolves only because you passed `--document-private-items`" note —
+/// and the crate's own convention for a cross-file TEST citation is the `file.rs::symbol`
+/// backtick path, not `[...]`. The two tests' own doc comments link each other with
+/// `[...]` because they are siblings in ONE module, where the link does resolve.)
+/// `the_relocation_cannot_return_a_boost_outcome` pins the TYPE only — this command answers
+/// `Result<(), TasksError>`, so no `MoveTaskOutcome` exists for a boost note to ride out on
+/// — re-delimited on its own closing brace so the slice is `delete_stage`'s body and not a
+/// neighbour's window.
+/// `a_relocation_into_a_compact_column_owes_no_compaction` is the behavioural one, and it
+/// pins the never-per-card-move HALF of the shape as a DATABASE FINGERPRINT: a per-card
+/// `move_task` re-runs the whole storage verb per card, so it STAMPS each card's
+/// `updated_at` — `storage/db/tasks.rs::move_task`'s single `UPDATE tasks SET stage_slug,
+/// updated_at` is the ONE thing that verb writes, and `task_sessions`'s ONE statement is
+/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE` (its `session_id`
+/// `ON DELETE CASCADE` can drop a row when a Session is deleted — a path
+/// `commands/tasks.rs` never takes) — where the bulk
+/// `UPDATE` deliberately does not. That test records —
+/// with its measurements — that the compaction FRAME itself is an UNPINNED GAP at this
+/// layer, so no test here proves a compaction is never FIRED, and neither half may be read
+/// as the other.
 /// What this test owns is the EFFECT, and it runs [`delete_stage_inner`] — the command's
 /// own core — rather than the two calls by hand, because the composition IS the thing
 /// that can go wrong here: a core that answered `Ok(())` after dropping the relocated ids
-/// would keep every storage test and both pins green while archiving nothing.
+/// would keep every storage test and both of the tests named above green while archiving
+/// nothing. Catching THAT is this test's own job, not theirs: both named tests pass on a
+/// core that archives nothing, because neither one asserts a Session got flagged.
 #[tokio::test]
 async fn delete_stage_relocating_into_the_archive_flags_the_moved_cards_sessions() {
     let dir = crate::test_support::ScratchDir::in_env_temp("cmd-archive-delstage-", "db");

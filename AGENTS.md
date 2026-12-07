@@ -401,11 +401,14 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   integration tests that lint source text by path, and `Path::is_file()` not
   appending `EXE_SUFFIX` where `CreateProcessW` does. All three, with the
   detection commands, are in `docs/agents/repo-gotchas.md`.
-- **A pin that passes on the broken thing is worse than no pin**, and three
+- **A pin that passes on the broken thing is worse than no pin**, and four
   shapes hide it — assert *equality* against a known-good root, scope a
-  source-text scan to the function's own body, and remember that only a mutation
+  source-text scan to the function's own body, remember that only a mutation
   that **still compiles** and changes what something **returns** tests
-  behaviour. Worked examples in `docs/agents/repo-gotchas.md`.
+  behaviour, and check that a scan's delimiter is the **subject's own** closing
+  brace rather than the next item's — a window a neighbour delimits is set by
+  geography, so both its extent and its verdict are owned by something the
+  subject does not control. Worked examples in `docs/agents/repo-gotchas.md`.
 - **Do not `git add -f` a file under `docs/roadmap/` — `cp` it into the sibling
   worktree instead.** The directory is gitignored and plan families are working
   memory, but an ignored, untracked file **does not exist in another worktree**,

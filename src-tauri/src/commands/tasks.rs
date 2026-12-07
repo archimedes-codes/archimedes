@@ -1279,9 +1279,27 @@ pub async fn reorder_stages(
 /// documenting — so the ids are consumed here rather than mapped away.
 ///
 /// The cascade is NOT a per-card `move_task` and cannot become one: it flags and closes,
-/// it never reads an `on_enter`, so the five-compactions bug stays impossible. That is
-/// what `the_relocation_does_not_call_move_task` guards, and it stays green because the
-/// cascade reaches the cards through `Db::task_sessions`, not through the move verb.
+/// it never reads an `on_enter`. That reasoning rests on the SHAPE, not on a test — the
+/// cascade reaches the cards through `Db::task_sessions`, not through the move verb — and
+/// the shape has two guards, neither of which establishes it on its own.
+/// `the_relocation_cannot_return_a_boost_outcome` pins that this command answers
+/// `Result<(), TasksError>`, so a `MoveTaskOutcome` (and the boost note it carries) is
+/// UNREPRESENTABLE on the signature.
+/// `a_relocation_into_a_compact_column_owes_no_compaction` is the behavioural one, and
+/// what it pins is the DB FINGERPRINT of the shape: a per-card `move_task` re-runs the
+/// whole storage verb per card and so STAMPS each card's `updated_at`
+/// (`storage/db/tasks.rs::move_task`'s single `UPDATE tasks SET stage_slug, updated_at`
+/// is the ONE thing that verb writes; `task_sessions`'s ONE statement is
+/// `storage/db/board.rs::link_session`'s `INSERT OR IGNORE`, and its `session_id`
+/// `ON DELETE CASCADE` can drop a row when a Session is deleted — a path
+/// `commands/tasks.rs` never takes), while the bulk `UPDATE` a
+/// delete is deliberately does not — under the planted per-card loop that test reddens on
+/// `updated_at` and only there. It RECORDS, with its measurements, that the compaction
+/// frame itself is an UNPINNED GAP at this layer (nothing a command-layer test can build
+/// makes a Worker both live and past its `start` read), so no test in this repo proves the
+/// compaction is never FIRED — not even the storage twin whose `task_sessions(card).len()`
+/// reads link rows and so cannot see a compaction that wrote none — and no test here proves
+/// more than that nothing would have owed one.
 #[tauri::command]
 pub async fn delete_stage(
     state: State<'_, Arc<Db>>,
@@ -1311,8 +1329,18 @@ pub async fn delete_stage(
 ///
 /// The CASCADE is what makes this worth a core rather than a bare delegation: an
 /// implementation that answered `Ok(())` and dropped `relocated` on the floor would keep
-/// every storage test green, keep `the_relocation_does_not_call_move_task` green, and
-/// archive nothing.
+/// every storage test green and archive nothing.
+/// Do NOT cite the two guards in `commands/tasks/tests/stages.rs` as the reason that
+/// mutation is caught — that claim was measured FALSE, in the direction that matters, and
+/// it is why this sentence no longer names them. `the_relocation_cannot_return_a_boost_outcome`
+/// is green under it (the signature never changes), and
+/// `a_relocation_into_a_compact_column_owes_no_compaction` is green under it too, because
+/// that test drives the very core this one is: with nothing to cascade it asserts nothing
+/// about the cascade, so it passes vacuously on a core that archives nothing. What catches
+/// the dropped `relocated` is the archive cascade test itself,
+/// `tests/archive.rs::delete_stage_relocating_into_the_archive_flags_the_moved_cards_sessions`.
+/// A guard that is green under the mutation it names is worse than no guard, so the
+/// ownership here is named test by test rather than summed up as "the guards".
 pub(crate) async fn delete_stage_inner(
     db: &Arc<Db>,
     sm: &Arc<SessionManager>,
