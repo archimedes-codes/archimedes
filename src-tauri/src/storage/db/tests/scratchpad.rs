@@ -91,8 +91,6 @@ fn list_is_scoped_to_the_space_and_newest_first() {
         .expect("record session");
     // The plain coding session in the SAME Space must stay out of the list — the
     // marker table is what makes a session a Scratchpad, not the `cwd`.
-    // The plain coding session in the SAME Space must stay out of the list — the
-    // marker table is what makes a session a Scratchpad, not the `cwd`.
     db.record_scratchpad_session("s_old", &space)
         .expect("record");
     db.record_scratchpad_session("s_mid", &space)
@@ -101,6 +99,39 @@ fn list_is_scoped_to_the_space_and_newest_first() {
         .expect("record");
     db.record_scratchpad_session("s_other_space", "/tmp")
         .expect("record");
+
+    // THE STAMPS BELOW ARE THE FIX, AND THEY ARE THE TEST'S ONLY CLAIM ABOUT
+    // ORDER. `record_scratchpad_session` writes `created_at` from `now_ms()`, a
+    // wall-clock MILLISECOND stamp, so three inserts in a row tie ONLY if all
+    // three happen to land inside the same millisecond. That is a property of
+    // the machine, not of the query: on an idle box they tie and the
+    // `session_id` tie-break answers; under load they span two milliseconds and
+    // `created_at DESC` outranks the tie-break. Asserting a fixed order on top
+    // of a shared-millisecond assumption was asserting on the scheduler.
+    //
+    // So the test writes the stamps ITSELF and the ordering claim no longer
+    // depends on the clock. The three stamps are DISTINCT and deliberately in
+    // the OPPOSITE order to the inserts — `s_old` newest, `s_new` oldest — so
+    // "newest first" has exactly one answer, and it is NOT the insert order and
+    // NOT the tie-break's answer either.
+    //
+    // The write goes through the shared connection, the idiom
+    // `tests/sessions.rs::list_sessions_ties_break_on_id_desc` already uses to
+    // make a timestamp deterministic (`UPDATE … SET created_at = ?` through
+    // `db.conn`), not through a new raw `Connection` or a new `support` fixture.
+    // The table has no trigger and no `DEFAULT` on `created_at`, so this is the
+    // whole of what the query can see.
+    let stamps = [("s_old", 3_000_i64), ("s_mid", 2_000), ("s_new", 1_000)];
+    for (id, created_at) in stamps {
+        db.conn
+            .lock()
+            .expect("db mutex poisoned")
+            .execute(
+                "UPDATE scratchpad_sessions SET created_at = ?1 WHERE session_id = ?2",
+                rusqlite::params![created_at, id],
+            )
+            .expect("stamp created_at");
+    }
 
     let ids = db.list_scratchpad_sessions(&space).expect("list");
     assert_eq!(
@@ -112,23 +143,28 @@ fn list_is_scoped_to_the_space_and_newest_first() {
         !ids.iter().any(|id| id == "s_other_space"),
         "a marker in ANOTHER Space is absent from this Space's list: {ids:?}"
     );
-    // The list is `created_at DESC`, tie-broken by `session_id` ASC — so at one
-    // shared millisecond it is `s_mid, s_new, s_old`, NOT the insert order. That
-    // order is the cap's eviction order and the re-attach's pick, so it is
-    // asserted exactly rather than left to a `contains`.
+    // `ORDER BY created_at DESC, session_id` with the stamps above gives
+    // `s_old, s_mid, s_new` — the exact REVERSE of the insert order, and the
+    // `session_id` tie-break CANNOT produce it (`s_mid, s_new, s_old` on a tie,
+    // which is what a shared millisecond would have answered). That is the
+    // point of stamping: the assertion pins the ORDER BY and is satisfied by no
+    // other ordering, so it is asserted exactly rather than left to a
+    // `contains`. This order is the cap's eviction order and the re-attach's
+    // pick, so it has to be the right one.
     assert_eq!(
         ids,
         vec![
+            "s_old".to_string(),
             "s_mid".to_string(),
-            "s_new".to_string(),
-            "s_old".to_string()
+            "s_new".to_string()
         ],
-        "newest first, and NOT insert order: the three inserts land in one \
-         millisecond, so `created_at` ties and the `session_id` tie-break decides \
-         — the true DESCENDING order, which is what `ORDER BY created_at DESC, \
-         session_id DESC` would NOT have given (SQLite ignores a tie-break `DESC` \
-         behind a `DESC` term and falls back to ROWID order: \
-         `s_old, s_new, s_mid`)"
+        "newest first, and NOT insert order: the stamps put `s_old` newest and \
+         `s_new` oldest, so `ORDER BY created_at DESC` alone answers \
+         `s_old, s_mid, s_new` — the reverse of the insert order, and NOT the \
+         `session_id` tie-break's answer, which on a tie is `s_mid, s_new, \
+         s_old`. The tie-break is a DECIDER between equal stamps, never a \
+         re-ordering of unequal ones, so this holds whichever way the three \
+         real inserts land in the wall clock"
     );
     assert!(
         db.list_scratchpad_sessions("/tmp/definitely-not-a-space")
