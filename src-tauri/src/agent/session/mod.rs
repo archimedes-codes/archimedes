@@ -1828,7 +1828,14 @@ impl SessionManager {
             // no private directory — it runs IN a real Space, so excluding by `cwd`
             // there would hide the user's own work.
             let mut filters = vec![TenantFilter {
-                session_ids: db.hidden_space_session_ids().unwrap_or_default(),
+                // THE MARKER READ PROPAGATES (#155 Task 4). `?` here costs NO
+                // signature change: the closure's error type is already fixed by
+                // the `Ok::<_, crate::storage::DbError>(rows)` at the end of it,
+                // and `hidden_space_session_ids` returns `DbError`. What it does
+                // change is the DIRECTION of a failure — an empty set read as "this
+                // Space hides nobody", so every Scratchpad / Task Assistant Session
+                // rendered in the sidebar.
+                session_ids: db.hidden_space_session_ids()?,
                 cwd_keys: None,
             }];
             if let Some(mail) = mail_service {
@@ -1837,13 +1844,30 @@ impl SessionManager {
                 // takes. A `None` — the workspace does not resolve on disk — means "no
                 // Mail Session was ever started here", and the filter excludes nobody.
                 filters.push(TenantFilter {
-                    session_ids: mail.mail_sidecar_session_ids().unwrap_or_default(),
+                    // `MailError` has NO conversion to or from `DbError` in either
+                    // direction, so the mapping is spelled here rather than left to
+                    // `?`: `DbError::Io` is `#[from] std::io::Error`
+                    // (`storage/db/errors.rs:12`), `std::io::Error::other(String)` is
+                    // the constructor `errors.rs:21` already uses, and a fourth
+                    // `DbError` variant is ruled out by `storage/db/advise.rs:490` —
+                    // "`DbError` STAYS three-variant, so no `From<DbError>` may be
+                    // added to it". The message names the read that failed, because
+                    // after the flatten at the end of this call the variant is all a
+                    // caller ever sees.
+                    session_ids: mail.mail_sidecar_session_ids().map_err(|e| {
+                        crate::storage::DbError::Io(std::io::Error::other(format!(
+                            "read mail sidecar session ids: {e}"
+                        )))
+                    })?,
                     cwd_keys: mail.mail_workspace_cwd_key_list(),
                 });
             }
             if let Some(app_data) = chat_app_data.as_deref() {
                 filters.push(TenantFilter {
-                    session_ids: db.chat_session_ids().unwrap_or_default(),
+                    // The same rule as the two reads above: a refused Chat marker
+                    // read fails the list read instead of contributing an empty set
+                    // that would put every Chat Session in the sidebar.
+                    session_ids: db.chat_session_ids()?,
                     cwd_keys: chat_workspace::chat_workspace_cwd_keys(app_data),
                 });
             }
