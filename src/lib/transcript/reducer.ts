@@ -394,6 +394,159 @@ export function applySessionUpdate(
 }
 
 /**
+ * Batch form of `applySessionUpdate`: applies a frame's worth of updates for a
+ * single session using at most one shallow array copy and one row clone per
+ * modified message instead of cloning the full array on every streamed chunk.
+ * Returns the exact input `messages` reference when nothing changed.
+ */
+export function applySessionUpdateBatch(
+  messages: Message[],
+  updates: readonly AcpSessionUpdate[],
+  at: number,
+): Message[] {
+  if (updates.length === 0) return messages;
+  let next: Message[] | null = null;
+  let ownedRows: Set<Message> | null = null;
+
+  const ensureMutable = (): Message[] => {
+    if (next === null) next = [...messages];
+    return next;
+  };
+
+  const appendInPlace = (
+    messageId: string,
+    kind: "agent-text" | "agent-thought",
+    text: string,
+  ): void => {
+    const arr = next ?? messages;
+    let idx = -1;
+    let hit: Extract<Message, { kind: typeof kind }> | undefined;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const row = arr[i];
+      if (row.kind === kind) {
+        if (row.messageId === messageId) {
+          idx = i;
+          hit = row;
+        }
+        break;
+      }
+      if (messageId === "default" || row.kind !== "user") break;
+    }
+    const target = ensureMutable();
+    if (idx === -1 || !hit) {
+      const created: Message = { kind, messageId, text, at };
+      (ownedRows ??= new Set()).add(created);
+      target.push(created);
+      return;
+    }
+    if (ownedRows?.has(hit)) {
+      hit.text += text;
+    } else {
+      const merged: Message = { ...hit, text: hit.text + text };
+      (ownedRows ??= new Set()).add(merged);
+      target[idx] = merged;
+    }
+  };
+
+  for (const update of updates) {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk": {
+        const content = update.content;
+        if (!content || content.type !== "text" || typeof content.text !== "string") {
+          break;
+        }
+        if (content.text === "") break;
+        appendInPlace(update.messageId ?? "default", "agent-text", content.text);
+        break;
+      }
+
+      case "agent_thought_chunk": {
+        const content = update.content;
+        if (!content || content.type !== "text" || typeof content.text !== "string") {
+          break;
+        }
+        if (content.text === "") break;
+        appendInPlace(update.messageId ?? "default", "agent-thought", content.text);
+        break;
+      }
+
+      case "message_retracted": {
+        const arr: Message[] = next ?? messages;
+        const kept: Message[] = arr.filter(
+          (m) =>
+            (m.kind !== "agent-text" && m.kind !== "agent-thought") ||
+            m.messageId !== update.messageId,
+        );
+        if (kept.length !== arr.length) {
+          next = kept;
+        }
+        break;
+      }
+
+      case "tool_call": {
+        const diffs = extractDiffs(update.content);
+        const msg: Message = {
+          kind: "tool-call",
+          id: update.toolCallId,
+          title: update.title ?? update.toolCallId,
+          status: mapStatus(update.status),
+          diff: diffs[0],
+          rawInput: update.rawInput,
+          rawOutput: update.rawOutput,
+          at,
+        };
+        const target = ensureMutable();
+        target.push(msg, ...diffMessages(diffs, at));
+        break;
+      }
+
+      case "tool_call_update": {
+        const diffs = extractDiffs(update.content);
+        const arr = next ?? messages;
+        const index = arr.findIndex(
+          (m) => m.kind === "tool-call" && m.id === update.toolCallId,
+        );
+        if (index === -1) {
+          const msg: Message = {
+            kind: "tool-call",
+            id: update.toolCallId,
+            title: update.title ?? update.toolCallId,
+            status: mapStatus(update.status),
+            diff: diffs[0],
+            rawInput: update.rawInput,
+            rawOutput: update.rawOutput,
+            at,
+          };
+          const target = ensureMutable();
+          target.push(msg, ...diffMessages(diffs, at));
+          break;
+        }
+        const prev = arr[index];
+        if (prev.kind !== "tool-call") break;
+        const updated: Message = {
+          ...prev,
+          title: update.title ?? prev.title,
+          status: update.status ? mapStatus(update.status) : prev.status,
+          diff: diffs[0] ?? prev.diff,
+          rawInput: update.rawInput ?? prev.rawInput,
+          rawOutput: update.rawOutput ?? prev.rawOutput,
+        };
+        const target = ensureMutable();
+        target[index] = updated;
+        const extras = diffMessages(diffs, at);
+        if (extras.length > 0) target.push(...extras);
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  return next ?? messages;
+}
+
+/**
  * Session-closed cleanup: mark every still-pending tool call failed so the
  * transcript doesn't show a spinner forever.
  */

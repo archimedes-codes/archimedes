@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applySessionUpdate,
+  applySessionUpdateBatch,
   dispositionFromRows,
   extractDiffs,
   finalizeSessionMessages,
@@ -720,6 +721,53 @@ is the failure an engine-side swap of the emission order would ship",
       expect(
         dispositionFromRows([truncateRow({ id: 9 }), olderThanTheNoticeButLast]),
       ).toBeUndefined();
+    });
+  });
+
+  describe("applySessionUpdateBatch", () => {
+    it("returns the exact same reference when the batch is empty or all no-ops", () => {
+      const initial: Message[] = [{ kind: "user", text: "hi", at: 100 }];
+      expect(applySessionUpdateBatch(initial, [], 200)).toBe(initial);
+      const noOps: AcpSessionUpdate[] = [
+        { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "" } },
+        { sessionUpdate: "message_retracted", messageId: "missing" },
+        { sessionUpdate: "context_usage_update", usedTokens: 10, windowTokens: 100 },
+      ];
+      expect(applySessionUpdateBatch(initial, noOps, 200)).toBe(initial);
+    });
+
+    it("produces the exact same result as folding applySessionUpdate without mutating input", () => {
+      const initial: Message[] = [
+        { kind: "user", text: "hello", at: 100 },
+        { kind: "agent-text", messageId: "m1", text: "Start ", at: 101 },
+        { kind: "user", text: "queued", at: 102 },
+      ];
+      const snapshot = structuredClone(initial);
+      const updates: AcpSessionUpdate[] = [
+        { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "mid " } },
+        { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "end" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "think " } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "t1", content: { type: "text", text: "more" } },
+        { sessionUpdate: "tool_call", toolCallId: "tc1", title: "Read", status: "in_progress" },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc1",
+          status: "completed",
+          content: [{ type: "diff", path: "a.ts", oldText: "1", newText: "2" }],
+        },
+        { sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "a" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "b" } },
+        { sessionUpdate: "message_retracted", messageId: "t1" },
+      ];
+
+      const batched = applySessionUpdateBatch(initial, updates, 500);
+      const folded = updates.reduce(
+        (acc, u) => applySessionUpdate(acc, u, 500),
+        initial,
+      );
+
+      expect(batched).toEqual(folded);
+      expect(initial).toEqual(snapshot);
     });
   });
 });

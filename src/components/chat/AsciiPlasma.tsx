@@ -4,6 +4,7 @@ import { cn } from "../lib/utils";
 
 const FRAME_INTERVAL_MS = 1000 / 24;
 const STATIC_TIME_SEC = 4.2;
+const COLOR_BUCKETS = 16;
 
 // Unicode Braille (U+2800..U+28FF): 2 columns × 4 rows of sub-dots per cell.
 const BRAILLE_BITS: ReadonlyArray<readonly [number, number, number]> = [
@@ -68,6 +69,14 @@ export default function AsciiPlasma({
     let width = size;
     let height = size;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let cachedFont = "14px monospace";
+
+    const fontSize = 14;
+    const cellH = fontSize * 0.86;
+    const cellW = fontSize * 0.56;
+    const bucketGlyphs: string[][] = Array.from({ length: COLOR_BUCKETS }, () => []);
+    const bucketXs: number[][] = Array.from({ length: COLOR_BUCKETS }, () => []);
+    const bucketYs: number[][] = Array.from({ length: COLOR_BUCKETS }, () => []);
 
     const syncSize = () => {
       const rect = wrapper.getBoundingClientRect();
@@ -78,52 +87,46 @@ export default function AsciiPlasma({
       canvas.style.height = `${height}px`;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
+      const family =
+        typeof getComputedStyle === "function"
+          ? getComputedStyle(canvas).fontFamily.trim() || "monospace"
+          : "monospace";
+      cachedFont = `${fontSize}px ${family}`;
     };
 
     const draw = (t: number) => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      const fontSize = 14;
-      const cellH = fontSize * 0.86;
-      const cellW = fontSize * 0.56;
       const cols = Math.ceil(width / cellW);
       const rows = Math.ceil(height / cellH);
       const scale = Math.min(width, height) * 0.5 || 1;
       const halfW = width / 2;
       const halfH = height / 2;
 
-      const family =
-        typeof getComputedStyle === "function"
-          ? getComputedStyle(canvas).fontFamily.trim() || "monospace"
-          : "monospace";
-      ctx.font = `${fontSize}px ${family}`;
+      ctx.font = cachedFont;
       ctx.textBaseline = "top";
 
       const hueDrift = Math.sin(t * 0.25) * 28;
       const cxOffset = 0.45 * Math.sin(t * 0.45);
       const cyOffset = 0.45 * Math.cos(t * 0.35);
 
-      const samplePlasma = (nx: number, ny: number): number => {
-        const v1 = Math.sin(nx * 2.4 + t * 0.85);
-        const v2 = Math.sin(ny * 2.2 - t * 0.65);
-        const v3 = Math.sin((nx + ny) * 1.8 + t * 0.5);
-        const v4 = Math.sin(
-          Math.hypot(nx + cxOffset, ny + cyOffset) * 3.2 - t * 1.0,
-        );
-        // Stretch contrast so valleys drop cleanly to empty space (0 dots) and
-        // peaks swell into dense glowing braille clusters.
-        const raw = (v1 + v2 + v3 + v4) * 0.25; // [-1, 1]
-        const stretched = Math.max(0, Math.min(1, (raw + 0.55) / 1.15));
-        return stretched * stretched * (3 - 2 * stretched);
-      };
+      for (let b = 0; b < COLOR_BUCKETS; b++) {
+        bucketGlyphs[b].length = 0;
+        bucketXs[b].length = 0;
+        bucketYs[b].length = 0;
+      }
 
       const subStepX = (cellW * 0.5) / scale;
       const subStepY = (cellH * 0.25) / scale;
+      const t1 = t * 0.85;
+      const t2 = t * 0.65;
+      const t3 = t * 0.5;
 
       for (let row = 0; row < rows; row++) {
         const baseNy = (row * cellH - halfH) / scale;
         const baseSubY = row * 4;
+        const y = row * cellH;
 
         for (let col = 0; col < cols; col++) {
           const baseNx = (col * cellW - halfW) / scale;
@@ -133,10 +136,17 @@ export default function AsciiPlasma({
 
           for (let i = 0; i < BRAILLE_BITS.length; i++) {
             const [dx, dy, bit] = BRAILLE_BITS[i];
-            const v = samplePlasma(
-              baseNx + (dx + 0.5) * subStepX,
-              baseNy + (dy + 0.5) * subStepY,
-            );
+            const nx = baseNx + (dx + 0.5) * subStepX;
+            const ny = baseNy + (dy + 0.5) * subStepY;
+            const hx = nx + cxOffset;
+            const hy = ny + cyOffset;
+            const v1 = Math.sin(nx * 2.4 + t1);
+            const v2 = Math.sin(ny * 2.2 - t2);
+            const v3 = Math.sin((nx + ny) * 1.8 + t3);
+            const v4 = Math.sin(Math.sqrt(hx * hx + hy * hy) * 3.2 - t);
+            const raw = (v1 + v2 + v3 + v4) * 0.25;
+            const stretched = raw <= -0.55 ? 0 : raw >= 0.6 ? 1 : (raw + 0.55) / 1.15;
+            const v = stretched * stretched * (3 - 2 * stretched);
             sum += v;
             const threshold = BAYER_4X4[(baseSubY + dy) & 3][(baseSubX + dx) & 3];
             if (v > threshold + 0.04) mask |= bit;
@@ -145,11 +155,25 @@ export default function AsciiPlasma({
           if (mask === 0) continue;
 
           const norm = sum / 8;
-          const hue = (250 + norm * 145 + hueDrift) % 360;
-          const light = 54 + norm * 24;
-          const alpha = 0.04 + norm * 0.16;
-          ctx.fillStyle = `hsla(${hue.toFixed(0)}, 82%, ${light.toFixed(0)}%, ${alpha.toFixed(2)})`;
-          ctx.fillText(String.fromCharCode(0x2800 | mask), col * cellW, row * cellH);
+          const b = Math.min(COLOR_BUCKETS - 1, Math.floor(norm * COLOR_BUCKETS));
+          bucketGlyphs[b].push(String.fromCharCode(0x2800 | mask));
+          bucketXs[b].push(col * cellW);
+          bucketYs[b].push(y);
+        }
+      }
+
+      for (let b = 0; b < COLOR_BUCKETS; b++) {
+        const glyphs = bucketGlyphs[b];
+        if (glyphs.length === 0) continue;
+        const norm = (b + 0.5) / COLOR_BUCKETS;
+        const hue = (250 + norm * 145 + hueDrift) % 360;
+        const light = 54 + norm * 24;
+        const alpha = 0.04 + norm * 0.16;
+        ctx.fillStyle = `hsla(${hue.toFixed(0)}, 82%, ${light.toFixed(0)}%, ${alpha.toFixed(2)})`;
+        const xs = bucketXs[b];
+        const ys = bucketYs[b];
+        for (let i = 0; i < glyphs.length; i++) {
+          ctx.fillText(glyphs[i], xs[i], ys[i]);
         }
       }
     };

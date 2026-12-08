@@ -125,6 +125,43 @@ export interface SessionConfigSource extends SessionLookupSource {
  * @returns the FIELD (`SessionRow[K]`), by reference, or `undefined` when no
  *          list knows the id or no known row carries the field.
  */
+const rowIndexCache = new WeakMap<
+  readonly { sessionId: string }[],
+  Map<string, { sessionId: string }>
+>();
+
+function indexOfRows<T extends { sessionId: string }>(
+  rows: readonly T[],
+): Map<string, T> {
+  let map = rowIndexCache.get(rows) as Map<string, T> | undefined;
+  if (!map) {
+    map = new Map<string, T>();
+    for (const row of rows) {
+      if (!map.has(row.sessionId)) map.set(row.sessionId, row);
+    }
+    rowIndexCache.set(rows, map);
+  }
+  return map;
+}
+
+/** O(1) amortized presence check over an immutable session list. */
+export function hasSessionIn<T extends { sessionId: string }>(
+  rows: readonly T[],
+  id: string | null | undefined,
+): boolean {
+  if (!id || rows.length === 0) return false;
+  return indexOfRows(rows).has(id);
+}
+
+/** O(1) amortized row lookup over an immutable session list (first-match semantics). */
+export function sessionRowIn<T extends { sessionId: string }>(
+  rows: readonly T[],
+  id: string | null | undefined,
+): T | undefined {
+  if (!id || rows.length === 0) return undefined;
+  return indexOfRows(rows).get(id);
+}
+
 export function sessionFieldOf<K extends keyof SessionRow>(
   s: SessionLookupSource,
   id: string | null | undefined,
@@ -134,7 +171,8 @@ export function sessionFieldOf<K extends keyof SessionRow>(
   // The order IS the rule (see the module doc): live wins, and archived is last
   // — but never absent.
   for (const rows of [s.sessions, s.historySessions, s.archivedSessions]) {
-    const value = rows.find((x) => x.sessionId === id)?.[key];
+    if (rows.length === 0) continue;
+    const value = indexOfRows(rows).get(id)?.[key];
     // `!== null && !== undefined` (i.e. `??`'s own test, not a truthiness test)
     // so an explicit `null` — which `SessionInfo.title` allows — falls through
     // exactly as it did in every walk this replaces.

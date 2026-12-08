@@ -1,6 +1,6 @@
 import { ArchiveIcon, SquareIcon } from "lucide-react";
 import type { TaskBadge } from "../../lib/tauri";
-import { sessionFieldOf } from "../../lib/sessionLookup";
+import { hasSessionIn, sessionFieldOf } from "../../lib/sessionLookup";
 import { titleFor } from "../../lib/sessionTitle";
 import { relativeTimeFor } from "../../lib/sessionTime";
 import { taskBadgeOf } from "../../lib/taskNumber";
@@ -69,7 +69,7 @@ export function SessionRow({
   badgeMap: Record<string, TaskBadge>;
 }) {
   const messages = useSessions((s) => s.messages[sessionId]);
-  const isLive = useSessions((s) => s.sessions.some((x) => x.sessionId === sessionId));
+  const isLive = useSessions((s) => hasSessionIn(s.sessions, sessionId));
   const archiveSession = useSessions((s) => s.archiveSession);
   // The row's generated title, read by id: `SessionRow` is given an id (by
   // design — its parent holds `sessionIds`, the id sequence, never the

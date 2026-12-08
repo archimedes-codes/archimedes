@@ -1,5 +1,7 @@
+import { useMemo } from "react";
 import { useSessions } from "../store/sessions";
-import { useInteractive } from "../store/interactive";
+import { useInteractive, type InteractiveRequestData } from "../store/interactive";
+import type { Message } from "../lib/sessionTypes";
 import {
   anchoredAskRequestIds,
   classifyInteractiveRequests,
@@ -9,7 +11,7 @@ import {
   stackedAskRequests,
   turnDiffs,
 } from "../lib/chatSessionDerivations";
-import { sessionFieldOf } from "../lib/sessionLookup";
+import { sessionFieldOf, sessionRowIn } from "../lib/sessionLookup";
 import { agentSupportsImages } from "../lib/chatAttachments";
 
 /**
@@ -22,21 +24,15 @@ import { agentSupportsImages } from "../lib/chatAttachments";
  * body) or zustand v5 re-renders forever — every `?? []` fallback sits OUTSIDE
  * its selector.
  *
- * Deliberately UNMEMOISED (contrast `useChildGates`, which memoises because it
- * runs once per sidebar row): this hook is called once per `ChatStream` render,
- * and the inline code it replaces re-derived these arrays on every render
- * already. Identity IS read by the transcript's memos on every surface that
- * renders it — on the `ChatStream` path, `virtuosoContext`'s dep array carries
- * `stackedAskRequests` and `turnDiffs` (`MessageList.tsx`), and `askRequests`
- * is passed straight into the `memo`'d `TranscriptUnitRow`; the same three
- * arrays are also derived fresh per render and fed to the same memos on
- * `ChatWorkspace` / `ScratchpadWorkspace`. (PR #255's earlier note here claimed
- * no consumer read identity and that `useMemo` would mint identity changes;
- * both were false — `useMemo` SUPPRESSES re-minting, it does not create
- * change.) The hook stays un-memoised FOR NOW because the arrays are cheap to
- * rebuild — the expensive churn is the two handlers in `ChatStream` (the wave's
- * Task 2), not these.
+ * Derived arrays (`askRequests`, `confirmRequests`, `passwordRequests`,
+ * `stackedAskRequests`, `turnDiffs`) are memoised on `messages` and
+ * `interactiveRequests` with module-level empty fallbacks so unrelated
+ * `ChatStream` re-renders (e.g. typing in the composer) keep prop identities
+ * stable for `MessageList` and `TranscriptUnitRow` memos.
  */
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_REQUESTS: InteractiveRequestData[] = [];
+
 export function useChatSessionDerivations() {
   const activeSessionId = useSessions((s) => s.activeSessionId);
   // Selectors must return stable references (no fresh `[]` fallbacks inside
@@ -44,11 +40,9 @@ export function useChatSessionDerivations() {
   const messages =
     useSessions((s) =>
       s.activeSessionId ? s.messages[s.activeSessionId] : undefined,
-    ) ?? [];
+    ) ?? EMPTY_MESSAGES;
   const liveSession = useSessions((s) =>
-    s.activeSessionId
-      ? s.sessions.find((x) => x.sessionId === s.activeSessionId)
-      : undefined,
+    sessionRowIn(s.sessions, s.activeSessionId),
   );
   // The active session's CAPABILITIES, over the ONE three-list walk
   // (`lib/sessionLookup.ts`), which searches ALL THREE lists: a session living
@@ -76,18 +70,29 @@ export function useChatSessionDerivations() {
   const interactiveRequests =
     useInteractive((s) =>
       activeSessionId ? s.requests[activeSessionId] : undefined,
-    ) ?? [];
+    ) ?? EMPTY_REQUESTS;
 
-  const { askRequests, confirmRequests, passwordRequests } =
-    classifyInteractiveRequests(interactiveRequests);
-  const anchored = anchoredAskRequestIds(askRequests, messages);
-  const stacked = stackedAskRequests(askRequests, anchored);
+  const { askRequests, confirmRequests, passwordRequests } = useMemo(
+    () => classifyInteractiveRequests(interactiveRequests),
+    [interactiveRequests],
+  );
+  const anchored = useMemo(
+    () => anchoredAskRequestIds(askRequests, messages),
+    [askRequests, messages],
+  );
+  const stacked = useMemo(
+    () => stackedAskRequests(askRequests, anchored),
+    [askRequests, anchored],
+  );
   const kind = sessionKindDerivations({
     liveSession,
     activeSessionIsKnown,
     activeCapabilities,
   });
-  const { lastUserIndex, turnDiffs: diffs } = turnDiffs(messages);
+  const { lastUserIndex, turnDiffs: diffs } = useMemo(
+    () => turnDiffs(messages),
+    [messages],
+  );
   // Capability gate (FAIL-CLOSED): the feature is inert unless the agent
   // advertises `promptCapabilities.image === true`.
   const imageCapable = agentSupportsImages(activeCapabilities);
