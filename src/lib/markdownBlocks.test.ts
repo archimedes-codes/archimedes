@@ -41,11 +41,29 @@ import { markdownBlocks } from "./markdownBlocks";
  *
  * 1. The NAIVE alternative — a `text.split(/\n\s*\n/)`-style blank-line split. A fixture
  *    discriminates against it when the expected value differs from what the naive
- *    splitter returns. MEASURED across the fixtures in this file: the naive splitter
- *    agrees byte-for-byte on roughly two thirds of them, and differs on the ones that
- *    exercise a carve-out. The ones it AGREES on are the ones whose real job is the
- *    other regression (see 2), so "every fixture differs from the naive splitter" would
- *    be false and is not claimed.
+ *    splitter returns. MEASURED against the fixtures in this file — re-derived after an
+ *    earlier revision of this header claimed "roughly two thirds" without a recorded
+ *    measurement, because two reviewers could not reproduce a number:
+ *
+ *      - byte-for-byte identical to the naive split: **41/61 = 67.2%**
+ *      - same number of blocks (identical here, because a difference in content here is
+ *        always also a difference in count): **41/61 = 67.2%**
+ *      - does NOT cut inside a top-level AST node (the semantic test: a cut inside a
+ *        node is a boundary the renderer does not have): **37/61 = 60.7%**
+ *
+ *    So the honest range is **60–67 %**, and the exact figure depends entirely on what
+ *    "agrees" means — which is why the previous number could not be reproduced. The
+ *    61 is the count of DISTINCT multi-line documents actually handed to the splitter
+ *    (every `markdownBlocks(...)` argument plus the fixture-list arrays), extracted by
+ *    TypeScript AST rather than by regex, so no assertion literal or comment text is
+ *    counted. Counting every string literal in the file instead gives 70.3 % over 101
+ *    documents, which is the same figure the unreproducible claim most likely came from.
+ *
+ *    The ones it AGREES on are the ones whose real job is the other regression (see 2),
+ *    so "every fixture differs from the naive splitter" would be false and is not
+ *    claimed. Note that 39.3 % of the fixtures are ones the naive split gets WRONG, and
+ *    that figure is a property of this file, not of the splitter — it measures how
+ *    deliberately the fixtures are chosen.
  *
  *    The carve-outs the naive splitter gets WRONG, and therefore the fixtures that
  *    exist for it:
@@ -131,6 +149,64 @@ describe("markdownBlocks — the split rule", () => {
     for (const text of corpus) {
       for (const block of markdownBlocks(text)) {
         expect(block.trim(), `a blank block came back for ${JSON.stringify(text)}`).not.toBe("");
+      }
+    }
+  });
+
+  it("DROPS a trailing blank run instead of leaking it into the last block", () => {
+    // A blank line held back as a fold candidate MUST still be blank-shaped when it
+    // reaches `trimBlock`. A previous version held a RUN of blanks as one
+    // `\n`-joined string, and a `\n` is not matched by `BLANK_RE` (`^[ \t]*$`) — so the
+    // joined run survived the trailing-blank strip and leaked into the returned block.
+    // Both shapes below are pinned because they fail for the same reason: the leak is
+    // in the HELD VALUE, not in the strip.
+    expect(markdownBlocks("1. do x\n\n")).toEqual(["1. do x"]);
+    expect(markdownBlocks("1. do x\n\n\n\n")).toEqual(["1. do x"]);
+    // A whitespace-only blank line is blank-shaped too, so it leaks the same way.
+    expect(markdownBlocks("1. do x\n\n \n\n")).toEqual(["1. do x"]);
+
+    // The same run with a non-list line after it does not leak into a NON-trailing
+    // block either: there the run is committed as a separator and has to be stripped.
+    expect(markdownBlocks("1. do x\n\n\nsome prose")).toEqual(["1. do x", "some prose"]);
+  });
+
+  it("returns every block blank-free at every stream prefix, over a list corpus", () => {
+    // The general form of the invariant above, because the leak's real shape is
+    // "some block ends on whitespace a later append would have to clean up" — and the
+    // trailing-block leak the fixture above pins is only one instance of it. A trailing
+    // block whose content depends on whether a LATER line arrives is exactly what the
+    // append-only contract forbids.
+    //
+    // The predicate is `trimBlock`'s contract, not `String.prototype.trim`: only the
+    // OUTER blank LINES go, so a block's leading INDENTATION survives (trimming that
+    // would turn indented code into prose) while its first and last line are never
+    // blank-shaped. The local regex is deliberately the module's own definition,
+    // restated, so this fixture tests the behaviour rather than importing an internal.
+    const blankLine = /^[ \t]*$/;
+    const corpus = [
+      "1. do x\n\n",
+      "1. do x\n\n\n\n",
+      "1. do x\n\n2. do y\n\n",
+      "1. do x\n\n \n\n",
+      "1. do x\n\n\n\n2. do y\n\n\n\n",
+      "- a\n\n\n\n",
+      "- a\n\n- b\n\n  \n\t\n",
+      "some prose\n\n1. do x\n\n",
+      "1. do x\n\n   more x\n\n",
+      "1. do x\n\n# Head\n\n\n\n",
+      "  indented code\n\n    still code\n\n\n\n",
+    ];
+    for (const text of corpus) {
+      const lines = text.split("\n");
+      for (let i = 1; i <= lines.length; i += 1) {
+        for (const block of markdownBlocks(lines.slice(0, i).join("\n"))) {
+          const blockLines = block.split("\n");
+          const label = `a block starts/ends on a blank line for a prefix of ${JSON.stringify(
+            text,
+          )} at ${i} line(s): ${JSON.stringify(block)}`;
+          expect(blankLine.test(blockLines[0]), label).toBe(false);
+          expect(blankLine.test(blockLines[blockLines.length - 1]), label).toBe(false);
+        }
       }
     }
   });
@@ -351,6 +427,16 @@ describe("markdownBlocks — list awareness", () => {
       "some prose\n\n1. do x\n\n2. do y",
       "1. do x\n\n2. do y\n\nsome prose",
       "```ts\nconst a = 1;\n```\n\n1. do x\n\n2. do y",
+      // A blank RUN followed by a non-list line — MEASURED, and these three do NOT fail
+      // the two assertions in the loop below: the leaked run lands in the block that is
+      // TRAILING at every prefix (the non-list line only becomes non-trailing at the
+      // prefix that includes it, where it is final and so trivially matches). Kept for
+      // coverage of the shape, NOT claimed as the proof: `returns every block blank-free
+      // at every stream prefix` is the fixture that fails, because it asserts the
+      // blank-free invariant instead of re-comparing a block against itself.
+      "1. do x\n\n\n\n2. do y\n\n\n\nsome prose",
+      "1. do x\n\n\n\n\nsome prose\n\nmore prose",
+      "- a\n\n \n\n- b\n\n   \n\n- c\n\n\n\n# Head\n\ntail",
     ];
     for (const doc of docs) {
       const final = markdownBlocks(doc);
@@ -429,13 +515,21 @@ describe("markdownBlocks — list awareness", () => {
 
   it("folds across a RUN of blank lines too, because GFM still sees one list", () => {
     // A run of blank lines between two items is still ONE list in GFM — the blank count
-    // does not break the list, it only makes it looser. Measured through the real remark
-    // pipeline, `"1. a\n\n\n\n2. b"` renders as ONE `<ol>`; cutting it there produced two
-    // (`<ol>` + `<ol start="2">`), which is the same defect the single-blank fold fixes.
+    // does not break the list, it only makes it looser.
     //
-    // The fold has to therefore survive a run, not just one blank: the run is collapsed
-    // to its last line for holding, and the fold still applies. The blank lines INSIDE
-    // the folded block keep their original count, so the rendering stays loose.
+    // WHY THE FOLD FIXES A VISIBLE OUTCOME HERE, not just a tidy DOM: cutting `1. a` and
+    // `2. b` into two blocks hands each to its own `<ReactMarkdown>`, so the second
+    // fragment's list starts at 2 and remark emits `<ol start="2">` for it. An earlier
+    // revision of this comment read that as "the numbering survived" — it did not. Bare
+    // `ReactMarkdown` does emit `start`, but `AgentMarkdown.tsx`'s `ol` component
+    // destructures only `{ children }` and renders `<ol className=...>`, so the `start`
+    // ATTRIBUTE is dropped on the way to the DOM and the authored markup really did show
+    // the second list restarting at 1. The fold keeps both items in one `<ol>` and so
+    // keeps the numbering right in the rendered output, not merely in the hast.
+    //
+    // The fold has to therefore survive a run, not just one blank: the run is counted for
+    // holding, and the fold still applies. The blank lines INSIDE the folded block keep
+    // their original count, so the rendering stays loose.
     expect(markdownBlocks("1. a\n\n\n\n2. b")).toEqual(["1. a\n\n\n\n2. b"]);
     expect(markdownBlocks("- a\n\n\n- b")).toEqual(["- a\n\n\n- b"]);
 

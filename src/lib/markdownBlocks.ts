@@ -127,8 +127,23 @@
  *   into adjacent prose.
  */
 
-/** A blank line: empty, or nothing but spaces/tabs. The delimiter for every rule. */
+/** A blank line: empty, or nothing but spaces/tabs. The delimiter for every rule — and
+ *  for a SINGLE line, which is all it is ever applied to. */
 const BLANK_RE = /^[ \t]*$/;
+
+/** True when `line` is blank — empty, or nothing but spaces/tabs.
+ *
+ *  A helper rather than `BLANK_RE.test(line)` so the blank test is STRUCTURAL and
+ *  cannot be defeated by a value that contains a newline. The call sites that matter are
+ *  the two that decide what a block is: `trimBlock`'s outer-blank strip, and the fold's
+ *  "is the next line another blank?" test. A held value that had ever become a
+ *  `\n`-joined run of blanks failed BOTH — `BLANK_RE` is `^[ \t]*$`, which does not match
+ *  a `\n` — so the run survived the strip and leaked into the returned block. Testing
+ *  every line closes that shape by construction: no value can be "blank enough" for one
+ *  rule and "not blank" for another, and nothing has to remember which values were joined
+ *  somewhere upstream. */
+const isBlankLine = (line: string): boolean =>
+  line.split("\n").every((part) => BLANK_RE.test(part));
 
 /**
  * A line that could open a code fence. Up to three leading spaces (CommonMark's
@@ -231,7 +246,7 @@ const listMarkerOfPureList = (block: string): string | null => {
     // Blank lines inside the block are separators between the items themselves, so
     // they are allowed — but they must not be the FIRST line, and they do not set the
     // marker.
-    if (BLANK_RE.test(line)) continue;
+    if (isBlankLine(line)) continue;
     const found = listMarkerChar(line);
     if (found === null) return null;
     if (marker === null) marker = found;
@@ -292,7 +307,7 @@ export function markdownBlocks(text: string): string[] {
   /** How many lines at the tail of `current` are reference definitions, used to tell
    *  a one-line coincidence from the contiguous run the rule is about. */
   let refRun = 0;
-  /** A blank line that has NOT yet been committed as a separator, or `null`.
+  /** A blank line that has NOT yet been committed as a separator — verbatim, or `null`.
    *
    *  A blank line is held for exactly one line so the next line can decide whether the
    *  blank separates two blocks or separates two items of ONE list. That single line of
@@ -300,17 +315,42 @@ export function markdownBlocks(text: string): string[] {
    *  the decision is made when the next line ARRIVES, using only text already seen.
    *  If the next line is not a sibling item the blank is emitted as a real separator and
    *  behaviour is exactly as it was before; if the stream ends on the blank, the final
-   *  `flush()` drops it and no empty block can appear. */
+   *  `flush()` drops it and no empty block can appear.
+   *
+   *  It is always ONE line, verbatim, never a joined run: a value with a `\n` in it is
+   *  not blank-shaped, so it survives the strip in `trimBlock` and leaks into the block
+   *  (see `heldBlankRun`). */
   let heldBlank: string | null = null;
+  /** How many blank lines are sitting in the held separator run — `0` means "nothing
+   *  held", `1` means the single line in `heldBlank`.
+   *
+   *  Held as a COUNT, not as a joined string. A run of blanks between two list items has
+   *  to survive until the next item arrives (GFM still reads `1. a\n\n\n\n2. b` as one
+   *  list — the count makes it looser, not ended), and joining those blanks with `\n` to
+   *  remember them made a value that `BLANK_RE` — `^[ \t]*$`, no `\n` — no longer
+   *  recognised as blank. So it escaped the trailing-blank strip in `trimBlock` and came
+   *  back inside a block: `markdownBlocks("1. do x\n\n")` returned `["1. do x\n\n"]`, a
+   *  trailing block whose content depended on whether a later line arrived, which is the
+   *  one thing the append-only contract forbids. A count cannot take that shape. */
+  let heldBlankRun = 0;
+
+  /** Materialise the held run back into `current` as one blank line per blank seen, and
+   *  clear both held values. The blanks go in VERBATIM — their original whitespace is
+   *  what makes a list loose — and there is always at least one, so a caller only gets
+   *  here with something to emit. */
+  const commitHeldBlanks = (): void => {
+    for (let i = 0; i < heldBlankRun; i += 1) {
+      current.push(heldBlank === null ? "" : heldBlank);
+    }
+    heldBlank = null;
+    heldBlankRun = 0;
+  };
 
   const flush = (): void => {
     // A blank held back by the previous line becomes a real separator HERE, at the
     // moment something else forces a boundary — or is dropped entirely if `current` has
     // nothing to separate. Either way a held blank can never become an empty block.
-    if (heldBlank !== null) {
-      current.push(heldBlank);
-      heldBlank = null;
-    }
+    if (heldBlankRun > 0) commitHeldBlanks();
     // The list column has to be carried out even when there is NOTHING to emit: a
     // one-line block (`- a` on its own, then a blank) leaves `current` empty, and an
     // early return here would drop the column the next indented line needs to resume
@@ -332,17 +372,16 @@ export function markdownBlocks(text: string): string[] {
     // opens a new block, so the blank has to be committed before the fence is recognised.
     // Doing it here rather than at each site keeps one copy of the rule and means no
     // rule below can accidentally bypass it.
-    if (heldBlank !== null) {
-      // Another blank line does not commit the held blank — it EXTENDS the run. That is
+    if (heldBlankRun > 0) {
+      // Another blank line does not commit the held run — it EXTENDS the count. That is
       // what lets a run of blanks between two items fold: GFM still reads
       // `1. a\n\n\n\n2. b` as one list, so the run has to survive until the item arrives.
-      const isBlank = BLANK_RE.test(line);
+      const isBlank = isBlankLine(line);
       const marker = listMarkerChar(line);
       const folds =
         !isBlank && marker !== null && listMarkerOfPureList(current.join("\n")) === marker;
       if (!folds && !isBlank) {
-        current.push(heldBlank);
-        heldBlank = null;
+        commitHeldBlanks();
         flush();
       }
     }
@@ -412,21 +451,20 @@ export function markdownBlocks(text: string): string[] {
     const marker = listMarkerChar(line);
     if (
       marker !== null &&
-      heldBlank !== null &&
+      heldBlankRun > 0 &&
       listMarkerOfPureList(current.join("\n")) === marker
     ) {
-      // The blank is a separator INSIDE one list, so it belongs to the block. Re-emit
-      // it verbatim — including its original whitespace, because an INDENTED blank is
+      // The blanks are separators INSIDE one list, so they belong to the block. Re-emit
+      // them verbatim — including their original whitespace, because an INDENTED blank is
       // what makes the list loose, and re-writing it here would change the rendering.
-      current.push(heldBlank);
-      heldBlank = null;
+      commitHeldBlanks();
       current.push(line);
       listColumn = listContentColumn(line);
       continue;
     }
 
     // ---- 3. A blank line: the delimiter, unless a rule says otherwise. -----------
-    if (BLANK_RE.test(line)) {
+    if (isBlankLine(line)) {
       // A blank line indented to the list item's content column is INSIDE the item,
       // so it does not separate — this is the multi-paragraph list item. The pending
       // column is checked as well as the live one, because the blank that CLOSES a
@@ -443,16 +481,21 @@ export function markdownBlocks(text: string): string[] {
       }
       // Not a list-continuation blank, so it is a candidate separator — but hold it for
       // one line instead of flushing, so a sibling list item arriving next can fold
-      // across it (rule 3b). A RUN of blanks collapses to the last one held, which is
-      // what keeps `a\n\n\n\nb` at two blocks rather than inventing empty ones — but the
-      // fold needs the run's SHAPE, not just its last line: GFM still reads
-      // `1. a\n\n\n\n2. b` as ONE list, so when the block being held is a pure list the
-      // whole run is kept and folded, verbatim, inside the one block.
-      if (listMarkerOfPureList(current.join("\n")) !== null) {
-        heldBlank = heldBlank === null ? line : `${heldBlank}\n${line}`;
-      } else {
-        heldBlank = line;
-      }
+      // across it (rule 3b). A RUN of blanks is counted, NOT joined: the count is what
+      // keeps `a\n\n\n\nb` at two blocks rather than inventing empty ones, and the fold
+      // still needs the run's LENGTH, because GFM reads `1. a\n\n\n\n2. b` as ONE list —
+      // the blank count makes a list looser without ending it.
+      //
+      // Held as a COUNT rather than as a `\n`-joined string on purpose. `heldBlank` is a
+      // value the flush and the fold both push into `current`, and a `\n`-joined run of
+      // blanks is not blank-SHAPED: `BLANK_RE` is `^[ \t]*$` and does not match a `\n`,
+      // so the joined run survived `trimBlock`'s trailing-blank strip and leaked into the
+      // returned block (`markdownBlocks("1. do x\n\n")` came back as `["1. do x\n\n"]` —
+      // a trailing block whose content depended on whether a later line arrived, which is
+      // exactly what the append-only contract forbids). A count has no such shape to get
+      // wrong.
+      if (listMarkerOfPureList(current.join("\n")) !== null) heldBlankRun += 1;
+      else heldBlankRun = 1;
       continue;
     }
 
@@ -571,8 +614,8 @@ function indentedBlankColumn(
 function trimBlock(lines: string[]): string | null {
   let start = 0;
   let end = lines.length;
-  while (start < end && BLANK_RE.test(lines[start])) start += 1;
-  while (end > start && BLANK_RE.test(lines[end - 1])) end -= 1;
+  while (start < end && isBlankLine(lines[start])) start += 1;
+  while (end > start && isBlankLine(lines[end - 1])) end -= 1;
   if (start >= end) return null;
   return lines.slice(start, end).join("\n");
 }
