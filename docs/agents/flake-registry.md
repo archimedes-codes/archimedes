@@ -619,3 +619,34 @@ Two rules apply to every entry here:
   failing attempt's payload beyond the panic line was not retrievable, so that paragraph is
   reasoning, not measurement. **Re-run before investigating, and do not "fix" the assertion** — it
   is the guard that caught this, and loosening it would make the envelope untested.
+
+- **`src/components/MessageBubble.test.tsx`'s `renders the session's subagent rows
+  nested under the subagent tool call` — FIXED, kept here because the mechanism is
+  the reusable lesson.** Observed 2026-12-08 on CI run `48122857738` (`push`) and
+  run `48122874820` (`pull_request`), BOTH at the same head, ubuntu job
+  `147677880343`, step `pnpm test`:
+  `TestingLibraryElementError: Found multiple elements with the text: reviewer`.
+  The two matching nodes were named in the failure body — the collapsed header's
+  summary span (`min-w-0 truncate text-ui-sm text-foreground-subtlest`) and the
+  directory row's name span (`shrink-0 font-medium text-ui-base text-foreground`).
+  **The subject is timing, not product:** the header's summary slot began carrying
+  an aggregate whose first segment is the child's agent name, so the summary span
+  reads `"reviewer · <clock>"` — and RTL matches a node's OWN NORMALISED text, so
+  the collision needs the clock segment ABSENT, which is the `durationMs > 0`
+  guard's zero arm. Whether the card's mount-time `Date.now()` is sub-millisecond
+  past `addSession`'s `startedAt` stamp is scheduling.
+  **NOT reproduced locally in 4 probe runs**, every one of which rendered the
+  `"<0.1s"` form — so the honest statement is "matches a fast runner's
+  scheduling", not "reproduced". The same run's OTHER ubuntu leg and both
+  `pull_request` legs were green, and macOS was `cancelled`, so this is one red in
+  a set of four legs at one SHA.
+  **The fix is a SCOPED query, not a loosened one:**
+  `getByText("reviewer", { selector: "span.text-foreground" })`. CSS class tokens
+  are exact, so it matches the directory row's name and cannot match the header's
+  `text-foreground-subtlest`. The subject is unchanged — the row still renders the
+  agent name.
+  **The transferable rule:** when a card gains text in a SHARED header, grep every
+  test that reads the child's name/verb/agent through a bare `getByText` in ANY
+  file — the collision lands in the file that renders the card, not the file that
+  owns it. `MessageBubble.test.tsx` rendered `SubagentDelegatingCard` and was
+  declared green by a run that happened to lose the race the other way.
