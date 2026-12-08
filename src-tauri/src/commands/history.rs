@@ -426,23 +426,71 @@ pub(crate) fn session_recency_rows_filtered(
     chat_cwd_keys: Option<&[String]>,
 ) -> Result<Vec<SessionRecency>, DbError> {
     let mut rows = db.session_recency()?;
+    // THE THREE READS BELOW ARE THE RULE, AND THEY ARE NOT `unwrap_or_default()` ANY
+    // MORE. A wired tenant whose marker table refuses to be read is not the UNWIRED
+    // tenant `tenant_filter.rs:72-74` and `:168-169` describe — "an unwired tenant
+    // fails open on its own filter and excludes nobody" is about a tenant that was
+    // NEVER wired (`chat_cwd_keys == None`, `mail: None`), not one whose evidence
+    // exists and could not be fetched. An empty set cannot tell the two apart, and
+    // the difference is not academic: a swallowed failure leaves every row that
+    // tenant's markers claim in the recency list, where the frontend files it as the
+    // user's own. The two propagators this function already had — `session_recency()`
+    // above and `fold_cwd_exclusions` below — are what these three now agree with.
     let mut filters = vec![
         // Space-scoped: it runs IN a real Space, so it has no private `cwd` to fall
-        // back on and its marker table is the whole evidence.
+        // back on and its marker table is the whole evidence — which is exactly why a
+        // refused read cannot be answered with "no marker".
         TenantFilter {
-            session_ids: db.hidden_space_session_ids().unwrap_or_default(),
+            session_ids: db.hidden_space_session_ids()?,
             cwd_keys: None,
         },
         TenantFilter {
-            session_ids: db.chat_session_ids().unwrap_or_default(),
+            session_ids: db.chat_session_ids()?,
             cwd_keys: chat_cwd_keys.map(<[String]>::to_vec),
         },
     ];
     if let Some(mail) = mail {
         // The Mail id set lives in `mail.db`, which is why this tenant arrives as a
         // parameter rather than being read from `db` like the other two.
+        //
+        // IT ALSO COMES FROM A DIFFERENT ERROR FAMILY, and that is the whole reason
+        // this line is not a bare `?`: `mail_sidecar_session_ids` answers
+        // `Result<_, MailError>`, this function answers `Result<_, DbError>`, and there
+        // is no conversion between them in EITHER direction (`From<DbError> for
+        // MailError`, `From<MailError> for DbError`: neither exists anywhere under
+        // `src-tauri/src`).
+        //
+        // WHAT THE CROSSING COSTS, said out loud rather than left to a reader's
+        // surprise. `history_call`'s entire design goal is variant PRESERVATION —
+        // "each `DbError` variant keeps its OWN `HistoryError` kind through `From` —
+        // 'SQLite refused' and 'the disk failed' stay two answers on the wire" (ADR
+        // 0063, Finding 20, stated at `commands/history.rs:100-103`). Mapping a
+        // mail-store failure onto `DbError::Io` makes it arrive at the webview as
+        // `kind: "io"`, which is precisely the kind-collapsing that design exists to
+        // prevent. `DbError::Io`'s Display is `"io error: {0}"`, so the sentence reads
+        // `io error: read mail sidecar session ids: mail database error: …`: the ORIGIN
+        // is carried in the text even though the VARIANT says "io", and the message
+        // names the failing read the way the one propagator already in tree does
+        // (`agent/session/chat_session.rs:436`, `.map_err(|e| SessionError::Io(…))?`).
+        // On a path that should never fire that is the right trade — a rejected command
+        // beats a silently emptied hidden set — but it is a KNOWING crossing of an ADR
+        // 0063 property, so it is written here instead of being discovered later.
+        //
+        // WHY NOT A FOURTH `DbError` VARIANT (`Mail(String)`), which would be more
+        // precise? `storage/db/advise.rs:490` records the ruling outright: "`DbError`
+        // stays three-variant so no `From<DbError>` may be added to it." And it is true
+        // mechanically — `DbError` is a public enum with two exhaustive hand-written
+        // matches in `storage/db/errors.rs` (`From<DbError> for StoreError` at :17-27,
+        // `From<DbError> for HostToolError` at :46-60), and both would have to grow an
+        // arm mapping the new variant onto an `Io` carrier anyway, i.e. lossy twice
+        // over. The spelling below is deliberately the one the sibling surface uses for
+        // this same read, so the two do not drift.
         filters.push(TenantFilter {
-            session_ids: mail.mail_sidecar_session_ids().unwrap_or_default(),
+            session_ids: mail.mail_sidecar_session_ids().map_err(|e| {
+                DbError::Io(std::io::Error::other(format!(
+                    "read mail sidecar session ids: {e}"
+                )))
+            })?,
             cwd_keys: mail.mail_workspace_cwd_key_list(),
         });
     }
