@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { memo, type ComponentProps } from "react";
 import ChatStream from "./ChatStream";
-import { compactSession, rewindSession, sendPrompt } from "../lib/tauri";
+import { compactSession, resumeSession, rewindSession, sendPrompt } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
 import { useChat } from "../store/chat";
 import { useMailAi } from "../store/mailAi";
@@ -11,7 +11,7 @@ import { useQueuedPrompts } from "../store/queuedPrompts";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { resetStores } from "../test/resetStores";
-import { seedLiveSession, deferred, flush } from "../test/chatStreamFixtures";
+import { seedLiveSession, seedStoredSession, deferred, flush } from "../test/chatStreamFixtures";
 import { taskBlock } from "../lib/taskPrompt";
 import type { Message } from "../lib/sessionTypes";
 import type { TaskRow } from "../lib/tauri";
@@ -585,6 +585,40 @@ function rendersOf(message: Message): number {
  * by decision — only the bubble's six props are pinned, and only these two of them
  * are in this task's remit.
  */
+describe("ChatStream — resend refuses a STORED session that cannot be resumed", () => {
+  // The `if (!live) { if (!resumable) … }` arm in `handleResendUserMessage`,
+  // and the only producer of its message in the codebase. Task 2 moved
+  // `isLive` / `canResume` from closure captures into the render-phase
+  // `rewindGuardsRef` bag, so this arm is where the conversion is observable
+  // from the outside.
+  it("errors instead of resuming a non-resumable stored session, and sends nothing", async () => {
+    seedStoredSession(); // capabilities {} — no `loadSession`: not resumable
+    useSessions.setState({ messages: { s1: [u("hello there", 1), a("a1", "reply", 2)] } });
+    render(<ChatStream />);
+
+    clickResend();
+    await flush();
+
+    // The refusal. The rewind DID run first — the guard is read at entry, so the
+    // transcript is trimmed before the handler learns there is nothing to resume
+    // into; pinning that keeps this from passing on an early `return` instead.
+    expect(rewindSessionMock).toHaveBeenCalledWith("s1", 1);
+    expect(screen.getByRole("alert").textContent).toBe("This session cannot be resumed.");
+
+    // NO prompt, and no resume attempt either: the arm returns before
+    // `resumeSession`, so a regression that falls through would both resume a
+    // session the harness cannot restart AND send into it.
+    expect(sendPromptMock).not.toHaveBeenCalled();
+    expect(resumeSession).not.toHaveBeenCalled();
+
+    // The composer is released — the `finally` runs on this early return too.
+    await flush();
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+});
+
 describe("ChatStream — the rewind handlers are stable across a streamed chunk", () => {
   it("keeps the two handlers referentially identical, so the bubble memo can hit", async () => {
     const list = seedStreamableTranscript();
@@ -650,13 +684,26 @@ describe("ChatStream — the rewind handlers are stable across a streamed chunk"
 
     // HANDLER IDENTITY, asserted DIRECTLY and per chunk: the handlers the
     // transcript hands down are the same closures it mounted with, in every one of
-    // the six renders the chunks produced. This is the assertion that cannot be
-    // satisfied by an unrelated memo improvement elsewhere in the tree, and the one
-    // that fails while `messages` (or any other churned value) sits in either dep
-    // array. It is read through the mount's non-trailing row (`list[2]`, "second
-    // turn"), whose probe key is stable across the chunks — the row that never
-    // re-rendered, so its recorded props are the handlers of the render that last
-    // reached it.
+    // the six renders the chunks produced. This is the DIRECT pin on "a dep array
+    // re-churns" — while `messages` (or any other churned value) sits in either dep
+    // array both handlers are re-minted per chunk and these two `toBe`s fail.
+    //
+    // It is NOT an independent second opinion on the counts above; the two layers
+    // share one precondition. A refrozen probe only ever re-records its props when
+    // the row it watches actually RENDERS, so with a flat count these six
+    // assertions would re-compare the mount's own props object six times over and
+    // pass no matter what the handlers were. That precondition is what the four
+    // `rendersOf(...)` counts above establish, and it is why they come FIRST: under
+    // a churned dep array they are the ones that fail (the row repaints and the
+    // count moves), so in practice they are the first failure and this loop is
+    // reached only once the counts have already said the tree was live. Both layers
+    // are worth keeping — the counts show WHICH rows repaint, the loop pins the
+    // identity itself — but the loop's force rests on them.
+    //
+    // The handlers are read through the mount's non-trailing row (`list[2]`,
+    // "second turn"), whose probe key is stable across the chunks — the row that
+    // never re-rendered, so its recorded props are the handlers of the render that
+    // last reached it.
     for (const props of [mountedProps, ...collectedProps]) {
       expect(props.onEditUserMessage).toBe(mountedEdit);
       expect(props.onResendUserMessage).toBe(mountedResend);

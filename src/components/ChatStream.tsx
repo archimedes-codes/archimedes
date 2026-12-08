@@ -764,6 +764,18 @@ export default function ChatStream() {
       const targetSessionId = activeSessionIdRef.current;
       // The guards through the render-phase mirror — a stable handler that still
       // sees the state as of the CLICK (see `rewindGuardsRef`'s comment).
+      //
+      // `live` and `resumable` are READ HERE, at entry, and USED after the rewind
+      // below — so they are a SNAPSHOT taken at CLICK TIME, by design. They used to
+      // be closure captures in a dep array, which refreshed them on any re-render
+      // between the click and the post-`await` read; the ref freezes them instead.
+      // A guard SHOULD mean the state the user acted on, so that is the intended
+      // reading — but the conversion does change one transition: a session that is
+      // stored at click time and becomes live mid-rewind still reads `!live` here,
+      // so this handler would call `resumeSession` on a session that is ALREADY
+      // live (a redundant resume, not a wrong one — the reverse, live-at-click and
+      // stored-after, is unreachable this way). Leave the read where it is: moving
+      // it past the `await` would re-introduce the dep churn `8df3bf81` removed.
       const { composerLocked: locked, rewinding: busy, isLive: live, canResume: resumable } =
         rewindGuardsRef.current;
       if (!targetSessionId || locked || busy) return;
