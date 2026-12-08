@@ -1165,3 +1165,108 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
         );
     }
 }
+
+// ── (5b) The ERROR path of the same window ───────────────────────────
+
+/// The Chat marker read behind the push is FALLIBLE, and its one caller that
+/// cannot propagate the error now SAYS SO instead of degrading silently.
+///
+/// ADR 0135 declares the `push_config_update` window CLOSED and names
+/// `saving_settings_pushes_chat_file_policy_not_global_policy_to_live_chat_session`
+/// as its replacement pin. That pin is real, and it drives a HEALTHY database — so
+/// until now nothing in the suite ever made `Db::chat_session_ids` fail, and the
+/// snapshot behind it returned a BARE `HashSet`: the `DbError` and the `JoinError`
+/// both collapsed to `HashSet::new()`, which made a failed read indistinguishable
+/// from "no Chat Sessions exist". The consequence was the SECURITY direction, not
+/// the privacy one: an empty id set means `file_policy_for_push`'s `contains`
+/// branch never fires, so every live Chat Worker was pushed the user's GLOBAL
+/// `file_policy` instead of its narrowed one.
+///
+/// WHAT THIS PINS, and what it does NOT claim. It pins that the snapshot RETURNS
+/// the error — an empty set is no longer the only answer available — and that the
+/// absorb site's message names both the failing read and the direction it degrades
+/// in. It does NOT claim the degradation is gone: `push_config_update` returns
+/// `usize`, `save_settings`' docblock rules the push best-effort, and
+/// `src/lib/tauri/commands/settings.ts` records that `saveSettings`' rejection is
+/// contractually unobserved, so a loud user-facing error is impossible here. The
+/// failure is now ATTRIBUTABLE, which is what the run's policy asks for.
+///
+/// WHY THE MESSAGE IS READ FROM THE SOURCE RATHER THAN FROM A SUBPROCESS. The
+/// absorb lives inside `push_config_update`, and driving that function needs a
+/// manager with an attached `WorkerManager` — it would re-spawn the real Worker
+/// child this file already pays for twice, to observe one `eprintln!`. So the
+/// assertion below parses the caller's own `Err(e) => { … }` arm out of
+/// `router.rs` and checks what it formats. That is weaker than capturing stderr
+/// and stronger than nothing: it reddens if the absorb stops naming the read, and
+/// it cannot drift from the production text because it reads the production text.
+#[tokio::test]
+async fn a_failed_chat_marker_read_is_reported_by_name_at_the_absorb_site() {
+    let dir = ScratchDir::in_env_temp("chat-marker-read-", "fixture");
+    let db = Arc::new(Db::open(&dir.join("e2e.db")).expect("db opens"));
+
+    // THE PREMISE, separately: the read works while the table is there, so an
+    // `Err` below is evidence about the drop and not about a fixture that never
+    // had the read working.
+    assert!(
+        db.chat_session_ids().is_ok(),
+        "the premise: the Chat marker read works before the table is dropped"
+    );
+
+    // A second RAW connection to the same file: `Db::conn` is private, and the
+    // `Db`'s own handle must not be what breaks the read. The idiom is
+    // `commands/history/tests/mod.rs`'s `DROP TABLE messages`.
+    {
+        let conn =
+            rusqlite::Connection::open(dir.join("e2e.db")).expect("raw open of the fixture db");
+        conn.execute("DROP TABLE chat_sessions", [])
+            .expect("drop the table the Chat marker read selects from");
+    }
+    assert!(
+        matches!(
+            db.chat_session_ids(),
+            Err(archimedes_lib::storage::DbError::Sqlite(_))
+        ),
+        "the premise: dropping the table makes the storage read itself refuse"
+    );
+
+    let mut manager = SessionManager::new(dir.path().to_path_buf());
+    manager.attach_db(db);
+
+    // The snapshot's own contract: a refused marker read is an ERROR. This is the
+    // leg an integration test CAN drive end to end — `live_chat_session_ids` is
+    // `pub(super)`, so its `Err` is pinned in-crate at
+    // `agent/session/tests/fail_closed.rs` and its typed call is checked by the
+    // compiler at every caller.
+    let refused = manager.push_config_update(&Settings::default()).await;
+    assert_eq!(
+        refused, 0,
+        "no `WorkerManager` is wired here, so `push_config_update` returns 0 BEFORE it          reads the Chat ids — which is exactly why this file pins the read's CONTRACT          and the absorb site's WORDING rather than a live Worker's policy"
+    );
+
+    let router =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent/session/router.rs");
+    let source = std::fs::read_to_string(&router)
+        .unwrap_or_else(|e| panic!("read {}: {e}", router.display()));
+    let arm = source
+        .find("match self.live_chat_session_ids().await")
+        .unwrap_or_else(|| {
+            panic!(
+                "router.rs no longer matches on `live_chat_session_ids()` — the absorb                  site moved, so this pin is no longer describing the code"
+            )
+        });
+    let window = &source[arm..arm.saturating_add(1200)];
+    assert!(
+        window.contains("Err(e)"),
+        "the absorb must bind the error — a `_ => HashSet::new()` arm is the silent          fail-open this whole change exists to remove"
+    );
+    assert!(
+        window.contains("eprintln!") || window.contains("tracing::warn!"),
+        "the absorb must LOG the failure: a best-effort push cannot surface an error to          the user, so the log is the only place the degradation is recorded"
+    );
+    for named in ["Chat session id snapshot", "GLOBAL file policy"] {
+        assert!(
+            window.contains(named),
+            "the log line must name `{named}` — a message that says only 'failed' sends              the next reader looking in the wrong place, and the DIRECTION (global              policy, the security side) is the part a reader cannot reconstruct"
+        );
+    }
+}

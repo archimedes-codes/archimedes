@@ -72,6 +72,11 @@ struct Env {
     _dir: ScratchDir,
     _app_data: ScratchDir,
     config_dir: PathBuf,
+    /// The fixture's SQLite FILE, spelled once here so a test that needs a SECOND
+    /// raw connection to it (`DROP TABLE`) does not re-derive the name and silently
+    /// open an empty new database — which would look like a working fixture and
+    /// prove nothing.
+    db_path: PathBuf,
     manager: Arc<SessionManager>,
     wm: Arc<WorkerManager>,
     sink: Arc<dyn EventSink>,
@@ -82,7 +87,8 @@ fn setup_env() -> Env {
     let app_data = ScratchDir::in_env_temp("chat-settings-", "appdata");
     let config_dir = dir.join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let db = Arc::new(Db::open(&dir.join("archimedes.db")).expect("db"));
+    let db_path = dir.join("archimedes.db");
+    let db = Arc::new(Db::open(&db_path).expect("db"));
     let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
 
     let mut sm = SessionManager::new(config_dir.clone());
@@ -106,6 +112,7 @@ fn setup_env() -> Env {
         _dir: dir,
         _app_data: app_data,
         config_dir,
+        db_path,
         manager,
         wm,
         sink,
@@ -400,6 +407,106 @@ async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled
         chat_env.file_policy.shell,
         AccessPolicy::Ask,
         "disabling `allow_shell` must not relax the pushed `shell` axis to Allow"
+    );
+
+    let _ = env.manager.close_session(&chat_info.session_id).await;
+}
+
+/// THE ERROR HALF OF ADR 0135's CLOSED WINDOW, driven through the WIRED path.
+/// `saving_settings_pushes_chat_file_policy_not_global_policy_to_live_chat_session`
+/// (`src-tauri/tests/chat_worker_e2e.rs`) is the pin ADR 0135 names as the window's
+/// replacement, and it is a real pin — but it drives a HEALTHY database, so the
+/// read that decides "is this session a Chat session?" never failed anywhere in the
+/// suite. This one breaks that read and asserts what the breakage does to the
+/// policy a live Worker ends up holding.
+///
+/// WHY HERE AND NOT IN `tests/fail_closed.rs`: `live_chat_session_ids` is
+/// `pub(super)`, so an integration test cannot name it — this file is a `#[path]`
+/// child of `chat_session.rs`, which is what makes it visible — and the property
+/// worth pinning is the CONSEQUENCE at the push, not the snapshot's type.
+/// `fail_closed.rs` pins the type (and its own premise) directly.
+///
+/// WHAT A READER MUST NOT TAKE FROM THE GREEN: the frame still DELIVERS
+/// (`delivered == 1`), because the degradation is deliberate — `push_config_update`
+/// returns `usize` and its chain (`save_settings_and_push` → `save_settings`) rules
+/// the push best-effort, so a failed read is logged at `router.rs` and the push
+/// continues with the GLOBAL policy. The leak is therefore visible in the log and
+/// no longer silent; it is not gone, and this test records that rather than
+/// pretending the absorption fixed it.
+#[tokio::test]
+async fn a_failed_chat_marker_read_degrades_the_push_to_the_global_policy_loudly() {
+    let env = setup_env();
+    let initial = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &initial).unwrap();
+
+    let chat_info = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("chat started");
+
+    // THE PREMISE, asserted separately: while the marker table is intact the push
+    // routes the Chat Worker to the NARROWED policy. Without this the assertion
+    // below could pass for a Worker that was simply never routed.
+    let healthy = Settings {
+        file_policy: FilePolicy {
+            reads: AccessPolicy::Allow,
+            writes: AccessPolicy::Allow,
+            shell: AccessPolicy::Allow,
+            rules: Vec::new(),
+        },
+        ..Settings::default()
+    };
+    assert_eq!(
+        env.manager.push_config_update(&healthy).await,
+        1,
+        "the frame reached the one live Worker"
+    );
+    assert_eq!(
+        env.wm
+            .test_env_for(&chat_info.session_id)
+            .unwrap()
+            .file_policy
+            .reads,
+        AccessPolicy::Sandboxed,
+        "the premise: a live Chat Worker holds its NARROWED policy while the marker \
+         read works"
+    );
+
+    // A second RAW connection to the same file, because `Db::conn` is private and
+    // the `Db`'s own handle must not be what breaks the read — the idiom is
+    // `commands/history/tests/mod.rs`'s `DROP TABLE messages`.
+    {
+        let conn = rusqlite::Connection::open(&env.db_path).expect("raw open of the fixture db");
+        conn.execute("DROP TABLE chat_sessions", [])
+            .expect("drop the table the Chat marker read selects from");
+    }
+
+    let degraded = env.manager.push_config_update(&healthy).await;
+    assert_eq!(
+        degraded, 1,
+        "the push is BEST-EFFORT by `save_settings`' own contract, so a failed marker \
+         read must not turn a SAVE that succeeded into a lost frame"
+    );
+    assert_eq!(
+        env.wm
+            .test_env_for(&chat_info.session_id)
+            .unwrap()
+            .file_policy
+            .reads,
+        AccessPolicy::Allow,
+        "A FAILED Chat marker READ DEGRADES THE LIVE WORKER TO THE GLOBAL POLICY — the \
+         empty id set makes `file_policy_for_push`'s `contains` branch never fire. That \
+         is the security direction (ADR 0135's closed window) and it is what the \
+         `tracing`-equivalent `eprintln!` at the absorb site exists to make visible; \
+         this assertion is the record that the degradation is real, not hypothetical."
     );
 
     let _ = env.manager.close_session(&chat_info.session_id).await;
