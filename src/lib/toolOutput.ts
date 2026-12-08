@@ -114,7 +114,12 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       if (!id) return undefined;
       const handle = truncate(id, 40);
       const findText = str("find_text") ?? str("findText");
-      if (findText) return `${handle} (${findText})`;
+      // The COMPOSITION is what is bounded, not `find_text` alone — the rule the
+      // `mcp` arm's comment records. `find_text` is a raw model-supplied string
+      // (a cached response can be fetched with a whole document section as the
+      // needle), and cutting only the suffix would leave the id amputated
+      // mid-token: strictly worse than the unbounded string it replaced.
+      if (findText) return truncate(`${handle} (${findText})`, SUMMARY_BUDGET);
       const offset = typeof input.offset === "number" ? input.offset : undefined;
       const limit = typeof input.limit === "number" ? input.limit : undefined;
       if (offset !== undefined && limit !== undefined)

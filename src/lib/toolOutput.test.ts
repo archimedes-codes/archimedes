@@ -520,6 +520,26 @@ describe("summarizeToolCall", () => {
         response_id: "a".repeat(50),
       }),
     ).toBe("a".repeat(40) + "…");
+    // THE BOUND, and the LAST raw-value arm to get one. `find_text` is a
+    // model-supplied string exactly like `bash`'s command, and a cached response
+    // can be fetched with a `find_text` that is a whole document section:
+    // measured at 27,522 chars, which is LONGER than the 27,478-char command that
+    // motivated `SUMMARY_BUDGET` in the first place — so leaving it unbounded made
+    // the row the budget exists to protect the largest row on the board.
+    //
+    // The COMPOSITION is what is bounded, not `find_text` alone (the rule the
+    // `mcp` arm's comment records): cutting only the suffix would leave the id
+    // amputated mid-token, which is strictly worse than an unbounded string. So
+    // the ellipsis lands at char 120 OF THE WHOLE STRING and the response id
+    // survives intact at the front. `resp-123 (` is 10 chars, so 110 of the raw
+    // value fit before the cut.
+    const bounded = summarizeToolCall("get_search_content", {
+      response_id: "resp-123",
+      find_text: "x".repeat(27_000),
+    }) as string;
+    expect(bounded).toBe("resp-123 (" + "x".repeat(110) + "…");
+    expect(bounded.startsWith("resp-123 (")).toBe(true); // the id is NOT amputated
+    expect(bounded.endsWith("…")).toBe(true); // it was cut, not passed through
     expect(summarizeToolCall("get_search_content", {})).toBeUndefined();
   });
   it("shows the subagent task (truncated)", () => {
