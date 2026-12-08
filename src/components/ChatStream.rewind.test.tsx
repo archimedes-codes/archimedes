@@ -1,7 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { memo, type ComponentProps } from "react";
 import ChatStream from "./ChatStream";
-import { compactSession, rewindSession, sendPrompt } from "../lib/tauri";
+import { compactSession, resumeSession, rewindSession, sendPrompt } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
 import { useChat } from "../store/chat";
 import { useMailAi } from "../store/mailAi";
@@ -10,7 +11,7 @@ import { useQueuedPrompts } from "../store/queuedPrompts";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { resetStores } from "../test/resetStores";
-import { seedLiveSession, deferred, flush } from "../test/chatStreamFixtures";
+import { seedLiveSession, seedStoredSession, deferred, flush } from "../test/chatStreamFixtures";
 import { taskBlock } from "../lib/taskPrompt";
 import type { Message } from "../lib/sessionTypes";
 import type { TaskRow } from "../lib/tauri";
@@ -74,11 +75,94 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn().mockResolvedValue(null),
 }));
 
+/**
+ * The `MessageBubble` memo probe (perf — the reason the two rewind handlers read
+ * through refs): every bubble the transcript mounted, plus the props of the LAST
+ * render each bubble received.
+ *
+ * `React.memo` is what makes the count mean anything: the counter has to sit
+ * BEHIND a `memo` wrapper, because `TranscriptUnitRow`'s `unit` prop is a fresh
+ * wrapper object per message (re-derived whenever `messages` changes), so an
+ * un-memo'd counter would move on every stream chunk whether or not the two
+ * handlers were stable.
+ *
+ * The bubble itself is NOT stubbed out — only its expensive half is. The probe
+ * renders the real `MessageBubble` and mocks `AgentMarkdown` (the markdown / shiki
+ * parse behind every agent bubble), so the transcript keeps the real
+ * `resend-user-message` / `edit-user-message` buttons this file's other thirteen
+ * tests drive, and it is the real component's props that decide whether a row
+ * repaints. What is pinned below is prop identity; the stub only removes the parse.
+ *
+ * Keyed by the message's own text (unique per row in these seeds), because a test
+ * needs to count ONE named row — the trailing user bubble, in particular. The rows
+ * themselves are matched by the message REFERENCES `seedStreamableTranscript`
+ * returns, which is the identity the reducer preserves for every non-trailing
+ * message across a chunk.
+ */
+type BubbleProbeProps = {
+  onResendUserMessage?: (message: never) => void;
+  onEditUserMessage?: (message: never) => void;
+};
+
+/** The probe's render log, keyed by the message's text. */
+const bubbleProbe = {
+  renders: new Map<string, number>(),
+  lastProps: new Map<string, BubbleProbeProps>(),
+};
+
+/**
+ * The probe key for a message. `Message` is a discriminated union and only some
+ * arms carry `text`, so the key is read defensively — every seed in this file uses
+ * text-bearing rows, and the fallback keeps the union closed rather than casting.
+ */
+function probeLabel(message: Message): string {
+  return "text" in message ? message.text : `probe:${message.kind}`;
+}
+
+vi.mock("./MessageBubble", async () => {
+  const { createElement } = await import("react");
+  const actual = await vi.importActual<typeof import("./MessageBubble")>(
+    "./MessageBubble",
+  );
+  return {
+    default: memo(function ProbeMessageBubble(
+      props: ComponentProps<typeof actual.default>,
+    ) {
+      const label = probeLabel(props.message);
+      bubbleProbe.renders.set(label, (bubbleProbe.renders.get(label) ?? 0) + 1);
+      bubbleProbe.lastProps.set(label, {
+        onResendUserMessage: props.onResendUserMessage,
+        onEditUserMessage: props.onEditUserMessage,
+      });
+      return createElement(actual.default, props);
+    }),
+  };
+});
+
+vi.mock("./AgentMarkdown", async () => {
+  const { createElement } = await import("react");
+  return {
+    // `COPY_GLYPH_WALL` is a class string `MessageBubble` imports from this module,
+    // so a stub that drops it would break the real bubble's render.
+    COPY_GLYPH_WALL:
+      "border-0 bg-transparent px-0 h-auto text-[length:inherit] transition-none hover:bg-transparent",
+    AgentMarkdown: ({ text }: { text: string }) =>
+      createElement("div", { "data-testid": "agent-markdown-probe" }, text),
+  };
+});
+
+/** Forget every bubble the probe has seen (the transcript is re-seeded per test). */
+function resetBubbleProbe(): void {
+  bubbleProbe.renders.clear();
+  bubbleProbe.lastProps.clear();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   clearSkillCatalogCache();
   clearMentionCatalogsCache();
   resetStores();
+  resetBubbleProbe();
 });
 
 /** The `images` field of a user message, derived from the real `Message` union so it
@@ -439,5 +523,230 @@ describe("ChatStream — an Edited prompt queued while the composer is locked ke
     const followUp = sendPromptMock.mock.calls[1]![1] as string;
     expect(followUp).toBe("plain follow-up");
     expect(followUp).not.toContain("<task");
+  });
+});
+
+/**
+ * ONE streamed chunk: a NEW array whose non-trailing messages are the SAME
+ * references, with only the trailing message replaced — the shape
+ * `lib/transcript/reducer.ts:265-271` returns for a text/thought chunk.
+ */
+function appendChunk(existing: Message[], trailing: Message): Message[] {
+  return [...existing.slice(0, -1), trailing];
+}
+
+/**
+ * The transcript the probe drives: TWO settled turns, so there are non-trailing
+ * bubbles of BOTH kinds to watch and one trailing USER bubble.
+ *
+ * The trailing row is a USER row on purpose. Four of the memo'd component's six
+ * props (`message`, `isStreaming`'s derived false, `sessionId`,
+ * `userActionsDisabled`) are frozen for every non-trailing row across a chunk, so
+ * the two rewind handlers are the ONLY props that can move — and they are only
+ * RENDERED by a user row (an agent row receives the same two `undefined`s whether
+ * or not the handlers churn). A probe on an agent row could therefore never fail
+ * for the reason this task fixes.
+ */
+function seedStreamableTranscript(): Message[] {
+  const list: Message[] = [
+    u("first turn", 1),
+    a("a1", "first reply", 2),
+    u("second turn", 3),
+    a("a2", "second reply", 4),
+    u("third turn", 5),
+  ];
+  seedLiveSession();
+  useSessions.setState({ messages: { s1: list } });
+  return list;
+}
+
+/** How many renders the probe has seen for the bubble carrying this message. */
+function rendersOf(message: Message): number {
+  return bubbleProbe.renders.get(probeLabel(message)) ?? 0;
+}
+
+/**
+ * The rewind handlers are props of a MEMO'D bubble, so their identity is a
+ * render-cost invariant rather than a style preference.
+ *
+ * The invariant: when the store hands `ChatStream` a NEW message array whose
+ * non-trailing messages are the SAME references (exactly what
+ * `lib/transcript/reducer.ts:265-271` returns on every streamed text/thought
+ * chunk), every non-trailing `MessageBubble` must keep BOTH its render count AND
+ * its two handler identities. `handleEditUserMessage` /
+ * `handleResendUserMessage` HOLD that invariant today, by carrying EMPTY dep
+ * arrays: every value they read — `messages` included — arrives through a ref
+ * re-synced during render, so both stay one identity for the life of the
+ * session. The description of them as minted afresh per chunk, with the memo
+ * missing on every bubble — a full re-render of the whole column per streamed
+ * word — is therefore the REGRESSION "the rewind handlers are stable across a
+ * streamed chunk" below guards against, not what this code does; that test is
+ * what keeps the dep arrays empty.
+ *
+ * Deliberately NOT a `TranscriptUnitRow` probe: that row takes NINE props and two
+ * of them (`unit`, a fresh wrapper object per message, and `askRequests`, a bare
+ * `.filter()` in the unmemoised `useChatSessionDerivations`) churn independently
+ * of these two handlers, so a row's memo cannot go green here and is out of scope
+ * by decision — only the bubble's six props are pinned, and only these two of them
+ * are in this task's remit.
+ */
+describe("ChatStream — resend refuses a STORED session that cannot be resumed", () => {
+  // The `if (!live) { if (!resumable) … }` arm in `handleResendUserMessage`,
+  // and the only producer of its message in the codebase. Task 2 moved
+  // `isLive` / `canResume` from closure captures into the render-phase
+  // `rewindGuardsRef` bag, so this arm is where the conversion is observable
+  // from the outside.
+  it("errors instead of resuming a non-resumable stored session, and sends nothing", async () => {
+    seedStoredSession(); // capabilities {} — no `loadSession`: not resumable
+    useSessions.setState({ messages: { s1: [u("hello there", 1), a("a1", "reply", 2)] } });
+    render(<ChatStream />);
+
+    clickResend();
+    await flush();
+
+    // The refusal. The rewind DID run first — the guard is read at entry, so the
+    // transcript is trimmed before the handler learns there is nothing to resume
+    // into; pinning that keeps this from passing on an early `return` instead.
+    expect(rewindSessionMock).toHaveBeenCalledWith("s1", 1);
+    expect(screen.getByRole("alert").textContent).toBe("This session cannot be resumed.");
+
+    // NO prompt, and no resume attempt either: the arm returns before
+    // `resumeSession`, so a regression that falls through would both resume a
+    // session the harness cannot restart AND send into it.
+    expect(sendPromptMock).not.toHaveBeenCalled();
+    expect(resumeSession).not.toHaveBeenCalled();
+
+    // Deliberately NO assertion here about the composer's state, even though this
+    // `return` does run the handler's `finally` (`setRewinding(false)`) too. The
+    // Send button is `disabled` for a non-resumable stored session WHETHER OR NOT
+    // that release ran, so it cannot tell a released composer from a leaked
+    // `rewinding` lock — and an assertion whose comment claims to observe the
+    // `finally` would be describing a mechanism it does not watch. Measured: with
+    // `setRewinding(false)` deleted from `handleResendUserMessage`'s `finally`,
+    // Send is STILL `disabled === true` and a Send assertion here still passes,
+    // while the button that would notice is Skills — its `disabled` is
+    // `!composerEnabled`, and `composerEnabled` is `isLive || canResume`, the two
+    // terms that are `false` for this seed — which flips to `true`. Skills is NOT
+    // asserted either: pinning it would assert that a non-resumable stored
+    // session's composer is usable, which is a claim about `composerEnabled`
+    // (`lib/chatSessionDerivations.ts`) and not about this arm. The `finally`'s
+    // release IS pinned where it is observable and where a second Resend still gets
+    // through: "settles the turn on a successful resend so the composer unlocks"
+    // (live session, `rewinding` cleared, turn settled).
+  });
+});
+
+describe("ChatStream — the rewind handlers are stable across a streamed chunk", () => {
+  it("keeps the two handlers referentially identical, so the bubble memo can hit", async () => {
+    const list = seedStreamableTranscript();
+    render(<ChatStream />);
+    await flush();
+
+    // Every row has already rendered at mount (twice: the mount, then the
+    // transcript's own scroll-anchoring settle pass — which happens WITH or WITHOUT
+    // this fix, so the mount count is baselined rather than asserted as 1). The row
+    // below is ON SCREEN, so a flat count cannot mean "nothing rendered at all".
+    const mountedRenders = rendersOf(list[2]!);
+    expect(mountedRenders).toBeGreaterThan(0);
+    expect(screen.getByText("second turn")).toBeTruthy();
+    const mountedProps = { ...bubbleProbe.lastProps.get("second turn")! };
+    const mountedEdit = mountedProps.onEditUserMessage;
+    const mountedResend = mountedProps.onResendUserMessage;
+    expect(mountedEdit).toBeTypeOf("function");
+    expect(mountedResend).toBeTypeOf("function");
+
+    // FIVE chunks, each a NEW array whose non-trailing messages are the SAME
+    // references — the reducer's shape, and what makes a flat count meaningful. A
+    // fresh array of fresh objects would prove nothing. Every chunk's text is
+    // distinct, so the trailing row is a new probe key each time and the log grows
+    // only for rows that actually render.
+    const collectedProps: BubbleProbeProps[] = [];
+    for (let i = 0; i < 5; i++) {
+      act(() => {
+        useSessions.setState({
+          messages: { s1: appendChunk(list, a(`chunk-${i}`, "more", 6)) },
+        });
+      });
+      // The props the transcript handed that row on THIS render — a fresh handler
+      // would land here the moment a dep array starts churning again.
+      collectedProps.push({ ...bubbleProbe.lastProps.get("second turn")! });
+    }
+    await flush();
+
+    // The tree DID render across those five chunks — the trailing bubble is a new
+    // message object, so its memo misses by construction. What follows is therefore
+    // about WHICH rows rendered, not about a frozen tree.
+    const chunked = useSessions.getState().messages["s1"]!;
+    expect(rendersOf(chunked[chunked.length - 1]!)).toBeGreaterThan(0);
+
+    // THE INVARIANT: not one NON-TRAILING bubble re-rendered. Every row but the
+    // trailing keeps its `message`, `isStreaming`, `sessionId` and
+    // `userActionsDisabled` references frozen across a chunk, so the two handlers
+    // are the only props that can move — and the trailing USER row is the one that
+    // observes them. While `messages` sits in either dep array both handlers are
+    // re-minted per chunk and all four of these counts move.
+    //
+    // READ THIS BEFORE "SIMPLIFYING" IT: a dep array does NOT make the callback
+    // identity observable through the render count alone. `Virtuoso` re-renders its
+    // item list as a unit whenever `MessageList` (memo'd) re-renders, and
+    // `MessageList` re-renders on every chunk regardless (`messages.length` is one of
+    // its props), so the memo'd row re-ENTERS and hands `MessageBubble` whatever
+    // props the fresh row closure computed — a fresh handler included. The counts are
+    // therefore the SHAPE of the win (which rows repaint); the identity is asserted
+    // directly below, where it is an observation rather than an inference.
+    expect(rendersOf(list[0]!)).toBe(mountedRenders);
+    expect(rendersOf(list[1]!)).toBe(mountedRenders);
+    expect(rendersOf(list[2]!)).toBe(mountedRenders);
+    expect(rendersOf(list[3]!)).toBe(mountedRenders);
+
+    // HANDLER IDENTITY, asserted DIRECTLY and per chunk: the handlers the
+    // transcript hands down are the same closures it mounted with, in every one of
+    // the six renders the chunks produced. This is the DIRECT pin on "a dep array
+    // re-churns" — while `messages` (or any other churned value) sits in either dep
+    // array both handlers are re-minted per chunk and these two `toBe`s fail.
+    //
+    // It is NOT an independent second opinion on the counts above; the two layers
+    // share one precondition. A refrozen probe only ever re-records its props when
+    // the row it watches actually RENDERS, so with a flat count these six
+    // assertions would re-compare the mount's own props object six times over and
+    // pass no matter what the handlers were. That precondition is what the four
+    // `rendersOf(...)` counts above establish, and it is why they come FIRST: under
+    // a churned dep array they are the ones that fail (the row repaints and the
+    // count moves), so in practice they are the first failure and this loop is
+    // reached only once the counts have already said the tree was live. Both layers
+    // are worth keeping — the counts show WHICH rows repaint, the loop pins the
+    // identity itself — but the loop's force rests on them.
+    //
+    // The handlers are read through the mount's non-trailing row (`list[2]`,
+    // "second turn"), whose probe key is stable across the chunks — the row that
+    // never re-rendered, so its recorded props are the handlers of the render that
+    // last reached it.
+    for (const props of [mountedProps, ...collectedProps]) {
+      expect(props.onEditUserMessage).toBe(mountedEdit);
+      expect(props.onResendUserMessage).toBe(mountedResend);
+    }
+  });
+
+  it("still re-renders the trailing bubble, so a chunk reaches the screen", async () => {
+    const list = seedStreamableTranscript();
+    render(<ChatStream />);
+    await flush();
+    const mountedTrailing = rendersOf(list[4]!);
+    expect(screen.getByText("third turn")).toBeTruthy();
+
+    act(() => {
+      useSessions.setState({ messages: { s1: appendChunk(list, a("chunk", "partial", 6)) } });
+    });
+    await flush();
+
+    // The row that was trailing at mount is now non-trailing, and its count did not
+    // move: a chunk does not re-render the settled part of the transcript.
+    expect(rendersOf(list[4]!)).toBe(mountedTrailing);
+    // The NEW trailing message is a different object, so its own memo misses and it
+    // renders. Without this, the flat counts above could be the whole transcript
+    // having stopped rendering at all.
+    const chunked = useSessions.getState().messages["s1"]!;
+    expect(rendersOf(chunked[chunked.length - 1]!)).toBe(1);
+    expect(screen.getByText("partial")).toBeTruthy();
   });
 });

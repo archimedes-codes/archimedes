@@ -1,5 +1,5 @@
 import { fireEvent, render } from "@testing-library/react";
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { AgentMarkdown, safeUrlTransform } from "./AgentMarkdown";
 import { SpaceCwdProvider } from "./SpaceCwd";
 import { externalOpen } from "../lib/tauri";
@@ -15,6 +15,82 @@ import { externalOpen } from "../lib/tauri";
 vi.mock("../lib/tauri", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("../lib/tauri");
   return { ...actual, externalOpen: vi.fn() };
+});
+
+/**
+ * A CALL-COUNTING stub for the renderer, switched on only by the describe block
+ * at the bottom of this file that measures parse work.
+ *
+ * `AgentMarkdown` renders one `<ReactMarkdown>` per top-level block, so the
+ * number of calls in one render IS the number of blocks that got parsed — the
+ * only observable this file has for "settled blocks are not re-parsed". Every
+ * other describe above asserts the scale and the External-open policy through
+ * the REAL renderer, because that is what a scale assertion is; a stub that
+ * returned no output would blank the DOM every one of them reads, and a module
+ * that reds 30 unrelated tests to prove a memo is not a probe.
+ *
+ * So the default is the REAL module (imported through `importActual`, the same
+ * spread form the `../lib/tauri` mock above uses) and the count is taken
+ * alongside it. `armCounting()` turns counting on, `disarmCounting()` turns it
+ * off, and the rest of the file is provably untouched. `MessageBubble.test.tsx`
+ * can use the bare factory form because mocking the renderer is the WHOLE of
+ * that file's business; here it is one block's business.
+ *
+ * The spy lives in `vi.hoisted` because `vi.mock`'s factory is HOISTED above
+ * every import, so a plain module-level `const` would still be in its
+ * temporal dead zone when the factory runs. The factory is called ONCE and the
+ * same spy is reused for the whole file, which is why `counting` is a switch
+ * rather than a re-created mock.
+ */
+const { markdownStub } = vi.hoisted(() => ({ markdownStub: vi.fn() }));
+
+let counting = false;
+vi.mock("react-markdown", async () => {
+  const actual = await vi.importActual<typeof import("react-markdown")>(
+    "react-markdown",
+  );
+  return {
+    ...actual,
+    default: (props: Record<string, unknown>) =>
+      counting ? markdownStub(props) : actual.default(props),
+  };
+});
+
+/** Turn the counting stub on. Every arming is paired with a disarming. */
+const armCounting = (): void => {
+  counting = true;
+};
+
+/** Turn the counting stub off, so the real-renderer describes stay real. */
+const disarmCounting = (): void => {
+  counting = false;
+};
+
+/**
+ * How many times the renderer was asked to parse, for ONE `text`, counting the
+ * MOUNT and every `rerender`.
+ *
+ * The fixture is deliberately NOT a one-block message: with a single block
+ * there is no settled block to distinguish, and a component that re-parses
+ * everything on every render is indistinguishable from one that re-parses only
+ * the block that grew. Three paragraphs are the shape a stream actually grows
+ * into.
+ */
+const parseCallsFor = (text: string): number => {
+  armCounting();
+  try {
+    const { rerender } = render(<AgentMarkdown text={text} />);
+    const mounted = markdownStub.mock.calls.length;
+    rerender(<AgentMarkdown text={text} />);
+    return markdownStub.mock.calls.length - mounted;
+  } finally {
+    disarmCounting();
+  }
+};
+
+afterEach(() => {
+  disarmCounting();
+  markdownStub.mockClear();
 });
 
 /**
@@ -451,5 +527,185 @@ describe("AgentMarkdown — the img override keeps every attribute except src", 
     const img = container.querySelector("img")!;
     expect(img.getAttribute("src")).toBe("https://github.com/acme/archimedes/raw/v1/chart.png");
     expect(img.getAttribute("title")).toBe("Monthly totals");
+  });
+});
+
+describe("AgentMarkdown — one render per top-level block", () => {
+  // The streaming cost item 4 removes: `react-markdown`'s `Markdown` is a plain
+  // function component with no memo cache, so it parses whatever string it is
+  // handed on EVERY call. With the whole message in one call, a reply that grows
+  // to 80 steps re-parses all 80 steps ~60x a second; with one call per block
+  // only the trailing block — the one that is actually growing — carries that.
+  // The property is the one `markdownBlocks`' stability contract sells: a block
+  // is append-only during a stream, so the EARLIER blocks' output must not move.
+  //
+  // Asserted on the RENDERED TREE, not on `react-markdown`'s call counts: this
+  // file does not mock the renderer (unlike `MessageBubble.test.tsx`), and a
+  // count assertion here would test the renderer's internals rather than this
+  // component. Block boundaries are what the tree's top level shows.
+
+  /** The root div's top-level children — one per block, in document order. */
+  const blocks = (root: HTMLElement): Element[] =>
+    Array.from(root.children);
+
+  it("renders one top-level container per block, and a fenced block with a blank line stays one", () => {
+    const { container } = renderAgentText("one\n\ntwo\n\nthree");
+    const root = markdownRoot(container);
+    const topLevel = blocks(root);
+    expect(topLevel.length).toBe(3);
+    expect(topLevel.map((block) => block.textContent)).toEqual([
+      "one",
+      "two",
+      "three",
+    ]);
+
+    // A fence's blank line is INSIDE the block, so a fenced block holding one is
+    // still a single top-level container — the split rule's carve-out, asserted
+    // through the tree rather than through `markdownBlocks` directly.
+    const fenced = renderAgentText("para\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nafter");
+    const fencedTopLevel = blocks(markdownRoot(fenced.container));
+    expect(fencedTopLevel.length).toBe(3);
+    expect(fencedTopLevel[1].querySelector("code")!.textContent).toBe(
+      "const a = 1;\n\nconst b = 2;",
+    );
+  });
+
+  it("leaves an earlier block's HTML untouched while the trailing block grows", () => {
+    const { container, rerender } = renderAgentText("## Heading\n\nfirst paragraph");
+    const root = markdownRoot(container);
+    expect(blocks(root).length).toBe(2);
+    const before = blocks(root)[0].innerHTML;
+    expect(before).toContain("Heading");
+
+    rerender(
+      <SpaceCwdProvider cwd={null}>
+        <AgentMarkdown text={"## Heading\n\nfirst paragraph\n\nsecond para, still growing"} />
+      </SpaceCwdProvider>,
+    );
+
+    const grownRoot = markdownRoot(container);
+    const grown = blocks(grownRoot);
+    expect(grown.length).toBe(3);
+    // The earlier block did not move and did not change: same HTML, same text.
+    expect(grown[0].innerHTML).toBe(before);
+    expect(grown[0].textContent).toBe("Heading");
+    expect(grown[2].textContent).toBe("second para, still growing");
+  });
+});
+
+/**
+ * The premise the per-block split was made on, and the ONE thing the two tree
+ * tests above CANNOT see.
+ *
+ * Splitting the string gave each `<ReactMarkdown>` less text to parse, on the
+ * claim that a growing reply then "re-parses only the trailing block". That
+ * claim was false as shipped: `Markdown` calls `createProcessor` on EVERY
+ * invocation, and `createProcessor` builds a fresh
+ * `unified().use(remarkParse).use(remarkPlugins).use(remarkRehype).use(rehypePlugins)`
+ * pipeline every time — there is no memo and no cache anywhere in the package. So
+ * every re-render re-ran the WHOLE pipeline for EACH block, and the base cost went
+ * UP by a factor of N on exactly the hot path the split exists to fix. `key={index}`
+ * preserves DOM *placement*; it preserves no *parse work*.
+ *
+ * The two tests above assert the tree, and the tree is identical either way — a
+ * wrong split handing the renderer a half-open fence WOULD change it, which is why
+ * they stay. This block asserts the thing that actually moved: the number of
+ * parses. It is measured against a call-counting stub because a settled block's
+ * parse is invisible in the DOM by definition — the DOM is what a re-parse
+ * reproduces.
+ */
+describe("AgentMarkdown — a settled block is not re-parsed when the trailing block grows", () => {
+  /** Three paragraphs: blocks 0 and 1 settle, block 2 is the one a stream grows. */
+  const settled = "one\n\ntwo\n\nthree";
+
+  it("parses each block exactly once for a re-render with unchanged text", () => {
+    const calls = parseCallsFor(settled);
+    // Zero, not three — and that is the property. Every prop of every block is
+    // reference-equal (text, the memoised `components` map, module-scope
+    // `REMARK_PLUGINS` and `safeUrlTransform`), so `Block`'s memo skips all three
+    // and nothing is handed to `createProcessor` at all. It reads 3 BEFORE the
+    // memo exists: the settled blocks were re-run through the whole pipeline for a
+    // render whose text never changed.
+    expect(calls).toBe(0);
+  });
+
+  it("keeps the parse skipped across the STREAM's repeated re-renders", () => {
+    // The shape the item is actually about. A reply grows in a few trailing
+    // characters per animation frame, and blocks 0 and 1 stay byte-identical for
+    // the whole stream, so every frame after the first owes them nothing.
+    // Asserting ONE such frame (the test above) cannot tell a memo from a lucky
+    // first render; asserting the ACCUMULATED total can — an unmemoised
+    // component reaches 15 here.
+    //
+    // This is also what pins the `remarkPlugins` prop to module scope, which is
+    // the trap the whole fix turns on: the prop was a fresh `[remarkGfm]` array
+    // literal per render, so `memo`'s shallow prop comparison would have missed
+    // EVERY time and the memo would have been silently inert. A regression that
+    // un-hoists the array turns this test red with no other signal.
+    const frames = [
+      "one\n\ntwo\n\nthree",
+      "one\n\ntwo\n\nthree an",
+      "one\n\ntwo\n\nthree and",
+      "one\n\ntwo\n\nthree and s",
+      "one\n\ntwo\n\nthree and st",
+    ];
+    armCounting();
+    const { rerender } = render(<AgentMarkdown text={frames[0]} />);
+    markdownStub.mockClear();
+    // MEASURED, per frame — not read off the source. Each entry is the text the
+    // renderer was handed in THAT rerender, so the four calls below are four
+    // frames, each one re-parsing block 2 and nothing else. The accounting the
+    // assertion claims is the one this log shows, so the log stays in the file
+    // rather than in a scratch note. (`children` is the block string; the stub's
+    // other two props print as placeholders — `remarkPlugins` `[null]`,
+    // `components` `{}` — because the mock spreads over the real module, and
+    // neither is what this pins.)
+    const parsedPerFrame: string[] = [];
+    for (const frame of frames) {
+      rerender(<AgentMarkdown text={frame} />);
+      parsedPerFrame.push(
+        ...markdownStub.mock.calls
+          .slice(parsedPerFrame.length)
+          .map((call) => String(call[0].children)),
+      );
+    }
+    disarmCounting();
+
+    // The mount's three parses are cleared; what is left is the five frames.
+    // Settled blocks 0 and 1: never again — `markdownBlocks` returns them
+    // byte-identical in all five frames, so `Block`'s memo skips them.
+    //
+    // THE TRAILING BLOCK: four parses, not five, and not for the reason this
+    // comment used to give. It is NOT "frames 1→2, 2→3 and 3→4 append inside
+    // block 2, then frame 4→5 ends in a blank line which `markdownBlocks` holds
+    // back, so block 2 is skipped" — the five frames end in `three`, `three an`,
+    // `three and`, `three and s`, `three and st`: none of them ends in a blank
+    // line, and every one of the five changes block 2's text. The accounting that
+    // does produce 4: the FIRST rerender passes `frames[0]`, the text the
+    // component MOUNTED with, so all three block strings are identical to the
+    // mount's and the memo short-circuits — that frame costs 0 parses. The four
+    // frames after it each change block 2's text while its index does not, so
+    // React keeps the same child and `Block` re-renders it: 1 parse each, 4 in
+    // all. Nothing is held back; `markdownBlocks` has no trailing-blank hold-back
+    // to do here.
+    //
+    // The total is the same 4 either way, which is why the wrong story went
+    // unnoticed: it credited the appended frames with one parse too many and the
+    // held-back frame with one parse too few, and the two errors cancelled. The 11
+    // parses that are gone against the unmemoised 15 are settled work either way.
+    //
+    // `parsedPerFrame` is the log the paragraph above describes, asserted rather
+    // than left as a `console.info`: it pins WHICH block each parse re-ran, so the
+    // count alone cannot carry the claim. An extra rerender of unchanged text adds
+    // no parse (the memo skips it) yet shows up here as a fifth entry, and a
+    // re-parse of a settled block would show up as an extra entry naming `one` or
+    // `two` — neither of which the bare count can see.
+    expect(parsedPerFrame).toEqual([
+      "three an",
+      "three and",
+      "three and s",
+      "three and st",
+    ]);
+    expect(markdownStub.mock.calls.length).toBe(4);
   });
 });

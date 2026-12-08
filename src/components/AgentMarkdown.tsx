@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createHighlighter, type Highlighter } from "shiki";
@@ -14,6 +14,7 @@ import {
   shikiThemesToLoad,
 } from "../lib/palettes";
 import { fileIconFor } from "../lib/fileIcons";
+import { markdownBlocks } from "../lib/markdownBlocks";
 import { cn } from "./lib/utils";
 import { useCopyButton } from "../hooks/useCopyButton";
 
@@ -356,6 +357,44 @@ export function safeUrlTransform(url: string): string {
 }
 
 /**
+ * `remark-gfm` is NOT included by default in react-markdown v10 — without it GFM
+ * tables (and strikethrough / task lists) fall back to raw pipe text, which is
+ * what made tables look broken in the chat.
+ *
+ * MODULE SCOPE, and that is the whole point of the placement rather than a
+ * tidiness preference. `memo` compares props shallowly, so a prop that is a fresh
+ * value on every render defeats it — and this one USED to be an inline
+ * `[remarkGfm]` array literal inside the per-block map, a new array every render.
+ * The comparison would then have missed every single time and the memo below
+ * would have been silently inert: correct-looking code that re-parses exactly as
+ * many blocks as before. `AgentMarkdown.test.tsx`'s stream test is what catches
+ * an un-hoist, because an inert memo re-counts the settled blocks.
+ */
+const REMARK_PLUGINS = [remarkGfm];
+
+/**
+ * The per-block renderer, memoised.
+ *
+ * Splitting the message into one `<ReactMarkdown>` per top-level block (see the
+ * block-split comment at the render site) only pays if a SETTLED block is not
+ * re-parsed when the trailing one grows. It was not: `Markdown` calls
+ * `createProcessor` on EVERY invocation, and `createProcessor` builds a fresh
+ * `unified().use(remarkParse).use(remarkPlugins).use(remarkRehype).use(rehypePlugins)`
+ * pipeline every time — there is no memo and no cache anywhere in the package. So
+ * before this wrapper, a re-render re-ran the WHOLE pipeline for EACH of the N
+ * blocks, and a message that parsed one string once per render now parsed N: the
+ * per-frame cost went UP on the exact hot path the split exists to fix.
+ * `key={index}` preserves DOM *placement*; it preserves no *parse work*.
+ *
+ * What the three props owe it, for the shallow comparison to actually hit:
+ * `components` is a `useMemo` on `[resolveLink]`, `urlTransform` is the
+ * module-level `safeUrlTransform` function, and `remarkPlugins` is `REMARK_PLUGINS`
+ * above. The CHILD string is the one prop that legitimately changes, and it is the
+ * trailing block's.
+ */
+const Block = memo(ReactMarkdown);
+
+/**
  * The ZCode markdown scale, ported from `zcode/packages/ui/src/components/ai-elements/`
  * (`@tailwindcss/typography` `prose*` classes are NOT used — the component
  * mapping below replaces them):
@@ -536,18 +575,51 @@ export function AgentMarkdown({
     [resolveLink],
   );
 
+  // The whole message parsed at once was the per-frame cost: `react-markdown`'s
+  // `Markdown` is a plain function component, not a hook, so it runs
+  // `createProcessor` → `parse` → `runSync` → `post` synchronously on EVERY
+  // call, with no cache anywhere in the package. A reply that grows is therefore
+  // re-parsed whole, once per animation frame, and the work grows with the reply —
+  // one 80-step message re-parsing all 80 steps ~60 times a second. Splitting the
+  // string by top-level block gives the renderer only the block it is handed, and
+  // the growth happens in ONE block: the trailing one.
+  //
+  // `markdownBlocks`' stability contract is what makes the keying below correct —
+  // an append lands inside the LAST block and never renumbers or re-cuts an earlier
+  // one (its module header, "THE STABILITY CONTRACT"), so `key={index}` re-renders
+  // the block that grew and leaves the DOM of every settled block in place. Blocks
+  // are passed VERBATIM (only their surrounding blank lines are trimmed), so an
+  // indented code line inside a block stays code.
+  //
+  // ONE `components` map is reused for every block: it is already stable on
+  // `[resolveLink]`, and building it per block would rebuild the map on every
+  // render — a regression against the cost this change exists to remove.
+  //
+  // MEMOISED on `[text]` because the scan is not free: it walks every line of the
+  // message on every render, so an unmemoised call re-does the whole message's
+  // work per frame even when the settled blocks are about to be skipped by
+  // `Block`'s memo. `[text]` is `===`-stable for a settled bubble once
+  // `MessageBubble`'s memo hits, so this genuinely skips rather than merely
+  // re-allocating an equal array.
+  const blocks = useMemo(() => markdownBlocks(text), [text]);
+
   return (
     <div className="[overflow-wrap:anywhere] min-w-0 max-w-full text-ui-base leading-[1.75] tracking-wide [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
-      {/* `remark-gfm` is NOT included by default in react-markdown v10 —
-       * without it GFM tables (and strikethrough / task lists) fall back to
-       * raw pipe text, which is what made tables look broken in the chat. */}
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={components}
-        urlTransform={safeUrlTransform}
-      >
-        {text}
-      </ReactMarkdown>
+      {/* `Block` is `memo(ReactMarkdown)` — see its doc comment for why the
+       * memo is the whole fix and why `REMARK_PLUGINS` has to stay module scope.
+       * `remark-gfm` is NOT included by default in react-markdown v10 — without
+       * it GFM tables (and strikethrough / task lists) fall back to raw pipe
+       * text, which is what made tables look broken in the chat. */}
+      {blocks.map((block, index) => (
+        <Block
+          key={index}
+          remarkPlugins={REMARK_PLUGINS}
+          components={components}
+          urlTransform={safeUrlTransform}
+        >
+          {block}
+        </Block>
+      ))}
     </div>
   );
 }

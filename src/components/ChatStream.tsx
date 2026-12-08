@@ -278,6 +278,49 @@ export default function ChatStream() {
   // after the read and aborts on a mismatch (no stale send, no draft wipe).
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  /**
+   * The LIVE transcript, mirrored every render — the same pattern as `draftRef`
+   * and `activeSessionIdRef` above.
+   *
+   * It exists for exactly TWO readers: the `rewindTranscriptToUserMessage` call in
+   * `handleEditUserMessage` and the one in `handleResendUserMessage`. Those two
+   * handlers are props of the memo'd `MessageBubble` (six props, of which these
+   * two are the only unstable ones), so a `messages` entry in either dep array
+   * re-mints the handler on every streamed chunk — and the reducer REPLACES the
+   * session's message array on every text/thought chunk (`lib/transcript/
+   * reducer.ts:265-271` returns `[...messages.slice(0, -1), merged]`), which made
+   * the bubble's memo miss on every bubble in the transcript, per streamed word.
+   * `messages` is used as an ARGUMENT at those two sites and never as an identity
+   * read, which is what makes reading it through a ref safe.
+   *
+   * ASSIGNED DURING RENDER (as every ref above is) so the mirror is current by the
+   * time a click's handler runs — see the concurrent-render paragraph in
+   * `usePromptQueueFlusher.ts`: a discarded render can leave ITS closure in the ref
+   * and the next render re-assigns it, which is harmless here because the rewind
+   * re-reads the live value when it runs. A second consumer would make that
+   * staleness a cross-cutting concern, so the ref is deliberately NOT exported and
+   * NOT read anywhere else.
+   */
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /**
+   * The four flags the two rewind handlers read as GUARDS at entry
+   * (`composerLocked` / `rewinding` in both, `isLive` / `canResume` in the resend),
+   * mirrored every render as ONE props bag — the `latestStartReachedPropsRef` shape
+   * in `MessageList.tsx`.
+   *
+   * A ref is the right shape for a guard because a guard must reflect the value
+   * AT CLICK TIME, not at the time the closure was minted: a click that lands after
+   * the composer locked has to see the lock, and a `useCallback` that closes over
+   * these four re-mints on every flip of any of them (and `rewinding` flips around
+   * every rewind), which is the identity churn this task removes.
+   *
+   * ASSIGNED DURING RENDER for the same reason as `messagesRef` above, and the same
+   * hazard applies: a discarded concurrent render can leave its own bag in the ref
+   * until the next render re-assigns it.
+   */
+  const rewindGuardsRef = useRef({ composerLocked, rewinding, isLive, canResume });
+  rewindGuardsRef.current = { composerLocked, rewinding, isLive, canResume };
   // The attachment lifecycle (issue #135 §1): the staged-attachment state, the
   // live `attachmentsRef` mirror, the held-for-send map, the five handlers
   // `ComposerRow` takes, and the unmount cleanup (staged + held object URLs —
@@ -615,6 +658,27 @@ export default function ChatStream() {
     imageCapable,
     setError,
   });
+  /**
+   * The two dispatch functions the rewind handlers call — `restorePersistedImages`
+   * (Edit) and `sendText` (Resend) — mirrored every render so neither has to sit in
+   * either handler's dep array. Declared HERE, after both hooks that produce them:
+   * a render-phase mirror can only read values that already exist.
+   *
+   * NEITHER HOOK IS MEMOISED, deliberately: `sendText` has no memo-compared
+   * consumer (`handleResendUserMessage` is the one being fixed here, and
+   * `usePromptQueueFlusher`'s `flushHead` is a plain `const` reached only through
+   * `flushRef`), and `restorePersistedImages`'s other consumer
+   * (`ChatComposer.tsx`) assigns it straight into `restoreImagesRef.current` — so
+   * wrapping either in `useCallback` would be unobservable work in the hook. They
+   * are read through the ref instead, which is correct because both are invoked
+   * from an ASYNC handler: the same stale-closure reasoning
+   * `usePromptQueueFlusher.ts` records for `flushRef`, and the one `send()` already
+   * applies to `draftRef`.
+   *
+   * ASSIGNED DURING RENDER; see `messagesRef` above for the discarded-render note.
+   */
+  const dispatchFnsRef = useRef({ restorePersistedImages, sendText });
+  dispatchFnsRef.current = { restorePersistedImages, sendText };
   // `key` is the identity `composerLocked` describes: `composerLocked` is
   // derived from the ACTIVE Session's `inTurn` / `agentState` / `compacting`, so
   // a tab switch can move it `true → false` in one render, and without the key
@@ -632,7 +696,11 @@ export default function ChatStream() {
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
       const targetSessionId = activeSessionIdRef.current;
-      if (!targetSessionId || composerLocked || rewinding) return;
+      // The guards read through the render-phase mirror, so this handler is a
+      // STABLE reference (a memo'd `MessageBubble` prop) while still seeing the
+      // lock as of the CLICK — see `rewindGuardsRef`'s comment.
+      const { composerLocked: locked, rewinding: busy } = rewindGuardsRef.current;
+      if (!targetSessionId || locked || busy) return;
       // THE DOUBLE-SEND CLAIM, taken BEFORE the rewind (Greptile #255 P1: sending
       // overlaps the rewind). Rust removes `row.live` while it restarts the worker,
       // so a normal send or a queue Flush that lands in that window would fail.
@@ -648,7 +716,18 @@ export default function ChatStream() {
       setRewinding(true);
       setError(null);
       try {
-        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        // The rewind is the FIRST statement in the `try`, i.e. it runs in the same
+        // synchronous tick as the guards above, so `messagesRef.current` is the
+        // array the guards were read against. Do NOT move it below an `await`:
+        // `findUserMessageIndex` (`lib/transcriptRewind.ts`) falls back to a
+        // content match when `indexOf` misses, and a content match against a
+        // NEWER array could pick a different user message with the same `at` and
+        // `text` — a silent regression this ref would otherwise introduce.
+        const res = await rewindTranscriptToUserMessage(
+          targetSessionId,
+          messagesRef.current,
+          msg,
+        );
         // The live-session guard (Greptile #255 P1: wrong chat). Checked AFTER the
         // await: a switch during the rewind must not write this chat's prose into
         // the one the user moved to.
@@ -664,7 +743,7 @@ export default function ChatStream() {
         // turn is sent with no images and an image-only message is left with
         // nothing to send (Greptile #255 P1: edit drops attached images).
         if (res.images && res.images.length > 0) {
-          restorePersistedImages(res.images);
+          dispatchFnsRef.current.restorePersistedImages(res.images);
         }
         requestAnimationFrame(() => composerRef.current?.focus());
       } catch (e) {
@@ -674,13 +753,32 @@ export default function ChatStream() {
         setRewinding(false);
       }
     },
-    [composerLocked, rewinding, messages, restorePersistedImages],
+    // EMPTY on purpose: every value this handler reads arrives through a ref that
+    // is re-synced during render (`activeSessionIdRef`, `rewindGuardsRef`,
+    // `messagesRef`, `dispatchFnsRef`, `sendingSessionsRef`). See `messagesRef`.
+    [],
   );
 
   const handleResendUserMessage = useCallback(
     async (msg: UserMessage) => {
       const targetSessionId = activeSessionIdRef.current;
-      if (!targetSessionId || composerLocked || rewinding) return;
+      // The guards through the render-phase mirror — a stable handler that still
+      // sees the state as of the CLICK (see `rewindGuardsRef`'s comment).
+      //
+      // `live` and `resumable` are READ HERE, at entry, and USED after the rewind
+      // below — so they are a SNAPSHOT taken at CLICK TIME, by design. They used to
+      // be closure captures in a dep array, which refreshed them on any re-render
+      // between the click and the post-`await` read; the ref freezes them instead.
+      // A guard SHOULD mean the state the user acted on, so that is the intended
+      // reading — but the conversion does change one transition: a session that is
+      // stored at click time and becomes live mid-rewind still reads `!live` here,
+      // so this handler would call `resumeSession` on a session that is ALREADY
+      // live (a redundant resume, not a wrong one — the reverse, live-at-click and
+      // stored-after, is unreachable this way). Leave the read where it is: moving
+      // it past the `await` would re-introduce the dep churn `8df3bf81` removed.
+      const { composerLocked: locked, rewinding: busy, isLive: live, canResume: resumable } =
+        rewindGuardsRef.current;
+      if (!targetSessionId || locked || busy) return;
       // The double-send claim, taken before the rewind (see `handleEditUserMessage`).
       if (sendingSessionsRef.current.has(targetSessionId)) return;
       sendingSessionsRef.current.add(targetSessionId);
@@ -692,11 +790,18 @@ export default function ChatStream() {
       // would overwrite the previous turn's stop reason.
       let dispatched = false;
       try {
-        const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
+        // Same ordering rule as `handleEditUserMessage`: the rewind stays the FIRST
+        // statement of the `try`, in the same tick as the guards, so the array it is
+        // handed is the one they were read against. Do not move it below an `await`.
+        const res = await rewindTranscriptToUserMessage(
+          targetSessionId,
+          messagesRef.current,
+          msg,
+        );
         // The live-session guard, after the await (see `handleEditUserMessage`).
         if (!res || activeSessionIdRef.current !== targetSessionId) return;
-        if (!isLive) {
-          if (!canResume) {
+        if (!live) {
+          if (!resumable) {
             setError("This session cannot be resumed.");
             return;
           }
@@ -713,7 +818,12 @@ export default function ChatStream() {
         // `resendText` keeps the `<task>` block verbatim; `sendText` re-expands the
         // mentions and leaves the block alone (Greptile #255 P1: resend drops task).
         dispatched = true;
-        const stopReason = await sendText(targetSessionId, res.resendText, resendImages, () => {});
+        const stopReason = await dispatchFnsRef.current.sendText(
+          targetSessionId,
+          res.resendText,
+          resendImages,
+          () => {},
+        );
         // `sendText` opens the turn but never settles it (its caller owns that), so
         // settle it here on success — the same as `send()` and the flusher. Without
         // it `inTurn` stays true and the composer and message actions stay locked
@@ -732,7 +842,10 @@ export default function ChatStream() {
         setRewinding(false);
       }
     },
-    [composerLocked, rewinding, messages, isLive, canResume, sendText],
+    // EMPTY on purpose, for the same reason as `handleEditUserMessage`: every
+    // read goes through a render-phase ref, and `sendText` stays unmemoised in its
+    // hook (see `dispatchFnsRef`).
+    [],
   );
 
   const handleSendQueuedNow = useCallback(

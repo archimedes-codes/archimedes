@@ -25,8 +25,17 @@ import { agentSupportsImages } from "../lib/chatAttachments";
  * Deliberately UNMEMOISED (contrast `useChildGates`, which memoises because it
  * runs once per sidebar row): this hook is called once per `ChatStream` render,
  * and the inline code it replaces re-derived these arrays on every render
- * already. Wrapping them in `useMemo` would mint new identities as a *change*
- * with no consumer reading identity — behaviour is moved, not improved.
+ * already. Identity IS read by the transcript's memos on every surface that
+ * renders it — on the `ChatStream` path, `virtuosoContext`'s dep array carries
+ * `stackedAskRequests` and `turnDiffs` (`MessageList.tsx`), and `askRequests`
+ * is passed straight into the `memo`'d `TranscriptUnitRow`; the same three
+ * arrays are also derived fresh per render and fed to the same memos on
+ * `ChatWorkspace` / `ScratchpadWorkspace`. (PR #255's earlier note here claimed
+ * no consumer read identity and that `useMemo` would mint identity changes;
+ * both were false — `useMemo` SUPPRESSES re-minting, it does not create
+ * change.) The hook stays un-memoised FOR NOW because the arrays are cheap to
+ * rebuild — the expensive churn is the two handlers in `ChatStream` (the wave's
+ * Task 2), not these.
  */
 export function useChatSessionDerivations() {
   const activeSessionId = useSessions((s) => s.activeSessionId);

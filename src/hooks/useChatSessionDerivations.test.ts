@@ -213,8 +213,9 @@ describe("useChatSessionDerivations (the hook — the thin store-reading wrapper
     });
     expect(renders).toBe(baseline);
     // An explicit re-render still derives the same ANSWERS (the arrays are
-    // re-derived per render on purpose — see the hook's no-`useMemo` note — so
-    // the assertion is on the values, never on array identity).
+    // re-derived per render on purpose — see the hook's no-`useMemo` note for
+    // why, and why identity is still read elsewhere — so the assertion is on
+    // the values, never on array identity).
     rerender();
     expect(result.current.isLive).toBe(false);
     expect(result.current.isHistoryOnly).toBe(true);
