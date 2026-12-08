@@ -7,22 +7,35 @@
 //! child has a production sibling of the same name. `support` holds the fixtures
 //! several subjects share — the raw-SQL probes and the legacy-schema fixtures.
 //!
-//! ONE PRODUCTION SIBLING HAS NO SAME-NAMED TEST CHILD, and it is ADR 0113's own
-//! named case rather than a gap: `db/stages.rs` is mirrored by a PAIR,
-//! [`stage_lifecycle`] and [`stage_setters`]. So a reader who diffs the two
-//! directories' name-sets should expect exactly one unmatched production name
-//! (`stages`) and two unmatched test names — plus `open`, which mirrors the
-//! `mod.rs` parent and is the documented shape above, not a deviation.
+//! TWO PRODUCTION SIBLINGS HAVE NO SAME-NAMED TEST CHILD, and MEASURED AT THIS
+//! HEAD the diff is bigger than either paragraph below claims.
+//!
+//! ONE of them is ADR 0113's own named case rather than a gap: `db/stages.rs` is
+//! mirrored by a PAIR, [`stage_lifecycle`] and [`stage_setters`].
+//!
+//! THE OTHER, `db/errors.rs`, is the shape of this file's own header before
+//! `4cce1441` (#262): the `DbError`/`BoardError`/`HostToolError` declarations with
+//! no test child of the same name, their coverage arriving through the children
+//! that exercise the verbs they describe. The count of unmatched production names
+//! was therefore never stable — it was `1` (`stages`) until a production sibling
+//! shipped with no child, and #262 moving `db/scratchpad.rs`'s tests OUT of an
+//! inline `#[cfg(test)]` module into [`scratchpad`] is what closed that particular
+//! gap. So the arithmetic here is a MEASUREMENT with a commit on it, not a rule:
+//! re-diff the two directories rather than trusting the number.
+//!
+//! The unmatched TEST names are `open` (mirrors the `mod.rs` parent — the
+//! documented shape above, not a deviation) and [`support`] (the fixture child,
+//! which mirrors nothing by design), plus the subject-split children named below.
 //!
 //! A SECOND PRODUCTION SIBLING IS NOW MIRRORED BY A TRIO, on the same subject-split
 //! rule and for the same reason `stages` was: `db/advise.rs` is ONE file, its test child
 //! passed ADR 0112's 1,000-code-line gate at 1,042, and the sanctioned answer to that red
 //! is a subject split. [`advise`] keeps the arms and their order, [`advise_cost`] the
-//! settled-cost bank, [`advise_outcome`] the edge the model chose. So the name-set diff
-//! unmatched production name, and now shows FOUR unmatched test names beyond `open`
-//! (`stage_lifecycle`, `stage_setters`, `advise_cost`, `advise_outcome`) against the one
-//! unmatched production name, and the nine fixtures the advise trio shares live in
-//! [`support`] because more than one child reads them.
+//! settled-cost bank, [`advise_outcome`] the edge the model chose. So the name-set
+//! diff now shows FOUR unmatched test names beyond `open` — [`stage_lifecycle`],
+//! [`stage_setters`], [`advise_cost`], [`advise_outcome`] — against the
+//! unmatched production names counted above, and the nine fixtures the advise
+//! trio shares live in [`support`] because more than one child reads them.
 //!
 //! `db/stages.rs` is ONE production file, and ADR 0113 governs exactly that case —
 //! "Where production is **one** file, the test children are named by subject and
