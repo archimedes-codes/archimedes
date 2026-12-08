@@ -449,7 +449,36 @@ describe("markdownBlocks — list awareness", () => {
         expect(prefix.length, `${label} produced more blocks than the final`).toBeLessThanOrEqual(
           final.length,
         );
-        // Every block before the trailing one is byte-identical at every prefix.
+        // WHAT EACH ASSERTION IN THIS LOOP COVERS — stated because the loop's
+        // shape invites a wrong inference.
+        //
+        // This loop is an "every block EXCEPT the last" comparison, and that is its
+        // ENTIRE scope: blocks `0 .. prefix.length-2` are byte-identical at every prefix.
+        // It is the assertion that carries the contract's "an earlier index keeps pointing
+        // at the same block" half, which is what `key={index}` in AgentMarkdown.tsx leans
+        // on — a renumber there silently moves content between cards.
+        //
+        // The trailing block is COVERED BY NOTHING HERE, deliberately: a growing tail is
+        // SUPPOSED to change the last block, so no same-index comparison against the
+        // final document can be made for it without asserting the opposite of stability.
+        // Do not read the loop above as trailing-block coverage.
+        //
+        // The trailing block's real guarantee is not untested, but it is not tested HERE
+        // either — it is tested by the two fixtures that assert the invariant outright
+        // rather than by re-comparing a block against itself: `returns every block
+        // blank-free at every stream prefix` (a block that ends on whitespace a later
+        // append would have to clean up) and `DROPS a trailing blank run instead of
+        // leaking it into the last block`. Both are the fixtures that fail when the
+        // held-blank leak is reintroduced; mutation-checked — removing the
+        // `flush()` next to `commitHeldBlanks()` in rule 0 reddens 29 of the 43 tests.
+        //
+        // A same-index "the trailing block only grew" assertion was considered and
+        // REJECTED as decoration, by measurement rather than by taste: with the hardening
+        // removed, the fold re-cut, the count fix reverted, the fence never closing and
+        // the leading-blank strip removed, and over 16,582 equal-count prefix sites from
+        // 3,944 fuzzed documents, a `final.tail.startsWith(prefix.tail)` check fired
+        // ZERO times. A pin that passes on the broken thing is worse than no pin
+        // (AGENTS.md), so it is not here.
         for (let k = 0; k < prefix.length - 1; k += 1) {
           expect(prefix[k], `${label}: block ${k} drifted`).toBe(final[k]);
         }

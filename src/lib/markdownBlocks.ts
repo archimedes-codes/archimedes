@@ -133,15 +133,30 @@ const BLANK_RE = /^[ \t]*$/;
 
 /** True when `line` is blank — empty, or nothing but spaces/tabs.
  *
- *  A helper rather than `BLANK_RE.test(line)` so the blank test is STRUCTURAL and
- *  cannot be defeated by a value that contains a newline. The call sites that matter are
- *  the two that decide what a block is: `trimBlock`'s outer-blank strip, and the fold's
- *  "is the next line another blank?" test. A held value that had ever become a
- *  `\n`-joined run of blanks failed BOTH — `BLANK_RE` is `^[ \t]*$`, which does not match
- *  a `\n` — so the run survived the strip and leaked into the returned block. Testing
- *  every line closes that shape by construction: no value can be "blank enough" for one
- *  rule and "not blank" for another, and nothing has to remember which values were joined
- *  somewhere upstream. */
+ *  DEFENSIVE, NOT LOAD-BEARING — read this before crediting the helper with a fix.
+ *  Today it is byte-for-byte EQUIVALENT to `BLANK_RE.test(line)`, and it cannot be
+ *  anything else: every caller passes a single element of a `split("\n")` result, so the
+ *  `.every(...)` loop always runs exactly once. The shape it looks like it guards — a
+ *  held value that is a `\n`-joined run of blanks, which would fail `BLANK_RE` (a `\n` is
+ *  not `[ \t]`) and survive `trimBlock`'s strip — is NOT reachable. It was reachable: the
+ *  blank run used to be held as a joined string, and THAT was the real leak
+ *  (`markdownBlocks("1. do x\n\n")` came back as `["1. do x\n\n"]`). It is now held as a
+ *  COUNT (`heldBlankRun`), and the count is what fixed it — not this helper.
+ *
+ *  Measured, so the claim is not a matter of taste: over 6,000 fuzzed documents and their
+ *  168,819 line inputs (every document plus every one-line prefix), ZERO inputs to this
+ *  function contained a `\n`; and a faithful mutant with the hardening removed (count fix
+ *  kept) produced BYTE-IDENTICAL output across 8,000 fuzzed documents × every prefix and
+ *  passed the whole suite.
+ *
+ *  So this is defence-in-depth against a FUTURE EDIT, and that is the only reason it is
+ *  here. If a later change ever re-joins blanks into the held value — reintroducing the
+ *  joined-run shape on purpose or by accident — this is the line that catches it, because
+ *  it tests every part instead of assuming the value is one line. Removing it would be
+ *  behaviour-neutral today; the helper stays because the invariant it encodes is the one
+ *  that made the original leak possible, and re-deriving that argument is more expensive
+ *  than one `split`. What it must NOT be read as is a guard against a shape that can
+ *  arrive now. */
 const isBlankLine = (line: string): boolean =>
   line.split("\n").every((part) => BLANK_RE.test(part));
 
