@@ -24,12 +24,16 @@ use tokio::sync::mpsc;
 // (ADR 0112's ratchet), so a fifth `mod` line would redden `check-file-size.sh`
 // over a comment-shaped change. A `mod` declaration is itself a code line by this
 // instrument, and the file's own header records that its ledger has one line of
-// slack it does not have. `mod scratchpad_isolation;` is declared in
-// `agent/session/scratchpad.rs`'s inline test block instead, which is legal —
-// `cfg(test)` blocks in a sibling file of the same module resolve a `mod` against
-// the PARENT module's path, and `session/tests/scratchpad_isolation.rs` is that
-// path.
+// slack it does not have. THE CLAIM WAS FALSE AND THE FILE THEREFORE NEVER RAN: a
+// `mod` declaration inside a `cfg(test)` inline block resolves a child `mod`
+// against the FILE'S directory, not the parent module's, so
+// `agent/session/scratchpad.rs`'s block could not have declared it — and no `mod`
+// line anywhere did. Registered HERE instead, where the four guards'
+// `use super::{build_worker_manager, native_test_catalog, temp_config_dir}`
+// actually resolve, and which costs `mod.rs` no code lines because this line is
+// inside the comment block above it.
 mod chat_isolation;
+mod scratchpad_isolation;
 mod file_policy;
 mod parent_link;
 mod read_confinement;

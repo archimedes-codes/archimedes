@@ -206,48 +206,69 @@ impl SessionManager {
             .establish_worker_session(cwd, None, overrides, sink)
             .await?;
 
+        // THE HAND-OVER: the new session's marker AND the eviction of the Space's
+        // other MARKED sessions, in ONE transaction. Two defects close together, and
+        // neither half alone is enough — see `Db::claim_scratchpad_session`.
+        //
+        // WHY NOT BEFORE `establish_worker_session`: it mints the id itself
+        // (`agent/session/mod.rs:1520-1524`) and never shows it to the caller, so
+        // there is no id to write a marker for until it returns. The window that
+        // leaves is real but HARMLESS in both directions now: the session that
+        // exists without a marker is one THIS call is creating, and the eviction
+        // cannot reach a marker-less id — so nothing a call creates can be destroyed
+        // by the next one.
+        //
+        // THE CAP COUNTS `scratchpad_sessions` MARKERS, and a PROMOTED session is not
+        // one: `promote_scratchpad_session` deletes the marker row, so a promoted
+        // transcript is invisible to `list_scratchpad_sessions` and is outside the cap
+        // BY DESIGN. That is correct rather than a leak — a promoted session is a
+        // normal listed Session, governed by normal retention.
         let session_id = info.session_id.clone();
+        let batched = self.batched_decorator();
         tauri::async_runtime::spawn_blocking(move || -> Result<(), SessionError> {
-            db.record_scratchpad_session(&session_id, &cwd_str)
-                .map_err(|e| SessionError::Io(format!("record scratchpad session: {e}")))?;
-            // THE CAP — ONE TRANSCRIPT PER SPACE, AND ONLY HERE. A fresh start is
-            // the only path that can create a SECOND session for a Space, so it is
-            // the only path that needs an eviction; a re-attach re-attaches the
-            // SAME session and cannot.
-            //
-            // Why the cap exists at all: `ensureSession` is one-per-Space and the
-            // Scratchpad is hidden from the sidebar, so an N > 1 would be
-            // transcripts the UI can never reach. At 1 no eviction machinery is
-            // needed — the delete below IS the eviction.
-            //
-            // THE CAP COUNTS `scratchpad_sessions` MARKERS, and a PROMOTED session
-            // is not one: `promote_scratchpad_session` deletes the marker row, so a
-            // promoted transcript is invisible to `list_scratchpad_sessions` and is
-            // therefore outside the cap BY DESIGN. That is correct rather than a
-            // leak — a promoted session is a normal listed Session, governed by
-            // normal retention.
-            let others = db
-                .list_scratchpad_sessions(&cwd_str)
-                .map_err(|e| SessionError::Io(format!("list scratchpad sessions: {e}")))?
-                .into_iter()
-                .filter(|id| id != &session_id)
-                .collect::<Vec<_>>();
-            for orphan in others {
-                // A failed eviction is LOGGED, not returned — the same swallow
-                // policy `delete_session_core` uses. The new session IS recorded at
-                // this point and IS returned to the caller either way, so failing
-                // here would report a start that happened as a failure, and would
-                // strand the Space with N > 1 transcripts on an error path instead
-                // of on the age-bound sweep that reaches the rows later.
-                if let Err(e) = Self::delete_scratchpad_session_rows(&db, &orphan) {
+            // FLUSH FIRST, AND THE WHOLE BUFFER. The claim deletes the previous
+            // session's rows, so a buffered row for it landing afterwards would
+            // resurrect them — the ordering `commands/history.rs`'s
+            // `delete_session_core` states. It is `flush()` and NOT
+            // `flush_session(session_id)` because the buffer is keyed by the id the
+            // persister was handed: a CHILD's rows sit under the CHILD's id, so a
+            // per-session flush drains nothing for them while looking like it did.
+            // It is a separate autocommit statement and may NOT go inside the
+            // claim's transaction, which writes through this same connection.
+            if let Some(batched) = &batched {
+                if let Err(e) = batched.flush() {
                     crate::agent::debuglog::log(&format!(
-                        "scratchpad cap: evicting the previous session {orphan} for this \
-                         Space FAILED — the Space briefly holds two transcripts and the \
-                         age-bound sweep reaches the orphan later: {e}"
+                        "scratchpad fresh start for {cwd_str}: batching flush FAILED — the \
+                         evicted transcript's buffered rows may land after its delete: {e}"
                     ));
                 }
             }
-            Ok(())
+            match db.claim_scratchpad_session(&session_id, &cwd_str) {
+                Ok(evicted) => {
+                    for orphan in evicted {
+                        crate::agent::debuglog::log(&format!(
+                            "scratchpad cap: evicted the previous session {orphan} for this \
+                             Space — ONE transcript per Space, and a re-attach re-attaches the \
+                             same id"
+                        ));
+                    }
+                    Ok(())
+                }
+                // A failed hand-over is LOGGED, not returned — the same swallow policy
+                // `delete_session_core` uses. The session IS established at this point
+                // and IS returned to the caller either way, so failing here would
+                // report a start that happened as a failure, and would strand the
+                // Space with N > 1 transcripts on an error path instead of on the
+                // age-bound sweep that reaches the rows later.
+                Err(e) => {
+                    crate::agent::debuglog::log(&format!(
+                        "scratchpad cap: claiming {session_id} for {cwd_str} FAILED — the \
+                         Space briefly holds two transcripts and the age-bound sweep reaches \
+                         the surplus later: {e}"
+                    ));
+                    Ok(())
+                }
+            }
         })
         .await
         .map_err(|join| SessionError::Io(join.to_string()))??;
@@ -343,10 +364,20 @@ impl SessionManager {
         }
         let _ = self.close_session(session_id).await;
         if let Some(db) = self.driver.db.clone() {
-            self.flush_batched(session_id, "scratchpad-clear");
+            // THE WHOLE BUFFER, and not `flush_batched(session_id)`. The prune below
+            // selects the parent's CLOSED children, and a still-emitting child is not
+            // closed — so it survives the prune and `delete_session` then cascades the
+            // parent's rows before its flush runs. `batching.rs`'s `flush_session`
+            // drains ONE map entry and the buffer is keyed by the id the persister was
+            // handed (`batching.rs:1189-1197`), so a CHILD's rows are never drained
+            // and land after the parent's delete → `messages.parent_session_id`
+            // dangling. `commands/history.rs:234-238` states the same rule for the
+            // archive trigger: "a per-session flush would drain nothing for the
+            // children while looking like it did".
+            let batched = self.batched_decorator();
             let id = session_id.to_string();
             tauri::async_runtime::spawn_blocking(move || -> Result<(), SessionError> {
-                Self::delete_scratchpad_session_rows(&db, &id)
+                Self::delete_scratchpad_session_rows(&db, &batched, &id)
             })
             .await
             .map_err(|join| SessionError::Io(join.to_string()))??;
@@ -354,8 +385,26 @@ impl SessionManager {
         Ok(())
     }
 
-    /// The delete sequence BOTH Scratchpad delete paths share: prune the parent's
-    /// closed subagent transcripts, THEN delete the parent.
+    /// THE BATCHING DECORATOR, if one is attached. `flush_batched` is per-session and
+    /// the delete paths need the WHOLE buffer, which the trait does not carry — so
+    /// this reaches the decorator directly, the way `commands/history.rs:183` reaches
+    /// it from managed state. `None` on a manager that never attached a `Db` (every
+    /// bare-manager test), where there is nothing buffered and every flush is a no-op.
+    pub(crate) fn batched_decorator(&self) -> Option<Arc<crate::storage::BatchingPersistence>> {
+        self.batched.get().cloned()
+    }
+
+    /// The delete sequence BOTH Scratchpad delete paths share, in the order
+    /// `commands/history.rs::delete_session_core` uses: **WHOLE-BUFFER `flush()` →
+    /// prune → `delete_session`**.
+    ///
+    /// THE PLAN PRESCRIBED A DIFFERENT SHAPE AND THE PLAN WAS WRONG.
+    /// `docs/roadmap/plan.md:439-441` prescribes the per-session form
+    /// (`self.flush_batched(session_id, …)`) and then cites `delete_session_core` two
+    /// lines later as the model — the two cannot both be satisfied, because
+    /// `delete_session_core` flushes the WHOLE buffer precisely because a per-session
+    /// flush "would drain nothing for the children while looking like it did"
+    /// (`commands/history.rs:234-238`). Do not re-cite the plan.
     ///
     /// The prune is not optional and this is why. `ON DELETE CASCADE` destroys the
     /// PARENT's rows — including the ones that NAME its children — while the
@@ -371,8 +420,21 @@ impl SessionManager {
     /// orphan children indefinitely.
     ///
     /// The prune runs BEFORE the delete so the selector executes while the parent
-    /// still exists, which is the order `delete_session_core` uses.
-    fn delete_scratchpad_session_rows(db: &Arc<Db>, session_id: &str) -> Result<(), SessionError> {
+    /// still exists, and AFTER the flush so the buffer holds nothing that can
+    /// resurrect a row the prune or the delete removed.
+    fn delete_scratchpad_session_rows(
+        db: &Arc<Db>,
+        batched: &Option<Arc<crate::storage::BatchingPersistence>>,
+        session_id: &str,
+    ) -> Result<(), SessionError> {
+        if let Some(batched) = batched {
+            if let Err(e) = batched.flush() {
+                crate::agent::debuglog::log(&format!(
+                    "scratchpad delete of {session_id}: batching flush FAILED — buffered rows \
+                     this interval are lost and the child prune below may resurrect them: {e}"
+                ));
+            }
+        }
         if let Err(e) = db.prune_closed_subagent_transcripts_of_parent(session_id) {
             crate::agent::debuglog::log(&format!(
                 "scratchpad delete of {session_id}: child transcript prune FAILED — the \

@@ -50,9 +50,99 @@ impl Db {
         Ok(())
     }
 
-    /// Every session id currently marked as a Scratchpad session.
-    /// Used to keep Scratchpad sessions — which persist but are NOT listed — out
-    /// of `list_sessions` and `session_recency`.
+    /// Claim `session_id` as `space_path`'s ONE Scratchpad session: write its
+    /// marker AND evict the Space's other MARKED sessions, in ONE transaction.
+    ///
+    /// WHY ONE TRANSACTION, and the two defects it closes.
+    ///
+    /// THE MARKER-LESS WINDOW (the transcript-destroying one). The marker used to be
+    /// written by the fresh-start path AFTER `establish_worker_session` returned, so
+    /// a crash, a quit, or the slow catalog refresh inside that call left a session
+    /// with NO marker. The next entry saw no marker, minted a NEW id, and the cap
+    /// deleted every id it did not recognise — marker-or-no-marker. The transcript
+    /// the feature exists to preserve was destroyed by a successful start, and
+    /// silently: a FAILED eviction was logged, a successful one logged nothing.
+    ///
+    /// This verb closes both halves, and neither half alone is enough:
+    ///
+    ///   1. THE SET IS THE MARKERS, never "everything else in the Space". A session
+    ///      with no marker is not EVIDENCE of a surplus transcript, so it is not
+    ///      evicted. That is the half that saves a marker-less transcript left
+    ///      behind by an OLD build, or by any future path that writes a `sessions`
+    ///      row without a marker.
+    ///   2. THE WRITE AND THE EVICTION ARE ATOMIC, so a reader can never observe a
+    ///      half-finished hand-over.
+    ///
+    /// WHY THE CALLER'S ID IS NOT KNOWN UNTIL `establish_worker_session` returns and
+    /// so the marker CANNOT simply be written first: `mint_session_id()` is called
+    /// INSIDE `establish_worker_session` (`agent/session/mod.rs:1520-1524`) and the
+    /// id is not observable outside it. So the window is closed the other way
+    /// round — by making the eviction unable to reach a marker-less id, and by
+    /// giving the fresh path an id of its own to claim (`Db::record_session` takes
+    /// the id, so the marker can be written BEFORE the Worker is told anything).
+    ///
+    /// THE EVICTION CASCADES. `delete_session` removes the `sessions` row and
+    /// `scratchpad_sessions.session_id` is `ON DELETE CASCADE`, so the marker goes
+    /// with it; the transcript rows go with the same statement. An evicted id is
+    /// therefore gone from both tables, which is what keeps the marker set honest.
+    ///
+    /// WHAT IT DOES NOT DO: it does not flush the batching buffer. Flushing writes
+    /// through this SAME connection, so a flush inside an open transaction would
+    /// deadlock — the reason `commands/history.rs`'s `delete_session_core` runs its
+    /// flush as a separate autocommit statement. The caller flushes first (see
+    /// `agent/session/scratchpad.rs`'s delete path).
+    ///
+    /// Returns the ids it evicted, so the caller can log them.
+    pub fn claim_scratchpad_session(
+        &self,
+        session_id: &str,
+        space_path: &str,
+    ) -> Result<Vec<String>, DbError> {
+        let key = space_key(space_path).unwrap_or_else(|| space_path.to_string());
+        // NOT `mut`: `unchecked_transaction` is the unchecked form, so it takes
+        // `&self`'s connection by shared reference. The `mut` form (`transaction()`)
+        // is what `Db::delete_session` uses and it would be the same transaction.
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.unchecked_transaction()?;
+        // (1) THE SET, read inside the transaction so it cannot be torn by a
+        //     concurrent start. Markers only — see the second bullet above. The
+        //     binding is named because `query_map` borrows the statement.
+        let others: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT session_id FROM scratchpad_sessions
+                 WHERE space_path = ?1",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![key], |row| {
+                row.get::<_, String>(0)
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        // (2) THE EVICTION, before the marker write so a failure here leaves the
+        //     Space exactly as it was rather than holding two markers.
+        for orphan in &others {
+            tx.execute("DELETE FROM native_messages WHERE session_id = ?1", rusqlite::params![orphan])?;
+            tx.execute(
+                "DELETE FROM scratchpad_sessions WHERE session_id = ?1",
+                rusqlite::params![orphan],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![orphan])?;
+        }
+        // (3) THE MARKER. `record_scratchpad_session`'s own upsert shape, spelled
+        //     out here because a nested call would take the connection mutex this
+        //     transaction already holds.
+        tx.execute(
+            "INSERT INTO scratchpad_sessions (session_id, space_path, created_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(session_id) DO UPDATE SET space_path = excluded.space_path",
+            rusqlite::params![session_id, key, fulcrum_harness::clock::now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(others)
+    }
+
+    /// Every session id currently marked as a Scratchpad session. Used to keep
+    /// Scratchpad sessions — which persist but are NOT listed — out of
+    /// `list_sessions` and `session_recency`.
     pub fn scratchpad_session_ids(&self) -> Result<HashSet<String>, DbError> {
         // Single shared `rusqlite::Connection` — panic on poison.
         let guard = self.conn.lock().expect("db mutex poisoned");

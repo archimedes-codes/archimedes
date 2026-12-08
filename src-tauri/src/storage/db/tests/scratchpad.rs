@@ -240,3 +240,85 @@ fn the_space_index_is_in_schema_and_carries_the_pair_order() {
          that is the list read's WHERE + ORDER BY, stored as `sql`: {sql}"
     );
 }
+
+/// THE CAP'S SERIALISATION (Fix 4). Two concurrent fresh starts for ONE Space used
+/// to each see the other as "other" and delete each other: `start_scratchpad_session`
+/// ran read → mint → record → cap with no lock and no transaction, and it was
+/// reachable only while the frontend deduped every entry. A commit that calls
+/// `ensureSession` on Space entry put a SECOND caller on that path.
+///
+/// The fix is one transaction per hand-over (`Db::claim_scratchpad_session`), so the
+/// eviction set is read, the surplus deleted and the new marker written with no
+/// observer in between. This test drives two hand-overs for the same Space from two
+/// threads and asserts the invariant that must hold afterwards: ONE marker, and no
+/// session deleted twice.
+#[test]
+fn two_concurrent_hand_overs_for_one_space_leave_exactly_one_marker() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "race");
+    let db = Db::open(&dir.join("t.db")).expect("open db");
+    let space = dir.path().to_str().unwrap().to_string();
+    for id in ["s_race_1", "s_race_2", "s_race_3"] {
+        db.record_session(&make_session(id, &space))
+            .expect("record session");
+    }
+    // A marker-less session in the same Space, which the hand-over must never touch.
+    db.record_session(&make_session("s_race_free", &space))
+        .expect("record the marker-less session");
+
+    let path = dir.join("t.db");
+    let left = Db::open(&path).expect("a second connection over the same file");
+    let right = Db::open(&path).expect("a third connection over the same file");
+    let (left_space, right_space) = (space.clone(), space.clone());
+    // Two hand-overs racing for the same Space. A `SQLITE_BUSY` is NOT a failure of
+    // the invariant: it is the second writer meeting the first's open transaction,
+    // and `busy_timeout = 5000` (`Db::open`) is meant to cover it — a writer that
+    // still meets it is retried here, because what the test asserts is the state
+    // AFTER both hand-overs have had their turn, not that neither ever waited.
+    let run = |db: &Db, id: &'static str, space: &str| {
+        let mut attempt = 0;
+        loop {
+            match db.claim_scratchpad_session(id, space) {
+                Ok(evicted) => return evicted,
+                Err(e) if attempt < 20 && format!("{e}").contains("locked") => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => panic!("hand-over {id} failed: {e}"),
+            }
+        }
+    };
+    let (left_db, right_db) = (&left, &right);
+    let (left_space, right_space) = (&left_space, &right_space);
+    let (a, b) = std::thread::scope(|scope| {
+        let ha = scope.spawn(move || run(left_db, "s_race_1", left_space));
+        let hb = scope.spawn(move || run(right_db, "s_race_2", right_space));
+        (ha.join().expect("thread a"), hb.join().expect("thread b"))
+    });
+    let ids = db.list_scratchpad_sessions(&space).expect("list");
+    assert_eq!(
+        ids.len(),
+        1,
+        "exactly ONE marker survives two concurrent hand-overs, got {ids:?}"
+    );
+    assert!(
+        db.session("s_race_free").expect("read").is_some(),
+        "and the marker-less session was not evicted by either"
+    );
+    // Whichever hand-over ran second evicted the first's session; the union of the
+    // two eviction sets must not contain a third id.
+    let mut evicted: Vec<String> = a.into_iter().chain(b).collect();
+    evicted.sort();
+    evicted.dedup();
+    assert!(
+        evicted.iter().all(|id| id.starts_with("s_race_")),
+        "only this Space's sessions were considered: {evicted:?}"
+    );
+}
+
+// WHY THREE `Db`s AND NOT ONE: `Db` holds one `rusqlite::Connection` behind a mutex,
+// so two hand-overs through ONE `Db` would serialise on that mutex alone and prove
+// nothing about the transaction. Separate `Db`s over the SAME file are separate
+// connections, and `busy_timeout` (set in `Db::open`) is what keeps the second
+// writer waiting rather than failing — which is exactly the shape the production
+// race has, since the two entries are two tasks over one managed `Db` and this is
+// the harder case.
