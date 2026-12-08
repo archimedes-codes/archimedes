@@ -33,10 +33,24 @@ fn make_session(id: &str, cwd: &str) -> SessionInfo {
 /// must not re-key — a `canonicalize` here would make the verb depend on the folder
 /// still existing at read time, which the promote and the resume both do after a
 /// Space has been moved.
+///
+/// So the EXPECTATION is canonicalized, not the value read back. Comparing against
+/// the raw `ScratchDir` path asserts something true only on Linux: `space_key`
+/// canonicalizes on write, and on macOS `temp_dir()` is under `/var`, a symlink to
+/// `/private/var`, while on Windows `canonicalize` prepends the `\\?\` verbatim
+/// prefix and expands an 8.3 short name. The raw spelling survives the round trip
+/// ONLY when `temp_dir()` is already fully canonical and case-exact. Measured: this
+/// test FAILED on both CI platforms at its first push and was reproduced locally by
+/// pointing `TMPDIR` at a symlink (`ln -s /tmp/real /tmp/link`), which is the same
+/// defect the symlinked macOS temp dir is.
 #[test]
 fn recorded_session_answers_with_its_space() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "space");
     let db = Db::open(&dir.join("t.db")).expect("open db");
+    let canonical = std::fs::canonicalize(dir.path())
+        .expect("the dir exists, so canonicalize works")
+        .display()
+        .to_string();
     db.record_session(&make_session("s_sp1", dir.path().to_str().unwrap()))
         .expect("record session");
     db.record_scratchpad_session("s_sp1", dir.path().to_str().unwrap())
@@ -47,8 +61,10 @@ fn recorded_session_answers_with_its_space() {
         .expect("read scratchpad session space");
     assert_eq!(
         space.as_deref(),
-        Some(dir.path().to_str().unwrap()),
-        "the recorded Space path must come back verbatim (canonical on write, un-re-keyed on read)"
+        Some(canonical.as_str()),
+        "the recorded Space path must come back VERBATIM — canonical because the \
+         write re-keyed it, but NOT re-canonicalized on read, so the verb still \
+         works after the Space folder moves"
     );
 }
 
