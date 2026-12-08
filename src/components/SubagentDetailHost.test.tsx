@@ -43,6 +43,38 @@ function select(id: string | null): void {
   });
 }
 
+/**
+ * One `tool_call` frame as the router pushes it (`AcpSessionUpdate`,
+ * `lib/tauri/types.ts`), already `status: "completed"`.
+ *
+ * The distinct `toolCallId` is load-bearing: the reducer keys a tool-call
+ * message by `id`, so two frames sharing one would merge into a single
+ * message and the row count below would hold for a reason that has nothing
+ * to do with grouping.
+ *
+ * `title` is the bare `string` (not a closed union) because `AcpSessionUpdate`
+ * types it that way; the fixtures below are what pick the titles, and the pick
+ * is what chooses the collapsing branch.
+ */
+function toolFrame(
+  toolCallId: string,
+  title: string,
+): {
+  sessionUpdate: "tool_call";
+  toolCallId: string;
+  title: string;
+  status: "completed";
+} {
+  return { sessionUpdate: "tool_call", toolCallId, title, status: "completed" };
+}
+
+/** Push `frames` into session `sub1`, in order, outside `act`. */
+function pushToolCalls(frames: ReturnType<typeof toolFrame>[]): void {
+  for (const frame of frames) {
+    useSessions.getState().applySessionUpdate("sub1", frame);
+  }
+}
+
 beforeEach(() => {
   useSubagentSelection.setState({ selectedSessionId: null });
   for (const id of Object.keys(useSubagents.getState().entries)) {
@@ -259,6 +291,79 @@ describe("SubagentDetailHost (the subagent transcript sheet)", () => {
   // parent's transcript when the parent is active, the `SubagentModals` panel
   // otherwise (pinned there by `an `ask` card's OWN Escape still dismisses the
   // card (the wrapper's stop does not swallow it)`).
+});
+
+/**
+ * The same guarantee as `SubagentTranscript.test.tsx`'s three flat tests, but
+ * proved at the render site the USER actually opens: a row in
+ * `SubagentDelegatingCard` selects a session and the sheet renders
+ * `<SubagentTranscript sessionId={…} />` inside
+ * `data-testid="subagent-transcript-scroll"`. The component-level tests cannot
+ * see that wrapper, so they cannot notice if the rows stopped being reachable
+ * from it.
+ *
+ * This file pushed ZERO `tool_call` frames before this block, so no group unit
+ * was ever produced here and no assertion above depends on grouping — this is
+ * new coverage, not a change to an existing pin.
+ */
+describe("SubagentDetailHost (the sheet renders one row per tool-call step)", () => {
+  it("a mixed run is three steps inside the scroll container, not one collapsed group", () => {
+    useSubagents.getState().addSession(entry);
+    // THREE consecutive calls, and the third title is deliberate: `edit` is a
+    // `CHANGE_TOOLS` member but `bash` / `read` are not, so `allChanges` is
+    // false and this run folds into a `tool-group` (`WorkingGroupCard`, whose
+    // settled verb is `Worked`) when the grouper is left at its default. The
+    // next test covers the other branch.
+    pushToolCalls([
+      toolFrame("tc1", "bash"),
+      toolFrame("tc2", "read"),
+      toolFrame("tc3", "edit"),
+    ]);
+    render(<SubagentDetailHost />);
+    select("sub1");
+
+    // The real scroll container — the one `SubagentTranscript`'s doc names (its
+    // former `max-h-48` claim described the DELETED `SubagentPanel` modal and
+    // there is no height cap on this path).
+    const scroll = screen.getByTestId("subagent-transcript-scroll");
+    // Neither collapsing header, in either of its two `WorkingGroupCard`
+    // states (`anyPending ? "Working" : "Worked"`).
+    expect(screen.queryByText("Worked")).toBeNull();
+    expect(screen.queryByText("Working")).toBeNull();
+    // One toggle per step, and they are the scroll container's OWN — a group
+    // row carries no `tool-call-toggle` at all (both group cards render a raw
+    // `<button>` with no testid), so the count cannot be satisfied by the
+    // collapsed row. Read out of `render`'s `container` rather than with
+    // `within`: this file does not import `within`, and an import left unused
+    // is `TS6133` under `noUnusedLocals`.
+    const toggles = scroll.querySelectorAll('[data-testid="tool-call-toggle"]');
+    expect(toggles).toHaveLength(3);
+    // Every step's completed verb is on screen (`VERBS`, `lib/toolOutput.ts`).
+    expect(screen.getByText("Ran")).toBeTruthy();
+    expect(screen.getByText("Read")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
+  });
+
+  it("a pure write/edit run is two steps inside the scroll container, not one Changes group", () => {
+    // The SECOND collapsing branch: gating only the `changes-group` push would
+    // let this run fall through to `tool-group` — still one collapsed row, so
+    // the sheet would still be hiding a step. For a file-editing subagent this
+    // is the COMMON shape, which is why one fixture cannot cover both.
+    useSubagents.getState().addSession(entry);
+    pushToolCalls([toolFrame("tc1", "write"), toolFrame("tc2", "edit")]);
+    render(<SubagentDetailHost />);
+    select("sub1");
+
+    const scroll = screen.getByTestId("subagent-transcript-scroll");
+    // `Changes` is `ChangesGroupCard`'s header verb; `Worked` is the
+    // `tool-group` header it would fall through to.
+    expect(screen.queryByText("Changes")).toBeNull();
+    expect(screen.queryByText("Worked")).toBeNull();
+    const toggles = scroll.querySelectorAll('[data-testid="tool-call-toggle"]');
+    expect(toggles).toHaveLength(2);
+    expect(screen.getByText("Wrote")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
+  });
 });
 
 /**

@@ -29,8 +29,18 @@ function isWorkMessage(m: Message): m is WorkStepMessage {
  *
  * Runs with fewer than 2 tool calls, special tools (`subagent`, `codemode`, `ask`),
  * and non-work messages (`agent-text`, `user`, `diff`) pass through as `single`.
+ *
+ * `flat` folds NOTHING: every work message leaves as its own `single` unit, in
+ * source order, and neither collapsing branch runs. `SubagentTranscript` passes
+ * it because that view is the ONLY place a subagent's tool calls are visible at
+ * all — the router filters `is_subagent` rows out of `list_sessions` — so a
+ * collapsed `Worked` / `Changes` row puts them one click away there and nowhere
+ * else. The main chat's collapsing stays the default for every other surface.
  */
-export function groupConsecutiveFileWrites(messages: Message[]): RenderUnit[] {
+export function groupConsecutiveFileWrites(
+  messages: Message[],
+  flat?: boolean,
+): RenderUnit[] {
   const units: RenderUnit[] = [];
   let run: WorkStepMessage[] = [];
   const flush = () => {
@@ -38,7 +48,7 @@ export function groupConsecutiveFileWrites(messages: Message[]): RenderUnit[] {
     const tools = run.filter(
       (m): m is ToolCallMessage => m.kind === "tool-call",
     );
-    if (tools.length >= 2) {
+    if (tools.length >= 2 && !flat) {
       const allChanges =
         run.length === tools.length &&
         tools.every((m) => CHANGE_TOOLS.has(m.title));
@@ -48,6 +58,9 @@ export function groupConsecutiveFileWrites(messages: Message[]): RenderUnit[] {
         units.push({ kind: "tool-group", messages: run });
       }
     } else {
+      // `run`, NOT `tools`: `tools` drops every interleaved `agent-thought`,
+      // and the whole point of the flat path is that the child's reasoning
+      // reaches the view that exists to make it transparent.
       for (const m of run) units.push({ kind: "single", message: m });
     }
     run = [];

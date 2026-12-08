@@ -28,15 +28,21 @@ const EMPTY: never[] = [];
  *   follow the store, not a stale snapshot). `null` when the entry is
  *   absent (dismissed/evicted — the row is gone anyway; belt-and-braces
  *   for the same render).
- * - The stream: the SAME `groupConsecutiveFileWrites` pipeline as the
- *   main chat (a maximal run of consecutive `write`/`edit` tool calls
- *   folds into a single `Changes` card; `MessageBubble` for
- *   `agent-text`, `ToolCallCard` for `tool-call` (collapsed by default),
- *   `DiffBlock` for `diff`, `Reasoning` for thinking). The stream is
- *   ALWAYS visible (the expansion IS the detail view — no auto-collapse
- *   on completion); the enclosing row caps it at `max-h-48` (the content
- *   scrolls). Reasoning keeps the main-chat treatment (streaming =
- *   expanded, completed = auto-collapsed, user-expandable).
+ * - The stream: DERIVED here with `groupConsecutiveFileWrites`, and passed
+ *   `flat` — the ONE place in the app that opts out of the main chat's
+ *   collapsing (`MessageBubble` for `agent-text`, `ToolCallCard` for
+ *   `tool-call` (collapsed by default), `DiffBlock` for `diff`, `Reasoning`
+ *   for thinking are unchanged). The divergence is deliberate: this view is
+ *   the ONLY place a child's tool calls are visible at all — the router
+ *   filters `is_subagent` rows out of `list_sessions` — so a collapsed
+ *   `Worked` / `Changes` row hides them there and nowhere else, while each
+ *   step's own `ToolCallCard` still keeps its output one click away. The
+ *   stream is ALWAYS visible (the expansion IS the detail view — no
+ *   auto-collapse on completion); `SubagentDetailHost`'s
+ *   `data-testid="subagent-transcript-scroll"` container is what scrolls it
+ *   (there is no height cap of its own). Reasoning keeps the main-chat
+ *   treatment (streaming = expanded, completed = auto-collapsed,
+ *   user-expandable).
  * - The transcript renders NO gate of any kind. A child's `ask` / `confirm` /
  *   `password` / Permission prompt renders either INLINE in its PARENT's
  *   transcript (when the parent is the active session — `MessageList`) or in
@@ -75,8 +81,11 @@ export function SubagentTranscript({ sessionId }: { sessionId: string }) {
   // (the `progressSummary` derivation below).
   const parentMessages = useSessions((s) => s.messages[entry.parentSessionId]);
   const messageList = messages ?? EMPTY;
-  // The stream is grouped ONCE per render (not inside the map).
-  const units = groupConsecutiveFileWrites(messageList);
+  // The stream is derived ONCE per render (not inside the map) and
+  // deliberately NOT grouped: `flat` emits one `single` unit per work
+  // message, because this view is the only place a child's tool calls are
+  // visible at all — see the component doc.
+  const units = groupConsecutiveFileWrites(messageList, true);
   // The progress fallback (the subagent's activity from the parent's
   // `subagent` tool-call `details` — rendered only while the subagent's
   // OWN stream is empty, so it never duplicates the real transcript):
