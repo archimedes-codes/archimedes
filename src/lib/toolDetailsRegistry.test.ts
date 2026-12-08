@@ -529,7 +529,8 @@ const cardTo = cardSource.indexOf(CARD_EVIDENCE.to, cardFrom);
 if (cardFrom < 0 || cardTo < 0) {
   throw new Error(
     `the card evidence region is BLIND: could not locate "${CARD_EVIDENCE.from}" .. "${CARD_EVIDENCE.to}" ` +
-      `in ${CARD_EVIDENCE.file} — the row builder was renamed, so the legacy-envelope reads below are unverified`,
+      `in ${CARD_EVIDENCE.file} — the region's anchor function was renamed or a read ` +
+      `moved above it, so the legacy-envelope reads below are unverified`,
   );
 }
 const CARD_READS = new Set([...collect(cardSource.slice(cardFrom, cardTo), CARD_EVIDENCE.prefixes)].sort());

@@ -42,11 +42,13 @@ const DIRECTORY_ROW_WALL =
   "border-0 h-auto justify-start whitespace-normal select-auto transition-none text-[length:inherit]";
 
 /** Segment 1 of the collapsed header's aggregate. The slot is `min-w-0 truncate`,
- *  which cuts the TAIL, so an unbounded agent name would push `Todo:` and the tool
- *  name out of view — re-introducing the boilerplate-occupies-the-slot defect this
- *  aggregate exists to fix. Measured: 5 distinct agent names, longest 10 chars
- *  (docs/research/subagent-delegating-header-summary-text.md); 24 is headroom, not
- *  a live constraint. */
+ *  which cuts the TAIL, so an unbounded agent name would push the informative
+ *  segments behind it out of view — the tool name FIRST, then the board and the
+ *  clock, and the clock (a `5m34s`, ≤ 7 chars) effectively last of the four —
+ *  re-introducing the boilerplate-occupies-the-slot defect this aggregate
+ *  exists to fix. Measured: 5 distinct agent names, longest 10 chars
+ *  (docs/research/subagent-delegating-header-summary-text.md); 24 is headroom,
+ *  not a live constraint. */
 const AGENT_NAME_BUDGET = 24;
 
 interface SubagentRowDescriptor {
@@ -598,7 +600,7 @@ export default function SubagentDelegatingCard({
 
   // The ONE child this card's header summarises. `rows.length === 1` is the
   // normal case and the only one the engine can produce (`tasks[]` is not in the
-  // schema and unknown params are rejected before dispatch — 0 of 2,087
+  // schema and unknown params are rejected before dispatch — 0 of the 2,086
   // persisted frames carry a `tasks` key); any other length means no aggregate,
   // so the header falls back to today's text rather than guessing which child to
   // describe. It is computed ONCE, because three things read it and the chance of
@@ -644,7 +646,7 @@ export default function SubagentDelegatingCard({
     // Segment 1 is NEVER omitted (`agentName` already defaults to `"subagent"`),
     // so the aggregate cannot start with a stray separator. It IS bounded, for the
     // reason `AGENT_NAME_BUDGET` records: the slot cuts the tail, so an unbounded
-    // name would eat the informative segments 2-4.
+    // name would eat the informative segments behind it, tool name first.
     const parts: string[] = [
       row.agentName.length > AGENT_NAME_BUDGET
         ? row.agentName.slice(0, AGENT_NAME_BUDGET - 1) + "…"
@@ -656,16 +658,18 @@ export default function SubagentDelegatingCard({
     // branch structure itself lives in `childDurationMs`, shared with the row, so
     // the two clocks cannot drift apart.
     const durationMs = childDurationMs(row, now);
-    // UNBOUNDED on purpose: `formatDuration` never emits hours, so a 10-hour
-    // delegate reads `600m0s`. Accepted because the slot is `min-w-0 truncate` — an
-    // over-long aggregate degrades by ellipsis, never by layout — and because the
-    // tail is the LEAST informative part of the string: a settled duration of
-    // `600m0s` still reads, and the name / board / tool that answer "what is the
-    // child doing" sit AHEAD of it. Segment 1 has its own budget
-    // (`AGENT_NAME_BUDGET`) precisely because it sits ahead and would otherwise
-    // push the informative segments out. Adding an hours arm to the shared helper
-    // would repaint every consumer of it (the expanded activity line, the metadata
-    // strip, the sheet) — a wider blast radius than this card owns.
+    // The CLOCK is UNBOUNDED on purpose: `formatDuration` never emits hours, so
+    // a 10-hour delegate reads `600m0s`. Accepted because the slot is
+    // `min-w-0 truncate` — an over-long aggregate degrades by ellipsis, never
+    // layout — and because the tail is the LEAST informative part of the
+    // string: a settled duration of `600m0s` still reads, and the name / board
+    // / tool that answer "what is the child doing" sit AHEAD of it. Segment 1
+    // has its own budget (`AGENT_NAME_BUDGET`) precisely because it sits AHEAD
+    // of the clock — a name that ran on would eat the segments behind it, tool
+    // first — so the two are governed by opposite rules for the SAME reason.
+    // Adding an hours arm to the shared helper would repaint every consumer of
+    // it (the expanded activity line, the metadata strip, the sheet) — a wider
+    // blast radius than this card owns, and one this card does not carry.
     if (durationMs !== undefined && durationMs > 0) {
       parts.push(formatDuration(durationMs));
     }

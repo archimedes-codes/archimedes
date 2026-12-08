@@ -34,13 +34,23 @@ verified-by: >-
   `src/components/ToolCallCard.test.tsx` (**60**), `src/components/lib/transcriptRow.test.tsx`
   (**12**), `src/lib/toolDetailsRegistry.test.ts` (**39**); plus `npx tsc --noEmit`, `pnpm build` and
   `bash scripts/check-file-size.sh` (exit 0, `SubagentDelegatingCard.test.tsx` at **961** code
-  lines against the 1,000-line test gate. It measures **950** at the commit this change branched
-  from, so the change's own edits added 11; the new file adds **287**, so folding it into that file
-  would put the pair at **1,248** and trip the gate — that SUM, not headroom inside the 1,000, is
-  why the new tests are a dotted sibling file). The full `pnpm test` was NOT run here; the
+  lines against the 1,000-line test gate — the pair sums to **1,249** once this pass's own edit is
+  counted, so the gate trips whether it is read per file or as a sum). THE TRIPLE behind those two
+  numbers, each anchor a commit this branch can name and each re-measured by the repo's OWN
+  instrument (`grep -vcE '^[[:space:]]*(//|\*|/\*|$)' <file>`) rather than copied from another
+  stamp: `SubagentDelegatingCard.test.tsx` measured **950** at the branch point `58807817`, **955**
+  at the feature commit `a1e941b8`, and **961** at the fix pass `c86cc4ff` — and no later commit
+  touched it, so it is **961** at HEAD too; this pass's own edits moved it NOT AT ALL. The sibling
+  `SubagentDelegatingCard.headerSummary.test.tsx` did not exist at the branch point (the
+  instrument's whole-file reading of an absent path is **0**, which is absence and NOT a
+  measurement), so its first figure is **248** at `a1e941b8`, **287** at `c86cc4ff`, and **288** at
+  HEAD after this pass's one new assertion — so the pair stands at **1,249** against the 1,000-line
+  test gate, and folding the sibling into `SubagentDelegatingCard.test.tsx` would put **1,249** in
+  one file. That SUM, not headroom inside the 1,000, is why the new tests are a
+  dotted sibling file. The full `pnpm test` was NOT run here; the
   orchestrator owns that gate.
   THE THREE TRANSCRIPT FIGURES quoted in the aggregate's gate comment (mean 179 frames, p90 338, max
-  1,009) and the `0 of 2,087` persisted-frame figure behind "one child per call" are CARRIED from
+  1,009) and the `0 of 2,086` persisted-frame figure behind "one child per call" are CARRIED from
   `docs/research/subagent-delegating-header-summary-text.md`, which measured them; they are not
   re-measured by this stamp. Every other stamp below is RE-READ and NOT re-measured.
 
@@ -658,9 +668,11 @@ transcript and cost subscriptions are an EXPANDED-card cost.
 WHAT IS PINNED — `SubagentDelegatingCard.headerSummary.test.tsx` (the aggregate,
 the gate, the bare-verb fallback, the `subagent` default, no task prose, a capped
 segment 1, the collapsed clock and the expanded metadata chip agreeing, and the
-row staying a single inert `<button>`; every test in that file renders WITHOUT
-clicking `tool-call-toggle`, because the collapsed state IS the feature). The
-expanded body's lines are asserted by the **22** `it` blocks of
+row staying a single inert `<button>`; EVERY test in that file renders WITHOUT
+clicking `tool-call-toggle`, EXCEPT the drift pin, which reads the header first
+and only then expands — so the collapsed state IS the feature, in every test
+but the one whose subject is the two clocks agreeing). The expanded body's
+lines are asserted by the **22** `it` blocks of
 `SubagentDelegatingCard.test.tsx`'s first `describe` ("the subagent tool card with
 the nested list"), whose bodies this change did not touch. There is NO
 `SubagentRow.test.tsx` and no test file names the symbol `SubagentRow` — it is a

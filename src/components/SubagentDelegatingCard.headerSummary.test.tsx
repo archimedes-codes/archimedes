@@ -336,12 +336,13 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
 
   it("caps a 40-char agent name so `Todo:` survives in the slot", () => {
     // The slot is `min-w-0 truncate`, which cuts the TAIL, so an unbounded segment
-    // 1 would push `Todo:` and the tool name out of view — the very
-    // boilerplate-occupies-the-slot defect this aggregate exists to fix. Measured,
-    // this is DEFENSIVE, not a live bug: 2,069 `agentName` values across 5 distinct
-    // names, longest 10 chars
-    // (`docs/research/subagent-delegating-header-summary-text.md`). A 40-char name
-    // is a fixture, and the pin it buys is that segment 1 has a budget at all.
+    // 1 would eat the informative segments behind it, tool name FIRST, then
+    // `Todo:` — the very boilerplate-occupies-the-slot defect this aggregate
+    // exists to fix. Measured, this is DEFENSIVE, not a live bug: 2,069
+    // `agentName` values across 5 distinct names, longest 10 chars
+    // (`docs/research/subagent-delegating-header-summary-text.md`). A 40-char
+    // name is a fixture, and the pin it buys is that segment 1 has a budget at
+    // all.
     const longName = "a-really-quite-long-subagent-agent-names";
     runningSince(334_000, { agentName: longName });
     useInteractive
@@ -431,9 +432,16 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
     // COLLAPSED: the aggregate's clock segment, read straight out of the summary
     // slot rather than asserted as a whole string — the point of this test is the
     // two clocks agreeing, not the segment's absolute value (another test pins
-    // that).
-    const collapsedClock = summarySlot()?.split(" · ")[1];
-    expect(collapsedClock).toBe("5m34s");
+    // that). The fixture seeds NO transcript, so the slot is TWO segments,
+    // `"researcher · 5m34s"`. `toContain` is what makes the claim self-evidently
+    // about a DURATION; `?? []` only keeps the next line from crashing if the
+    // slot is gone. Reading the clock positionally on its own would NOT: were
+    // the clock segment ever to disappear, `"researcher".split(" · ")[1]` is
+    // `undefined`, the comparison below would degrade to `undefined ===
+    // undefined`, and the pin would go GREEN on a header printing no clock.
+    const segments = summarySlot()?.split(" · ") ?? [];
+    expect(segments).toContain("5m34s");
+    const collapsedClock = segments[1];
 
     // EXPANDED, same frame, same entry: the row's metadata strip. The header's own
     // span is `min-w-0 truncate text-ui-sm text-foreground-subtlest` and the strip
