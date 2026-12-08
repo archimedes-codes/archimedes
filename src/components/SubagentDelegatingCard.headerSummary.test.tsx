@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import { useSubagents, type SubagentEntry } from "../store/subagents";
@@ -12,24 +12,30 @@ import type { Message } from "../lib/sessionTypes";
 /**
  * THE COLLAPSED HEADER'S AGGREGATE — `agentName · elapsed · Todo: n/m · tool`.
  *
- * A NEW FILE on purpose, and the reason is HEADROOM, not ADR 0113 (0113 binds an
- * extracted `tests/` directory and is silent on a dotted sibling). `SubagentDelegatingCard.test.tsx`
- * sits at 950 CODE LINES against the 1,000-line TEST gate (`scripts/check-file-size.sh`,
- * ADR 0112) — ~50 lines of room — so these tests live here, with the fixture
- * helper copied from that file rather than imported (a test file is not a module
- * anything else may import from). The dotted name is the house style:
- * `MessageList.emptyFilm.test.tsx`, `SpacesList.stageDividers.test.tsx`,
- * `TaskDetailDialog.edit.test.tsx`, and `*.test.tsx` is the TEST class to the
- * size script, so this file is neither gated nor ledgered below 1,000 code lines.
+ * A NEW FILE on purpose, and the reason is SIZE, not ADR 0113 (0113 binds an
+ * extracted `tests/` directory and is silent on a dotted sibling).
+ * `SubagentDelegatingCard.test.tsx` measures 961 CODE LINES after this change's
+ * own edit — 950 before it — against the 1,000-line TEST gate
+ * (`scripts/check-file-size.sh`, ADR 0112). This file adds 287, so folding it in
+ * would put the pair at 1,248 and TRIP the gate; that sum is why these tests live
+ * here, with the fixture helper copied from that file rather than imported (a
+ * test file is not a module anything else may import from). The dotted name is
+ * the house style: `MessageList.emptyFilm.test.tsx`,
+ * `SpacesList.stageDividers.test.tsx`, `TaskDetailDialog.edit.test.tsx`, and
+ * `*.test.tsx` is the TEST class to the size script, so this file is gated on its
+ * own 1,000 rather than being ledgered below it.
  *
  * WHAT IS PINNED HERE, and why it is the header rather than the body: the card
- * ships COLLAPSED, so this file never clicks `tool-call-toggle`. That absence IS
+ * ships COLLAPSED, so EVERY test in this file except the one that pins the two
+ * clocks agreeing renders WITHOUT clicking `tool-call-toggle`. That absence IS
  * an assertion — the whole point of the aggregate is that a settled
  * `Delegating researcher · 5m34s · Todo: 3/5 · bash` row answers "what is the
  * child doing" WITHOUT expanding, and a future refactor that moved the string
  * into the expanded body would leave every test in
  * `SubagentDelegatingCard.test.tsx` green while the header went back to the task
- * prompt.
+ * prompt. The one test that DOES expand does so to read the EXPANDED clock and
+ * compare it against the collapsed one (the drift pin on `childDurationMs`); it
+ * reads the header first, while still collapsed.
  *
  * THE CLOCK IS EXACT BECAUSE THE FIXTURE MAKES IT SO. `now` starts at
  * `Date.now()` and the 1 s interval never fires inside a synchronous test, so a
@@ -317,7 +323,8 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
 
     // `rows` is empty (`matchingStoreEntries` names nothing), so the card has no
     // aggregate and the header falls back to today's text. The summary span is
-    // NOT rendered, so the row's only text is the verb.
+    // NOT rendered, so the row's only text is the verb — the two
+    // `textContent` pins above are the whole claim.
     //
     // A document-wide assertion about `subagent` is worthless here: it is BOTH the
     // tool's title (`title="subagent"`) and this fixture's `agentName` default, so
@@ -325,15 +332,38 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
     // The row is the pin.
     expect(headerButton().textContent).toBe("Delegating");
     expect(headerButton().textContent).not.toContain("undefined");
-    // The slot is ABSENT, not present-and-empty and not the word `undefined`:
-    // `summarizeToolCallHeader` returns `undefined` for this frame (no `rawInput`
-    // task, no `tasks[]`), so the summary arm of the header's class ladder renders
-    // `null`. Query by CLASS rather than by text: the hover chevron carries
-    // `text-foreground-subtlest` too, so a text-less element of that class exists
-    // even in the bare-verb row.
-    expect(
-      headerButton().querySelector(".text-foreground-subtlest")?.textContent,
-    ).toBe("");
+  });
+
+  it("caps a 40-char agent name so `Todo:` survives in the slot", () => {
+    // The slot is `min-w-0 truncate`, which cuts the TAIL, so an unbounded segment
+    // 1 would push `Todo:` and the tool name out of view — the very
+    // boilerplate-occupies-the-slot defect this aggregate exists to fix. Measured,
+    // this is DEFENSIVE, not a live bug: 2,069 `agentName` values across 5 distinct
+    // names, longest 10 chars
+    // (`docs/research/subagent-delegating-header-summary-text.md`). A 40-char name
+    // is a fixture, and the pin it buys is that segment 1 has a budget at all.
+    const longName = "a-really-quite-long-subagent-agent-names";
+    runningSince(334_000, { agentName: longName });
+    useInteractive
+      .getState()
+      .applyTodoUpdate("sub1", { source: "native", todos: board3of5() });
+
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="pending"
+        rawInput={{ task: TASK }}
+        sessionId="main1"
+      />,
+    );
+
+    expect(longName.length).toBe(40);
+    // Segment 1 is capped at 24 (23 chars + the ellipsis), so the informative
+    // segments are still in the string rather than cut off by the tail.
+    expect(summarySlot()).toContain("…");
+    expect(summarySlot()).toContain("Todo: 3/5");
+    expect(summarySlot()).toContain("5m34s");
+    expect(summarySlot()).not.toContain(longName);
   });
 
   it("falls back to the literal `subagent` for an unresolved agent name, never a blank segment", () => {
@@ -378,6 +408,54 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
     const card = screen.getByTestId("tool-call-toggle").closest("div");
     expect(card?.textContent).not.toContain("You are implementing");
     expect(card?.textContent).not.toContain("Task 1 of 6");
+  });
+
+  it("prints the SAME duration in the collapsed header and the expanded metadata chip", () => {
+    // THE DRIFT PIN. The collapsed header's clock segment and the expanded row's
+    // metadata chip used to be two copies of one five-input expression
+    // (`status`, `storeEntry`, `progress`, `result`, `now`); a future edit to one
+    // and not the other would let the two clocks disagree about the same frame.
+    // They now both call `childDurationMs`, and this asserts the AGREEMENT rather
+    // than trusting it, so the derivation cannot be split again without going red.
+    runningSince(334_000);
+
+    const { container } = render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="pending"
+        rawInput={{ task: TASK }}
+        sessionId="main1"
+      />,
+    );
+
+    // COLLAPSED: the aggregate's clock segment, read straight out of the summary
+    // slot rather than asserted as a whole string — the point of this test is the
+    // two clocks agreeing, not the segment's absolute value (another test pins
+    // that).
+    const collapsedClock = summarySlot()?.split(" · ")[1];
+    expect(collapsedClock).toBe("5m34s");
+
+    // EXPANDED, same frame, same entry: the row's metadata strip. The header's own
+    // span is `min-w-0 truncate text-ui-sm text-foreground-subtlest` and the strip
+    // is `div.font-mono.text-ui-xs`, so the strip is the one node carrying
+    // `font-mono` — the selector `SubagentDelegatingCard.test.tsx`'s own
+    // `metadataLine()` helper uses. Inside it, the clock is the span with no
+    // de-emphasis class: `model`, `thinking` and the token/cost chips all carry
+    // `text-foreground-subtle`, while the tool count and the duration do not.
+    fireEvent.click(screen.getByTestId("tool-call-toggle"));
+    const strip = container.querySelector("div.font-mono.text-ui-xs");
+    expect(strip).toBeTruthy();
+    const chips = Array.from(strip?.querySelectorAll("span") ?? []);
+    const expandedClock = chips
+      .filter((n) => n.textContent?.trim() && n.children.length === 0)
+      .map((n) => n.textContent);
+    // Exactly ONE leaf on this fixture: no model, no thinking level, no tokens and
+    // no cost are seeded, so the duration is the only `metadataParts` entry and
+    // there is no `·` separator. `children.length === 0` is what excludes the
+    // per-entry wrapper (it carries the leaf as an element child); the leaf is
+    // the `span` a `metadataParts` entry renders its text in.
+    expect(expandedClock).toHaveLength(1);
+    expect(expandedClock[0]).toBe(collapsedClock);
   });
 
   it("keeps the header the first button and puts no button, link or input inside it", () => {

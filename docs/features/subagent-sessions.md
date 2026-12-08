@@ -12,7 +12,9 @@ verified-by: >-
   it threads into), `src/lib/toolHeaderSummary.ts` (`summarizeToolCallHeader`'s `case "subagent"`),
   `src/lib/subagentActivity.ts` (`currentToolTitle`, `inFlightToolRow`, `isOpenToolCall`),
   `src/lib/toolOutput.ts` (`formatDuration` — read, and the `Nh` claim in its doc comment is recorded as
-  a gap rather than fixed here), `src/store/interactive.ts` (the three todos writers),
+  a gap rather than fixed here), `src/store/interactive.ts` (`applyTodoUpdate`,
+  `applyTodoClear`, `dismissSession` — the todos writers named in § The collapsed
+  header's aggregate),
   `src/hooks/useChecklists.ts` (`checklistsOf`, `useChecklists`), and
   `src/components/SubagentDelegatingCard.headerSummary.test.tsx`. COMMANDS RUN, output as written:
   `grep -rn "todoBoardsOf\|useTodoBoards" src/ | wc -l` gives **0** — the two symbols this file named
@@ -31,9 +33,12 @@ verified-by: >-
   unchanged because the aggregate renders through the header's EXISTING span),
   `src/components/ToolCallCard.test.tsx` (**60**), `src/components/lib/transcriptRow.test.tsx`
   (**12**), `src/lib/toolDetailsRegistry.test.ts` (**39**); plus `npx tsc --noEmit`, `pnpm build` and
-  `bash scripts/check-file-size.sh` (exit 0, `SubagentDelegatingCard.test.tsx` still at **950** code
-  lines against the 1,000-line test gate — the reason the new tests are a dotted sibling file rather
-  than additions to it). The full `pnpm test` was NOT run here; the orchestrator owns that gate.
+  `bash scripts/check-file-size.sh` (exit 0, `SubagentDelegatingCard.test.tsx` at **961** code
+  lines against the 1,000-line test gate. It measures **950** at the commit this change branched
+  from, so the change's own edits added 11; the new file adds **287**, so folding it into that file
+  would put the pair at **1,248** and trip the gate — that SUM, not headroom inside the 1,000, is
+  why the new tests are a dotted sibling file). The full `pnpm test` was NOT run here; the
+  orchestrator owns that gate.
   THE THREE TRANSCRIPT FIGURES quoted in the aggregate's gate comment (mean 179 frames, p90 338, max
   1,009) and the `0 of 2,087` persisted-frame figure behind "one child per call" are CARRIED from
   `docs/research/subagent-delegating-header-summary-text.md`, which measured them; they are not
@@ -45,19 +50,22 @@ verified-by: >-
   tree at HEAD was 6/6 green. The cause is NOT a leak and isolation does not fix it; it is RTL's TEXT
   MATCHING RULE. `getNodeText` (in `@testing-library/dom`) builds a node's text from its TEXT-NODE
   CHILDREN ONLY, so a node matches when those concatenate to the needle — and segment 1 of the new
-  aggregate IS the agent name, so the header's summary span matches `getByText("reviewer")` /
-  `("coder")` / `("subagent")` / `("reviewr")` whenever the elapsed arm is ABSENT from that render and
-  does not when it is present. THAT is the alternation: the clock arm's presence depends on how far
-  the 1 s tick has come since `addSession` stamped `startedAt`. Measured with a two-node probe rather
-  than assumed: the summary span matched and the `<button>` did not (its text lives in element
-  children), so a `selector` scope cannot rescue it either. Changed in consequence: THREE name pins
-  became PRESENCE assertions (`getAllByText(...).length` `toBeGreaterThan(0)` — never an exact count,
-  because the segment count varies), and the collapsed-by-default pin's "the body is not mounted"
-  half now names the DIRECTORY ROW's own class (`span.text-foreground`) instead of the bare name,
-  because the header's summary span legitimately reads exactly `"reviewer"` for a child with no board
-  and no transcript. Two hygiene fixes ride along and are explicitly NOT that fix: the file's root
-  `beforeEach` now calls `resetStores()` (`src/test/resetStores.ts`) instead of a hand-written
-  `dismiss`-every-entry loop — the loop reset `useSubagents.entries` only, so `useSessions.messages`
+  aggregate IS the agent name, so the header's summary span can carry the SAME string a name pin
+  looks for. WHICH string it carries depends on the clock arm: the card's `now` is
+  `useState(() => Date.now())` and `addSession` stamps `startedAt` BEFORE mount, so within a test's
+  synchronous body `now - startedAt` is sub-millisecond and the span reads `"<name> · <0.1s"` — or,
+  when the span is exactly 0 and the `durationMs > 0` guard skips the segment, bare `"<name>"`, which
+  a BARE needle then matches and yields two nodes. Changed in consequence: the THREE name pins
+  (`"coder"`, `"subagent"`, `"reviewr"`) are single-node `getByText` calls SCOPED to the directory
+  row's own class, `span.text-foreground` — CSS class tokens are exact, so that selector cannot match
+  the header's `text-foreground-subtlest` summary span in EITHER clock case, and the pin is immune to
+  both. (An earlier revision of this stamp attributed the alternation to the 1 s tick and to a probe
+  that concluded a `selector` scope could not help; both were wrong — the tick never fires inside a
+  synchronous test, and the probe tested the `<button>`, whose text lives in element children,
+  instead of the summary span.) Two hygiene fixes ride along and are explicitly NOT that fix: the
+  file's root `beforeEach` now calls `resetStores()` (`src/test/resetStores.ts`) instead of a
+  hand-written `dismiss`-every-entry loop — the loop reset `useSubagents.entries` only, so
+  `useSessions.messages`
   and `useInteractive.todos` leaked between tests, which the aggregate's two new reads would
   otherwise have turned into a `Todo: n/m` segment in a LATER test's header — and the file now calls
   `cleanup()` in an `afterEach` (~55 sibling test files do the same).
@@ -615,9 +623,13 @@ inside the header:
   the store's OWN value or `undefined` — the shape `SessionCostLine.tsx` and
   `useSessionStatus.ts` use — never `?? []` and never a fresh object inside the
   selector (`src/lib/sessionLookup.ts` records what that does: it HANGS rather
-  than fails). All three todos writers in `src/store/interactive.ts`
-  (`applyTodoUpdate`, `applyTodoClear`, `applyReadyMarks`) spread-and-replace, so
-  a sibling card's selector bails on `Object.is`.
+  than fails). The bail-out is on the per-key VALUE, not on the map — the selector
+  returns `s.todos[summaryKey]`, so a writer that replaces the map but not the
+  array at that key still yields the same reference. `src/store/interactive.ts`
+  has two kinds of writer: `applyTodoUpdate` and `applyTodoClear` replace the
+  per-key value, and `dismissSession` rebuilds the map but deletes only its own
+  Session's key, so every other key's array keeps its identity. Either way a
+  sibling card's selector bails on `Object.is`.
 - The transcript read is GATED on **running AND has a non-empty board** — the
   only case where a tool name can exist, and the only one worth a scan over a
   transcript averaging 179 frames (p90 338, max 1,009). A completed child's open
@@ -644,11 +656,24 @@ per-key reads above. `SubagentRow` mounts only while the card is open, so its
 transcript and cost subscriptions are an EXPANDED-card cost.
 
 WHAT IS PINNED — `SubagentDelegatingCard.headerSummary.test.tsx` (the aggregate,
-the gate, the bare-verb fallback, the `subagent` default, no task prose, and the
+the gate, the bare-verb fallback, the `subagent` default, no task prose, a capped
+segment 1, the collapsed clock and the expanded metadata chip agreeing, and the
 row staying a single inert `<button>`; every test in that file renders WITHOUT
 clicking `tool-call-toggle`, because the collapsed state IS the feature). The
-expanded body's lines are asserted by the unedited `SubagentRow` tests in
-`SubagentDelegatingCard.test.tsx`.
+expanded body's lines are asserted by the **22** `it` blocks of
+`SubagentDelegatingCard.test.tsx`'s first `describe` ("the subagent tool card with
+the nested list"), whose bodies this change did not touch. There is NO
+`SubagentRow.test.tsx` and no test file names the symbol `SubagentRow` — it is a
+module-private function, so those assertions reach it through the card. Verified
+against `git diff a23c3bfa..HEAD --
+src/components/SubagentDelegatingCard.test.tsx`: 8 hunks, of which 3 are the
+imports, the `beforeEach` isolation seam and the `afterEach(cleanup)` block, and 5
+touch a test body — 4 of them inside that first `describe`, and all 4 name pins or
+counts the collapsed header now legitimately duplicates: two `toHaveLength(2)`
+task-text counts that became `toHaveLength(1)` (the header no longer echoes the
+task prompt), and two name pins (`"coder"`, `"subagent"`) whose needle is segment 1
+of the new aggregate. The remaining name pins in the file are not weakened, only
+scoped: `getByText(name, { selector: "span.text-foreground" })`.
 
 The SHEET's body shows **one row per tool-call step**: `SubagentTranscript`
 calls `groupConsecutiveFileWrites` with its `flat` second argument, so no run is

@@ -41,6 +41,14 @@ import { ToolCallCardHeader } from "./ToolCallCardHeader";
 const DIRECTORY_ROW_WALL =
   "border-0 h-auto justify-start whitespace-normal select-auto transition-none text-[length:inherit]";
 
+/** Segment 1 of the collapsed header's aggregate. The slot is `min-w-0 truncate`,
+ *  which cuts the TAIL, so an unbounded agent name would push `Todo:` and the tool
+ *  name out of view — re-introducing the boilerplate-occupies-the-slot defect this
+ *  aggregate exists to fix. Measured: 5 distinct agent names, longest 10 chars
+ *  (docs/research/subagent-delegating-header-summary-text.md); 24 is headroom, not
+ *  a live constraint. */
+const AGENT_NAME_BUDGET = 24;
+
 interface SubagentRowDescriptor {
   key: string;
   sessionId: string | undefined;
@@ -66,6 +74,23 @@ function firstLinePreview(markdown: string): string {
     if (cleaned) return cleaned;
   }
   return "";
+}
+
+/** The child's elapsed span in ms, for the collapsed header's clock segment AND
+ *  the expanded row's metadata chip — ONE derivation, so the two cannot drift.
+ *  The same five inputs both sites read: `status`, `storeEntry`, `progress`,
+ *  `result` on the descriptor, and `now` from the card's clock. */
+function childDurationMs(row: SubagentRowDescriptor, now: number): number | undefined {
+  const { storeEntry, progress, result } = row;
+  return row.status === "running"
+    ? storeEntry?.startedAt
+      ? now - storeEntry.startedAt
+      : progress?.durationMs
+    : (result?.progressSummary?.durationMs ??
+      storeEntry?.metrics?.durationMs ??
+      (storeEntry?.endedAt && storeEntry?.startedAt
+        ? storeEntry.endedAt - storeEntry.startedAt
+        : undefined));
 }
 
 /**
@@ -178,14 +203,12 @@ function SubagentRow({
     progress?.toolCount ??
     result?.progressSummary?.toolCount;
 
-  const isRunning = row.status === "running";
-  const durationMs = isRunning
-    ? (storeEntry?.startedAt ? now - storeEntry.startedAt : progress?.durationMs)
-    : (result?.progressSummary?.durationMs ??
-      storeEntry?.metrics?.durationMs ??
-      (storeEntry?.endedAt && storeEntry?.startedAt
-        ? storeEntry.endedAt - storeEntry.startedAt
-        : undefined));
+  // ONE derivation with the collapsed header's clock segment — see
+  // `childDurationMs`. Two copies of this branch structure were a drift risk: an
+  // edit to one and not the other would make the collapsed clock and the expanded
+  // chip disagree about the same frame. Pinned in
+  // `SubagentDelegatingCard.headerSummary.test.tsx`.
+  const durationMs = childDurationMs(row, now);
 
   const activity = getActivityDisplay(
     {
@@ -571,27 +594,36 @@ export default function SubagentDelegatingCard({
   // `div.font-mono.text-ui-xs` metadata line `SubagentDelegatingCard.test.tsx`
   // reads); and a child component lifting its string into card state via
   // `useState` + `useEffect` (one extra render per child per frame, for nothing,
-  // now that `rows.length === 1` makes a card-level read sufficient).
+  // now that one child per card makes a card-level read sufficient).
 
   // The ONE child this card's header summarises. `rows.length === 1` is the
   // normal case and the only one the engine can produce (`tasks[]` is not in the
   // schema and unknown params are rejected before dispatch — 0 of 2,087
   // persisted frames carry a `tasks` key); any other length means no aggregate,
   // so the header falls back to today's text rather than guessing which child to
-  // describe.
-  const summaryKey =
-    rows.length === 1 && rows[0].sessionId ? rows[0].sessionId : undefined;
+  // describe. It is computed ONCE, because three things read it and the chance of
+  // the three disagreeing is the chance of a card whose header summarises a child
+  // the selectors do not read for. `undefined` means no aggregate: the selectors
+  // yield `undefined`, `headerSummary` returns `undefined`, and the header falls
+  // back to today's text.
+  const summaryRow = rows.length === 1 ? rows[0] : undefined;
+  const summaryKey = summaryRow?.sessionId;
 
   // Per-key reads: a conditional keyed on an external variable returning the
   // store's OWN value or `undefined`, the shape `SessionCostLine.tsx` and
   // `useSessionStatus.ts` use. Never a fresh object and never `?? []` inside the
   // selector — zustand re-runs a selector that yields a fresh value and
-  // re-renders forever (see `src/lib/sessionLookup.ts`). All three todos WRITERS
-  // in `src/store/interactive.ts` spread-and-replace — `applyTodoUpdate`,
-  // `applyTodoClear` and the `applyReadyMarks` close path — so a sibling card's
+  // re-renders forever (see `src/lib/sessionLookup.ts`). The bail-out is on the
+  // per-key VALUE, not on the map: the selector returns `s.todos[summaryKey]`, so
+  // a writer that replaces the MAP but leaves the array at `summaryKey` alone
+  // still yields the same array reference and `Object.is(prev, next)` holds. The
+  // writers in `src/store/interactive.ts` are two kinds — `applyTodoUpdate` and
+  // `applyTodoClear` REPLACE the per-key value (a new array / a deleted key), and
+  // `dismissSession` rebuilds the map but deletes only its own Session's key, so
+  // every OTHER key's array keeps its identity. Either way a sibling card's
   // selector bails on `Object.is`.
   const board = useInteractive((s) => (summaryKey ? s.todos[summaryKey] : undefined));
-  const isRunningChild = rows.length === 1 && rows[0].status === "running";
+  const isRunningChild = summaryRow?.status === "running";
   // GATED: a completed child's tool name is meaningless and its clock has
   // stopped, and a child with no board is not worth a scan over a transcript
   // averaging 179 frames (p90 338, max 1,009 — measured). Both conditions are
@@ -607,31 +639,33 @@ export default function SubagentDelegatingCard({
   );
 
   const headerSummary = (() => {
-    if (rows.length !== 1) return undefined;
-    const row = rows[0];
+    if (!summaryRow) return undefined;
+    const row = summaryRow;
     // Segment 1 is NEVER omitted (`agentName` already defaults to `"subagent"`),
-    // so the aggregate cannot start with a stray separator.
-    const parts: string[] = [row.agentName];
+    // so the aggregate cannot start with a stray separator. It IS bounded, for the
+    // reason `AGENT_NAME_BUDGET` records: the slot cuts the tail, so an unbounded
+    // name would eat the informative segments 2-4.
+    const parts: string[] = [
+      row.agentName.length > AGENT_NAME_BUDGET
+        ? row.agentName.slice(0, AGENT_NAME_BUDGET - 1) + "…"
+        : row.agentName,
+    ];
     // The SAME five inputs `SubagentRow`'s clock reads — `status`, `storeEntry`,
     // `progress`, `result` are fields on every `SubagentRowDescriptor` and `now`
-    // is this card's own state. No sixth input, so no new subscription.
-    const durationMs =
-      row.status === "running"
-        ? row.storeEntry?.startedAt
-          ? now - row.storeEntry.startedAt
-          : row.progress?.durationMs
-        : (row.result?.progressSummary?.durationMs ??
-          row.storeEntry?.metrics?.durationMs ??
-          (row.storeEntry?.endedAt && row.storeEntry?.startedAt
-            ? row.storeEntry.endedAt - row.storeEntry.startedAt
-            : undefined));
+    // is this card's own state. No sixth input, so no new subscription — and the
+    // branch structure itself lives in `childDurationMs`, shared with the row, so
+    // the two clocks cannot drift apart.
+    const durationMs = childDurationMs(row, now);
     // UNBOUNDED on purpose: `formatDuration` never emits hours, so a 10-hour
-    // delegate reads `600m0s`. Accepted because the slot is `min-w-0 truncate`
-    // (an over-long aggregate degrades by ellipsis, never by layout) and because
-    // the agent name is segment 1, so it is what survives a long tail. Adding an
-    // hours arm to the shared helper would repaint every consumer of it (the
-    // expanded activity line, the metadata strip, the sheet) — a wider blast
-    // radius than this card owns.
+    // delegate reads `600m0s`. Accepted because the slot is `min-w-0 truncate` — an
+    // over-long aggregate degrades by ellipsis, never by layout — and because the
+    // tail is the LEAST informative part of the string: a settled duration of
+    // `600m0s` still reads, and the name / board / tool that answer "what is the
+    // child doing" sit AHEAD of it. Segment 1 has its own budget
+    // (`AGENT_NAME_BUDGET`) precisely because it sits ahead and would otherwise
+    // push the informative segments out. Adding an hours arm to the shared helper
+    // would repaint every consumer of it (the expanded activity line, the metadata
+    // strip, the sheet) — a wider blast radius than this card owns.
     if (durationMs !== undefined && durationMs > 0) {
       parts.push(formatDuration(durationMs));
     }

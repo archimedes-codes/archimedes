@@ -36,7 +36,10 @@ function truncate(s: string, max: number): string {
 
 /** The character budget for a summary arm that returns a raw value the model
  *  supplied (a command, a path, a pattern, a query, a url). 120 is above the
- *  99th percentile of every measured family. The row clips VISUALLY (its slot is
+ *  99th percentile of every measured family — the measurement's home is
+ *  `docs/research/subagent-delegating-header-summary-text.md` § 1, which cut all
+ *  2,086 persisted `subagent` prompts at 60 / 80 / 120 / 200 and reported what
+ *  each cut costs. The row clips VISUALLY (its slot is
  *  `min-w-0 truncate`, which cuts at the container width, not at a character
  *  count), so this is a backstop against a pathological string and not a
  *  layout rule. */
@@ -217,6 +220,11 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return undefined; // the bare status call (mcp({})).
     }
     default: {
+      // Its OWN 80 rather than `SUMMARY_BUDGET`'s 120: this arm dumps the whole
+      // `rawInput` as JSON, and a JSON dump is DENSER than any of the arms above —
+      // quotes, braces and key names eat a third of it — so the same character
+      // count carries less signal and reads worse in a one-line slot. Tighter is
+      // the right direction here, not looser.
       const text = JSON.stringify(rawInput);
       return text === "{}" || text === "null" ? undefined : truncate(text, 80);
     }

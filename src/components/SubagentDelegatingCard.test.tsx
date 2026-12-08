@@ -68,12 +68,14 @@ beforeEach(() => {
 
 // THE DOM IS CLEANED EXPLICITLY: this file renders 33 times and RTL 16's automatic
 // cleanup only self-registers when a GLOBAL `afterEach` exists at import time. A
-// tree left up is invisible to a pin that asks for "at least one" match and is
-// exactly the kind of accident that turns a later test red for a reason its own
-// fixture cannot explain, so the file cleans up after every test the way ~55
-// sibling test files do. This is hygiene, NOT the fix for the collapsed-header
-// pins — those are the three `getAllByText` presence assertions below, whose
-// subject (the child's NAME) the header's aggregate now legitimately duplicates.
+// tree left up is invisible to a selector-scoped single-node pin — `getByText(needle,
+// { selector })` throws on ZERO matches and on MANY — and is exactly the kind of
+// accident that turns a later test red for a reason its own fixture cannot explain,
+// so the file cleans up after every test the way ~55 sibling test files do. This is
+// hygiene, NOT the fix for the collapsed-header pins — those are the three name
+// assertions below, scoped to the directory row's `text-foreground` because the
+// header's aggregate now legitimately repeats the child's NAME in a
+// `text-foreground-subtlest` span.
 afterEach(() => {
   cleanup();
 });
@@ -701,13 +703,19 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
     expandCard();
-    // `getAllByText`, for the reason written out at the `subagent` default pin:
-    // the collapsed header prints the child's name as segment 1 of its aggregate,
-    // so the directory row's name span and the header's summary span can BOTH
-    // resolve this needle, and how many do depends on whether the elapsed arm is
-    // present in that render. The subject of the test — the row is there, before
-    // and after the close frame — is unchanged.
-    expect(screen.getAllByText("coder").length).toBeGreaterThan(0);
+    // SCOPED to the directory row's name span (`text-foreground`), because the
+    // collapsed header prints this child's name as segment 1 of its aggregate.
+    // Within this test's synchronous body the card's `now` is the
+    // `useState(() => Date.now())` taken at mount, stamped AFTER `addSession`
+    // wrote `startedAt`, so `now - startedAt` is sub-millisecond: the header's
+    // summary span reads `"coder · <0.1s>"` (or bare `"coder"` when the span is
+    // exactly 0 and the `> 0` guard skips the segment). CSS class tokens are
+    // EXACT, so `span.text-foreground` matches the row's name span and never the
+    // header's `text-foreground-subtlest` summary span — the pin resolves to one
+    // node in either case. The subject is unchanged: the row is there.
+    expect(
+      screen.getByText("coder", { selector: "span.text-foreground" }),
+    ).toBeTruthy();
 
     act(() => {
       useSubagents.getState().markClosed("sub-live", "completed");
@@ -746,20 +754,25 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    // THE ONE PIN THIS CHANGE MOVES, and it is not a count pin — it is a
-    // single-node `getByText` whose needle is the SAME string as segment 1 of the
-    // new aggregate. RTL matches a node whose DIRECT text children concatenate to
-    // the needle (`getNodeText` takes text-node children only), and for a child
-    // with a fresh clock the header's summary span reads exactly
-    // `"subagent · <0.1s>"` — so whether this needle resolves to ONE node (the
-    // directory row) or TWO (that row plus the header's summary) depends on the
-    // elapsed arm being present in that render. Measured: ONE before the aggregate
-    // existed, TWO after it, and the flip is what made this test flaky rather than
-    // simply red. The subject of the test — the literal default, never a blank
-    // segment — is unchanged; what changed is that the name now has two honest
-    // homes. Pinned from the header's side in
+    // THE PIN THIS CHANGE SCOPES, and it stays a single-node `getByText` whose
+    // needle is the SAME string as segment 1 of the new aggregate. RTL matches a
+    // node whose DIRECT text children concatenate to the needle (`getNodeText`
+    // takes text-node children only), and the collapsed header's summary span
+    // reads either `"subagent · <0.1s>"` or bare `"subagent"` for this fixture —
+    // the card's `now` is the `useState(() => Date.now())` taken at mount, and
+    // `addSession` stamped `startedAt` before it, so `now - startedAt` is
+    // sub-millisecond and `formatDuration` answers `"<0.1s"`; a span of exactly 0
+    // is skipped by the `durationMs > 0` guard, leaving the bare name. A BARE
+    // `getByText("subagent")` therefore matches the summary span in the second
+    // case and the needle resolves to TWO nodes. Scoping to the directory row's
+    // own class is immune to both: CSS class tokens are exact, so
+    // `span.text-foreground` matches the row's name span and never the header's
+    // `text-foreground-subtlest` summary span. The subject — the literal default,
+    // never a blank segment — is unchanged. Pinned from the header's side in
     // `SubagentDelegatingCard.headerSummary.test.tsx`.
-    expect(screen.getAllByText("subagent").length).toBeGreaterThan(0);
+    expect(
+      screen.getByText("subagent", { selector: "span.text-foreground" }),
+    ).toBeTruthy();
     expect(screen.getAllByText("Task 5: UserDao case normalization")).toHaveLength(1);
   });
 
@@ -1017,18 +1030,19 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
     );
     // ADDITIVE: the name is never replaced by the marker.
     //
-    // `getAllByText` — a PRESENCE assertion, deliberately not a count. The
-    // COLLAPSED HEADER now prints the child's name as segment 1 of its aggregate,
-    // and RTL matches a node whose DIRECT text children concatenate to the needle
-    // (`getNodeText` takes text-node children only), so the directory row's name
-    // span and the header's summary span can BOTH resolve this needle. HOW MANY do
-    // is not stable — the aggregate's segment count depends on the clock and board
-    // arms — so a number here would pin the fixture's timing, which is exactly the
-    // flake this comment exists to explain. It was a single-node pin before the
-    // aggregate existed, when the directory row was the only node carrying the bare
-    // name. The assertion this test OWNS — the caption, and that the name is never
+    // Scoped to the directory row's name span: the COLLAPSED HEADER also prints
+    // this child's name as segment 1 of its aggregate, and that span carries
+    // `text-foreground-subtlest` while the row's carries `text-foreground` — CSS
+    // class tokens are exact, so the selector cannot match the header. It has to
+    // be scoped rather than bare because the header's summary span text for this
+    // fixture is `"reviewr · <0.1s"` OR bare `"reviewr"` (the card's `now` is
+    // taken at mount and `addSession` stamped `startedAt` before it, so the span
+    // is sub-millisecond), and a BARE needle would match it in the second case.
+    // The assertion this test OWNS — the caption, and that the name is never
     // REPLACED by it — is unchanged.
-    expect(screen.getAllByText("reviewr").length).toBeGreaterThan(0);
+    expect(
+      screen.getByText("reviewr", { selector: "span.text-foreground" }),
+    ).toBeTruthy();
     // Click-to-open survives — the caption sits INSIDE the `<Button>`, and the
     // explicit `aria-label` wins the accname computation, so the accessible
     // name is unchanged.
@@ -1218,9 +1232,12 @@ describe("SubagentDelegatingCard (the collapsed-by-default contract)", () => {
     // empty state. This is NOT "the header says nothing": the collapsed header now
     // carries the child's aggregate, and for a child with no board and no
     // transcript its first segment IS the agent name, so the header's summary span
-    // reads exactly `"reviewer"` (the elapsed arm is present or not depending on
-    // how far the 1 s clock has come since `addSession` stamped it — which is why
-    // the needle below is the DIRECTORY ROW's own class, not the bare name).
+    // reads exactly `"reviewer"` OR `"reviewer · <0.1s>"` — the card's `now` is
+    // taken at mount and `addSession` stamped `startedAt` before it, so the span
+    // is sub-millisecond, and a span of exactly 0 is skipped by the `> 0` guard.
+    // Either way the needle below is the DIRECTORY ROW's own class, not the bare
+    // name: CSS class tokens are exact, so `span.text-foreground` matches the row's
+    // name span and never the header's `text-foreground-subtlest` summary span.
     // Pinned from the header's side, and the whole-string/`getNodeText` reason
     // written out, in `SubagentDelegatingCard.headerSummary.test.tsx`.
     expect(
