@@ -188,12 +188,13 @@ describe("groupConsecutiveFileWrites — flat", () => {
       true,
     );
     expect(units.map((u) => u.kind)).toEqual(["single", "single"]);
-    if (units[0].kind === "single") {
-      expect(units[0].message.kind).toBe("tool-call");
-    }
-    if (units[1].kind === "single") {
-      expect(units[1].message.kind).toBe("tool-call");
-    }
+    // The kind sequence above already fails loudly if either unit is a group,
+    // so these are plain non-narrowing reads (the third test below's idiom) —
+    // not `if (u.kind === "single")` guards, whose bodies could only be skipped
+    // when the assertion before them had already failed the test.
+    expect(
+      units.map((u) => (u.kind === "single" ? u.message.kind : "(group)")),
+    ).toEqual(["tool-call", "tool-call"]);
   });
 
   it("a bash + read run yields singles, not one tool-group", () => {
@@ -202,15 +203,13 @@ describe("groupConsecutiveFileWrites — flat", () => {
       true,
     );
     expect(units.map((u) => u.kind)).toEqual(["single", "single"]);
-    if (units[0].kind === "single" && units[1].kind === "single") {
-      expect(
-        units.map(
-          (u) => (u.kind === "single" && u.message.kind === "tool-call"
-            ? u.message.title
-            : "(other)"),
-        ),
-      ).toEqual(["bash", "read"]);
-    }
+    expect(
+      units.map(
+        (u) => (u.kind === "single" && u.message.kind === "tool-call"
+          ? u.message.title
+          : "(other)"),
+      ),
+    ).toEqual(["bash", "read"]);
   });
 
   it("an interleaved agent-thought survives as its own single, in source order", () => {
