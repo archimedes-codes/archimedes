@@ -9,6 +9,20 @@ verified-by: >-
   artifact used (2b352bea, 2026-12-07). Database figures are a FULL CENSUS of 2,086 persisted
   `subagent` frames, not the 400-frame sample the card's investigation used. Engine-side claims cite
   the sibling checkout /home/daniel/Coding/Archimedes/fulcrum and name the crate, never a version.
+
+  AMENDED 2026-12-08 at the review pass, one figure only: the corpus has GROWN since the census, and
+  the same two queries now read **2,127** `subagent` frames — `task` still present on **100%** of
+  them and empty on **none**, and the `tasks` key still on **0**. Every percentage and length figure
+  in this file is a figure of the 2,086-frame corpus as measured and is NOT restated against 2,127;
+  the counts move as the operator keeps working, and re-deriving them per review would date the
+  document rather than strengthen it. The instrument, re-runnable: `SELECT COUNT(*) FROM messages
+  WHERE kind='tool-call' AND json_extract(payload_json,'$.title')='subagent'` against
+  `~/.local/share/archimedes/archimedes.db`, opened read-only. The two figures that DID change
+  direction are recorded where they are used — § 2's `bash` command lengths (median 257, p90 712,
+  max 27,478 across 67,887 frames) and the `SUMMARY_BUDGET` comment in `src/lib/toolOutput.ts`,
+  which claimed 120 sat above the 99th percentile of "every measured family" while this file's own
+  § 2 puts the command MEDIAN at 257. That claim is withdrawn at the source; the word "percentile"
+  appears nowhere in this file.
 task: tsk_3be7c01c-e214-4d96-9905-6a93de10f79f
 ---
 

@@ -598,17 +598,40 @@ export default function SubagentDelegatingCard({
   // `useState` + `useEffect` (one extra render per child per frame, for nothing,
   // now that one child per card makes a card-level read sufficient).
 
-  // The ONE child this card's header summarises. `rows.length === 1` is the
-  // normal case and the only one the engine can produce (`tasks[]` is not in the
-  // schema and unknown params are rejected before dispatch — 0 of the 2,086
-  // persisted frames carry a `tasks` key); any other length means no aggregate,
-  // so the header falls back to today's text rather than guessing which child to
-  // describe. It is computed ONCE, because three things read it and the chance of
-  // the three disagreeing is the chance of a card whose header summarises a child
-  // the selectors do not read for. `undefined` means no aggregate: the selectors
-  // yield `undefined`, `headerSummary` returns `undefined`, and the header falls
-  // back to today's text.
-  const summaryRow = rows.length === 1 ? rows[0] : undefined;
+  // THE ONE CHILD THIS CARD'S HEADER SUMMARISES, or `undefined` for "no
+  // aggregate". `rows.length === 1` is the normal case and the only one the
+  // engine can produce (`tasks[]` is not in the schema and unknown params are
+  // rejected before dispatch — 0 of the 2,086 persisted frames carry a `tasks`
+  // key); any other length means the card will not guess which child to
+  // describe, so the header keeps today's text.
+  const soleRow = rows.length === 1 ? rows[0] : undefined;
+
+  // `key` is the row's RESOLVED SESSION ID when one resolved (`resolvedSessionId
+  // ?? ...` in `SubagentRowDescriptor`), so its absence means the row carries no
+  // `sessionId` from either the store entry or a result — which is exactly the
+  // state in which all three remaining segments are unreachable: the board is
+  // keyed on the Session id, the transcript is keyed on the Session id, and the
+  // clock needs a `startedAt` that only the store entry has. Left ungated, the
+  // override then collapses to segment 1 alone — the literal `subagent`, which is
+  // the tool's own TITLE, so the row reads as nothing at all and every such row
+  // in the feed looks identical. This row therefore goes back to
+  // `summarizeToolCall`'s own `case "subagent"` and shows the task text instead,
+  // i.e. the pre-change behaviour, which is still strictly more informative.
+  //
+  // GATED ON THE IDENTITY AND NOTHING ELSE. A child that resolved a Session but
+  // has said nothing yet — no agent name, no board, no transcript — DOES get the
+  // aggregate, because a clock is about to arrive and the header is the one place
+  // that reads it. Both directions are pinned in
+  // `SubagentDelegatingCard.headerSummary.test.tsx`.
+  //
+  // Measured on the operator's corpus (2,127 `subagent` frames): `task` is
+  // present on 100% and empty on none, so the fallback this hands back to is
+  // never a blank; `agent` and `agentName` are both absent on 17 (0.8%), where
+  // segment 1 is the literal default.
+  const summaryRow = soleRow?.sessionId ? soleRow : undefined;
+  // Derived from `summaryRow`, not from `soleRow`, so the three readers below can
+  // never see a key the aggregate was not built for — they are the same value
+  // today (a `summaryRow` exists only with an id), and this makes it structural.
   const summaryKey = summaryRow?.sessionId;
 
   // Per-key reads: a conditional keyed on an external variable returning the

@@ -35,14 +35,23 @@ function truncate(s: string, max: number): string {
 }
 
 /** The character budget for a summary arm that returns a raw value the model
- *  supplied (a command, a path, a pattern, a query, a url). 120 is above the
- *  99th percentile of every measured family — the measurement's home is
- *  `docs/research/subagent-delegating-header-summary-text.md` § 1, which cut all
- *  2,086 persisted `subagent` prompts at 60 / 80 / 120 / 200 and reported what
- *  each cut costs. The row clips VISUALLY (its slot is
- *  `min-w-0 truncate`, which cuts at the container width, not at a character
- *  count), so this is a backstop against a pathological string and not a
- *  layout rule. */
+ *  supplied (a command, a path, a pattern, a query, a url). This is a
+ *  BACKSTOP against a pathological string, not a percentile choice — the row
+ *  clips VISUALLY anyway (its slot is `min-w-0 truncate`, which cuts at the
+ *  container width, not at a character count), so nothing here is tuned to
+ *  cover typical input.
+ *
+ *  WHAT IS MEASURED, and what is NOT, so a reader does not inherit a false
+ *  claim: `docs/research/subagent-delegating-header-summary-text.md` § 2 measured
+ *  the `bash` arm's raw commands across 67,887 real frames at **median 257, p90
+ *  712, max 27,478 chars**. So 120 is BELOW the median, not above the 99th
+ *  percentile of it — the earlier version of this comment said the opposite and
+ *  the cited report never contained that sentence (it has no occurrence of
+ *  "percentile" or "99th"). 120 was chosen as a bound that keeps a pathological
+ *  command off the layout while leaving a readable command intact; it is not a
+ *  claim about how often it bites. The same § 1 measured the `subagent` task
+ *  prompts it replaced (median 4,371 chars) and found that NO cut length fixes
+ *  their prose — which is why that arm is gone rather than re-budgeted. */
 const SUMMARY_BUDGET = 120;
 
 /**

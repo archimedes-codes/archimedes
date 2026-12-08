@@ -49,6 +49,14 @@ verified-by: >-
   one file. That SUM, not headroom inside the 1,000, is why the new tests are a
   dotted sibling file. The full `pnpm test` was NOT run here; the
   orchestrator owns that gate.
+  UPDATED BY THE SAME REVIEW PASS, same day, three commits later: the sibling grew from
+  **288** to **338** code lines when the P1 review finding added three pins (the task-text
+  fallback, the identity gate's other direction, and the closed child with no metrics), so the
+  pair now stands at **1,299** — while `SubagentDelegatingCard.test.tsx` is UNCHANGED at **961**
+  and NEITHER file is ledgered, so the per-file verdict against the 1,000-line test gate is the
+  only one `scripts/check-file-size.sh` enforces (re-run at that tree, exit 0). The SUM above is
+  a reader's hazard note and NOT a gate; recorded so the two figures are never read as one
+  number. Instrument, both files: `grep -vcE '^[[:space:]]*(//|\*|/\*|$)' <file>`.
   THE THREE TRANSCRIPT FIGURES quoted in the aggregate's gate comment (mean 179 frames, p90 338, max
   1,009) and the `0 of 2,086` persisted-frame figure behind "one child per call" are CARRIED from
   `docs/research/subagent-delegating-header-summary-text.md`, which measured them; they are not
@@ -941,7 +949,8 @@ named):
 ## Known gaps
 
 Two facts about the collapsed header's aggregate that are recorded here rather
-than fixed, with the reason each is NOT fixed on this surface:
+than fixed, with the reason each is NOT fixed on this surface — plus the third,
+which is not a gap but a GATE a reader would otherwise trip over:
 
 - **`formatDuration` never emits hours, so the header's clock segment is
   UNBOUNDED.** `formatDuration` (`src/lib/toolOutput.ts`) answers `<0.1s`, `Ns`,
@@ -969,6 +978,23 @@ than fixed, with the reason each is NOT fixed on this surface:
   ENGINE-SIDE: settle the tool row when an attempt is abandoned. No frontend
   change can make the name-only read more informative than the data allows, and
   the CHILD's own elapsed time (segment 2) is the clock that is always safe.
+- **A row that resolved no Session gets the TASK TEXT back, not the aggregate.**
+  The override is gated on `soleRow?.sessionId` — the row's `key` IS its resolved
+  session id, so an absent one means the row came from a `task` string with no
+  store entry and no result behind it. In that state all three remaining segments
+  are unreachable (the board and the transcript are keyed on the session id, the
+  clock needs the entry's `startedAt`), so an ungated override would render
+  segment 1 alone: the literal `subagent`, which is the tool's own TITLE. Every
+  such row would then read identically and say nothing. Measured on the
+  operator's corpus (`SELECT COUNT(*) … json_extract(payload_json,'$.rawInput.task')`
+  over `title='subagent'`): `task` is present on **100%** of frames and empty on
+  **none**, so the text this hands back to `summarizeToolCall` is never blank.
+  NOT a claim that the gate is about identity quality: a child that resolved a
+  Session and has said nothing yet DOES get the aggregate, because a clock is on
+  its way. Both directions are pinned in
+  `SubagentDelegatingCard.headerSummary.test.tsx`
+  (`falls back to the TASK TEXT when the only row is a task no child resolved`
+  and `renders the aggregate for a row that resolved NO identity data`).
 
 ## Follow-ups
 

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
@@ -37,12 +37,29 @@ import type { Message } from "../lib/sessionTypes";
  * compare it against the collapsed one (the drift pin on `childDurationMs`); it
  * reads the header first, while still collapsed.
  *
- * THE CLOCK IS EXACT BECAUSE THE FIXTURE MAKES IT SO. `now` starts at
- * `Date.now()` and the 1 s interval never fires inside a synchronous test, so a
- * `startedAt` a known number of ms in the past yields exactly one
- * `formatDuration` reading. That is why these pins spell out `5m34s` rather than
- * matching a shape.
+/**
+ * THE CLOCK IS EXACT BECAUSE IT IS FROZEN, not because the interval is quiet.
+ *
+ * Two reads of `Date.now()` feed the clock segment and they are not the same
+ * read: `runningSince()` stamps `startedAt` from the REAL clock, while the card
+ * takes its own `now` in `useState(() => Date.now())` at mount. A pause of a
+ * second between them — a GC, a loaded runner, a 20 s `testTimeout` machine —
+ * turns `5m34s` into `5m35s` and reddens a pin whose subject is fine. So every
+ * test that pins an exact duration freezes the wall clock first
+ * (`vi.useFakeTimers()` + `vi.setSystemTime(NOW)`), which makes the two reads
+ * the SAME number by construction.
+ *
+ * That is the shape `MessageActionFooter.test.tsx`, `SessionsSection.test.tsx`
+ * and `WorkingGroupCard.test.tsx` already use, and the `afterEach` restores real
+ * timers so nothing leaks into the next file. Freezing is also why the 1 s
+ * interval can never fire here: it is a fake timer, and no test advances it.
+ *
+ * `resetStores` is NOT what makes this safe — see `src/test/resetStores.ts`,
+ * which cannot reach module-`let` state. The store reset is the `beforeEach`.
  */
+
+/** The frozen wall clock. A round instant, so the arithmetic in a pin is readable. */
+const NOW = Date.parse("2026-12-08T12:00:00Z");
 
 const TASK =
   "You are implementing Task 1 of 6 of an approved plan for the subagent header";
@@ -141,7 +158,14 @@ function summarySlot(): string | null {
   return headerButton().querySelector(".text-foreground-subtlest")?.textContent ?? null;
 }
 
+/**
+ * Freeze the wall clock AND reset the stores, in that order: `runningSince` and
+ * `entry` stamp `startedAt` from `Date.now()`, so a fixture built before the
+ * freeze would carry the real instant while the card reads the frozen one.
+ */
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
   for (const id of Object.keys(useSubagents.getState().entries)) {
     useSubagents.getState().dismiss(id);
   }
@@ -149,6 +173,10 @@ beforeEach(() => {
   useSessions.setState({ messages: {} });
   useInteractive.setState({ cost: {}, todos: {} });
   useModelCatalog.setState({ models: [], loadStarted: false, loadedOk: false });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
@@ -308,11 +336,15 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
   });
 
   it("renders the BARE verb when no child resolved — the slot is empty, not the word 'undefined'", () => {
-    // No child AND no `rawInput` at all. The `rawInput` half matters: with a
-    // `task` in the input and no store entry to resolve, `rows` is EMPTY but
-    // `summarizeToolCall("subagent", rawInput)` still answers the task prompt —
-    // which is the pre-change behaviour this card is replacing, and a fixture
-    // that carried a task would be pinning that instead of the bare verb.
+    // NO child AND no `rawInput` at all — there is nothing for the fallback arm
+    // to answer either, so the slot is empty and the verb is the row's only text.
+    //
+    // The TASK-bearing, no-child case is a SEPARATE pin further down
+    // (`falls back to the TASK TEXT…`): this card hands the row back to
+    // `summarizeToolCall` when no Session resolved, so a fixture carrying a task
+    // would now pin the fallback instead of the bare verb. That split is the fix
+    // Greptile's P1 asked for — "a row that resolved nothing is not described by
+    // an aggregate about a child" — and both halves are pinned here.
     render(
       <SubagentDelegatingCard
         title="subagent"
@@ -496,5 +528,89 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
     // Collapsed: the body's directory rows are not mounted, so the aggregate is
     // the card's only text.
     expect(screen.queryByTestId("subagent-card-bubble")).toBeNull();
+  });
+
+  it("falls back to the TASK TEXT when the only row is a task no child resolved", () => {
+    // A row with NO `sessionId` has no clock, no board and no transcript — every
+    // remaining segment would be omitted, so an UNCONDITIONAL override here
+    // renders the bare literal `subagent`, which is the tool's own TITLE and
+    // therefore says nothing about the call. This is the shape `MessageBubble`
+    // produces for an evicted or not-yet-stamped entry: a `subagent` frame whose
+    // `task` still names the work, while `useSubagents` holds nothing for it.
+    //
+    // GATED ON THE IDENTITY, not on "any row": the aggregate is for describing a
+    // CHILD, so a row that resolved nothing is handed back to `summarizeToolCall`
+    // and the pre-change text stays. The companion pin below is the other half —
+    // a row that DID resolve one gets the aggregate even when it says nothing.
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="pending"
+        rawInput={{ task: TASK }}
+        sessionId="main1"
+      />,
+    );
+
+    // `TASK` is 70 chars, so the fallback arm's own `truncate(task, 60)` is part
+    // of the pin — the point is that the TASK TEXT came back at all.
+    expect(summarySlot()).toBe(`${TASK.slice(0, 60)}…`);
+    // Not the aggregate's degenerate form: the bare literal would be
+    // indistinguishable from every other unresolved row in the feed.
+    expect(summarySlot()).not.toBe("subagent");
+  });
+
+  it("renders the aggregate for a row that resolved NO identity data", () => {
+    // The gate must not be over-tightened into "require agent/clock/board/tool".
+    // A child that resolved a Session but has said nothing yet still gets the
+    // aggregate — segment 1 (the literal `subagent` default, since all five name
+    // sources are empty) and the clock are both present, and neither needs a
+    // transcript. Pinning both directions is what keeps the fix from silently
+    // reverting to "no aggregate for anything unresolved".
+    useSubagents.getState().addSession(entry({ agentName: "" }));
+    useSubagents.setState((state) => ({
+      entries: {
+        ...state.entries,
+        sub1: { ...state.entries.sub1, startedAt: Date.now() - 60_000 },
+      },
+    }));
+
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="pending"
+        rawInput={{ task: TASK, agent: "" }}
+        sessionId="main1"
+      />,
+    );
+
+    // A 60 s age renders `1m`, not `60s` or `1m0s`: past a minute
+    // `formatDuration` uses the minute form and omits a zero seconds rem
+    // (`toolOutput.ts:250`'s `rem > 0 ? ... : ""`).
+    expect(summarySlot()).toBe("subagent · 1m");
+  });
+
+  it("omits the clock for a CLOSED child whose metrics carry none — an evicted entry reads no stale time", () => {
+    // The settled-duration chain is `result.progressSummary.durationMs ??
+    // storeEntry.metrics.durationMs ?? (endedAt - startedAt)`, and `endedAt` is
+    // written on close (`src/store/subagents.ts`). For a child that closed with no
+    // metrics and no result, `endedAt - startedAt` is REAL wall-clock time even
+    // though nothing about the run was ever measured — and an evicted entry (the
+    // store keeps a bounded number of closed children) then reads a duration that
+    // no longer describes anything. No measurement, no clock segment: the header
+    // shows the name and stops, rather than printing a stale number.
+    useSubagents.getState().addSession(entry({ status: "completed" }));
+    useSubagents.getState().markClosed("sub1", "completed");
+
+    render(
+      <SubagentDelegatingCard
+        title="subagent"
+        status="completed"
+        rawInput={{ task: TASK }}
+        sessionId="main1"
+      />,
+    );
+
+    expect(summarySlot()).toBe("researcher");
+    expect(summarySlot()).not.toMatch(/\d+m\d*s/);
   });
 });
