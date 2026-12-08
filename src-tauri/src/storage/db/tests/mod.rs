@@ -102,6 +102,11 @@ mod search_providers;
 // its own file — the mirror rule names the file, not the verb.
 mod session_card;
 mod sessions;
+// The Scratchpad tenant's marker table is its own production sibling
+// (`db/scratchpad.rs`), so it gets its own same-named child (ADR 0113's mirror
+// rule names the file, not the verb). Its subject is the TWO reads the re-attach
+// and the cap need — the per-Session Space lookup and the per-Space id list.
+mod scratchpad;
 mod spaces;
 // The two SUBJECT children that replaced `stages.rs` — see the header above for
 // why they carry subject names and not the production file's name.

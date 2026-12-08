@@ -159,8 +159,15 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
         Db::open(&app_data_dir.join("archimedes.db"))
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?,
     );
-    // Ephemeral Scratchpad sessions never outlive an app restart.
-    let _ = db.purge_scratchpad_sessions();
+    // NO BOOT PURGE OF `scratchpad_sessions`. A Scratchpad transcript now PERSISTS
+    // across restarts and is re-attached on the next Space entry
+    // (`commands::scratchpad::scratchpad_ensure_session` →
+    // `SessionManager::start_scratchpad_session`), so purging here would delete
+    // every transcript before the UI could reach it. The purge was load-bearing
+    // BEFORE this change — it is what kept "rows exist" and "rows are reachable"
+    // equivalent, and deleting these two lines without the re-attach would have
+    // accumulated transcripts nothing could open. `Db::purge_scratchpad_sessions`
+    // stays defined and tested as a verb production no longer calls.
 
     // The event sink (TauriSink) is managed state so commands — and the
     // headless IPC test — can obtain it without an `AppHandle` parameter.
@@ -732,7 +739,7 @@ pub fn run() {
             commands::chat::chat_start_session,
             commands::chat::chat_resume_session,
             commands::chat::chat_list_sessions,
-            commands::scratchpad::scratchpad_start_session,
+            commands::scratchpad::scratchpad_ensure_session,
             commands::scratchpad::scratchpad_clear_session,
             commands::scratchpad::scratchpad_promote_session,
             commands::skills::list_skills,

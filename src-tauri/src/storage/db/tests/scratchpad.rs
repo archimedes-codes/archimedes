@@ -1,0 +1,206 @@
+//! Tests for `db/scratchpad.rs` — the Scratchpad tenant's marker table: the
+//! per-Session Space lookup that makes a persisted Scratchpad reachable, and the
+//! per-Space id list the one-transcript-per-Space cap and the re-attach both read.
+//!
+//! ADR 0113's mirror child, and the reason it is new: `db/scratchpad.rs` is a
+//! production sibling with no same-named test child until now. The child above
+//! (`db/tests/mod.rs`) used to say a name-set diff of the two directories shows
+//! "exactly one unmatched production name (`stages`)"; that was already stale
+//! before this file (`db/tenant_filter.rs` and `db/search_providers.rs` are also
+//! mirrored now), and this header does not re-litigate it.
+
+use std::path::PathBuf;
+
+use crate::storage::db::*;
+use crate::types::SessionInfo;
+
+fn make_session(id: &str, cwd: &str) -> SessionInfo {
+    SessionInfo {
+        session_id: id.to_string(),
+        cwd: PathBuf::from(cwd),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    }
+}
+
+/// A recorded session answers with the Space path that recorded it. The path is a
+/// canonical one because `space_key` canonicalizes before the write, and the read
+/// must not re-key — a `canonicalize` here would make the verb depend on the folder
+/// still existing at read time, which the promote and the resume both do after a
+/// Space has been moved.
+#[test]
+fn recorded_session_answers_with_its_space() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "space");
+    let db = Db::open(&dir.join("t.db")).expect("open db");
+    db.record_session(&make_session("s_sp1", dir.path().to_str().unwrap()))
+        .expect("record session");
+    db.record_scratchpad_session("s_sp1", dir.path().to_str().unwrap())
+        .expect("record scratchpad session");
+
+    let space = db
+        .scratchpad_session_space("s_sp1")
+        .expect("read scratchpad session space");
+    assert_eq!(
+        space.as_deref(),
+        Some(dir.path().to_str().unwrap()),
+        "the recorded Space path must come back verbatim (canonical on write, un-re-keyed on read)"
+    );
+}
+
+/// An unrecorded id — a plain coding session, or an id that was never stored —
+/// answers `None` rather than an error, so the caller's "is this a Scratchpad?"
+/// question is one `is_some()` and not a `match` on a missing row.
+#[test]
+fn unrecorded_session_answers_none() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "none");
+    let db = Db::open(&dir.join("t.db")).expect("open db");
+    db.record_session(&make_session("s_plain", dir.path().to_str().unwrap()))
+        .expect("record session");
+
+    assert_eq!(
+        db.scratchpad_session_space("s_plain").expect("read"),
+        None,
+        "a plain coding session carries no Scratchpad marker"
+    );
+    assert_eq!(
+        db.scratchpad_session_space("s_never_stored")
+            .expect("read an id that was never stored"),
+        None,
+        "an id with no row at all is a `None`, not an error"
+    );
+}
+
+/// The per-Space list is NEWEST FIRST, which is the order the re-attach wants: the
+/// caller resumes the first id and treats the rest as the cap's eviction set.
+/// A Space with no Scratchpad sessions answers an empty vec, not an error.
+#[test]
+fn list_is_scoped_to_the_space_and_newest_first() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "list");
+    let db = Db::open(&dir.join("t.db")).expect("open db");
+    let space = dir.path().to_str().unwrap().to_string();
+    for id in ["s_old", "s_mid", "s_new"] {
+        db.record_session(&make_session(id, &space))
+            .expect("record session");
+    }
+    db.record_session(&make_session("s_other_space", &space))
+        .expect("record session");
+    // The plain coding session in the SAME Space must stay out of the list — the
+    // marker table is what makes a session a Scratchpad, not the `cwd`.
+    // The plain coding session in the SAME Space must stay out of the list — the
+    // marker table is what makes a session a Scratchpad, not the `cwd`.
+    db.record_scratchpad_session("s_old", &space)
+        .expect("record");
+    db.record_scratchpad_session("s_mid", &space)
+        .expect("record");
+    db.record_scratchpad_session("s_new", &space)
+        .expect("record");
+    db.record_scratchpad_session("s_other_space", "/tmp")
+        .expect("record");
+
+    let ids = db.list_scratchpad_sessions(&space).expect("list");
+    assert_eq!(
+        ids.len(),
+        3,
+        "only this Space's three markers are listed, got {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id == "s_other_space"),
+        "a marker in ANOTHER Space is absent from this Space's list: {ids:?}"
+    );
+    // The list is `created_at DESC`, tie-broken by `session_id` ASC — so at one
+    // shared millisecond it is `s_mid, s_new, s_old`, NOT the insert order. That
+    // order is the cap's eviction order and the re-attach's pick, so it is
+    // asserted exactly rather than left to a `contains`.
+    assert_eq!(
+        ids,
+        vec![
+            "s_mid".to_string(),
+            "s_new".to_string(),
+            "s_old".to_string()
+        ],
+        "newest first, and NOT insert order: the three inserts land in one \
+         millisecond, so `created_at` ties and the `session_id` tie-break decides \
+         — the true DESCENDING order, which is what `ORDER BY created_at DESC, \
+         session_id DESC` would NOT have given (SQLite ignores a tie-break `DESC` \
+         behind a `DESC` term and falls back to ROWID order: \
+         `s_old, s_new, s_mid`)"
+    );
+    assert!(
+        db.list_scratchpad_sessions("/tmp/definitely-not-a-space")
+            .expect("list an empty Space")
+            .is_empty(),
+        "a Space with no Scratchpad session is an empty list, not an error"
+    );
+}
+
+/// The re-key through `space_key` is a WRITE-side canonicalization the read must
+/// match: a marker recorded under a non-canonical spelling of the Space is still
+/// found when the caller asks with the canonical one. (`space_key` canonicalizes on
+/// BOTH sides, so the two agree without the caller having to canonicalize itself.)
+#[test]
+fn a_marker_is_found_through_the_space_key_on_both_sides() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "rekey");
+    let db = Db::open(&dir.join("t.db")).expect("open db");
+    db.record_session(&make_session("s_key", dir.path().to_str().unwrap()))
+        .expect("record session");
+    // A trailing separator and a redundant `.` component are the two spellings
+    // `canonicalize` normalizes and nothing else in the call chain does.
+    let noisy = format!("{}/./", dir.path().display());
+    db.record_scratchpad_session("s_key", &noisy)
+        .expect("record scratchpad session");
+
+    assert_eq!(
+        db.list_scratchpad_sessions(dir.path().to_str().unwrap())
+            .expect("list"),
+        vec!["s_key".to_string()],
+        "the canonical Space path finds the marker recorded under a noisy spelling"
+    );
+}
+
+/// The index the re-attach's every-Space-entry read exists to use is in `SCHEMA`
+/// and carries the pair order the list's ORDER BY wants. Pinned by NAME and by
+/// the stored `sql`, because the whole reason the index is there is the read's
+/// shape: without it the lookup is a `SCAN scratchpad_sessions` on a table that
+/// grows one row per Space per restart, and `retention.rs`'s comment argues
+/// against exactly that on a large file.
+#[test]
+fn the_space_index_is_in_schema_and_carries_the_pair_order() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "index");
+    let path = dir.join("t.db");
+    let db = Db::open(&path).expect("open db");
+    let space = dir.path().to_str().unwrap().to_string();
+    db.record_session(&make_session("s_idx", &space))
+        .expect("record session");
+    db.record_scratchpad_session("s_idx", &space)
+        .expect("record");
+
+    let conn = rusqlite::Connection::open(&path).expect("reopen the db file");
+    let mut stmt = conn
+        .prepare(
+            "SELECT sql FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_scratchpad_sessions_space'",
+        )
+        .expect("prepare the sqlite_master read");
+    let sql: Option<String> = stmt
+        .query_map([], |row| row.get(0))
+        .expect("run it")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect it")
+        .pop();
+    let sql = sql.unwrap_or_else(|| {
+        panic!(
+            "`idx_scratchpad_sessions_space` is missing from `SCHEMA` — the re-attach's \
+                per-Space read falls back to a SCAN of `scratchpad_sessions`"
+        )
+    });
+    assert!(
+        sql.contains("(space_path, created_at DESC)"),
+        "the index must carry `space_path` first and `created_at DESC` second — \
+         that is the list read's WHERE + ORDER BY, stored as `sql`: {sql}"
+    );
+}

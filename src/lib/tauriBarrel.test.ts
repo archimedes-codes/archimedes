@@ -494,8 +494,8 @@ const TAURI_PUBLIC_API = [
   "rewindSession",
   "saveSettings",
   "scratchpadClearSession",
+  "scratchpadEnsureSession",
   "scratchpadPromoteSession",
-  "scratchpadStartSession",
   "sendPrompt",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
   // `getSearchProviderKeys` answers and the reason that row is write-only: NO key
@@ -853,8 +853,8 @@ const TAURI_RUNTIME_API = [
   "rewindSession",
   "saveSettings",
   "scratchpadClearSession",
+  "scratchpadEnsureSession",
   "scratchpadPromoteSession",
-  "scratchpadStartSession",
   "sendPrompt",
   "sessionRecency",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key WRITE — the second of the

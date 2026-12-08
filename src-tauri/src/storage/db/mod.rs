@@ -1203,6 +1203,21 @@ CREATE TABLE IF NOT EXISTS scratchpad_sessions (
     space_path TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+-- The per-Space lookup the re-attach seam makes on EVERY Space entry, which is
+-- what earns this an index where `retention.rs`'s sweep deliberately does not
+-- have one. Its comment argues against an index on a large file "for a sweep that
+-- runs on a user act", and both halves of that objection fail here: the Scratchpad
+-- read is not a user act, it is the Space-entry path (`ensureSession` →
+-- `scratchpad_ensure_session` → `list_scratchpad_sessions`), so it runs on every
+-- entry into a Space rather than on a click; and the pair order is that read's
+-- ORDER BY, so the index answers "this Space's newest session" without a sort.
+-- `session_id` is the tie-break the PRIMARY KEY already makes unique, and
+-- `idx_task_assistant_sessions_space` sets the precedent for carrying it. Like
+-- that one, an INDEX gets NO `gate` entry — `gate` is for a COLUMN on a table an
+-- existing database already holds, and `CREATE INDEX IF NOT EXISTS` is already
+-- idempotent on re-open.
+CREATE INDEX IF NOT EXISTS idx_scratchpad_sessions_space
+    ON scratchpad_sessions(space_path, created_at DESC);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───

@@ -1,8 +1,9 @@
 //! Cross-resume isolation guards for the coding-session resume path.
 //!
-//! Mail Sessions (ADR 0132), Task Assistant sessions and Chat Sessions (ADR 0135)
-//! run with narrowed tool allowlists and `skip_upsert_space: true`. None of the three
-//! may be resumed through `SessionManager::resume_session` (which applies the full
+//! Mail Sessions (ADR 0132), Task Assistant sessions, Chat Sessions (ADR 0135)
+//! and Scratchpad sessions run with narrowed tool allowlists or their own
+//! start overrides. None of the four may be resumed through
+//! `SessionManager::resume_session` (which applies the full
 //! coding toolset and registers the cwd as a Space).
 //!
 //! Every guard here takes TWO markers — the tenant's id set AND its private
@@ -13,6 +14,15 @@
 //! exception, and it is a shape fact rather than an oversight: that tenant runs IN a
 //! real Space and owns no private directory, so it has no `cwd` to fall back on and
 //! its `task_assistant_sessions` row is the whole evidence.
+//!
+//! THE SCRATCHPAD IS THE SAME SHAPE FOR THE SAME REASON, and its guard inherits the
+//! licence above rather than asking for a new one: a Scratchpad session runs IN the
+//! active Space's `cwd`, owns no private directory and has no `cwd` of its own to
+//! fall back on, so its `scratchpad_sessions` row is the whole evidence too. It is
+//! marker-only for a second reason as well — the marker is written by the SAME
+//! `start_scratchpad_session` that records the `sessions` row, so there is no
+//! "session exists, marker does not" window of the kind the Chat guard's `cwd`
+//! backstop exists to cover.
 
 use std::path::Path;
 
@@ -80,6 +90,49 @@ impl SessionManager {
                 error: format!(
                     "session `{session_id}` is a Task Assistant session and cannot be resumed \
                      with the coding toolset — resume it from the Task Assistant instead"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Refuse to resume a Scratchpad session through the coding resume path.
+    ///
+    /// MARKER-ONLY, and that is the Task Assistant exception extended rather than a
+    /// new one: a Scratchpad session runs IN a real Space and owns no private
+    /// directory, so it has no `cwd` to fall back on and its `scratchpad_sessions`
+    /// row is the whole evidence.
+    ///
+    /// WHAT THE CODING PATH WOULD COST: `resume_session` applies
+    /// `SessionStartOverrides::default_main()` and registers the resume `cwd` as a
+    /// Space with `skip_upsert_space: false`, so opening a Scratchpad id here would
+    /// re-apply the full toolset to a session that was started with the Scratchpad's
+    /// own overrides and rewrite the Space row from the resume side. Harmless while
+    /// the boot purge deleted every marker at startup — "rows exist" and "rows are
+    /// reachable" were equivalent — and NOT harmless once transcripts persist.
+    ///
+    /// FAILS OPEN on an unwired `Db`, like [`Self::assert_not_task_assistant_session`]:
+    /// with no database there is no marker to read.
+    pub(super) async fn assert_not_scratchpad_session(
+        &self,
+        session_id: &str,
+    ) -> Result<(), SessionError> {
+        let Some(db) = self.driver.db.clone() else {
+            return Ok(());
+        };
+        let id = session_id.to_string();
+        let is_scratchpad = tauri::async_runtime::spawn_blocking(move || {
+            db.scratchpad_session_space(&id)
+                .map(|opt| opt.is_some())
+                .unwrap_or(false)
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))?;
+        if is_scratchpad {
+            return Err(SessionError::Command {
+                error: format!(
+                    "session `{session_id}` is a Scratchpad session and cannot be resumed \
+                     with the coding toolset — resume it from the Scratchpad instead"
                 ),
             });
         }
