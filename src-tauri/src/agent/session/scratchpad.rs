@@ -33,7 +33,7 @@ use crate::storage::Db;
 use super::overrides::SessionStartOverrides;
 use super::{EventSink, SessionError, SessionInfo, SessionManager};
 
-/// Builds the full system prompt for an ephemeral per-Space Scratchpad session
+/// Builds the full system prompt for a per-Space Scratchpad session
 /// by constructing the standard main prompt (`<tools>`, `<rules>`, project
 /// `AGENTS.md`/`CLAUDE.md`, and discovered `<skills>`) and appending the
 /// Scratchpad guidance section.
