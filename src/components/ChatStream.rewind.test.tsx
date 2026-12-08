@@ -573,10 +573,15 @@ function rendersOf(message: Message): number {
  * non-trailing messages are the SAME references (exactly what
  * `lib/transcript/reducer.ts:265-271` returns on every streamed text/thought
  * chunk), every non-trailing `MessageBubble` must keep BOTH its render count AND
- * its two handler identities. Today `handleEditUserMessage` /
- * `handleResendUserMessage` carry `messages` in their dep arrays, so they are
- * minted afresh on every chunk and the memo misses on every bubble in the
- * transcript — a full re-render of the whole column per streamed word.
+ * its two handler identities. `handleEditUserMessage` /
+ * `handleResendUserMessage` HOLD that invariant today, by carrying EMPTY dep
+ * arrays: every value they read — `messages` included — arrives through a ref
+ * re-synced during render, so both stay one identity for the life of the
+ * session. The description of them as minted afresh per chunk, with the memo
+ * missing on every bubble — a full re-render of the whole column per streamed
+ * word — is therefore the REGRESSION "the rewind handlers are stable across a
+ * streamed chunk" below guards against, not what this code does; that test is
+ * what keeps the dep arrays empty.
  *
  * Deliberately NOT a `TranscriptUnitRow` probe: that row takes NINE props and two
  * of them (`unit`, a fresh wrapper object per message, and `askRequests`, a bare
