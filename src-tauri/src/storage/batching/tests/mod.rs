@@ -1766,3 +1766,113 @@ fn a_write_through_aborts_a_live_timer_from_a_thread_with_no_runtime_and_does_no
          payload when its interval expires, on top of the row just written through"
     );
 }
+
+/// THE DELETE PATH'S FLUSH SCOPE, measured on the buffer itself.
+///
+/// THE BUFFER IS KEYED BY SESSION, so `flush_session("parent")` drains ONE map
+/// entry (`batching.rs:712-724`, `take`'s `Some(sid)` arm at `:1027-1041`) and the
+/// key is the id the persister was handed (`batching.rs:1189-1197`). A CHILD's rows
+/// therefore sit under the CHILD's key and a per-session flush on the PARENT drains
+/// nothing for them. `commands/history.rs:234-238` states the rule for the archive
+/// trigger in the same words: "a per-session flush would drain nothing for the
+/// children while looking like it did".
+///
+/// `#[tokio::test]` AND NOT `#[test]`, and that is not decoration: `buffer_or_write`
+/// probes for a tokio runtime and WRITES THROUGH when there is none
+/// (`batching.rs:845-852`), so a plain `#[test]` buffers nothing at all and this
+/// test would pass for the wrong reason. Every buffering test in this file is
+/// async for the same reason.
+///
+/// WHAT THE CHILD'S UNDRAINED ROWS ACTUALLY COST, measured rather than assumed:
+/// `messages.session_id` carries `REFERENCES sessions(id) ON DELETE CASCADE`, so a
+/// child row written after the parent's delete is removed by that same cascade —
+/// the transcript loss is silent, not a dangling `messages` row. The dangling
+/// column is `sessions.parent_session_id`, which carries NO FK by design
+/// (`storage/db/mod.rs:588-600`), and what lands after the delete is the child's
+/// `sessions` row pointing at a parent that no longer exists.
+#[tokio::test]
+async fn a_per_session_flush_on_a_parent_leaves_a_child_keyed_row_buffered() {
+    let (_dir, db) = temp_db("batching-scope-");
+    seed_session(&db, "s_parent");
+    seed_session(&db, "s_child");
+    let p = Arc::new(BatchingPersistence::with_interval(db.clone(), LONG));
+
+    p.record_message("s_child", "agent-text", Some("k1"), r#"{"text":"child"}"#)
+        .expect("buffer the child's row");
+    p.record_message("s_parent", "agent-text", Some("k2"), r#"{"text":"parent"}"#)
+        .expect("buffer the parent's row");
+
+    // THE PER-SESSION FORM, which is what `clear_scratchpad_session` used to call.
+    assert_eq!(
+        p.flush_session("s_parent").expect("the per-session flush"),
+        1,
+        "the parent's row drained"
+    );
+    assert!(
+        db.messages_for("s_child").expect("load").is_empty(),
+        "the child's row is STILL BUFFERED — a per-session flush on the parent never \
+         reached it, so it can only land after the parent's delete"
+    );
+
+    // THE WHOLE-BUFFER FORM, which is what the delete path calls now.
+    assert_eq!(
+        p.flush().expect("the whole-buffer flush"),
+        1,
+        "the remaining buffered row is the child's"
+    );
+    assert_eq!(
+        db.messages_for("s_child").expect("load").len(),
+        1,
+        "and the whole-buffer flush reached it"
+    );
+}
+
+/// The scratchpad delete path's ORDER, as a source pin: `flush()` BEFORE the prune,
+/// the prune BEFORE `delete_session`, and no `flush_session` anywhere in the file.
+///
+/// A source pin is the right instrument here and not a shortcut: the ordering is
+/// three statements in one function and the only way to observe a reordering from
+/// outside is to read the function. The buffer half above is the measurement.
+#[test]
+fn the_scratchpad_delete_flushes_the_whole_buffer_before_the_prune_and_the_delete() {
+    let raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/agent/session/scratchpad.rs"
+    ))
+    .expect("agent/session/scratchpad.rs reads");
+    // CODE ONLY. A comment that names `flush_session` while explaining why the
+    // delete does NOT call it is not a call, and this file's own comments do.
+    let src: String = raw
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = src
+        .split("fn delete_scratchpad_session_rows(")
+        .nth(1)
+        .expect("the delete helper exists")
+        .split("\n    /// ")
+        .next()
+        .expect("the helper's body");
+    let flush_at = body
+        .find("batched.flush()")
+        .expect("the delete helper flushes the WHOLE buffer");
+    let prune_at = body
+        .find("prune_closed_subagent_transcripts_of_parent")
+        .expect("the delete helper prunes the parent's closed children");
+    let delete_at = body
+        .find("db.delete_session(session_id)")
+        .expect("the delete helper deletes the parent");
+    assert!(
+        flush_at < prune_at && prune_at < delete_at,
+        "the order must be flush -> prune -> delete (`delete_session_core`'s), got \
+         flush@{flush_at} prune@{prune_at} delete@{delete_at}"
+    );
+    assert!(
+        !src.contains("flush_session("),
+        "no `flush_session` may remain in the Scratchpad delete paths: the buffer is \
+         keyed by the id the persister was handed, so a CHILD's rows sit under the \
+         CHILD's id and a per-session flush drains nothing for them while looking \
+         like it did"
+    );
+}

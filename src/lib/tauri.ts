@@ -456,7 +456,7 @@ export {
   chatListSessions,
 } from "./tauri/commands/chat";
 export {
-  scratchpadStartSession,
+  scratchpadEnsureSession,
   scratchpadClearSession,
   scratchpadPromoteSession,
 } from "./tauri/commands/scratchpad";

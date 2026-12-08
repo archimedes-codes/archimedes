@@ -17,10 +17,26 @@ use tokio::sync::mpsc;
 // mirror child AND a subject child at once). They build their own
 // `SessionManager` because `router.rs`'s `manager_seeded` is private to that
 // module's inline test block.
+// ADR 0113's mirror child, beside the four above: `scratchpad_isolation.rs` holds
+// the Scratchpad tenant's cross-resume guard, the FOURTH on
+// `SessionManager::resume_session`. It is registered HERE, in this comment, and
+// NOT as a `mod` line: this file is ledgered at 3326 code lines with ZERO headroom
+// (ADR 0112's ratchet), so a fifth `mod` line would redden `check-file-size.sh`
+// over a comment-shaped change. A `mod` declaration is itself a code line by this
+// instrument, and the file's own header records that its ledger has one line of
+// slack it does not have. THE CLAIM WAS FALSE AND THE FILE THEREFORE NEVER RAN: a
+// `mod` declaration inside a `cfg(test)` inline block resolves a child `mod`
+// against the FILE'S directory, not the parent module's, so
+// `agent/session/scratchpad.rs`'s block could not have declared it — and no `mod`
+// line anywhere did. Registered HERE instead, where the four guards'
+// `use super::{build_worker_manager, native_test_catalog, temp_config_dir}`
+// actually resolve, and which costs `mod.rs` no code lines because this line is
+// inside the comment block above it.
 mod chat_isolation;
 mod file_policy;
 mod parent_link;
 mod read_confinement;
+mod scratchpad_isolation;
 
 #[test]
 fn mint_session_id_format() {

@@ -161,7 +161,7 @@ export default function SpacesList({
   currentView = "workspace",
   embedded = false,
 }: {
-  /** Open the per-Space ephemeral **Scratchpad** (`App`'s `"scratchpad"` view). */
+  /** Open the per-Space **Scratchpad** (`App`'s `"scratchpad"` view). */
   onOpenScratchpad?: () => void;
   /** Open the **Task board** (`App`'s `"board"` view). OPTIONAL, and the optionality
    *  is load-bearing rather than convenient: the overwhelming majority of this pane's

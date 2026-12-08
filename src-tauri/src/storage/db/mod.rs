@@ -1203,6 +1203,43 @@ CREATE TABLE IF NOT EXISTS scratchpad_sessions (
     space_path TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+-- The per-Space lookup the re-attach seam makes on EVERY Space entry, which is
+-- what earns this an index where `retention.rs`'s sweep deliberately does not
+-- have one. Its comment argues against an index on a large file "for a sweep that
+-- runs on a user act", and both halves of that objection fail here: the Scratchpad
+-- read is not a user act, it is the Space-entry path (`ensureSession` →
+-- `scratchpad_ensure_session` → `list_scratchpad_sessions`), so it runs on every
+-- entry into a Space rather than on a click.
+--
+-- WHAT THE INDEX DOES, and what it does NOT do — the previous wording of this
+-- comment claimed the two columns were "the read's ORDER BY" and that
+-- `idx_task_assistant_sessions_space` set the precedent, and both halves were
+-- wrong:
+--
+--   1. `created_at DESC` is NOT a pair order. The read orders
+--      `created_at DESC, session_id` ASCENDING (`scratchpad.rs`, the ORDER BY of
+--      `list_scratchpad_sessions`), so the index's second column serves nothing:
+--      the PRIMARY KEY's uniqueness makes the tie-break necessary, and a tie-break
+--      the index cannot supply is a sort the index cannot skip.
+--   2. `idx_task_assistant_sessions_space` is NOT a precedent for carrying a
+--      tie-break — it carries no tie-break either, and its query orders
+--      `tas.session_id DESC` (`task_assistant.rs`) while this read orders ASC.
+--      The difference is measured rather than assumed: `scratchpad.rs`'s own doc
+--      block records that with `created_at DESC` in front, `session_id DESC` is
+--      IGNORED by the planner while an ASCENDING tie-break is not. So the only
+--      shape that would serve the tie-break is `(space_path, created_at DESC,
+--      session_id ASC)`, which is deliberately NOT built — see the next note.
+--
+-- The tie-break sorts ≤1 row per Space. The per-Space cap of 1
+-- (`Db::claim_scratchpad_session`) holds the table to one marker per Space in
+-- steady state, so a third index column would buy nothing measurable in exchange
+-- for a wider index on the one table this seam touches on every Space entry. If
+-- that ever stops being true, the change is the third column and this comment,
+-- not a silent widening. Like `idx_task_assistant_sessions_space`, an INDEX gets
+-- NO `gate` entry — `gate` is for a COLUMN on a table an existing database
+-- already holds, and `CREATE INDEX IF NOT EXISTS` is already idempotent on re-open.
+CREATE INDEX IF NOT EXISTS idx_scratchpad_sessions_space
+    ON scratchpad_sessions(space_path, created_at DESC);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───

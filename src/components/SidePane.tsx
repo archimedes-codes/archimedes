@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { basenameOfPath } from "../lib/paths";
@@ -82,6 +83,9 @@ export interface SidePaneProps {
   configOptionsOverride?: SessionConfigOption[] | null;
   /** Optional config setter for surfaces that own their own session lifecycle. */
   onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
+  /** Extra controls rendered in the scroll column, after the cost line.
+   *  `undefined` (the default) renders no node at all. */
+  headerActions?: ReactNode;
 }
 
 export default function SidePane({
@@ -90,6 +94,7 @@ export default function SidePane({
   messagesOverride,
   configOptionsOverride,
   onSetConfigOption,
+  headerActions,
 }: SidePaneProps = {}) {
   const [width, setWidthState] = useState(initialWidth);
 
@@ -305,6 +310,16 @@ export default function SidePane({
               cost, which is the ordinary case (absence is per-CALL). The line
               itself owns the money rules; nothing is decided here. */}
           <SessionCostLine sessionId={activeSessionId} />
+          {/* The CALLER's own controls (a surface's `Save` / `Clear` pair, say),
+              rendered BARE and after the cost line: the pane decides nothing about
+              what they are or whether they apply — `undefined` (the default)
+              renders NO node at all, so the column keeps its child count and its
+              `gap` slots exactly as they were (`SidePane.test.tsx`'s #86-class
+              pins). Position is the mockup's order — title, then the figure, then
+              the buttons — and `SidePane.test.tsx` pins the cost line to be the
+              column child immediately after the title's, so the slot cannot sit
+              between them nor nest inside the title div. */}
+          {headerActions}
           {/* The todo boards (data-gated by `ChecklistPanel` — it renders
               `null` while NO board (the parent's list or a child's) has an open
               item; the gate is the panel's own `useBoardOpenCount`). */}

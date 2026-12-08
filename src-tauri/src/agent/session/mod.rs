@@ -1970,7 +1970,7 @@ impl SessionManager {
     /// missing (the UI shows the history-only banner instead).
     ///
     /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`],
-    /// and its siblings for the Task Assistant and Chat tenants.
+    /// and its siblings for the Task Assistant, Chat and Scratchpad tenants.
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -1986,6 +1986,7 @@ impl SessionManager {
         self.assert_not_mail_session(session_id).await?;
         self.assert_not_task_assistant_session(session_id).await?;
         self.assert_not_chat_session(session_id).await?;
+        self.assert_not_scratchpad_session(session_id).await?;
         self.resume_native_session(session_id, cwd, sink).await
     }
 

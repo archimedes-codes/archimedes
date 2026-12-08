@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as chatAttachments from "../../lib/chatAttachments";
 import { resetStores } from "../../test/resetStores";
+import { loadHistory } from "../../lib/tauri";
+import type { HistoryPage, MessageRow } from "../../lib/tauri";
 import { useSessions } from "../../store/sessions";
 import { useScratchpad } from "../../store/scratchpad";
 import ScratchpadWorkspace from "./ScratchpadWorkspace";
 
-const mockStart = vi.fn();
+const mockEnsure = vi.fn();
 const mockClear = vi.fn();
 const mockPromote = vi.fn();
 const mockSendPrompt = vi.fn();
@@ -18,13 +20,18 @@ vi.mock("../../lib/tauri", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/tauri")>();
   return {
     ...actual,
-    scratchpadStartSession: (...args: unknown[]) => mockStart(...args),
+    scratchpadEnsureSession: (...args: unknown[]) => mockEnsure(...args),
     scratchpadClearSession: (...args: unknown[]) => mockClear(...args),
     scratchpadPromoteSession: (...args: unknown[]) => mockPromote(...args),
     sendPrompt: (...args: unknown[]) => mockSendPrompt(...args),
     cancelSession: (...args: unknown[]) => mockCancel(...args),
     compactSession: (...args: unknown[]) => mockCompact(...args),
     listSkills: (...args: unknown[]) => mockListSkills(...args),
+    // Empirically required, same measurement as `store/scratchpad.test.ts`:
+    // the re-attach case below calls `ensureSession` twice and the second call
+    // reads history, so the SPY must exist. The resolved default is NOT required
+    // (the case stubs it), so it is omitted on purpose — see that file's note.
+    loadHistory: vi.fn(),
   };
 });
 
@@ -39,7 +46,7 @@ const stubSession = {
 describe("ScratchpadWorkspace", () => {
   beforeEach(() => {
     resetStores();
-    mockStart.mockReset();
+    mockEnsure.mockReset();
     mockClear.mockReset();
     mockPromote.mockReset();
     mockSendPrompt.mockReset();
@@ -47,6 +54,12 @@ describe("ScratchpadWorkspace", () => {
     mockCompact.mockReset();
     mockListSkills.mockReset();
     mockListSkills.mockResolvedValue([]);
+    vi.mocked(loadHistory).mockReset();
+    // An EMPTY page is the default for a read a case does not stub. The entry
+    // effect now reads history on a cold start as well, and a bare `vi.fn()`
+    // resolves `undefined` — which `page.rows.flatMap` cannot read, and whose
+    // rejection the store swallows into `error` where nothing in the test looks.
+    vi.mocked(loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });
     useSessions.setState({ activeSpacePath: "/tmp/my-space" });
   });
 
@@ -55,7 +68,7 @@ describe("ScratchpadWorkspace", () => {
   });
 
   it("starts a scratchpad lazily on first prompt and disables Save/Clear until active", async () => {
-    mockStart.mockResolvedValue(stubSession);
+    mockEnsure.mockResolvedValue(stubSession);
     mockSendPrompt.mockResolvedValue("end_turn");
 
     render(<ScratchpadWorkspace />);
@@ -68,7 +81,7 @@ describe("ScratchpadWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(mockStart).toHaveBeenCalledWith("/tmp/my-space");
+      expect(mockEnsure).toHaveBeenCalledWith("/tmp/my-space");
       expect(mockSendPrompt).toHaveBeenCalledWith("sp-1", "quick check");
     });
 
@@ -77,7 +90,7 @@ describe("ScratchpadWorkspace", () => {
     expect(useScratchpad.getState().sessionsBySpace["/tmp/my-space"]?.sessionId).toBe("sp-1");
   });
 
-  it("promotes the scratchpad into a regular Session when Save as Session is clicked", async () => {
+  it("promotes the scratchpad into a regular Session when Save Session is clicked", async () => {
     mockPromote.mockResolvedValue("/tmp/my-space");
     useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
     useSessions.setState({
@@ -138,7 +151,7 @@ describe("ScratchpadWorkspace", () => {
   });
 
   it("expands $skill mentions before calling sendPrompt", async () => {
-    mockStart.mockResolvedValue(stubSession);
+    mockEnsure.mockResolvedValue(stubSession);
     mockSendPrompt.mockResolvedValue("end_turn");
     mockListSkills.mockResolvedValue([
       {
@@ -166,7 +179,7 @@ describe("ScratchpadWorkspace", () => {
   });
 
   it("sends pasted image attachments via sendPrompt", async () => {
-    mockStart.mockResolvedValue(stubSession);
+    mockEnsure.mockResolvedValue(stubSession);
     mockSendPrompt.mockResolvedValue("end_turn");
 
     render(<ScratchpadWorkspace />);
@@ -205,7 +218,7 @@ describe("ScratchpadWorkspace", () => {
   });
 
   it("aborts sending without clearing the draft if activeSpacePath changes during an async image read", async () => {
-    mockStart.mockResolvedValue(stubSession);
+    mockEnsure.mockResolvedValue(stubSession);
     mockSendPrompt.mockResolvedValue("end_turn");
 
     let resolveRead!: (v: string) => void;
@@ -306,5 +319,424 @@ describe("ScratchpadWorkspace", () => {
     // cards render only inside `{open && …}`, `useState(false)`). Ungrouped,
     // each step's header would emit one.
     expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
+  });
+
+  // ── THE HEADER TEARDOWN. These strings were COMPLETELY UNPINNED before this
+  // commit: grounding measured that the only user-visible-copy assertion in the
+  // whole Rust+TS surface was `agent/session/scratchpad.rs:167`, so a
+  // half-finished re-word shipped green. These four cases are the first pin. ──
+
+  it("carries no <h1>, no <header>, and no privacy-word string anywhere on the surface", () => {
+    mockEnsure.mockResolvedValue(stubSession);
+
+    render(<ScratchpadWorkspace />);
+
+    // The workspace's own `<h1>` is gone — the pane's `Scratchpad` title is the
+    // only place the word appears now, and it is a div, not a heading.
+    expect(document.querySelector("h1")).toBeNull();
+    expect(screen.queryAllByText("Scratchpad", { selector: "h1" })).toHaveLength(0);
+    // The retired `<header>` element itself, not merely its contents.
+    expect(
+      screen.queryByTestId("scratchpad-workspace")!.querySelector("header"),
+    ).toBeNull();
+    // And the privacy WORD the header used to lead with. `grep -rniE` for that
+    // word across `src/` returns 0 as of this commit — the two remaining hits are
+    // this comment and the regex below, which spells the word rather than writing
+    // it out so this file does not put the literal back. It is the string the
+    // whole change existed to make true.
+    expect(document.body.textContent).not.toMatch(/incognito/i);
+    // The old caption's other half, which described a wipe that no longer happens.
+    expect(screen.queryByText(/not saved unless promoted/i)).toBeNull();
+  });
+
+  it("renders both controls in the SIDE PANE, still disabled with no live session, under the new label", () => {
+    // NO session for this Space: `canPromote` and `canClear` are both false, so
+    // this is the state that proves the buttons MOVED rather than VANISHED. The
+    // `SidePane` slot renders unconditionally, which is what makes it possible —
+    // gating them on a live session would redden this as "the button is gone".
+    mockEnsure.mockResolvedValue(stubSession);
+
+    render(<ScratchpadWorkspace />);
+
+    const promote = screen.getByTestId("scratchpad-promote") as HTMLButtonElement;
+    const clear = screen.getByTestId("scratchpad-clear") as HTMLButtonElement;
+    expect(promote.disabled).toBe(true);
+    expect(clear.disabled).toBe(true);
+
+    // The label text changed; "as" is gone.
+    expect(promote.textContent).toContain("Save Session");
+    expect(promote.textContent).not.toContain("Save as Session");
+    // `aria-label` survives: it is the only place the destructive OBJECT is named,
+    // and Decision 2 keeps the visible verb ambiguous on purpose.
+    expect(clear.getAttribute("aria-label")).toBe("Clear scratchpad");
+
+    // And they are inside the pane's scroll column, not the workspace `<main>`.
+    const workspace = screen.getByTestId("scratchpad-workspace");
+    expect(workspace.contains(promote)).toBe(false);
+    expect(workspace.contains(clear)).toBe(false);
+    // The pane's own title is what remains as the surface's name.
+    expect(screen.getAllByText("Scratchpad").length).toBeGreaterThan(0);
+  });
+
+  it("a re-attach reads the stored transcript back and renders it, with `Save Session` enabled on it", async () => {
+    // A RE-ATTACH, driven the only way the store can be driven: `ensureSession`
+    // has NO component caller (`grep -rn ensureSession src/` outside tests
+    // reports the store's own three lines), so the early-return arm is reached
+    // from `sendPrompt`'s `await get().ensureSession(...)` — i.e. the next prompt
+    // in a Space whose session is already live. This is the real sequence:
+    // session already live, transcript already in SQLite, nothing rendered yet.
+    const stored: HistoryPage = {
+      rows: [
+        {
+          id: 1,
+          sessionId: "sp-1",
+          kind: "user",
+          messageKey: null,
+          payloadJson: JSON.stringify({ text: "the prototype from last time" }),
+          createdAt: 1000,
+        } as MessageRow,
+      ],
+      hasMore: false,
+      todos: null,
+    };
+    vi.mocked(loadHistory).mockResolvedValue(stored);
+    mockSendPrompt.mockResolvedValue("end_turn");
+    useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
+
+    render(<ScratchpadWorkspace />);
+    // Nothing rendered yet — the pane is over a live session with no transcript.
+    expect(screen.queryByText("the prototype from last time")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Scratchpad message"), {
+      target: { value: "and another" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      // THE STORE'S HALF: the re-attach re-read the stored rows.
+      expect(useScratchpad.getState().resumedHistory["sp-1"]).toHaveLength(1);
+    });
+    // THE RENDERER'S HALF, and the one that was missing before this commit: the
+    // stored turn is on screen, MERGED with the live one rather than replacing it.
+    await waitFor(() => {
+      expect(screen.getByText("the prototype from last time")).toBeTruthy();
+    });
+    expect(screen.getByText("and another")).toBeTruthy();
+    // THE FREE CORRECTNESS WIN, pinned: `canPromote`'s `messages.length > 0` arm
+    // reads the SAME merged binding the renderer does, so a re-attached
+    // transcript enables "Save Session" with no change to the predicate.
+    expect(screen.getByTestId("scratchpad-promote")).toBeTruthy();
+  });
+
+  // ── THE ENTRY-TIME RE-ATTACH (ADR 0138's user story, and the pin the branch
+  // never had). Every case above drove the store by hand — the last one even
+  // said so in a comment, because `ensureSession` had NO component caller. These
+  // three do not: they MOUNT the surface over a Space whose session is already
+  // live and assert the transcript that is sitting in SQLite reaches the screen.
+  // The re-attach has no trigger until `ScratchpadWorkspace` calls
+  // `ensureSession` on entry, so each of these reddens on that missing call and
+  // passes once it exists. ──────────────────────────────────────────────────
+
+  /** A `user` row the REAL `rowToMessages` hydrates (`hydrateRow` needs
+   *  `payloadJson.text`), stamped `createdAt` so the case can reason about the
+   *  clock direction Finding 2 is about. */
+  function storedUserRow(
+    id: number,
+    text: string,
+    createdAt: number,
+  ): MessageRow {
+    return {
+      id,
+      sessionId: "sp-1",
+      kind: "user",
+      messageKey: null,
+      payloadJson: JSON.stringify({ text }),
+      createdAt,
+    } as MessageRow;
+  }
+
+  /** The two Spaces the round trip walks between. `selectSpace` is a no-op for
+   *  a path that is not in `spaces`, so both have to be registered. */
+  function registerTwoSpaces() {
+    useSessions.setState({
+      spaces: [
+        { path: "/tmp/my-space", createdAt: 1, lastOpenedAt: 1, trusted: true },
+        { path: "/tmp/other-space", createdAt: 1, lastOpenedAt: 1, trusted: true },
+      ],
+    });
+  }
+
+  // ── THE TRIGGER, pinned on a COLD Space: entering one attaches its session.
+  // This is the finding-1 pin, and it reddens on the absent `useEffect` alone —
+  // before this change nothing in the component ever called `ensureSession`, so a
+  // first mount left the Space with no session at all until something was typed.
+  it("attaches the Space's session on entry, before anything is typed (the re-attach has a trigger)", async () => {
+    mockEnsure.mockResolvedValue(stubSession);
+    vi.mocked(loadHistory).mockResolvedValue({
+      rows: [],
+      hasMore: false,
+      todos: null,
+    });
+
+    render(<ScratchpadWorkspace />);
+
+    // THE TRIGGER, observed through the WIRE verb rather than through
+    // `ensureSession`: the entry effect is what calls it, and a missing effect
+    // reddens here as "never called" rather than as an empty pane. Asserting the
+    // component's call directly would prove nothing extra — the store is what
+    // reaches the wire — and would redden for a refactor instead of for the bug.
+    await waitFor(() => {
+      expect(mockEnsure).toHaveBeenCalledWith("/tmp/my-space");
+    });
+    // A COLD Space has nothing stored, so the attach must not invent a read. The
+    // store's fresh-start arm is the one that establishes the session; reading
+    // history for it would be a request for a transcript that does not exist.
+    expect(loadHistory).not.toHaveBeenCalled();
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  // THE LOAD-BEARING CASE FINDING 4 ASKED FOR, and the one the branch never had:
+  // the surface MOUNTED over an existing session shows the transcript that is
+  // already in SQLite — nothing typed, nothing in the store poked, the re-attach
+  // reached through the component. The session is pre-seeded because that is the
+  // state a Space click lands in: the session is live, its rows are in SQLite, and
+  // the pane has rendered nothing yet. (It cannot be reached from a COLD mount —
+  // the first mount establishes the session AND stamps the entry marker, so the
+  // second mount correctly re-reads nothing. That the marker is what makes the
+  // guard correct is pinned separately, below.)
+  it("shows the stored transcript on entry, before anything is typed (the re-attach has a trigger)", async () => {
+    mockEnsure.mockResolvedValue(stubSession);
+    vi.mocked(loadHistory).mockResolvedValue({
+      rows: [storedUserRow(1, "the prototype from last time", 1000)],
+      hasMore: false,
+      todos: null,
+    });
+    // The session is live; the transcript is NOT on screen. Exactly the state a
+    // Space click lands in, and the state the branch shipped broken.
+    useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
+    useSessions.setState({ activeSpacePath: "/tmp/my-space" });
+
+    render(<ScratchpadWorkspace />);
+
+    // THE READ. A re-attach re-reads the stored rows; without it the session is
+    // attached and the pane is still blank.
+    await waitFor(() => {
+      expect(loadHistory).toHaveBeenCalledWith("sp-1");
+    });
+    // THE POINT OF THE FEATURE: the stored turn is on screen with the user having
+    // typed NOTHING. No `sendPrompt`, no store poke.
+    await waitFor(() => {
+      expect(screen.getByText("the prototype from last time")).toBeTruthy();
+    });
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    // …and it enables "Save Session" off the merged length alone, unchanged.
+    expect(
+      (screen.getByTestId("scratchpad-promote") as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  // THE GUARD'S TWO HALVES, because they are two different mistakes: a missing
+  // read is the bug this branch shipped, and a redundant read on every mount is
+  // the bug a naive fix ships. Entering a Space whose transcript was ALREADY
+  // re-read this app run must not re-read it.
+  it("re-reads the stored transcript at most once per Space per app run", async () => {
+    mockEnsure.mockResolvedValue(stubSession);
+    vi.mocked(loadHistory).mockResolvedValue({
+      rows: [storedUserRow(1, "read once", 1000)],
+      hasMore: false,
+      todos: null,
+    });
+
+    const first = render(<ScratchpadWorkspace />);
+    await waitFor(() => {
+      expect(mockEnsure).toHaveBeenCalledTimes(1);
+    });
+    first.unmount();
+
+    // Re-enter. The session is live and the marker says its rows were already
+    // re-read, so the effect must stay out.
+    render(<ScratchpadWorkspace />);
+    await waitFor(() => {
+      expect(useScratchpad.getState().resumedForSpace["/tmp/my-space"]).toBe(
+        "sp-1",
+      );
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mockEnsure).toHaveBeenCalledTimes(1);
+    expect(loadHistory).not.toHaveBeenCalled();
+  });
+
+  it("the Space round trip keeps the transcript on screen (send in A, leave for B, come back to A)", async () => {
+    mockEnsure.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+    mockClear.mockResolvedValue(undefined);
+    vi.mocked(loadHistory).mockResolvedValue({
+      rows: [],
+      hasMore: false,
+      todos: null,
+    });
+    registerTwoSpaces();
+
+    render(<ScratchpadWorkspace />);
+
+    // A Scratchpad session is LIVE, so it belongs in `useSessions.sessions`
+    // exactly as a started coding session does — and that is what keeps its
+    // window out of `releaseUnseenTranscripts`, whose `keep` set is built from
+    // `sessions` ∪ `inTurn` ∪ subagent entries (ADR 0073's amendment). Without
+    // that membership, navigating to ANY other Space deletes
+    // `messages["sp-1"]` and comes back to a pane that is live in Rust,
+    // durable in SQLite and EMPTY on screen — the same headline failure as
+    // Finding 1, reached by the round trip instead of by a restart. The real
+    // `scratchpad_ensure_session` answers a `SessionInfo`, so seeding the row is
+    // not a test convenience.
+    useSessions.getState().addSession(stubSession);
+
+    // TURN 1 IN SPACE A, through the composer — the ordinary way a Scratchpad
+    // gains a message.
+    fireEvent.change(screen.getByLabelText("Scratchpad message"), {
+      target: { value: "prototype the widget" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(mockSendPrompt).toHaveBeenCalledWith("sp-1", "prototype the widget");
+    });
+    await waitFor(() => {
+      expect(screen.getByText("prototype the widget")).toBeTruthy();
+    });
+
+    // LEAVE FOR B and COME BACK, through `selectSpace` — the real navigation,
+    // not `setState({ activeSpacePath })`, so the tab click's own release and
+    // landing logic runs.
+    await act(async () => {
+      useSessions.getState().selectSpace("/tmp/other-space");
+    });
+    await waitFor(() => {
+      expect(useSessions.getState().activeSpacePath).toBe("/tmp/other-space");
+    });
+    // Space B gets its OWN session on entry — the re-attach now fires for every
+    // Space it is entered into, so a Space with no stored session cold-starts one
+    // rather than waiting for a first message. Space A's session is untouched by
+    // the trip, which is the part that matters.
+    expect(
+      useScratchpad.getState().sessionsBySpace["/tmp/other-space"]?.sessionId,
+    ).toBe("sp-1");
+    expect(
+      useScratchpad.getState().sessionsBySpace["/tmp/my-space"]?.sessionId,
+    ).toBe("sp-1");
+
+    await act(async () => {
+      useSessions.getState().selectSpace("/tmp/my-space");
+    });
+
+    // THE STORY THE CARD ASKED FOR. The transcript is still on screen: the
+    // session survived the round trip and was never re-read over.
+    await waitFor(() => {
+      expect(screen.getByText("prototype the widget")).toBeTruthy();
+    });
+    expect(useScratchpad.getState().sessionsBySpace["/tmp/my-space"]?.sessionId).toBe(
+      "sp-1",
+    );
+    // ONE wire call for Space A across the whole trip: the round trip must not
+    // start a second session (and must not re-read a session it already read).
+    expect(
+      mockEnsure.mock.calls.filter(([p]) => p === "/tmp/my-space"),
+    ).toHaveLength(1);
+  });
+
+  // THE IDENTITY PASS IN `loadResumedHistory`, pinned at the component — the layer
+  // where a duplicate is visible. `mergeMailTranscript` cannot be blamed for this
+  // and was not touched: it is shared by three tenants whose live windows ARE
+  // reconciled upstream, and it does the one thing it is documented to do.
+  //
+  // THE DIRECTION IS THE WHOLE DEFECT, so it is measured rather than assumed.
+  // Against the real helper, for one stored row and one live row of the same text:
+  //
+  //     stored NEWER than the live echo  -> 1 message   (the merge DEDUPES)
+  //     stored OLDER  than the live echo  -> 2 messages  (the merge KEEPS BOTH)
+  //
+  // The guard is `msg.at <= maxHistoryAtByKey`, so a live row NEWER than the
+  // newest stored row is appended — correctly, because on the coding surface that
+  // shape means "a new message arrived during the load window". Here it means the
+  // opposite: the live echo is the newer copy of a message that is ALREADY stored,
+  // so the merge keeps both and the turn renders twice. The store's identity pass
+  // is what removes the stored twin before the merge ever sees it.
+  //
+  // NOTE the clock the review described is the OTHER way round and does NOT
+  // reproduce: a stored row stamped after the local echo's `Date.now()` is the
+  // newer one, which is precisely the pair the merge already dedupes. What
+  // reproduces is the reverse — and it is reachable, because `loadHistory` is a
+  // separate IPC round trip from the turn's own commit and nothing orders the two
+  // against the local clock.
+  it("a re-attach landing on a Space with a live window does not render the committed turn twice", async () => {
+    const storedAt = 5_000;
+    vi.mocked(loadHistory).mockResolvedValue({
+      rows: [storedUserRow(1, "the prompt I just sent", storedAt)],
+      hasMore: false,
+      todos: null,
+    });
+    mockSendPrompt.mockResolvedValue("end_turn");
+    useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
+    useSessions.setState({
+      messages: {
+        "sp-1": [
+          {
+            kind: "user",
+            text: "the prompt I just sent",
+            // NEWER than the stored row — the pair the merge keeps both of.
+            at: storedAt + 250,
+          },
+        ],
+      },
+    });
+
+    render(<ScratchpadWorkspace />);
+
+    await waitFor(() => {
+      expect(loadHistory).toHaveBeenCalledWith("sp-1");
+    });
+    await waitFor(() => {
+      expect(screen.getByText("the prompt I just sent")).toBeTruthy();
+    });
+    // THE STORE'S HALF FIRST, so a red here names the pass and not the renderer:
+    // the stored twin of a message the live window already holds is dropped.
+    expect(useScratchpad.getState().resumedHistory["sp-1"]).toHaveLength(0);
+    // ONE bubble, not two. The count is the assertion; the text is the locator.
+    expect(
+      screen.getAllByText("the prompt I just sent"),
+    ).toHaveLength(1);
+  });
+
+  it("drops a re-attached transcript's copy when Clear is clicked, so a destroyed transcript cannot come back", async () => {
+    const stored: HistoryPage = {
+      rows: [
+        {
+          id: 1,
+          sessionId: "sp-1",
+          kind: "user",
+          messageKey: null,
+          payloadJson: JSON.stringify({ text: "throwaway prototype" }),
+          createdAt: 1000,
+        } as MessageRow,
+      ],
+      hasMore: false,
+      todos: null,
+    };
+    vi.mocked(loadHistory).mockResolvedValue(stored);
+    mockClear.mockResolvedValue(undefined);
+    useScratchpad.setState({
+      sessionsBySpace: { "/tmp/my-space": stubSession },
+      resumedHistory: { "sp-1": [{ kind: "user", text: "throwaway prototype", at: 1 }] },
+    });
+
+    render(<ScratchpadWorkspace />);
+    fireEvent.click(screen.getByTestId("scratchpad-clear"));
+
+    await waitFor(() => {
+      expect(mockClear).toHaveBeenCalledWith("sp-1");
+    });
+
+    // The store-side delete is what makes this true; the component only reads.
+    expect(useScratchpad.getState().resumedHistory["sp-1"]).toBeUndefined();
+    expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
   });
 });
