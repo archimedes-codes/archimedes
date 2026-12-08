@@ -4,10 +4,11 @@ import {
   extractTargetInfo,
   FAILURE_LABELS,
   getActivityDisplay,
+  currentToolTitle,
   unmatchedAgentTooltip,
   type ActivityRow,
 } from "./subagentActivity";
-import type { ToolCallUiStatus } from "../lib/sessionTypes";
+import type { Message, ToolCallUiStatus } from "../lib/sessionTypes";
 import { makeMessage } from "../test/fixtures";
 
 /**
@@ -508,6 +509,115 @@ describe("getActivityDisplay (line 3 of a subagent row)", () => {
     // stays a silent no-render rather than becoming a wrong "Done".
     const row: ActivityRow = { status: "queued" as unknown as ActivityRow["status"] };
     expect(getActivityDisplay(row, undefined, 0)).toBeUndefined();
+  });
+});
+
+/**
+ * The child's CURRENT TOOL NAME, by name only — the collapsed header's read of
+ * the same position-scan `getActivityDisplay`'s in-flight arm runs.
+ *
+ * The header needs a NAME and cannot get one from `getActivityDisplay`'s
+ * `ActivityInfo`: there is no tool-name field on it, and `text` already carries
+ * `` `${title}: ${summary}` `` with the clock as a SEPARATE `duration`. So the
+ * name is read straight off the transcript, through the SAME scan — which is
+ * what these tests pin. The last case is the load-bearing one: the two surfaces
+ * are asserted against one transcript, so they cannot drift.
+ */
+describe("currentToolTitle", () => {
+  // The file's fixture shape, with the title's args kept out of the row: this
+  // helper reports a NAME and nothing else.
+  const toolCall = (
+    over: Partial<Extract<Message, { kind: "tool-call" }>>,
+  ): Message => ({
+    kind: "tool-call",
+    id: "t1",
+    title: "bash",
+    status: "pending",
+    at: 1_000,
+    ...over,
+  });
+
+  it("returns the name of the earliest open row after the newest settled row", () => {
+    expect(currentToolTitle([toolCall({ title: "bash" })])).toBe("bash");
+    // A batch mid-execution: `run_tool_batch` runs the calls ONE AT A TIME, so
+    // the EARLIEST open row is the executing one and the two batch-mates
+    // announced behind it have not started.
+    expect(
+      currentToolTitle([
+        toolCall({ title: "bash" }),
+        toolCall({ id: "t2", title: "edit", at: 1_000 }),
+        toolCall({ id: "t3", title: "read", at: 1_000 }),
+      ]),
+    ).toBe("bash");
+    // Once the executing row settles, the next open row is the one running now.
+    expect(
+      currentToolTitle([
+        toolCall({ title: "bash", status: "completed", at: 1_000 }),
+        toolCall({ id: "t2", title: "edit", at: 2_000 }),
+      ]),
+    ).toBe("edit");
+  });
+
+  it("returns undefined when every row is settled (the child is thinking, not working)", () => {
+    expect(
+      currentToolTitle([
+        toolCall({ title: "bash", status: "completed", at: 1_000 }),
+        agentText("the router forwards the frame verbatim", 2_000),
+        toolCall({ id: "t2", title: "read", status: "failed", at: 3_000 }),
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("returns undefined for an empty or undefined transcript", () => {
+    expect(currentToolTitle([])).toBeUndefined();
+    expect(currentToolTitle(undefined)).toBeUndefined();
+  });
+
+  it("is SILENT when a settled row follows the open one (the orphan stops speaking)", () => {
+    // THE SAME ARRANGEMENT the `getActivityDisplay` orphan test above uses: the
+    // row is announced, the settle never arrives, and the child keeps working
+    // behind it. Nothing is produced WHILE a tool executes, so a settled row
+    // after an open one is proof the open row was abandoned — the header must
+    // then say NOTHING rather than pin a tool the child left minutes ago.
+    const orphanThenRealWork = [
+      toolCall({ title: "bash", rawInput: { command: "cargo test" }, at: 1_000 }),
+      toolCall({ id: "t2", title: "read", status: "completed", rawInput: { path: "src/router.rs" }, at: 2_000 }),
+      agentText("the router forwards the frame verbatim", 3_000),
+    ];
+    expect(currentToolTitle(orphanThenRealWork)).toBeUndefined();
+    // A settled FAILURE is settled too — the position rule reads status, not
+    // outcome.
+    expect(
+      currentToolTitle([
+        toolCall({ title: "bash", rawInput: { command: "cargo test" }, at: 1_000 }),
+        toolCall({ id: "t2", title: "read", status: "failed", rawInput: { path: "missing.ts" }, at: 2_000 }),
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("agrees with getActivityDisplay's in-flight arm on the same transcript", () => {
+    // ONE transcript, TWO surfaces. The name is the activity line's own
+    // `title`, so what the collapsed header renders is what the expanded line
+    // already said it was doing. `90_000` matches the orphan test's clock — 89s
+    // after the row's stamp is exactly the orphan the position-scan refuses.
+    const msgs = [
+      toolCall({ title: "bash", rawInput: { command: "cargo test" }, at: 1_000 }),
+      toolCall({ id: "t2", title: "edit", rawInput: { path: "src/a.ts" }, at: 1_000 }),
+    ];
+    expect(currentToolTitle(msgs)).toBe("bash");
+    expect(getActivityDisplay({ status: "running" }, msgs, 90_000)?.text).toBe("bash: cargo test");
+
+    // And on the ORPHAN: the line falls through to the child's real latest
+    // action, so the header's silence and the line's answer are the same claim.
+    const orphanThenRealWork = [
+      toolCall({ title: "bash", rawInput: { command: "cargo test" }, at: 1_000 }),
+      toolCall({ id: "t2", title: "read", status: "completed", rawInput: { path: "src/router.rs" }, at: 2_000 }),
+      agentText("the router forwards the frame verbatim", 3_000),
+    ];
+    expect(currentToolTitle(orphanThenRealWork)).toBeUndefined();
+    expect(getActivityDisplay({ status: "running" }, orphanThenRealWork, 90_000)?.text).toBe(
+      "the router forwards the frame verbatim",
+    );
   });
 });
 
