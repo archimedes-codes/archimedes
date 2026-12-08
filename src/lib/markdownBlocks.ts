@@ -78,11 +78,38 @@
  *   no rule fires between them. Merging is the STABLE direction — splitting would
  *   renumber on append — and GFM renders both headings inside one block correctly, so
  *   the output is right even though the boundary is coarse.
- * - Two ADJACENT LIST LISTS (`- a\n\n- b`) come back as two blocks. GFM renders them
- *   as one loose list, so this is a coarser boundary than the renderer's — but it is
- *   the stable direction, and re-joining the two blocks with a blank line before
- *   rendering (which Task 4's per-block render does not do, and which the
- *   idempotency fixture pins) reproduces the single loose list exactly.
+ * - Two ADJACENT LIST ITEMS separated by blank lines (`- a\n\n- b`, and the ordered form
+ *   `1. x\n\n2. y`) come back as ONE block, because GFM renders them as a single loose
+ *   list. This is the direction that matches the renderer: cutting them produced one
+ *   `<ul>`/`<ol>` per item, each carrying its own `my-3`, which doubled the gap between
+ *   two items of one list. A RUN of blank lines folds too, because the blank count makes
+ *   a list looser but does not end it. The fold is decided by looking BACKWARDS at the
+ *   block already accumulated, never by looking ahead, so it keeps the stability contract
+ *   — see rule 3b in the scan and the prefix fixture in the test file. It stops at the
+ *   first line that is not a sibling item, and it does not fold across a marker change
+ *   (`- a` then `1. b` stay two blocks, because GFM starts a new list there).
+ * - A multi-paragraph list item's SECOND paragraph does NOT fold back onto the item:
+ *   `1. do x\n\n   more x\n\n2. do y` comes back as `["1. do x", "   more x", "2. do y"]`,
+ *   so the continuation renders outside the list. The fold requires the block to be a
+ *   PURE list, and a continuation line is not a marker — which is the right trade,
+ *   because admitting it would let the fold swallow any indented paragraph. Pre-existing
+ *   behaviour, unchanged by the fold, listed because it is the one list shape still
+ *   cut where GFM does not cut it.
+ * - An INDENTED code fence inside a list item splits at an EMPTY blank line, even when
+ *   the lines around it are indented to the item's column:
+ *   `- a\n\n  ```ts\n  code\n  ```\n\n  more` comes back as `["- a", "  ```ts\n  code\n  ```",
+ *   "  more"]`. The blank before the fence and the blank after it are both empty, so
+ *   neither carries a column to match, and only an INDENTED blank would hold the item
+ *   together. It is the same asymmetry the multi-paragraph-item bullet describes, reached
+ *   through the fence rule rather than the paragraph rule — a real shape an agent
+ *   produces, pinned by a fixture rather than fixed, because keeping it together would
+ *   mean tracking fence extent across a boundary the blank already crossed.
+ * - A LAZY line after a resumed list item joins that item: `"- a\n\n  b\nprose"` is
+ *   `["- a", "  b\nprose"]`. The column that resumed `  b` does NOT leak — it is consumed
+ *   and cleared — but the item it resumed is now part of the block, so a following lazy
+ *   line glues onto it. GFM reads `prose` as part of that item too, so the behaviour is
+ *   right; it is listed because "the column cannot leak" is a weaker claim than "nothing
+ *   leaks", and the weaker one is the true one.
  * - A multi-paragraph list item is one block when its blank line is INDENTED to the
  *   item's content column, and it is still one block when the blank line is EMPTY —
  *   but by a different route (the blank flushes and the continuation is then a lazy
@@ -165,6 +192,54 @@ const listContentColumn = (line: string): number | null => {
 /** True when a line starts a top-level list (so it cannot be a lazy continuation). */
 const startsList = (line: string): boolean => listContentColumn(line) !== null;
 
+/**
+ * The marker CHARACTER of a list line (`-`, `*`, `+`, or the ordered delimiter `.` /
+ * `)`), or `null` when the line is not a list item.
+ *
+ * Used only to decide whether a list item that follows a blank line belongs to the
+ * SAME list as the item above it. GFM starts a NEW list when the delimiter changes —
+ * `- a` then `1. b` are two lists — so the fold compares the marker, not just "is it a
+ * list item". An ordered marker is compared by its delimiter alone (`1.` and `2.` are
+ * the same list; `1.` and `1)` are not), because the NUMERAL is the item's position,
+ * not its identity.
+ */
+const listMarkerChar = (line: string): string | null => {
+  const match = /^ {0,3}([-*+]|\d{1,9}[.)])(?:[ \t]+\S|[ \t]*$)/.exec(line);
+  if (!match) return null;
+  const marker = match[1];
+  // An unordered marker IS its own identity; an ordered one is identified by its
+  // DELIMITER alone, so `1.` and `2.` fold together while `1.` and `1)` do not.
+  return /^[-*+]$/.test(marker) ? marker : marker.slice(-1);
+};
+
+/**
+ * The marker character of the last line of a block that is ENTIRELY list items, or
+ * `null` when the block is not a pure list (prose, a fence, a quote, a table, or a
+ * multi-paragraph item).
+ *
+ * "Entirely list items" is what makes the fold safe rather than merely greedy: a
+ * multi-paragraph item has a continuation line between its paragraphs, and that
+ * continuation is not a marker, so the block is not a pure list and the fold stops
+ * there. Requiring purity is also what keeps the fold from merging a list with a
+ * following paragraph.
+ */
+const listMarkerOfPureList = (block: string): string | null => {
+  const lines = block.split("\n");
+  if (lines.length === 0) return null;
+  let marker: string | null = null;
+  for (const line of lines) {
+    // Blank lines inside the block are separators between the items themselves, so
+    // they are allowed — but they must not be the FIRST line, and they do not set the
+    // marker.
+    if (BLANK_RE.test(line)) continue;
+    const found = listMarkerChar(line);
+    if (found === null) return null;
+    if (marker === null) marker = found;
+    else if (marker !== found) return null;
+  }
+  return marker;
+};
+
 /** The state a block's scan carries forward. Deliberately small: only the fence
  *  survives a boundary, because only the fence has to outlive the block it opened in
  *  (an unterminated fence at the end of a stream — see the stability contract). */
@@ -201,14 +276,41 @@ export function markdownBlocks(text: string): string[] {
    *  flush clears `listColumn` — so the indented line AFTER the blank arrives with no
    *  column to compare against and splits into its own block. That is the difference
    *  between `- a` / `` / `  b` being ONE GFM list item and TWO blocks, and it is the
-   *  one piece of cross-boundary state this splitter needs. It is read at most once
-   *  and cleared by every non-continuation line, so it cannot leak into a later block. */
+   *  one piece of cross-boundary state this splitter needs.
+   *
+   *  WHAT IT CANNOT LEAK: the COLUMN. It is consumed by the first line that matches a
+   *  column and cleared by every line that does not, so no later block can inherit it.
+   *  WHAT IT DOES NOT PREVENT — and this is the documented asymmetry, not a leak: a
+   *  following LAZY line can still join the resumed item, because the item is now part
+   *  of `current` like any other text. `markdownBlocks("- a\n\n  b\nprose")` returns
+   *  `["- a", "  b\nprose"]`: `  b` resumed the item (column 2, correct) and `prose`
+   *  then joined it as a lazy continuation. The column did not travel; the ITEM did.
+   *  GFM agrees that `prose` is part of that list item, so the gluing is right — but
+   *  the comment must not claim more than that, so it says "the column cannot leak"
+   *  rather than "nothing can leak". */
   let pendingListColumn: number | null = null;
   /** How many lines at the tail of `current` are reference definitions, used to tell
    *  a one-line coincidence from the contiguous run the rule is about. */
   let refRun = 0;
+  /** A blank line that has NOT yet been committed as a separator, or `null`.
+   *
+   *  A blank line is held for exactly one line so the next line can decide whether the
+   *  blank separates two blocks or separates two items of ONE list. That single line of
+   *  deferral is what lets `- a` / `` / `- b` fold into one block without any look-ahead:
+   *  the decision is made when the next line ARRIVES, using only text already seen.
+   *  If the next line is not a sibling item the blank is emitted as a real separator and
+   *  behaviour is exactly as it was before; if the stream ends on the blank, the final
+   *  `flush()` drops it and no empty block can appear. */
+  let heldBlank: string | null = null;
 
   const flush = (): void => {
+    // A blank held back by the previous line becomes a real separator HERE, at the
+    // moment something else forces a boundary — or is dropped entirely if `current` has
+    // nothing to separate. Either way a held blank can never become an empty block.
+    if (heldBlank !== null) {
+      current.push(heldBlank);
+      heldBlank = null;
+    }
     // The list column has to be carried out even when there is NOTHING to emit: a
     // one-line block (`- a` on its own, then a blank) leaves `current` empty, and an
     // early return here would drop the column the next indented line needs to resume
@@ -223,6 +325,28 @@ export function markdownBlocks(text: string): string[] {
   };
 
   for (const line of lines) {
+    // ---- 0. A held blank is committed before ANY rule that opens a new block. -----
+    //
+    // The fence rules have to come first in the scan (an open fence owns every line),
+    // but they must not swallow a blank that was held back: a fence line AFTER a blank
+    // opens a new block, so the blank has to be committed before the fence is recognised.
+    // Doing it here rather than at each site keeps one copy of the rule and means no
+    // rule below can accidentally bypass it.
+    if (heldBlank !== null) {
+      // Another blank line does not commit the held blank — it EXTENDS the run. That is
+      // what lets a run of blanks between two items fold: GFM still reads
+      // `1. a\n\n\n\n2. b` as one list, so the run has to survive until the item arrives.
+      const isBlank = BLANK_RE.test(line);
+      const marker = listMarkerChar(line);
+      const folds =
+        !isBlank && marker !== null && listMarkerOfPureList(current.join("\n")) === marker;
+      if (!folds && !isBlank) {
+        current.push(heldBlank);
+        heldBlank = null;
+        flush();
+      }
+    }
+
     // ---- 1. A code fence in progress decides everything until it closes. ---------
     if (fence) {
       current.push(line);
@@ -264,6 +388,43 @@ export function markdownBlocks(text: string): string[] {
     }
     pendingListColumn = null;
 
+    // ---- 3b. A SIBLING LIST ITEM across a blank line FOLDS into the block above. ---
+    //
+    // GFM renders `- a\n\n- b` as ONE loose list, and `1. x\n\n2. y` as ONE `<ol>` — so
+    // a blank line between two items of the same list is not a boundary the renderer
+    // has. Cutting there produced one `<ol>` per item, each carrying its own `my-3`,
+    // which doubles the gap between two items that were a single list.
+    //
+    // The fold is STABLE, and the argument is what makes it safe rather than merely
+    // convenient. It is decided by looking BACKWARDS only: when a list marker line
+    // arrives, the scan asks whether the block already accumulated in `current` is a
+    // pure list with the same marker character. Nothing about the future is consulted,
+    // and nothing before the trailing block is re-cut. So during a stream:
+    //
+    //   "1. do x"            -> ["1. do x"]
+    //   "1. do x\n\n"        -> ["1. do x"]          (blank held back, not yet emitted)
+    //   "1. do x\n\n2. do y" -> ["1. do x\n\n2. do y"]   (block 0 GREW; index 0 unchanged)
+    //
+    // Block 0 is `"1. do x"` at one item long and `"1. do x\n\n2. do y"` at three —
+    // index 0 keeps pointing at the same list, which is exactly what `key={index}`
+    // needs. The held-back blank is discarded by the trailing `flush()` when the stream
+    // ends on it, so a dangling blank never becomes an empty block.
+    const marker = listMarkerChar(line);
+    if (
+      marker !== null &&
+      heldBlank !== null &&
+      listMarkerOfPureList(current.join("\n")) === marker
+    ) {
+      // The blank is a separator INSIDE one list, so it belongs to the block. Re-emit
+      // it verbatim — including its original whitespace, because an INDENTED blank is
+      // what makes the list loose, and re-writing it here would change the rendering.
+      current.push(heldBlank);
+      heldBlank = null;
+      current.push(line);
+      listColumn = listContentColumn(line);
+      continue;
+    }
+
     // ---- 3. A blank line: the delimiter, unless a rule says otherwise. -----------
     if (BLANK_RE.test(line)) {
       // A blank line indented to the list item's content column is INSIDE the item,
@@ -280,7 +441,18 @@ export function markdownBlocks(text: string): string[] {
         listColumn = blankColumn;
         continue;
       }
-      flush();
+      // Not a list-continuation blank, so it is a candidate separator — but hold it for
+      // one line instead of flushing, so a sibling list item arriving next can fold
+      // across it (rule 3b). A RUN of blanks collapses to the last one held, which is
+      // what keeps `a\n\n\n\nb` at two blocks rather than inventing empty ones — but the
+      // fold needs the run's SHAPE, not just its last line: GFM still reads
+      // `1. a\n\n\n\n2. b` as ONE list, so when the block being held is a pure list the
+      // whole run is kept and folded, verbatim, inside the one block.
+      if (listMarkerOfPureList(current.join("\n")) !== null) {
+        heldBlank = heldBlank === null ? line : `${heldBlank}\n${line}`;
+      } else {
+        heldBlank = line;
+      }
       continue;
     }
 

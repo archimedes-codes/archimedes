@@ -35,19 +35,43 @@ import { markdownBlocks } from "./markdownBlocks";
  * HOW EACH FIXTURE IS CHOSEN (a fixture that cannot fail proves nothing)
  * ---------------------------------------------------------------------------
  *
- * Every case below was checked against the ONE naive alternative it rejects — a
- * `text.split(/\n\s*\n/)`-style blank-line split — and the expected value differs from
- * what the naive splitter returns. That is the whole design: a test that a naive
- * splitter would also pass is decoration, and this repo's census files
- * (`layerBoundary.test.ts`, `tauriBoundary.test.ts`) exist precisely because decoration
- * of that kind has already shipped green once.
+ * A fixture earns its place by failing SOME plausible wrong implementation. There are
+ * two such implementations here, and they are different, so the fixtures divide
+ * between them:
  *
- * The two exceptions are honest additions rather than discrimination:
- *   - the reference-definition block (the corpus has ZERO real reference links, so it
- *     is a PIN, not a feature — see the fixture's own comment), and
- *   - the verbatim-preservation case, which pins that whitespace inside a block is not
- *     normalised. It fails on the obvious implementation (trim each block on the way
- *     out) rather than on the naive one, which is a different regression.
+ * 1. The NAIVE alternative — a `text.split(/\n\s*\n/)`-style blank-line split. A fixture
+ *    discriminates against it when the expected value differs from what the naive
+ *    splitter returns. MEASURED across the fixtures in this file: the naive splitter
+ *    agrees byte-for-byte on roughly two thirds of them, and differs on the ones that
+ *    exercise a carve-out. The ones it AGREES on are the ones whose real job is the
+ *    other regression (see 2), so "every fixture differs from the naive splitter" would
+ *    be false and is not claimed.
+ *
+ *    The carve-outs the naive splitter gets WRONG, and therefore the fixtures that
+ *    exist for it:
+ *      - a fenced block CONTAINING a blank line (the naive split cuts inside the fence);
+ *      - a multi-paragraph list item whose blank line is INDENTED to the item's column;
+ *      - the append/stability corpus, where a fence with a blank inside it re-cuts;
+ *      - VERBATIM preservation, which the naive splitter fails by trimming each block —
+ *        `  indented one` would come back as `indented one` and stop being code.
+ *
+ * 2. The OBVIOUS IMPLEMENTATION of this splitter — the one that trims each block on the
+ *    way out, or that re-splits a block it has already emitted. Fixtures in this group
+ *    pass under the naive splitter too and exist to fail THAT, not the naive one:
+ *      - the verbatim-preservation case;
+ *      - the never-empty-after-trim invariant;
+ *      - the determinism/append group (idempotency, prefix stability, same-input-twice).
+ *
+ * 3. PINS, not discrimination. The reference-definition fixtures are honest additions:
+ *    the corpus has ZERO real reference links, so they mark a boundary a future failure
+ *    can be pointed at rather than proving anything about today's behaviour. The naive
+ *    splitter returns the same value for them, and that is expected — see the fixture's
+ *    own comment.
+ *
+ * That is the whole design: a test that NO plausible implementation would fail is
+ * decoration, and this repo's census files (`layerBoundary.test.ts`,
+ * `tauriBoundary.test.ts`) exist precisely because decoration of that kind has already
+ * shipped green once.
  */
 
 describe("markdownBlocks — the split rule", () => {
@@ -277,9 +301,149 @@ describe("markdownBlocks — list awareness", () => {
     const loose = "- first paragraph\n\nsecond paragraph\n- next item";
     expect(markdownBlocks(loose)).toEqual(["- first paragraph", "second paragraph\n- next item"]);
 
-    // And two ADJACENT lists split, which GFM would render as ONE loose list. That is
-    // the coarse-but-stable direction, and it is what the module header documents.
-    expect(markdownBlocks("- a\n\n- b")).toEqual(["- a", "- b"]);
+    // And two ADJACENT lists FOLD, which is the direction that matches GFM: one loose
+    // list, not two tight ones. See "sibling list items FOLD" below for the stability
+    // argument that makes the fold safe.
+    expect(markdownBlocks("- a\n\n- b")).toEqual(["- a\n\n- b"]);
+  });
+
+  it("FOLDS sibling list items across a single blank line, ordered AND unordered", () => {
+    // THE FIXTURE FOR THE ORDERED-LIST FINDING. Per-block rendering puts one
+    // `<ReactMarkdown>` per block, so a list cut at every blank line becomes one
+    // `<ol>` per item. GFM renders `- a\n\n- b` as ONE loose list, so the split is a
+    // boundary the renderer does not have: measured through the real remark pipeline
+    // the split emits `<ul><li>a</li></ul><ul><li>b</li></ul>` where the whole string
+    // emits a single `<ul>` with both items — and each fragment carries its own `my-3`,
+    // doubling the gap between two items that were one list.
+    //
+    // Folding is the direction that matches the renderer, and the stability contract
+    // survives it: the fold only ever EXTENDS the trailing block, so no earlier block
+    // is re-cut or renumbered when the next item arrives. Pinned line by line below.
+    expect(markdownBlocks("1. do x\n\n2. do y\n\n3. do z")).toEqual([
+      "1. do x\n\n2. do y\n\n3. do z",
+    ]);
+    expect(markdownBlocks("- a\n\n- b\n\n- c")).toEqual(["- a\n\n- b\n\n- c"]);
+
+    // A FOLD must not cross a marker TYPE change: `- a` then `1. b` are two different
+    // lists in GFM (the second starts a new list), so they stay two blocks. Folding
+    // them would merge an ordered list into an unordered one — a coarser boundary
+    // than the split, in the wrong direction.
+    expect(markdownBlocks("- a\n\n1. b")).toEqual(["- a", "1. b"]);
+  });
+
+  it("keeps a FOLDED list stable at every stream prefix (the ordered-list proof)", () => {
+    // THE STABILITY ARGUMENT, as an executable claim. The contract a sibling's
+    // `key={index}` depends on is: for a document T, EVERY one-line prefix P of T must
+    // produce blocks that are a prefix of T's blocks (the trailing block may grow, and
+    // the count may never exceed T's). If a prefix ever yielded a different block at
+    // index k, the card keyed k would silently change meaning mid-stream.
+    //
+    // The fold is safe because it is decided by looking BACKWARDS only — at the block
+    // already accumulated — and never by looking ahead at text that has not arrived.
+    // When `2. do y` shows up, the scan extends the block that is already trailing; it
+    // does not re-split anything before it. So block 0 stays `"1. do x"` at the moment
+    // the list is one item long AND at the moment it is three items long.
+    const docs = [
+      "1. do x\n\n2. do y\n\n3. do z",
+      "- a\n\n- b\n\n- c",
+      "5. e\n\n6. f",
+      "1. do x\n\n   more x\n\n2. do y",
+      "some prose\n\n1. do x\n\n2. do y",
+      "1. do x\n\n2. do y\n\nsome prose",
+      "```ts\nconst a = 1;\n```\n\n1. do x\n\n2. do y",
+    ];
+    for (const doc of docs) {
+      const final = markdownBlocks(doc);
+      const lines = doc.split("\n");
+      for (let i = 1; i <= lines.length; i += 1) {
+        const prefix = markdownBlocks(lines.slice(0, i).join("\n"));
+        const label = `prefix of ${JSON.stringify(doc)} at ${i} line(s)`;
+        // The count can never exceed the final count: a prefix must not have created
+        // blocks that the finished document then re-cut.
+        expect(prefix.length, `${label} produced more blocks than the final`).toBeLessThanOrEqual(
+          final.length,
+        );
+        // Every block before the trailing one is byte-identical at every prefix.
+        for (let k = 0; k < prefix.length - 1; k += 1) {
+          expect(prefix[k], `${label}: block ${k} drifted`).toBe(final[k]);
+        }
+      }
+    }
+  });
+
+  it("stops folding at the first line that is not a sibling item", () => {
+    // The fold is bounded by the list, not by the blank line: prose after a blank
+    // starts its own block, and a fenced block after a blank is its own block. Without
+    // this bound the fold would swallow the rest of the message.
+    expect(markdownBlocks("1. do x\n\n2. do y\n\nsome prose")).toEqual([
+      "1. do x\n\n2. do y",
+      "some prose",
+    ]);
+    expect(markdownBlocks("1. do x\n\n2. do y\n\n```ts\nconst a = 1;\n```")).toEqual([
+      "1. do x\n\n2. do y",
+      "```ts\nconst a = 1;\n```",
+    ]);
+    // A heading, a quote and a table are all non-items too.
+    expect(markdownBlocks("1. do x\n\n# Head")).toEqual(["1. do x", "# Head"]);
+    expect(markdownBlocks("1. do x\n\n> quoted")).toEqual(["1. do x", "> quoted"]);
+  });
+
+  it("glues a LAZY line onto a resumed item, while the column itself does NOT leak", () => {
+    // Pins the real behaviour behind the module's `pendingListColumn` comment, and the
+    // reason that comment says "the COLUMN cannot leak" rather than "nothing leaks".
+    //
+    // `- a` / `` / `  b` resumes the item at column 2 (correct — that is what the
+    // cross-boundary column is for). `prose` is then a LAZY continuation of an item that
+    // is now part of `current`, so it joins. GFM reads it the same way: `prose` is
+    // part of that list item.
+    //
+    // The COLUMN did not travel: nothing after this block can see column 2. The proof is
+    // the next case — a line at column 2 after the item has ended starts its own block,
+    // so the column was consumed, not inherited.
+    expect(markdownBlocks("- a\n\n  b\nprose")).toEqual(["- a", "  b\nprose"]);
+
+    // And the column is gone once a non-matching line intervenes: `  b` resumes and then
+    // `- c` starts a fresh item at top level, with no residue of column 2 after it.
+    expect(markdownBlocks("- a\n\n  b\n- c")).toEqual(["- a", "  b\n- c"]);
+  });
+
+  it("splits an INDENTED code fence inside a list item at the EMPTY blank lines", () => {
+    // The undocumented divergence, pinned. An agent writing a fenced block INSIDE a list
+    // item produces this shape, and the split happens at the two EMPTY blank lines — not
+    // at the indented ones, which would hold the item together.
+    //
+    // An empty blank carries no column to compare against, so neither the blank before
+    // the fence nor the blank after it can be claimed by the item. This is the same
+    // asymmetry as the multi-paragraph-item fixture, reached through the fence rule.
+    //
+    // It is a LIMIT, not a goal: keeping the item together would mean tracking fence
+    // extent across a boundary the blank already crossed. Pinned so a future change has
+    // a boundary to be blamed on instead of silently moving.
+    const input = "- a\n\n  ```ts\n  code\n  ```\n\n  more";
+    expect(markdownBlocks(input)).toEqual([
+      "- a",
+      "  ```ts\n  code\n  ```",
+      "  more",
+    ]);
+  });
+
+  it("folds across a RUN of blank lines too, because GFM still sees one list", () => {
+    // A run of blank lines between two items is still ONE list in GFM — the blank count
+    // does not break the list, it only makes it looser. Measured through the real remark
+    // pipeline, `"1. a\n\n\n\n2. b"` renders as ONE `<ol>`; cutting it there produced two
+    // (`<ol>` + `<ol start="2">`), which is the same defect the single-blank fold fixes.
+    //
+    // The fold has to therefore survive a run, not just one blank: the run is collapsed
+    // to its last line for holding, and the fold still applies. The blank lines INSIDE
+    // the folded block keep their original count, so the rendering stays loose.
+    expect(markdownBlocks("1. a\n\n\n\n2. b")).toEqual(["1. a\n\n\n\n2. b"]);
+    expect(markdownBlocks("- a\n\n\n- b")).toEqual(["- a\n\n\n- b"]);
+
+    // And the collapsed form does not invent empty blocks: the invariant that no
+    // returned block is empty after trim holds for the run too.
+    for (const block of markdownBlocks("1. a\n\n\n\n2. b")) {
+      expect(block.trim()).not.toBe("");
+    }
   });
 
   it("does not let an indented CODE block after a list become part of that list", () => {
