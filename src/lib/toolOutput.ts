@@ -34,6 +34,14 @@ function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + "…" : s;
 }
 
+/** The character budget for a summary arm that returns a raw value the model
+ *  supplied (a command, a path, a pattern, a query, a url). 120 is above the
+ *  99th percentile of every measured family. The row clips VISUALLY (its slot is
+ *  `min-w-0 truncate`, which cuts at the container width, not at a character
+ *  count), so this is a backstop against a pathological string and not a
+ *  layout rule. */
+const SUMMARY_BUDGET = 120;
+
 /**
  * A one-line summary of a tool call's input (the header line): the
  * command / file path / pattern, per the approved design table.
@@ -49,7 +57,9 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
     case "bash":
     case "sudo_exec":
     case "powershell":
-      return str("command");
+      return str("command") === undefined
+        ? undefined
+        : truncate(str("command") as string, SUMMARY_BUDGET);
     case "read": {
       const path = str("path");
       if (!path) return undefined;
@@ -57,37 +67,45 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       const limit = typeof input.limit === "number" ? input.limit : undefined;
       // pi's `read` offset is 1-based; the end line is inclusive.
       if (offset !== undefined && limit !== undefined)
-        return `${path} (L${offset}–${offset + limit - 1})`;
-      return path;
+        return truncate(`${path} (L${offset}–${offset + limit - 1})`, SUMMARY_BUDGET);
+      return truncate(path, SUMMARY_BUDGET);
     }
     case "write":
-      return str("path");
+      return str("path") === undefined
+        ? undefined
+        : truncate(str("path") as string, SUMMARY_BUDGET);
     case "edit": {
       const path = str("path");
       if (!path) return undefined;
       const n = Array.isArray(input.edits) ? (input.edits as unknown[]).length : 0;
-      return n > 1 ? `${path} (${n} edits)` : path;
+      return truncate(n > 1 ? `${path} (${n} edits)` : path, SUMMARY_BUDGET);
     }
     case "grep":
     case "find": {
       const pattern = str("pattern");
       if (!pattern) return undefined;
       const path = str("path");
-      return path ? `${pattern} in ${path}` : pattern;
+      return truncate(path ? `${pattern} in ${path}` : pattern, SUMMARY_BUDGET);
     }
-    case "ls":
-      return str("path") ?? ".";
+    case "ls": {
+      const path = str("path");
+      return path === undefined ? "." : truncate(path, SUMMARY_BUDGET);
+    }
     case "web_search":
-      return str("query");
+      return str("query") === undefined
+        ? undefined
+        : truncate(str("query") as string, SUMMARY_BUDGET);
     // The desktop-owned Search verb (ADR 0121) reads the SAME argument its crate
     // sibling does, so it shares the arm's shape. It needs its own arm rather than
     // the default one because it is the only host verb with a provider badge: the
     // default arm's `JSON.stringify(rawInput)` put the raw argument blob in the
     // summary slot next to a `specstream` badge, and the engine name appeared twice.
     case "specstream_search":
-      return str("query");
+      return str("query") === undefined
+        ? undefined
+        : truncate(str("query") as string, SUMMARY_BUDGET);
     case "fetch_content":
-      return str("url");
+      return str("url") === undefined ? undefined : truncate(str("url") as string, SUMMARY_BUDGET);
     case "get_search_content": {
       const id = str("response_id") ?? str("responseId");
       if (!id) return undefined;
@@ -126,23 +144,27 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return undefined;
     case "move_task": {
       const toStage = str("to_stage");
-      return toStage ? `→ ${toStage}` : undefined;
+      return toStage ? truncate(`→ ${toStage}`, SUMMARY_BUDGET) : undefined;
     }
     case "get_artifact":
     case "write_artifact":
-      return str("key");
+      return str("key") === undefined ? undefined : truncate(str("key") as string, SUMMARY_BUDGET);
     case "mark_done":
-      return str("outcome");
+      return str("outcome") === undefined
+        ? undefined
+        : truncate(str("outcome") as string, SUMMARY_BUDGET);
     case "read_skill": {
       const name = str("name");
       if (!name) return undefined;
       const bundled = str("path");
       // The skill name is the handle; a bundled file rides along by its
       // basename (the `./` prefix adds no information).
-      return bundled ? `${name} → ${basenameOfPath(bundled)}` : name;
+      return truncate(bundled ? `${name} → ${basenameOfPath(bundled)}` : name, SUMMARY_BUDGET);
     }
     case "manage_todo_list":
-      return str("operation");
+      return str("operation") === undefined
+        ? undefined
+        : truncate(str("operation") as string, SUMMARY_BUDGET);
     // The harness's compaction card (issue #90): the trigger is the only thing
     // worth the header, and the raw reason string is not prose. Exhaustive —
     // a fourth reason fails `pnpm build` (TS2322 on the never arm), so the
@@ -178,15 +200,20 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       const connect = str("connect");
       const action = str("action");
       // The tool being called (most specific), optionally with the server
-      // it is called on.
-      if (tool) return server ? `${tool} (${server})` : tool;
+      // it is called on. The COMPOSITION is what is bounded, not its inputs:
+      // cutting `tool` alone would amputate the server name mid-word
+      // (`"xxx…(po"`), which is strictly worse than an unbounded string.
+      if (tool)
+        return server
+          ? truncate(`${tool} (${server})`, SUMMARY_BUDGET)
+          : truncate(tool, SUMMARY_BUDGET);
       // A server-scoped action (list / auth / connect) → the server name.
-      if (server) return server;
+      if (server) return truncate(server, SUMMARY_BUDGET);
       // A cross-server action (search / describe / connect).
-      if (search) return `search: ${search}`;
-      if (describe) return `describe: ${describe}`;
-      if (connect) return `connect ${connect}`;
-      if (action) return action;
+      if (search) return truncate(`search: ${search}`, SUMMARY_BUDGET);
+      if (describe) return truncate(`describe: ${describe}`, SUMMARY_BUDGET);
+      if (connect) return truncate(`connect ${connect}`, SUMMARY_BUDGET);
+      if (action) return truncate(action, SUMMARY_BUDGET);
       return undefined; // the bare status call (mcp({})).
     }
     default: {
