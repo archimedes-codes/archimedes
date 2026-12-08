@@ -11,9 +11,6 @@ import {
   listenSessionUpdate,
   listenSubagentClosed,
   listenSubagentSessionStarted,
-  listSessions,
-  listSpaces,
-  sessionRecency,
 } from "./lib/tauri";
 import { createBatchedSessionUpdate } from "./lib/batchSessionUpdates";
 import { INTERACTIVE_EVENTS } from "./lib/ipc/events";
@@ -30,6 +27,7 @@ import {
   modeForLaunch,
   useAppMode,
 } from "./store/appMode";
+import { useAppBoot } from "./store/appBoot";
 import { useChat } from "./store/chat";
 import { useMail } from "./store/mail";
 import { useModelCatalog } from "./store/modelCatalog";
@@ -78,6 +76,7 @@ import {
 } from "./lib/newSpaceDialogState";
 import NewSpaceDialog from "./components/NewSpaceDialog";
 import NewSessionErrorBanner from "./components/NewSessionErrorBanner";
+import BootErrorBanner from "./components/BootErrorBanner";
 import { useActiveSpaceCwd } from "./hooks/useActiveSpaceCwd";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
@@ -462,7 +461,56 @@ function App() {
   const autoUpdateCheck = useSyncExternalStore(subscribeUpdateStore, getAutoCheck);
   useEffect(() => (autoUpdateCheck ? startAutoUpdateCheck() : undefined), [autoUpdateCheck]);
   const isMaximized = useWindowMaximized();
-  const [bootSpacesLoaded, setBootSpacesLoaded] = useState(false);
+  // Boot's OUTCOME, as the ONE local value this component owns.
+  // `null` = boot has not settled, `true` = it resolved, `false` = it rejected.
+  //
+  // WHY THE THIRD VALUE. `SpacesList`'s error arm and the onboarding gate below
+  // both need to tell "loaded and empty" from "never loaded", and before
+  // `store/appBoot` existed nothing could: the old flag was a boolean, so "still
+  // loading" and "the fetch rejected" were the SAME value (`false`), a rejected
+  // boot left it there forever, and the user got neither an explanation nor the
+  // first-run wizard. A rejected boot STILL does not fire onboarding — opening a
+  // wizard over a failed `list_spaces` would decide "fresh install" from an answer
+  // that never arrived — but it now says so out loud through `BootErrorBanner`.
+  //
+  // WHY THIS IS STATE AND NOT `useAppBoot.error === null`. The tempting derivation
+  // is a one-liner, and it looks safe because `retryBoot` clears `error` at the top
+  // of every run and then writes a message back — which reads as `null → message`,
+  // a change, so an effect watching it would re-fire. It does NOT re-fire, and the
+  // reason matters: React batches both writes inside ONE microtask, and a
+  // microtask flush re-renders at most once with the FINAL value, which is
+  // `null → null` — no change, no re-render. So the derived flag is not merely
+  // redundant, it is a flag that can never observe a FAILURE AT ALL.
+  //
+  // An effect keyed on `bootError` instead is worse in the other direction:
+  // MEASURED, not reasoned — 11,157 boot round trips from ONE mount before the run
+  // was killed, three IPC commands each. The two writes are NOT seen as one batch
+  // there (the second is inside an `await`ed `Promise.all`, i.e. a later task), so
+  // the store publishes `null` and subscribers re-render on it, and the effect's
+  // own `retryBoot` re-arms the cycle. A mount-once effect cannot be re-armed by
+  // anything it triggers, which is why the trigger below is an explicit counter
+  // only the Retry button can move.
+  const [bootSpacesLoaded, setBootSpacesLoaded] = useState<boolean | null>(
+    null,
+  );
+  /** Rises by one for every boot run the user asked for, so the mount-once effect
+   *  below can be re-run WITHOUT watching a value that run itself writes. */
+  const [bootRunNonce, setBootRunNonce] = useState(0);
+  /** The RETRY's entry point, handed to `BootErrorBanner` below: re-run the boot
+   *  fetch AND re-arm the mount effect that owns the local flag — which an effect
+   *  keyed on the store's own field cannot do (see the declaration above for both
+   *  measurements). The nonce rises even when the run fails again, because "the
+   *  user asked again" is the fact being recorded and not "it worked".
+   *
+   *  A PROP and not a store action on purpose. `retryBoot` in the store owns the
+   *  fetch and its own failure; what only `App` can own is the LOCAL flag that
+   *  gates onboarding, and a store action cannot raise another component's state.
+   *  Splitting it this way keeps the store testable without a mount (`store/appBoot.test.ts`
+   *  drives the fetch directly) while the retry the PERSON presses stays one
+   *  gesture that does both halves. */
+  const requestBootRetry = () => {
+    setBootRunNonce((n) => n + 1);
+  };
   const onboardingOpen = useOnboarding((s) => s.open);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
@@ -537,28 +585,69 @@ function App() {
     selectedSubagentId ? Boolean(s.entries[selectedSubagentId]) : false,
   );
 
+  // The ONE-SHOT boot flag, a `useRef` rather than state because nothing renders
+  // from it. It exists because the effect below re-runs on a RETRY, so the two
+  // fetches that must stay one-shot — the model catalog and the Task badge map,
+  // neither of which is a `Promise.all` arm and neither of which a person pressing
+  // Retry asked for — need their own gate. It is here because "boot fetches happen
+  // exactly once" is a claim `App.test.tsx` pins with
+  // `expect(taskNumbers).toHaveBeenCalledTimes(1)`.
+  const bootAttempted = useRef(false);
   useEffect(() => {
-    Promise.all([listSessions(true), listSpaces(), sessionRecency()])
-      .then(([rows, spaces, recency]) => {
-        useSessions.getState().setHistorySessions(rows);
-        // BEFORE setSpaces: setSpaces runs autoSelectActive, which decides the
-        // Landing Session from these maps (ADR 0075). The three calls above have
-        // already settled, so this ordering costs nothing and is the whole
-        // contract — a swap lands boot on the map-less fallback. ONE call fills
-        // BOTH the recency map and the order map: the order number rides this
-        // payload precisely so boot costs no fourth IPC round-trip.
-        useSessions.getState().setSessionRecency(recency);
-        useSessions.getState().setSpaces(spaces);
-        setBootSpacesLoaded(true);
-      })
-      .catch((err) =>
-        console.error("failed to load stored sessions/spaces/recency", err),
+    // THE TRIO MOVED INTO THE STORE (`store/appBoot.retryBoot`), and the reason is
+    // the retry: an error line whose way out lives inside a component can only be
+    // driven by mounting that component, and `App` mounts the whole window. The
+    // store owns the fetch, the three writes' ORDER (ADR 0075 needs the recency
+    // map before `setSpaces`), and the rejection — so a retry and this mount effect
+    // cannot drift into two different boot paths.
+    //
+    // `bootRunNonce` is the ONLY thing in the dependency list, and it is the
+    // RETRY's whole path back into the app: the banner's button raises it, this
+    // effect re-runs, and `bootSpacesLoaded` is written from the run's own outcome.
+    // Nothing the run writes is in the list, so no run can re-arm itself — which is
+    // the property the two rejected alternatives did not have (see the
+    // `bootSpacesLoaded` declaration for both measurements).
+    //
+    // The `.catch` this replaces logged the reason and stopped. That was a
+    // three-way silent failure: `Promise.all` is all-or-nothing so two arms that
+    // resolved perfectly well were discarded and NONE of the four store writes ran;
+    // `SpacesList` then rendered its EMPTY arm over a database that had Spaces in
+    // it (its `views.length === 0` expression has no loading and no error term);
+    // and the boot flag stayed at its unloaded value forever, so the first-run
+    // onboarding effect below never fired either. `retryBoot` keeps `Promise.all` —
+    // converting it to `Promise.allSettled` would let a half-populated store render
+    // as if boot had succeeded, which is the same class of lie — and records
+    // `describeIpcError(err)` in `useAppBoot.error` instead of swallowing it.
+    // `BootErrorBanner` (mounted at this root) says so, and `SpacesList` renders
+    // its error arm rather than its empty one.
+    //
+    // THE ONE PLACE `bootSpacesLoaded` IS WRITTEN, and it is written from the
+    // run's own outcome rather than from a value the run also writes — the
+    // distinction the declaration above argues for at length. `retryBoot` never
+    // rejects (it captures the rejection in order to record `describeIpcError`),
+    // so the `.catch` is a formality; it stays because a store that ever DID rethrow
+    // would otherwise turn a failed boot into an unhandled rejection out of a mount
+    // effect, and the failure would still be on screen either way.
+    useAppBoot
+      .getState()
+      .retryBoot()
+      .then(
+        () => setBootSpacesLoaded(true),
+        () => setBootSpacesLoaded(false),
       );
+    //
     // (#85) The model catalog, for the surfaces that read model METADATA (the
     // subagent card's context %). Boot loads it once, through the store so the
     // sidebar and the settings page share one fetch rather than one each — and
-    // so a provider refresh has a single place to replace it.
-    void useModelCatalog.getState().loadModels();
+    // so a provider refresh has a single place to replace it. ONLY on the first
+    // run, for the same reason the retry must not re-arm it: the catalog's own
+    // `loadModels()` early-returns once `loadedOk` is set, so this is belt-and-
+    // braces rather than the mechanism, and a catalog re-read is not what a
+    // person pressing Retry asked for.
+    if (bootAttempted.current === false) {
+      bootAttempted.current = true;
+      void useModelCatalog.getState().loadModels();
+    }
     // The Task badge map (spec D9): deliberately NOT a fourth `Promise.all` arm. A
     // rejection there would take `setHistorySessions` / `setSessionRecency` /
     // `setSpaces` down with it and land the sidebar empty, so this reads like the
@@ -573,14 +662,20 @@ function App() {
     // so the no-shared-fate property holds by construction, not by this call site
     // remembering to attach a `.catch`.
     void useSessions.getState().refreshTaskNumbers();
-  }, []);
+  }, [bootRunNonce]);
 
   // First-run onboarding trigger: once boot spaces AND settings have loaded
   // (and `main.tsx` armed auto-open), auto-open onboarding on a fresh install
   // (no spaces and no providers yet), and silently mark completed for existing
   // installs so they aren't interrupted.
+  //
+  // `bootSpacesLoaded === true` and NOT merely settled: a FAILED boot is `false`
+  // here, and the guard's job is to keep a rejected `list_spaces` from being read
+  // as "no spaces yet, so this is a fresh install". The failure is announced by
+  // `BootErrorBanner` at this root instead of being converted into a wizard the
+  // person did not ask for.
   useEffect(() => {
-    if (!bootSpacesLoaded || !settingsLoaded || settings === null) return;
+    if (bootSpacesLoaded !== true || !settingsLoaded || settings === null) return;
     const onboarding = useOnboarding.getState();
     if (!onboarding.autoOpenArmed || onboarding.completed || onboarding.open) {
       return;
@@ -853,6 +948,15 @@ function App() {
           row) so it spans the window instead of squeezing a pane, and it needs no
           `SpaceCwdProvider`: it reads one store field and opens nothing. */}
       <NewSessionErrorBanner />
+      {/* Why BOOT failed, and the way back — a sibling of the banner above, at the
+          same root, for the reason recorded there (a surface that unmounts with the
+          workspace cannot announce a failure that is present in every view). This
+          one is worse than the new-session case: a rejected `listSpaces` empties the
+          sidebar in EVERY view, and the sidebar itself is swappable
+          (`SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell`), so the
+          explanation cannot live in the thing it explains. It renders `null` while
+          boot is healthy, so a launch that resolves gains no permanent element. */}
+      <BootErrorBanner onRetry={requestBootRetry} />
       {/* The four `mail:*` event listeners, mounted OUTSIDE the mode/view ternary
           for the same reason `NewSessionErrorBanner` above, the ⌘N chord and
           `SubagentModals` are: the surface that used to own them

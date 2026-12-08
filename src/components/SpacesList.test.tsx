@@ -13,6 +13,7 @@ import {
   type ModelDto,
 } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useAppBoot } from "../store/appBoot";
 import { useSettings } from "../store/settings";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
@@ -1633,6 +1634,39 @@ describe("SpacesList (archive, ADR 0016)", () => {
     // `px-0` under test lives on THIS element. Reading the parent instead would
     // return the scroller's rail and pass whether or not the override exists.
     const line = screen.getByText(/No spaces yet/) as HTMLElement;
+    expect(railUpTo(line), "the sentence's left inset").toBe(12);
+  });
+
+  it("a FAILED boot suppresses the empty-state sentence instead of asserting an empty database", () => {
+    // THE AFFIRMATIVE FALSE, pinned. `views` is `spaces.map(…)`, so the empty arm's
+    // `views.length === 0` has no loading term and no error term — before
+    // `store/appBoot` existed it rendered `No spaces yet. Open a folder to get
+    // started.` after a rejected boot, about a database that has Spaces in it.
+    // `TasksBoard.tsx` states the distinction: "Loaded-but-empty is NOT the same
+    // state as never-loaded".
+    //
+    // WHY THIS CASE IS GREEN ONLY BECAUSE THE INITIAL VALUE IS `null`: the
+    // neighbouring rail pin above sets `spaces: []` with NO boot error and still
+    // expects the empty sentence. `error: null` as `AppBootState`'s initial value
+    // is what keeps that pin — and every genuinely-empty first run in the app —
+    // alive. A different default reddens BOTH cases.
+    useSessions.setState({ spaces: [] });
+    useAppBoot.setState({ error: "the spaces table is locked" });
+    render(<SpacesList />);
+    expect(screen.queryByText(/No spaces yet/)).toBeNull();
+    expect(screen.getByText("The Space list could not be loaded.")).toBeTruthy();
+  });
+
+  it("the boot-failure sentence sits on the SAME rail as the empty one it replaces", () => {
+    // The error arm is the SAME `EmptyListLine` with the SAME `px-0`, so it must
+    // land on the same 12px rail — a new arm is exactly where a padding override
+    // gets dropped, and the rail is the reason `EmptyListLine` takes a `className`.
+    useSessions.setState({ spaces: [] });
+    useAppBoot.setState({ error: "the spaces table is locked" });
+    render(<SpacesList />);
+    const line = screen.getByText(
+      "The Space list could not be loaded.",
+    ) as HTMLElement;
     expect(railUpTo(line), "the sentence's left inset").toBe(12);
   });
 
