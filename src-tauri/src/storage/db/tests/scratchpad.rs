@@ -198,12 +198,19 @@ fn a_marker_is_found_through_the_space_key_on_both_sides() {
     );
 }
 
-/// The index the re-attach's every-Space-entry read exists to use is in `SCHEMA`
-/// and carries the pair order the list's ORDER BY wants. Pinned by NAME and by
-/// the stored `sql`, because the whole reason the index is there is the read's
-/// shape: without it the lookup is a `SCAN scratchpad_sessions` on a table that
-/// grows one row per Space per restart, and `retention.rs`'s comment argues
-/// against exactly that on a large file.
+/// The index the re-attach's every-Space-entry read exists to use is in `SCHEMA`,
+/// keyed on the `WHERE` and ordered by `created_at DESC`. Pinned by NAME and by the
+/// stored `sql`, because the whole reason the index is there is the read's shape:
+/// without it the lookup is a `SCAN scratchpad_sessions` on a table that grows one
+/// row per Space per restart, and `retention.rs`'s comment argues against exactly
+/// that on a large file.
+///
+/// It pins the WHERE column and the leading sort column, and it does NOT pin a
+/// tie-break — because there is no tie-break column to pin: the read's
+/// `session_id` ASCENDING term is a sort the index cannot supply, and the schema
+/// comment records why the third column that would supply it is deliberately not
+/// built. A pin that asserted "the pair order is the read's ORDER BY" would be
+/// asserting something false about the SQL it reads.
 #[test]
 fn the_space_index_is_in_schema_and_carries_the_pair_order() {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-scratchpad-", "index");
@@ -236,8 +243,8 @@ fn the_space_index_is_in_schema_and_carries_the_pair_order() {
     });
     assert!(
         sql.contains("(space_path, created_at DESC)"),
-        "the index must carry `space_path` first and `created_at DESC` second — \
-         that is the list read's WHERE + ORDER BY, stored as `sql`: {sql}"
+        "the index must be keyed on `space_path` — the read's WHERE — and ordered \
+         `created_at DESC` behind it, stored as `sql`: {sql}"
     );
 }
 

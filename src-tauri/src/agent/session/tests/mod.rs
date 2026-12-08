@@ -33,10 +33,10 @@ use tokio::sync::mpsc;
 // actually resolve, and which costs `mod.rs` no code lines because this line is
 // inside the comment block above it.
 mod chat_isolation;
-mod scratchpad_isolation;
 mod file_policy;
 mod parent_link;
 mod read_confinement;
+mod scratchpad_isolation;
 
 #[test]
 fn mint_session_id_format() {

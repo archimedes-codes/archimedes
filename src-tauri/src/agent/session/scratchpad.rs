@@ -113,7 +113,10 @@ fn refresh_scratchpad_system_row(
     let rows = db
         .load_native_messages(session_id)
         .map_err(|e| SessionError::Io(format!("load transcript for seq-0 refresh: {e}")))?;
-    // A fresh session has no row yet; the Worker writes it on its first turn.
+    // NON-FATAL ARM 1 of 3. A MISSING seq-0 row is not an error: a session whose
+    // transcript was pruned or never written simply gets its row created by the
+    // Worker on its next turn. It is spelled out here so a reader can tell the
+    // three arms apart — only the parse arm bricks.
     if rows.is_empty() {
         return Ok(());
     }
@@ -123,17 +126,35 @@ fn refresh_scratchpad_system_row(
     // `load_messages` with `?` and the session never starts — so refusing here
     // turns a brick into a diagnosable error that names this step, instead of a
     // resume that silently runs on a prompt frozen months ago.
+    //
+    // THE ABORT IS DELIBERATE AND IS NOT REVERSED HERE. What it must not be is
+    // SILENT: every later entry into the Space fails the same way, so the user's
+    // only lever is **Clear** — a verb this surface keeps deliberately ambiguous
+    // (ADR 0138 §Clear keeps its name) that destroys the transcript. The error
+    // therefore has to carry the escape hatch and its cost in the one sentence the
+    // user can read, which is why the text below names the session, this step, and
+    // that Clearing starts a NEW transcript. Pinned by
+    // `the_brick_error_names_the_session_the_failed_step_and_that_clear_starts_a_new_transcript`.
     let mut first: ChatMessage =
         serde_json::from_str(&rows[0]).map_err(|e| SessionError::Command {
             error: format!(
-                "session `{session_id}`'s stored seq-0 system row is not a valid \
-                 message and cannot be refreshed for a re-attach: {e}"
+                "session `{session_id}`'s stored seq-0 system row is not a valid message, so \
+                 the seq-0 refresh ABORTS the re-attach instead of resuming on a stale prompt: \
+                 {e} — clearing the Scratchpad gets you going again and starts a NEW transcript"
             ),
         })?;
-    // seq 0 is not a system row → nothing to refresh. The arm is deliberately
-    // conservative: a compaction summary head is `System` too, and rewriting one
-    // would destroy the summary, so a caller that wants that to work has to say
-    // so rather than have it happen by default.
+    // NON-FATAL ARM 2 of 3, AND THE ONE WITH A USER-VISIBLE CONSEQUENCE. seq 0 not
+    // being a System row means there is no prompt row to refresh, so the re-attach
+    // proceeds — and because `resume_scratchpad_session` deliberately resumes with
+    // `system_prompt: None` (the transcript carries the prompt), the Worker comes up
+    // with NO system prompt at all rather than a stale one. That is INTENDED and it
+    // is the conservative choice, not an oversight: a compaction summary head is a
+    // `System` row too, and a heuristic that reached for "the first system row
+    // anywhere in the transcript" would overwrite the summary that is the whole of
+    // that head's content. So the arm refuses to guess, the session runs unprompted,
+    // and a caller that wants a summary head refreshed has to say so explicitly.
+    // Unlike arm 1 this is not silent — it is just not an error, and it is pinned by
+    // `refresh_leaves_a_non_system_head_alone`.
     if first.role != ChatRole::System {
         return Ok(());
     }
@@ -627,6 +648,51 @@ mod tests {
             db.load_native_messages("s_broken").expect("load"),
             vec!["{not json".to_string()],
             "and it must not have overwritten the corrupt row"
+        );
+    }
+
+    /// THE ESCAPE HATCH IS NAMED IN THE ERROR, and the reason is that the abort is
+    /// deliberate: the re-attach refuses rather than running on a stale prompt, so
+    /// EVERY later entry into that Space fails too and the user is left with one
+    /// lever — **Clear** — which is ambiguous by design (§Clear keeps its name) and
+    /// destroys the transcript. An abort that offers no way out is a brick, and
+    /// "deliberate" is not the same as "good"; the fix is to make the choice VISIBLE
+    /// at the one moment the user can read it, not to reverse it.
+    ///
+    /// Three things must survive a rewrite of the sentence, and they are asserted
+    /// separately so a re-word that drops one reddens rather than passing: WHICH
+    /// session, WHAT the next start does (a NEW transcript, which is also what makes
+    /// the destructive verb unambiguous), and the ABORT itself — that the prompt was
+    /// NOT used — so the user is not left thinking the stale prompt is still running.
+    #[test]
+    fn the_brick_error_names_the_session_the_failed_step_and_that_clear_starts_a_new_transcript() {
+        let (_dir, db) = seq0_env();
+        let cwd = tempfile::tempdir().expect("tempdir");
+        seed_session(&db, "s_brick", cwd.path());
+        db.insert_native_message("s_brick", 0, "system", "{not json")
+            .expect("seed a corrupt row");
+
+        let msg = refresh_scratchpad_system_row(&db, "s_brick", cwd.path(), &[])
+            .expect_err("a corrupt row ABORTS the re-attach")
+            .to_string();
+
+        assert!(
+            msg.contains("s_brick"),
+            "the error must name the session it bricked, got: {msg}"
+        );
+        assert!(
+            msg.contains("seq-0 refresh"),
+            "the error must name the step that failed, got: {msg}"
+        );
+        assert!(
+            msg.contains("clearing the Scratchpad") && msg.contains("starts a NEW transcript"),
+            "the error must offer the escape hatch and say what it costs — \
+             Clearing starts a NEW transcript — got: {msg}"
+        );
+        assert!(
+            msg.contains("instead of resuming"),
+            "the error must say the stale prompt was NOT used, or the user \
+             believes the old prompt is still running: {msg}"
         );
     }
 

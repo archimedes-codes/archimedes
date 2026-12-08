@@ -69,17 +69,17 @@ fn seed_row(env: &ScratchEnv, id: &str, cwd: &std::path::Path) {
 /// catalog and therefore assert on the eviction SET directly.
 fn seed_row_in(db: &Arc<crate::storage::Db>, id: &str, cwd: &std::path::Path) {
     db.record_session(&SessionInfo {
-            session_id: id.to_string(),
-            cwd: cwd.to_path_buf(),
-            capabilities: serde_json::json!({}),
-            config_options: None,
-            archived: false,
-            title: None,
-            context_usage: None,
-            cost_usd: None,
-            is_subagent: false,
-        })
-        .expect("seed the session row");
+        session_id: id.to_string(),
+        cwd: cwd.to_path_buf(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("seed the session row");
 }
 
 /// THE MARKER-LESS WINDOW, reproduced against the REAL `Db` path the cap runs.
@@ -136,7 +136,8 @@ fn a_fresh_start_does_not_destroy_a_marker_less_transcript() {
          evidence of a surplus transcript"
     );
     assert_eq!(
-        db.load_native_messages("s_markerless").expect("load the transcript"),
+        db.load_native_messages("s_markerless")
+            .expect("load the transcript"),
         vec![r#"{"role":"system","content":"PRESERVE_ME"}"#.to_string()],
         "and its transcript is intact"
     );
@@ -175,7 +176,11 @@ fn a_marked_surplus_session_is_evicted_transcript_and_all() {
         .claim_scratchpad_session("s_next", &key)
         .expect("the hand-over");
 
-    assert_eq!(evicted, vec!["s_surplus".to_string()], "the marked surplus is evicted");
+    assert_eq!(
+        evicted,
+        vec!["s_surplus".to_string()],
+        "the marked surplus is evicted"
+    );
     assert!(
         db.session("s_surplus").expect("read").is_none(),
         "its `sessions` row is gone"
@@ -196,27 +201,27 @@ fn a_marked_surplus_session_is_evicted_transcript_and_all() {
 /// sentence that names the tenant rather than a generic failure.
 #[tokio::test]
 async fn a_scratchpad_session_is_refused_by_the_coding_resume_path() {
-let env = scratch_env();
-let space = ScratchDir::in_env_temp("scratchpad-isolation-", "space");
-seed_row(&env, "s_sp_guard", space.path());
-env.db
-    .record_scratchpad_session("s_sp_guard", space.path().to_str().unwrap())
-    .expect("record the marker");
+    let env = scratch_env();
+    let space = ScratchDir::in_env_temp("scratchpad-isolation-", "space");
+    seed_row(&env, "s_sp_guard", space.path());
+    env.db
+        .record_scratchpad_session("s_sp_guard", space.path().to_str().unwrap())
+        .expect("record the marker");
 
-let err = env
-    .manager
-    .resume_session("s_sp_guard", space.path().to_path_buf(), &env.sink)
-    .await
-    .expect_err("a marked Scratchpad session must not resume through the coding path");
-let msg = err.to_string();
-assert!(
-    msg.contains("Scratchpad"),
-    "the refusal must name the tenant so the UI can route the user back, got: {msg}"
-);
-assert!(
-    msg.contains("s_sp_guard"),
-    "and it must name the session, got: {msg}"
-);
+    let err = env
+        .manager
+        .resume_session("s_sp_guard", space.path().to_path_buf(), &env.sink)
+        .await
+        .expect_err("a marked Scratchpad session must not resume through the coding path");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Scratchpad"),
+        "the refusal must name the tenant so the UI can route the user back, got: {msg}"
+    );
+    assert!(
+        msg.contains("s_sp_guard"),
+        "and it must name the session, got: {msg}"
+    );
 }
 
 /// A plain coding session in the SAME directory is NOT refused — the guard reads
@@ -251,11 +256,11 @@ async fn a_plain_coding_session_in_the_same_space_still_resumes() {
 /// catalog and would fail downstream on the model instead.
 #[tokio::test]
 async fn the_guard_fails_open_with_no_database_attached() {
-let dir = temp_config_dir();
-// A bare manager: no `attach_db`, no worker manager, no catalog.
-let manager = SessionManager::new(dir.path().to_path_buf());
-manager
-    .assert_not_scratchpad_session("s_anything")
-    .await
-    .expect("an unwired manager has no marker to read, so it must not refuse");
+    let dir = temp_config_dir();
+    // A bare manager: no `attach_db`, no worker manager, no catalog.
+    let manager = SessionManager::new(dir.path().to_path_buf());
+    manager
+        .assert_not_scratchpad_session("s_anything")
+        .await
+        .expect("an unwired manager has no marker to read, so it must not refuse");
 }

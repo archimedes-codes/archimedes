@@ -112,20 +112,24 @@ impl Db {
                 "SELECT session_id FROM scratchpad_sessions
                  WHERE space_path = ?1",
             )?;
-            let rows = stmt.query_map(rusqlite::params![key], |row| {
-                row.get::<_, String>(0)
-            })?;
+            let rows = stmt.query_map(rusqlite::params![key], |row| row.get::<_, String>(0))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         // (2) THE EVICTION, before the marker write so a failure here leaves the
         //     Space exactly as it was rather than holding two markers.
         for orphan in &others {
-            tx.execute("DELETE FROM native_messages WHERE session_id = ?1", rusqlite::params![orphan])?;
+            tx.execute(
+                "DELETE FROM native_messages WHERE session_id = ?1",
+                rusqlite::params![orphan],
+            )?;
             tx.execute(
                 "DELETE FROM scratchpad_sessions WHERE session_id = ?1",
                 rusqlite::params![orphan],
             )?;
-            tx.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![orphan])?;
+            tx.execute(
+                "DELETE FROM sessions WHERE id = ?1",
+                rusqlite::params![orphan],
+            )?;
         }
         // (3) THE MARKER. `record_scratchpad_session`'s own upsert shape, spelled
         //     out here because a nested call would take the connection mutex this
@@ -199,9 +203,12 @@ impl Db {
     /// job to fall through to a fresh start rather than to resume an id the
     /// resume path would refuse.
     ///
-    /// ORDER: `created_at DESC`, tie-broken by `session_id` ASCENDING, which is
-    /// the order `idx_scratchpad_sessions_space`'s two columns already carry.
-    /// The second term is NOT decoration: `record_scratchpad_session`'s
+    /// ORDER: `created_at DESC`, tie-broken by `session_id` ASCENDING. The
+    /// ASCENDING direction is NOT the index's: `idx_scratchpad_sessions_space` is
+    /// `(space_path, created_at DESC)` and carries no tie-break column at all, so
+    /// this sort is one the index cannot supply (see the schema comment for why a
+    /// third column is deliberately not built). The second term is NOT decoration:
+    /// `record_scratchpad_session`'s
     /// `ON CONFLICT` arm updates `space_path` but NOT `created_at` (SQLite
     /// resolves every column the arm does not assign from the EXISTING row, so a
     /// re-record keeps its birth time — measured), and two markers recorded inside
