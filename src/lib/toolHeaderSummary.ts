@@ -106,11 +106,26 @@ function summarizeAskResult(rawOutput: unknown): string | undefined {
  * number + title for task tools, destination stage for `move_task`/`mark_done`,
  * and the user's chosen options for `ask`), falling back to `summarizeToolCall`
  * while pending or when the result carries no structured summary.
+ *
+ * `summaryOverride` is the one input this function cannot derive: a `subagent`
+ * card's aggregate is built from a child session's transcript, todo board and
+ * clock, none of which are reachable from `(title, rawInput, rawOutput)`, so
+ * the CALLER computes it and passes it in — see `summarizeToolCallHeader — the
+ * subagent aggregate override` in `src/lib/toolHeaderSummary.test.ts`.
  */
 export function summarizeToolCallHeader(
   title: string,
   rawInput: unknown,
   rawOutput: unknown,
+  /**
+   * A summary the CALLER computed and this function cannot reach — the
+   * `subagent` card's aggregate (agent · elapsed · todo count · current tool),
+   * built from a child session's transcript, todo board and clock. `undefined`
+   * for every other tool, and for `subagent` before the card has a child, so
+   * the fallthrough below stays the real fallback. Optional so the two
+   * existing production callers and every existing test keep compiling.
+   */
+  summaryOverride?: string,
 ): string | undefined {
   switch (title) {
     case "create_task":
@@ -149,6 +164,10 @@ export function summarizeToolCallHeader(
     }
     case "ask":
       return summarizeAskResult(rawOutput) ?? summarizeToolCall(title, rawInput);
+    case "subagent":
+      // The card's aggregate wins when it has one; otherwise the task-prose
+      // cut stands, so a frame with no resolved child still reads as today.
+      return summaryOverride ?? summarizeToolCall(title, rawInput);
     default:
       return summarizeToolCall(title, rawInput);
   }

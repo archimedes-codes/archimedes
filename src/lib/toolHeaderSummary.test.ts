@@ -142,4 +142,47 @@ describe("summarizeToolCallHeader", () => {
       "Fast, Cached · Use SQLite WAL",
     );
   });
+
+  describe("summarizeToolCallHeader — the subagent aggregate override", () => {
+    it("returns the caller's aggregate for a subagent call", () => {
+      expect(
+        summarizeToolCallHeader(
+          "subagent",
+          { task: "You are implementing Task 1 of 6 of an approved plan…" },
+          null,
+          "researcher · 5m34s · Todo: 3/5 · bash",
+        ),
+      ).toBe("researcher · 5m34s · Todo: 3/5 · bash");
+    });
+
+    it("falls back to the task-prose cut when the card has no aggregate yet", () => {
+      // No child resolved (a fresh frame, or a message with no rawInput) — the
+      // header must read exactly what it reads today, not go blank.
+      const task = "a".repeat(80);
+      expect(summarizeToolCallHeader("subagent", { task }, null)).toBe(
+        "a".repeat(60) + "…",
+      );
+    });
+
+    it("falls back to nothing for a subagent frame with no task at all", () => {
+      expect(summarizeToolCallHeader("subagent", {}, null)).toBeUndefined();
+    });
+
+    it("does NOT let an override reach any other tool", () => {
+      // A stray override on a non-subagent title must be ignored, not rendered.
+      expect(
+        summarizeToolCallHeader("bash", { command: "ls -la" }, null, "WRONG"),
+      ).toBe("ls -la");
+    });
+
+    it("keeps every three-argument call site compiling and behaving", () => {
+      // The 4th param is OPTIONAL: these are the shapes WorkingGroupCard and
+      // the pre-existing tests use.
+      expect(
+        summarizeToolCallHeader("move_task", {}, {
+          details: { moveOutcome: { toStage: "done" } },
+        }),
+      ).toBe("→ done");
+    });
+  });
 });
