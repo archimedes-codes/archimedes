@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookmarkPlusIcon, Trash2Icon } from "lucide-react";
 import {
   anchoredAskRequestIds,
@@ -81,6 +81,7 @@ export default function ScratchpadWorkspace({
   const clearing = useScratchpad((s) => s.clearing);
   const error = useScratchpad((s) => s.error);
   const sendPrompt = useScratchpad((s) => s.sendPrompt);
+  const ensureSession = useScratchpad((s) => s.ensureSession);
   const cancelTurn = useScratchpad((s) => s.cancelTurn);
   const clearSpace = useScratchpad((s) => s.clearSpace);
   const promoteSpace = useScratchpad((s) => s.promoteSpace);
@@ -119,7 +120,49 @@ export default function ScratchpadWorkspace({
   const resumedHistory = useScratchpad((s) =>
     sessionId ? s.resumedHistory[sessionId] : undefined,
   );
-  const isLoadingHistory = useScratchpad((s) => s.loadingHistory);
+  // THE FLAG IS READ BY SESSION ID, not as a bare boolean. `MessageList`'s
+  // `isLoadingHistory` branch is global — it suppresses `EmptyStateFilm` for
+  // whichever transcript it renders — so an app-wide flag let a Scratchpad read
+  // in flight steal the empty-state film of another surface's transcript, and let
+  // a `clearSpace` elsewhere un-spin a read still running. See
+  // `ScratchpadStore.loadingHistoryFor` for the whole argument.
+  const isLoadingHistory = useScratchpad((s) =>
+    sessionId ? s.loadingHistoryFor === sessionId : false,
+  );
+
+  // THE ENTRY-TIME TRIGGER — the missing half of ADR 0138's re-attach. Everything
+  // else about the re-attach existed (Rust resumes the session, the store re-reads
+  // its rows, the merge below renders them) and NONE of it could run, because
+  // nothing ever called `ensureSession` on entry: the pane sat blank over a
+  // session that was live in Rust with its transcript in SQLite, and the only way
+  // to reach the read was to SEND something first.
+  //
+  // It runs on MOUNT and whenever the Space changes, which is the whole user
+  // story — clicking a Space shows the conversation that was already there. Three
+  // properties keep it from fighting the store:
+  //
+  //  1. `resumedForSpace` is stamped by `ensureSession` in BOTH arms, so the
+  //     marker and the transcript can never disagree, and a remount of a warm pane
+  //     re-reads nothing (a send inside the same Space is not an entry).
+  //  2. A send that races this effect is not disturbed: `ensureSession`'s
+  //     synchronous early return for a live session never touches `inFlightStarts`,
+  //     so the send's own `await ensureSession` resolves on the same session and no
+  //     second Worker is spawned. The dedupe below only covers two *cold* starts.
+  //  3. The fresh-start arm DOES spawn a Worker here, on purpose — "re-attach"
+  //     means the Space's session is attached when you look at it, and a cold
+  //     start is what a first entry into a Space costs whether or not it is paid
+  //     on the tab click or on the first send. The cost is one `spawn`+`send_start`
+  //     per Space per app run, and the failure mode is benign: a rejected start
+  //     lands in `error`, leaves `sessionsBySpace` empty and renders the existing
+  //     "Chat inside this Space" empty state rather than a spinner.
+  useEffect(() => {
+    if (!activeSpacePath) return;
+    if (useScratchpad.getState().resumedForSpace[activeSpacePath]) return;
+    entryStartPendingRef.current = true;
+    void ensureSession(activeSpacePath).finally(() => {
+      entryStartPendingRef.current = false;
+    });
+  }, [activeSpacePath, ensureSession]);
 
   const messages = useMemo(
     () =>
@@ -156,11 +199,26 @@ export default function ScratchpadWorkspace({
   const activeSpacePathRef = useRef(activeSpacePath);
   activeSpacePathRef.current = activeSpacePath;
   const submittingRef = useRef(false);
+  // Set by the ENTRY effect while ITS start is in flight, and used to narrow
+  // `isStarting` down to the start the USER can lose. `startingBySpace` goes
+  // `true` in the same synchronous `set` the effect's `ensureSession` call makes,
+  // so an unconditional "locked while starting" swallowed the first send of every
+  // FRESH Space: the mount locks the composer and the click is gone by the time the
+  // start resolves (`handleSubmit` returns on `composerLocked`). Locking for a
+  // start nobody asked for is wrong on its own terms too — the pane is empty and
+  // idle, and `sendPrompt` awaits `ensureSession` itself, so a send during a cold
+  // start JOINES that start through `inFlightStarts` and reaches the same session.
+  // What must stay locked is a start a SEND is already waiting on, which is
+  // `submittingRef`, not this.
+  const entryStartPendingRef = useRef(false);
 
   useAutoGrowComposer(composerRef, draft);
 
   const composerEnabled = Boolean(activeSpacePath && !promoting && !clearing);
-  const composerLocked = Boolean(workingOrInTurn || isStarting);
+  // See `entryStartPendingRef`: only the ENTRY start is exempt from the lock.
+  const composerLocked = Boolean(
+    workingOrInTurn || (isStarting && !entryStartPendingRef.current),
+  );
   const imageCapable = true;
 
   const {

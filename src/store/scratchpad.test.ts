@@ -82,6 +82,18 @@ function historyPage(...rows: MessageRow[]): HistoryPage {
   return { rows, hasMore: false, todos: null };
 }
 
+/** An EMPTY page, the default for a read a case does not care about.
+ *
+ *  NOT defensive. A bare `vi.fn()` resolves `undefined`, and the entry effect now
+ *  reads history on a cold start too, so a case that drives `ensureSession` (or
+ *  mounts a surface) without stubbing this read would trip
+ *  `page.rows.flatMap` on a promise nothing in the test awaited. That failure is
+ *  invisible where it happens — it lands in `error` inside a `.catch` — and
+ *  surfaces later as an unrelated assertion about a transcript that was never
+ *  read. Resolving to an empty page keeps "this case does not stub the read" a
+ *  deliberate, harmless default instead of a landmine. */
+const EMPTY_PAGE: HistoryPage = { rows: [], hasMore: false, todos: null };
+
 describe("useScratchpad", () => {
   beforeEach(() => {
     resetStores();
@@ -89,7 +101,8 @@ describe("useScratchpad", () => {
     mockSendPrompt.mockReset();
     vi.mocked(scratchpadClearSession).mockClear();
     vi.mocked(scratchpadPromoteSession).mockClear();
-    vi.mocked(scratchpadPromoteSession).mockClear();
+    vi.mocked(loadHistory).mockReset();
+    vi.mocked(loadHistory).mockResolvedValue(EMPTY_PAGE);
   });
 
   afterEach(() => {
@@ -209,7 +222,7 @@ describe("useScratchpad", () => {
     });
   });
 
-  it("clears loadingHistory in a finally, so a rejected history read leaves the pane un-spinning", async () => {
+  it("clears loadingHistoryFor in a finally, so a rejected history read leaves the pane un-spinning", async () => {
     const info = makeSession("sp-brick", "/space-a");
     mockEnsure.mockResolvedValue(info);
     let rejectRead!: (e: unknown) => void;
@@ -223,14 +236,14 @@ describe("useScratchpad", () => {
     // Arm the re-attach, then hold the read open and observe the flag WINDOW.
     const reattach = useScratchpad.getState().ensureSession("/space-a");
     await waitFor(() => {
-      expect(useScratchpad.getState().loadingHistory).toBe(true);
+      expect(useScratchpad.getState().loadingHistoryFor).toBe("sp-brick");
     });
 
     rejectRead(new Error("db is on fire"));
     await reattach;
     // THE ACTUAL BUG THIS PREVENTS: a setter that is never cleared ships the pane
     // spinning forever, so a rejected read renders a spinner instead of a transcript.
-    expect(useScratchpad.getState().loadingHistory).toBe(false);
+    expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
   });
 
   it("calls the wire verb scratchpadEnsureSession — a re-attach cannot start a second session", async () => {
@@ -244,6 +257,89 @@ describe("useScratchpad", () => {
     // the failure mode that keeps `pnpm build` green while the feature is dead.
     expect(mockEnsure).toHaveBeenCalledTimes(1);
     expect(mockEnsure).toHaveBeenCalledWith("/space-a");
+  });
+
+  // ── THE PER-SESSION LOADING FLAG. The app-wide `loadingHistory` boolean this
+  // replaces was documented as "the same flag" on the argument that the
+  // Scratchpad has at most ONE live session per Space — true of
+  // `sessionsBySpace`, but `MessageList`'s `isLoadingHistory` branch is GLOBAL:
+  // it suppresses `EmptyStateFilm` for whichever transcript is rendered, so a
+  // Scratchpad read in flight stole the empty-state film of whatever CODING
+  // session the user had open. These three pin the keying. ────────────────────
+
+  it("keys the history read on the session, so a second session's read does not clear the first's flag", async () => {
+    const infoA = makeSession("sp-flag-a", "/space-a");
+    const infoB = makeSession("sp-flag-b", "/space-b");
+    mockEnsure.mockImplementation((spacePath: string) =>
+      Promise.resolve(spacePath === "/space-a" ? infoA : infoB),
+    );
+    vi.mocked(loadHistory).mockResolvedValue(EMPTY_PAGE);
+    // The hold is a SEAM on the read rather than a deferred `loadHistory`, because
+    // a cold start reads too: a `mockReturnValueOnce` armed before the first
+    // `ensureSession` is consumed by THAT read, so by the time the re-attach reads
+    // nothing is held and the window this case is about has already closed.
+    let releaseA!: () => void;
+    const heldA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+
+    // Re-attach A (the session is already live, so this is the early-return arm)
+    // with its read parked.
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": infoA } });
+    const heldRead = useScratchpad
+      .getState()
+      .loadResumedHistory("sp-flag-a", { held: heldA });
+    await waitFor(() => {
+      expect(useScratchpad.getState().loadingHistoryFor).toBe("sp-flag-a");
+    });
+
+    // A DIFFERENT session's read starts AND finishes while A's is still open.
+    const secondRead = useScratchpad.getState().loadResumedHistory("sp-flag-b");
+    await secondRead;
+
+    // THE BUG: an app-wide boolean was flipped back to `false` by B's `finally`,
+    // un-spinning a read that was still open — and the flag then named nobody while
+    // A's read was still running.
+    expect(useScratchpad.getState().loadingHistoryFor).toBe("sp-flag-a");
+
+    releaseA();
+    await heldRead;
+    expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
+  });
+
+  it("does not let a read for one session clear the flag another session's in-flight read owns", async () => {
+    const info = makeSession("sp-flag-c", "/space-c");
+    mockEnsure.mockResolvedValue(info);
+    vi.mocked(loadHistory).mockResolvedValue(EMPTY_PAGE);
+
+    // No live session yet, so arm one directly — this case is about the FLAG's
+    // keying, not about how the session got there.
+    useScratchpad.setState({
+      sessionsBySpace: { "/space-c": info },
+    });
+
+    // Hold C's read open through the same seam — without it the read settles inside
+    // the same microtask drain and there is no window to assert on.
+    let releaseC!: () => void;
+    const heldC = new Promise<void>((resolve) => {
+      releaseC = resolve;
+    });
+    const heldRead = useScratchpad
+      .getState()
+      .loadResumedHistory("sp-flag-c", { held: heldC });
+    await waitFor(() => {
+      expect(useScratchpad.getState().loadingHistoryFor).toBe("sp-flag-c");
+    });
+
+    // Now a read for a DIFFERENT session starts AND finishes. Its `finally` must
+    // not clear the flag: it is not the session the flag names.
+    const other = await useScratchpad.getState().loadResumedHistory("sp-other");
+    expect(other).toEqual([]);
+    expect(useScratchpad.getState().loadingHistoryFor).toBe("sp-flag-c");
+
+    releaseC();
+    await heldRead;
+    expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
   });
 
   it("drops a Space's resumedHistory on clearSpace, so a destroyed transcript cannot come back", async () => {
@@ -266,7 +362,7 @@ describe("useScratchpad", () => {
     // coincidence" is not correct, and a later id reuse would resurrect a
     // destroyed transcript.
     expect(useScratchpad.getState().resumedHistory["sp-clear"]).toBeUndefined();
-    expect(useScratchpad.getState().loadingHistory).toBe(false);
+    expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
   });
 
   it("drops a Space's resumedHistory on promoteSpace, same rule as Clear", async () => {
@@ -287,6 +383,6 @@ describe("useScratchpad", () => {
     // Promoted into the SESSION LIST, the transcript now lives in `useSessions`
     // and is read from there — the scratchpad-side copy must not linger.
     expect(useScratchpad.getState().resumedHistory["sp-promote"]).toBeUndefined();
-    expect(useScratchpad.getState().loadingHistory).toBe(false);
+    expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
   });
 });
