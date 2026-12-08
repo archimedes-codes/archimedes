@@ -321,30 +321,42 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
     ).toHaveLength(3);
   });
 
-  it("two thought rows sharing one messageId each stay their own row (the `#N` key-dedupe path)", () => {
-    // WHY THIS TEST EXISTS. `unitKeys` (`src/lib/transcript/unitKeys.ts`)
-    // derives a unit's React key from its FIRST message and suffixes a repeat
-    // with `#1`, `#2`, … — a path that only became LIVE on this surface with
-    // the flat path. A thought's base key is `thought:${messageId}`, and a
-    // thought with no `messageId` on the wire hydrates as `"default"`, so a
-    // run of such thoughts yields the SAME base key once per message; before
-    // this branch that run was ONE `tool-group` unit (one key, no collision)
-    // and now it is N `single` units (N colliding keys). Today the dedupe
-    // handles it, and what would break is a future `unitKeys` regression:
-    // two rows handed one React key, i.e. rows that get reused across the
-    // two slots instead of remounted — with the collapsed `Thought` trigger
-    // state following whichever row React decides to keep.
+  it("two same-messageId thought chunks split by a tool call stay two separate rows", () => {
+    // WHY THIS TEST EXISTS, AND WHAT IT DOES *NOT* COVER. The reducer, not the
+    // renderer, is the subject. Both thought chunks below carry
+    // `messageId: "th1"` on purpose; the question is whether they arrive as
+    // ONE message or TWO. They must arrive as two: `appendToMessage`
+    // (`src/lib/transcript/reducer.ts`) scans back over the message tail and
+    // stops at the first AGENT row it meets, so the intervening `tc2` tool row
+    // ends the scan and the second chunk cannot merge into the first thought.
+    // Before this branch that run was one `tool-group` unit and the pair was
+    // invisible in the DOM either way, so the split only became observable
+    // once the flat path started emitting one row per work message.
     //
-    // WHAT THE ROW COUNT ACTUALLY PROVES, and why it is not a number pulled
-    // out of the air: FOUR frames were sent (a `tc1` tool call, TWO thought
-    // chunks, a `tc2` tool call), so if the reducer had welded the two chunks
-    // into ONE message there would be THREE rows and this assertion would
-    // fail. Reaching four therefore proves BOTH halves — the flat path emits
-    // one row per work message, AND two same-`messageId` thoughts stay two
-    // MESSAGES — and four rows carrying only three distinct keys means the
-    // dedupe suffix ran. Two frames sharing one `toolCallId` would NOT have
-    // survived: the reducer keys a tool call by `id` (see the `tc1`/`tc2`
-    // note above), so `tc1`/`tc2` stay distinct for the same reason.
+    // WHAT THE ASSERTIONS PROVE, and why the counts are not pulled out of the
+    // air: FOUR frames were sent (a `tc1` tool call, TWO thought chunks, a
+    // `tc2` tool call), so if the reducer had welded the two chunks into ONE
+    // message there would be THREE rows and the row-count assertion below
+    // would fail. Reaching four therefore proves BOTH halves — the flat path
+    // emits one row per work message, AND two same-`messageId` thoughts are
+    // not merged into one message. Two frames sharing one `toolCallId` would
+    // NOT have survived either way: the reducer keys a tool call by `id` (see
+    // the `tc1`/`tc2` note above), so `tc1`/`tc2` stay distinct for the same
+    // reason.
+    //
+    // WHAT IT DELIBERATELY DOES NOT PROVE — and why the title used to claim
+    // otherwise. Two rows handed one React key would produce the SAME two rows
+    // and the SAME two `Thought` triggers, because neither assertion can see a
+    // key: a duplicate-key collision is a `console.error` from React, and this
+    // repo has no fail-on-console policy (`grep -rn
+    // 'throwOnConsoleError\|onConsoleLog\|onConsoleError' vite.config.ts
+    // src/test/setup.tsx package.json` finds nothing), so the warning does not
+    // redden the suite. Measured, not assumed: stubbing `unitKeys`' suffix
+    // branch to `return baseKey` reddens `src/lib/transcript/unitKeys.test.ts`
+    // and leaves this file green at 12/12. So a dedupe REGRESSION WOULD PASS
+    // HERE. The pure suffixing function is covered directly by
+    // `src/lib/transcript/unitKeys.test.ts`, which is where a change to it
+    // belongs; this test is the reducer half and is titled to that.
     //
     // See the test above for why the entry is seeded COMPLETED: a RUNNING
     // entry makes the TRAILING thought streaming, and its trigger reads
