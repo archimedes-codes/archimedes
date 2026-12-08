@@ -1,7 +1,66 @@
 ---
 status: live
-last-verified: 2026-12-07
+last-verified: 2026-12-08
 verified-by: >-
+  2026-12-08: the new § The collapsed header's aggregate, the new § Known gaps, and the THREE
+  corrections inside § Presentation and § Side pane todo boards, all measured on this tree at implement
+  time. NO COMMIT HASH IS CITED (ADR 0125 §1 — a branch-local hash is never the citation, and this
+  branch squash-merges), so the anchor is FILES AND SYMBOLS: `src/components/SubagentDelegatingCard.tsx`
+  (`headerSummary`, `summaryKey`, the two per-key selectors, `const [open, setOpen] = useState(false)`,
+  the `getActivityDisplay(…, sessionMessages, now)` call inside `SubagentRow`),
+  `src/components/ToolCallCardHeader.tsx` (the optional `summaryOverride` prop and the summary `<span>`
+  it threads into), `src/lib/toolHeaderSummary.ts` (`summarizeToolCallHeader`'s `case "subagent"`),
+  `src/lib/subagentActivity.ts` (`currentToolTitle`, `inFlightToolRow`, `isOpenToolCall`),
+  `src/lib/toolOutput.ts` (`formatDuration` — read, and the `Nh` claim in its doc comment is recorded as
+  a gap rather than fixed here), `src/store/interactive.ts` (the three todos writers),
+  `src/hooks/useChecklists.ts` (`checklistsOf`, `useChecklists`), and
+  `src/components/SubagentDelegatingCard.headerSummary.test.tsx`. COMMANDS RUN, output as written:
+  `grep -rn "todoBoardsOf\|useTodoBoards" src/ | wc -l` gives **0** — the two symbols this file named
+  for the child-board join exist NOWHERE in `src/`, and `grep -rn "export function checklistsOf\|export
+  function useChecklists" src/hooks/useChecklists.ts` gives the two real ones; the doc's "open by
+  default" claim was falsified by `useState(false)` in the card and by `SubagentDelegatingCard.test.tsx`'s
+  own `expandCard()` helper, whose comment already said the card defaults to collapsed; and the
+  "resolves only from each card's own `rawOutput.details`" claim was falsified by reading
+  `SubagentRow`'s `getActivityDisplay` call, whose second argument is the per-child transcript
+  (`useSessions((s) => s.messages[row.sessionId])`), not a `details` projection. RUN GREEN in the same
+  sitting: `npx vitest run src/components/SubagentDelegatingCard.headerSummary.test.tsx` (**10 passed**),
+  `src/components/SubagentDelegatingCard.test.tsx` (**32 passed**, at 8 consecutive runs),
+  `src/components/MessageBubble.test.tsx`
+  (**35 passed**, with ZERO edits — the aggregate legitimately appears at its seeded-child site and
+  stays green), `src/lib/themeTokens.test.ts` (**127 passed**, the `toBe(19)` muted-utility total
+  unchanged because the aggregate renders through the header's EXISTING span),
+  `src/components/ToolCallCard.test.tsx` (**60**), `src/components/lib/transcriptRow.test.tsx`
+  (**12**), `src/lib/toolDetailsRegistry.test.ts` (**39**); plus `npx tsc --noEmit`, `pnpm build` and
+  `bash scripts/check-file-size.sh` (exit 0, `SubagentDelegatingCard.test.tsx` still at **950** code
+  lines against the 1,000-line test gate — the reason the new tests are a dotted sibling file rather
+  than additions to it). The full `pnpm test` was NOT run here; the orchestrator owns that gate.
+  THE THREE TRANSCRIPT FIGURES quoted in the aggregate's gate comment (mean 179 frames, p90 338, max
+  1,009) and the `0 of 2,087` persisted-frame figure behind "one child per call" are CARRIED from
+  `docs/research/subagent-delegating-header-summary-text.md`, which measured them; they are not
+  re-measured by this stamp. Every other stamp below is RE-READ and NOT re-measured.
+
+  AND THE PART OF THIS CHANGE THAT IS NOT IN THE PLAN, recorded because a future reader cannot
+  reconstruct it from the diff: `SubagentDelegatingCard.test.tsx` was FLAKY once the aggregate landed —
+  the same file alternating between 32 passed and 1-3 failures across consecutive runs, while the same
+  tree at HEAD was 6/6 green. The cause is NOT a leak and isolation does not fix it; it is RTL's TEXT
+  MATCHING RULE. `getNodeText` (in `@testing-library/dom`) builds a node's text from its TEXT-NODE
+  CHILDREN ONLY, so a node matches when those concatenate to the needle — and segment 1 of the new
+  aggregate IS the agent name, so the header's summary span matches `getByText("reviewer")` /
+  `("coder")` / `("subagent")` / `("reviewr")` whenever the elapsed arm is ABSENT from that render and
+  does not when it is present. THAT is the alternation: the clock arm's presence depends on how far
+  the 1 s tick has come since `addSession` stamped `startedAt`. Measured with a two-node probe rather
+  than assumed: the summary span matched and the `<button>` did not (its text lives in element
+  children), so a `selector` scope cannot rescue it either. Changed in consequence: THREE name pins
+  became PRESENCE assertions (`getAllByText(...).length` `toBeGreaterThan(0)` — never an exact count,
+  because the segment count varies), and the collapsed-by-default pin's "the body is not mounted"
+  half now names the DIRECTORY ROW's own class (`span.text-foreground`) instead of the bare name,
+  because the header's summary span legitimately reads exactly `"reviewer"` for a child with no board
+  and no transcript. Two hygiene fixes ride along and are explicitly NOT that fix: the file's root
+  `beforeEach` now calls `resetStores()` (`src/test/resetStores.ts`) instead of a hand-written
+  `dismiss`-every-entry loop — the loop reset `useSubagents.entries` only, so `useSessions.messages`
+  and `useInteractive.todos` leaked between tests, which the aggregate's two new reads would
+  otherwise have turned into a `Todo: n/m` segment in a LATER test's header — and the file now calls
+  `cleanup()` in an `afterEach` (~55 sibling test files do the same).
   2026-12-07: the new § Presentation paragraph and the two corrected bullets in the sibling
   `tool-card-zcode-style.md` (the second file carries NO front matter and so makes no claim of its
   own) — measured on this tree, in the worktree
@@ -505,7 +564,8 @@ never runs on a human wait (ADR 0055).
 
 Subagents live under the "Delegating" tool card in the main chat view
 (`SubagentDelegatingCard` — one row per subagent: status icon + agent name +
-task + a live one-line activity preview; open by default); clicking a row
+task + a live one-line activity preview; COLLAPSED by default, `useState(false)`
+— this used to say "open by default" and was wrong); clicking a row
 opens a dedicated right-side transcript SHEET (`SubagentDetailHost`). The
 sidebar Subagents panel is removed (`SidePane` is a todo-board surface: it holds
 no auto-open rule at all any more — ADR 0094 deleted it with the pane's
@@ -518,7 +578,77 @@ section gone with it (data-gated) and the session title still there — and no
 toggle collapses it, because no toggle exists. Grouping is session-level: every
 `SubagentDelegatingCard` in a session lists all of that session's subagent
 rows (the `subagent-session-started` payload carries no `toolCallId`), while
-the activity preview resolves only from each card's own `rawOutput.details`.
+the activity preview resolves from each row's OWN child transcript —
+`getActivityDisplay(…, sessionMessages, now)` in `SubagentRow`, where
+`sessionMessages` is `useSessions((s) => s.messages[row.sessionId])`. The
+`rawOutput.details` projection (`extractTargetInfo`) feeds the row's DESCRIPTOR
+(fields, model, status) and nothing else; this sentence used to claim the
+preview came from there, which is false for the tool name, the thought text and
+the final message alike.
+
+### The collapsed header's aggregate
+
+A collapsed card is ONE row: the tool verb, then a caller-computed aggregate in
+`ToolCallCardHeader`'s summary slot —
+
+```
+Delegating researcher · 5m34s · Todo: 3/5 · bash
+```
+
+— `·`-separated, each segment after the verb omitted when its data is absent,
+and NO task prose at any length. The verb is the row's own `<span>` and is never
+part of the string.
+
+WHERE IT IS BUILT — `SubagentDelegatingCard`'s render body, at card level, not
+inside the header:
+
+- `headerSummary` is the string. It reads `rows[0]` (one child per call: `tasks[]`
+  is not in the `subagent` schema and unknown params are rejected before
+  dispatch), joins `agentName` (never omitted — it defaults to the literal
+  `"subagent"`), `formatDuration(durationMs)`, `Todo: n/m` and
+  `currentToolTitle(childMessages)`. The clock reads the same five inputs
+  `SubagentRow`'s does (`status`, `storeEntry`, `progress`, `result`, and the
+  card's `now`), so it needs no subscription of its own.
+- The two NEW reads are per-key selectors keyed on `rows[0].sessionId`:
+  `useInteractive((s) => s.todos[summaryKey])` and
+  `useSessions((s) => s.messages[summaryKey])`. Both are conditionals returning
+  the store's OWN value or `undefined` — the shape `SessionCostLine.tsx` and
+  `useSessionStatus.ts` use — never `?? []` and never a fresh object inside the
+  selector (`src/lib/sessionLookup.ts` records what that does: it HANGS rather
+  than fails). All three todos writers in `src/store/interactive.ts`
+  (`applyTodoUpdate`, `applyTodoClear`, `applyReadyMarks`) spread-and-replace, so
+  a sibling card's selector bails on `Object.is`.
+- The transcript read is GATED on **running AND has a non-empty board** — the
+  only case where a tool name can exist, and the only one worth a scan over a
+  transcript averaging 179 frames (p90 338, max 1,009). A completed child's open
+  tool row is an ORPHAN, not what it is doing.
+- `currentToolTitle` (`src/lib/subagentActivity.ts`) returns the tool's NAME and
+  nothing else, deliberately: see **Known gaps** below for why the per-tool clock
+  is not safe in a collapsed row.
+
+HOW IT REACHES THE ROW — `summaryOverride?: string`, an OPTIONAL prop on
+`ToolCallCardHeader`, threaded into `summarizeToolCallHeader(title, rawInput,
+rawOutput, summaryOverride)`'s `case "subagent"`
+(`src/lib/toolHeaderSummary.ts`). The override WINS when present and the
+task-prose cut (`summarizeToolCall`) stays the fallback, so a frame with no
+resolved child renders exactly what it did before. It renders through the
+header's EXISTING summary `<span>` and adds no element and no new
+`text-foreground-subtle*` utility, because `src/lib/themeTokens.test.ts` counts
+the three row files' de-emphasis utilities as a TOTAL of exactly 19 — so every
+separator glyph lives inside the string, never in markup.
+
+WHAT IT COSTS — the card subscribes to `useSubagents.entries` and
+`useModelCatalog.models` and ticks a clock while any child runs, so a collapsed
+card was never "subscribing to nothing at all"; it now adds the two gated
+per-key reads above. `SubagentRow` mounts only while the card is open, so its
+transcript and cost subscriptions are an EXPANDED-card cost.
+
+WHAT IS PINNED — `SubagentDelegatingCard.headerSummary.test.tsx` (the aggregate,
+the gate, the bare-verb fallback, the `subagent` default, no task prose, and the
+row staying a single inert `<button>`; every test in that file renders WITHOUT
+clicking `tool-call-toggle`, because the collapsed state IS the feature). The
+expanded body's lines are asserted by the unedited `SubagentRow` tests in
+`SubagentDelegatingCard.test.tsx`.
 
 The SHEET's body shows **one row per tool-call step**: `SubagentTranscript`
 calls `groupConsecutiveFileWrites` with its `flat` second argument, so no run is
@@ -566,7 +696,9 @@ id, never under the frame's `source` label (which is the constant `"native"`
 for a main session and a child alike —
 `docs/decisions/0041-todo-boards-are-keyed-by-session-not-by-source.md`). A
 child's board is therefore found by joining `useSubagents` on
-`parentSessionId` (`todoBoardsOf` / `useTodoBoards`), and the pane renders the
+`parentSessionId` (`checklistsOf` / `useChecklists`, in
+`src/hooks/useChecklists.ts` — this paragraph used to name `todoBoardsOf` /
+`useTodoBoards`, which exist nowhere in `src/`), and the pane renders the
 active Session's board FIRST, then one labelled block per child:
 
 - **The parent yields to its children** (`CONTEXT.md`: **Current todo** /
@@ -769,6 +901,38 @@ named):
   (`AskQuestionCard` keeps drafts in component state). The price of one site
   per gate.
 
+## Known gaps
+
+Two facts about the collapsed header's aggregate that are recorded here rather
+than fixed, with the reason each is NOT fixed on this surface:
+
+- **`formatDuration` never emits hours, so the header's clock segment is
+  UNBOUNDED.** `formatDuration` (`src/lib/toolOutput.ts`) answers `<0.1s`, `Ns`,
+  then `Nm{Ns}` and STOPS — a child that runs 3,724 s reads `62m4s` and one that
+  runs ten hours reads `600m0s`. Its own doc comment claims "`<60s` → `Ns`,
+  `<60m` → `Nm`, else `Nh`", and the `Nh` arm is not in the code. The card
+  recomputes the segment every second, so it is the one segment that grows while
+  you watch it. Accepted for the collapsed header because the slot is
+  `min-w-0 truncate` (an over-long aggregate degrades by ellipsis, never by
+  layout) and the agent name is the FIRST segment, so it is what survives a long
+  tail. Adding an hours arm to the shared helper would repaint EVERY consumer of
+  it — the expanded activity line, the row's metadata strip, the sheet — which is
+  a wider blast radius than one card owns. If a report ever shows the tail
+  actually hurting, the header-local fix is to render `≥3600s` as
+  `${Math.floor(h)}h${m}m` inside `SubagentDelegatingCard`'s `headerSummary`
+  alone; do NOT touch the shared helper for it, and fix the doc comment either
+  way.
+- **A stranded per-tool clock is unfixable frontend-side.** `currentToolTitle`
+  returns a tool NAME precisely because the per-tool CLOCK `getActivityDisplay`'s
+  in-flight arm also computes cannot be trusted in a collapsed row: an orphaned
+  tool row (the settle frame never arrived) strands it, and the transcript alone
+  cannot tell an orphan from a genuine mid-batch wait — expanded, a frozen clock
+  is detectable because it sits beside a climbing tool count and cost; collapsed,
+  it is indistinguishable from a long-running tool. The durable fix is
+  ENGINE-SIDE: settle the tool row when an attempt is abandoned. No frontend
+  change can make the name-only read more informative than the data allows, and
+  the CHILD's own elapsed time (segment 2) is the clock that is always safe.
+
 ## Follow-ups
 
 - **`source` is one value on today's transport: two `AskQuestionCard` branches
@@ -812,7 +976,7 @@ named):
   Rendering followed, so the half this entry left as
   remaining work is closed: a child's board lands in the CHILD's own slice
   while `TodoBoardPanel` draws only the session it is handed, and the pane's
-  child blocks come from `useTodoBoards` (see **Side pane todo boards**
+  child blocks come from `useChecklists` (see **Side pane todo boards**
   above).
   The label branch is now RESOLVED (Task A4): the card's "who is asking"
   label no longer reads `source` at all — it resolves the child's

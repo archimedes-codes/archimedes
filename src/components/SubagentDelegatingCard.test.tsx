@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import { useSubagents } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
@@ -8,6 +8,7 @@ import { useInteractive } from "../store/interactive";
 import { useModelCatalog } from "../store/modelCatalog";
 import type { SubagentEntry } from "../store/subagents";
 import { unmatchedAgentTooltip } from "../lib/subagentActivity";
+import { resetStores } from "../test/resetStores";
 import {
   absoluteTimeFromInstant,
   relativeTimeFromInstant,
@@ -44,12 +45,37 @@ function expandCard() {
 }
 
 beforeEach(() => {
-  for (const id of Object.keys(useSubagents.getState().entries)) {
-    useSubagents.getState().dismiss(id);
-  }
+  // THE FILE ISOLATION SEAM, and it is `resetStores()` (`src/test/resetStores.ts`)
+  // rather than this block's hand-written `dismiss`-every-entry loop. The loop
+  // reset `useSubagents.entries` and NOTHING else, and `zustand`'s `setState`
+  // shallow-merges — so `useSessions.messages` (seeded twice below, for the
+  // EXPANDED activity line) and `useInteractive.todos` survived from test to test.
+  // That was invisible while the card was collapsed and read nothing; the header's
+  // aggregate reads both, so a leaked board or transcript became a `Todo: n/m`
+  // segment or a tool name in a LATER test's header. `resetStores()` passes
+  // `replace = true` per store, so no key is left standing.
+  //
+  // `useModelCatalog` stays reset HERE and is deliberately outside the seam (its
+  // own doc comment explains why: a lazily-loaded cache whose `loadModels()`
+  // early-returns once `loadedOk` is set). Verified rather than assumed that the
+  // seam does not disturb the tests that depend on a RE-DELIVERED frame keeping
+  // the original `startedAt`: no test in this file seeds `startedAt` (`addSession`
+  // stamps it), so that branch is unreachable from a reset store.
+  resetStores();
   useSubagentSelection.getState().select(null);
-  useInteractive.setState({ cost: {} });
   useModelCatalog.setState({ models: [], loadStarted: false, loadedOk: false });
+});
+
+// THE DOM IS CLEANED EXPLICITLY: this file renders 33 times and RTL 16's automatic
+// cleanup only self-registers when a GLOBAL `afterEach` exists at import time. A
+// tree left up is invisible to a pin that asks for "at least one" match and is
+// exactly the kind of accident that turns a later test red for a reason its own
+// fixture cannot explain, so the file cleans up after every test the way ~55
+// sibling test files do. This is hygiene, NOT the fix for the collapsed-header
+// pins — those are the three `getAllByText` presence assertions below, whose
+// subject (the child's NAME) the header's aggregate now legitimately duplicates.
+afterEach(() => {
+  cleanup();
 });
 
 describe("SubagentDelegatingCard (the subagent tool card with the nested list)", () => {
@@ -223,8 +249,12 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    // Only Task 3 from this tool call must be displayed (header + nested row)
-    expect(screen.getAllByText("Task 3: ClaimHeaderAutoDao registration")).toHaveLength(2);
+    // Only Task 3 from this tool call must be displayed, and ONCE: the collapsed
+    // header no longer echoes the task prompt — its summary is the child's
+    // aggregate (`coder · <clock>`, pinned in
+    // `SubagentDelegatingCard.headerSummary.test.tsx`) — so the directory row is
+    // the only node carrying the task text.
+    expect(screen.getAllByText("Task 3: ClaimHeaderAutoDao registration")).toHaveLength(1);
     expect(screen.queryByText("Task 1: UserPartyRestrictionDao fix")).toBeNull();
     expect(screen.queryByText("Task 2: SqlLikeEscaper utility")).toBeNull();
   });
@@ -671,7 +701,13 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
     expandCard();
-    expect(screen.getByText("coder")).toBeTruthy();
+    // `getAllByText`, for the reason written out at the `subagent` default pin:
+    // the collapsed header prints the child's name as segment 1 of its aggregate,
+    // so the directory row's name span and the header's summary span can BOTH
+    // resolve this needle, and how many do depends on whether the elapsed arm is
+    // present in that render. The subject of the test — the row is there, before
+    // and after the close frame — is unchanged.
+    expect(screen.getAllByText("coder").length).toBeGreaterThan(0);
 
     act(() => {
       useSubagents.getState().markClosed("sub-live", "completed");
@@ -710,8 +746,21 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    expect(screen.getByText("subagent")).toBeTruthy();
-    expect(screen.getAllByText("Task 5: UserDao case normalization")).toHaveLength(2);
+    // THE ONE PIN THIS CHANGE MOVES, and it is not a count pin — it is a
+    // single-node `getByText` whose needle is the SAME string as segment 1 of the
+    // new aggregate. RTL matches a node whose DIRECT text children concatenate to
+    // the needle (`getNodeText` takes text-node children only), and for a child
+    // with a fresh clock the header's summary span reads exactly
+    // `"subagent · <0.1s>"` — so whether this needle resolves to ONE node (the
+    // directory row) or TWO (that row plus the header's summary) depends on the
+    // elapsed arm being present in that render. Measured: ONE before the aggregate
+    // existed, TWO after it, and the flip is what made this test flaky rather than
+    // simply red. The subject of the test — the literal default, never a blank
+    // segment — is unchanged; what changed is that the name now has two honest
+    // homes. Pinned from the header's side in
+    // `SubagentDelegatingCard.headerSummary.test.tsx`.
+    expect(screen.getAllByText("subagent").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Task 5: UserDao case normalization")).toHaveLength(1);
   });
 
   it("reads live tool activity directly from subagent's session transcript in useSessions", () => {
@@ -967,7 +1016,19 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
       unmatchedAgentTooltip("reviewr"),
     );
     // ADDITIVE: the name is never replaced by the marker.
-    expect(screen.getByText("reviewr")).toBeTruthy();
+    //
+    // `getAllByText` — a PRESENCE assertion, deliberately not a count. The
+    // COLLAPSED HEADER now prints the child's name as segment 1 of its aggregate,
+    // and RTL matches a node whose DIRECT text children concatenate to the needle
+    // (`getNodeText` takes text-node children only), so the directory row's name
+    // span and the header's summary span can BOTH resolve this needle. HOW MANY do
+    // is not stable — the aggregate's segment count depends on the clock and board
+    // arms — so a number here would pin the fixture's timing, which is exactly the
+    // flake this comment exists to explain. It was a single-node pin before the
+    // aggregate existed, when the directory row was the only node carrying the bare
+    // name. The assertion this test OWNS — the caption, and that the name is never
+    // REPLACED by it — is unchanged.
+    expect(screen.getAllByText("reviewr").length).toBeGreaterThan(0);
     // Click-to-open survives — the caption sits INSIDE the `<Button>`, and the
     // explicit `aria-label` wins the accname computation, so the accessible
     // name is unchanged.
@@ -1153,15 +1214,25 @@ describe("SubagentDelegatingCard (the collapsed-by-default contract)", () => {
       />,
     );
 
-    // Collapsed: neither the directory row nor the empty state is mounted.
-    expect(screen.queryByText("reviewer")).toBeNull();
+    // Collapsed: the BODY's two markers are absent — the directory row and the
+    // empty state. This is NOT "the header says nothing": the collapsed header now
+    // carries the child's aggregate, and for a child with no board and no
+    // transcript its first segment IS the agent name, so the header's summary span
+    // reads exactly `"reviewer"` (the elapsed arm is present or not depending on
+    // how far the 1 s clock has come since `addSession` stamped it — which is why
+    // the needle below is the DIRECTORY ROW's own class, not the bare name).
+    // Pinned from the header's side, and the whole-string/`getNodeText` reason
+    // written out, in `SubagentDelegatingCard.headerSummary.test.tsx`.
+    expect(
+      screen.queryByText("reviewer", { selector: "span.text-foreground" }),
+    ).toBeNull();
     expect(screen.queryByText("No subagents yet.")).toBeNull();
 
     expandCard();
 
-    expect(screen.getByText("reviewer")).toBeTruthy();
-    // The task text appears twice once open — the header's one-line summary and
-    // the directory row — so assert on the COUNT rather than a single node.
-    expect(screen.getAllByText("review the diff")).toHaveLength(2);
+    expect(
+      screen.getByText("reviewer", { selector: "span.text-foreground" }),
+    ).toBeTruthy();
+    expect(screen.getAllByText("review the diff")).toHaveLength(1);
   });
 });

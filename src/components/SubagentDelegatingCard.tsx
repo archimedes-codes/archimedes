@@ -14,6 +14,7 @@ import {
   getModelContextWindow,
 } from "../lib/toolOutput";
 import {
+  currentToolTitle,
   estimateTokensFromMessages,
   extractFinalOutputText,
   extractTargetInfo,
@@ -72,8 +73,18 @@ function firstLinePreview(markdown: string): string {
  *
  * Subscribes ONLY to its own child `sessionId`'s messages and cost (never to
  * the whole `useSessions((s) => s.messages)` map), so parent-session token
- * streaming does not re-render subagent rows, and collapsed cards subscribe to
- * nothing at all.
+ * streaming does not re-render subagent rows — the same per-key discipline the
+ * collapsed header's two reads follow (see `SubagentDelegatingCard`'s
+ * `headerSummary`).
+ *
+ * This row only MOUNTS while the card is open, so the subscription it carries is
+ * an EXPANDED-card cost. The collapsed card subscribes to MORE than nothing:
+ * the card level reads `useSubagents.entries` and `useModelCatalog.models`
+ * (and ticks a clock while any child runs), and the header's aggregate adds two
+ * per-key reads of its own — `useInteractive.todos[sessionId]` and
+ * `useSessions.messages[sessionId]` — gated on the child being RUNNING AND
+ * having a non-empty board. That is the whole truth about "collapsed is free":
+ * it is two narrow, gated reads, not zero.
  */
 function SubagentRow({
   row,
@@ -550,6 +561,94 @@ export default function SubagentDelegatingCard({
     return () => clearInterval(interval);
   }, [hasRunning]);
 
+  // ── THE COLLAPSED HEADER'S AGGREGATE ───────────────────────────────────────
+  // `agentName · 5m34s · Todo: 3/5 · bash`, built HERE (card level) and threaded
+  // into `ToolCallCardHeader` through its `summaryOverride` prop. Three shapes
+  // were considered and rejected, so they are named rather than re-argued: a
+  // STORE READ INSIDE `ToolCallCardHeader` (three call sites render it, and
+  // `themeTokens.test.ts` pins the three row files' muted-utility TOTAL at 19,
+  // which a new element there reddens); `headerChips` (it would collide with the
+  // `div.font-mono.text-ui-xs` metadata line `SubagentDelegatingCard.test.tsx`
+  // reads); and a child component lifting its string into card state via
+  // `useState` + `useEffect` (one extra render per child per frame, for nothing,
+  // now that `rows.length === 1` makes a card-level read sufficient).
+
+  // The ONE child this card's header summarises. `rows.length === 1` is the
+  // normal case and the only one the engine can produce (`tasks[]` is not in the
+  // schema and unknown params are rejected before dispatch — 0 of 2,087
+  // persisted frames carry a `tasks` key); any other length means no aggregate,
+  // so the header falls back to today's text rather than guessing which child to
+  // describe.
+  const summaryKey =
+    rows.length === 1 && rows[0].sessionId ? rows[0].sessionId : undefined;
+
+  // Per-key reads: a conditional keyed on an external variable returning the
+  // store's OWN value or `undefined`, the shape `SessionCostLine.tsx` and
+  // `useSessionStatus.ts` use. Never a fresh object and never `?? []` inside the
+  // selector — zustand re-runs a selector that yields a fresh value and
+  // re-renders forever (see `src/lib/sessionLookup.ts`). All three todos WRITERS
+  // in `src/store/interactive.ts` spread-and-replace — `applyTodoUpdate`,
+  // `applyTodoClear` and the `applyReadyMarks` close path — so a sibling card's
+  // selector bails on `Object.is`.
+  const board = useInteractive((s) => (summaryKey ? s.todos[summaryKey] : undefined));
+  const isRunningChild = rows.length === 1 && rows[0].status === "running";
+  // GATED: a completed child's tool name is meaningless and its clock has
+  // stopped, and a child with no board is not worth a scan over a transcript
+  // averaging 179 frames (p90 338, max 1,009 — measured). Both conditions are
+  // cheap to evaluate and the gate is what keeps the read off the 25% of
+  // children with no board. Cited precedent is `SessionCostLine.tsx`, NOT
+  // `SubagentDetailHost.tsx`'s `s.messages[sessionId]?.length ?? 0` — a selector
+  // yielding a freshly computed NUMBER is the shape the `sessionLookup.ts`
+  // warning is about, made safe only because a number compares by `Object.is`.
+  const childMessages = useSessions((s) =>
+    summaryKey && isRunningChild && board && board.length > 0
+      ? s.messages[summaryKey]
+      : undefined,
+  );
+
+  const headerSummary = (() => {
+    if (rows.length !== 1) return undefined;
+    const row = rows[0];
+    // Segment 1 is NEVER omitted (`agentName` already defaults to `"subagent"`),
+    // so the aggregate cannot start with a stray separator.
+    const parts: string[] = [row.agentName];
+    // The SAME five inputs `SubagentRow`'s clock reads — `status`, `storeEntry`,
+    // `progress`, `result` are fields on every `SubagentRowDescriptor` and `now`
+    // is this card's own state. No sixth input, so no new subscription.
+    const durationMs =
+      row.status === "running"
+        ? row.storeEntry?.startedAt
+          ? now - row.storeEntry.startedAt
+          : row.progress?.durationMs
+        : (row.result?.progressSummary?.durationMs ??
+          row.storeEntry?.metrics?.durationMs ??
+          (row.storeEntry?.endedAt && row.storeEntry?.startedAt
+            ? row.storeEntry.endedAt - row.storeEntry.startedAt
+            : undefined));
+    // UNBOUNDED on purpose: `formatDuration` never emits hours, so a 10-hour
+    // delegate reads `600m0s`. Accepted because the slot is `min-w-0 truncate`
+    // (an over-long aggregate degrades by ellipsis, never by layout) and because
+    // the agent name is segment 1, so it is what survives a long tail. Adding an
+    // hours arm to the shared helper would repaint every consumer of it (the
+    // expanded activity line, the metadata strip, the sheet) — a wider blast
+    // radius than this card owns.
+    if (durationMs !== undefined && durationMs > 0) {
+      parts.push(formatDuration(durationMs));
+    }
+    if (board && board.length > 0) {
+      const completed = board.filter((i) => i.status === "completed").length;
+      // `Todo: 0/5` is INFORMATION, not noise: it is what a stalled delegate
+      // looks like from outside.
+      parts.push(`Todo: ${completed}/${board.length}`);
+    }
+    // The name and nothing else — `currentToolTitle` deliberately skips the
+    // per-tool clock, which an orphaned tool row strands and the transcript alone
+    // cannot distinguish from a genuine mid-batch wait.
+    const tool = currentToolTitle(childMessages);
+    if (tool) parts.push(tool);
+    return parts.join(" · ");
+  })();
+
   return (
     <div className="flex w-full flex-col">
       <ToolCallCardHeader
@@ -564,6 +663,7 @@ export default function SubagentDelegatingCard({
         range={undefined}
         isShell={false}
         command={undefined}
+        summaryOverride={headerSummary}
       />
       {open && rows.length > 0 && (
         <div className="mt-1.5 flex flex-col gap-2">

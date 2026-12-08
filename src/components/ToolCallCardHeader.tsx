@@ -136,6 +136,7 @@ export function ToolCallCardHeader({
   isShell,
   command,
   headerChips,
+  summaryOverride,
 }: {
   title: string;
   status: ToolCallUiStatus;
@@ -149,10 +150,25 @@ export function ToolCallCardHeader({
   isShell: boolean;
   command: string | undefined;
   headerChips?: ReactNode;
+  /**
+   * A summary the CALLER computed and this file cannot reach — the
+   * `SubagentDelegatingCard`'s aggregate (`agentName · elapsed · Todo: n/m ·
+   * tool`), built from a child session's transcript, todo board and clock.
+   * `undefined` for every other tool and for that card before it has a child, so
+   * `summarizeToolCallHeader`'s own `case "subagent"` stays the fallback.
+   *
+   * THREADS INTO ONE EXISTING SPAN. The aggregate renders through the summary
+   * `<span>` below and adds NO element and NO `text-foreground-subtle*` utility:
+   * `src/lib/themeTokens.test.ts` counts the three row files' de-emphasis
+   * utilities as a TOTAL of exactly 19 (this file is credited 6), so a 7th here
+   * reddens the gate. Any separator glyph therefore lives inside the STRING the
+   * caller builds, never in markup.
+   */
+  summaryOverride?: string;
 }) {
   const verb = toolVerb(title, status);
   const Icon = toolIcon(title);
-  const summary = summarizeToolCallHeader(title, rawInput, rawOutput);
+  const summary = summarizeToolCallHeader(title, rawInput, rawOutput, summaryOverride);
   const failure = status === "failed" ? failureText(rawOutput) : undefined;
   // Which Search engine answered (the trailing-metadata slot). `undefined` for
   // every other tool and for a result that carries no provider, so the badge
@@ -176,7 +192,9 @@ export function ToolCallCardHeader({
   return (
     // Stays a raw <button>, deliberately — Task C7's sweep stopped here.
     // `TRANSCRIPT_ROW` must render with NO `bg-*` token (ADR 0062's no-band rule,
-    // pinned by `src/components/lib/transcriptRow.test.tsx:102`), and
+    // pinned by the `has NO hover band and NO inset` case in
+    // `src/components/lib/transcriptRow.test.tsx`, whose `own.filter((c) => c.includes("bg-"))`
+    // assertion is the rule this file's raw `<button>` answers to), and
     // `buttonVariants`' BASE string carries `bg-clip-padding`. `bg-clip-*` is its
     // own tailwind-merge group, so no `variant` and no `className` override can
     // remove it — even `bg-clip-border` still contains `bg-` and still trips the
