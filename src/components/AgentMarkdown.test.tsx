@@ -631,11 +631,11 @@ describe("AgentMarkdown — a settled block is not re-parsed when the trailing b
 
   it("keeps the parse skipped across the STREAM's repeated re-renders", () => {
     // The shape the item is actually about. A reply grows in a few trailing
-    // characters per animation frame: block 0 is settled at mount and stays
-    // byte-identical for the whole stream, so every frame after the first owes
-    // it nothing. Asserting ONE such frame (the test above) cannot tell a memo
-    // from a lucky first render; asserting the ACCUMULATED total across five
-    // frames can — an unmemoised component reaches 15 here.
+    // characters per animation frame, and blocks 0 and 1 stay byte-identical for
+    // the whole stream, so every frame after the first owes them nothing.
+    // Asserting ONE such frame (the test above) cannot tell a memo from a lucky
+    // first render; asserting the ACCUMULATED total can — an unmemoised
+    // component reaches 15 here.
     //
     // This is also what pins the `remarkPlugins` prop to module scope, which is
     // the trap the whole fix turns on: the prop was a fresh `[remarkGfm]` array
@@ -652,19 +652,60 @@ describe("AgentMarkdown — a settled block is not re-parsed when the trailing b
     armCounting();
     const { rerender } = render(<AgentMarkdown text={frames[0]} />);
     markdownStub.mockClear();
-    for (const frame of frames) rerender(<AgentMarkdown text={frame} />);
+    // MEASURED, per frame — not read off the source. Each entry is the text the
+    // renderer was handed in THAT rerender, so the four calls below are four
+    // frames, each one re-parsing block 2 and nothing else. The accounting the
+    // assertion claims is the one this log shows, so the log stays in the file
+    // rather than in a scratch note. (`children` is the block string; the stub's
+    // other two props print as placeholders — `remarkPlugins` `[null]`,
+    // `components` `{}` — because the mock spreads over the real module, and
+    // neither is what this pins.)
+    const parsedPerFrame: string[] = [];
+    for (const frame of frames) {
+      rerender(<AgentMarkdown text={frame} />);
+      parsedPerFrame.push(
+        ...markdownStub.mock.calls
+          .slice(parsedPerFrame.length)
+          .map((call) => String(call[0].children)),
+      );
+    }
     disarmCounting();
 
     // The mount's three parses are cleared; what is left is the five frames.
-    // Settled blocks 0 and 1: never again — they are byte-identical every frame.
-    // The trailing block: four times, not five. Frames 1→2, 2→3 and 3→4 append
-    // inside block 2 with no blank line, so the block's TEXT changes while its
-    // INDEX does not — React keeps the same child and `Block` re-renders it.
-    // Frame 4→5 ends in a blank line, which `markdownBlocks` holds back, so the
-    // block strings are identical and even block 2 is skipped.
+    // Settled blocks 0 and 1: never again — `markdownBlocks` returns them
+    // byte-identical in all five frames, so `Block`'s memo skips them.
     //
-    // 4, against 15 unmemoised. The four that remain are the trailing block
-    // genuinely changing; the eleven that are gone are settled work.
+    // THE TRAILING BLOCK: four parses, not five, and not for the reason this
+    // comment used to give. It is NOT "frames 1→2, 2→3 and 3→4 append inside
+    // block 2, then frame 4→5 ends in a blank line which `markdownBlocks` holds
+    // back, so block 2 is skipped" — the five frames end in `three`, `three an`,
+    // `three and`, `three and s`, `three and st`: none of them ends in a blank
+    // line, and every one of the five changes block 2's text. The accounting that
+    // does produce 4: the FIRST rerender passes `frames[0]`, the text the
+    // component MOUNTED with, so all three block strings are identical to the
+    // mount's and the memo short-circuits — that frame costs 0 parses. The four
+    // frames after it each change block 2's text while its index does not, so
+    // React keeps the same child and `Block` re-renders it: 1 parse each, 4 in
+    // all. Nothing is held back; `markdownBlocks` has no trailing-blank hold-back
+    // to do here.
+    //
+    // The total is the same 4 either way, which is why the wrong story went
+    // unnoticed: it credited the appended frames with one parse too many and the
+    // held-back frame with one parse too few, and the two errors cancelled. The 11
+    // parses that are gone against the unmemoised 15 are settled work either way.
+    //
+    // `parsedPerFrame` is the log the paragraph above describes, asserted rather
+    // than left as a `console.info`: it pins WHICH block each parse re-ran, so the
+    // count alone cannot carry the claim. An extra rerender of unchanged text adds
+    // no parse (the memo skips it) yet shows up here as a fifth entry, and a
+    // re-parse of a settled block would show up as an extra entry naming `one` or
+    // `two` — neither of which the bare count can see.
+    expect(parsedPerFrame).toEqual([
+      "three an",
+      "three and",
+      "three and s",
+      "three and st",
+    ]);
     expect(markdownStub.mock.calls.length).toBe(4);
   });
 });

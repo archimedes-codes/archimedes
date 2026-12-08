@@ -611,11 +611,23 @@ describe("ChatStream — resend refuses a STORED session that cannot be resumed"
     expect(sendPromptMock).not.toHaveBeenCalled();
     expect(resumeSession).not.toHaveBeenCalled();
 
-    // The composer is released — the `finally` runs on this early return too.
-    await flush();
-    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    // Deliberately NO assertion here about the composer's state, even though this
+    // `return` does run the handler's `finally` (`setRewinding(false)`) too. The
+    // Send button is `disabled` for a non-resumable stored session WHETHER OR NOT
+    // that release ran, so it cannot tell a released composer from a leaked
+    // `rewinding` lock — and an assertion whose comment claims to observe the
+    // `finally` would be describing a mechanism it does not watch. Measured: with
+    // `setRewinding(false)` deleted from `handleResendUserMessage`'s `finally`,
+    // Send is STILL `disabled === true` and a Send assertion here still passes,
+    // while the button that would notice is Skills — its `disabled` is
+    // `!composerEnabled`, and `composerEnabled` is `isLive || canResume`, the two
+    // terms that are `false` for this seed — which flips to `true`. Skills is NOT
+    // asserted either: pinning it would assert that a non-resumable stored
+    // session's composer is usable, which is a claim about `composerEnabled`
+    // (`lib/chatSessionDerivations.ts`) and not about this arm. The `finally`'s
+    // release IS pinned where it is observable and where a second Resend still gets
+    // through: "settles the turn on a successful resend so the composer unlocks"
+    // (live session, `rewinding` cleared, turn settled).
   });
 });
 
