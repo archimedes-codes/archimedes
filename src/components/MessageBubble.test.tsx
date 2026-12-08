@@ -498,7 +498,38 @@ describe("MessageBubble", () => {
     render(<MessageBubble message={message} sessionId="main1" />);
     // The card ships COLLAPSED; the header toggle reveals the nested rows.
     fireEvent.click(screen.getByTestId("tool-call-toggle"));
-    expect(screen.getByText("reviewer")).toBeTruthy();
+    // SCOPED, and the scoping is load-bearing rather than cosmetic. The collapsed
+    // header now prints an AGGREGATE whose segment 1 is the child's AGENT NAME, so
+    // the header's summary span holds `"reviewer · <clock>"` — and RTL matches a
+    // node whose OWN normalised text equals the needle, so the collision needs the
+    // clock segment to be ABSENT, leaving the span reading bare `"reviewer"`.
+    //
+    // WHICH SPANS ARE EXPOSED IS NOT OBVIOUS, and it was measured rather than
+    // assumed (a throwaway dump of every `<span>` in the rendered tree):
+    //  - the summary span's `textContent` is `"reviewer · <0.1s"` — untrimmed, so
+    //    an EXACT dump-match on `"reviewer"` misses it, while RTL's NORMALISED
+    //    comparison (`n.trim() === needle`) would hit it if the clock were absent;
+    //  - the directory row's name span is `textContent === "reviewer"` exactly.
+    // So the summary span enters `getByText`'s candidate set ONLY in the
+    // clock-omitted state, which is the `durationMs > 0` guard's zero arm: the
+    // card's `now` comes from `useState(() => Date.now())` at mount and
+    // `addSession` stamps `startedAt` a moment earlier, so whether the span is
+    // sub-millisecond (omits the segment → bare `"reviewer"`) or a few ms
+    // (`"<0.1s"` → no match) is SCHEDULING, not contract.
+    //
+    // Observed on CI at `db134d92`: `Found multiple elements with the text:
+    // reviewer`, the two spans named `text-foreground-subtlest` (header) and
+    // `text-foreground` (directory row). NOT reproduced locally in 4 probe runs,
+    // all of which rendered the `"<0.1s"` form — consistent with a fast runner
+    // collapsing the gap to zero.
+    //
+    // CSS class tokens are exact, so `span.text-foreground` matches the directory
+    // row's name and never the header's `text-foreground-subtlest` — the scoping
+    // `SubagentDelegatingCard.test.tsx` already uses for this identical collision.
+    // THE SUBJECT IS UNCHANGED: the row still renders the agent name.
+    expect(
+      screen.getByText("reviewer", { selector: "span.text-foreground" }),
+    ).toBeTruthy();
     expect(screen.getByText("review the diff")).toBeTruthy();
     expect(screen.queryByText("No subagents yet.")).toBeNull();
   });

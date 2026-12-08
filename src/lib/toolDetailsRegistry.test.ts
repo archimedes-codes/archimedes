@@ -395,11 +395,18 @@ const READERS: readonly ReaderSpec[] = [
  *  function" the plan names), but it is the LIVE production consumer of the legacy
  *  envelope — the `usage` / `progressSummary` cost line — so a walk that ignored it
  *  would report those fields as unread and make a producer-side deletion look free.
- *  The region is the ONE row builder (`entryForTask` … `hasRunning`), the block the
- *  card's D3 rewrite collapsed two copies into. */
+ *  The region runs `childDurationMs` … `hasRunning`: the row builder AND the
+ *  elapsed-time helper `SubagentRow` now calls. A previous commit lifted that one
+ *  branch structure OUT of the row body into a module-private top-level function
+ *  shared by TWO sites (the collapsed header's clock segment and the expanded
+ *  row's metadata chip — one derivation, so the two cannot drift), moving the
+ *  `result?.progressSummary?.durationMs` read with it. Left anchored at the row,
+ *  the window would start BELOW that helper and report `durationMs` unread — a
+ *  TRUNCATED-evidence failure, not a missing read. `from` therefore names the
+ *  EARLIEST function the reads live in; the `to` end is unchanged. */
 const CARD_EVIDENCE = {
   file: CARD,
-  from: "function SubagentRow(",
+  from: "function childDurationMs(",
   to: "const hasRunning =",
   prefixes: ["(?<![\\w$.])progress", "(?<![\\w$.])result", "(?<![\\w$.])p", "(?<![\\w$.])r"],
 };
@@ -522,7 +529,8 @@ const cardTo = cardSource.indexOf(CARD_EVIDENCE.to, cardFrom);
 if (cardFrom < 0 || cardTo < 0) {
   throw new Error(
     `the card evidence region is BLIND: could not locate "${CARD_EVIDENCE.from}" .. "${CARD_EVIDENCE.to}" ` +
-      `in ${CARD_EVIDENCE.file} — the row builder was renamed, so the legacy-envelope reads below are unverified`,
+      `in ${CARD_EVIDENCE.file} — the region's anchor function was renamed or a read ` +
+      `moved above it, so the legacy-envelope reads below are unverified`,
   );
 }
 const CARD_READS = new Set([...collect(cardSource.slice(cardFrom, cardTo), CARD_EVIDENCE.prefixes)].sort());

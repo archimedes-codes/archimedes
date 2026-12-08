@@ -266,6 +266,101 @@ export const FAILURE_LABELS: Record<SubagentFailureReason, string> = {
   other: "Failed",
 };
 
+/**
+ * The transcript row a running child is executing, if the position-scan finds one.
+ *
+ * WHICH open row qualifies is the whole problem. A row is announced the moment the
+ * model finishes NAMING the call (`turn.rs` emits `toolcall_end` per
+ * `ProviderEvent::ToolCall`, and `normalize.rs` turns it into a `tool_call` with
+ * `status: "in_progress"`), and it leaves `pending` only when a `tool_call_update`
+ * settles it. So an open row means one of TWO different things, and the transcript
+ * alone cannot tell them apart:
+ *
+ *   - genuinely RUNNING — `run_tool_batch` executes a batch's calls ONE AT A
+ *     TIME after the stream ends, so the batch's later calls are announced
+ *     and waiting; the EARLIEST open row is the one executing; or
+ *   - ORPHANED — the settle never arrived, and the row stays `pending` for
+ *     the life of the child. Three producers, all reachable:
+ *     `settle_error` / `settle_cancelled` emit only `turn_end` +
+ *     `agent_settled` and no `tool_execution_end` (the retry and
+ *     mid-stream-overflow paths DO run that close loop, these two do not),
+ *     `message_retracted` drops agent text but never the tool row, and the
+ *     pump's `Lagged` arm `continue`s — a dropped settle is the same orphan
+ *     (#143 already treats this broadcast as droppable).
+ *
+ * A plain `find()` for the first open row reports the orphan on every render
+ * and reports ITS age, which grows without bound; the card re-renders once a
+ * second, so the line freezes on `bash: cargo test · 1m29s` while the tool
+ * count and the cost — different sources, both still live — keep climbing.
+ * That is the reported symptom, and it is a derivation bug, not a desync:
+ * the child's frames are demonstrably arriving.
+ *
+ * THE DISCRIMINATOR IS POSITION, and the protocol makes it sound rather than
+ * heuristic: nothing is produced WHILE a tool executes, so the rows after a
+ * genuinely running call are only ever its own batch-mates — announced, and
+ * open. A SETTLED row after an open one is therefore something the child did
+ * AFTER that call was abandoned. So: look only at the rows following the
+ * newest settled row, and among those the earliest open one is the executing
+ * tool. An open row with a settled row after it is an orphan and stops
+ * speaking for the child, which lets the caller's arms below report the real
+ * latest action.
+ *
+ * THE RESIDUAL, and it is not fixable here: an orphan followed ONLY by open
+ * rows still wins, because that arrangement is byte-identical to a legitimate
+ * mid-batch transcript, and `at` does not separate them either (a batch's
+ * announces share a stamp, and the executing call is the earliest of them).
+ * Position is the only signal the transcript carries, which is exactly why the
+ * durable fix is Engine-side — settle the row when the attempt is abandoned
+ * and the ambiguity never arises. Until then this is a strict improvement: it
+ * fixes every orphan the child has produced work after, which is the case that
+ * strands a line for minutes.
+ *
+ * The whole row rather than its title, because `getActivityDisplay`'s in-flight
+ * arm also reads `rawInput` (the summary) and `at` (the clock) off it;
+ * `currentToolTitle` is the caller that wants the name alone.
+ */
+function inFlightToolRow(
+  sessionMessages: Message[] | undefined,
+): Extract<Message, { kind: "tool-call" }> | undefined {
+  if (!sessionMessages || sessionMessages.length === 0) return undefined;
+  let newestSettledIdx = -1;
+  for (let i = sessionMessages.length - 1; i >= 0; i--) {
+    const m = sessionMessages[i];
+    if (!isOpenToolCall(m)) {
+      newestSettledIdx = i;
+      break;
+    }
+  }
+  for (let i = newestSettledIdx + 1; i < sessionMessages.length; i++) {
+    const m = sessionMessages[i];
+    if (isOpenToolCall(m)) {
+      return m;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The tool the child is executing RIGHT NOW, by name only — no args, no clock.
+ *
+ * The name and nothing else is deliberate. The per-tool CLOCK that
+ * `getActivityDisplay`'s in-flight arm also computes is NOT safe to surface in
+ * a collapsed header: an orphaned tool row (the settle never arrived) strands
+ * it, and the transcript alone cannot tell an orphan from a genuine mid-batch
+ * wait. Expanded, a frozen clock is detectable because it sits beside a climbing
+ * tool count and cost; collapsed, it is indistinguishable from a long-running
+ * tool. The CHILD's own elapsed time is the safe clock, and the card reads that.
+ *
+ * Shares `isOpenToolCall` and the position-scan with `getActivityDisplay` so the
+ * two cannot disagree about which rows count — the reason this is an extraction
+ * and not a second implementation.
+ */
+export function currentToolTitle(
+  sessionMessages: Message[] | undefined,
+): string | undefined {
+  return inFlightToolRow(sessionMessages)?.title;
+}
+
 export function getActivityDisplay(
   row: ActivityRow,
   sessionMessages: Message[] | undefined,
@@ -303,68 +398,10 @@ export function getActivityDisplay(
 
   // 1. Check live subagent transcript messages if available
   if (sessionMessages && sessionMessages.length > 0) {
-    // The in-flight Tool Call — and WHICH open row qualifies is the whole
-    // problem. A row is announced the moment the model finishes NAMING the call
-    // (`turn.rs` emits `toolcall_end` per `ProviderEvent::ToolCall`, and
-    // `normalize.rs` turns it into a `tool_call` with `status: "in_progress"`),
-    // and it leaves `pending` only when a `tool_call_update` settles it. So an
-    // open row means one of TWO different things, and the transcript alone
-    // cannot tell them apart:
-    //
-    //   - genuinely RUNNING — `run_tool_batch` executes a batch's calls ONE AT A
-    //     TIME after the stream ends, so the batch's later calls are announced
-    //     and waiting; the EARLIEST open row is the one executing; or
-    //   - ORPHANED — the settle never arrived, and the row stays `pending` for
-    //     the life of the child. Three producers, all reachable:
-    //     `settle_error` / `settle_cancelled` emit only `turn_end` +
-    //     `agent_settled` and no `tool_execution_end` (the retry and
-    //     mid-stream-overflow paths DO run that close loop, these two do not),
-    //     `message_retracted` drops agent text but never the tool row, and the
-    //     pump's `Lagged` arm `continue`s — a dropped settle is the same orphan
-    //     (#143 already treats this broadcast as droppable).
-    //
-    // A plain `find()` for the first open row reports the orphan on every render
-    // and reports ITS age, which grows without bound; the card re-renders once a
-    // second, so the line freezes on `bash: cargo test · 1m29s` while the tool
-    // count and the cost — different sources, both still live — keep climbing.
-    // That is the reported symptom, and it is a derivation bug, not a desync:
-    // the child's frames are demonstrably arriving.
-    //
-    // THE DISCRIMINATOR IS POSITION, and the protocol makes it sound rather than
-    // heuristic: nothing is produced WHILE a tool executes, so the rows after a
-    // genuinely running call are only ever its own batch-mates — announced, and
-    // open. A SETTLED row after an open one is therefore something the child did
-    // AFTER that call was abandoned. So: look only at the rows following the
-    // newest settled row, and among those the earliest open one is the executing
-    // tool. An open row with a settled row after it is an orphan and stops
-    // speaking for the child, which lets the arms below report the real latest
-    // action.
-    //
-    // THE RESIDUAL, and it is not fixable here: an orphan followed ONLY by open
-    // rows still wins, because that arrangement is byte-identical to a legitimate
-    // mid-batch transcript, and `at` does not separate them either (a batch's
-    // announces share a stamp, and the executing call is the earliest of them).
-    // Position is the only signal the transcript carries, which is exactly why the
-    // durable fix is Engine-side — settle the row when the attempt is abandoned
-    // and the ambiguity never arises. Until then this is a strict improvement: it
-    // fixes every orphan the child has produced work after, which is the case that
-    // strands a line for minutes.
-    let newestSettledIdx = -1;
-    for (let i = sessionMessages.length - 1; i >= 0; i--) {
-      const m = sessionMessages[i];
-      if (!isOpenToolCall(m)) {
-        newestSettledIdx = i;
-        break;
-      }
-    }
-    let inFlightTool: Extract<Message, { kind: "tool-call" }> | undefined;
-    for (let i = newestSettledIdx + 1; i < sessionMessages.length; i++) {
-      const m = sessionMessages[i];
-      if (isOpenToolCall(m)) {
-        inFlightTool = m;
-        break;
-      }
-    }
+    // The in-flight Tool Call, resolved by `inFlightToolRow` above — the SAME
+    // position-scan `currentToolTitle` reads the collapsed header through, so
+    // the two surfaces cannot name different rows.
+    const inFlightTool = inFlightToolRow(sessionMessages);
     if (inFlightTool) {
       const summary = summarizeToolCall(inFlightTool.title, inFlightTool.rawInput);
       const dur = inFlightTool.at ? ` · ${formatDuration(now - inFlightTool.at)}` : "";

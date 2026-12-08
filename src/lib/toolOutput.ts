@@ -34,6 +34,26 @@ function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + "…" : s;
 }
 
+/** The character budget for a summary arm that returns a raw value the model
+ *  supplied (a command, a path, a pattern, a query, a url). This is a
+ *  BACKSTOP against a pathological string, not a percentile choice — the row
+ *  clips VISUALLY anyway (its slot is `min-w-0 truncate`, which cuts at the
+ *  container width, not at a character count), so nothing here is tuned to
+ *  cover typical input.
+ *
+ *  WHAT IS MEASURED, and what is NOT, so a reader does not inherit a false
+ *  claim: `docs/research/subagent-delegating-header-summary-text.md` § 2 measured
+ *  the `bash` arm's raw commands across 67,887 real frames at **median 257, p90
+ *  712, max 27,478 chars**. So 120 is BELOW the median, not above the 99th
+ *  percentile of it — the earlier version of this comment said the opposite and
+ *  the cited report never contained that sentence (it has no occurrence of
+ *  "percentile" or "99th"). 120 was chosen as a bound that keeps a pathological
+ *  command off the layout while leaving a readable command intact; it is not a
+ *  claim about how often it bites. The same § 1 measured the `subagent` task
+ *  prompts it replaced (median 4,371 chars) and found that NO cut length fixes
+ *  their prose — which is why that arm is gone rather than re-budgeted. */
+const SUMMARY_BUDGET = 120;
+
 /**
  * A one-line summary of a tool call's input (the header line): the
  * command / file path / pattern, per the approved design table.
@@ -49,7 +69,9 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
     case "bash":
     case "sudo_exec":
     case "powershell":
-      return str("command");
+      return str("command") === undefined
+        ? undefined
+        : truncate(str("command") as string, SUMMARY_BUDGET);
     case "read": {
       const path = str("path");
       if (!path) return undefined;
@@ -57,43 +79,56 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       const limit = typeof input.limit === "number" ? input.limit : undefined;
       // pi's `read` offset is 1-based; the end line is inclusive.
       if (offset !== undefined && limit !== undefined)
-        return `${path} (L${offset}–${offset + limit - 1})`;
-      return path;
+        return truncate(`${path} (L${offset}–${offset + limit - 1})`, SUMMARY_BUDGET);
+      return truncate(path, SUMMARY_BUDGET);
     }
     case "write":
-      return str("path");
+      return str("path") === undefined
+        ? undefined
+        : truncate(str("path") as string, SUMMARY_BUDGET);
     case "edit": {
       const path = str("path");
       if (!path) return undefined;
       const n = Array.isArray(input.edits) ? (input.edits as unknown[]).length : 0;
-      return n > 1 ? `${path} (${n} edits)` : path;
+      return truncate(n > 1 ? `${path} (${n} edits)` : path, SUMMARY_BUDGET);
     }
     case "grep":
     case "find": {
       const pattern = str("pattern");
       if (!pattern) return undefined;
       const path = str("path");
-      return path ? `${pattern} in ${path}` : pattern;
+      return truncate(path ? `${pattern} in ${path}` : pattern, SUMMARY_BUDGET);
     }
-    case "ls":
-      return str("path") ?? ".";
+    case "ls": {
+      const path = str("path");
+      return path === undefined ? "." : truncate(path, SUMMARY_BUDGET);
+    }
     case "web_search":
-      return str("query");
+      return str("query") === undefined
+        ? undefined
+        : truncate(str("query") as string, SUMMARY_BUDGET);
     // The desktop-owned Search verb (ADR 0121) reads the SAME argument its crate
     // sibling does, so it shares the arm's shape. It needs its own arm rather than
     // the default one because it is the only host verb with a provider badge: the
     // default arm's `JSON.stringify(rawInput)` put the raw argument blob in the
     // summary slot next to a `specstream` badge, and the engine name appeared twice.
     case "specstream_search":
-      return str("query");
+      return str("query") === undefined
+        ? undefined
+        : truncate(str("query") as string, SUMMARY_BUDGET);
     case "fetch_content":
-      return str("url");
+      return str("url") === undefined ? undefined : truncate(str("url") as string, SUMMARY_BUDGET);
     case "get_search_content": {
       const id = str("response_id") ?? str("responseId");
       if (!id) return undefined;
       const handle = truncate(id, 40);
       const findText = str("find_text") ?? str("findText");
-      if (findText) return `${handle} (${findText})`;
+      // The COMPOSITION is what is bounded, not `find_text` alone — the rule the
+      // `mcp` arm's comment records. `find_text` is a raw model-supplied string
+      // (a cached response can be fetched with a whole document section as the
+      // needle), and cutting only the suffix would leave the id amputated
+      // mid-token: strictly worse than the unbounded string it replaced.
+      if (findText) return truncate(`${handle} (${findText})`, SUMMARY_BUDGET);
       const offset = typeof input.offset === "number" ? input.offset : undefined;
       const limit = typeof input.limit === "number" ? input.limit : undefined;
       if (offset !== undefined && limit !== undefined)
@@ -126,23 +161,27 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return undefined;
     case "move_task": {
       const toStage = str("to_stage");
-      return toStage ? `→ ${toStage}` : undefined;
+      return toStage ? truncate(`→ ${toStage}`, SUMMARY_BUDGET) : undefined;
     }
     case "get_artifact":
     case "write_artifact":
-      return str("key");
+      return str("key") === undefined ? undefined : truncate(str("key") as string, SUMMARY_BUDGET);
     case "mark_done":
-      return str("outcome");
+      return str("outcome") === undefined
+        ? undefined
+        : truncate(str("outcome") as string, SUMMARY_BUDGET);
     case "read_skill": {
       const name = str("name");
       if (!name) return undefined;
       const bundled = str("path");
       // The skill name is the handle; a bundled file rides along by its
       // basename (the `./` prefix adds no information).
-      return bundled ? `${name} → ${basenameOfPath(bundled)}` : name;
+      return truncate(bundled ? `${name} → ${basenameOfPath(bundled)}` : name, SUMMARY_BUDGET);
     }
     case "manage_todo_list":
-      return str("operation");
+      return str("operation") === undefined
+        ? undefined
+        : truncate(str("operation") as string, SUMMARY_BUDGET);
     // The harness's compaction card (issue #90): the trigger is the only thing
     // worth the header, and the raw reason string is not prose. Exhaustive —
     // a fourth reason fails `pnpm build` (TS2322 on the never arm), so the
@@ -178,18 +217,28 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       const connect = str("connect");
       const action = str("action");
       // The tool being called (most specific), optionally with the server
-      // it is called on.
-      if (tool) return server ? `${tool} (${server})` : tool;
+      // it is called on. The COMPOSITION is what is bounded, not its inputs:
+      // cutting `tool` alone would amputate the server name mid-word
+      // (`"xxx…(po"`), which is strictly worse than an unbounded string.
+      if (tool)
+        return server
+          ? truncate(`${tool} (${server})`, SUMMARY_BUDGET)
+          : truncate(tool, SUMMARY_BUDGET);
       // A server-scoped action (list / auth / connect) → the server name.
-      if (server) return server;
+      if (server) return truncate(server, SUMMARY_BUDGET);
       // A cross-server action (search / describe / connect).
-      if (search) return `search: ${search}`;
-      if (describe) return `describe: ${describe}`;
-      if (connect) return `connect ${connect}`;
-      if (action) return action;
+      if (search) return truncate(`search: ${search}`, SUMMARY_BUDGET);
+      if (describe) return truncate(`describe: ${describe}`, SUMMARY_BUDGET);
+      if (connect) return truncate(`connect ${connect}`, SUMMARY_BUDGET);
+      if (action) return truncate(action, SUMMARY_BUDGET);
       return undefined; // the bare status call (mcp({})).
     }
     default: {
+      // Its OWN 80 rather than `SUMMARY_BUDGET`'s 120: this arm dumps the whole
+      // `rawInput` as JSON, and a JSON dump is DENSER than any of the arms above —
+      // quotes, braces and key names eat a third of it — so the same character
+      // count carries less signal and reads worse in a one-line slot. Tighter is
+      // the right direction here, not looser.
       const text = JSON.stringify(rawInput);
       return text === "{}" || text === "null" ? undefined : truncate(text, 80);
     }

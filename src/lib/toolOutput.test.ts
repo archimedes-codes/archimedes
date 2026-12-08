@@ -520,6 +520,26 @@ describe("summarizeToolCall", () => {
         response_id: "a".repeat(50),
       }),
     ).toBe("a".repeat(40) + "…");
+    // THE BOUND, and the LAST raw-value arm to get one. `find_text` is a
+    // model-supplied string exactly like `bash`'s command, and a cached response
+    // can be fetched with a `find_text` that is a whole document section:
+    // measured at 27,522 chars, which is LONGER than the 27,478-char command that
+    // motivated `SUMMARY_BUDGET` in the first place — so leaving it unbounded made
+    // the row the budget exists to protect the largest row on the board.
+    //
+    // The COMPOSITION is what is bounded, not `find_text` alone (the rule the
+    // `mcp` arm's comment records): cutting only the suffix would leave the id
+    // amputated mid-token, which is strictly worse than an unbounded string. So
+    // the ellipsis lands at char 120 OF THE WHOLE STRING and the response id
+    // survives intact at the front. `resp-123 (` is 10 chars, so 110 of the raw
+    // value fit before the cut.
+    const bounded = summarizeToolCall("get_search_content", {
+      response_id: "resp-123",
+      find_text: "x".repeat(27_000),
+    }) as string;
+    expect(bounded).toBe("resp-123 (" + "x".repeat(110) + "…");
+    expect(bounded.startsWith("resp-123 (")).toBe(true); // the id is NOT amputated
+    expect(bounded.endsWith("…")).toBe(true); // it was cut, not passed through
     expect(summarizeToolCall("get_search_content", {})).toBeUndefined();
   });
   it("shows the subagent task (truncated)", () => {
@@ -532,6 +552,65 @@ describe("summarizeToolCall", () => {
   });
   it("falls back to a truncated JSON dump for unknown tools", () => {
     expect(summarizeToolCall("some_tool", { a: 1, b: 2 })).toBe('{"a":1,"b":2}');
+  });
+  it("bounds every raw-value arm at SUMMARY_BUDGET, so no row can carry a 27k-char command", () => {
+    // A pathological multi-KB command. The longest `command` measured in the
+    // operator's real database was 27,478 chars; the exact figure does not
+    // matter, only that it is far past the budget.
+    const long = "x".repeat(27_478);
+    const cut = "x".repeat(120) + "…";
+    expect(summarizeToolCall("bash", { command: long })).toBe(cut);
+    expect(summarizeToolCall("sudo_exec", { command: long })).toBe(cut);
+    expect(summarizeToolCall("powershell", { command: long })).toBe(cut);
+    expect(summarizeToolCall("read", { path: long })).toBe(cut);
+    expect(summarizeToolCall("write", { path: long })).toBe(cut);
+    expect(summarizeToolCall("ls", { path: long })).toBe(cut);
+    expect(summarizeToolCall("web_search", { query: long })).toBe(cut);
+    expect(summarizeToolCall("specstream_search", { query: long })).toBe(cut);
+    expect(summarizeToolCall("fetch_content", { url: long })).toBe(cut);
+    expect(summarizeToolCall("get_artifact", { key: long })).toBe(cut);
+    expect(summarizeToolCall("mark_done", { outcome: long })).toBe(cut);
+    expect(summarizeToolCall("read_skill", { name: long })).toBe(cut);
+    expect(summarizeToolCall("manage_todo_list", { operation: long })).toBe(cut);
+    expect(summarizeToolCall("grep", { pattern: long })).toBe(cut);
+
+    // THE ASSEMBLED ARMS. Assert the EXACT string, never `toHaveLength(121)`:
+    // a length assertion is satisfied by wrapping only the first fragment and
+    // leaving the suffix unbounded, which is the precise bug these are here to
+    // catch. `toBe(long.slice(0, 120) + "…")` passes only if the ellipsis lands
+    // at char 120 of the WHOLE string and the suffix is gone with it.
+    //
+    // NOTE THE WIRE KEY NAMES — they are snake_case, and two of these arms name
+    // a DIFFERENT camelCase thing elsewhere:
+    //  - `move_task` reads `to_stage` (its local is `toStage`;
+    //    `details.moveOutcome.toStage` in `toolHeaderSummary.ts` is a different
+    //    frame and IS camelCase).
+    //  - `read`'s range arm needs BOTH `offset` AND `limit` as numbers.
+    expect(summarizeToolCall("read", { path: long, offset: 1, limit: 10 })).toBe(cut);
+    expect(
+      summarizeToolCall("edit", { path: long, edits: [{ old_string: "a", new_string: "b" }] }),
+    ).toBe(cut);
+    expect(summarizeToolCall("move_task", { to_stage: long })).toBe(`→ ${"x".repeat(118)}…`);
+    // ^ NOT `cut`, and deliberately so. `move_task` PREPENDS the literal `→ `
+    // before the value the model supplied, so the budget is spent on the whole
+    // assembly and the ellipsis lands at char 120 OF THE COMPOSITION — leaving
+    // 118 of the raw value, not 120. `cut` is the shape of the 19 PREFIX-FREE
+    // arms, where the raw value starts at char 0. Same for `search: ` below.
+    // Lowering SUMMARY_BUDGET to 112 would satisfy these two and break those
+    // 19, so no single budget satisfies both shapes; this is the only
+    // self-consistent expectation set.
+
+    // THE `mcp` COMPOSITION — the case a whole-arm wrap would get wrong. The
+    // server must NOT be amputated: assert the tool is cut and the composition
+    // is what is bounded, and separately that a SHORT tool keeps its server.
+    expect(summarizeToolCall("mcp", { tool: long })).toBe(cut);
+    expect(summarizeToolCall("mcp", { tool: long, server: "postgres" })).toBe(cut);
+    expect(summarizeToolCall("mcp", { tool: "echo", server: "postgres" })).toBe("echo (postgres)");
+    expect(summarizeToolCall("mcp", { server: long })).toBe(cut);
+    expect(summarizeToolCall("mcp", { search: long })).toBe(`search: ${"x".repeat(112)}…`);
+
+    // A short value is UNTOUCHED — no ellipsis is appended when nothing was cut.
+    expect(summarizeToolCall("bash", { command: "ls -la" })).toBe("ls -la");
   });
 });
 
