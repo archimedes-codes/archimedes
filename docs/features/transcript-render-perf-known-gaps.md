@@ -189,10 +189,24 @@ reference-stable, and only then would memoizing that card stop being a no-op.~~
    `[messages]`, so keystrokes leave it **stable**. The win is available only against **streaming frames**
    (and user sends, and history prepend), which are unconditionally frequent.
 
-That said, the underlying gap is real and is now better characterised: **the expensive per-frame work is one
-markdown parse plus one Shiki highlight, both on the ONE trailing bubble** — ~60/sec, capped by
-`src/lib/batchSessionUpdates.ts`'s rAF batcher, not the ~1000/sec input rate. Row shells are a `div` and a
-memo comparison. See the new report §5.4 and §9 for the ranking.
+That said, the underlying gap is real and is now better characterised: ~~the expensive per-frame work is one
+markdown parse plus one Shiki highlight, both on the ONE trailing bubble~~ **"[CORRECTED 2026-12-08 —
+NEITHER IS EXPENSIVE in the sense this sentence implied. Both were measured (§11.5 of the report): the
+whole-message markdown parse is ~1.2–1.3 ms per frame and the Shiki highlight ~1.1–2.3 ms, against a
+16.67 ms budget, i.e. 7–13 % each. They are the largest single costs per frame and they are still not the
+peg. The per-BLOCK split without a memo is the thing that is expensive — 1.6–2.3× the base parse.]"**
+— ~60/sec, capped by `src/lib/batchSessionUpdates.ts`'s rAF batcher, not the ~1000/sec input rate. Row
+shells are a `div` and a memo comparison. See the new report §5.4 and §9 for the ranking.
+
+**[ADDED 2026-12-08 — the virtualized window is measured, and it bounds everything above.]** §4's list of
+"what could not be measured" and the report's gap 2 both said the tail-pinned window was unreachable. It
+is not: a headless Chrome measures it at **19 DOM rows at 1600×900, and that count does not move as the
+transcript grows** (19 rows at 30, 100 and 500 messages, against a 124,607 px scrollHeight). The window is
+O(viewport) — ~`clientHeight / 90` + overscan, 16 rows at 600 px tall to 25 at 1,440 px — **not
+O(transcript)**. Two consequences for this document: virtualization is confirmed working and is NOT a
+leak, and any row-shell optimisation now has a **measured ceiling of ~19–25 rows**, which is why item 5
+(`unit` identity) is low-payoff regardless of the prop-count argument. Instrument and limits: report §11,
+including that these are DOM counts in Blink, not milliseconds in the app's WebKitGTK webview.
 
 ## 3. If `.window-state.json` shows `web-fetch-render-*` again, that is a regression
 

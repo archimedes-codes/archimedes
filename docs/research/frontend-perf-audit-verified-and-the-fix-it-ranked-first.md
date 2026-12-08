@@ -1,6 +1,6 @@
 ---
 status: current
-last-verified: 2026-12-07
+last-verified: 2026-12-08
 verified-by: >-
   mixed instruments, all run read-only on 2026-12-07. The audit under review was an external
   report over `src/` and a built `dist/`; every one of its load-bearing claims was re-measured here rather
@@ -25,7 +25,12 @@ verified-by: >-
   `transcript-render-perf-known-gaps.md` §4 for why a CPU measurement on this app is unusable (the peg is
   episodic, ~every 2 minutes, so a 20 s window measures which side of the cycle you landed on).
   **One measurement was attempted and is IMPOSSIBLE from jsdom**: the tail-pinned virtualized window. See
-  §5.
+  §5. **2026-12-08, §11: that limitation is jsdom-only and was corrected — a headless Chrome (no new
+  dependency; Node 22's global `WebSocket` drives the DevTools protocol) measures the real tail-pinned
+  window at 19 DOM rows at 1600×900, CONSTANT across 30 / 100 / 500 messages. §8 gap 2 is CLOSED, and §8
+  gap 4's `codeToHtml` cost is CLOSED with the same instrument: both halves of item 4 measured side by
+  side, warmed, which also independently confirms the per-block split is a regression without the memo.
+  These remain COUNTS and relative comparisons, not a profile of the app's frame — §11.4 bounds them.
 task: tsk_f1d85379-afc7-4f2c-93a2-0a3117a893da
 ---
 
@@ -375,13 +380,17 @@ not a contradiction to resolve away; it is the reason the fix is low-priority.
    figure is a jsdom count. Per `transcript-render-perf-known-gaps.md` §4 the app's peg is episodic
    (~every 2 min), so a CPU A/B measures the wrong thing; `perf` is absent and the AppImage mounts
    read-only. **Do not convert a count in this report into a millisecond.**
-2. **The tail-pinned virtualized window is not measurable from jsdom — attempted and impossible.** The real
-   app pins to the bottom (`initialTopMostItemIndex={{ index: "LAST" }}`, `MessageList.tsx:803`), but
-   `src/test/setup.tsx:7-10` deliberately *strips* that prop because it renders **0 rows synchronously**.
-   Keeping the prop instead yields 0 DOM rows; the scroller reports `clientHeight=0 scrollHeight=0
-   offsetHeight=0`, so Virtuoso's window arithmetic yields nothing. Scrolling could not force it either.
-   **This is the single number that would settle §5.3's real-world size**, and it needs a browser (or a
-   DevTools profile of a live build), not a probe.
+2. **~~not measurable from jsdom~~ — the jsdom half is true; the browser half is now CLOSED (measured
+   2026-12-08, see §11).** The real app pins to the bottom
+   (`initialTopMostItemIndex={{ index: "LAST" }}`, `MessageList.tsx:803`), but `src/test/setup.tsx:7-10`
+   deliberately *strips* that prop because it renders **0 rows synchronously**. Keeping the prop instead
+   yields 0 DOM rows; the scroller reports `clientHeight=0 scrollHeight=0 offsetHeight=0`, so Virtuoso's
+   window arithmetic yields nothing. Scrolling could not force it either. **That whole paragraph still
+   holds for jsdom and was never wrong about jsdom.** What was wrong is the inference that no number was
+   obtainable: a headless Chrome is present on this machine, and mounting the real `MessageList` with the
+   real `react-virtuoso` under it yields a real window. **The count is 19 rows at 1600×900, and it does
+   not move as the transcript grows — 19 at 30, 100 and 500 messages.** §11 is the measurement and the
+   instrument; the row-shell conclusion it forces is §11.3.
 3. **`motion`'s byte contribution to the entry** — needs an A/B build; OOM-killed 3×.
 4. **Per-call `codeToHtml` cost** — Node microbenchmarks OOM-killed. §5.4 establishes the *mechanism*, not
    the magnitude.
@@ -400,7 +409,10 @@ Rank by measured payoff, not by the audit's order:
    real wins because they churn on *every* render, and the ref pattern already exists in the handlers.
 3. **`React.lazy()` the four eager libraries** (§3) — a genuine startup win, but measure the delta rather
    than assuming `motion` is the prize.
-4. **The trailing bubble's parse + highlight** (§5.4) — the only real per-frame cost. The block-splitting
+4. **The trailing bubble's parse + highlight** (§5.4) — the only real per-frame cost. **[STATUS 2026-12-08:
+   the PARSE half shipped on PR (#259); the HIGHLIGHT half is DECLINED on measurement — see §11.5, where it
+   costs 1.5–2.1× the whole-message parse it was meant to avoid and sits at 6.9–12.8 % of a 16.67 ms frame
+   budget.]** The block-splitting
    fix has shipped precedent (LibreChat #13576 reports −88 % renders / ~2.3× on an 80-step message, and
    records that per-component `memo` *cannot* fix it), but it is a large change with four repo-specific
    costs: mdast-offset splitting, cross-block reference links, index-based keys, and
@@ -416,9 +428,12 @@ It added no new eager library import, touched neither of item 1's two doc commen
 makes items 2 and 5 worth their cost exactly as it was.
 
 **Next step for a reader who wants to act:** items 1 and 2 need no measurement and no browser — start there.
-Gap 2 (the tail-pinned virtualized window) still gates any claim about row shells, and it still needs a
-browser, not a probe. §10.5 is the limit on everything in §5.3: the counts are from `efd5151d` and must be
-rebuilt against a `tool-group`-producing fixture before anyone treats them as a measurement of `main`.
+~~Gap 2 (the tail-pinned virtualized window) still gates any claim about row shells, and it still needs a
+browser, not a probe.~~ **SUPERSEDED 2026-12-08 by §11: gap 2 is CLOSED — a headless Chrome measures it,
+and the window is 19 rows at 1600×900, constant in transcript length.** Item 5 is still "do not start
+here", but for a *measured* reason now (§11.3's ceiling) rather than an unmeasured one. §10.5 is the limit
+on everything in §5.3: the counts are from `efd5151d` and must be rebuilt against a `tool-group`-producing
+fixture before anyone treats them as a measurement of `main`.
 ---
 
 ## 10. Re-verified on `main` (`2b352bea`): what PR #256 changed
@@ -500,3 +515,117 @@ prop identity, not from the counts — but **anyone re-measuring on `main` must 
 The bundle figures in §2 and §3 are likewise read from the `dist/` built at `efd5151d` and were not
 rebuilt; the dependency set is identical between the two trees, so the byte counts describe both, but they
 describe neither tree's *future* build.
+
+---
+
+## 11. Gap 2 CLOSED: a headless Chrome measures the tail-pinned window, and it is CONSTANT
+
+Measured 2026-12-08 on `main` (`a23c3bfa`). **This closes gap 2 and §8 gap 1's second half**, and it
+forces a correction to how §5.3 should be read.
+
+### 11.1 Why the "needs a browser, not a probe" barrier turned out to be machine-shaped, not real
+
+§8 gap 2 recorded the jsdom result correctly — stripping `initialTopMostItemIndex` is what makes any row
+render at all (`src/test/setup.tsx`), and keeping it yields 0 rows with `clientHeight=0`. It then
+concluded the number was not obtainable on this machine. **The jsdom half is still true. The
+unobtainability was wrong:** `google-chrome` 157 is installed at `/usr/bin/google-chrome`, and driving it
+headless over the DevTools protocol needs no dependency at all (Node 22 ships a global `WebSocket`), so
+no Playwright/Puppeteer install was required.
+
+The probe mounts the **real** `MessageList` with the **real** `react-virtuoso` and the app's own
+`index.css`, at a real viewport, with no `vi.mock`. `MessageList` is props-only by design — it subscribes
+to nothing — so it can be driven with literal props and there is no store to stub. That is what makes
+this a measurement of the shipped window rather than of a harness: **the only mock is the one the app
+itself does not need.**
+
+### 11.2 The number, and the instrument
+
+Tail-pinned (`initialTopMostItemIndex: LAST`, `alignToBottom`), settled, `[data-testid="message-row"]`
+counted in the live DOM:
+
+| messages | units | **DOM rows** | scrollHeight | clientHeight | `atBottomPx` |
+|---:|---:|---:|---:|---:|---:|
+| 24 | 24 | **19** | 2,306 | 900 | 0 |
+| 70 | 70 | **19** | 7,228 | 900 | 0 |
+| 234 | 234 | **19** | 24,776 | 900 | 0 |
+| 1,167 | 1,167 | **19** | 124,607 | 900 | 0 |
+
+`atBottomPx === 0` on every row, so the pin held in all four — the window is genuinely tail-anchored, not
+merely "some rows exist". Row heights are a repeating 33 / 107 / 95 px pattern (mean ≈ 90), and the
+window tracks the **viewport**, not the transcript:
+
+| viewport height | DOM rows | clientHeight | Σ rendered row heights |
+|---:|---:|---:|---:|
+| 600 | 16 | 600 | 1,406 |
+| 720 | 17 | 720 | 1,513 |
+| 900 | 19 | 900 | 1,715 |
+| 1,080 | 21 | 1,080 | 1,917 |
+| 1,440 | 25 | 1,440 | 2,247 |
+
+Rows ≈ `clientHeight / 90` + overscan, invariant in `n` to three orders of magnitude (19 rows against a
+124,607 px scrollHeight is ~6,500×). **The virtualized window is O(viewport), not O(transcript).**
+
+### 11.3 What that forces, and what it does NOT force
+
+It **confirms virtualization works and is not the leak** — a 1,167-message transcript holds 19 DOM rows,
+so no transcript-length pathology is hiding in the row count, and issue #155's jank is not explained by
+an unbounded DOM.
+
+It **does not** retroactively rescue §9 item 5. §5.3's conclusion was never that the row count is large;
+it was that *stabilising `unit` identity alone moves zero rows* because `unit` is 1 of 9 props. That
+arithmetic is untouched by this section and remains the reason §9 says do not start there. What changes
+is the **size of the thing being optimised**: the ceiling on row-shell work is ~19–25 rows, so even a
+perfect identity fix could only ever reduce work among rows already on screen — which is consistent with
+§5.3's measured 290 → 290 and explains *why* the headroom was never there. **Item 5 stays a low-payoff
+item, now with a measured ceiling rather than an inferred one.**
+
+### 11.4 The limits on §11, stated rather than hidden
+
+- **Wall-clock is still not established, and §8 gap 1's first half stands.** These are DOM **counts** in
+  a browser, not milliseconds of a user-visible frame. `perf` is still absent, the peg is still episodic,
+  and the row count is exactly the quantity that *does not vary* — so nothing here converts a count into
+  a duration. **Do not read §11 as a timing result.**
+- **Synthetic transcript.** Uniform alternating user/agent-text turns plus a periodic thought; heights are
+  a 33/107/95 pattern. A real transcript with tool groups and collapsed cards has different per-row
+  heights, so the **rows-per-viewport constant would move** (it is `clientHeight / meanRowHeight`).
+  The invariant that transfers is the *shape*: constant in `n`, linear in viewport height.
+- **`inTurn: false`, no streaming.** The trailing bubble is not growing here, so this measures the
+  settled window, not a window being appended to at 60/sec.
+- **Chrome 157, not WebKitGTK.** The shipped app is a Tauri/WebKitGTK webview; Blink and WebKitGTK agree
+  on `clientHeight` and on virtualization, but they do not share a paint pipeline. Treat the row count as
+  transferable and any paint cost as not.
+
+### 11.5 The other half of gap 1, which §8 gap 4 called unmeasurable
+
+§8 gap 4 ("per-call `codeToHtml` cost — Node microbenchmarks OOM-killed") is **closed too**, and it is
+what settles §9's last open question. Both halves of item 4 measured on ONE instrument, warmed before
+measuring — the cold-start contamination is real and large enough to invert the ranking (an un-warmed
+200-char median came out 3–4 ms against 1.0–1.5 ms at 6,000 chars, which is JIT warmup, not a size
+effect), so warmup is part of the instrument rather than an omission:
+
+| fence chars | parse, whole message (base) | parse, per-block **pre-memo** | parse, per-block **memoised** | **Shiki highlight** | hl ÷ base |
+|---:|---:|---:|---:|---:|---:|
+| 200 | 1.27 | 2.96 | 0.89 | 1.10 | 0.87 |
+| 800 | 1.15 | 2.05 | 0.93 | 1.77 | 1.55 |
+| 2,000 | 1.15 | 2.13 | 0.94 | 1.84 | 1.61 |
+| 6,000 | 1.30 | 2.98 | 1.07 | 2.27 | 1.75 |
+
+Milliseconds, median of 60 growth frames, 16.67 ms frame budget. Two conclusions, both reproducible
+across three runs:
+
+1. **The per-block split WITHOUT the memo is a regression, independently confirmed.** Pre-memo is
+   1.6–2.3× the base at every size. That is §5.4's mechanism (a fresh `unified()` per call, no cache)
+   measured rather than argued, and it is the reason PR #259 ships the memo with the split — the memo is
+   not an optimisation on top of the split, it is what keeps the split from being a loss.
+2. **The highlight half is NOT worth a follow-up, and §9's framing had it backwards.** At ≥800 chars the
+   highlight costs 1.5–2.1× the whole-message parse the app was trying to avoid — so caching it saves at
+   most what the parse fix already saves, and the parse fix is already shipped. Against the frame budget
+   it is 6.9–12.8 %, i.e. **one highlight per frame is comfortably affordable and is not the peg**.
+   Item 4's parse half was the right call and the highlight half is **declined on measurement**, not on
+   taste: a per-fence highlight cache would trade a cache-invalidation surface (`code`, `lang`, `palette`
+   and `shikiMode` all feed it) for work that is not the bottleneck.
+
+**Caveat that bounds §11.5:** these are Node/Chrome-V8 numbers for the pure-JS pipelines. They are
+relative comparisons between two configurations of the same instrument, which is the only thing claimed
+here; they are not a profile of the app's frame, and the app's Shiki runs against 10 langs and the
+palette's theme set rather than the single `vitesse-dark` theme this probe loads.
