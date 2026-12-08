@@ -1,9 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import {
-  BookmarkPlusIcon,
-  NotebookPenIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { BookmarkPlusIcon, Trash2Icon } from "lucide-react";
 import {
   anchoredAskRequestIds,
   classifyInteractiveRequests,
@@ -38,12 +34,11 @@ import { useSpinQuip } from "../../hooks/useSpinQuip";
 import { useSpinnerStyle } from "../../hooks/useSpinnerStyle";
 import { isInteractivePause, useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
-import { useScratchpad } from "../../store/scratchpad";
+import { useScratchpad, mergeScratchpadTranscript } from "../../store/scratchpad";
 import { useSessions } from "../../store/sessions";
 import { useSettings } from "../../store/settings";
 import { useTasks } from "../../store/tasks";
 import { IpcErrorLine } from "../IpcErrorLine";
-import { MutedCaption } from "../MutedCaption";
 import SidePane from "../SidePane";
 import { SpaceCwdProvider } from "../SpaceCwd";
 import { Button } from "../ui/button";
@@ -59,11 +54,18 @@ export interface ScratchpadWorkspaceProps {
 }
 
 /**
- * Ephemeral, incognito per-Space Scratchpad surface.
+ * The per-Space Scratchpad surface — one Agent **Session** per Space whose
+ * transcript SURVIVES a restart (ADR 0138).
  *
  * Runs with full Space tools inside the active Space's `cwd`, stays hidden from
- * the Spaces sidebar and history, wipes on Clear or app restart, and can be
- * promoted into a normal persistent Session in one click via "Save as Session".
+ * the Spaces sidebar and the Session list, and is re-ATTACHED on entry: the
+ * stored rows are read back through `useScratchpad.resumedHistory` and merged
+ * with whatever has streamed since, so a Space click shows the conversation that
+ * was already there rather than a blank pane over a live session. Only two verbs
+ * end it — "Clear", which still destroys the session and its rows, and "Save
+ * Session", which promotes it into the Session list. It is NOT tool-limited and
+ * it is not ephemeral: what it never enters is the LIST, which is what the
+ * empty state below says and what the header it replaced could not.
  */
 export default function ScratchpadWorkspace({
   onPromotedToSession,
@@ -107,7 +109,26 @@ export default function ScratchpadWorkspace({
   const prompts =
     usePermissions((s) => (sessionId ? s.prompts[sessionId] : undefined)) ?? [];
 
-  const messages = liveMessages ?? NO_MESSAGES;
+  // THE RE-ATTACH, renderer side (ADR 0138). The store re-reads the stored rows
+  // on a re-attach; the MERGE happens here, in the component, which is where both
+  // sibling tenants do it (`ChatWorkspace.tsx:141` merges through
+  // `mergeChatTranscript`, `TaskAssistantSidecar.tsx:99` through
+  // `mergeTaskAssistantTranscript`). Without this line the re-read would land in
+  // `resumedHistory` and nothing would ever render it — the exact state the
+  // feature shipped in until now.
+  const resumedHistory = useScratchpad((s) =>
+    sessionId ? s.resumedHistory[sessionId] : undefined,
+  );
+  const isLoadingHistory = useScratchpad((s) => s.loadingHistory);
+
+  const messages = useMemo(
+    () =>
+      mergeScratchpadTranscript(
+        resumedHistory ?? NO_MESSAGES,
+        liveMessages ?? NO_MESSAGES,
+      ),
+    [resumedHistory, liveMessages],
+  );
   const units = useMemo(() => groupConsecutiveFileWrites(messages), [messages]);
   const { askRequests } = classifyInteractiveRequests(interactiveRequests);
   const stacked = stackedAskRequests(
@@ -369,43 +390,6 @@ export default function ScratchpadWorkspace({
               offText=""
             />
           )}
-          <header className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-border bg-chat/80 px-4 py-2.5 backdrop-blur-sm">
-            <div className="flex min-w-0 items-center gap-2">
-              <NotebookPenIcon className="size-4 shrink-0 text-foreground-subtle" />
-              <h1 className="text-ui-base font-medium text-foreground">
-                Scratchpad
-              </h1>
-              <MutedCaption className="truncate">
-                Incognito · not saved unless promoted
-              </MutedCaption>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!canPromote}
-                onClick={() => void handlePromote()}
-                data-testid="scratchpad-promote"
-              >
-                <BookmarkPlusIcon className="size-3.5" />
-                Save as Session
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!canClear}
-                onClick={handleClear}
-                data-testid="scratchpad-clear"
-                aria-label="Clear scratchpad"
-              >
-                <Trash2Icon className="size-3.5" />
-                Clear
-              </Button>
-            </div>
-          </header>
-
           {!activeSpacePath ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
               <p className="text-ui-base text-foreground-subtle">
@@ -416,10 +400,10 @@ export default function ScratchpadWorkspace({
             <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
               <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
                 <p className="text-ui-base text-foreground-subtle">
-                  Incognito chat inside this Space — explore, ask questions, or prototype freely.
+                  Chat inside this Space — explore, ask questions, or prototype freely.
                 </p>
                 <p className="mt-1 text-ui-sm text-foreground-subtlest">
-                  Nothing here is saved to your session list unless you click Save as Session.
+                  Nothing here is saved to your session list unless you click Save Session.
                 </p>
                 <IpcErrorLine error={error ?? attachmentError} className="mt-2" />
               </div>
@@ -442,7 +426,7 @@ export default function ScratchpadWorkspace({
                 stopReason={stopReason}
                 hasMore={false}
                 loadingMore={false}
-                isLoadingHistory={false}
+                isLoadingHistory={isLoadingHistory}
                 generation={0}
                 onStartReached={() => {}}
                 userActionsDisabled={true}
@@ -493,6 +477,35 @@ export default function ScratchpadWorkspace({
         messagesOverride={messages}
         configOptionsOverride={scratchpadSession?.configOptions ?? null}
         onSetConfigOption={activeSpacePath ? handleSetConfigOption : undefined}
+        headerActions={
+          <div className="flex w-full flex-col gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full justify-start"
+              disabled={!canPromote}
+              onClick={() => void handlePromote()}
+              data-testid="scratchpad-promote"
+            >
+              <BookmarkPlusIcon className="size-3.5" />
+              Save Session
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full justify-start"
+              disabled={!canClear}
+              onClick={handleClear}
+              data-testid="scratchpad-clear"
+              aria-label="Clear scratchpad"
+            >
+              <Trash2Icon className="size-3.5" />
+              Clear
+            </Button>
+          </div>
+        }
       />
     </SpaceCwdProvider>
   );
