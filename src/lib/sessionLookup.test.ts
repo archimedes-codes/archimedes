@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { SessionInfo } from "./tauri";
 import { makeSessionRow } from "../test/fixtures";
 import {
+  hasSessionIn,
   sessionFieldOf,
+  sessionRowIn,
   type SessionLookupSource,
 } from "./sessionLookup";
 
@@ -304,6 +306,32 @@ describe("sessionFieldOf (the three-list walk, one owner)", () => {
       const rows: SessionInfo[] = [makeSessionRow({ sessionId: "s1", cwd: "/x" })];
       const s: SessionLookupSource = source({ sessions: rows });
       expect(sessionFieldOf(s, "s1", "cwd")).toBe("/x");
+    });
+  });
+
+  describe("hasSessionIn and sessionRowIn (indexed single-list lookup)", () => {
+    it("finds existing rows by sessionId and returns undefined/false when absent or empty", () => {
+      const a = makeSessionRow({ sessionId: "a", cwd: "/a" });
+      const b = makeSessionRow({ sessionId: "b", cwd: "/b" });
+      const rows = [a, b];
+      expect(hasSessionIn(rows, "a")).toBe(true);
+      expect(hasSessionIn(rows, "b")).toBe(true);
+      expect(hasSessionIn(rows, "missing")).toBe(false);
+      expect(hasSessionIn(rows, null)).toBe(false);
+      expect(hasSessionIn(rows, undefined)).toBe(false);
+      expect(hasSessionIn(rows, "")).toBe(false);
+      expect(sessionRowIn(rows, "a")).toBe(a);
+      expect(sessionRowIn(rows, "b")).toBe(b);
+      expect(sessionRowIn(rows, "missing")).toBeUndefined();
+      expect(sessionRowIn(rows, null)).toBeUndefined();
+    });
+
+    it("preserves Array.prototype.find first-match semantics on duplicate ids", () => {
+      const first = makeSessionRow({ sessionId: "dup", title: "first" });
+      const second = makeSessionRow({ sessionId: "dup", title: "second" });
+      const rows = [first, second];
+      expect(sessionRowIn(rows, "dup")).toBe(first);
+      expect(sessionFieldOf(source({ sessions: rows }), "dup", "title")).toBe("first");
     });
   });
 });

@@ -24,7 +24,8 @@ import { groupConsecutiveFileWrites } from "../lib/toolGroups";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { useQueuedPrompts } from "../store/queuedPrompts";
-import { usePermissions } from "../store/permissions";
+import { usePermissions, type PermissionPromptData } from "../store/permissions";
+import type { Message } from "../lib/sessionTypes";
 import { useInteractive } from "../store/interactive";
 import { useSettings } from "../store/settings";
 import { useHasPendingRequest } from "../hooks/useHasPendingRequest";
@@ -63,6 +64,9 @@ import { IpcErrorLine } from "./IpcErrorLine";
 // breaks nothing, and `usePromptQueueFlusher` now types its `sendText` argument
 // with it from there.
 
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_PROMPTS: PermissionPromptData[] = [];
+
 export default function ChatStream() {
   const activeSessionId = useSessions((s) => s.activeSessionId);
   // Selectors must return stable references (no fresh `[]` fallbacks inside
@@ -70,13 +74,13 @@ export default function ChatStream() {
   const messages =
     useSessions((s) =>
       s.activeSessionId ? s.messages[s.activeSessionId] : undefined,
-    ) ?? [];
+    ) ?? EMPTY_MESSAGES;
   const inTurn = useSessions((s) => (s.activeSessionId ? !!s.inTurn[s.activeSessionId] : false));
   const stopReason = useSessions((s) => (s.activeSessionId ? s.stopReasons[s.activeSessionId] : undefined));
   const prompts =
     usePermissions((s) =>
       activeSessionId ? s.prompts[activeSessionId] : undefined,
-    ) ?? [];
+    ) ?? EMPTY_PROMPTS;
   // The session-state and capability derivations (issue #135 §3) — the ask /
   // confirm / password split, the anchored-vs-stacked partition, live /
   // history-only / resumable, the composer's send gate, the image capability,

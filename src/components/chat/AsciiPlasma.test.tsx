@@ -76,4 +76,30 @@ describe("AsciiPlasma", () => {
     expect(fillText).toHaveBeenCalled();
     expect(raf).not.toHaveBeenCalled();
   });
+
+  it("batches fillStyle writes into a small color palette instead of mutating per cell", () => {
+    stubMatchMedia();
+    let fillStyleWrites = 0;
+    const fillText = vi.fn();
+    const ctx = {
+      fillText,
+      clearRect: vi.fn(),
+      setTransform: vi.fn(),
+      font: "",
+      textBaseline: "",
+      set fillStyle(_v: string) {
+        fillStyleWrites += 1;
+      },
+      get fillStyle() {
+        return "";
+      },
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      ctx as unknown as CanvasRenderingContext2D,
+    );
+
+    render(<AsciiPlasma setting="static" size={240} />);
+    expect(fillText.mock.calls.length).toBeGreaterThan(50);
+    expect(fillStyleWrites).toBeLessThanOrEqual(16);
+  });
 });

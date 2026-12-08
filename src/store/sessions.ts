@@ -43,6 +43,7 @@ import type { Message } from "../lib/sessionTypes";
 import { isStaleCompactionStart, mergeDedupeKey } from "../lib/transcript/identity";
 import {
   applySessionUpdate,
+  applySessionUpdateBatch,
   dispositionFromRows,
   finalizeSessionMessages,
   rowToMessages,
@@ -2799,12 +2800,14 @@ export const useSessions = create<SessionsState>((set, get) => ({
       let compactingChanged = false;
       for (const sessionId of order) {
         const sessionUpdates = bySession.get(sessionId)!;
-        let sessionMessages = messages[sessionId] ?? [];
-        let sessionChanged = false;
+        const prevMessages = messages[sessionId] ?? [];
+        const nextMessages = applySessionUpdateBatch(prevMessages, sessionUpdates, now);
+        if (nextMessages !== prevMessages) {
+          if (!messagesChanged) messages = { ...messages };
+          messages[sessionId] = nextMessages;
+          messagesChanged = true;
+        }
         for (const update of sessionUpdates) {
-          const next = applySessionUpdate(sessionMessages, update, now);
-          if (next !== sessionMessages) sessionChanged = true;
-          sessionMessages = next;
           if (update.sessionUpdate === "config_option_update") {
             configOptions = { ...configOptions, [sessionId]: update.configOptions };
             configChanged = true;
@@ -2838,11 +2841,6 @@ export const useSessions = create<SessionsState>((set, get) => ({
             };
             compactingChanged = true;
           }
-        }
-        if (sessionChanged) {
-          if (!messagesChanged) messages = { ...messages };
-          messages[sessionId] = sessionMessages;
-          messagesChanged = true;
         }
       }
 

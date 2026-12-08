@@ -70,4 +70,25 @@ describe("BrailleSpinner", () => {
     expect(el.getAttribute("aria-hidden")).toBe("true");
     expect(el.hasAttribute("data-braille-spinner")).toBe(true);
   });
+
+  it("shares a single interval timer across multiple mounted spinners and clears it on unmount", () => {
+    const { unmount } = render(
+      <>
+        <BrailleSpinner size={14} label="s1" />
+        <BrailleSpinner size={14} label="s2" />
+        <BrailleSpinner size={14} label="s3" />
+        <BrailleSpinner size={14} label="s4" />
+        <BrailleSpinner size={14} label="s5" />
+      </>,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => {
+      vi.advanceTimersByTime(BRAILLE_SPINNER_INTERVAL_MS);
+    });
+    for (const el of screen.getAllByRole("status")) {
+      expect(el.textContent).toBe(BRAILLE_SPINNER_FRAMES[1]);
+    }
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

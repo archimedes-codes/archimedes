@@ -300,4 +300,16 @@ describe("useChatSessionDerivations (the hook — the thin store-reading wrapper
     expect(result.current.generation).toBe(0);
     expect(result.current.loadOlder).toBe(useSessions.getState().loadOlderHistory);
   });
+
+  it("preserves array identities across unrelated re-renders so MessageList memo can hit", () => {
+    seedLive();
+    const { result, rerender } = renderHook(() => useChatSessionDerivations());
+    const firstAsk = result.current.askRequests;
+    const firstStacked = result.current.stackedAskRequests;
+    const firstDiffs = result.current.turnDiffs;
+    rerender();
+    expect(result.current.askRequests).toBe(firstAsk);
+    expect(result.current.stackedAskRequests).toBe(firstStacked);
+    expect(result.current.turnDiffs).toBe(firstDiffs);
+  });
 });

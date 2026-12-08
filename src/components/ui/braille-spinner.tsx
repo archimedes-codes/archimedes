@@ -17,6 +17,31 @@ export const BRAILLE_SPINNER_FRAMES = [
 
 export const BRAILLE_SPINNER_INTERVAL_MS = 80;
 
+const activeGlyphNodes = new Set<HTMLSpanElement>();
+let sharedIntervalId: ReturnType<typeof setInterval> | null = null;
+let sharedFrameIndex = 0;
+
+function subscribeGlyphNode(node: HTMLSpanElement): () => void {
+  activeGlyphNodes.add(node);
+  if (sharedIntervalId === null) {
+    sharedIntervalId = setInterval(() => {
+      sharedFrameIndex = (sharedFrameIndex + 1) % BRAILLE_SPINNER_FRAMES.length;
+      const frame = BRAILLE_SPINNER_FRAMES[sharedFrameIndex];
+      for (const el of activeGlyphNodes) {
+        el.textContent = frame;
+      }
+    }, BRAILLE_SPINNER_INTERVAL_MS);
+  }
+  return () => {
+    activeGlyphNodes.delete(node);
+    if (activeGlyphNodes.size === 0 && sharedIntervalId !== null) {
+      clearInterval(sharedIntervalId);
+      sharedIntervalId = null;
+      sharedFrameIndex = 0;
+    }
+  };
+}
+
 function getPrefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -54,15 +79,9 @@ function BrailleSpinner({
   usePrefersReducedMotionSubscription(setPrefersReducedMotion);
 
   React.useEffect(() => {
-    if (prefersReducedMotion || !glyphRef.current) return;
-    let index = 0;
-    const id = setInterval(() => {
-      index = (index + 1) % BRAILLE_SPINNER_FRAMES.length;
-      if (glyphRef.current) {
-        glyphRef.current.textContent = BRAILLE_SPINNER_FRAMES[index];
-      }
-    }, BRAILLE_SPINNER_INTERVAL_MS);
-    return () => clearInterval(id);
+    const node = glyphRef.current;
+    if (prefersReducedMotion || !node) return;
+    return subscribeGlyphNode(node);
   }, [prefersReducedMotion]);
 
   const sizeStyle: React.CSSProperties | undefined =

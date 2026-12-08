@@ -1,6 +1,7 @@
 import { usePermissions } from "../store/permissions";
 import { isInteractivePause, useInteractive } from "../store/interactive";
 import { useSessions } from "../store/sessions";
+import { hasSessionIn } from "../lib/sessionLookup";
 import { useSubagents } from "../store/subagents";
 import { childGatesOf, useChildGates } from "./useChildGates";
 import type { PermissionPromptData } from "../store/permissions";
@@ -84,9 +85,7 @@ export function sessionStatusOf({
  * display — not a new predicate, and never a second copy of the `waiting` rule.
  */
 export function useSessionStatus(sessionId: string): SessionStatus {
-  const isLive = useSessions((s) =>
-    s.sessions.some((x) => x.sessionId === sessionId),
-  );
+  const isLive = useSessions((s) => hasSessionIn(s.sessions, sessionId));
   const inTurn = useSessions((s) => !!s.inTurn[sessionId]);
   const prompts = usePermissions((s) => s.prompts[sessionId]) ?? [];
   const requests = useInteractive((s) => s.requests[sessionId]) ?? [];
