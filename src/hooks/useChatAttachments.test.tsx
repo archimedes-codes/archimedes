@@ -1033,6 +1033,44 @@ describe("useChatAttachments — the [image-N] staging marker", () => {
     expect(composerValue()).toBe("and again [image-1]");
   });
 
+  it("staging beside prose that already says the SAME marker does not let the ledger point at the user's text",
+    () => {
+      // THE INVERSE OF THE AMBIGUITY TEST ABOVE, and the shape that reaches the
+      // same harm from the other end. There, the app inserted FIRST and the user
+      // typed a copy AFTER; the real marker was still at offset 0, so the ledger
+      // was right by luck. Here the order is REVERSED: the prose is on the page
+      // FIRST, and the marker goes in after it. `stageFiles` recorded the batch's
+      // start by SEARCHING for the marker text from the insert point backwards —
+      // and the search found the USER'S prose `[image-1]` at index 6 instead of
+      // the run just inserted at 17:
+      //
+      //   draft = "quote [image-1], tail"   caret just past the comma
+      //   text  = "quote [image-1], [image-1] tail"   markers = "[image-1]"
+      //   indexOf from 6 -> 6   <- the prose, so ✕ deletes the user's words
+      //
+      // THE PROSE IS TYPED FIRST, never left to the writer: a span recorded
+      // before the text exists cannot cover it, which is the same ordering rule
+      // the test above states. Focus + an explicit caret is what makes the paste
+      // land at the comma rather than at the end of the draft.
+      seedLiveSessionWithImages();
+      render(<Harness />);
+      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+      typeIntoComposer("quote [image-1], tail");
+      textarea.focus();
+      textarea.setSelectionRange(16, 16); // just after the comma, before " tail"
+      pasteToComposer([
+        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
+      ]);
+      expect(composerValue()).toBe("quote [image-1], [image-1] tail");
+      // ✕ on the ONE thumbnail — the newly staged picture, not the quote.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove image attachment" }),
+      );
+      // The user's prose SURVIVES and it is the INSERTED marker that goes, with
+      // the seam the deletion left repaired rather than doubled.
+      expect(composerValue()).toBe("quote [image-1], tail");
+    });
+
   it("the strip badges each thumbnail with the number its marker uses", () => {
     seedLiveSessionWithImages();
     render(<Harness />);

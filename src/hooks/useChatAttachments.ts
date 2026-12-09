@@ -291,16 +291,22 @@ export function useChatAttachments(
       // before this event.
       const count = next.length - stagedBefore.length;
       const first = stagedBefore.length + 1;
-      // WHY THE DIFFERENCE AND NOT `caret`: `insertAtCaret` PREPENDS a space when
-      // the character before the caret is not already whitespace, which puts
-      // `caret` one character LEFT of the batch's real start. Deriving the start
-      // from the length diff is correct for all four shapes — an unfocused
-      // append, a focused mid-caret insert, the prepended space, and an empty
-      // draft — and a wrong `start` is invisible until `reconcile` either
-      // re-anchors or drops the span, which is precisely why it is computed and
-      // not guessed.
-      const added = inserted.text.length - draftRef.current.length;
-      const batchStart = inserted.text.indexOf(markers, Math.max(0, caret - added));
+      // WHY THE RETURNED CARET AND NOT A SEARCH: `insertAtCaret` returns
+      // `caret = at + inserted.length`, the index JUST PAST the run it wrote, so
+      // `caret - markers.length` is the batch's exact start by arithmetic — no
+      // search, no assumption about what else the draft says. (It is one
+      // character RIGHT of the caller's `caret` exactly when a space is
+      // prepended, which is the case this expression absorbs for free.)
+      //
+      // THE OLD FORM WAS `indexOf(markers, caret - added)` off a length diff, on
+      // the argument that a search from the insert point was safe. IT WAS NOT:
+      // with the user's own `[image-1]` already on the page in front of the
+      // caret, the search landed on THAT occurrence — a span recorded at index 6
+      // against a run inserted at 17 — and the ✕ on the new thumbnail deleted the
+      // user's quoted text instead. The search only ever finds the NEAREST
+      // identical marker at or after the floor, and identical prose is precisely
+      // what the user is expected to have.
+      const batchStart = inserted.caret - markers.length;
       markerSpansRef.current = recordBatch(
         markerSpansRef.current,
         batchStart,
