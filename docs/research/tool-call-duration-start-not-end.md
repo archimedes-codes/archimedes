@@ -70,6 +70,12 @@ Part 2 question in miniature, and it exists *today*, before any storage change.
 
 ### 2. The persisted `created_at` is an END time. The card has this backwards.
 
+**Every instant this report compares is the same unit and the same clock**: `tool_started_at` (the
+announce's START) and the `created_at` column are both **unix milliseconds**, both stamped by the
+engine's `clock::now_ms()` — which reads `SystemTime::now().duration_since(UNIX_EPOCH)` and takes
+`as_millis()`, so a start, an end, and a rendered span are never off by a factor of a thousand
+(engine `src/clock.rs`; crate named, version never quoted).
+
 `Db::record_message` takes **four parameters and no timestamp**
 (`src-tauri/src/storage/db/messages.rs:28-42`):
 
@@ -110,7 +116,7 @@ on either path.
 
 ### 4. `timestampSpanSeconds` was a fallback written beside a correct clock, then never revisited
 
-`git log --oneline --all -- src/components/WorkingGroupCard.tsx` puts its birth at `a27a0c06`, in
+`git log --oneline --all -- src/components/WorkingGroupCard.tsx` puts its birth at `6bfc6595`, in
 the same diff as the live timer:
 
 ```
@@ -333,7 +339,7 @@ crates.io-pinned `fulcrum-harness`. Crate named, version not quoted.
 
 **Web:** https://agentclientprotocol.com/protocol/v1/tool-calls · https://agentclientprotocol.com/protocol/v1/extensibility · https://agentclientprotocol.com/protocol/v2/extensibility · https://docs.rs/agent-client-protocol/latest/agent_client_protocol/v1/schema/struct.ToolCallUpdate.html
 
-**Commits:** `6ba731d6` (the shape fix) · `a27a0c06` / `6bfc6595` (birth of `timestampSpanSeconds`) · `977162f6` (this HEAD)
+**Commits:** `6ba731d6` (the shape fix) · `6bfc6595` (birth of `timestampSpanSeconds`) · `977162f6` (this HEAD)
 
 ## Unresolved contradictions
 

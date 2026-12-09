@@ -45,11 +45,27 @@ export type Message =
       rawOutput?: unknown;
       /**
        * The call's START instant, unix ms — the engine's `tool_started_at`. Additive and
-       * OPTIONAL: `at` keeps its meaning untouched (eight sites across six files move if its
-       * semantics do — `sessionDuration.ts:26`, the merge-dedupe key at `sessions.ts:2474`/
-       * `:2479`, the recency salvage at `sessions.ts:270`, `sessionRecency.ts`,
-       * `ChangesGroupCard.tsx:75`, and `MessageBubble.tsx:484` → `SubagentDelegatingCard`'s
-       * rendered timestamp; see the plan's Decision 2 for the full enumeration).
+       * OPTIONAL: `at` keeps its meaning untouched, and no count of its readers is quoted
+       * here on purpose — the count moves whenever one reader is added, and an always-loaded
+       * figure goes stale the instant that happens. What a future change to `at`'s semantics
+       * would actually hurt are these named readers: the span of `at` stamps a Session's
+       * duration is built from (`sessionDuration.ts:26`); the merge-dedupe key
+       * (`sessions.ts:2474`/`:2479`) and the recency salvage (`sessions.ts:270`, whose
+       * neighbour `recencyOf` in `sessionRecency.ts:48` is the read it salvages for);
+       * `sessionRecency.ts`'s THREE recency reads (`:48` in `recencyOf`, `:62` in
+       * `sortByRecency`, `:89` in `sortByManualOrder` — not one vague entry); the newest-member
+       * pick at `ChangesGroupCard.tsx:75`; `MessageBubble.tsx:484` → the `toolCallAt` prop
+       * `SubagentDelegatingCard.tsx:292` falls back to, as the child's rendered timestamp;
+       * the span the Worked header prints (`WorkingGroupCard.tsx:121-122`, in
+       * `workSpanSeconds`); the in-flight tool clock (`subagentActivity.ts:407`); the unit keys
+       * (`unitKeys.ts:33`, `:36`); the send-detection key (`chat/MessageList.tsx:580`) and the
+       * user-message lookup (`transcriptRewind.ts:15`). RE-MEASURE the population rather than
+       * trusting this list: `grep -rnE '\.at\b' src --include=*.ts --include=*.tsx |
+       * grep -v '\.test\.' | grep -vE '^[^:]+:[0-9]+: *(//|\*|/\*)'` prints every non-test,
+       * comment-free `.at` read — anchored, not proven: it also prints a same-named field on
+       * another type (`App.tsx:187`'s stall payload, `SessionStalledBanner.tsx:85`,
+       * `store/mailAi.ts`'s mail rows), so subtract by reading, and add what the regex cannot
+       * see.
        * `undefined` means no START was ever seen — an orphan, or a row written before the field
        * shipped. It must never be defaulted to `0`: `0` is a real instant (the epoch) and would
        * render as a duration of 56 years.
