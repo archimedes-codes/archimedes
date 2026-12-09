@@ -60,8 +60,19 @@ export interface AppBootState {
    */
   error: string | null;
   /** The boot fetch's own retry entry point. Idempotent, and the ONLY way the
-   *  trio is re-read. */
-  retryBoot: () => Promise<void>;
+   *  trio is re-read.
+   *
+   *  Resolves `true` when the trio landed and `false` when a read was captured in
+   *  `error` — and it NEVER rejects. Both halves are load-bearing, and the pair is
+   *  the point: capturing the rejection is what keeps an `await` inside a mount
+   *  `useEffect` from becoming an unhandled rejection, but it also means a
+   *  caller cannot tell the two outcomes apart from the promise's own behaviour.
+   *  `.then(onOk, onErr)` looks like it can and is not — an `async` function that
+   *  caught everything always resolves, so `onErr` is unreachable. `App.tsx` was
+   *  written against that shape, wrote `bootSpacesLoaded = true` after a FAILED
+   *  boot, and let the first-run onboarding gate read an unread Space list as "a
+   *  fresh install". **The resolved boolean is the outcome; `error` is the message.** */
+  retryBoot: () => Promise<boolean>;
 }
 
 export const useAppBoot = create<AppBootState>((set) => ({
@@ -95,6 +106,10 @@ export const useAppBoot = create<AppBootState>((set) => ({
       useSessions.getState().setHistorySessions(rows);
       useSessions.getState().setSessionRecency(recency);
       useSessions.getState().setSpaces(spaces);
+      // The outcome, on the success path only. `true` here and `false` in the
+      // `catch` below is the ENTIRE contract — see `retryBoot`'s own docblock for
+      // why a resolved value and not a rejection carries it.
+      return true;
     } catch (err) {
       // Captured, never rethrown — the `sessions.ts` command-failure pattern and
       // `tasks.ts`'s board read both do this: an action that throws out of a mount
@@ -103,6 +118,7 @@ export const useAppBoot = create<AppBootState>((set) => ({
       // emptiness agree with the sentence on screen.
       console.error("failed to load stored sessions/spaces/recency", err);
       set({ error: describeIpcError(err) });
+      return false;
     }
   },
 }));

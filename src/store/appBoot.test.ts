@@ -119,6 +119,45 @@ describe("useAppBoot (the boot fetch's failure)", () => {
     expect(useSessions.getState().spaces).toHaveLength(1);
   });
 
+  it("RETURNS the outcome: `true` on a successful boot, `false` on a captured failure", async () => {
+    // WHY THE RESOLVED VALUE IS THE CONTRACT AND NOT A CONVENIENCE. The promise
+    // never rejects — `retryBoot` captures the rejection so a mount `useEffect`
+    // cannot turn it into an unhandled rejection — which means a caller that
+    // distinguishes success from failure CANNOT do it with `.then(onOk, onErr)`:
+    // the second arm is unreachable, because an `async` function whose body caught
+    // everything always resolves. That is not hypothetical; it is the shape this
+    // store shipped with, and it made `App.tsx` write `bootSpacesLoaded = true`
+    // after a FAILED boot, so the first-run onboarding gate read an unread Space
+    // list as "no spaces yet, so this is a fresh install" and auto-opened a wizard
+    // the person never asked for.
+    //
+    // The resolved boolean is therefore the ONLY observable outcome, and this pin
+    // is what keeps it observable. It is written against the value and not against
+    // `error`, because a caller is entitled to learn the outcome without reading a
+    // field that another component also writes.
+    vi.mocked(listSpaces).mockResolvedValue([space("/tmp/alpha")]);
+    await expect(useAppBoot.getState().retryBoot()).resolves.toBe(true);
+
+    vi.mocked(listSpaces).mockRejectedValue("the spaces table is locked");
+    await expect(useAppBoot.getState().retryBoot()).resolves.toBe(false);
+  });
+
+  it("a FAILED boot resolves `false` WITHOUT rejecting — the two properties are separate", async () => {
+    // The half above could be satisfied by a `retryBoot` that rethrew, and that
+    // would be a regression: the store's documented contract is that it never
+    // rejects, so an `await` inside a mount effect cannot produce an unhandled
+    // rejection. Both halves are pinned here because neither alone is enough —
+    // `false` without "does not reject" invites the rethrow fix, and "does not
+    // reject" without `false` is exactly the bug this file exists to close.
+    vi.mocked(listSpaces).mockRejectedValue({
+      kind: "storage",
+      message: "the spaces table is locked",
+    });
+    await expect(useAppBoot.getState().retryBoot()).resolves.toBe(false);
+    // And the failure is still recorded, so the outcome and the message agree.
+    expect(useAppBoot.getState().error).toBe("the spaces table is locked");
+  });
+
   it("a retry that SUCCEEDS after a failure CLEARS the error", async () => {
     // Without this the banner is a one-way door: the first failure is permanent,
     // and the retry button is decoration. The clear happens at the TOP of the run

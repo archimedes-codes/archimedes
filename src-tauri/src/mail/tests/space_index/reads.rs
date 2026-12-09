@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use super::super::support::{seed_mail_account_and_thread, seed_space_with_task};
 use crate::mail::db::MailDb;
+use crate::mail::error::MailError;
 use crate::mail::space_index::{parse_git_config_remotes, GitRemote, SpaceIndex};
 use crate::mail::types::{MailSpaceLink, MailSpaceLinkSource, MailSpaceLinkState, SpaceMailRule};
 use crate::storage::Db;
@@ -124,6 +125,80 @@ fn snapshot_filtered_excludes_space_scoped_tenant_session_titles_from_recent_ses
         1,
         "the assertion above already names the survivor, so this is the belt: a fix \
          that dropped EVERY title would also satisfy a `len() <= 2`"
+    );
+}
+
+#[test]
+fn snapshot_filtered_propagates_a_marker_read_error_rather_than_publishing_every_title() {
+    // THE FAIL-CLOSED HALF OF THE EXCLUSION ABOVE, and it is the half a passing
+    // suite does NOT cover: the case beside this one only ever reads a marker table
+    // that IS readable, so replacing `snapshot_filtered`'s propagation with
+    // `.unwrap_or_default()` would leave it green while restoring the leak.
+    // MEASURED, not assumed — that exact mutation was applied at this HEAD and all
+    // twelve `space_index` tests still passed.
+    //
+    // WHY AN EMPTY HIDDEN-SET IS THE LEAK AND NOT A SAFE DEGRADE. The exclusion is
+    // `if hidden.contains(&sess.id) { continue }`, so an EMPTY set excludes NOBODY
+    // and every Space-scoped tenant's title is published into `recent_sessions` —
+    // the exact payload the sibling case proves is withheld. The two cases together
+    // are the whole contract: the readable-table half proves the exclusion WORKS,
+    // this one proves it does not silently turn off when the evidence is unreadable.
+    //
+    // WHY A `DROP TABLE` AND NOT A HAND-BUILT ERROR. `Db::conn` is private, so a
+    // test cannot inject a failure into the connection the `Db` holds; the repo's
+    // one error-injection idiom is a SECOND raw connection to the same file, where
+    // the drop lands on the file both share and the `Db`'s next `prepare` is the one
+    // that refuses. `storage/db/tests/scratchpad.rs` argues this at length and pins
+    // the same read at the storage layer — this case is the CALLER's half, proving
+    // `SpaceIndex` propagates what that read returns rather than absorbing it.
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("archimedes.db");
+    let db = Arc::new(Db::open(&db_path).unwrap());
+    let space_dir = dir.path().join("apollo-core");
+    let (space_path, _task) = seed_space_with_task(&db, &space_dir, None, "Fix the login bug", 1);
+
+    for (id, title) in [
+        ("sess_ordinary", "Debug Fastmail sync"),
+        ("sess_scratchpad", "Scratchpad: explore the auth flow"),
+    ] {
+        db.record_session(&SessionInfo {
+            session_id: id.into(),
+            cwd: PathBuf::from(&space_path),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .unwrap();
+        db.set_session_title(id, title).unwrap();
+    }
+    db.record_scratchpad_session("sess_scratchpad", &space_path)
+        .unwrap();
+
+    // A SECOND RAW CONNECTION, because `Db::conn` is private — see the block above.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("raw open of the fixture db");
+        conn.execute("DROP TABLE scratchpad_sessions", [])
+            .expect("drop the marker table so the read refuses");
+    }
+
+    let index = SpaceIndex::new(db.clone());
+    let result = index.snapshot_filtered(None, true);
+
+    // THE ASSERTION: a refused marker read is an ERROR, not a snapshot with nobody
+    // hidden. A `MailError::Db` here is what keeps the leak from being published as
+    // a normal-looking answer; an `Ok` snapshot would carry every tenant's title.
+    let err = result.expect_err(
+        "a refused marker read must be an error: an empty hidden-set excludes nobody, \
+         so an `Ok` snapshot here would publish every Space-scoped tenant's title",
+    );
+    assert!(
+        matches!(err, MailError::Db(_)),
+        "the failure must arrive as `MailError::Db`, which is the variant `space_index` \
+         maps a storage read onto — got {err:?}"
     );
 }
 
