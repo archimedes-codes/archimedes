@@ -1168,8 +1168,128 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
 
 // ── (5b) The ERROR path of the same window ───────────────────────────
 
-/// The Chat marker read behind the push is FALLIBLE, and its one caller that
-/// cannot propagate the error now SAYS SO instead of degrading silently.
+/// The byte offset of the brace that CLOSES the `match` expression starting at
+/// `src[0]`, or `None` when the scan runs off the end without one.
+///
+/// Written for the pin below so that the extent it asserts over is set by the
+/// `match`'s OWN syntax rather than by a fixed byte count. Brace counting with a
+/// depth counter would be enough for the arm as it stands; the literal and comment
+/// skipping is what keeps it correct the moment the arm's log string or its
+/// docblock grows a brace, which is exactly the prose churn a fixed window is
+/// fragile against.
+///
+/// `b`/`B` are skipped as Rust string-literal delimiters rather than parsed: a
+/// raw string is `b"…"`, its `#`-prefixed forms `br"…"`, `br#"…"`, and a byte
+/// literal is `b'…'`. Skipping `b` therefore over-skips a bare identifier ending in
+/// `b`, which cannot produce an unbalanced depth here — an identifier is never
+/// followed by `{` or `}` inside this arm.
+fn match_expressions_own_close_brace(src: &str) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                // Nested `/* */` is legal in Rust, so the depth has to be counted.
+                let mut nesting = 1usize;
+                i += 2;
+                while i + 1 < bytes.len() && nesting > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        nesting += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        nesting -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'\'' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'b' if i + 1 < bytes.len() && (bytes[i + 1] == b'"' || bytes[i + 1] == b'\'') => {
+                i += 1;
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// A deletion guard on the absorb arm's WORDING — and it reads the arm's own extent,
+/// so its verdict belongs to the arm and not to its neighbours.
+///
+/// The Chat marker read behind the push is FALLIBLE, and its one caller that cannot
+/// propagate the error now SAYS SO instead of degrading silently.
+///
+/// # What this pin is
+///
+/// It reddens if someone deletes the `Err(e) => { … }` arm's error binding, its log
+/// call, or any of the two phrases the log names. The scan runs from the `match`
+/// keyword to that expression's OWN closing brace (`match_expressions_own_close_brace`
+/// above), so growing the comment above the `match` or reflowing the log string no
+/// longer changes what is asserted over: the earlier fixed 1200-byte window was
+/// delimited by geography, and both its extent and its verdict were then owned by
+/// something the subject does not control.
+///
+/// # What it CANNOT do — measured by mutation at this HEAD, not assumed
+///
+/// * **It cannot detect an INVERTED match, once the inversion compiles.** Swap the
+///   arms so the `eprintln!` sits on the `Ok` side and the `Err` arm discards its
+///   error (`Err(e) => HashSet::new()`) and every assertion here stays GREEN, because
+///   each one asks whether the arm's text CONTAINS a phrase and none asks which arm
+///   the phrase is on — and `Err(e)` survives the swap as a token. (Two near-miss
+///   mutations that looked like this one DO redden, and it is worth naming why: moving
+///   the log to `Ok` but dropping the `e` binding reddens on `window.contains("Err(e)")`,
+///   and interpolating the `Ok` arm's value into the message does not compile at all
+///   — `HashSet<String>` is not `Display`, so the mutation never reaches the assertion.
+///   `AGENTS.md`'s rule is that only a mutation which still COMPILES and changes what
+///   something RETURNS tests behaviour; this is the one that does.)
+/// * **It cannot observe the log at runtime.** Nothing here captures stderr, so a
+///   message that names both phrases but is never reached, or a `match` that is dead
+///   code, is invisible to this pin. `agent/session/tests/chat_settings.rs`'s
+///   `a_failed_chat_marker_read_degrades_the_push_to_the_global_policy_loudly` drives
+///   the real degradation end to end — but it asserts on the Worker's resulting
+///   POLICY and never on the log, so the runtime loudness of this line is pinned by
+///   neither test.
+///
+/// So this is a source-text deletion guard on one arm's wording, and the name is
+/// chosen to say that rather than to promise a runtime observation.
 ///
 /// ADR 0135 declares the `push_config_update` window CLOSED and names
 /// `saving_settings_pushes_chat_file_policy_not_global_policy_to_live_chat_session`
@@ -1247,14 +1367,36 @@ async fn a_failed_chat_marker_read_is_reported_by_name_at_the_absorb_site() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent/session/router.rs");
     let source = std::fs::read_to_string(&router)
         .unwrap_or_else(|e| panic!("read {}: {e}", router.display()));
-    let arm = source
+    let arm_start = source
         .find("match self.live_chat_session_ids().await")
         .unwrap_or_else(|| {
             panic!(
                 "router.rs no longer matches on `live_chat_session_ids()` — the absorb                  site moved, so this pin is no longer describing the code"
             )
         });
-    let window = &source[arm..arm.saturating_add(1200)];
+    let arm = &source[arm_start..];
+    // THE DELIMITER IS THE `match`'s OWN CLOSING BRACE, at the brace depth the
+    // `match` opened it at — not a byte count. The shape this replaced was
+    // `&source[arm..arm + 1200]`, and a window a NEIGHBOUR delimits is set by
+    // geography: growing the comment above the `match` or reflowing the log string
+    // could push the assertions off the end (a red on prose that changed nothing) or
+    // pull in the next statement and let a vacuous `contains` pass on text the arm
+    // never owned. Brace counting makes the extent the subject's own: it ends where
+    // the arm's syntax ends.
+    //
+    // The scan skips string literals, char literals and comments, so a brace inside
+    // the log format string or inside a doc comment cannot mis-set the depth; and an
+    // unterminated scan is a REFUSAL, never an empty arm — a failed search is not an
+    // empty one.
+    let arm_end = match_expressions_own_close_brace(arm).unwrap_or_else(|| {
+        panic!(
+            "the `match` on `live_chat_session_ids()` has no balanced closing brace in \
+             {}: the scan ran off the end of router.rs, so the arm's extent cannot \
+             be established and this pin will not guess one",
+            router.display()
+        )
+    });
+    let window = &arm[..arm_end];
     assert!(
         window.contains("Err(e)"),
         "the absorb must bind the error — a `_ => HashSet::new()` arm is the silent          fail-open this whole change exists to remove"

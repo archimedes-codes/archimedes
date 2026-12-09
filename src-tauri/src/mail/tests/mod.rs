@@ -1,6 +1,7 @@
 //! The `mail` test tree. One child per production subject under `mail/`, plus
-//! [`support`] — ADR 0113's one non-mirror child, the fixtures more than one child
-//! reads.
+//! [`support`] — ADR 0113's one non-mirror child, the fixtures this tree shares.
+//! Its own header states which of them meet its two-consumer admission rule and
+//! which do not; it is not a claim that all of them do.
 //!
 //! `space_index` was ONE flat file (996 code lines, unledgered, against ADR 0112's
 //! 1,000-line test gate) and is now a DIRECTORY split BY SUBJECT, which is the

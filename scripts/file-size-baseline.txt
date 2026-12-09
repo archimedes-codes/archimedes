@@ -6,14 +6,15 @@
 # `#[cfg(test)] mod tests` ARE counted — that is what makes this ratchet undodgeable.
 2007	src-tauri/src/agent/session/naming.rs
 1524	src-tauri/src/agent/session/mod.rs
-1370	src/store/sessions.ts
-1280	src-tauri/src/config.rs
+1372	src/store/sessions.ts
+1301	src-tauri/src/config.rs
 1203	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
 1128	src-tauri/src/agent/session/router.rs
 1086	src-tauri/src/agent/errors.rs
+866	src-tauri/src/agent/provider_auth/refresh.rs
 797	src-tauri/src/commands/skill_remotes.rs
-753	src/components/chat/MessageList.tsx
+771	src/components/chat/MessageList.tsx
 750	src-tauri/src/mail/service.rs
 743	src-tauri/src/mail/sync.rs
 737	src/components/settings/EmailSection.tsx

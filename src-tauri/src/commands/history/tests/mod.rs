@@ -493,8 +493,9 @@ fn history_call_maps_a_dead_closure_to_a_history_error_and_keeps_the_db_kinds() 
     );
 }
 
-/// A WIRED tenant whose marker read failed is not the UNWIRED tenant, and the
-/// swallow at all three of this function's id-set reads said so with an empty set.
+/// A WIRED Space-scoped tenant whose marker read failed is not the UNWIRED
+/// Space-scoped tenant, and the swallow at this function's id-set reads said so
+/// with an empty set.
 ///
 /// `session_recency_rows_filtered` propagates `db.session_recency()` and
 /// `fold_cwd_exclusions` — the two ends of the function are honest — and the three
@@ -508,6 +509,20 @@ fn history_call_maps_a_dead_closure_to_a_history_error_and_keeps_the_db_kinds() 
 /// whose table refuses to be read has evidence the read could not fetch; conflating
 /// it with no evidence at all is the defect.
 ///
+/// **WHAT THIS PIN COVERS IS ONE OF THOSE THREE READS, AND THE NAME SAYS WHICH.**
+/// The fixture calls `session_recency_rows_filtered(&db, None, None)`, so
+/// `chat_cwd_keys` and `mail` are both `None`: the `chat_session_ids` filter is
+/// built with no cwd keys and the Mail filter is inside `if let Some(mail)`, so the
+/// ONLY id-set read this call reaches is `hidden_space_session_ids` — the drop below
+/// is on `scratchpad_sessions`, which is that read's second table. **Reverting
+/// `chat_session_ids`' or `mail_sidecar_session_ids`' `?` back to
+/// `unwrap_or_default()` would leave every assertion here GREEN**, because neither
+/// line is ever executed. The other two propagators are covered by
+/// `storage/db/tests/scratchpad.rs`'s task-assistant and scratchpad pins at the
+/// read level, not by this one; widening this pin to all three needs a `MailService`
+/// over a second raw connection with `mail_sidecar` dropped (the fixture shape
+/// `commands/mail/tests/links.rs` already builds), which is a separate change.
+///
 /// Real failure, fed by SQLite and not by a hand-built error, the way
 /// `history_call_maps_a_dead_closure_to_a_history_error_and_keeps_the_db_kinds`
 /// feeds its `Sqlite` arm: a second raw connection to the same file (`Db::conn` is
@@ -515,7 +530,7 @@ fn history_call_maps_a_dead_closure_to_a_history_error_and_keeps_the_db_kinds() 
 /// premise is asserted separately, because a fixture that silently failed to drop the
 /// table would turn this into a test of nothing.
 #[test]
-fn a_wired_tenant_whose_marker_read_fails_is_an_error_and_not_an_empty_marker_set() {
+fn a_wired_space_scoped_tenant_whose_marker_read_fails_is_an_error_and_not_an_empty_marker_set() {
     let dir = crate::test_support::ScratchDir::in_env_temp("history-recency-sqlite-refuses-", "db");
     let path = dir.join("t.db");
     let db = Arc::new(Db::open(&path).expect("db should open"));

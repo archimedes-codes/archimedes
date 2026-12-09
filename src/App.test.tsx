@@ -23,6 +23,7 @@ import {
   startSession,
 } from "./lib/tauri";
 import { useSessions } from "./store/sessions";
+import { useAppBoot } from "./store/appBoot";
 import { useSubagents } from "./store/subagents";
 import { useInteractive } from "./store/interactive";
 import { usePermissions } from "./store/permissions";
@@ -2820,5 +2821,103 @@ describe("App (the Task board view)", () => {
     await act(async () => {
       await Promise.resolve();
     });
+  });
+});
+
+describe("App (the boot retry re-runs the fetch WITHOUT re-arming itself)", () => {
+  // THE CONTRACT THIS PINS, and why it lives HERE and not only in
+  // `BootErrorBanner.test.tsx`. That file's "offers a retry, and clicking it runs
+  // the boot fetch ONCE" proves the BUTTON reaches the store action, on a banner
+  // mounted in isolation with the DEFAULT `onRetry`. `App` passes its OWN prop
+  // (`<BootErrorBanner onRetry={requestBootRetry} />`), and the prop is what makes
+  // the retry a gesture that does BOTH halves: the store re-reads the trio AND
+  // `App`'s mount effect re-runs, so the local `bootSpacesLoaded` flag that gates
+  // first-run onboarding is written from the retry's own outcome.
+  //
+  // NOTHING in the suite reddens if that half is dropped. This branch grew
+  // `bootRunNonce` in `App.tsx` for a measured reason — an effect keyed on
+  // `useAppBoot.error` instead MEASURED 11,157 boot round trips from ONE mount
+  // before it was killed (three IPC commands each), because `retryBoot` clears
+  // `error` at the top of every run and writes a message back across two tasks, so
+  // the store publishes an intermediate value and a watching effect re-arms itself.
+  // The nonce fix is sound — nothing the run writes is in the dep list — but
+  // `App.tsx` is the only place that prop exists, and this file was untouched when
+  // it landed. So a future refactor that puts `useAppBoot.error` back in that dep
+  // list, or deletes `bootRunNonce` altogether, reddens nothing anywhere.
+  //
+  // THE TWO ASSERTIONS ARE THE TWO HALVES, and neither alone is enough:
+  //  * `listSpaces` called TWICE is the retry reaching the fetch (and it is
+  //    `listSpaces` rather than `listSessions` only because the rejection is
+  //    planted on that one arm — `Promise.all` is all-or-nothing, so one rejected
+  //    arm fails the run and all three are re-read);
+  //  * the banner being GONE is the retry having run a SECOND `retryBoot`, because
+  //    the banner's visibility is `useAppBoot.error` alone and nothing else clears
+  //    it.
+  //
+  // WHAT THIS DOES NOT COVER, measured by mutation at this HEAD rather than assumed:
+  // it reddens if the nonce leaves the mount effect's dep list (`}, []);` →
+  // `expected 1 to be 2`) and if `useAppBoot.error` is put back in it (the run
+  // re-arms, and the banner the case is about is gone before it can be found), but
+  // it stays GREEN if the mount effect stops writing `bootSpacesLoaded` — so the
+  // onboarding gate's half of the retry is NOT pinned here. That flag is local
+  // state with no observable surface until first-run onboarding auto-opens, which
+  // needs `useOnboarding.autoOpenArmed`, and arming it is a different fixture. This
+  // case pins the nonce contract, and it says so rather than implying more.
+  //
+  // `getByTestId`, NEVER `getByRole("alert")`, and that is a rule rather than a
+  // preference: `IpcErrorLine`'s header warns that a second `IpcErrorLine` in one
+  // tree makes a `getByRole("alert")` throw on multiple matches, and `App` mounts
+  // more than one error surface.
+  //
+  // THE STORES ARE RESET BY HAND, per this file's standing pattern (it calls no
+  // `resetStores()` — it hand-writes per-test `setState` key lists). `useAppBoot`
+  // is in that list because `error` is module-singleton state: a rejection left
+  // here would put a banner on screen inside the NEXT case's render.
+  const clearStores = () => {
+    useSessions.setState({
+      sessions: [],
+      historySessions: [],
+      archivedSessions: [],
+      spaces: [],
+      activeSessionId: null,
+      activeSpacePath: null,
+      messages: {},
+      sessionRecency: {},
+      sessionOrder: {},
+      taskNumbers: {},
+    });
+    useAppBoot.setState({ error: null });
+  };
+  beforeEach(clearStores);
+  afterEach(clearStores);
+
+  it("the Retry button re-runs the boot fetch and clears the banner — one gesture, not a loop", async () => {
+    // The boot fetch rejects on ONE `Promise.all` arm. `Once`, so the factory's
+    // resolved value stands for the retry run and for every other case in this
+    // file (there is no file-scope `clearAllMocks` here).
+    vi.mocked(listSpaces).mockRejectedValueOnce("the spaces table is locked");
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The failure is on screen, and the reason is the command's own message.
+    const banner = screen.getByTestId("boot-error");
+    expect(banner.textContent).toContain("the spaces table is locked");
+    const bootReads = vi.mocked(listSpaces).mock.calls.length;
+    expect(bootReads).toBe(1);
+
+    fireEvent.click(screen.getByTestId("boot-retry"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // THE FIRST HALF: the retry re-ran the boot fetch.
+    expect(vi.mocked(listSpaces).mock.calls.length).toBe(bootReads + 1);
+    // THE SECOND HALF: the banner is gone, which no amount of re-running one effect
+    // can achieve without a second `retryBoot` — and a dep list that let the run
+    // re-arm itself would be spinning here, not settled after one click.
+    expect(screen.queryByTestId("boot-error")).toBeNull();
+    expect(useAppBoot.getState().error).toBeNull();
   });
 });

@@ -3,24 +3,45 @@
 //! item lives here because MORE THAN ONE subject child reads it**, counting
 //! CONSUMERS (children), not call sites.
 //!
-//! Every item below has TWO consuming children:
+//! **THIS FILE DOES NOT MEET ITS OWN RULE FOR HALF OF WHAT IS HERE, and the header
+//! used to claim it did.** Measured at this HEAD, over the split's own children
+//! (`space_index/reads.rs` and `space_index/service.rs` — the only two that import
+//! anything from `support`, by `grep -rn 'support::'`):
 //!
-//!   * [`seed_mail_account_and_thread`] — one account plus one thread. Read by
-//!     [`super::reads`] (the two Tier-1 matching children) and by
-//!     [`super::service`] (ingest, thread open, the taught-rule and the
+//!   * [`seed_mail_account_and_thread`] — TWO consumers, and the rule is met: read by
+//!     [`super::space_index::reads`] (the two Tier-1 matching children) and by
+//!     [`super::space_index::service`] (ingest, thread open, the taught-rule and the
 //!     canonicalize/spylink precedence guards);
-//!   * [`seed_space_with_task`] — a registered Space with a task ladder. Read by
-//!     [`super::reads`]' snapshot child and by [`super::service`];
-//!   * [`NoopSink`] — the `EventSink` every `MailService` in this tree is built
-//!     with, because the assertions read the database and the returned values and
-//!     nothing listens on the event sink. Consumed by [`super::service`] directly
-//!     and by [`super::reads`] through its `seed_mail_account_and_thread` calls;
-//!   * [`StubSyncProvider`] — the canned `MailProvider` a delta sync drives.
+//!   * [`seed_space_with_task`] — TWO consumers, rule met: read by
+//!     [`super::space_index::reads`]' snapshot child and by
+//!     [`super::space_index::service`];
+//!   * [`NoopSink`] — **ONE** consumer child: [`super::space_index::service`], at five
+//!     call sites. Rule NOT met;
+//!   * [`StubSyncProvider`] — **ONE** consumer child: [`super::space_index::service`],
+//!     at two call sites (its two async tests). Rule NOT met; its `capabilities()`
+//!     table names the features the fake answers to, and it answers the rest with
+//!     `Protocol("unused")` rather than inventing behaviour.
 //!
-//! `StubSyncProvider` is here for having two CONSUMING children (`service`'s two
-//! async tests both drive it), which is this file's rule; its `capabilities()`
-//! table names the features the fake answers to, and it answers the rest with
-//! `Protocol("unused")` rather than inventing behaviour.
+//! **Why the two one-consumer items are here anyway:** the split had nowhere else to
+//! put what `space_index::service` needs. `NoopSink` is the `EventSink` every
+//! `MailService` in that child is built with, because the assertions read the
+//! database and the returned values and nothing listens on the event sink, and
+//! `StubSyncProvider` is the canned `MailProvider` a delta sync drives. Both are
+//! reachable ONLY through `support`, because a private item declared inside
+//! `space_index/service.rs` would be invisible to its sibling — and moving either
+//! into `service.rs` is the honest fix, not this file keeping it.
+//!
+//! The earlier claim that `NoopSink` is "consumed by [`super::reads`] through its
+//! `seed_mail_account_and_thread` calls" was never true and has been deleted rather
+//! than re-worded: `reads.rs` imports the two seed helpers and nothing else from
+//! this file, and a helper that CONSTRUCTS a `NoopSink` internally does not make its
+//! caller a consumer of that type.
+//!
+//! **`NoopSink` now exists THREE times under `mail/tests/`**, which the split
+//! INHERITED rather than created: `resilience.rs:28` and `sync.rs:31` each declare
+//! their own private `struct NoopSink`, and `support.rs` is the third. Folding those
+//! two onto the shared one is a real dedup and is deliberately OUT of this change —
+//! it touches two children whose subjects this branch did not otherwise modify.
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
