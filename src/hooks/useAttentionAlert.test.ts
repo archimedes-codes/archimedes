@@ -311,7 +311,7 @@ describe("useAttentionAlert — arming", () => {
     );
   });
 
-  it("arms with the default `pop` when the settings document has no sound field", async () => {
+  it("arms with the default `alert` when the settings document has no sound field", async () => {
     // A pre-feature `settings.json` read through this frontend has no value for
     // the key, and the hook supplies `DEFAULT_ALERT_SOUND` rather than
     // forwarding `undefined` (which Rust would reject as a missing argument).
@@ -326,7 +326,7 @@ describe("useAttentionAlert — arming", () => {
       "Archimedes",
       "s1 finished — waiting for you",
       "s1",
-      "pop",
+      "alert",
     );
   });
 

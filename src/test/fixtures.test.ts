@@ -158,7 +158,7 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     expect(settings.sessionNamingEnabled).toBe(true);
     expect(settings.attentionAlertsEnabled).toBe(true);
     expect(settings.attentionAlertDelaySecs).toBe(15);
-    expect(settings.attentionAlertSound).toBe("pop");
+    expect(settings.attentionAlertSound).toBe("alert");
     // Mail Mode ships with the button HIDDEN and Spaces first — the two values a
     // real pre-key `settings.json` reads as (a plain `#[serde(default)]` = `false`,
     // and `default_primary_mode`). A fixture drifting from either would make a

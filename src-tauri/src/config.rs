@@ -621,16 +621,16 @@ mod tests {
         let pre_feature: Settings = serde_json::from_str("{}").unwrap();
         assert!(pre_feature.attention_alerts_enabled);
         assert_eq!(pre_feature.attention_alert_delay_secs, 15);
-        assert_eq!(pre_feature.attention_alert_sound, "pop");
+        assert_eq!(pre_feature.attention_alert_sound, "alert");
         assert!(Settings::default().attention_alerts_enabled);
         assert_eq!(Settings::default().attention_alert_delay_secs, 15);
-        assert_eq!(Settings::default().attention_alert_sound, "pop");
+        assert_eq!(Settings::default().attention_alert_sound, "alert");
         // A first-run file (no file at all) is WRITTEN with all three keys present.
         let fresh = tempfile::tempdir().unwrap();
         let defaults = load_settings(fresh.path());
         assert!(defaults.attention_alerts_enabled);
         assert_eq!(defaults.attention_alert_delay_secs, 15);
-        assert_eq!(defaults.attention_alert_sound, "pop");
+        assert_eq!(defaults.attention_alert_sound, "alert");
         let written = fs::read_to_string(fresh.path().join("settings.json")).unwrap();
         for key in [
             "\"attentionAlertsEnabled\"",

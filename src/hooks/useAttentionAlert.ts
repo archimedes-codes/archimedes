@@ -61,7 +61,7 @@ const DEFAULT_DELAY_SECS = 15;
 /** The alert sound used when the settings document has no value for it (a
  * pre-feature `settings.json` read through a stale frontend). Mirrors the
  * backend's `default_attention_sound`. */
-const DEFAULT_ALERT_SOUND = "pop";
+const DEFAULT_ALERT_SOUND = "alert";
 
 /**
  * Issue ONE pass's command. The pass path is the ONLY one that can arm (the

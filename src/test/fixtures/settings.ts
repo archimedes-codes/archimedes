@@ -109,7 +109,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sessionNamingReasoning: null,
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
-  attentionAlertSound: "pop",
+  attentionAlertSound: "alert",
   // OFF, matching the backend's plain `#[serde(default)]`: Mail Mode is in no
   // released build, so a fresh install has no Mail segment and a pre-key
   // `settings.json` reads as disabled. A test that needs the segment VISIBLE

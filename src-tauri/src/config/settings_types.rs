@@ -268,11 +268,11 @@ fn default_primary_mode() -> String {
     "spaces".to_string()
 }
 
-/// The serde missing-field default for `attention_alert_sound`: `"pop"`. A named
+/// The serde missing-field default for `attention_alert_sound`: `"alert"`. A named
 /// function for the same reason as `default_primary_mode` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is no preset at all.
 fn default_attention_sound() -> String {
-    "pop".to_string()
+    "alert".to_string()
 }
 
 /// The serde missing-field default for a `true`-by-default bool (the shape of
@@ -799,11 +799,11 @@ mod tests {
         // silent today on Linux (an empty hint map means "server default"), so
         // every upgrade swaps the desktop's own cue for one shared clip — see the
         // field's doc comment for why that is the acceptable direction.
-        assert_eq!(Settings::default().attention_alert_sound, "pop");
-        // A pre-feature file (the field simply absent) reads as `"pop"`, NOT as
+        assert_eq!(Settings::default().attention_alert_sound, "alert");
+        // A pre-feature file (the field simply absent) reads as `"alert"`, NOT as
         // the empty string `#[serde(default)]` on a `String` would give.
         let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
-        assert_eq!(file.attention_alert_sound, "pop");
+        assert_eq!(file.attention_alert_sound, "alert");
         let settings = Settings {
             attention_alert_sound: "chime".to_string(),
             ..Settings::default()

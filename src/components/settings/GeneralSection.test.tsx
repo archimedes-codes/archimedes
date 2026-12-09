@@ -69,15 +69,15 @@ describe("GeneralSection — mode controls moved to Settings → Modes", () => {
 });
 
 describe("GeneralSection — the Alert sound select (ADR 0133)", () => {
-  it("shows Message pop from the default document, and offers exactly the five labels in order", () => {
-    // `"pop"` is both the `AppSettings` serde default and `makeSettings`'s value,
-    // so an untouched document reads "Message pop" — the shipped behaviour is an
+  it("shows Alert from the default document, and offers all six labels in order", () => {
+    // `"alert"` is both the `AppSettings` serde default and `makeSettings`'s value,
+    // so an untouched document reads "Alert" — the shipped behaviour is an
     // audible cue, and the order here is the order the person reads.
     renderSection();
     const trigger = screen.getByRole("combobox", { name: "Alert sound" });
     expect(
       trigger.querySelector("[data-slot=select-value]")?.textContent,
-    ).toBe("Message pop");
+    ).toBe("Alert");
     fireEvent.click(trigger);
     expect(
       screen.getAllByRole("option").map((o) => o.textContent ?? ""),
