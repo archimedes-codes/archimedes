@@ -19,6 +19,9 @@
 //! spelling, symlinked `..` precedence) are two halves of one Windows-portability
 //! argument whose doc comments cross-reference each other.
 
+/// `Path`'s only user is `space_link_service`, which is `#[cfg(unix)]`, so an
+/// ungated import is `unused_imports` on a Windows compile — see that fn's docblock.
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 
