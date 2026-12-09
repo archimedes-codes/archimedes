@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TRANSCRIPT_ROW } from "./transcriptRow";
 import ToolCallCard from "../ToolCallCard";
@@ -142,5 +142,56 @@ describe.each([
     const chevronClass = chevron.getAttribute("class") ?? "";
     expect(chevronClass, _name).toContain("opacity-0");
     expect(chevronClass, _name).toMatch(/group-hover\/[a-z-]+:opacity-100/);
+  });
+});
+
+/**
+ * The `as never` fixture above — two tool-call rows with NO `at` and no
+ * `startedAt` at all — used to render the Working row's elapsed segment as
+ * `NaNm NaNs`: the old guard was `if (diffMs < 1000) return undefined`, and
+ * `NaN < 1000` is `false`, so `NaN` walked straight through it into the
+ * formatter. The fixture was accidental; this test makes it deliberate. A row
+ * whose stamps are missing has no MEASURABLE duration, and the group header
+ * omits the segment rather than printing a number.
+ *
+ * Its own `it()` rather than a fifth `describe.each` entry, because this
+ * assertion is about the Working row's duration and not about the shared row
+ * shape the other four are about — and because a properly typed fixture needs
+ * neither the `as never` cast nor a widened one.
+ */
+describe("the Working row's elapsed segment", () => {
+  it("omits the duration entirely when its members carry no usable stamps", () => {
+    stubDom();
+    const { container } = render(
+      <WorkingGroupCard
+        messages={[
+          {
+            kind: "tool-call",
+            id: "w1",
+            title: "bash",
+            status: "completed",
+            rawInput: { command: "ls" },
+          },
+          {
+            kind: "tool-call",
+            id: "w2",
+            title: "read",
+            status: "completed",
+            rawInput: { path: "/a/b.ts" },
+          },
+        ] as never}
+      />,
+    );
+
+    expect(screen.getByText("Worked")).toBeTruthy();
+    const header = screen.getByRole("button").textContent ?? "";
+    // THE POINT OF THE TEST: the old output was `Worked·2 steps·NaNm NaNs`.
+    expect(header).not.toContain("NaN");
+    expect(header).not.toMatch(/second|minute/);
+    // The count still renders — an unknown duration removes the SEGMENT, not
+    // the row, and not the other facts beside it.
+    expect(header).toContain("2 steps");
+    // Sanity on the container: nothing NaN leaked into any part of the row.
+    expect(container.textContent).not.toContain("NaN");
   });
 });

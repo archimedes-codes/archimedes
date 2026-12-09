@@ -72,13 +72,56 @@ export function formatWorkDuration(seconds: number): string {
   return `${mins}m ${rem}s`;
 }
 
-function timestampSpanSeconds(messages: WorkStepMessage[]): number | undefined {
+/**
+ * The group's elapsed work in whole seconds, or `undefined` when it is not
+ * measurable — the segment is then OMITTED, never printed as `0 seconds`.
+ *
+ * Both ends are read from TOOL-CALL members only, and the span is the earliest
+ * member `startedAt` (the engine's `tool_started_at`, stamped on the announce)
+ * to the latest member `at` (the settle). The function this replaces
+ * differenced two `at` stamps of ANY member: on a hydrated row those are
+ * last-flush stamps of DIFFERENT calls, and on a live row they are START stamps
+ * — one label, two quantities, neither of them the thing the label names.
+ *
+ * Why tool-call members only: a `WorkStepMessage` may be an `agent-thought`
+ * (`toolGroups.ts`'s `isWorkMessage` admits one), and a thought's `at` is a
+ * streamed CHUNK stamp rather than a settle, so including it would let a thought
+ * that arrives after the last tool call drag the end forward to a stamp that is
+ * no tool's end.
+ *
+ * Three `undefined` arms, and they are not interchangeable at the call site:
+ *   - fewer than two members: nothing to span;
+ *   - no member carries a `startedAt`, or no member carries a usable `at`: a row
+ *     written before the field shipped, or an orphan whose announce never
+ *     arrived;
+ *   - a non-finite or non-positive span: a missing timestamp, or a clock that
+ *     went backwards. `NaN < 1000` is `false`, so the OLD guard let `NaN`
+ *     through and rendered `NaNm NaNs`.
+ *
+ * A sub-second duration is a REAL duration and is reported as 1 second, not
+ * dropped: a fast call that prints nothing reads as a row of a different SHAPE
+ * rather than a quick one. (`formatWorkDuration` also floors at 1 — this floor is
+ * what keeps the value from being `0`, which the caller would then render as
+ * "1 second" anyway via that floor; spelling it here means the function's own
+ * contract is not contingent on its formatter's.)
+ */
+function workSpanSeconds(messages: WorkStepMessage[]): number | undefined {
   if (messages.length < 2) return undefined;
-  const firstAt = messages[0].at;
-  const lastAt = messages[messages.length - 1].at;
-  const diffMs = lastAt - firstAt;
-  if (diffMs < 1000) return undefined;
-  return Math.round(diffMs / 1000);
+  let startedAt: number | undefined;
+  let endedAt: number | undefined;
+  for (const m of messages) {
+    if (m.kind !== "tool-call") continue;
+    if (typeof m.startedAt === "number" && Number.isFinite(m.startedAt) && m.startedAt > 0) {
+      if (startedAt === undefined || m.startedAt < startedAt) startedAt = m.startedAt;
+    }
+    if (typeof m.at === "number" && Number.isFinite(m.at) && m.at > 0) {
+      if (endedAt === undefined || m.at > endedAt) endedAt = m.at;
+    }
+  }
+  if (startedAt === undefined || endedAt === undefined) return undefined;
+  const diffMs = endedAt - startedAt;
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return undefined;
+  return Math.max(1, Math.round(diffMs / 1000));
 }
 
 function summarizeLatestStep(msg: ToolCallMessage): {
@@ -185,7 +228,24 @@ export default function WorkingGroupCard({
     return () => clearInterval(id);
   }, [anyPending]);
 
-  const durationSec = liveDurationSec ?? timestampSpanSeconds(messages);
+  // RUNNING: the ticking wall clock — a partly-finished group has no end to
+  // measure to. SETTLED: the measured work span, and only when there is one;
+  // the frozen clock is the fallback for a group whose members carry no
+  // `startedAt` (a row written before the engine release, or an orphan).
+  //
+  // NOTE THE ORDER, because it is the whole fix. The old shape was
+  // `liveDurationSec ?? workSpanSeconds(messages)`, which reads as "the live
+  // clock, and the measurement if there is no clock" — but `liveDurationSec` is
+  // NOT undefined once a group has run: the effect above FREEZES it at
+  // `elapsedSecondsSince(firstStartTimeRef)` on the pending→settled edge, i.e.
+  // wall clock since the component first rendered. So with `??` in that position
+  // a group that ran AND settled in the same process printed the frozen
+  // wall-clock figure forever and never reached the measurement — the one case
+  // this card is about. The measured span must WIN on the settled arm; the
+  // frozen clock is the fallback, not the default.
+  const durationSec = anyPending
+    ? liveDurationSec
+    : (workSpanSeconds(messages) ?? liveDurationSec);
   const fileChanges = summarizeFileChanges(toolMessages);
   const latestStep =
     anyPending && !open && latest
@@ -233,19 +293,39 @@ export default function WorkingGroupCard({
             reads `Working · 3 steps · Ran: pnpm test` rather than choosing one or
             the other: the count is how far into a long run you are, and dropping
             it to make room for the prose was the wrong trade.
-            The elapsed segment stays gated on `!anyPending` — while a group is
-            running the live timer has not been seeded (it is set when the group
-            settles), so a running row would print the span of START times, which
-            is not elapsed time. See `timestampSpanSeconds`. */}
+            Only the FILES-CHANGED segment is gated on `!anyPending`; the elapsed
+            one is not — see the ELAPSED CLOCK comment below, which is where the
+            gate actually lives. */}
         <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
           ·
         </span>
         <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
           {stepCountLabel(toolMessages.length)}
         </span>
-        {/* THE ELAPSED CLOCK — rendered while running AND once settled. It was
-            gated on `!anyPending`, which hid it during the run; the value itself
-            is now ticked by the effect above, so a running row counts up. */}
+        {/* THE ELAPSED CLOCK — rendered while running AND once settled, and
+            nothing gates it on `!anyPending`: the guard is
+            `durationSec !== undefined` alone.
+
+            While running the value is the live clock, seeded UNCONDITIONALLY on
+            every running entry by THE CLOCK effect above (that is why the very
+            first frame already reads its floor rather than no clock at all). Once
+            settled it is `workSpanSeconds` — the group's measured work span, from
+            its earliest tool `startedAt` to its latest tool `at` — and the frozen
+            live clock is only the fallback for a group whose members carry no
+            `startedAt`.
+
+            TWO documents used to disagree about this block, so a reader could not
+            trust either. The comment above the FACT SEGMENTS claimed "The elapsed
+            segment stays gated on `!anyPending` — while a group is running the
+            live timer has not been seeded (it is set when the group settles)".
+            Both halves were false against the code beneath them: the render has
+            no `!anyPending` gate, and the timer IS seeded on every running entry.
+            `6ba731d6` ("feat(transcript): the Working header keeps its facts AND
+            counts up while running") rewrote this render and left the comment
+            behind. This block's own previous text then went stale in turn, saying
+            the settled value "is now ticked by the effect above" — true while the
+            effect supplied every settled value, false the moment the measured span
+            started winning. */}
         {durationSec !== undefined && (
           <>
             <span className="shrink-0 text-foreground-subtlest">·</span>

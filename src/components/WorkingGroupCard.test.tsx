@@ -3,13 +3,28 @@ import { describe, expect, it, vi } from "vitest";
 import type { ToolCallMessage } from "../lib/toolGroups";
 import WorkingGroupCard, { formatWorkDuration } from "./WorkingGroupCard";
 
+// `startedAt` is the SIXTH and final parameter, appended so every existing call
+// site keeps passing `at` in its third position — its order is load-bearing for
+// ~20 call sites, and this helper is the file's only fixture builder.
+// `startedAt` is the engine's `tool_started_at`: the call's START instant. Omit
+// it and the row is what a pre-release transcript or an orphan announce looks
+// like — no measurable duration.
 const tool = (
   id: string,
   title: string,
   at: number,
   status: "pending" | "completed" | "failed" = "completed",
   rawInput?: unknown,
-): ToolCallMessage => ({ kind: "tool-call", id, title, status, at, rawInput });
+  startedAt?: number,
+): ToolCallMessage => ({
+  kind: "tool-call",
+  id,
+  title,
+  status,
+  at,
+  rawInput,
+  startedAt,
+});
 
 function stubMatchMedia() {
   vi.stubGlobal(
@@ -252,7 +267,42 @@ describe("WorkingGroupCard", () => {
     expect(formatWorkDuration(84)).toBe("1m 24s");
   });
 
-  it("displays elapsed duration from timestamps on settled groups", () => {
+  it("prints the group's measured work span once settled", () => {
+    // REWRITTEN from the old `displays elapsed duration from timestamps on
+    // settled groups`, which passed `at` 10 000 / 24 000 and asserted `14
+    // seconds`. That pin could not tell a DURATION from a span: `at` here is
+    // the announce stamp of member 1 and the settle stamp of member 2, so the
+    // old differencing of two unrelated `at` values and a real
+    // start→end measurement print the same number. The new fixture puts both
+    // instants on the member whose END they bracket — `startedAt` 10 000 and
+    // `at` 24 000 on t2 — so the assertion can only pass if BOTH ends are read
+    // (drop `startedAt` and the segment is omitted; drop `at` and the span is
+    // unmeasurable). This test alone is NOT a red-before witness: the old code
+    // coincidentally printed `14 seconds` for a fixture of the same two numbers.
+    // The omission and sub-second witnesses below are.
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 10_000, "completed", { command: "git status" }, 10_000),
+          tool("t2", "read", 24_000, "completed", { path: "/a/b.ts" }, 10_000),
+        ]}
+      />,
+    );
+    expect(screen.getByText("Worked")).toBeTruthy();
+    expect(screen.getByText("2 steps")).toBeTruthy();
+    expect(screen.getByText("14 seconds")).toBeTruthy();
+  });
+
+  it("omits the clock when no member carries a start instant", () => {
+    // THE LOAD-BEARING WITNESS, and the red-before one. These two settled
+    // members are exactly what a hydrated pre-release row looks like: `at` on
+    // both, `startedAt` on neither. The OLD code printed `14 seconds` here —
+    // the span between two DIFFERENT calls' last-flush stamps, which is not a
+    // duration and never was. The decision recorded in the plan is that an
+    // unknown duration OMITS the segment: `0 seconds` would read as "just now"
+    // (`formatWorkDuration` floors at 1), and an unended span is a detectable
+    // state, not a zero. Same fixture shape, opposite output.
     stubMatchMedia();
     render(
       <WorkingGroupCard
@@ -263,8 +313,64 @@ describe("WorkingGroupCard", () => {
       />,
     );
     expect(screen.getByText("Worked")).toBeTruthy();
-    expect(screen.getByText("2 steps")).toBeTruthy();
-    expect(screen.getByText("14 seconds")).toBeTruthy();
+    // No time segment AT ALL — the `·` before it is not rendered either, so
+    // nothing matching /second/ is on the page.
+    expect(screen.queryByText(/second/)).toBeNull();
+  });
+
+  it("omits the clock when a member's timestamp is missing", () => {
+    // The FINITE-GUARD witness, and the shape `transcriptRow.test.tsx`'s
+    // `as never` fixture renders today. The old guard was `if (diffMs < 1000)
+    // return undefined`, and `NaN < 1000` is `false`, so `NaN` passed straight
+    // through: `formatWorkDuration(NaN)` → `Math.max(1, NaN)` is `NaN`,
+    // `NaN < 60` is `false`, so it fell to the minutes branch and rendered
+    // `NaNm NaNs`. The new guard tests `Number.isFinite` on both ends AND on the
+    // span, so a missing stamp omits the segment instead of printing one.
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          {
+            kind: "tool-call",
+            id: "w1",
+            title: "bash",
+            status: "completed",
+            rawInput: { command: "ls" },
+          } as never,
+          {
+            kind: "tool-call",
+            id: "w2",
+            title: "read",
+            status: "completed",
+            rawInput: { path: "/a/b.ts" },
+          } as never,
+        ]}
+      />,
+    );
+    expect(screen.getByText("Worked")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("NaN");
+    expect(screen.queryByText(/second/)).toBeNull();
+    expect(screen.queryByText(/minute/)).toBeNull();
+  });
+
+  it("reports a sub-second span as 1 second, not nothing", () => {
+    // A fast call is a REAL duration. The old guard's `diffMs < 1000` dropped
+    // it and printed no segment at all, which makes a quick call read as a row
+    // of a different SHAPE rather than a quick one. `workSpanSeconds` floors at
+    // 1 instead of dropping, so `400ms` reads `1 second` — the same floor
+    // `formatWorkDuration` applies, stated here so the function's own contract
+    // does not depend on its formatter's.
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 10_000, "completed", { command: "git status" }, 10_000),
+          tool("t2", "read", 10_400, "completed", { path: "/a/b.ts" }, 10_000),
+        ]}
+      />,
+    );
+    expect(screen.getByText("1 second")).toBeTruthy();
+    expect(screen.queryByText("seconds")).toBeNull();
   });
 
   it("stays collapsed across the pending → completed edge and preserves manual open state", () => {
