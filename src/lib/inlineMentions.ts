@@ -182,8 +182,8 @@ export function tokenizeInlineMentions(text: string): InlineMentionSegment[] {
       // A retired marker, chipped as-is. The brackets stay: this file's
       // byte-for-byte contract (`join("") === text`) is the stronger claim, and
       // quietly rewriting text the user can see is the kind of lie a renderer
-      // should not tell. NEW markers never carry brackets, so this only affects
-      // text that really does contain them.
+      // should not tell. `[image-N]` also carries brackets, but the
+      // bracket-aware arm claims it first.
       push("image", part);
       continue;
     }
