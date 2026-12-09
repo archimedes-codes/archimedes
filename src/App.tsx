@@ -187,6 +187,24 @@ function App() {
           .markStalled(payload.sessionId, payload.at, payload.crashLog),
       ),
     );
+    // A crashed CHILD leaves the sidebar's running list too. `subagent-closed`
+    // is the only frame that normally ends a child, and a crash never emits it
+    // (`handle_crash` removes no live entry and emits no closing frame), so
+    // without this the entry stayed `status: "running"` and the Sessions list
+    // kept showing a child that was no longer running. `markStalled` is a
+    // NO-OP for an id that is not a child and for one that already closed, so
+    // routing the MAIN session's stall through it as well is harmless — one
+    // handler, one rule, no id lookup here.
+    unlistenPromises.push(
+      listenSessionStalled((payload) =>
+        // `StalledPayload.crashLog` is `string | null` and the store's
+        // parameter is `string | undefined`, so nullish-coalesce rather than
+        // widen the store's signature to admit `null` it does not store.
+        useSubagents
+          .getState()
+          .markStalled(payload.sessionId, payload.crashLog ?? undefined),
+      ),
+    );
     // A generated session title (the naming pass): the label rides this PUSH
     // because `listSessions` is fetched ONCE at boot (below) — a title minted
     // in this run would otherwise never reach the sidebar / side pane. Since

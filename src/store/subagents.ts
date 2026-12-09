@@ -162,6 +162,20 @@ interface SubagentState {
      */
     reason?: SubagentFailureReason,
   ) => void;
+  /**
+   * A child whose WORKER CRASHED. A crash emits `session-stalled` and NO
+   * `subagent-closed` (`handle_crash` in the session router removes no live
+   * entry and emits no closing frame — only the expected-exit teardown does, and
+   * a crash's `Exited` is terminal so it never runs), so without this the
+   * child's entry stayed `status: "running"` forever and the sidebar kept
+   * listing a child that was no longer running.
+   *
+   * A NO-OP for an id that is not a child (a main session stalling must not
+   * invent an entry) and for one that ALREADY CLOSED — a late stall must not
+   * overwrite a real outcome, its metrics, or its error.
+   */
+  markStalled: (sessionId: string, crashLog?: string) => void;
+
   /** User dismiss (panel header). */
   dismiss: (sessionId: string) => void;
 }
@@ -204,6 +218,24 @@ export const useSubagents = create<SubagentState>((set) => ({
           reason,
           // The directory's relative time for ENDED entries (when it
           // ended — distinct from `metrics.durationMs`, the DURATION).
+          endedAt: Date.now(),
+        },
+      };
+      return { entries: evictOldestClosed(entries) };
+    }),
+
+  markStalled: (sessionId, crashLog) =>
+    set((state) => {
+      const existing = state.entries[sessionId];
+      // Not a child, or already settled: leave it exactly as it is. `status`
+      // doubles as "has this child ended", so a terminal value is final.
+      if (!existing || existing.status !== "running") return state;
+      const entries = {
+        ...state.entries,
+        [sessionId]: {
+          ...existing,
+          status: "failed" as const,
+          error: crashLog,
           endedAt: Date.now(),
         },
       };

@@ -268,3 +268,59 @@ describe("bounded retention (MAX_CLOSED_ENTRIES)", () => {
     );
   });
 });
+
+describe("markStalled — a CRASHED child leaves the running list", () => {
+  // The file-level `beforeEach` above already dismisses every entry, so this
+  // describe needs no reset of its own — matching the other describes here.
+  const child = (id: string, name: string) => ({
+    sessionId: id,
+    parentSessionId: "main-1",
+    agentName: name,
+    task: "t",
+    status: "running" as const,
+  });
+
+  it("marks a known child FAILED, so the sidebar drops it", () => {
+    // A Worker crash emits `session-stalled` and NO `subagent-closed`, so the
+    // child's entry stayed `running` forever and the sidebar kept showing a
+    // child that was no longer running.
+    const s = useSubagents.getState();
+    s.addSession(child("a", "Explore"));
+    s.addSession(child("b", "Reviewer"));
+    s.markStalled("b", "worker crashed");
+
+    const entries = useSubagents.getState().entries;
+    expect(entries.b!.status).toBe("failed");
+    expect(entries.b!.error).toBe("worker crashed");
+    // The healthy sibling is untouched, and the ended entry gains its clock.
+    expect(entries.a!.status).toBe("running");
+    expect(entries.b!.endedAt).toBeTypeOf("number");
+  });
+
+  it("is a NO-OP for an id that is not a child", () => {
+    // A main session stalling must not invent a subagent entry for it.
+    const s = useSubagents.getState();
+    s.addSession(child("a", "Explore"));
+    s.markStalled("not-a-child", "boom");
+    expect(Object.keys(useSubagents.getState().entries)).toEqual(["a"]);
+    expect(useSubagents.getState().entries.a!.status).toBe("running");
+  });
+
+  it("does not re-fail an entry that already CLOSED", () => {
+    // A late stall for a child that already settled must not overwrite its
+    // real outcome or its metrics.
+    const s = useSubagents.getState();
+    s.addSession(child("a", "Explore"));
+    s.markClosed("a", "completed", undefined, {
+      inputTokens: 10,
+      outputTokens: 20,
+      cost: null,
+      durationMs: 1200,
+    });
+    s.markStalled("a", "late crash");
+    const e = useSubagents.getState().entries.a!;
+    expect(e.status).toBe("completed");
+    expect(e.metrics?.durationMs).toBe(1200);
+    expect(e.error).toBeUndefined();
+  });
+});
