@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ToolCallMessage } from "../lib/toolGroups";
+import type { AcpSessionUpdate } from "../lib/tauri";
+import { applySessionUpdateBatch } from "../lib/transcript/reducer";
 import WorkingGroupCard, { formatWorkDuration } from "./WorkingGroupCard";
 
 // `startedAt` is the SIXTH and final parameter, appended so every existing call
@@ -291,6 +293,80 @@ describe("WorkingGroupCard", () => {
     );
     expect(screen.getByText("Worked")).toBeTruthy();
     expect(screen.getByText("2 steps")).toBeTruthy();
+    expect(screen.getByText("14 seconds")).toBeTruthy();
+  });
+
+  it("measures the span through the REDUCER, announce then settle (no hand-built fixture)", () => {
+    // THE END-TO-END WITNESS, and the only one that does not hand-build its fixture.
+    //
+    // Every other test in this file builds `ToolCallMessage` literals, where the author picks
+    // both instants — so a fixture can encode the ANSWER and still let the production path be
+    // wrong. This one drives the real reducer (`applySessionUpdateBatch`, the arm `App.tsx`'s
+    // live batcher actually calls) and renders its output, so it fails when the wire frames stop
+    // producing a measurable span rather than when a literal changes.
+    //
+    // The scenario is the one that exposed the defect: two calls announced close together that
+    // then run long. Red before the `endedAt` arm landed — the header printed `2 seconds` (the
+    // span between the two ANNOUNCE stamps) for a 32-second run, and the precedence change made
+    // that short span win over the frozen wall clock, which had been printing `32 seconds`.
+    stubMatchMedia();
+    const announce = (
+      id: string,
+      title: string,
+      startedAt: number,
+    ): AcpSessionUpdate => ({
+      sessionUpdate: "tool_call",
+      toolCallId: id,
+      title,
+      status: "in_progress",
+      rawInput: { command: title },
+      tool_started_at: startedAt,
+    });
+    const settle = (id: string): AcpSessionUpdate => ({
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      status: "completed",
+      rawOutput: "done",
+    });
+
+    const T0 = 1_000_000;
+    let messages = applySessionUpdateBatch([], [announce("t1", "git status", T0)], T0);
+    messages = applySessionUpdateBatch(
+      messages,
+      [announce("t2", "pnpm test", T0 + 2_000)],
+      T0 + 2_000,
+    );
+    messages = applySessionUpdateBatch(messages, [settle("t1")], T0 + 30_000);
+    messages = applySessionUpdateBatch(messages, [settle("t2")], T0 + 32_000);
+
+    // Narrowed the way production narrows (`toolGroups.ts`'s `isWorkMessage` admits a
+    // `tool-call` or an `agent-thought`, never a `user` row): the reducer returns the full
+    // `Message` union, the card takes `WorkStepMessage`. A cast here would be a lie this test
+    // cannot afford — the whole point is that the real reducer's real output reaches the real
+    // card.
+    const work = messages.filter(
+      (m): m is ToolCallMessage => m.kind === "tool-call",
+    );
+    render(<WorkingGroupCard messages={work} />);
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // T0 → T0 + 32 000. NOT `2 seconds`, which is what the two announce stamps span.
+    expect(screen.getByText("32 seconds")).toBeTruthy();
+  });
+
+  it("falls back to `at` for a HYDRATED row that carries no endedAt", () => {
+    // The other half of the `endedAt ?? at` read, pinned from this side: a reloaded row has no
+    // `endedAt` (the persisted payload is merged wire frames and a settle has no timing key), so
+    // its `at` — the row's last flush — must still produce a span. Deleting the `?? at` arm
+    // reddens this and only this: the live witness above passes either way.
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 10_000, "completed", { command: "git status" }, 10_000),
+          tool("t2", "read", 24_000, "completed", { path: "/a/b.ts" }, 10_000),
+        ]}
+      />,
+    );
     expect(screen.getByText("14 seconds")).toBeTruthy();
   });
 

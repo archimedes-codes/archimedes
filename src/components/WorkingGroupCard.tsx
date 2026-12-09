@@ -77,15 +77,31 @@ export function formatWorkDuration(seconds: number): string {
  * measurable — the segment is then OMITTED, never printed as `0 seconds`.
  *
  * Both ends are read from TOOL-CALL members only, and the span is the earliest
- * member `startedAt` (the engine's `tool_started_at`, stamped on the announce)
- * to the latest member `at` (the settle). The function this replaces
- * differenced two `at` stamps of ANY member: on a hydrated row those are
- * last-flush stamps of DIFFERENT calls, and on a live row they are START stamps
- * — one label, two quantities, neither of them the thing the label names.
- * On the BATCHED path (`applySessionUpdateBatch` in `reducer.ts`) a single `at`
- * is stamped for the whole batch, so `endedAt` there is the batch drain instant
- * rather than the individual call's settle; the divergence is immaterial because
- * it measures a flush interval, not a call duration.
+ * member START (`startedAt`, the engine's `tool_started_at` stamped on the
+ * announce) to the latest member END. The END is `endedAt ?? at`, and the two
+ * paths genuinely read different fields: a LIVE row records the settling frame's
+ * arrival in `endedAt`, while a HYDRATED row carries no `endedAt` — the persisted
+ * payload is the engine's merged wire frames and a settle frame has no timing key
+ * — but its `at` is the row's last flush, which for a settled row is its end.
+ * Reading only `at` on the live path is the regression this function's `endedAt`
+ * arm exists to undo: `at` is stamped at the ANNOUNCE and the settle's `...prev`
+ * spread never re-stamps it, so a group whose calls announce together and run long
+ * differences two STARTS. Measured before the arm landed: two calls announced
+ * 10 000 and 12 000 with the last settling at 42 000 printed `2 seconds` for a
+ * 32-second span, while the code before it printed the frozen wall clock's correct
+ * `32 seconds`.
+ *
+ * The function this replaces differenced two `at` stamps of ANY member: on a
+ * hydrated row those are last-flush stamps of DIFFERENT calls, and on a live row
+ * they are START stamps — one label, two quantities, neither of them the thing the
+ * label names.
+ *
+ * On the BATCHED path (`applySessionUpdateBatch` in `reducer.ts`) ONE `at` is
+ * stamped for the whole batch, so `endedAt` there is the batch drain instant rather
+ * than the individual call's settle. Immaterial: the error it introduces is bounded
+ * by the flush interval, not by how long the call ran. (This sentence previously
+ * claimed the batch stamped `at` while the in-place arm did not. Measured false —
+ * both arms leave `at` at the announce and assign it only when the id is unknown.)
  *
  * Why tool-call members only: a `WorkStepMessage` may be an `agent-thought`
  * (`toolGroups.ts`'s `isWorkMessage` admits one), and a thought's `at` is a
@@ -95,9 +111,9 @@ export function formatWorkDuration(seconds: number): string {
  *
  * Three `undefined` arms, and they are not interchangeable at the call site:
  *   - fewer than two members: nothing to span;
- *   - no member carries a `startedAt`, or no member carries a usable `at`: a row
+ *   - no member carries a `startedAt`, or no member carries a usable END: a row
  *     written before the field shipped, or an orphan whose announce never
- *     arrived;
+ *     arrived, or a group whose settle never arrived at all;
  *   - a non-finite or non-positive span: a missing timestamp, or a clock that
  *     went backwards. `NaN < 1000` is `false`, so the OLD guard let `NaN`
  *     through and rendered `NaNm NaNs`.
@@ -118,8 +134,15 @@ function workSpanSeconds(messages: WorkStepMessage[]): number | undefined {
     if (typeof m.startedAt === "number" && Number.isFinite(m.startedAt) && m.startedAt > 0) {
       if (startedAt === undefined || m.startedAt < startedAt) startedAt = m.startedAt;
     }
-    if (typeof m.at === "number" && Number.isFinite(m.at) && m.at > 0) {
-      if (endedAt === undefined || m.at > endedAt) endedAt = m.at;
+    // The END, and the two paths do not read the same field. A LIVE row records the settle's
+    // own arrival in `endedAt`; a HYDRATED row has no `endedAt` at all (the persisted payload is
+    // the merged wire frames and the settle carries no timing key) but its `at` IS the row's
+    // last flush, which for a settled row is its end. `?? at` is therefore the fallback that
+    // keeps a reloaded transcript measuring, not a convenience — and it must stay `??` rather
+    // than `||`, so a `0` is still refused by the finite/positive guard below.
+    const end = m.endedAt ?? m.at;
+    if (typeof end === "number" && Number.isFinite(end) && end > 0) {
+      if (endedAt === undefined || end > endedAt) endedAt = end;
     }
   }
   if (startedAt === undefined || endedAt === undefined) return undefined;
