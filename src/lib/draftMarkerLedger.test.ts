@@ -18,7 +18,7 @@ import {
  * `shiftImageMarkers(text, by)` are whole-draft regexes whose entire contract is
  * `(text, number)`: no offset, no span, no attachment id, and nothing in the
  * current call graph could carry one. Under the delimiter-free spelling
- * (`image-3`, no brackets — see `imageMarker`) there is NO WAY to tell a marker
+ * (`image-3`, no brackets — the one v0.19.1 wrote) there is NO WAY to tell a marker
  * the app inserted from prose that happens to say the same thing, so a whole-draft
  * regex deletes both:
  *
@@ -33,6 +33,14 @@ import {
  * value, and renumbering a survivor then overwrites the very string `reconcile`
  * checks against the draft.
  *
+ * THE SPELLINGS IN THIS FILE. The writer emits `[image-N]` (the current spelling),
+ * so every fixture draft here holds bracketed markers and every span's `end -
+ * start` is 9 for a single-digit number. The bare `image-N` literals that remain —
+ * in the boundary tests, the digit-boundary test and the `applyMarkerEdits`
+ * splice fixtures — are PROSE or a legacy spelling on purpose, and each says so
+ * where it appears. D3 keeps all three spellings readable, so a ledger may meet
+ * any of them in a draft it re-validates.
+ *
  * THESE TESTS CARRY THE EIGHT RULES, each with the mutation that reddens it:
  *   1. `recordBatch` numbering, walked per marker (no fixed stride)  -> "walks"
  *   2. `removeMarker` + the `removedAt < 1` no-op                    -> "the guard"
@@ -45,7 +53,7 @@ import {
  */
 
 /** The draft a batch of markers is recorded against — the shapes `insertAtCaret` produces. */
-const THREE_AT_ZERO = "image-1 image-2 image-3";
+const THREE_AT_ZERO = "[image-1] [image-2] [image-3]";
 
 /** Record one batch of three at 0 (the unfocused-append shape: empty draft, no seam). */
 function threeSpans(): MarkerSpan[] {
@@ -91,10 +99,12 @@ describe("recordBatch", () => {
   });
 
   test("rule 1: a batch of three appends one span per marker, numbered ascending", () => {
+    // `[image-N]` is NINE characters for a single-digit N, so the spans step by
+    // ten (nine of marker, one of the `join(" ")` separator).
     expect(threeSpans()).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 8, end: 15 },
-      { n: 3, start: 16, end: 23 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
+      { n: 3, start: 20, end: 29 },
     ]);
   });
 
@@ -103,34 +113,38 @@ describe("recordBatch", () => {
     // so `batchStart` is non-zero and every span must carry it.
     const spans = recordBatch([], "explain this".length + 1, 1, 2);
     expect(spans).toEqual([
-      { n: 1, start: 13, end: 20 },
-      { n: 2, start: 21, end: 28 },
+      { n: 1, start: 13, end: 22 },
+      { n: 2, start: 23, end: 32 },
     ]);
-    expect("explain this image-1 image-2".slice(spans[0]!.start, spans[0]!.end)).toBe("image-1");
-    expect("explain this image-1 image-2".slice(spans[1]!.start, spans[1]!.end)).toBe("image-2");
+    expect("explain this [image-1] [image-2]".slice(spans[0]!.start, spans[0]!.end)).toBe(
+      "[image-1]",
+    );
+    expect("explain this [image-1] [image-2]".slice(spans[1]!.start, spans[1]!.end)).toBe(
+      "[image-2]",
+    );
   });
 
   test("rule 1: the numbering is appended, not overwritten, when spans already exist", () => {
     // A second staging event in the same draft: the earlier spans survive and
     // the new ones continue the count (the numbers name THIS message's list).
     const first = threeSpans();
-    const both = recordBatch(first, 24, 4, 1);
+    const both = recordBatch(first, 30, 4, 1);
     expect(both).toHaveLength(4);
-    expect(both[0]).toEqual({ n: 1, start: 0, end: 7 });
-    expect(both[3]).toEqual({ n: 4, start: 24, end: 31 });
+    expect(both[0]).toEqual({ n: 1, start: 0, end: 9 });
+    expect(both[3]).toEqual({ n: 4, start: 30, end: 39 });
   });
 
   test("rule 1: marker offsets are WALKED per text, not computed from a fixed stride", () => {
-    // `image-9` is 7 characters and `image-10` is 8, so a stride of
+    // `[image-9]` is 9 characters and `[image-10]` is 10, so a stride of
     // "length of the first marker + one separator" desynchronises every span
     // after 9 -> 10 by one character. Walk `imageMarker(first + i)`.
     const spans = recordBatch([], 0, 9, 4);
     const draft = [9, 10, 11, 12].map((n) => imageMarker(n)).join(" ");
     expect(spans.map((s) => draft.slice(s.start, s.end))).toEqual([
-      "image-9",
-      "image-10",
-      "image-11",
-      "image-12",
+      "[image-9]",
+      "[image-10]",
+      "[image-11]",
+      "[image-12]",
     ]);
   });
 
@@ -145,24 +159,24 @@ describe("recordBatch", () => {
       Array.from({ length: 12 }, (_, i) => imageMarker(i + 1)),
     );
     // Spelled out, so a stride bug that happens to round-trip cannot hide: the
-    // tenth span starts one character later than a stride-of-8 would put it
-    // (`image-1`..`image-9` are 9 markers x 7 chars + 9 separators = 72).
-    expect(spans[9]).toEqual({ n: 10, start: 72, end: 80 });
+    // tenth span starts one character later than a stride-of-10 would put it
+    // (`[image-1]`..`[image-9]` are 9 markers x 9 chars + 9 separators = 90).
+    expect(spans[9]).toEqual({ n: 10, start: 90, end: 100 });
   });
 });
 
 describe("removeMarker", () => {
   test("rule 2: removes the named span and renumbers the survivors above it", () => {
     expect(removeMarker(threeSpans(), 2)).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 16, end: 23 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 20, end: 29 },
     ]);
   });
 
   test("rule 2: a span BELOW the removed one keeps its number AND its offsets", () => {
     expect(removeMarker(threeSpans(), 3)).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 8, end: 15 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
     ]);
   });
 
@@ -190,23 +204,23 @@ describe("shiftMarkers", () => {
 
   test("rule 3: every span's number moves by `by`, offsets untouched", () => {
     expect(shiftMarkers(threeSpans(), 7)).toEqual([
-      { n: 8, start: 0, end: 7 },
-      { n: 9, start: 8, end: 15 },
-      { n: 10, start: 16, end: 23 },
+      { n: 8, start: 0, end: 9 },
+      { n: 9, start: 10, end: 19 },
+      { n: 10, start: 20, end: 29 },
     ]);
   });
 
   test("rule 3: a span that would fall BELOW 1 is DROPPED (a number no attachment holds)", () => {
     // Mirrors `shiftImageMarkers`'s `n + by >= 1` guard: a negative number names
     // no picture, so the honest answer is to drop the span rather than emit it.
-    // `image-1` is 7 characters, so shifting by -1 puts the third span's number
-    // at 2 while its offsets stay where `image-3` was — offsets are only ever
+    // `[image-1]` is 9 characters, so shifting by -1 puts the third span's number
+    // at 2 while its offsets stay where `[image-3]` was — offsets are only ever
     // re-validated by `reconcile`, never by an arithmetic shift.
     expect(shiftMarkers(threeSpans(), -1)).toEqual([
-      { n: 1, start: 8, end: 15 },
-      { n: 2, start: 16, end: 23 },
+      { n: 1, start: 10, end: 19 },
+      { n: 2, start: 20, end: 29 },
     ]);
-    expect(shiftMarkers(threeSpans(), -2)).toEqual([{ n: 1, start: 16, end: 23 }]);
+    expect(shiftMarkers(threeSpans(), -2)).toEqual([{ n: 1, start: 20, end: 29 }]);
     expect(shiftMarkers(threeSpans(), -3)).toEqual([]);
   });
 });
@@ -233,16 +247,15 @@ describe("reconcile", () => {
     // The growth is a SPACE, which is the shape `insertAtCaret` produces (it
     // prepends one when the character before the caret is not already
     // whitespace) and the shape a user's own typing produces at a word boundary.
-    // A LETTER would not do: `Ximage-1` has a word character immediately before
-    // the marker, so `IMAGE_MARKER_RE`'s `(^|[^\w-])` boundary does not match
-    // there and the span is correctly dropped — that is the `gpt-image-1` rule,
-    // not a re-anchor failure.
+    // A LETTER would not do: `X[image-1]` still fails the boundary for the BARE
+    // spelling (`Ximage-1`), and the bracketed spelling's boundary is satisfied by
+    // the `[` — which is why the DROPPED case below is the bare one.
     const spans = threeSpans();
-    const draft = " " + THREE_AT_ZERO; // " image-1 image-2 image-3"
+    const draft = " " + THREE_AT_ZERO; // " [image-1] [image-2] [image-3]"
     expect(reconcile(spans, draft)).toEqual([
-      { n: 1, start: 1, end: 8 },
-      { n: 2, start: 9, end: 16 },
-      { n: 3, start: 17, end: 24 },
+      { n: 1, start: 1, end: 10 },
+      { n: 2, start: 11, end: 20 },
+      { n: 3, start: 21, end: 30 },
     ]);
   });
 
@@ -253,17 +266,17 @@ describe("reconcile", () => {
     const spans = threeSpans();
     const draft = "hello " + THREE_AT_ZERO;
     expect(reconcile(spans, draft)).toEqual([
-      { n: 1, start: 6, end: 13 },
-      { n: 2, start: 14, end: 21 },
-      { n: 3, start: 22, end: 29 },
+      { n: 1, start: 6, end: 15 },
+      { n: 2, start: 16, end: 25 },
+      { n: 3, start: 26, end: 35 },
     ]);
   });
 
   test("rule 5: a span whose marker text is GONE is dropped, not clamped", () => {
-    // The user backspaced `image-2` out; there is nothing to re-anchor onto.
-    expect(reconcile(threeSpans(), "image-1 image-3")).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 3, start: 8, end: 15 },
+    // The user backspaced `[image-2]` out; there is nothing to re-anchor onto.
+    expect(reconcile(threeSpans(), "[image-1] [image-3]")).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 3, start: 10, end: 19 },
     ]);
   });
 
@@ -277,43 +290,81 @@ describe("reconcile", () => {
     // re-anchor — case 1 trusts it — so an ambiguous draft with an UNMOVED span
     // is correctly kept, and asserting `[]` there would be testing the wrong
     // branch. Here the draft grew, so every offset is stale and the search runs.
-    const spans = [{ n: 3, start: 0, end: 7 }];
-    const draft = "moved image-3 and again image-3";
+    //
+    // THE TWO COPIES ARE THE WRITER'S SPELLING on purpose: the harm is the reader
+    // finding a marker's text where the writer did not put it, and that is exactly
+    // what a second `[image-3]` typed by hand does now. (A bare `image-3` beside a
+    // bracketed one is ALSO two candidates — `findSingleBoundedMarker` searches
+    // every readable spelling — but the bracketed pair is the shape the current
+    // writer can produce twice.)
+    const spans = [{ n: 3, start: 0, end: 9 }];
+    const draft = "moved [image-3] and again [image-3]";
     expect(reconcile(spans, draft)).toEqual([]);
     // The same draft with the span's offsets pointing AT one of the two hits is
     // case 1 and is kept — which is the difference between "ambiguous" and
     // "unmoved", and why the two above are different assertions.
-    expect(reconcile([{ n: 3, start: 6, end: 13 }], draft)).toEqual([
-      { n: 3, start: 6, end: 13 },
+    expect(reconcile([{ n: 3, start: 6, end: 15 }], draft)).toEqual([
+      { n: 3, start: 6, end: 15 },
     ]);
   });
 
   test("rule 5: the re-anchor respects the digit boundary — n:1 does NOT match inside image-12", () => {
     // `IMAGE_MARKER_RE`'s discipline: the match is not followed by a digit, so a
     // span for `image-1` must not re-anchor onto the `image-1` prefix of
-    // `image-12`. Zero hits -> dropped.
-    const spans = [{ n: 1, start: 0, end: 7 }];
+    // `image-12`. Zero hits -> dropped. The draft's `image-12` is the BARE
+    // spelling here on purpose — a BRACKETED `[image-12]` is self-delimiting and
+    // could never satisfy this arm's `(?![\d])` test in the first place.
+    const spans = [{ n: 1, start: 0, end: 9 }];
     expect(reconcile(spans, "only image-12 here")).toEqual([]);
   });
 
   test("rule 5: the re-anchor respects the LEFT boundary — n:1 does NOT match inside gpt-image-1", () => {
     // The left arm is `(^|[^\w-])`: a word character or a hyphen before the
     // marker means the run is one word (`gpt-image-1`, `hero-image-1.png`), not
-    // a marker. Zero hits -> dropped.
-    const spans = [{ n: 1, start: 0, end: 7 }];
+    // a marker. Zero hits -> dropped. The BARE spelling is the one this test is
+    // about: a bracketed candidate's `[` IS a boundary character, so
+    // `gpt-[image-1]` would re-anchor — and should, because those brackets are the
+    // writer's delimiter and no prose produces that shape by accident.
+    const spans = [{ n: 1, start: 0, end: 9 }];
     expect(reconcile(spans, "gpt-image-1")).toEqual([]);
   });
 
   test("rule 5: the re-anchor reads the boundary from the ORIGINAL draft, not from `out`", () => {
-    // The left-boundary character can sit BEFORE the previous span's `end` and
-    // be consumed by it (`"a image-1 bimage-1"`): reading the boundary out of
-    // the partially-built result would misjudge the second span.
+    // The left-boundary character can sit BEFORE the previous span's `end` and be
+    // consumed by it (`"a [image-1] b [image-2]"`): reading the boundary out of the
+    // partially-built result would misjudge the second span.
+    //
+    // ⚠️ WHAT THIS TEST DOES AND DOES NOT PROVE, measured against the implementation
+    // rather than reasoned about: it is GREEN ON A STUB. `reconcile(spans, "")`
+    // returns `[]` here too, and so does the original two-span fixture's sibling
+    // case — the property it names (a boundary read out of `out` rather than the
+    // original) is not something this fixture can falsify, because the failure mode
+    // it describes needs a span whose re-anchor SUCCEEDS while an earlier span's
+    // consumed boundary would have vetoed it. It is kept as a regression pin, not
+    // as evidence.
+    //
+    // THE FIXTURE IS BRACKETED because a bare `image-1` cannot be WELDED to a word
+    // and still be findable: `bimage-1` has a letter before it, so the boundary
+    // fails and the span is dropped for the right reason instead. The bracketed
+    // form is the one where `[` satisfies the boundary, which is the shape a
+    // re-spelled draft actually takes.
     const spans = [
-      { n: 1, start: 2, end: 9 },
-      { n: 2, start: 15, end: 22 },
+      { n: 1, start: 2, end: 11 },
+      { n: 2, start: 14, end: 23 },
     ];
-    const out = reconcile(spans, "a image-1 bimage-1");
-    expect(out).toEqual([{ n: 1, start: 2, end: 9 }]);
+    const draft = "a [image-1] b [image-2]";
+    const out = reconcile(spans, draft);
+    expect(out).toEqual([
+      { n: 1, start: 2, end: 11 },
+      { n: 2, start: 14, end: 23 },
+    ]);
+    // Every surviving span points at its OWN marker text in the ORIGINAL draft —
+    // the property that matters, checked against the text rather than the offsets.
+    for (const s of out) {
+      expect(draft.slice(s.start, s.end)).toBe(imageMarker(s.n));
+    }
+    // And the negative half of the same rule: a WELDED bare run is dropped.
+    expect(reconcile([{ n: 2, start: 10, end: 17 }], "a image-1 bimage-1")).toEqual([]);
   });
 
   test("rule 5: a LEGACY `[image #N]` marker the offsets still point at survives", () => {
@@ -327,50 +378,52 @@ describe("reconcile", () => {
   test("rule 5 / D5: a renumbered survivor re-anchors onto the marker it became, never onto a deleted one", () => {
     // THE POISONED-IDENTITY REGRESSION — the test that fails on a ledger storing
     // `text`. Record three markers, remove #2, so #3's span is renumbered to
-    // `n: 2` while its OFFSETS still point at where `image-3` was (16..23).
+    // `n: 2` while its OFFSETS still point at where `[image-3]` was (20..29).
     //
     // A ledger storing `text` would have overwritten that span's text with
-    // `image-1`... no: with `image-2`, and `image-2` is ALSO the text of the
-    // marker sitting at 0..7 in the original draft, whose span was doomed. The
-    // identity test would then be satisfied by the WRONG occurrence, and the
-    // re-anchor would "rescue" the span onto an offset belonging to a marker
-    // that the rewrite has already replaced — producing a duplicate marker, which
-    // is the inverted marker-to-image mapping the existing comment block exists
-    // to prevent.
+    // `[image-2]`... and `[image-2]` is ALSO the text of the marker sitting at
+    // 10..19 in the original draft, whose span was doomed. The identity test would
+    // then be satisfied by the WRONG occurrence, and the re-anchor would "rescue"
+    // the span onto an offset belonging to a marker that the rewrite has already
+    // replaced — producing a duplicate marker, which is the inverted
+    // marker-to-image mapping the existing comment block exists to prevent.
     //
     // Here the identity is the NUMBER, so the span is matched by what it IS and
     // re-anchored by where its text actually is.
-    const original = "image-1 image-2 image-3";
+    const original = "[image-1] [image-2] [image-3]";
     const spans = recordBatch([], 0, 1, 3);
     const after = removeMarker(spans, 2);
     // The survivor is #2 with the offsets #3 had.
     expect(after).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 16, end: 23 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 20, end: 29 },
     ]);
-    // The rewrite produces `image-1 image-2` — never a duplicate.
+    // The rewrite produces `[image-1] [image-2]` — never a duplicate.
     const rewritten = applyMarkerEdits(
       original,
       removeEdits(original, spans[1]!, after),
     );
-    expect(rewritten).toBe("image-1 image-2");
+    expect(rewritten).toBe("[image-1] [image-2]");
     // Reconciling against the REWRITTEN draft moves the survivor from #3's old
-    // slot (16..23, now past the end) onto the `image-2` that is really there.
+    // slot (20..29, now past the end) onto the `[image-2]` that is really there.
     expect(reconcile(after, rewritten)).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 8, end: 15 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
     ]);
     // And against the ORIGINAL draft it lands on the same place: the one
-    // `image-2` in that text is at 8..15, which is the marker the doomed span
+    // `[image-2]` in that text is at 10..19, which is the marker the doomed span
     // occupied — the survivor genuinely is that picture now.
     expect(reconcile(after, original)).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 8, end: 15 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
     ]);
     // The invariant that matters: no span anywhere in the ledger points at a
-    // position whose text is a marker of a DIFFERENT number.
+    // position whose text is a marker of a DIFFERENT number. `imageMarker(s.n)`
+    // rather than a hand-written `image-${s.n}` — the assertion is about the
+    // CURRENT spelling, and a template here would keep passing after the next
+    // re-spelling while the thing it checks had moved.
     for (const s of reconcile(after, rewritten)) {
-      expect(rewritten.slice(s.start, s.end)).toBe(`image-${s.n}`);
+      expect(rewritten.slice(s.start, s.end)).toBe(imageMarker(s.n));
     }
   });
 });
@@ -381,16 +434,21 @@ describe("applyMarkerEdits", () => {
   });
 
   test("rule 6: splices right-to-left, so earlier offsets stay valid", () => {
-    // Offsets measured, not guessed: `image-2` is at 17..24 and `image-3` at
-    // 34..41 in this draft. Renumber `image-2` down to `image-1` and delete
-    // `image-3`; the FIRST edit's offsets must survive the second one being
+    // Offsets measured, not guessed: `[image-2]` is at 17..26 and `[image-3]` at
+    // 36..45 in this draft. Renumber `[image-2]` down to `[image-1]` and delete
+    // `[image-3]`; the FIRST edit's offsets must survive the second one being
     // spliced, which is what right-to-left buys.
-    const text = "look image-1 and image-2, we used image-3 here";
+    //
+    // The `image-1` in this draft is PROSE, deliberately: it is the token the
+    // splice must not touch, and it is what a bare `image-N` means now.
+    const text = "look image-1 and [image-2], we used [image-3] here";
     const edits: MarkerEdit[] = [
-      { start: 17, end: 24, replacement: imageMarker(1) },
-      { start: 33, end: 41, replacement: "" },
+      { start: 17, end: 26, replacement: imageMarker(1) },
+      { start: 36, end: 45, replacement: "" },
     ];
-    expect(applyMarkerEdits(text, edits)).toBe("look image-1 and image-1, we used here");
+    expect(applyMarkerEdits(text, edits)).toBe(
+      "look image-1 and [image-1], we used  here",
+    );
   });
 
   test("rule 6: an edit overlapping its predecessor is DROPPED, not undefined", () => {
@@ -398,33 +456,36 @@ describe("applyMarkerEdits", () => {
     // character-dropping path: splicing an overlapping range would eat the
     // characters between the two `start`s. The disjoint tail must still land, or
     // "dropped" would hide as "everything after it vanished".
-    const text = "image-1 image-2 image-3";
+    const text = "[image-1] [image-2] [image-3]";
     const overlapping: MarkerEdit[] = [
-      { start: 0, end: 7, replacement: "A" }, // 0..7
+      { start: 0, end: 9, replacement: "A" }, // 0..9
       { start: 4, end: 12, replacement: "B" }, // starts INSIDE the first -> dropped
-      { start: 16, end: 23, replacement: "C" }, // disjoint -> lands
+      { start: 20, end: 29, replacement: "C" }, // disjoint -> lands
     ];
-    // `image-3` occupies 16..23 and the space before it 15, so removing 16..23
-    // leaves the trailing space: `"imag" + "Be-2 " + "C"`.
-    expect(applyMarkerEdits(text, overlapping)).toBe("imagBe-2 C");
+    // Removing 0..9 leaves `"[ima" + "B" + "mage-2] [image-3]"`, and the disjoint
+    // tail replaces 20..29 with `C`. The DROPPED edit is visible as the text that
+    // SURVIVED inside its own range — `mage-2]` — not as characters missing
+    // somewhere else, which is the difference between "dropped" and "ate the
+    // middle of the draft".
+    expect(applyMarkerEdits(text, overlapping)).toBe("[imaBmage-2] C");
   });
 
   test("rule 6: unsorted input is sorted before splicing (the caller may pass any order)", () => {
     // Both ranges are seam-extended the way `removeAttachment` builds them: the
-    // first marker takes the space AFTER it (0..8) and the last takes the space
-    // BEFORE it (15..23), so the survivor's own separators are untouched.
+    // first marker takes the space AFTER it (0..10) and the last takes the space
+    // BEFORE it (19..29), so the survivor's own separators are untouched.
     const text = THREE_AT_ZERO;
     const edits: MarkerEdit[] = [
-      { start: 15, end: 23, replacement: "" },
-      { start: 0, end: 8, replacement: "" },
+      { start: 19, end: 29, replacement: "" },
+      { start: 0, end: 10, replacement: "" },
     ];
-    expect(applyMarkerEdits(text, edits)).toBe("image-2");
+    expect(applyMarkerEdits(text, edits)).toBe("[image-2]");
   });
 
   test("rule 6: equal starts keep the FIRST in input order (a stable sort)", () => {
-    const text = "image-1";
+    const text = "[image-1]";
     const edits: MarkerEdit[] = [
-      { start: 0, end: 7, replacement: "first" },
+      { start: 0, end: 9, replacement: "first" },
       { start: 0, end: 3, replacement: "second" },
     ];
     expect(applyMarkerEdits(text, edits)).toBe("first");
@@ -433,36 +494,36 @@ describe("applyMarkerEdits", () => {
 
 describe("seamAwareRange", () => {
   test("rule 7 / branch 1: a marker at the START of the draft takes its trailing space, no leading one", () => {
-    expect(seamAwareRange("image-1 tail", { n: 1, start: 0, end: 7 })).toEqual({
+    expect(seamAwareRange("[image-1] tail", { n: 1, start: 0, end: 9 })).toEqual({
       start: 0,
-      end: 8,
+      end: 10,
     });
     // A draft holding nothing else: there is no seam at all, and the trailing
-    // run is still consumed — `renumberImageMarkers("image-1", 1)` is `""`.
-    expect(seamAwareRange("image-1", { n: 1, start: 0, end: 7 })).toEqual({
+    // run is still consumed — `renumberImageMarkers("[image-1]", 1)` is `""`.
+    expect(seamAwareRange("[image-1]", { n: 1, start: 0, end: 9 })).toEqual({
       start: 0,
-      end: 7,
+      end: 9,
     });
   });
 
   test("rule 7 / branch 2: a marker at the END of the draft takes its leading space, no trailing one", () => {
-    expect(seamAwareRange("tail image-1", { n: 1, start: 5, end: 12 })).toEqual({
+    expect(seamAwareRange("tail [image-1]", { n: 1, start: 5, end: 14 })).toEqual({
       start: 4,
-      end: 12,
+      end: 14,
     });
   });
 
   test("rule 7 / branch 3: a marker BETWEEN words keeps exactly ONE of its spaces", () => {
-    // `"a   image-1   b"` covers BOTH full space runs, so removing the range
+    // `"a   [image-1]   b"` covers BOTH full space runs, so removing the range
     // leaves the user's own triple spaces with ONE seam space between them:
     // `"a b"`. That is exactly what the shipped pass 1 produces.
     expect(
-      seamAwareRange("a   image-1   b", { n: 1, start: 4, end: 11 }),
-    ).toEqual({ start: 2, end: 14 });
+      seamAwareRange("a   [image-1]   b", { n: 1, start: 4, end: 13 }),
+    ).toEqual({ start: 2, end: 16 });
     // The ordinary one-space shape, for contrast.
     expect(
-      seamAwareRange("a image-1 b", { n: 1, start: 2, end: 9 }),
-    ).toEqual({ start: 2, end: 10 });
+      seamAwareRange("a [image-1] b", { n: 1, start: 2, end: 11 }),
+    ).toEqual({ start: 2, end: 12 });
   });
 
   test("rule 7 / branch 4: a NEWLINE is the user's line structure and is NEVER touched", () => {
@@ -470,20 +531,24 @@ describe("seamAwareRange", () => {
     // separator, so nothing is extended — and because a newline is not a space,
     // neither side counts as having a separator.
     expect(
-      seamAwareRange("a\nimage-1\nb", { n: 1, start: 2, end: 9 }),
-    ).toEqual({ start: 2, end: 9 });
+      seamAwareRange("a\n[image-1]\nb", { n: 1, start: 2, end: 11 }),
+    ).toEqual({ start: 2, end: 11 });
     // BOTH runs here end in a space, so both ARE consumed (the newline itself is
-    // not) — `renumberImageMarkers("a\n\nimage-1  \nb", 1)` is `"a\n \nb"`, which
-    // is exactly what removing `3..12` leaves.
+    // not): the span's own range is `3..12`, the leading run is empty (a NEWLINE
+    // precedes it, and a newline is not a space) and the trailing two spaces go,
+    // leaving `3..14` — `"a\n\n" + "\nb"`.
     expect(
-      seamAwareRange("a\n\nimage-1  \nb", { n: 1, start: 3, end: 10 }),
-    ).toEqual({ start: 3, end: 12 });
+      seamAwareRange("a\n\n[image-1]  \nb", { n: 1, start: 3, end: 12 }),
+    ).toEqual({ start: 3, end: 14 });
   });
 
   test("rule 7: a marker WELDED to a word has no seam to repair", () => {
     // No space on either side, so the range is the marker itself. (The shipped
-    // function does not delete such a run at all, because the left boundary then
-    // fails — that is `reconcile`'s business, not the range's.)
+    // function does not delete such a run at all when it is the BARE spelling,
+    // because the left boundary then fails — that is `reconcile`'s business, not
+    // the range's. A BRACKETED run does get deleted, `[` being a boundary
+    // character, which is the welded-run asymmetry pinned in
+    // `chatAttachments.test.ts`.)
     expect(
       seamAwareRange("abimage-1cd", { n: 1, start: 2, end: 9 }),
     ).toEqual({ start: 2, end: 9 });
@@ -492,47 +557,47 @@ describe("seamAwareRange", () => {
 
 /** The three-marker TABLE: record a batch of three, then remove each in turn. */
 describe("the three-marker table (record -> remove -> the string applyMarkerEdits produces)", () => {
-  test("removing the FIRST of three gives exactly image-1 image-2", () => {
-    // THE headline case. A ledger storing `text` produced `image-1 image-1
-    // image-2` here — a DUPLICATE marker, i.e. the inverted marker→image mapping
+  test("removing the FIRST of three gives exactly [image-1] [image-2]", () => {
+    // THE headline case. A ledger storing `text` produced `[image-1] [image-1]
+    // [image-2]` here — a DUPLICATE marker, i.e. the inverted marker→image mapping
     // the existing comment block exists to prevent.
     const spans = threeSpans();
     const survivors = removeMarker(spans, 1);
     expect(survivors).toEqual([
-      { n: 1, start: 8, end: 15 },
-      { n: 2, start: 16, end: 23 },
+      { n: 1, start: 10, end: 19 },
+      { n: 2, start: 20, end: 29 },
     ]);
     expect(
       applyMarkerEdits(THREE_AT_ZERO, removeEdits(THREE_AT_ZERO, spans[0]!, survivors)),
-    ).toBe("image-1 image-2");
+    ).toBe("[image-1] [image-2]");
   });
 
-  test("removing the SECOND of three gives exactly image-1 image-2", () => {
+  test("removing the SECOND of three gives exactly [image-1] [image-2]", () => {
     // The middle marker is the interesting one: its seam-extended range covers
-    // BOTH separators (8..16), and the range keeps ONE space on each side so the
+    // BOTH separators (10..20), and the range keeps ONE space on each side so the
     // survivors do not weld together. `renumberImageMarkers` produces the same
     // string for the same input, so the ledger reproduces the shipped seam repair
     // rather than inventing a second opinion about it.
     const spans = threeSpans();
     const survivors = removeMarker(spans, 2);
     expect(survivors).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 16, end: 23 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 20, end: 29 },
     ]);
     expect(
       applyMarkerEdits(THREE_AT_ZERO, removeEdits(THREE_AT_ZERO, spans[1]!, survivors)),
-    ).toBe("image-1 image-2");
+    ).toBe("[image-1] [image-2]");
   });
 
   test("removing the THIRD of three gives exactly image-1 image-2", () => {
     const spans = threeSpans();
     const survivors = removeMarker(spans, 3);
     expect(survivors).toEqual([
-      { n: 1, start: 0, end: 7 },
-      { n: 2, start: 8, end: 15 },
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
     ]);
     expect(
       applyMarkerEdits(THREE_AT_ZERO, removeEdits(THREE_AT_ZERO, spans[2]!, survivors)),
-    ).toBe("image-1 image-2");
+    ).toBe("[image-1] [image-2]");
   });
 });

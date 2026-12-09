@@ -40,7 +40,7 @@ import {
  *
  * WHAT STAYED in `ChatStream.test.tsx` on purpose — the things only the real
  * component can prove: the failed-send end-to-end restore group (its second send
- * needs the real `sendText` + `readAttachmentAsBase64`), the `[image #N]`
+ * needs the real `sendText` + `readAttachmentAsBase64`), the `[image-N]`
  * staging-marker group, the staging-while-in-flight group, the capability
  * provenance pin, `"double-send is guarded by sendingRef"` (THE one-Set pin),
  * the `#`-collision/mask pins and the resume-capability pins. The Flush group
@@ -426,7 +426,11 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     seedLiveSessionWithImages();
     useSessions.getState().beginTurn("s1");
     render(<ChatStream />);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "image-1" } });
+    // `[image-1]` — the CURRENT spelling. The premise is `draftIsMarkerOnly`, and
+    // a BARE `image-1` would break it: under the new spelling that string is
+    // prose, the predicate returns false, and the draft would be queued instead of
+    // dropped — the test would then be asserting the opposite of its title.
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(queue()).toHaveLength(0);
@@ -474,7 +478,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
       pasteToComposer([png("s.png", 1)]);
       expect(composerThumbs()).toEqual(["s.png"]);
       fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "look at image-1" },
+        target: { value: "look at [image-1]" },
       });
       fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
       expect(sendPrompt).not.toHaveBeenCalled();
@@ -483,7 +487,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
       // The attachment travelled WITH the text, and the marker numbering is
       // untouched: `#1` still names the first attachment of THAT message, and
       // message-ness survives the move, so there is nothing to renumber.
-      expect(entry!.text).toBe("look at image-1");
+      expect(entry!.text).toBe("look at [image-1]");
       expect(entry!.attachments.map((a) => a.filename)).toEqual(["s.png"]);
       expect(entry!.attachments[0]!.objectUrl).toBe("blob:mock-s.png");
       // The URL was MOVED, not revoked-and-recreated — revoking here would kill

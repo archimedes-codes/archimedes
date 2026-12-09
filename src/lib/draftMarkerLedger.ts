@@ -9,10 +9,14 @@ import { imageMarker } from "./chatAttachments";
  * whose ENTIRE contract is `(text, number)`: they receive no offset, no span and
  * no attachment id, and nothing in the current call graph could carry one. That
  * was harmless while the spelling was `[image #N]` — the brackets made a marker
- * syntactically distinct from prose. It is not harmless now (D2): `image-3`
- * carries no delimiters, so `see image-3 above` and `we used image-3 in the
- * benchmark` are the SAME STRING, and a whole-draft rewrite deletes or
- * decrements both:
+ * syntactically distinct from prose. It stopped being harmless the moment the
+ * writer dropped them (D2): an un-delimited `image-3` makes `see image-3 above`
+ * and `we used image-3 in the benchmark` the SAME STRING, and a whole-draft
+ * rewrite deletes or decrements both. The writer today brackets its markers again
+ * (`[image-N]`), which helps a HUMAN reader — but the reader still accepts every
+ * un-delimited spelling forever (D3), so the ambiguity this module exists to
+ * escape is still reachable from a draft, and the writer still knows better than
+ * to guess.
  *
  *   "compare image-1; also we used image-3 in the benchmark"        remove #3
  *     -> "compare image-1; also we used in the benchmark"           prose DELETED
@@ -151,9 +155,24 @@ export function shiftMarkers(spans: readonly MarkerSpan[], by: number): MarkerSp
  *
  * RULE 4 (case 1) — a span is TRUSTED while the draft at its own offsets holds a
  * marker of ITS number. The comparison is against `imageMarker(span.n)`, NEVER
- * against a stored string (D5). The `[image #N]` spelling is accepted here too,
- * because it is still accepted on read: a span that has not moved keeps its
- * offsets whatever it says.
+ * against a stored string (D5). Every spelling still READ (D3) is accepted here
+ * too, because a span that has not moved keeps its offsets whatever it says.
+ *
+ * ⚠️ THE SPELLING COUPLING, NAMED HERE BECAUSE IT IS LOAD-BEARING AND INVISIBLE.
+ * This function and `findSingleBoundedMarker` below each spell the LEGACY form
+ * `[image #N]` by hand — the only form they cannot derive. `imageMarker(span.n)`
+ * covers WHATEVER the writer emits today, so a future re-spelling of the WRITTEN
+ * marker needs no change here; but a reader that stops accepting `[image #N]`
+ * would have to change these two sites, and a reader that starts accepting a
+ * FOURTH spelling would have to add it to BOTH. The rule is:
+ *
+ *   READ side (this file):  `imageMarker(n)` + `[image #${n}]` — every spelling
+ *                           D3 keeps readable. Append, never replace.
+ *   WRITE side:             `imageMarker(n)` alone. Never a literal here.
+ *
+ * Pinned by "rule 5: a LEGACY `[image #N]` marker the offsets still point at
+ * survives" and by the two-candidate ambiguity test, so removing either hand-spelled
+ * form reddens a test rather than silently dropping spans.
  *
  * RULE 5 (case 2) — otherwise the marker's text is SEARCHED for, under the same
  * boundaries `IMAGE_MARKER_RE` already enforces (D6): the left boundary is
@@ -180,8 +199,9 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
     // CASE 1 — the offsets still hold a marker of this span's number. Trusted
     // verbatim: whatever the spelling, it has not moved, so its offsets are
     // already right. `[image #N]` is accepted here because it is still accepted
-    // on read, and a span that has never moved keeps the offsets it was recorded
-    // with.
+    // on read (D3), and a span that has never moved keeps the offsets it was
+    // recorded with. THIS IS ONE OF THE TWO HAND-SPELLED READ-SIDE SPELLINGS —
+    // see the coupling note at `reconcile`'s doc comment.
     const at = text.slice(span.start, span.end);
     if (at === imageMarker(span.n) || at === `[image #${span.n}]`) {
       out.push(span);
@@ -189,9 +209,9 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
     }
     // CASE 2 — a bounded re-anchor. The offsets moved, so search for this
     // number's marker under `IMAGE_MARKER_RE`'s boundaries (D6). The search
-    // covers BOTH accepted spellings: a draft that moved onto the legacy form
-    // (or vice versa) still resolves, and a span whose number appears twice is
-    // ambiguous under either.
+    // covers EVERY readable spelling: a draft that moved onto a legacy form (or
+    // vice versa) still resolves, and a span whose number appears twice is
+    // ambiguous under any of them.
     const hit = findSingleBoundedMarker(text, span.n);
     if (hit !== null) out.push({ ...span, start: hit, end: hit + imageMarker(span.n).length });
   }
@@ -211,6 +231,13 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
  * is what makes two candidates independent of each other: a candidate's left
  * neighbour can sit before a previous span's `end` and be consumed by it, and
  * reading the boundary out of a partially-built result would misjudge it.
+ *
+ * ⚠️ `candidates` BELOW IS THE SECOND OF THE TWO HAND-SPELLED READ-SIDE SPELLINGS
+ * (the first is case 1's identity test in `reconcile`). `imageMarker(n)` follows
+ * the writer; `[image #${n}]` is the legacy form spelled here because nothing can
+ * derive it. A future re-spelling of the WRITTEN marker changes `imageMarker`
+ * alone and this list stays correct; retiring a READ spelling means editing this
+ * list AND case 1. See the coupling note at `reconcile`.
  */
 function findSingleBoundedMarker(text: string, n: number): number | null {
   const candidates = [imageMarker(n), `[image #${n}]`];

@@ -1717,13 +1717,13 @@ describe("ChatStream — send wiring: images ride along with the prompt (Task 5)
     const sendButton = screen.getByRole("button", { name: "Send" });
     expect(sendButton.hasAttribute("disabled")).toBe(false);
     fireEvent.click(sendButton);
-    // The text is now `"image-1"`, NOT `""` — and that is the intended
+    // The text is now `"[image-1]"`, NOT `""` — and that is the intended
     // semantics of this task: a bare screenshot paste now TELLS the model which
     // image it is (the marker names the Nth image of this prompt, which is the
     // only reading the wire supports), instead of sending an empty prompt with an
     // anonymous image attached.
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-1]", [
         { name: "s.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -2096,7 +2096,7 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
   });
 });
 
-// ── The `[image #N]` staging marker ───────────────────────────────────────
+// ── The `[image-N]` staging marker ───────────────────────────────────────
 //
 // Every path that stages an image leaves a marker in the draft, and the marker
 // travels to the model as part of the prompt (so a prompt can name a specific
@@ -2110,7 +2110,7 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
 // `src/hooks/useChatAttachments.test.tsx` with `stageFiles` (issue #135 §1);
 // what is under test HERE is the marker's other half — the draft text that
 // `send()` puts on the wire, and the `#`-collision mask that protects it.
-describe("ChatStream — the [image #N] staging marker", () => {
+describe("ChatStream — the [image-N] staging marker", () => {
   // The staging/marker/renumber surface itself (the four staging paths, the
   // caret rule, the batch numbering, the remove-and-renumber) moved to
   // `src/hooks/useChatAttachments.test.tsx` with `stageFiles` and
@@ -2133,7 +2133,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-1]", [
         { name: "b.png", mimeType: "image/png", sizeBytes: 3, data: "BAUG" },
       ]),
     );
@@ -2141,15 +2141,16 @@ describe("ChatStream — the [image #N] staging marker", () => {
 
   // ── The `#` collision (kept load-bearing for a DIFFERENT owner) ───────────
   //
-  // `image-3` IS a syntactically valid `#` mention token, and `#` stays in
-  // the composer grammar for the Task Mention. So the marker must never be
-  // readable as one: the mask in `send()` lifts the markers out BEFORE the
-  // expansion and puts them back byte-exact AFTER it. `#` names a Task card now
-  // (Task 4), which makes this group a LIVE collision guard rather than a pin on
-  // a retired surface — do not delete it on the reading that a marker is only
-  // prose. It stays green with no board seeded because the mask runs BEFORE the
-  // expansion, so no card can match a marker's number even when one exists.
-
+  // ⚠️ WHAT THIS GROUP PROVES NOW, AND WHAT IT NO LONGER CAN. `imageMarker()`
+  // writes `[image-N]`, which holds NO `#` — so there is no collision left for the
+  // mask to protect against on the CURRENT spelling, and a guard that passes
+  // because the collision is impossible is not a guard. The mask is therefore a
+  // LEGACY-path guard now: `send()` still lifts `[image #N]` out before expansion
+  // and puts it back byte-exact after, because v0.19.0's markers are still readable
+  // (D3) and still in drafts, queued prompts and sent messages in the wild.
+  // `ChatStreamMentionPicker.test.tsx` carries the two tests that seed a colliding
+  // card and prove the mask on that legacy spelling; this group pins the
+  // byte-exact round trip of what the writer emits today.
   it("a marker never expands into a mention block", async () => {
       seedLiveSessionWithImages();
       render(<ChatStream />);
@@ -2163,9 +2164,8 @@ describe("ChatStream — the [image #N] staging marker", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
-      // Byte-exact: the markers round-trip through the mask verbatim and NO
-      // block is appended.
-      expect(sent).toBe("image-1 image-2 image-3");
+      // Byte-exact: the markers round-trip verbatim and NO block is appended.
+      expect(sent).toBe("[image-1] [image-2] [image-3]");
     });
 
   it("markers-only with no colliding catalog is sent BYTE-IDENTICAL", async () => {
@@ -2177,7 +2177,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-1]", [
         { name: "s.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -2260,7 +2260,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // FRONT of whatever was staged during the turn. So staging A, sending
       // (A leaves the list), then pasting B mid-turn numbers B `#1` — and a
       // restore that puts A back in front without moving the draft's numbers
-      // leaves `image-1` naming A while the user means B: the next prompt
+      // leaves `[image-1]` naming A while the user means B: the next prompt
       // names the wrong picture, which is exactly what the marker contract
       // exists to prevent.
       seedLiveSessionWithImages();
@@ -2268,7 +2268,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       vi.mocked(sendPrompt).mockImplementationOnce(() => inflight.promise);
       render(<ChatStream />);
       pasteToComposer([png("a.png", 1)]);
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       // Wait until the send is genuinely IN FLIGHT: only then has the draft
       // been cleared and A moved to the held map (pasting earlier would edit
@@ -2279,7 +2279,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       pasteToComposer([png("b.png", 4)]);
       // B is numbered against the list as it stands NOW (empty — A is held),
       // so it is `#1`. This is the premise of the bug, not a bug itself.
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -2287,12 +2287,12 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // Both pictures are back, A first (the restore prepends).
       expect(composerThumbs()).toEqual(["a.png", "b.png"]);
       // …so B — still the picture the draft names — is position 2.
-      expect(composerValue()).toBe("image-2");
+      expect(composerValue()).toBe("[image-2]");
       // And the contract end to end: the NEXT send ships the pictures in list
       // order with the marker naming the right one.
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-2", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-2]", [
         { name: "a.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
         { name: "b.png", mimeType: "image/png", sizeBytes: 3, data: "BAUG" },
       ]);

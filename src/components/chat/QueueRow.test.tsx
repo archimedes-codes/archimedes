@@ -286,8 +286,11 @@ describe("QueueRow inline editor", () => {
   });
 
   it("disables Save when nothing but an image marker is left and no attachment exists", () => {
+    // `[image-1]` — the CURRENT spelling, because `draftIsMarkerOnly` reads the
+    // writer's marker. A bare `image-1` here would prove nothing: it is prose now,
+    // and Save is correctly ENABLED for prose.
     const box = openEditor();
-    fireEvent.change(box, { target: { value: "image-1" } });
+    fireEvent.change(box, { target: { value: "[image-1]" } });
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -354,7 +357,10 @@ describe("QueueRow inline editor", () => {
   it("removing an attachment drops the store entry's copy AND renumbers the draft", () => {
     seed(
       prompt({
-        text: "image-1 and image-2",
+        // THE WRITER'S SPELLING: this entry's text is what `stageFiles` would have
+        // left in the composer, and the queue-row editor renumbers it with
+        // `renumberImageMarkers` — the one caller still on the whole-draft regex.
+        text: "[image-1] and [image-2]",
         attachments: [attachment("a1"), attachment("a2")],
       }),
     );
@@ -364,9 +370,11 @@ describe("QueueRow inline editor", () => {
     expect(
       useQueuedPrompts.getState().bySession[SESSION]?.[0].attachments.map((a) => a.id),
     ).toEqual(["a2"]);
-    // Position 1 was computed BEFORE the filter, so `image-1` went with the
-    // thumbnail and `image-2` came down to name the surviving picture.
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("and image-1");
+    // Position 1 was computed BEFORE the filter, so `[image-1]` went with the
+    // thumbnail and `[image-2]` came down to name the surviving picture.
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "and [image-1]",
+    );
   });
 });
 

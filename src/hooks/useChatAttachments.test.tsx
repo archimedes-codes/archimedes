@@ -790,14 +790,21 @@ describe("useChatAttachments — the held-for-send boundary (via the send relay)
   });
 });
 
-describe("useChatAttachments — the [image #N] staging marker", () => {
-  it("a pasted screenshot leaves image-1 in the draft", () => {
+describe("useChatAttachments — the [image-N] staging marker", () => {
+  // THE LITERALS IN THIS BLOCK ARE THE WRITER'S, so they carry the current
+  // spelling `[image-N]`. The one place a bare `image-<N>` stays bare is
+  // "removing a thumbnail leaves prose that says image-<digit> ALONE" and the
+  // ambiguity test beside it: there the bare string IS the prose the user typed,
+  // and under the new spelling that distinction is sharper than it ever was —
+  // a bare `image-3` in an expected string is prose, full stop.
+
+  it("a pasted screenshot leaves [image-1] in the draft", () => {
     seedLiveSessionWithImages();
     render(<Harness />);
     pasteToComposer([
       new File([new Uint8Array([1, 2, 3])], "s.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("a second paste is #2 — the number counts THIS message's attachments in staging order",
@@ -809,7 +816,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("image-1 image-2");
+      expect(composerValue()).toBe("[image-1] [image-2]");
     });
 
   it("a batch of three staged in ONE event numbers ascending #1 #2 #3", () => {
@@ -822,7 +829,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
         (n) => new File([new Uint8Array([1])], `${n}.png`, { type: "image/png" }),
       ),
     );
-    expect(composerValue()).toBe("image-1 image-2 image-3");
+    expect(composerValue()).toBe("[image-1] [image-2] [image-3]");
     expect(screen.getAllByRole("img")).toHaveLength(3);
   });
 
@@ -837,7 +844,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
         new File([new Uint8Array([1])], "ok.png", { type: "image/png" }),
         new File([new Uint8Array([1])], "bad.txt", { type: "text/plain" }),
       ]);
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       expect(screen.getAllByAltText("ok.png")).toHaveLength(1);
     });
 
@@ -856,7 +863,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     dropOnComposer([
       new File([new Uint8Array([1])], "d.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("the `+` file-picker path inserts a marker too", async () => {
@@ -868,7 +875,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     await waitFor(() => expect(vi.mocked(readFileBytes)).toHaveBeenCalled());
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("the WebKitGTK empty-paste clipboard fallback inserts a marker too", async () => {
@@ -879,7 +886,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     render(<Harness />);
     pasteToComposer([]); // no items, no text — the WebKitGTK shape
     await flush();
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("a drop onto an UNFOCUSED composer with a non-empty draft appends the marker at the END",
@@ -898,7 +905,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       dropOnComposer([
         new File([new Uint8Array([1])], "d.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("explain this image-1");
+      expect(composerValue()).toBe("explain this [image-1]");
     });
 
   it("a paste while the composer is focused lands at the CARET, not at the end",
@@ -912,7 +919,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("explain image-1 this");
+      expect(composerValue()).toBe("explain [image-1] this");
     });
 
   it("removing an attachment drops its marker and renumbers the survivors", () => {
@@ -924,26 +931,32 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     pasteToComposer([
       new File([new Uint8Array([4, 5, 6])], "b.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("image-1 image-2");
-    // ✕ on the FIRST thumbnail: `image-1` goes and `#2` shifts down, so the
+    expect(composerValue()).toBe("[image-1] [image-2]");
+    // ✕ on the FIRST thumbnail: `[image-1]` goes and `#2` shifts down, so the
     // remaining number still names the remaining picture.
     fireEvent.click(
       screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
     );
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("removing a thumbnail leaves prose that says image-<digit> ALONE", () => {
     // THE REGRESSION THIS TASK EXISTS FOR. The old rewrite was a whole-draft
     // regex (`renumberImageMarkers(text, position)`) whose contract is
-    // `(text, number)` — no offset, no span, no attachment id — so under the
-    // delimiter-free `image-<N>` spelling it could not tell a marker the app
-    // inserted from prose that happens to say the same thing. Clicking ✕ on the
-    // first thumbnail therefore deleted the PROSE's `image-3` and decremented
-    // nothing else above it:
+    // `(text, number)` — no offset, no span, no attachment id — so it could not
+    // tell a marker the app inserted from prose that happens to say the same
+    // thing. Clicking ✕ on the first thumbnail therefore deleted the PROSE's
+    // `image-3` and decremented nothing else above it:
     //
-    //   old: "image-1 we used image-2 in the benchmark"   (prose DECREMENTED)
-    //   new: "image-1 we used image-3 in the benchmark"   (prose untouched)
+    //   old: "[image-1] we used image-2 in the benchmark"   (prose DECREMENTED)
+    //   new: "[image-1] we used image-3 in the benchmark"   (prose untouched)
+    //
+    // THE BARE `image-3` IN THE PROSE IS THE POINT OF THE TEST, and the new
+    // spelling makes it sharper rather than less sharp: the markers the app wrote
+    // are `[image-N]`, so a bare `image-<digit>` anywhere in this file's expected
+    // strings is PROSE the user typed. (D2 still holds — a whole-draft regex would
+    // match that prose — which is exactly why the ledger exists and why
+    // `renumberImageMarkers` is not on this path any more.)
     //
     // PASTE FIRST, THEN TYPE: `stageFiles` reads the draft at insert time, so a
     // span recorded before the prose exists cannot cover it — and the ordering is
@@ -955,7 +968,9 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
     ]);
     typeIntoComposer(" we used image-3 in the benchmark");
-    expect(composerValue()).toBe("image-1 image-2 we used image-3 in the benchmark");
+    expect(composerValue()).toBe(
+      "[image-1] [image-2] we used image-3 in the benchmark",
+    );
     // ✕ on the FIRST thumbnail.
     fireEvent.click(
       screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
@@ -964,24 +979,31 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     // renumbered); the prose is not theirs.
     //
     // THE PAIR THAT PROVES IT, both measured:
-    //   old code: "image-1 we used image-2 in the benchmark"  <- prose DECREMENTED
-    //   new code: "image-1 we used image-3 in the benchmark"  <- prose untouched
-    expect(composerValue()).toBe("image-1 we used image-3 in the benchmark");
+    //   old code: "[image-1] we used image-2 in the benchmark"  <- prose DECREMENTED
+    //   new code: "[image-1] we used image-3 in the benchmark"  <- prose untouched
+    expect(composerValue()).toBe(
+      "[image-1] we used image-3 in the benchmark",
+    );
   });
 
   it("leaves the numbers alone when a marker's text is ambiguous", () => {
     // D6's accepted consequence, and the lesser of two failures. The user typed a
-    // SECOND `image-1` beside the real one. The real marker has NOT moved, so
+    // SECOND `[image-1]` beside the real one. The real marker has NOT moved, so
     // `reconcile` case 1 trusts its offsets and the ✕ deletes exactly it — the
     // PROSE copy is left untouched. Under the old whole-draft rewrite the same
     // click deleted BOTH occurrences and ate the seam between them:
     //
     //   old: "and again"                     (both gone, seam eaten)
-    //   new: "and again image-1"             (the real one gone, prose intact)
+    //   new: "and again [image-1]"           (the real one gone, prose intact)
     //
-    // THE TYPED COPY MUST BE IDENTICAL to the real marker's text — `image-1`, not
-    // `image-2`. A different number would not be a second occurrence at all and
-    // the test would pass for the wrong reason.
+    // THE TYPED COPY MUST BE IDENTICAL to the real marker's text — `[image-1]`,
+    // not `[image-2]`. A different number would not be a second occurrence at all
+    // and the test would pass for the wrong reason.
+    //
+    // WHAT THE NEW SPELLING CHANGES HERE IS THE STAKES, not the mechanism: under
+    // the bare spelling the "real marker" and the "prose" were the same bytes and
+    // no reader could tell them apart; `[image-1]` typed by hand is now visibly a
+    // copy of the marker, which is the ambiguity D6 accepts and this test pins.
     //
     // What this does NOT yet cover is the ambiguous-DROP path itself: a span whose
     // offsets have MOVED onto a draft holding its text twice. That case is pinned
@@ -994,14 +1016,14 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     pasteToComposer([
       new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
     ]);
-    typeIntoComposer(" and again image-1");
-    expect(composerValue()).toBe("image-1 and again image-1");
+    typeIntoComposer(" and again [image-1]");
+    expect(composerValue()).toBe("[image-1] and again [image-1]");
     fireEvent.click(
       screen.getByRole("button", { name: "Remove image attachment" }),
     );
     // The marker the app inserted is gone; the prose that says the same thing is
     // not, and the seam the deletion left is repaired rather than doubled.
-    expect(composerValue()).toBe("and again image-1");
+    expect(composerValue()).toBe("and again [image-1]");
   });
 
   it("the strip badges each thumbnail with the number its marker uses", () => {
@@ -1045,7 +1067,7 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
       // The 9th, staged while the turn runs (the live list is empty — all 8
       // are held), so its marker is `#1`.
       pasteToComposer([png("late.png", 90)]);
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -1068,7 +1090,7 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
       expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock-h8.png");
       // The draft's number still names the surviving picture: `late.png` is
       // position 8 of the restored list.
-      expect(composerValue()).toBe("image-8");
+      expect(composerValue()).toBe("[image-8]");
     });
 });
 

@@ -138,7 +138,7 @@ export function agentSupportsImages(
   return prompt?.image === true;
 }
 
-// ── The `image-N` draft markers ─────────────────────────────────────────
+// ── The `[image-N]` draft markers ────────────────────────────────────────
 //
 // A staged screenshot leaves a marker in the draft, and the marker is SENT
 // with the prompt so a prompt can name a specific attachment. `N` counts the
@@ -151,31 +151,42 @@ export function agentSupportsImages(
 
 /**
  * The draft marker naming the Nth attachment of THIS message (1-based):
- * `image-3`, a hyphenated word with NO delimiters.
+ * `[image-3]`, delimited by square brackets and holding NO `#`.
  *
- * WHY THE BRACKETS AND THE `#` ARE GONE. The old spelling was `[image #N]`, and
- * its closing `]` was load-bearing twice over — it ended the `#`-mention token
- * (`TASK_MENTION_RE` in `src/lib/skills.ts`), and it was the only thing keeping a
- * marker from OPENING the TASK picker (`activeMentionToken` answers
- * `{prefix: "#", remainder: "3"}` for `look [image #3`). Both hazards came from
- * the `#`, and this spelling has none, so a marker can no longer become a picker
- * trigger and the delimiters buy nothing. It also reads as the token it is —
- * `InlineMentionText` chips it by shape — and stays easy to type by hand.
+ * WHAT IS STILL TRUE FROM THE OLD ARGUMENT. `N` is per-message and not
+ * per-session, for the reason above. The `#` stays OUT, and that part of the old
+ * argument is untouched by the brackets coming back: a `#` inside the marker is
+ * what made the last spelling dangerous — `TASK_MENTION_RE` (`src/lib/skills.ts`)
+ * is `(^|\s)#([a-z0-9-]+)`, so a `#`-bearing marker is a syntactically valid card
+ * token, and `activeMentionToken` answers `{prefix: "#", …}` for an OPEN one, so a
+ * marker could both become a picker trigger and expand into a `<taskmention>`
+ * block for whichever card carried that number. Filenames and model names are
+ * safe under any spelling — `gpt-image-1` and `hero-image-1.png` are single words
+ * and the tokenizer chips a word whole.
  *
- * THE COST, STATED PLAINLY: `image-3` carries no delimiters, so the READ side
- * cannot tell a marker from prose. `see image-3 above` and `we used image-3 in
- * the benchmark` are the same string. Filenames and model names are safe —
- * `gpt-image-1` and `hero-image-1.png` are single words and the tokenizer chips a
- * word whole — but ordinary prose that happens to say `image-<digit>` will read
- * as a reference. The writer is precise; the reader is necessarily generous.
+ * THE COST, STATED PLAINLY. The brackets are BACK because a human reader needs a
+ * delimiter: `see [image-3] above` and `[image-3]` are no longer the same string
+ * as prose, and the marker can be spotted in a sent bubble by eye. The `#` stays
+ * out because `TASK_MENTION_RE`'s left boundary is a SPACE — its `#` would be
+ * claimed by the card grammar, and no space may appear inside the marker either,
+ * or the whole-word walk would split it (`[image` and `#3]`) and the `#3` would
+ * read as a card, which is the original defect.
  *
- * `[image #N]` (v0.19.0's spelling) is still ACCEPTED on read, so anything
- * already typed, queued or sent keeps working; only what this function WRITES
- * changed. Both spellings are handled by `IMAGE_MARKER_RE` here and by
- * `lib/inlineMentions.ts` for the chip.
+ * THE RESIDUAL, WHICH THE BRACKETS DO NOT FIX: a model can still read a bare
+ * prose `image-3` as a reference. `we used image-3 in the benchmark` is unchanged
+ * by this spelling and still matches `IMAGE_MARKER_RE`'s bare arm, so the READER
+ * remains generous about un-delimited text (D2). What the brackets fix is the
+ * HUMAN's reading, not the regex's.
+ *
+ * ALL THREE SPELLINGS ARE ACCEPTED ON READ (D3): `[image #N]` (v0.19.0),
+ * `image-N` (v0.19.1) and `[image-N]` (this change). Only what this function
+ * WRITES changed — old rows keep their spelling permanently, because there is no
+ * migration machinery in this repo and a re-spelling is "add an arm forever",
+ * never "replace". `IMAGE_MARKER_RE` here and `lib/inlineMentions.ts`'s chip both
+ * handle all three.
  */
 export function imageMarker(n: number): string {
-  return `image-${n}`;
+  return `[image-${n}]`;
 }
 
 /**
@@ -207,27 +218,45 @@ export function insertAtCaret(
 }
 
 /**
- * The marker pattern — BOTH spellings, and nothing looser:
- *   `image-(\d+)`      what `imageMarker()` writes today
+ * The marker pattern — ALL THREE spellings, and nothing looser:
+ *   `\[image-(\d+)\]`   what `imageMarker()` writes today
+ *   `image-(\d+)`       what v0.19.1 wrote, still accepted on read
  *   `\[image #(\d+)\]`  what v0.19.0 wrote, still accepted on read
  *
  * "Nothing looser" is the point: ordinary prose mentioning `#3`, or the words
- * `image 3`, must be untouched by the renumber. The BARE spelling is bounded by a
- * non-word character on each side, so `gpt-image-1` and `hero-image-1.png` are
- * not markers (they are one word each, and `\b` plus the digit run excludes a
- * following `.`-extension only when the digits END the word — see the note on
- * `imageMarker`'s prose cost for what this cannot fix).
+ * `image 3`, must be untouched by the renumber. The BARE arm is bounded by a
+ * non-word, non-hyphen character on each side, so `gpt-image-1` and
+ * `hero-image-1.png` are not markers (they are one word each), and the bracketed
+ * arms are self-delimiting — their `[`/`]` are the boundary.
+ *
+ * ⚠️ THE ORDER RULE (D4): THE BRACKETED ARM MUST PRECEDE THE BARE ARM. This is
+ * load-bearing and not tidy. Reversed, on `"[image-1][image-2]"`, the bare arm's
+ * left boundary `(^|[^\w-])` is SATISFIED by the `[` before `image-1`, so the
+ * match starts AT the bracket and the number lands in a capture group no caller
+ * reads — the loss is the CAPTURE, not the index. Pass 2 of
+ * `renumberImageMarkers` then re-emits `boundary + imageMarker(n - 1)` for the
+ * survivor and re-emits it from the WRONG arm: a half-chipped marker with an
+ * orphaned `]`. Measured both ways; pinned by the "D4:" tests in
+ * `chatAttachments.test.ts`. A fourth spelling APPENDS an arm — it does not get
+ * inserted in the middle of the alternation.
  */
-const IMAGE_MARKER_RE = /(^|[^\w-])(?:image-(\d+)|\[image #(\d+)\])/g;
+const IMAGE_MARKER_RE = /(^|[^\w-])(?:\[image-(\d+)\]|image-(\d+)|\[image #(\d+)\])/g;
 
 /**
  * The marker's number out of a `replace` callback's capture list.
  *
- * The pattern is an ALTERNATION of two spellings, so the digits land in one of
- * two groups and which one depends on which arm matched. Taking the first
- * DEFINED capture is the whole job; a lone `digits: string` parameter would read
- * the boundary group instead and produce `NaN`, which every caller's arithmetic
- * would then silently pass through.
+ * The pattern is an ALTERNATION of THREE spellings, so the digits land in one of
+ * three groups — 2, 3 or 4 — and which one depends on which arm matched. Taking
+ * the first DEFINED capture is the whole job; a lone `digits: string` parameter
+ * would read the boundary group instead and produce `NaN`, which every caller's
+ * arithmetic would then silently pass through.
+ *
+ * THE ORDER OF `rest` MIRRORS THE ALTERNATION, exactly as the arm order does: the
+ * first capture group after the boundary is the first element of `rest`, and so
+ * on down. `find(c => c !== undefined)` is order-insensitive and stays correct
+ * however the arms are ordered, but a future FOURTH arm must be APPENDED to the
+ * alternation and not inserted before an existing one — see the order rule on
+ * `IMAGE_MARKER_RE` for what inserting does.
  */
 function markerNumberOf(captures: string[]): string {
   return captures.find((c) => c !== undefined) ?? "";
@@ -240,10 +269,15 @@ function markerNumberOf(captures: string[]): string {
  * This is what `send()`'s fail-closed capability guards need: the marker is
  * draft TEXT, so a bare screenshot paste is no longer an "empty prompt" and a
  * `rawText === ""` test alone would let a text-only send through to an agent
- * that cannot take images at all — sending `image-1` to a model that receives
+ * that cannot take images at all — sending `[image-1]` to a model that receives
  * no image, which is worse than the empty prompt those guards exist to block.
  * `""` is FALSE here on purpose ("nothing but markers" is the question, not
  * "nothing"), so a caller keeps its own emptiness check.
+ *
+ * UNTOUCHED BY THE SPELLING CHANGE: it reads `IMAGE_MARKER_RE`, so the bracketed
+ * arm landing in the pattern is all it took. It accepts all three readable
+ * spellings and nothing else, which is why a draft of `[image-1]` is TRUE and a
+ * bare `image-1` in prose is not.
  */
 export function draftIsMarkerOnly(text: string): boolean {
   const t = text.trim();
@@ -268,11 +302,17 @@ export function draftIsMarkerOnly(text: string): boolean {
  *     rewrite blanks the user typed themselves, far from the deletion. And the
  *     space is deliberately NOT part of the marker match: a match that consumed
  *     a trailing space would swallow the separator following the LAST marker of
- *     a mid-sentence draft (`"see image-1 and image-2 now"` would lose the
+ *     a mid-sentence draft (`"see [image-1] and [image-2] now"` would lose the
  *     space before `and`).
  *  2. decrement every marker whose number is above `removedAt`.
  * The repair runs only where a marker was actually deleted, so a draft the user
  * hand-edited keeps its own spacing.
+ *
+ * THE ARM ORDER HERE IS D4's, and pass 1's three-arm pattern is written out by
+ * hand rather than derived from `IMAGE_MARKER_RE` (the number is interpolated, so
+ * it cannot be the same pattern). Bracketed first, bare second, and the bare arm
+ * is the one that still deletes PROSE — see the note at its declaration, which
+ * names that trade-off and the test that pins it.
  */
 export function renumberImageMarkers(text: string, removedAt: number): string {
   // Position 0 means "this id is no longer in the list" (`findIndex` + 1 in the
@@ -282,12 +322,38 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
   // Pass 1 — delete the named marker and repair the SEAM it leaves. The repair
   // is local on purpose: a global "collapse every 2+ space run" would rewrite
   // blanks the user typed themselves, far from the deletion.
-  // BOTH spellings, so a marker written today is deleted like one written by
-  // v0.19.0. The bare arm is bounded on the left by a non-word character and on
-  // the right by a non-digit, so `gpt-image-1` is not a marker (its `e` is a word
-  // character) and `image-12` is not matched when `removedAt` is 1.
+  // ALL THREE spellings, so a marker written today is deleted like one written by
+  // v0.19.0 or v0.19.1. The `(?![\d])` sits on the BARE arm ONLY: the bracketed
+  // arms are self-delimiting (the `]` IS their right boundary), while a bare
+  // `image-1` must not match inside `image-12`, and `gpt-image-1` is excluded by
+  // the bare arm's `(^|[^\w-])` left boundary (`e` is a word character).
+  //
+  // ⚠️ THE ASYMMETRY BELOW IS DELIBERATE, AND IT IS D2'S HARM STILL LIVE HERE.
+  // Pass 1 deletes a BARE `image-<N>` sitting in prose with NO guard, while a
+  // BRACKETED marker of the same number is protected by its own brackets.
+  // Measured, this exact string:
+  //
+  //   "[image-1] we used image-1 in the benchmark"  remove 1
+  //     -> "we used in the benchmark"               the PROSE's copy deleted
+  //
+  // A guard that suppressed the bare arm whenever a bracketed marker of that
+  // number was present would be a second, subtler version of the very
+  // guess-the-meaning regex the marker ledger (`lib/draftMarkerLedger`) was built
+  // to retire — it would decide, from text alone, which occurrence was "really"
+  // the marker. So it is NOT written, and the trade-off is accepted instead:
+  //
+  //   - The composer no longer calls this function. Task 1 moved both of its
+  //     call sites onto the ledger, which knows WHERE the writer put each marker.
+  //   - `src/components/chat/QueueRow.tsx` still calls it (the queue-row editor's
+  //     thumbnail ✕), and the queue path is out of scope for this branch.
+  //   - The composer-side behaviour that this asymmetry used to corrupt is pinned
+  //     by `useChatAttachments.test.tsx`'s "removing a thumbnail leaves prose that
+  //     says image-<digit> ALONE".
+  //
+  // Pinned rather than discovered: `chatAttachments.test.ts`'s "the bare arm still
+  // deletes PROSE" asserts the outcome above exactly.
   const doomed = new RegExp(
-    `(^|[^\\w-])image-${removedAt}(?![\\d])|\\[image #${removedAt}\\]`,
+    `(^|[^\\w-])(?:\\[image-${removedAt}\\]|image-${removedAt}(?![\\d])|\\[image #${removedAt}\\])`,
     "g",
   );
   let out = "";
@@ -328,20 +394,25 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
 }
 
 /**
- * Bump every `[image #N]` marker's number by `by` (used when attachments are
- * re-prepended ahead of ones the user staged meanwhile).
+ * Bump every marker's number by `by` (used when attachments are re-prepended
+ * ahead of ones the user staged meanwhile).
  *
  * `renumberImageMarkers` answers "an attachment LEFT the list"; this answers
  * the mirror image, "N attachments joined the FRONT of it". The numbers are
  * POSITIONAL (see `imageMarker`), so inserting ahead of a picture moves that
  * picture — and every marker naming it — down by `N`. Skipping the shift is
- * the inverted-mapping bug: the draft says `[image #1]`, the list's slot 1 now
+ * the inverted-mapping bug: the draft says `[image-1]`, the list's slot 1 now
  * holds a different picture, and the prompt names the wrong image.
  *
  * The SAME no-looser-pattern discipline as the renumber: the match is the
  * exact literal via `IMAGE_MARKER_RE`, so prose like `issue #3` never moves.
  * `by === 0` returns the text untouched (nothing was inserted, so nothing is
  * ours to rewrite — and a `replace` would still re-emit every marker).
+ *
+ * A marker it rewrites comes back in the CURRENT spelling (`imageMarker(n + by)`),
+ * whatever spelling the draft held — D3 keeps all three READABLE, and only what is
+ * written is new. So a legacy `image-1` in a draft is shifted to `[image-2]`, not
+ * to `image-2`.
  */
 export function shiftImageMarkers(text: string, by: number): string {
   if (by === 0) return text;

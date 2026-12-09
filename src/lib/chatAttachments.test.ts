@@ -82,9 +82,10 @@ describe("chatAttachments", () => {
   // image of this prompt" is the only reading a model can resolve.
 
   describe("imageMarker", () => {
-    test("is the bracketed marker for a 1-based position", () => {
-      expect(imageMarker(1)).toBe("image-1");
-      expect(imageMarker(9)).toBe("image-9");
+    test("is the delimited `[image-N]` marker for a 1-based position", () => {
+      expect(imageMarker(3)).toBe("[image-3]");
+      expect(imageMarker(1)).toBe("[image-1]");
+      expect(imageMarker(9)).toBe("[image-9]");
     });
   });
 
@@ -133,13 +134,26 @@ describe("chatAttachments", () => {
     // repair is load-bearing: the space is NEVER part of the marker match,
     // because that would swallow the separator following the LAST marker of a
     // mid-sentence draft.
+    //
+    // THE TABLE'S LITERALS ARE ALL BRACKETED ON PURPOSE, and the split is by
+    // INTENT, not by substitution: every `image-N` in here was a MARKER the
+    // writer emitted, so under the new spelling it is `[image-N]`. A bare
+    // `image-1` is PROSE now, and the row that says so lives further down
+    // ("the bare arm still deletes PROSE") — a table row that quietly became
+    // prose-destroying would read as a regression rather than as the truth.
+    //
+    // `["image-1 image-2", 1] -> "image-1"` is the ONE row whose expectation
+    // survives a bare input unchanged, and it is a coincidence of numbers rather
+    // than a statement that bare markers survive: pass 1 deletes the doomed BARE
+    // `image-1`, pass 2 re-emits the survivor as `imageMarker(1)` = `[image-1]`.
+    // The legacy `"look at image-1 and stuff"` and `"…unbracketed image-1"` rows
+    // are the D2 prose cases and are pinned further down, not here.
     const table: [string, number, string][] = [
-      ["image-1", 1, ""],
-      ["image-1 image-2", 1, "image-1"],
-      ["a image-1 image-2 image-3 b", 2, "a image-1 image-2 b"],
-      ["a image-1 image-2 image-3 b", 3, "a image-1 image-2 b"],
-      ["look at image-1 and stuff", 1, "look at and stuff"],
-      ["prose with #3 unbracketed image-1", 1, "prose with #3 unbracketed"],
+      ["[image-1]", 1, ""],
+      ["[image-1] [image-2]", 1, "[image-1]"],
+      ["a [image-1] [image-2] [image-3] b", 2, "a [image-1] [image-2] b"],
+      ["a [image-1] [image-2] [image-3] b", 3, "a [image-1] [image-2] b"],
+      ["prose with #3 unbracketed [image-1]", 1, "prose with #3 unbracketed"],
     ];
     for (const [input, removedAt, output] of table) {
       test(`"${input}" minus #${removedAt} → "${output}"`, () => {
@@ -150,67 +164,75 @@ describe("chatAttachments", () => {
     test("keys on the NUMBER, not on text order (the caret case)", () => {
       // Markers are inserted AT THE CARET, so the text can hold them in an
       // order that differs from the staging order. Dropping the attachment
-      // staged second (#2) deletes `image-2` wherever it sits and
+      // staged second (#2) deletes `[image-2]` wherever it sits and
       // decrements every number ABOVE 2 — a positional rescan of the text
-      // would instead delete the FIRST marker it finds (`image-2` here, so
-      // the answer would come out as `before image-2`).
-      expect(renumberImageMarkers("image-2 before image-1", 2)).toBe(
-        "before image-1",
+      // would instead delete the FIRST marker it finds (`[image-2]` here, so
+      // the answer would come out as `before [image-2]`).
+      expect(renumberImageMarkers("[image-2] before [image-1]", 2)).toBe(
+        "before [image-1]",
       );
       // The same shape from the other side: removing #1 leaves #2 in place and
       // shifts it down, even though #2 sits FIRST in the text.
-      expect(renumberImageMarkers("image-2 before image-1", 1)).toBe(
-        "image-1 before",
+      expect(renumberImageMarkers("[image-2] before [image-1]", 1)).toBe(
+        "[image-1] before",
       );
     });
 
     test("leaves prose that mentions a bare number untouched", () => {
-      // The pattern is the EXACT literal `[image #N]` — a bare `#3` in prose is
-      // not a marker, so it is neither deleted nor decremented (only the
-      // bracketed marker above the removed position moves down).
-      expect(renumberImageMarkers("issue #3 and image-4", 1)).toBe(
-        "issue #3 and image-3",
+      // The pattern is an EXACT literal per arm — a bare `#3` in prose is not a
+      // marker, so it is neither deleted nor decremented (only the bracketed
+      // marker above the removed position moves down).
+      expect(renumberImageMarkers("issue #3 and [image-4]", 1)).toBe(
+        "issue #3 and [image-3]",
       );
     });
 
     test("still decrements when the removed marker's text is gone from the draft", () => {
-      // The user backspaced `image-1` out of the draft and then clicks ✕ on
+      // The user backspaced `[image-1]` out of the draft and then clicks ✕ on
       // attachment 1: nothing is left to delete, but the SURVIVOR still shifts
       // (the draft's numbers must keep naming the right picture).
-      expect(renumberImageMarkers("image-2", 1)).toBe("image-1");
+      expect(renumberImageMarkers("[image-2]", 1)).toBe("[image-1]");
     });
 
     test("repairs whitespace ONLY when a marker was actually deleted", () => {
       // Nothing named by `removedAt` exists, so the user's own double blanks
       // are not ours to rewrite — the collapse belongs to the deletion, not to
       // the decrement.
-      expect(renumberImageMarkers("a  image-3  b", 1)).toBe("a  image-2  b");
+      expect(renumberImageMarkers("a  [image-3]  b", 1)).toBe("a  [image-2]  b");
     });
 
     test("collapses only the blanks the DELETION created, not the user's own", () => {
       // The double space is nowhere near the deleted marker, so it stays: the
       // pass repairs the seam, it does not reformat the draft.
-      expect(renumberImageMarkers("a  b image-1", 1)).toBe("a  b");
-      expect(renumberImageMarkers("keep  spacing image-1 tail", 1)).toBe(
+      expect(renumberImageMarkers("a  b [image-1]", 1)).toBe("a  b");
+      expect(renumberImageMarkers("keep  spacing [image-1] tail", 1)).toBe(
         "keep  spacing tail",
       );
     });
 
-    test("leaves a marker WELDED to a word alone, because it is not a marker", () => {
-      // The old bracketed spelling made this case expressible — `a[image #1]b`
-      // had delimiters, so the marker was identifiable with no space around it
-      // and deleting it left `ab`. The bare spelling has none, so `aimage-1b` is
-      // simply ONE WORD and not a marker at all: nothing is deleted, and the
-      // text comes back untouched. That is the boundary rule working, not a
-      // deletion that lost its separator.
-      //
-      // It is also the honest reading of the spelling change: a marker with no
-      // delimiter on either side is indistinguishable from prose, which is the
-      // cost `imageMarker`'s doc records.
+    test("a welded run: the BARE arm is inert, the bracketed one is still deleted", () => {
+      // The bare spelling's cost, measured: `aimage-1b` is ONE WORD, the left
+      // boundary `(^|[^\w-])` fails, and nothing is deleted. That is the boundary
+      // rule working, not a deletion that lost its separator — and it is the cost
+      // `imageMarker`'s doc records for an un-delimited run.
       expect(renumberImageMarkers("aimage-1b", 1)).toBe("aimage-1b");
       // …while the same number WITH a separator is still deleted, and the repair
       // restores exactly the text that was there.
       expect(renumberImageMarkers("a image-1 b", 1)).toBe("a b");
+      //
+      // THE BRACKETED ARM DOES NOT BUY THAT PROTECTION, and the gap is narrower
+      // than the brackets suggest. `a[image-1]b` DELETES to `a]b`: the boundary is
+      // satisfied by the `[`, and pass 1's match starts AT the bracket — so the
+      // word character before it is untouched and the closing `]` is left behind
+      // with nothing opening it. The old `[image #N]` spelling did exactly the same
+      // (`a[image #1]b` → `a]b`), so this is not a regression the new spelling
+      // introduced; it is the shape that spelling always had, and a bracket that
+      // was WELDED into prose is prose with a stray delimiter in it.
+      expect(renumberImageMarkers("a[image-1]b", 1)).toBe("a]b");
+      // With a separator on either side — the shape the writer actually produces
+      // (`insertAtCaret` prepends one blank when the preceding character is not
+      // whitespace) — the deletion is clean and the brackets go with the marker.
+      expect(renumberImageMarkers("a [image-1] b", 1)).toBe("a b");
     });
 
     test("leaves a draft with no markers alone", () => {
@@ -221,8 +243,106 @@ describe("chatAttachments", () => {
       // `removeAttachment` derives the position from `findIndex(...) + 1`, so
       // an id that is no longer in the list yields 0. Decrementing "everything
       // above 0" would shift EVERY marker — a no-op is the only safe answer.
-      expect(renumberImageMarkers("image-1 image-2", 0)).toBe(
-        "image-1 image-2",
+      expect(renumberImageMarkers("[image-1] [image-2]", 0)).toBe(
+        "[image-1] [image-2]",
+      );
+    });
+
+    // ── THE ORDER RULE (D4): the bracketed arm PRECEDES the bare arm ────────
+    //
+    // `IMAGE_MARKER_RE`'s alternation is `\[image-(\d+)\]` FIRST and
+    // `image-(\d+)` second, and the discipline is real: a fourth spelling APPENDS
+    // an arm and is never inserted before an existing one.
+    //
+    // WHAT IS NOT TRUE, measured on this tree: that the order is DETECTABLE from
+    // here. A bare-FIRST alternation yields the SAME string for every shape below,
+    // because `markerNumberOf` takes the first DEFINED capture and `find` is
+    // order-insensitive — so no test in this file can redden on arm order alone.
+    // The rule is therefore pinned as a DISCIPLINE (the comment at
+    // `IMAGE_MARKER_RE`), and what these tests pin is the property the order
+    // exists to protect: a renumbered survivor comes back WHOLE, in the CURRENT
+    // spelling, with both delimiters and no orphan `]`.
+    //
+    // The plan's acceptance line for this rule — `"[image-1] and [image-2]"`
+    // minus position 1 → exactly `"[image-1]"` — is NOT the tree's truth, and
+    // asserting it would contradict the whitespace contract above: pass 1 deletes
+    // the doomed marker AND repairs the seam it was wrapped in, so the survivor
+    // keeps the word it was sitting beside. Measured both ways; see the report.
+    test("D4: minus position 1 the survivor comes back WHOLE — both brackets, decremented, no orphan", () => {
+      // `[image-2]` → `[image-1]`, delimiters intact, and the doomed marker's own
+      // seam repaired (the blank before `and` belonged to the deleted marker).
+      expect(renumberImageMarkers("[image-1] and [image-2]", 1)).toBe(
+        "and [image-1]",
+      );
+      // …and NOT either half-chipped shape the rule exists to prevent:
+      expect(renumberImageMarkers("[image-1] and [image-2]", 1)).not.toContain(
+        "] and",
+      );
+      expect(renumberImageMarkers("[image-1] and [image-2]", 1)).not.toContain(
+        "[image-1 ",
+      );
+    });
+
+    test("D4: a renumber never orphans a bracket, from either end of the draft", () => {
+      // The survivor sits BETWEEN two markers, so the seam repair and the
+      // re-spelling are exercised at once.
+      expect(renumberImageMarkers("a [image-1] b [image-2] c", 1)).toBe(
+        "a b [image-1] c",
+      );
+      // THREE ADJACENT markers, no separator between them: the first is deleted
+      // and the second shifted down, and the third is then deleted too — the
+      // brackets it leaves behind are `a]b`-shaped prose debris, the welded-run
+      // case pinned above, not a marker the renumber half-wrote. The shape D4's
+      // own measurement was taken on (`"[image-1][image-2]"`) is the one with a
+      // SEPARATOR, and it is clean:
+      expect(renumberImageMarkers("[image-1][image-2]", 1)).toBe("[image-1]");
+      // A separator on one side is enough for the seam repair to have something
+      // to work with, and the survivor stays whole.
+      expect(renumberImageMarkers("see [image-1] [image-2] now", 1)).toBe(
+        "see [image-1] now",
+      );
+      // The legacy spellings re-spell the same way: a marker READ in any of the
+      // three spellings is WRITTEN in the current one (D3 governs reading only).
+      expect(renumberImageMarkers("[image #1] and [image #2]", 1)).toBe(
+        "and [image-1]",
+      );
+      expect(renumberImageMarkers("image-1 and image-2", 1)).toBe(
+        "and [image-1]",
+      );
+    });
+
+    // THE BARE ARM'S PROSE HARM, PINNED BECAUSE IT IS DELIBERATE (D2 / §B).
+    //
+    // Pass 1 deletes a bare `image-<N>` in prose with NO guard, while a
+    // bracketed marker of the same number is protected. Measured, this exact
+    // string:
+    //
+    //   "[image-1] we used image-1 in the benchmark"  remove 1
+    //     -> "we used in the benchmark"                the PROSE's copy deleted
+    //
+    // It stays live ON PURPOSE. Task 1 moved the composer's two call sites onto
+    // the ledger, so this is no longer reachable from the composer, but
+    // `src/components/chat/QueueRow.tsx` still calls it and the queue path is out
+    // of scope for this branch. A guard suppressing the bare arm whenever a
+    // bracketed one is present would be a second, subtler version of the same
+    // guess-the-meaning regex the ledger exists to retire — so the trade-off is
+    // named in `renumberImageMarkers`'s comment and pinned here instead.
+    test("the bare arm still deletes PROSE (D2's harm, live in the queue path — not fixed here)", () => {
+      expect(
+        renumberImageMarkers("[image-1] we used image-1 in the benchmark", 1),
+      ).toBe("we used in the benchmark");
+      // The same harm with NO bracketed marker in the draft at all, so it cannot
+      // be read as a side effect of the bracketed arm.
+      expect(renumberImageMarkers("we used image-1 in the benchmark", 1)).toBe(
+        "we used in the benchmark",
+      );
+      // And the bracketed marker of the SAME number survives that deletion
+      // untouched — the asymmetry is the arm's delimiters, not an oversight.
+      expect(renumberImageMarkers("[image-1] we used image-1", 1)).toBe(
+        "we used",
+      );
+      expect(renumberImageMarkers("a [image-1] b we used image-1", 1)).toBe(
+        "a b we used",
       );
     });
   });
@@ -237,17 +357,17 @@ describe("chatAttachments", () => {
     // draft's numbers have to move with it or each marker names its
     // predecessor's picture.
     test("moves EVERY marker up by `by` (the restore-prepends-N case)", () => {
-      expect(shiftImageMarkers("look at image-1", 1)).toBe(
-        "look at image-2",
+      expect(shiftImageMarkers("look at [image-1]", 1)).toBe(
+        "look at [image-2]",
       );
-      expect(shiftImageMarkers("image-1 and image-2", 3)).toBe(
-        "image-4 and image-5",
+      expect(shiftImageMarkers("[image-1] and [image-2]", 3)).toBe(
+        "[image-4] and [image-5]",
       );
     });
 
     test("is a NO-OP for `by === 0` (nothing was restored)", () => {
-      expect(shiftImageMarkers("look at image-1", 0)).toBe(
-        "look at image-1",
+      expect(shiftImageMarkers("look at [image-1]", 0)).toBe(
+        "look at [image-1]",
       );
     });
 
@@ -258,8 +378,8 @@ describe("chatAttachments", () => {
       expect(shiftImageMarkers("issue #3 [foo #3] [image #3", 1)).toBe(
         "issue #3 [foo #3] [image #3",
       );
-      expect(shiftImageMarkers("issue #3 and image-3", 1)).toBe(
-        "issue #3 and image-4",
+      expect(shiftImageMarkers("issue #3 and [image-3]", 1)).toBe(
+        "issue #3 and [image-4]",
       );
     });
 
@@ -267,10 +387,23 @@ describe("chatAttachments", () => {
       () => {
         // A marker lands at the caret, so a draft can hold `#2` before `#1`;
         // shifting by number (not by scan position) keeps both correct.
-        expect(shiftImageMarkers("image-2 before image-1", 2)).toBe(
-          "image-4 before image-3",
+        expect(shiftImageMarkers("[image-2] before [image-1]", 2)).toBe(
+          "[image-4] before [image-3]",
         );
       });
+
+    test("emits the CURRENT spelling `[image-N]`, whatever the draft held", () => {
+      // The rewrite re-emits `imageMarker(n)`, so a marker written by an earlier
+      // spelling comes back bracketed. That is a deliberate consequence of the
+      // spelling change and not a regression: D3 keeps all three spellings
+      // READABLE, and only what is WRITTEN is new.
+      expect(shiftImageMarkers("image-1 and image-2", 1)).toBe(
+        "[image-2] and [image-3]",
+      );
+      expect(shiftImageMarkers("look at [image #1]", 1)).toBe(
+        "look at [image-2]",
+      );
+    });
 
     test("shifts DOWN for a negative `by`, and never invents a number below 1",
       () => {
@@ -279,11 +412,16 @@ describe("chatAttachments", () => {
         // composer — the shift uses that real count. A marker the shift would
         // drive to `#0` names nothing at all, so it is left alone rather than
         // rewritten into a number no attachment holds.
-        expect(shiftImageMarkers("image-4 and image-3", -2)).toBe(
-          "image-2 and image-1",
+        expect(shiftImageMarkers("[image-4] and [image-3]", -2)).toBe(
+          "[image-2] and [image-1]",
         );
-        expect(shiftImageMarkers("image-3 and image-2", -2)).toBe(
-          "image-1 and image-2",
+        expect(shiftImageMarkers("[image-3] and [image-2]", -2)).toBe(
+          "[image-1] and [image-2]",
+        );
+        // The guard, spelled out: `[image-2]` shifted by -2 would be `#0`, so it
+        // is left BYTE-AS-FOUND (nothing rewrote it) while `[image-3]` moves.
+        expect(shiftImageMarkers("[image-2] and [image-3]", -2)).toBe(
+          "[image-2] and [image-1]",
         );
       });
 
@@ -295,17 +433,20 @@ describe("chatAttachments", () => {
   });
 
   describe("draftIsMarkerOnly", () => {
+    // The predicate is UNMODIFIED by the spelling change — it reads
+    // `IMAGE_MARKER_RE`, so the bracketed arm landing in the pattern is all it
+    // took. Its literals are the writer's markers, so they carry the new spelling.
     test("is true when the draft holds NOTHING but markers", () => {
-      expect(draftIsMarkerOnly("image-1")).toBe(true);
-      expect(draftIsMarkerOnly("image-1 image-2 image-3")).toBe(true);
+      expect(draftIsMarkerOnly("[image-1]")).toBe(true);
+      expect(draftIsMarkerOnly("[image-1] [image-2] [image-3]")).toBe(true);
       // The blanks `insertAtCaret` adds are not content either.
-      expect(draftIsMarkerOnly("  image-1  ")).toBe(true);
+      expect(draftIsMarkerOnly("  [image-1]  ")).toBe(true);
     });
 
     test("is false the moment there is prose to send", () => {
-      expect(draftIsMarkerOnly("explain image-1")).toBe(false);
-      expect(draftIsMarkerOnly("image-1 and image-2")).toBe(false);
-      expect(draftIsMarkerOnly("image-1x")).toBe(false);
+      expect(draftIsMarkerOnly("explain [image-1]")).toBe(false);
+      expect(draftIsMarkerOnly("[image-1] and [image-2]")).toBe(false);
+      expect(draftIsMarkerOnly("[image-1]x")).toBe(false);
     });
 
     test("is false for the EMPTY draft (the caller's own case stays separate)", () => {
@@ -314,6 +455,43 @@ describe("chatAttachments", () => {
       // emptiness check instead of silently redefining it.
       expect(draftIsMarkerOnly("")).toBe(false);
       expect(draftIsMarkerOnly("   ")).toBe(false);
+    });
+
+    test("is TRUE for the new `[image-N]` spelling, unmodified (D: must not change)", () => {
+      // `draftIsMarkerOnly` was NOT touched for this spelling change — it reads
+      // `IMAGE_MARKER_RE`, and the bracketed arm landing in the pattern is the
+      // whole reason. Pinned because its answer gates the fail-closed capability
+      // guards on every send path, and because "the pattern gained an arm" is the
+      // kind of change that silently turns a marker-only draft into prose.
+      expect(draftIsMarkerOnly("[image-1]")).toBe(true);
+      expect(draftIsMarkerOnly("[image-1] [image-2]")).toBe(true);
+      // Prose still makes it false.
+      expect(draftIsMarkerOnly("[image-1] prose")).toBe(false);
+      expect(draftIsMarkerOnly("explain [image-1]")).toBe(false);
+      //
+      // ⚠️ THE ONE SHAPE THAT IS TRUE AND MUST NOT BE, pinned because it is a LIVE
+      // DEFECT and not a style note. `[image #1]` — v0.19.0's spelling, still
+      // READABLE under D3 — is marker-only, so a draft of `[image #1]` on a
+      // non-image-capable session hits `send()`'s fail-closed guard and is DROPPED
+      // SILENTLY: no send, no queue entry, no error line. That is a real regression
+      // the moment the writer stops emitting a marker-less spelling, because such a
+      // draft can only arrive by TYPING it or by a legacy send's restore, and the
+      // user gets no feedback at all.
+      //
+      // It is pinned here rather than fixed here because the fix is a change to a
+      // FAIL-CLOSED GUARD (`if (!hasImages && …draftIsMarkerOnly(rawText)) return;`
+      // in `useChatPromptDispatch.ts`, with the same shape in `ChatComposer.tsx`
+      // and `ScratchpadWorkspace.tsx`), and this task's file list does not include
+      // any of them. Narrowing it means deciding what "marker-only" means for a
+      // spelling that is read but never written — a guard change, not a literal
+      // migration. See the task report.
+      //
+      // THE OTHER TWO SPELLINGS ARE UNAFFECTED, and the difference is worth stating
+      // because it is what makes the defect reachable only through `#`: a bare
+      // `image-1` is ALSO true here (the reader keeps the bare arm for D3), so the
+      // same silent drop existed before this branch for anyone who typed it.
+      expect(draftIsMarkerOnly("[image #1]")).toBe(true);
+      expect(draftIsMarkerOnly("image-1")).toBe(true);
     });
 
     test("is false for a bare `#3` in prose (the pattern is the bracketed literal)",
