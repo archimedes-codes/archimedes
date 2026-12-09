@@ -455,6 +455,7 @@ line instead of asking. Legal keys and values:
 not legal there is ignored, not guessed.
 
 ```
+tracker-mirror: skip
 after-tasks: review-loop
 ```
 
@@ -464,3 +465,7 @@ needs no second line: `implement` DERIVES it from this key and states it in the 
 add a `delivery:` line duplicating that. `finish`'s fork is `merge-mode` (`pr-then-merge` /
 `direct`) — separate, still uncovered — so a run reaching `finish` directly can still be asked.
 Acting on any of this costs one line naming it; a conversation instruction outranks it.
+
+`tracker-mirror: skip` was recorded on first use from the image-marker research run: research
+reports and designs stay on the Task card and in `docs/research/` — nothing is mirrored to a GitHub
+issue.
