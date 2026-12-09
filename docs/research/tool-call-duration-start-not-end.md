@@ -17,6 +17,29 @@ task: tsk_92d3b9fb-2e2b-4a99-846d-88f14259c831
 
 # A tool call's DURATION is never recorded — but the END already is, and it is the START that is lost
 
+> **Baseline stamp (added 2026-12-09 at desktop HEAD `b5b8d21d`; the body below is the record as
+> written at `977162f6`, kept verbatim).** Every measurement in this report was taken at desktop
+> `977162f6` — main's tip then, and still main's tip when this stamp was added — with the engine
+> sibling at `d8fe944`. **The fix landed after this report was written** and moved several of its
+> anchors, so no `file:line` citation in the body is current at HEAD:
+>
+> - the display span function was **renamed `timestampSpanSeconds` → `workSpanSeconds`** and its
+>   input changed from a span of `at` stamps to earliest tool `startedAt` → latest tool `at`
+>   (desktop `7f78b8e8`; the `startedAt` field itself landed one commit earlier, `c5897ca8`).
+>   **`timestampSpanSeconds` no longer exists anywhere in `src/`** — `grep -rn timestampSpanSeconds
+>   src/` returns nothing at desktop HEAD `b5b8d21d`, run 2026-12-09.
+> - the engine now ships the announce's START instant on every `tool_call` frame (engine `8eed372`,
+>   "feat(normalize): every tool_call frame carries its START instant (#51)"), and the desktop pin
+>   moved to `fulcrum-harness` 0.12.4 (desktop `2ab88573`). The version is quoted as the measured
+>   state of the pin at this stamp, never as a citation — read the pin from `src-tauri/Cargo.toml`
+>   and `Cargo.lock` when you need it.
+> - the single span test this report names by line was **rewritten**, and §12's count moved; both are
+>   re-measured at `b5b8d21d` in §12, and the Evidence block carries the full re-audit.
+>
+> The fix-landing hashes are branch-local at the time of writing and will be orphaned by the squash,
+> so they are named here only as the dated note's description of *what changed*, with every change
+> stated in words alongside (ADR 0125 §3, quote-first); they are not citations.
+
 ## Executive summary
 
 The card that filed this found a real defect and diagnosed its mechanism incorrectly. **Three of
@@ -268,10 +291,21 @@ break silently on any change to `record_message`'s signature.
 
 Executed at this HEAD: `WorkingGroupCard.test.tsx` + `reducer.test.ts` → **53 passed**.
 
+> **Re-measured at `b5b8d21d`, 2026-12-09 (the fix pass): the pair now passes 66 tests** (19 + 47),
+> not 53. Instrument: `npx vitest run src/components/WorkingGroupCard.test.tsx
+> src/lib/transcript/reducer.test.ts` → `Test Files 2 passed (2)` / `Tests 66 passed (66)`; the
+> per-file split is vitest's own `(19 tests)` line. The growth is the fix's own witnesses
+> (`fdb232b4`'s precedence and kind-filter tests, `c5897ca8`'s `startedAt` reducer tests). Everything
+> below is the record as written at `977162f6`; the one test it names by line was rewritten — see the
+> bullet under it and the Evidence block's re-audit.
+
 - **The only pin on the span:** `WorkingGroupCard.test.tsx:255` *"displays elapsed duration from
   timestamps on settled groups"* — fixtures `at` 10 000 / 24 000, asserts `screen.getByText("14
   seconds")`. It pins the arithmetic, and **cannot distinguish** "14 seconds because a span" from
   "14 seconds because a real duration".
+  *(At `b5b8d21d` this test was rewritten as *"prints the group's measured work span once settled"* —
+  it still asserts `14 seconds`, now from a `startedAt`/`at` fixture, and the file gained the
+  precedence and kind-filter witnesses named in the re-measurement above.)*
 - **Duration-blind end-to-end tests:** `ChatStream.test.tsx:2528` stamps both frames with the same
   `Date.now()`; `TranscriptUnitList.test.tsx:103` gives every tool `at: 4`. Both fall under the
   `< 1000 ms` guard and assert nothing about a clock.
@@ -315,8 +349,13 @@ fixed `created`), which is why arrival-stamping is the client's job here.
 
 ## Evidence
 
+**Baseline of the measurements below** (front-matter `verified-by`, restated): desktop `977162f6`,
+engine sibling `d8fe944`, 2026-12-09. The fix landed afterwards — see the baseline stamp below the
+title — so the line numbers in this block are the ones measured at `977162f6`, not HEAD's.
+
 **This repo** — worktree `/home/daniel/Coding/Archimedes/archimedes-tool-call-duration`, branch
-`feature/tool-call-duration`, `977162f6`, tree clean. All paths relative to that root.
+`feature/tool-call-duration`, `977162f6`, tree clean at measurement time. All paths relative to that
+root.
 
 - `src/components/WorkingGroupCard.tsx:58-60, 75-83, 119, 139-143, 155-188, 236-249`
 - `src/lib/transcript/reducer.ts:188-196, 285-292, 342-354, 357-391, 486-499, 503-537, 553-559, 566-570, 595, 609, 621, 642, 650`
@@ -329,8 +368,9 @@ fixed `created`), which is why arrival-stamping is the client's job here.
 - Tests: `src/components/WorkingGroupCard.test.tsx:52, 161, 187, 209, 247, 255, 299` · `src/components/ChatStream.test.tsx:2528` · `src/components/chat/TranscriptUnitList.test.tsx:103` · `src/components/lib/transcriptRow.test.tsx:80-145` · `src/lib/transcript/reducer.test.ts:231, 739` · `src/store/sessions.test.ts:340, 360` · `src/components/Reasoning.test.tsx:40, 165` · `src/components/SubagentDelegatingCard.headerSummary.test.tsx:240` · `src/lib/skills.test.ts:432`
 - Docs: `docs/research/pi-rpc-replaces-acp.md` · `docs/research/subagent-delegating-header-summary-text.md:293-297` · `docs/decisions/0055-subagent-liveness-is-tool-boundaries-not-duration.md`
 
-**Engine** — sibling checkout `/home/daniel/Coding/Archimedes/fulcrum` (`d8fe944`), read-only, = the
-crates.io-pinned `fulcrum-harness`. Crate named, version not quoted.
+**Engine** — sibling checkout `/home/daniel/Coding/Archimedes/fulcrum` (`d8fe944`, the engine HEAD at
+the baseline above), read-only, = the crates.io-pinned `fulcrum-harness`. Crate named, version not
+quoted in the body.
 
 - `src/normalize.rs:549-558, 616-670, 887-897, 963, 997` · `src/events.rs:172-178` · `src/clock.rs:39-45`
 - `src/harness/loop/emit.rs:47-61` · `src/harness/loop/turn.rs:1252-1256, 1302-1309` · `src/subagent_types.rs:104-119` · `src/worker/manager/subagent_flow.rs:1054, 1316, 1626-1635`
@@ -339,7 +379,80 @@ crates.io-pinned `fulcrum-harness`. Crate named, version not quoted.
 
 **Web:** https://agentclientprotocol.com/protocol/v1/tool-calls · https://agentclientprotocol.com/protocol/v1/extensibility · https://agentclientprotocol.com/protocol/v2/extensibility · https://docs.rs/agent-client-protocol/latest/agent_client_protocol/v1/schema/struct.ToolCallUpdate.html
 
-**Commits:** `6ba731d6` (the shape fix) · `6bfc6595` (birth of `timestampSpanSeconds`) · `977162f6` (this HEAD)
+**Commits:** `6ba731d6` (the shape fix) · `6bfc6595` (birth of `timestampSpanSeconds`) — both
+verified `main`-reachable (`git merge-base --is-ancestor <hash> origin/main`) at the 2026-12-09
+re-check, when `origin/main` was still `977162f6` itself · `977162f6` (this report's dated baseline;
+main's tip at measurement time and at re-check time).
+
+### Re-verification at HEAD `b5b8d21d` (2026-12-09, the fix pass)
+
+Every `file:line` citation above and in the body was re-checked at desktop HEAD `b5b8d21d`
+(`git status --porcelain` empty, so HEAD is the working tree) with `sed -n '<line>p'` on each cited
+file plus symbol greps; engine citations were re-checked against the sibling at its own baseline
+`d8fe944` via `git show d8fe944:<path>` (the sibling has since moved to `8eed372` — the engine fix
+— so a reader comparing against the sibling's CURRENT tree will see the engine's own drift, which is
+the fix landing, not this report misquoting). The disposition, per citation class:
+
+- **Still exact at HEAD** (kept as `file:line`): `messages.rs:28` (`record_message`'s signature),
+  `messages.rs:85` (`record_messages_batch`), `batching.rs:276` (`DEFAULT_FLUSH_INTERVAL` = 250 ms),
+  `store.rs:118` (`persist_display`), `db/mod.rs:47` (the `MessageRow` re-export),
+  `rows.rs:103-133` (`MESSAGE_COLUMNS` + `message_row_from`), `open.rs:1033` (`GATED`),
+  `retention.rs:260, 281` (the `user_version` read/write — the body's `:258, :279` drifted by 2),
+  `subagentActivity.ts:407` (the in-flight clock) and `:343-357` (the orphaned-row CLOCK quote,
+  verbatim), `ChangesGroupCard.tsx:75` (the newest-member pick), `transcriptScrollHelpers.ts:7-20`
+  (`tailSignatureOf`), `sessions.ts:2778` (the per-rAF-batch `Date.now()`),
+  `reducer.test.ts:739` (the batch/singular fold test — the line number survived the file's growth),
+  `Reasoning.test.tsx:40`, `MessageBubble.test.tsx:59`,
+  `SubagentDelegatingCard.headerSummary.test.tsx:240`, `skills.test.ts:432`, and the engine's
+  `client.rs:517`, `subagent_flow.rs:1054, 1316`, `turn.rs:1252-1256`, `emit.rs:47-61`,
+  `subagent_types.rs:106-119`, `normalize.rs:549-558` — all re-printed exactly as cited at their
+  stated baselines.
+- **Moved; re-anchored to symbol** (the symbol is the citation; the line moves with every edit):
+  the whole `WorkingGroupCard.tsx` population (`timestampSpanSeconds` `:75-83` → now
+  `workSpanSeconds`; the span fold `:188` → `durationSec` in the component body; the
+  `firstStartTimeRef` seed and live clock → `elapsedSecondsSince` + the `useEffect`; the stale
+  comment `:236-249` → the rewritten docblock, now *correct*), `reducer.ts` (`tool_call_update`
+  arm `:377-390` and its batch twin `:524-531` → the two `case "tool_call_update"` arms, whose
+  `...prev` spreads now also carry `startedAt` forward per the in-arm NOTE comments;
+  `finalizeSessionMessages` `:553-559`; the `hydrateRow` payload narrowing `:566-570`; the
+  disposition read `:188-196` → `dispositionFromRows`), `sessionTypes.ts` (`:33-48` → the `Message`
+  union, whose `tool-call` member now carries `startedAt`), `tauri/types.ts` (`:1375-1385` →
+  `interface MessageRow`; the two `tool_started_at` fields are new at HEAD), `SubagentDelegatingCard.tsx`
+  (`:85-96` → `childDurationMs`; `:263` → the `durationMs > 0` gate, still exact by line),
+  `Reasoning.tsx` (`:362-373` → the `a few seconds` admission label), `identity.ts` (`:65-66` →
+  `mergeDedupeKey`'s `tool-call|<id>|<title>|<status>` case), `AgentRow.tsx:140` →
+  `components/agents/AgentRow.tsx:140` (the path gained a directory; the line did not move).
+- **Test-file citations rewritten by the fix; re-anchored by test name** (line numbers retired —
+  these files grew by the fix's own witnesses): `WorkingGroupCard.test.tsx:255` → *"prints the
+  group's measured work span once settled"* (the old *"displays elapsed duration from timestamps on
+  settled groups"* was REWRITTEN — its own docblock says so, and it still asserts `14 seconds`, now
+  from a `startedAt`/`at` fixture); `ChatStream.test.tsx:2528` → *"folds a run of two consecutive
+  tool calls into one collapsed group row"*; `TranscriptUnitList.test.tsx:103` → the fixture's
+  `at: 4` (now at the fixture block, `:34`); `reducer.test.ts:231` and `sessions.test.ts:340, 360`
+  → the `toMatchObject` tool-call assertions (now at `reducer.test.ts:245`, `sessions.test.ts:352`
+  and the test names *"creates a tool-call message on tool_call"* / *"updates the existing tool call
+  on tool_call_update"*); `transcriptRow.test.tsx:80-145` → the `as never` fixtures (now `:76, :100,
+  :182`).
+- **Engine citations whose line moved in the engine's own fix commit** (re-checked at `d8fe944`,
+  where the body was written, and left as the body recorded them): `normalize.rs:963, 997`
+  (`created_at: now_ms()` — still present at the sibling's HEAD, now at `:958, :998`),
+  `db/mod.rs:487-503` (`verify_shapes` — the file is at `fulcrum/src/db/mod.rs` in both trees, and
+  the function starts at `:366` in both, so the body's range was the function's *body*, which this
+  re-check did not re-walk; the symbol is the anchor), `schema.rs:370-386`.
+- **Claims the fix OBSOLETED, stated so the body is not misread at HEAD:** §1's "the start-time span
+  is dead code" and §3's "`startedAt` survives untouched" describe the pre-fix reducer; at HEAD the
+  `tool_call_update` arms carry the in-arm NOTE that `startedAt` needs no line because the `...prev`
+  spread carries it, and `hydrateRow` reads `readStartedAt(payload.tool_started_at)` (symbol-anchored
+  in `src/lib/transcript/reducer.ts`). §5's stale-comment finding is FIXED at HEAD — the docblock
+  above `durationSec` now states the precedence correctly. §12's "no test asserts a tool-call's `at`"
+  is no longer true (`reducer.test.ts` now pins `startedAt`/`at` with `toEqual` — its own comment
+  names the reason: `toMatchObject` would accept an absent `startedAt`). §14's "no timing field in
+  any version" described the ACP spec, not this wire, and is unchanged by it.
+- **Counters that moved at HEAD** (each with its instrument): `grep -rn timestampSpanSeconds src/`
+  → no output (exit 1); the §12 pair re-run → **66 passed** (details in §12);
+  `git merge-base --is-ancestor` for `977162f6`, `6bfc6595`, `6ba731d6` against `origin/main` → all
+  reachable; desktop `Cargo.lock` → `fulcrum-harness` 0.12.4 (crates.io source); engine sibling
+  `git log d8fe944..HEAD` → one commit, `8eed372`, tree clean.
 
 ## Unresolved contradictions
 
