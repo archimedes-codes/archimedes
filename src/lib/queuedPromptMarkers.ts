@@ -41,13 +41,21 @@ import {
  * below is total over junk, because the ledger's own guarantees are what make the
  * splice safe.
  *  - `reconcile` accepts a span only when the text AT ITS OWN OFFSETS holds a
- *    marker of ITS number, else re-anchors on a unique bounded hit, else DROPS it.
- *    A negative offset, a reversed range, a range past the end and a `NaN` number
- *    all fail the identity test and find no unique hit, so all three are dropped
- *    here without this file ever testing them.
+ *    marker of ITS number; otherwise it re-anchors on a unique bounded hit;
+ *    otherwise DROPS it. THE DROP IS NOT "any junk offset" — measured, and the
+ *    distinction is load-bearing for anyone reading a red test here. A span is
+ *    dropped ONLY when the text holds NO unique bounded marker of its number:
+ *    `NaN` and an out-of-range number have no marker to find, so they go. A junk
+ *    OFFSET on a number the text really does hold (`{n:1,-5,999}` against a draft
+ *    with one real `[image-1]`) RE-ANCHORS onto that marker instead, and the
+ *    rewrite then proceeds over it. A reversed range or a range past the end is
+ *    therefore a RE-ANCHOR, not a drop, whenever the number resolves.
  *  - `removeMarker` / `applyMarkerEdits` are the ledger's own total functions: an
  *    unknown position rewrites nothing, and an edit overlapping its predecessor is
  *    DROPPED rather than spliced.
+ * The SAFETY CONCLUSION IS THE SAME EITHER WAY — every path above lands on a
+ * rewrite of the markers that really are there, or on no rewrite at all — but the
+ * mechanism is per-span and per-number, not "all three junk shapes are dropped".
  * `imageMarker` is the one thing this file re-derives, and only for the
  * SURVIVORS' replacement text — the offsets stay the ledger's.
  */

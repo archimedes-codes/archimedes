@@ -25,7 +25,16 @@ import {
  *   "compare image-1; also we used image-3 in the benchmark"   remove #3
  *     -> "compare image-1; also we used in the benchmark"      (prose DELETED)
  *   "look image-1 and image-2, we used image-3 in the benchmark" remove #2
- *     -> "look image-1 and, we used image-2 in the benchmark"  (prose decremented)
+ *     -> "look image-1 and, we used [image-2] in the benchmark"  (a MARKER was
+ *                                                                  decremented)
+ *
+ * BOTH OUTPUTS ARE MEASURED by running `renumberImageMarkers` on those two inputs,
+ * and the second one's brackets are not a typo: pass 2 re-emits every survivor as
+ * `imageMarker(n - 1)`, so the decremented marker comes back BRACKETED while the
+ * prose around it does not. In that input `image-2` was PROSE and survives as
+ * itself; the `[image-2]` in the output is the WRITER's marker, renamed. The
+ * annotation therefore cannot read "prose shifted" — what shifted is a marker, and
+ * what vanished is prose.
  *
  * The fix is to stop guessing from the text and start REMEMBERING where the
  * writer put each marker. A span is a NUMBER and two OFFSETS (D5) — never the

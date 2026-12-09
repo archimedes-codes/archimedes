@@ -21,7 +21,16 @@ import { imageMarker } from "./chatAttachments";
  *   "compare image-1; also we used image-3 in the benchmark"        remove #3
  *     -> "compare image-1; also we used in the benchmark"           prose DELETED
  *   "look image-1 and image-2, we used image-3 in the benchmark"    remove #2
- *     -> "look image-1 and, we used image-2 in the benchmark"       prose shifted
+ *     -> "look image-1 and, we used [image-2] in the benchmark"     the MARKER was
+ *                                                                    decremented
+ *
+ * BOTH OUTPUTS ARE MEASURED, by running the shipped function on those two
+ * inputs, and the second one's shape is the point rather than a typo: pass 2
+ * re-emits every survivor as `imageMarker(n - 1)`, so the decremented marker comes
+ * back BRACKETED while the prose around it does not. `image-3` was PROSE and is
+ * gone; `image-2` was PROSE too and survives as itself; the `[image-2]` in the
+ * output is the WRITER's marker, renamed — which is why the annotation cannot be
+ * "prose shifted": what shifted is a marker, and what vanished is prose.
  *
  * The reader is necessarily generous about that spelling; the WRITER does not
  * have to be. It knows exactly where it put every marker, so it can say so —
@@ -305,6 +314,26 @@ function hasLeftBoundary(text: string, at: number): boolean {
  * An empty list returns `text` IDENTICAL — the same identity discipline the
  * no-op guards above follow, so a caller cannot tell a rewrite from a pass-through
  * by accident.
+ *
+ * ⚠️ THE ONE MALFORMED INPUT THIS FUNCTION DOES NOT DROP: a NEGATIVE `start`. The
+ * overlap test is `edit.end > appliedStart` against the previous edit's `start`,
+ * and a negative `start` is below every `appliedStart` seen so far, so it never
+ * reads as an overlap — and the splice then writes at a clamped position instead
+ * of removing a window: characters are DUPLICATED into the draft, not dropped.
+ * Measured, both shapes:
+ *
+ *   applyMarkerEdits("hello world", [{0,5,"HELLO"}, {-2,3,"X"}])  -> "HELLO world"
+ *   applyMarkerEdits("hello world", [{-2,3,"X"}])                 -> "hello worXlo world"
+ *
+ * The second is the honest one to remember: nothing is refused and the text comes
+ * back with an insertion welded into the middle of it. It is unreachable today
+ * because `reconcile` gates it — every span that reaches here has offsets taken
+ * from a bounded search in the same text (case 1's slice, or case 2's `indexOf`
+ * hit), so no `start` can be negative; measured, `reconcile` turns `{n:1,-5,999}`
+ * into `{n:1,5,14}` against `"look [image-1] then [image-2]"` and never emits a
+ * negative offset. THAT IS THE SAFETY'S OWNER. This function has no input
+ * validation of its own and never did, so do not read the DROP sentence above as
+ * total over malformed edits.
  */
 export function applyMarkerEdits(text: string, edits: readonly MarkerEdit[]): string {
   if (edits.length === 0) return text;

@@ -1756,14 +1756,17 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       // THE PREMISE, repaired: a marker-only draft with NOTHING staged is a
       // deliberate SILENT no-op, and this test must not be that draft.
       // `draftIsMarkerOnly("[image #1]")` is TRUE BY DESIGN (v0.19.0's spelling is
-      // still READ under D3), and `send()`'s fail-closed guard —
-      // `if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;`
-      // in `useChatPromptDispatch.ts:461`, the same shape in `ChatComposer.tsx`
+      // still READ under D3), and `send()`'s fail-closed marker guard — the
+      // `if (!hasImages && draftIsMarkerOnly(rawText))` half of the SPLIT pair in
+      // `useChatPromptDispatch.ts`, anchored on `send()`'s marker-only guard rather
+      // than on a line number, because that pair moved when `6a07fdf0` split the
+      // empty half out of it — in `useChatPromptDispatch.ts` (send path AND resume
+      // arm), the same shape in `ChatComposer.tsx`
       // and `ScratchpadWorkspace.tsx` — drops it: no `sendPrompt`, no queue
-      // entry, no error line. MEASURED at that line for this test:
+      // entry, no error line. MEASURED for this test:
       // `{rawText:"[image #1]", hasImages:false, markerOnly:true}` → guard taken.
       // So the paste below is load-bearing: `hasImages` is
-      // `attachments.length > 0 && imageCapable` (`ChatStream.tsx:382`), and this
+      // `attachments.length > 0 && imageCapable` in `ChatStream.tsx`, and this
       // is the shape the test has ALWAYS had — the pre-rewrite version pasted a
       // screenshot too.
       //

@@ -401,7 +401,8 @@ export function useChatPromptDispatch(
       // removing a thumbnail during the read does NOT reach it: `removeAttachment`
       // renumbers the draft, which drops the `[image #N]` marker text, so the
       // CALLER's stale-draft guard (`draftRef.current.trim() !== rawText`)
-      // aborts first — `ChatStream.test.tsx:2368-2377` documents exactly that
+      // aborts first — the test "an image-only send with the image removed during
+      // the read sends nothing" in `ChatStream.test.tsx` documents exactly that
       // (its own comment: "the STALE-DRAFT GUARD ... fires before the
       // images-empty block below, which no longer sees an empty text to
       // reject"). To land here a send must arrive with the reconcile yielding
@@ -543,11 +544,31 @@ export function useChatPromptDispatch(
         // prose included, and whose output the **Flush** then sends verbatim. See
         // `QueuedPrompt.markerSpans` for the field's contract and its degrade.
         //
-        // THE OFFSETS ARE VALID AGAINST `rawText`, which is what the entry stores
-        // whenever no `<task>` block is held; with a held block the appended block
-        // sits PAST every span, so no offset moves and `reconcile` still trusts
-        // them. (A held block is lifted off before expansion at Flush and re-attached
-        // verbatim, so it never lands inside a marker.)
+        // THE OFFSETS ARE RECORDED AGAINST THE UNTRIMMED DRAFT, and the entry does
+        // NOT store that text — which is why the claim this comment used to make
+        // ("valid against `rawText`") was FALSE and is replaced here rather than
+        // kept. `recordBatch` is handed the caret position inside
+        // `draftRef.current`, and `useChatAttachments.removeAttachment` splices
+        // against `draftRef.current` too, so a span's offsets name positions in the
+        // draft AS THE USER TYPED IT; this hook's `rawText` is that draft `.trim()`ed,
+        // and the entry stores `rawText`. With a leading or trailing blank the two
+        // strings differ by that blank, so `reconcile`'s case 1 (the identity test at
+        // the span's own offsets) usually FAILS on the entry's text and case 2
+        // re-anchors instead — onto the unique bounded marker of the same number,
+        // which is the same marker.
+        //
+        // THE RESULT IS STILL CORRECT, and that is the reason this is safe rather
+        // than an argument about offsets lining up: `reconcile` never trusts an
+        // offset it cannot verify. A span whose number resolves re-anchors onto the
+        // one bounded hit, and a span whose number does not resolve is DROPPED (see
+        // `lib/draftMarkerLedger.ts`'s RULE 5); `lib/queuedPromptMarkers.ts` splices
+        // only what came back. A wrong-by-one offset therefore costs a re-anchor, not
+        // a corrupted prompt.
+        //
+        // With a held `<task>` block the block is appended PAST every span, so no
+        // offset moves and the same two cases apply. (A held block is lifted off
+        // before expansion at Flush and re-attached verbatim, so it never lands
+        // inside a marker.)
         markerSpans: readMarkerSpans ? readMarkerSpans().slice() : [],
         state: "queued",
       });

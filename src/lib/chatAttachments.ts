@@ -313,6 +313,19 @@ export function draftIsMarkerOnly(text: string): boolean {
  * it cannot be the same pattern). Bracketed first, bare second, and the bare arm
  * is the one that still deletes PROSE — see the note at its declaration, which
  * names that trade-off and the test that pins it.
+ *
+ * ⚠️ NO PRODUCTION CALLER ANY MORE — RETAINED DELIBERATELY, do not delete it and
+ * do not resurrect a caller. Measured on this tree: `grep -rn renumberImageMarkers
+ * src src-tauri --include=*.ts --include=*.tsx` outside `*.test.*` names this
+ * definition, prose references in `lib/queuedPromptMarkers.ts`,
+ * `lib/draftMarkerLedger.ts`, `store/queuedPrompts.ts` and
+ * `hooks/useChatAttachments.ts` ("The old call was …"), and no call. The live
+ * rewrite is the marker LEDGER (`recordBatch` → `reconcile` → `removeMarker` →
+ * `applyMarkerEdits`), on both the composer and the queued-row paths; this
+ * function is what it replaced, and its tests are the record of the destructive
+ * shape the ledger exists to prevent (card #102). It stays exported as the
+ * read-side contract for the whole-draft spelling: a caller that has no ledger —
+ * a restored draft, a migration, an ad-hoc rewrite — has this, and nothing else.
  */
 export function renumberImageMarkers(text: string, removedAt: number): string {
   // Position 0 means "this id is no longer in the list" (`findIndex` + 1 in the
@@ -413,6 +426,17 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
  * whatever spelling the draft held — D3 keeps all three READABLE, and only what is
  * written is new. So a legacy `image-1` in a draft is shifted to `[image-2]`, not
  * to `image-2`.
+ *
+ * ⚠️ NO PRODUCTION CALLER ANY MORE — RETAINED DELIBERATELY, do not delete it and
+ * do not resurrect a caller. Measured on this tree: `grep -rn shiftImageMarkers
+ * src src-tauri --include=*.ts --include=*.tsx` outside `*.test.*` and outside
+ * comments names this definition and nothing else — `hooks/useChatAttachments.ts`
+ * records that it stopped importing this function when staging moved onto
+ * `shiftMarkers` (the ledger's span shift), and `lib/draftMarkerLedger.ts` cites
+ * it as the contract `shiftMarkers` mirrors. It stays exported as the read-side
+ * contract for the whole-draft spelling, alongside `renumberImageMarkers`; its
+ * tests are what pins the `n + by >= 1` guard and the no-looser-pattern rule the
+ * ledger's own guards were written against.
  */
 export function shiftImageMarkers(text: string, by: number): string {
   if (by === 0) return text;

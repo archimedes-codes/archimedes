@@ -143,13 +143,25 @@ describe("chatAttachments", () => {
     //
     // THE SIXTH ROW IS THE EXCEPTION, AND IT IS THE ONLY ROW THAT SAYS
     // "THIS FUNCTION DELETES PROSE". `["look at image-1 and stuff", 1] ->
-    // "look at and stuff"` is the LEGACY BARE spelling — the one `QueueRow.tsx`
-    // still calls `renumberImageMarkers` on, and the shape harm card #102 was
-    // filed against. Its input is deliberately NOT bracketed: pass 1 must
-    // delete it through the BARE arm, which is the arm with no guard, so the
+    // "look at and stuff"` is the LEGACY BARE spelling, and it is the shape harm
+    // card #102 was filed against. Its input is deliberately NOT bracketed: pass 1
+    // must delete it through the BARE arm, which is the arm with no guard, so the
     // row pins the destructive shape rather than a marker deletion. Measured on
     // this tree — `"look at image-1 and stuff"` minus 1 → `"look at and stuff"`
     // — so it is a true statement about the exported function.
+    //
+    // ⚠️ WHO CALLS IT TODAY, stated because this comment used to say `QueueRow.tsx`
+    // "still calls" it and `bcab7321` moved that path off. Measured:
+    // `grep -rn renumberImageMarkers src src-tauri --include=*.ts --include=*.tsx`
+    // outside `*.test.*` names the definition in `chatAttachments.ts` and prose
+    // references only — `QueueRow.tsx`'s own comment ("It used to be
+    // `renumberImageMarkers(current, position)`"), `lib/queuedPromptMarkers.ts`,
+    // `lib/draftMarkerLedger.ts`, `store/queuedPrompts.ts` and
+    // `hooks/useChatAttachments.ts` ("The old call was …") — and NO call. Both
+    // rewrite paths now go through the marker ledger. This function has zero
+    // production callers and is retained as the exported read-side contract (its
+    // doc says so), which is why the bare-prose row below is still worth pinning:
+    // it is the record of what the ledger replaced.
     //
     // WHY IT IS NOT REDUNDANT WITH `["[image-1]", 1] -> ""` above, even though
     // BRACKETING THIS INPUT WOULD YIELD THE SAME OUTPUT STRING (measured:

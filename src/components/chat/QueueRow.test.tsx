@@ -2,7 +2,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import QueueRow from "./QueueRow";
 import { useQueuedPrompts, type QueuedPrompt } from "../../store/queuedPrompts";
-import type { ChatComposerAttachment } from "../../lib/chatAttachments";
+import { reconcile, recordBatch } from "../../lib/draftMarkerLedger";
+import {
+  imageMarker,
+  type ChatComposerAttachment,
+} from "../../lib/chatAttachments";
 
 /**
  * FULL matchMedia stub (the `braille-loader.test.tsx` / `ChatStream.test.tsx`
@@ -355,19 +359,47 @@ describe("QueueRow inline editor", () => {
   });
 
   it("removing an attachment drops the store entry's copy AND renumbers the draft", () => {
+    // THE LEDGER IS BUILT BY THE PRODUCER, not hand-written. `recordBatch` is what
+    // `useChatAttachments` calls at staging time, and `imageMarker(1)` is 9
+    // characters — `[image-1]` at 0 is `0..9`, not the `0..8` this fixture used to
+    // carry. A hand-written offset that disagrees with the producer still PASSES,
+    // because `reconcile` case 2 silently re-anchors it, so the test looked like it
+    // pinned the offsets while pinning nothing: a future `recordBatch` regression
+    // would not redden it. Deriving the fixture removes the drift.
+    //
+    // THE TWO STAGING EVENTS are what the producer sees here, in order: one image
+    // staged into an empty draft (`first: 1, count: 1`), then a second one staged
+    // after the text that already held the first (`first: 2, count: 1`). The
+    // SECOND EVENT's `batchStart` is derived, not counted — `useChatAttachments`
+    // locates the inserted marker text in the string it just built
+    // (`inserted.text.indexOf(markers, …)`) rather than assuming a stride, and a
+    // fixture that counts characters by hand is exactly the drift this removes.
+    const text = "[image-1] and [image-2]";
+    const spans = recordBatch(
+      recordBatch([], 0, 1, 1),
+      text.indexOf(imageMarker(2)),
+      2,
+      1,
+    );
+    // PINNED, so the derivation above cannot silently become a second copy of the
+    // bug it was written to remove. The second marker sits at 14..23, because the
+    // user's own `" and "` between the two staged markers is four characters and
+    // `imageMarker(n)` is nine — the `13..21` / `13..22` figures this file used to
+    // carry were wrong in both directions.
+    expect(spans).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 14, end: 23 },
+    ]);
     seed(
       prompt({
         // THE WRITER'S SPELLING, and the ledger the composer recorded when it
-        // inserted them: `[image-1]` at 0..7, `[image-2]` at 13..20. Without the
-        // ledger this case would take the legacy whole-draft-regex path and land
-        // on the SAME string — which is exactly why the two paths have to be told
-        // apart by a test rather than assumed equivalent.
-        text: "[image-1] and [image-2]",
+        // inserted them. Without the ledger this case would take the legacy
+        // whole-draft-regex path and land on the SAME string — which is exactly why
+        // the two paths have to be told apart by a test rather than assumed
+        // equivalent.
+        text,
         attachments: [attachment("a1"), attachment("a2")],
-        markerSpans: [
-          { n: 1, start: 0, end: 8 },
-          { n: 2, start: 13, end: 21 },
-        ],
+        markerSpans: spans,
       }),
     );
     render(<Harness sessionId={SESSION} />);
@@ -395,15 +427,26 @@ describe("QueueRow inline editor", () => {
   // by `useChatAttachments` before `send()` forks into the queue, and were being
   // dropped at the fork).
   it("removing a QUEUED thumbnail leaves PROSE that says `image-<N>` alone (card #102)", () => {
+    // DERIVED FROM THE PRODUCER, for the same reason as the case above: the
+    // hand-written offsets this used to carry (`{5,13}` and `{19,27}`) were one
+    // short of the truth on `end` for both spans, because `imageMarker(n)` is NINE
+    // characters and the prose between the markers is what the comment called
+    // `0..8` / `9..17` — a batch-stride figure, not what `recordBatch` emits for
+    // markers the user separated with their own words. `reconcile` re-anchors a
+    // wrong offset silently, so those fixtures passed while pinning nothing.
+    const text = "look [image-1] then [image-2], we used image-2 in the benchmark";
+    const at1 = text.indexOf(imageMarker(1));
+    const at2 = text.indexOf(imageMarker(2));
     seed(
       prompt({
         // `image-2` in the second clause is the user's PROSE, not a marker: the
-        // writer put its markers at 0..8 and 9..17 and nowhere else.
-        text: "look [image-1] then [image-2], we used image-2 in the benchmark",
+        // writer put its markers at `at1` and `at2` — the two bounded, bracketed
+        // spellings — and nowhere else.
+        text,
         attachments: [attachment("a1"), attachment("a2")],
         markerSpans: [
-          { n: 1, start: 5, end: 13 },
-          { n: 2, start: 19, end: 27 },
+          { n: 1, start: at1, end: at1 + imageMarker(1).length },
+          { n: 2, start: at2, end: at2 + imageMarker(2).length },
         ],
       }),
     );
@@ -444,14 +487,68 @@ describe("QueueRow inline editor", () => {
     expect(entry()!.attachments.map((a) => a.id)).toEqual(["a2"]);
   });
 
-  it("a MALFORMED span list cannot corrupt text (out-of-range / unsorted / bad numbers)", () => {
-    // A span is `{n, start, end}` and nothing validates it at the boundary, so the
-    // reader has to be total over junk: a negative or reversed range, a range past
-    // the end of the text, a non-integer, and a span whose number matches nothing
-    // must all leave the text alone rather than splice a wrong window out of it.
+  // ── A MALFORMED SPAN LIST, split by what `reconcile` ACTUALLY does with it ─
+  //
+  // One test used to cover all of this under the title "cannot corrupt text
+  // (out-of-range / unsorted / bad numbers)", which described DROPPING every junk
+  // shape. That was not what ran: `reconcile` case 2 RE-ANCHORS a span whose
+  // NUMBER resolves onto the unique bounded marker of that number, so a junk
+  // OFFSET is repaired and the rewrite proceeds over it. Only a number with
+  // nothing to resolve to (`NaN`, `99`) is dropped. The two cases below pin both
+  // halves against the LEDGER, because the re-anchor is the interesting behaviour
+  // and it was invisible while it hid behind a whole-row assertion; the row path
+  // is then re-pinned once, below them, over the SAME junk list the old test used.
+  it("a span whose NUMBER resolves is RE-ANCHORED, whatever its offsets (ledger case 2)", () => {
+    // Measured. The two junk offsets below are the shape `reconcile` has to
+    // survive, and they SURVIVE reconciliation: `{n:1,-5,999}` re-anchors onto the
+    // real `[image-1]` and `{n:2,27,3}` onto the real `[image-2]`, so removing
+    // attachment #1 splices exactly those two windows. The text is never corrupted
+    // — but not because the junk was thrown away.
+    const text = "look [image-1] then [image-2], we used image-2 in the benchmark";
+    const at1 = text.indexOf(imageMarker(1));
+    const at2 = text.indexOf(imageMarker(2));
+    expect(
+      reconcile(
+        [
+          { n: 1, start: -5, end: 999 },
+          { n: 2, start: 27, end: 3 },
+        ],
+        text,
+      ),
+    ).toEqual([
+      { n: 1, start: at1, end: at1 + imageMarker(1).length },
+      { n: 2, start: at2, end: at2 + imageMarker(2).length },
+    ]);
+  });
+
+  it("a span whose NUMBER cannot resolve is DROPPED (NaN / a number the text does not hold)", () => {
+    // THE ARM THE OLD TITLE WAS ACTUALLY ABOUT, and the only one that drops.
+    // `imageMarker(Number.NaN)` is the string `"[image-NaN]"`, which is in neither
+    // the ledger's identity test nor the re-anchor candidate list, and `99` names
+    // no marker in this draft — so both spans fail case 1 AND find no unique hit
+    // in case 2. Dropped, not clamped: a wrong position is worse than none.
+    const text = "look [image-1] then [image-2], we used image-2 in the benchmark";
+    expect(
+      reconcile(
+        [
+          { n: Number.NaN, start: 0, end: 1 },
+          { n: 99, start: 5, end: 13 },
+        ],
+        text,
+      ),
+    ).toEqual([]);
+  });
+
+  it("a MALFORMED span list cannot corrupt text: unresolvable numbers DROP, resolvable ones RE-ANCHOR", () => {
+    // The row path, over the SAME list the deleted test used — two unresolvable
+    // numbers (dropped) plus two junk offsets on numbers the draft really holds
+    // (re-anchored by the cases above). The thumbnail still leaves the entry; the
+    // real markers are rewritten through their re-anchored windows; the PROSE
+    // `image-2` is untouched byte-for-byte.
+    const text = "look [image-1] then [image-2], we used image-2 in the benchmark";
     seed(
       prompt({
-        text: "look [image-1] then [image-2], we used image-2 in the benchmark",
+        text,
         attachments: [attachment("a1"), attachment("a2"), attachment("a3")],
         markerSpans: [
           { n: 1, start: -5, end: 999 },
@@ -467,6 +564,7 @@ describe("QueueRow inline editor", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
       "look then [image-1], we used image-2 in the benchmark",
     );
+    expect(entry()!.attachments.map((a) => a.id)).toEqual(["a2", "a3"]);
   });
 
   it("a shifted-out-of-range ledger entry degrades the same way as no ledger", () => {
