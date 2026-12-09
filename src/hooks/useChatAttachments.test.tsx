@@ -279,6 +279,12 @@ function composerValue(): string {
   return (screen.getByRole("textbox") as HTMLTextAreaElement).value;
 }
 
+/** Append prose the way a keystroke would. `fireEvent.change` REPLACES `value`. */
+const typeIntoComposer = (text: string) =>
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: `${composerValue()}${text}` },
+  });
+
 /** The composer strip's thumbnail file names, LEFT TO RIGHT — i.e. the
  * attachment ORDER the `[image #N]` markers count against. */
 function composerThumbs(): string[] {
@@ -925,6 +931,77 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
     );
     expect(composerValue()).toBe("image-1");
+  });
+
+  it("removing a thumbnail leaves prose that says image-<digit> ALONE", () => {
+    // THE REGRESSION THIS TASK EXISTS FOR. The old rewrite was a whole-draft
+    // regex (`renumberImageMarkers(text, position)`) whose contract is
+    // `(text, number)` — no offset, no span, no attachment id — so under the
+    // delimiter-free `image-<N>` spelling it could not tell a marker the app
+    // inserted from prose that happens to say the same thing. Clicking ✕ on the
+    // first thumbnail therefore deleted the PROSE's `image-3` and decremented
+    // nothing else above it:
+    //
+    //   old: "image-1 we used image-2 in the benchmark"   (prose DECREMENTED)
+    //   new: "image-1 we used image-3 in the benchmark"   (prose untouched)
+    //
+    // PASTE FIRST, THEN TYPE: `stageFiles` reads the draft at insert time, so a
+    // span recorded before the prose exists cannot cover it — and the ordering is
+    // the same one a user produces (the images are already in the draft).
+    seedLiveSessionWithImages();
+    render(<Harness />);
+    pasteToComposer([
+      new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
+    ]);
+    typeIntoComposer(" we used image-3 in the benchmark");
+    expect(composerValue()).toBe("image-1 image-2 we used image-3 in the benchmark");
+    // ✕ on the FIRST thumbnail.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
+    );
+    // The app's markers do their business (one marker out, the survivor
+    // renumbered); the prose is not theirs.
+    //
+    // THE PAIR THAT PROVES IT, both measured:
+    //   old code: "image-1 we used image-2 in the benchmark"  <- prose DECREMENTED
+    //   new code: "image-1 we used image-3 in the benchmark"  <- prose untouched
+    expect(composerValue()).toBe("image-1 we used image-3 in the benchmark");
+  });
+
+  it("leaves the numbers alone when a marker's text is ambiguous", () => {
+    // D6's accepted consequence, and the lesser of two failures. The user typed a
+    // SECOND `image-1` beside the real one. The real marker has NOT moved, so
+    // `reconcile` case 1 trusts its offsets and the ✕ deletes exactly it — the
+    // PROSE copy is left untouched. Under the old whole-draft rewrite the same
+    // click deleted BOTH occurrences and ate the seam between them:
+    //
+    //   old: "and again"                     (both gone, seam eaten)
+    //   new: "and again image-1"             (the real one gone, prose intact)
+    //
+    // THE TYPED COPY MUST BE IDENTICAL to the real marker's text — `image-1`, not
+    // `image-2`. A different number would not be a second occurrence at all and
+    // the test would pass for the wrong reason.
+    //
+    // What this does NOT yet cover is the ambiguous-DROP path itself: a span whose
+    // offsets have MOVED onto a draft holding its text twice. That case is pinned
+    // at the unit level (`draftMarkerLedger.test.ts`, "a span for n:3 whose
+    // offsets moved, against a draft holding image-3 TWICE, is AMBIGUOUS and
+    // dropped"), because reaching it through the composer needs the draft to move
+    // after staging without the ledger being re-recorded.
+    seedLiveSessionWithImages();
+    render(<Harness />);
+    pasteToComposer([
+      new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+    ]);
+    typeIntoComposer(" and again image-1");
+    expect(composerValue()).toBe("image-1 and again image-1");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove image attachment" }),
+    );
+    // The marker the app inserted is gone; the prose that says the same thing is
+    // not, and the seam the deletion left is repaired rather than doubled.
+    expect(composerValue()).toBe("and again image-1");
   });
 
   it("the strip badges each thumbnail with the number its marker uses", () => {

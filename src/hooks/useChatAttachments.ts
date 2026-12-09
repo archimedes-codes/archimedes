@@ -10,10 +10,17 @@ import {
   insertAtCaret,
   MAX_CHAT_ATTACHMENTS,
   releaseAttachment,
-  renumberImageMarkers,
-  shiftImageMarkers,
   type ChatComposerAttachment,
 } from "../lib/chatAttachments";
+import {
+  applyMarkerEdits,
+  reconcile,
+  recordBatch,
+  removeMarker,
+  seamAwareRange,
+  shiftMarkers,
+  type MarkerSpan,
+} from "../lib/draftMarkerLedger";
 import {
   inferAttachmentMimeType,
   shouldPreferSpreadsheetClipboardText,
@@ -106,12 +113,17 @@ export interface UseChatAttachmentsResult {
    * restore and the error line, and always runs the map delete (a no-op once
    * the session-switch effect already released the entry).
    *
-   * The `if (back.length > 0) { setDraft(shiftImageMarkers(...)) }` guard moves
-   * VERBATIM: the shift runs ONLY inside the same `held && held.length > 0 &&
+   * The `if (back.length > 0) { … }` guard moves VERBATIM: the marker shift runs
+   * ONLY inside the same `held && held.length > 0 &&
    * activeSessionIdRef.current === targetSessionId` block, exactly as in
-   * `send()`'s catch. This is a MOVE, not an improvement: do NOT hoist the shift
-   * out of the guard (it is redundant against `shiftImageMarkers`'s own `by ===
-   * 0` no-op, and it stays anyway).
+   * `send()`'s catch. This is a MOVE, not an improvement: do NOT hoist it out of
+   * the guard. It used to be justified as "redundant against
+   * `shiftImageMarkers`'s own `by === 0` no-op"; that reasoning no longer applies
+   * because this file no longer imports `shiftImageMarkers` — the shift is now
+   * `reconcile` + `applyMarkerEdits` over the marker ledger, which is NOT a no-op
+   * on an empty ledger in the same way and would rewrite nothing but still cost
+   * a pass over the draft. The guard stays for the batching reason: the whole
+   * block lands in ONE synchronous React 19 batch with `setError` below.
    */
   restoreHeldForSend: (
     targetSessionId: string,
@@ -163,6 +175,23 @@ export function useChatAttachments(
   // Image attachments staged in the composer (CONTEXT.md: Attachment).
   const [attachments, setAttachments] = useState<ChatComposerAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
+  // ── The draft's marker ledger ────────────────────────────────────────────
+  // Where the WRITER put each `image-<N>` it inserted, so a thumbnail ✕ rewrites
+  // only those and not the prose that happens to say the same thing. See
+  // `lib/draftMarkerLedger` for why the rewrite cannot be derived from the text.
+  //
+  // THE LIFECYCLE IS DELIBERATE, AND OWED BY THIS REF'S OWN DESIGN: it is NOT
+  // cleared on send, on `clearAll`, on `clearStaged`, or on any caller-side draft
+  // replacement. That is a decision, not an omission. A span that survives into a
+  // draft no longer holding its marker re-anchors to zero hits and `reconcile`
+  // DROPS it, so staleness is INERT — it cannot corrupt text, because the only
+  // writer of the draft is `applyMarkerEdits` over spans that `reconcile` has
+  // already validated against the live draft.
+  //
+  // Adding a clear would be a SECOND mechanism for the same safety property, and
+  // a second mechanism needs its own test that fails without it (AGENTS.md). No
+  // such test exists, so there is no clear. Do not "fix" the missing clear.
+  const markerSpansRef = useRef<MarkerSpan[]>([]);
   /** Attachments handed to a send that has not settled yet, keyed by session id.
    * They are OUT of `attachments` (so their thumbnails leave the composer
    * immediately) but NOT released — a failed send puts them back. */
@@ -239,6 +268,29 @@ export function useChatAttachments(
       const caret =
         el && document.activeElement === el ? (el.selectionStart ?? len) : len;
       const inserted = insertAtCaret(draftRef.current, caret, markers);
+      // ── Record the batch in the marker ledger ───────────────────────────
+      // Count and first number are the SAME two expressions the `markers` line
+      // above computes: the count comes from the RETURNED list (a rejected file
+      // must not get a span) and the numbering continues from what was staged
+      // before this event.
+      const count = next.length - stagedBefore.length;
+      const first = stagedBefore.length + 1;
+      // WHY THE DIFFERENCE AND NOT `caret`: `insertAtCaret` PREPENDS a space when
+      // the character before the caret is not already whitespace, which puts
+      // `caret` one character LEFT of the batch's real start. Deriving the start
+      // from the length diff is correct for all four shapes — an unfocused
+      // append, a focused mid-caret insert, the prepended space, and an empty
+      // draft — and a wrong `start` is invisible until `reconcile` either
+      // re-anchors or drops the span, which is precisely why it is computed and
+      // not guessed.
+      const added = inserted.text.length - draftRef.current.length;
+      const batchStart = inserted.text.indexOf(markers, Math.max(0, caret - added));
+      markerSpansRef.current = recordBatch(
+        markerSpansRef.current,
+        batchStart,
+        first,
+        count,
+      );
       setDraft(inserted.text);
       // Restore focus + caret after the controlled `setDraft` (which would
       // otherwise drop both) — the same block `selectMention` uses.
@@ -404,7 +456,52 @@ export function useChatAttachments(
     // `attachmentsRef` is read here: the composer is not locked, so a
     // same-tick draft edit must not be reverted by this rewrite.
     const position = attachmentsRef.current.findIndex((a) => a.id === id) + 1;
-    setDraft(renumberImageMarkers(draftRef.current, position));
+    // ── Rewrite ONLY the markers the app inserted ─────────────────────────
+    // The old call was `setDraft(renumberImageMarkers(draftRef.current, position))`
+    // — a whole-draft regex keyed on `(text, number)` alone, which under the
+    // delimiter-free spelling deleted or decremented PROSE that says `image-<N>`
+    // too. The ledger says where the writer actually put each marker, so the
+    // rewrite is scoped to those spans and nothing else.
+    //
+    // `reconcile` runs FIRST: it validates every span against the LIVE draft and
+    // drops the ones whose marker text is gone or ambiguous, so the edits below
+    // can only ever name a position that really holds that marker.
+    const before = draftRef.current;
+    const reconciled = reconcile(markerSpansRef.current, before);
+    const doomed = reconciled.find((s) => s.n === position);
+    const survivors = removeMarker(reconciled, position);
+    if (doomed) {
+      const edits = [
+        // The deleted marker's range, extended over its seam (D7) — dropping the
+        // repair would leave the strip and the draft disagreeing.
+        { ...seamAwareRange(before, doomed), replacement: "" },
+        // Every survivor above the removed one, renumbered. Their ranges are the
+        // MARKER ALONE: seam-extending them would walk into the separator the
+        // doomed span's own extended range claims, the two would overlap, and the
+        // overlap rule would drop the renumber.
+        ...survivors
+          .filter((s) => s.n > position - 1)
+          .map((s) => ({
+            start: s.start,
+            end: s.end,
+            replacement: imageMarker(s.n),
+          })),
+      ];
+      setDraft(applyMarkerEdits(before, edits));
+    } else {
+      // The removed marker's text is gone from the draft (the user backspaced
+      // it). Nothing to delete, but the survivors above it still shift — the
+      // draft's numbers must keep naming the right picture.
+      const shifted = reconciled
+        .filter((s) => s.n > position)
+        .map((s) => ({
+          start: s.start,
+          end: s.end,
+          replacement: imageMarker(s.n - 1),
+        }));
+      if (shifted.length > 0) setDraft(applyMarkerEdits(before, shifted));
+    }
+    markerSpansRef.current = survivors;
     const next = attachmentsRef.current.filter((a) => a.id !== id);
     attachmentsRef.current = next;
     setAttachments(next);
@@ -485,7 +582,36 @@ export function useChatAttachments(
       // the write lands in this SAME synchronous block for the batching
       // reason above.
       if (back.length > 0) {
-        setDraft(shiftImageMarkers(draftRef.current, back.length));
+        // ── The draft's marker numbers move WITH the pictures ─────────────
+        // Scoped to the ledger exactly as `removeAttachment` is: `reconcile`
+        // validates every span against the live draft first, then ONE edit per
+        // span whose new number is still a real position, and the rest are
+        // DROPPED rather than clamped to 0. A DECREMENT never touches the seam
+        // (D7 repairs a seam only where text was actually deleted), so every
+        // range here is the MARKER ALONE.
+        //
+        // The `back.length > 0` guard stays: the shift runs ONLY inside this
+        // `held && held.length > 0 && activeSessionIdRef.current === targetSessionId`
+        // block, exactly as in `send()`'s catch. `shiftMarkers`'s own `by === 0`
+        // no-op would make it harmless to hoist, but it is not hoisted.
+        const before = draftRef.current;
+        const reconciled = reconcile(markerSpansRef.current, before);
+        // `shiftMarkers` owns the arithmetic AND the drop-below-1 guard, so the
+        // filter here is not a second opinion about which spans survive.
+        const shifted = shiftMarkers(reconciled, back.length);
+        if (shifted.length > 0) {
+          setDraft(
+            applyMarkerEdits(
+              before,
+              shifted.map((s) => ({
+                start: s.start,
+                end: s.end,
+                replacement: imageMarker(s.n),
+              })),
+            ),
+          );
+        }
+        markerSpansRef.current = shifted;
       }
     }
     heldForSendRef.current.delete(targetSessionId);
