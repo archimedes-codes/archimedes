@@ -445,3 +445,22 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   authoring a `verified-by` for either would fabricate a claim of verification.
   The three mechanisms, the `>-` fix shape and why the mandated awk check cannot
   certify a fix: `docs/agents/repo-gotchas.md`.
+
+## Standing answers
+
+Pre-answered decisions for agent sessions in this repo. One fork per line:
+`<key>: <value>`. An agent holding a key here acts on it and says so in one
+line instead of asking. Legal keys and values:
+`~/.agents/skills/research/guides/guide-standing-answers.md` — a value that is
+not legal there is ignored, not guessed.
+
+```
+after-tasks: review-loop
+```
+
+Recorded 2026-12-09 from the `tool-call-duration` run (card #97): "review first then pr" — run
+`review` to completion, then open a PR, never merge to `main` unasked. The `open-pr` **delivery**
+needs no second line: `implement` DERIVES it from this key and states it in the handoff, so do not
+add a `delivery:` line duplicating that. `finish`'s fork is `merge-mode` (`pr-then-merge` /
+`direct`) — separate, still uncovered — so a run reaching `finish` directly can still be asked.
+Acting on any of this costs one line naming it; a conversation instruction outranks it.
