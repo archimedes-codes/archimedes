@@ -24,6 +24,7 @@ import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
 import { useSettings } from "../../store/settings";
 import ComposerRow from "./ComposerRow";
+import { IpcErrorLine, MARKER_ONLY_REFUSED_LINE } from "../IpcErrorLine";
 
 export interface ChatComposerProps {
   agentState?: "working" | "idle" | "blocked";
@@ -77,7 +78,17 @@ export default function ChatComposer({
   const sessionIdRef = useRef(activeSessionId);
   sessionIdRef.current = activeSessionId;
   const submittingRef = useRef(false);
+  // `attachmentError` is UNREAD in this component and stays that way: this surface
+  // renders no error line at all (its `IpcErrorLine` lives in `ChatWorkspace`, fed
+  // by the Chat store), so the cell exists only to satisfy
+  // `useChatAttachments`'s `setError` — the same shape it has had.
   const [, setAttachmentError] = useState<string | null>(null);
+  // THE REFUSAL'S OWN SLOT, and it is NOT `attachmentError`: that one is
+  // `IpcErrorLine`'s destructive ink, and this is not an error — the Client
+  // refused on purpose, exactly as the locked fork's `/compact` case does. It is
+  // cleared at the top of the next submit, so a stale line can never outlive the
+  // refusal that earned it.
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   useAutoGrowComposer(textareaRef, draft);
 
@@ -135,9 +146,26 @@ export default function ChatComposer({
 
   const submit = async () => {
     if (submittingRef.current || inTurn || isLoading || rewinding) return;
+    // A previous refusal is spent as soon as a new submit starts.
+    setRefusal(null);
     const capturedDraft = draftRef.current;
     const trimmed = capturedDraft.trim();
-    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
+    // THE MARKER GUARD, and only its NON-EMPTY half speaks (card #101). An empty
+    // draft stays a silent no-op — there is nothing to explain. A marker-only
+    // draft used to return here with no send, no line and no feedback, so the
+    // prompt appeared to vanish; it now gets the visible line the locked fork's
+    // `/compact` case set the precedent for, and the draft is left alone so the
+    // same Enter works once the reason is gone.
+    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+      if (activeSessionId) {
+        useSessions
+          .getState()
+          .addSystemLine(activeSessionId, MARKER_ONLY_REFUSED_LINE);
+      }
+      setRefusal(MARKER_ONLY_REFUSED_LINE);
+      return;
+    }
+    if (!hasImages && trimmed === "") return;
 
     const targetSessionId = activeSessionId;
     submittingRef.current = true;
@@ -229,7 +257,12 @@ export default function ChatComposer({
   };
 
   return (
-    <ComposerRow
+    <>
+      {/* The refusal's visible line (card #101). Above the island rather than
+          inside it, so the composer's own box and its two-button row keep the
+          geometry every existing pin asserts. */}
+      <IpcErrorLine error={refusal} className="mb-1 px-3" />
+      <ComposerRow
       composerRef={textareaRef}
       draft={draft}
       setDraft={setDraft}
@@ -262,6 +295,7 @@ export default function ChatComposer({
       onStop={() => void cancelTurn()}
       promptHistory={promptHistory}
       historyScopeKey={historyScopeKey}
-    />
+      />
+    </>
   );
 }

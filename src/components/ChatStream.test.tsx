@@ -956,6 +956,11 @@ describe("ChatStream — auto-resume of a RESUMABLE stored session", () => {
     // …and the send was aborted (no prompt was sent to the stored session).
     expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled();
   });
+
+  // Card #101's resume-arm test lives in `useChatPromptDispatch.test.tsx`, which
+  // owns this hook and renders the SAME `<ChatStream />` with the same mocks — it
+  // keeps this file inside the size ratchet without moving the proof anywhere a
+  // reader would not look.
 });
 
 describe("ChatStream — Task 5 resume affordances are gone (ADR 0016)", () => {

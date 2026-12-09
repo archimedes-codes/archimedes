@@ -2,6 +2,41 @@ import type { ReactElement } from "react";
 import { cn } from "./lib/utils";
 
 /**
+ * The line the marker guard speaks when it drops a NON-EMPTY draft (card #101).
+ *
+ * ONE constant, three call sites, because the three guards ARE the same guard:
+ * `if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;`
+ * in `useChatPromptDispatch` (twice — the send path and the resume arm), in
+ * `ChatComposer.submit` and in `ScratchpadWorkspace.handleSubmit`.
+ *
+ * THE GUARD IS NOT WHAT CHANGED HERE. It is deliberate and fail-closed — shipping
+ * the sentence "here is [image-1]" to an agent that receives no image is worse
+ * than the empty prompt it blocks — so it is neither widened nor narrowed. What
+ * was missing is the SECOND half: the refusal was SILENT, so a marker-only draft
+ * on a session whose agent advertises no `promptCapabilities.image` produced no
+ * send, no queue entry, no line and no feedback of any kind, and the user's prompt
+ * appeared to vanish. The mechanism it now borrows is the `composerLocked` fork's
+ * `/compact` case in `send()`: "It gets a VISIBLE line instead of today's dead key
+ * — and the draft is left alone."
+ *
+ * WHY THE WORDING. It names the actual reason — the prompt is only an image
+ * marker AND this session's agent cannot receive images — and deliberately avoids
+ * "error" / "failed": nothing went wrong, the Client refused on purpose. It is
+ * written to read correctly out of BOTH renderers, because the three sites do not
+ * share one channel: `ChatStream` and `ChatComposer` land a Client-authored line
+ * in the session transcript (`useSessions.addSystemLine`, the `/compact`
+ * precedent, whose row kind is `agent-text`), while `ScratchpadWorkspace` has no
+ * transcript of its own and renders refusals through `attachmentError` →
+ * `IpcErrorLine` (the component this file owns). "Nothing was sent" is true in
+ * both places, which is why the sentence does not name a mechanism.
+ *
+ * AN EMPTY DRAFT NEVER REACHES IT: the emptiness half of the guard stays a silent
+ * no-op, because there is nothing to explain.
+ */
+export const MARKER_ONLY_REFUSED_LINE =
+  "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.";
+
+/**
  * The ONE inline IPC-error line: a small destructive-ink sentence that a screen
  * reader actually announces.
  *

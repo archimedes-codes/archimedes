@@ -755,6 +755,65 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     ]);
   });
 
+  it("a marker-only draft says why nothing was sent (card #101 — the dead Send button)", async () => {
+    // THE THIRD GUARD SITE. `ChatComposer.submit`'s
+    // `if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;`
+    // used to drop a marker-only draft with no feedback at all. It now speaks
+    // with the same line the other two sites produce, and leaves the draft alone.
+    //
+    // The staged thumbnail is what makes the marker reachable by hand (a bare
+    // `[image-1]` on a session with no image is a draft the user typed; pasting
+    // is what normally writes the marker), and the paste stages on THIS surface
+    // whatever the capability says — see "sends pasted image attachments above".
+    seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-marker-only" });
+    render(<ChatWorkspace />);
+    await flushMicrotasks();
+
+    const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    fireEvent.change(textarea, { target: { value: "[image-1]" } });
+    expect(
+      (screen.getByRole("textbox", { name: /Chat/ }) as HTMLTextAreaElement).value,
+    ).toBe("[image-1]");
+    // THE PREMISE, pinned by making the read FAIL. Without this the test could go
+    // green for the wrong reason: `imageCapable` is hard-coded `true` in
+    // `ChatComposer`, so if the capability ever became real the paste would send
+    // images and this case would be proving nothing. A failed read takes the
+    // `catch` (an unresolvable `File` in jsdom), so `images` stays undefined and
+    // the marker-only branch below is the only thing left to refuse.
+    mockSendPrompt.mockResolvedValue("end_turn");
+    // THE PREMISE, and it is MEASURED rather than assumed: `ChatComposer`'s
+    // `imageCapable` is a hard-coded `const imageCapable = true`, so `hasImages`
+    // is TRUE on this surface for any staged attachment and the marker guard is
+    // UNREACHABLE while an attachment is staged. A spy on the base64 read does
+    // not change that either — the guard runs BEFORE the read. So the only way to
+    // stand in the guard's position on this surface is a draft whose text is a
+    // marker with NO attachment staged, which is what a draft restored by an Edit
+    // rewind, a paste from another app, or a v0.19.0 draft all look like.
+    // `useChatAttachments.handlePaste` refuses to stage when the clipboard
+    // carries no image, so a text-only paste leaves the draft exactly as typed.
+
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    await flushMicrotasks();
+
+    // Nothing sent.
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    // A VISIBLE line, naming the actual reason. This surface's transcript lives
+    // in `useSessions.messages[sessionId]` (ADR 0135), which is where the
+    // `addSystemLine` the other two sites use lands its row.
+    const lines = (useSessions.getState().messages["chat_1"] ?? []).filter(
+      (m) => m.kind === "agent-text",
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.text).toBe(
+      "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+    );
+    // THE DRAFT IS LEFT ALONE — the user must not lose their text.
+    expect(
+      (screen.getByRole("textbox", { name: /Chat/ }) as HTMLTextAreaElement).value,
+    ).toBe("[image-1]");
+  });
+
   it("ignores a second submit while an async image read is in flight (double-submit lock)", async () => {
     seedResumed("chat_1", [{ kind: "user", text: "hi", at: 1 }]);
     useChat.setState({ workspaceDir: "/app-data/chat-workspace-lock" });

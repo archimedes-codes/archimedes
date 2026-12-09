@@ -18,6 +18,7 @@ import {
 } from "../lib/chatAttachments";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
+import { MARKER_ONLY_REFUSED_LINE } from "../components/IpcErrorLine";
 import type {
   AgentDefinitionDto,
   SkillInfo,
@@ -459,7 +460,25 @@ export function useChatPromptDispatch(
     // `ComposerRow`'s `disabled` props): the harness is still one-turn-at-a-time
     // and a queued prompt is NEVER dispatched here — the **Flush** sends it later
     // as an ordinary `send_prompt`.
-    if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;
+    //
+    // THE MARKER HALF SPEAKS (card #101). The guard is deliberate and fail-closed
+    // and stays exactly as narrow as it was — but a NON-EMPTY draft it drops used
+    // to vanish with no send, no queue entry and no feedback at all, which is a
+    // dead Send button as far as the user can tell. So it now borrows the
+    // mechanism the locked fork's `/compact` case two branches down already uses
+    // for the same problem: a VISIBLE Client-authored line, and the draft left
+    // alone so the same Enter works once the reason is gone. An EMPTY draft still
+    // returns above, silently — there is nothing to explain.
+    //
+    // THE TWO `return`s ARE NOT REORDERABLE. Both sit ABOVE the fork, so neither
+    // can queue; splitting them is what lets the emptiness arm stay silent while
+    // the marker arm speaks, and merging them back into one condition would put
+    // the silence back.
+    if (!hasImages && rawText === "") return;
+    if (!hasImages && draftIsMarkerOnly(rawText)) {
+      addSystemLine(targetSessionId, MARKER_ONLY_REFUSED_LINE);
+      return;
+    }
     // ── The fork. It sits BEFORE `sendingSessionsRef` and before the `try`, so a
     // queueing press never occupies the double-send slot (and, because it returns
     // ahead of the `try`, it must not rely on the `finally` for cleanup — and it
@@ -577,7 +596,16 @@ export function useChatPromptDispatch(
         // to a model that receives NO image, which is worse than the empty
         // prompt this guard exists to block. So "nothing but markers" counts as
         // no prose: the same fail-closed posture, unchanged for real text.
-        if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;
+        //
+        // AND IT SPEAKS (card #101), same line as the guard above and for the
+        // same reason: this arm runs INSIDE the `try`, so the refusal lands after
+        // `setError(null)` and the `finally` below still releases the
+        // double-send slot. The draft is left alone.
+        if (!hasImages && rawText === "") return;
+        if (!hasImages && draftIsMarkerOnly(rawText)) {
+          addSystemLine(targetSessionId, MARKER_ONLY_REFUSED_LINE);
+          return;
+        }
       }
       let images: SendTextImages | undefined;
       if (hasImages) {

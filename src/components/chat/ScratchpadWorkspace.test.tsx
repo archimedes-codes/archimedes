@@ -217,6 +217,49 @@ describe("ScratchpadWorkspace", () => {
     ]);
   });
 
+  it("a marker-only draft says why nothing was sent (card #101 — the dead Send button)", async () => {
+    // THE THIRD GUARD SITE, on the Scratchpad surface:
+    // `handleSubmit`'s `if (!hasImages && (trimmed === "" ||
+    // draftIsMarkerOnly(trimmed))) return;` used to drop a marker-only draft with
+    // no feedback at all. It now speaks with the same line the other sites
+    // produce, and leaves the draft alone.
+    mockEnsure.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+    // THE PREMISE, MEASURED: `imageCapable` is a hard-coded `const imageCapable =
+    // true` on this surface too, so `hasImages` is TRUE for any staged attachment
+    // and the guard is unreachable while one is staged — a spy on the base64 read
+    // cannot help, because the guard runs BEFORE the read. The guard's position
+    // here is therefore stood in by a marker-only draft with NOTHING staged, which
+    // is what an Edit-rewind restore, a paste from another app or a v0.19.0 draft
+    // all look like.
+    render(<ScratchpadWorkspace />);
+
+    const composer = screen.getByLabelText("Scratchpad message");
+    fireEvent.change(composer, { target: { value: "[image-1]" } });
+    expect(
+      (screen.getByLabelText("Scratchpad message") as HTMLTextAreaElement).value,
+    ).toBe("[image-1]");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Nothing sent.
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    // A VISIBLE line, naming the actual reason. The line is the Scratchpad
+    // surface's own error slot (`attachmentError` → `IpcErrorLine`), which is
+    // where this component's other refusal copy already lands.
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+        ),
+      ).toBeTruthy();
+    });
+    // THE DRAFT IS LEFT ALONE — the user must not lose their text.
+    expect(
+      (screen.getByLabelText("Scratchpad message") as HTMLTextAreaElement).value,
+    ).toBe("[image-1]");
+  });
+
   it("aborts sending without clearing the draft if activeSpacePath changes during an async image read", async () => {
     mockEnsure.mockResolvedValue(stubSession);
     mockSendPrompt.mockResolvedValue("end_turn");

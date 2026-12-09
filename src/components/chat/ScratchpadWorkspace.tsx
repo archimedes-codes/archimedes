@@ -12,6 +12,7 @@ import {
   readAttachmentAsBase64,
   type ImageRef,
 } from "../../lib/chatAttachments";
+import { MARKER_ONLY_REFUSED_LINE } from "../IpcErrorLine";
 import { parseComposerCommand } from "../../lib/composerCommands";
 import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import type { Message } from "../../lib/sessionTypes";
@@ -303,7 +304,20 @@ export default function ScratchpadWorkspace({
     }
     const capturedDraft = draftRef.current;
     const trimmed = capturedDraft.trim();
-    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
+    // THE MARKER GUARD, and only its NON-EMPTY half speaks (card #101) — the same
+    // three guards, the same line. An empty draft stays a silent no-op.
+    //
+    // THIS SURFACE'S VISIBLE LINE IS `attachmentError`, and it is the closest
+    // thing it has: the Scratchpad pane has no transcript of its own to write a
+    // Client-authored line into (`addSystemLine` needs a session row, and there
+    // may be none yet — a cold Space has no session until the first send), and
+    // `attachmentError` already renders through `IpcErrorLine` in BOTH branches of
+    // this component's JSX. The wording is chosen to read correctly there.
+    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+      setAttachmentError(MARKER_ONLY_REFUSED_LINE);
+      return;
+    }
+    if (!hasImages && trimmed === "") return;
 
     const targetSpacePath = activeSpacePath;
     submittingRef.current = true;
