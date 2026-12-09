@@ -69,7 +69,7 @@ describe("WorkingGroupCard", () => {
     expect(container.querySelector(".border-l")).toBeNull();
   });
 
-  it("shows a failure cue in the header when any member failed", () => {
+  it("does not show a failure cue in the header when only some members failed", () => {
     stubMatchMedia();
     render(
       <WorkingGroupCard
@@ -79,7 +79,20 @@ describe("WorkingGroupCard", () => {
         ]}
       />,
     );
-    expect(screen.getByLabelText("Some steps failed")).toBeTruthy();
+    expect(screen.queryByLabelText("All steps failed")).toBeNull();
+  });
+
+  it("shows a failure cue in the header only when all members failed", () => {
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 1, "failed", { command: "false" }),
+          tool("t2", "bash", 2, "failed", { command: "exit 1" }),
+        ]}
+      />,
+    );
+    expect(screen.getByLabelText("All steps failed")).toBeTruthy();
   });
 
   it("does not show the failure cue when no member failed", () => {
@@ -92,7 +105,7 @@ describe("WorkingGroupCard", () => {
         ]}
       />,
     );
-    expect(screen.queryByLabelText("Some steps failed")).toBeNull();
+    expect(screen.queryByLabelText("All steps failed")).toBeNull();
   });
 
   it("expands to show all member ToolCallCards indented under a left border", () => {

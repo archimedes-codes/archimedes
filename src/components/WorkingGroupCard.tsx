@@ -124,7 +124,8 @@ export default function WorkingGroupCard({
     isStreaming && latest?.kind === "agent-thought";
   const anyPending =
     toolMessages.some((m) => m.status === "pending") || trailingThoughtStreaming;
-  const anyFailed = toolMessages.some((m) => m.status === "failed");
+  const allFailed =
+    toolMessages.length > 0 && toolMessages.every((m) => m.status === "failed");
   const firstStartTimeRef = useRef<number | null>(
     anyPending ? Date.now() : null,
   );
@@ -185,10 +186,10 @@ export default function WorkingGroupCard({
         >
           {anyPending ? "Working" : "Worked"}
         </span>
-        {anyFailed && (
+        {allFailed && (
           <XCircleIcon
             className="size-4 shrink-0 text-destructive"
-            aria-label="Some steps failed"
+            aria-label="All steps failed"
           />
         )}
         {latestStep && latest ? (
