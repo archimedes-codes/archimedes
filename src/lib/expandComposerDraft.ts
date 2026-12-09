@@ -20,7 +20,7 @@ export interface ExpandDraftMentionsArgs {
  * mention.
  *
  * ONLY THE RETIRED SPELLING NEEDS THE MASK. The marker `imageMarker()` writes
- * today is `image-N` — no `$`, no `@`, no `#` — so it passes through expansion
+ * today is `[image-N]` — no `$`, no `@`, no `#` — so it passes through expansion
  * untouched (measured, not assumed). The mask is here for text written by
  * v0.19.0 and earlier, which still carries `[image #N]` and whose `#` WOULD
  * expand as a task mention if it reached `expandMentions` unmasked.

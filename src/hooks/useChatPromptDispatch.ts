@@ -281,13 +281,14 @@ export function useChatPromptDispatch(
     // all, and the marker text is stashed rather than re-derived, so the round
     // trip is exact.
     //
-    // THIS NOW PROTECTS LEGACY TEXT ONLY. `imageMarker()` writes `image-N`, which
-    // holds no `$`, `@` or `#` and so passes through expansion untouched (measured:
-    // the pattern below matches nothing in `"look at image-3 and #t12"`). The mask
-    // is still needed because drafts, queued prompts and sent messages written by
-    // v0.19.0 and earlier carry `[image #N]`. DO NOT widen this pattern to cover
-    // `image-N`: there is no `#` to protect, and a wider match would only make the
-    // sentinel round trip longer than it has to be. (The mask was written while `#` named nothing, as protection against
+    // THIS NOW PROTECTS LEGACY TEXT ONLY. `imageMarker()` writes `[image-N]` — no
+    // `$`, no `@`, no `#` — so it holds nothing this mask exists for and passes
+    // through expansion untouched (measured: the pattern below matches nothing in
+    // `"look at [image-3] and #t12"`). The mask is still needed because drafts,
+    // queued prompts and sent messages written by v0.19.0 and earlier carry
+    // `[image #N]`. DO NOT widen this pattern to cover `[image-N]`: there is no
+    // `#` to protect, and a wider match would only make the sentinel round trip
+    // longer than it has to be. (The mask was written while `#` named nothing, as protection against
     // a future owner; that future arrived and the mask is now load-bearing.)
     //
     // THE SENTINEL IS PASTABLE, and that is what the collision guard below is

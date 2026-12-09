@@ -1,8 +1,11 @@
 ---
 status: live
-last-verified: 2026-09-24
+last-verified: 2026-12-09
 verified-by: >-
-  PR #4 (squash-merged to main as f7ae3d9) — pnpm test + pnpm build; cargo test + cargo clippy (0 warnings) + cargo fmt
+  PR #4 (squash-merged to main as f7ae3d9) — pnpm test + pnpm build; cargo test + cargo clippy (0 warnings) + cargo fmt;
+  2026-12-09 docs-only pass — read this file end to end and corrected its marker spelling against the tree
+  (`imageMarker`, `IMAGE_MARKER_RE`, `src/lib/inlineMentions.ts`, `src/lib/draftMarkerLedger.ts`); added
+  "## The marker's text"; re-ran the corpus measurement read-only against the live SQLite DB
 ---
 
 # Image attachments
@@ -17,6 +20,16 @@ The composer accepts image attachments (clipboard paste + drag-and-drop), sends 
 - **Harness (in-process, the `fulcrum-harness` crate's `harness/loop.rs` — the version this tree pins is read from `src-tauri/Cargo.toml`)**: the `Prompt { text, images: Vec<ImageRef> }` is the prompt-queue item (an empty `images` is a text-only prompt). The loop's user message is `Text` (text-only) or `Blocks` (text FIRST, then one `Image` block per image — an empty text adds no text block, since strict providers reject it); the provider's `to_wire` sends the blocks as OpenAI `text` / `image_url` data-URI parts (the model sees the image).
 - **Persistence**: images persist inline (base64) in `messages.payload_json` — see [ADR 0008](../decisions/0008-inline-attachment-persistence.md) (the 10 MiB cap bounds DB growth; the escape hatch is a one-off data migration to `path` references). `MessageBubble` renders user-message images as a read-only thumbnail grid (`data:` URLs — safe, the transcript is local).
 - **Resume race (store, `src/store/sessions.ts`)**: `resumeSession` reloads the persisted history fire-and-forget, which races the send's `record_message`. The merge dedupes locally added user messages against the reloaded rows by **text + images** (field-by-field, fixed order — user messages have no id on either side) **plus a timestamp >= guard** (a re-sent identical prompt is an OLDER row and must not be mistaken for the just-committed message; equal timestamps dedup).
+
+## The marker's text
+
+A staged attachment leaves a marker in the draft, and the marker is **sent** with the prompt: it is how a prompt names one attachment out of the strip. `N` counts the attachments **of that message**, never the session — the only reading true on the wire, because the loop pushes the text block first and then the images in send order as `image_url` parts, so "the Nth image of this prompt" is the one reading a model can resolve.
+
+- **The spelling is `[image-N]`** — square brackets, hyphen, number — and `imageMarker()` in `src/lib/chatAttachments.ts` is its single writer. The brackets are a **human** delimiter: `see [image-3] above` is no longer the same string as prose, and a marker can be picked out of a sent bubble by eye.
+- **READ-NEVER-WRITE, for all three spellings.** `[image #N]` (v0.19.0) and bare `image-N` (v0.19.1) are no longer what the app writes, and both stay readable forever — `IMAGE_MARKER_RE` is a three-arm alternation, `renumberImageMarkers` / `shiftImageMarkers` accept all three, and `inlineMentions.ts` chips all three. Nothing rewrites history, because there is no migration machinery in this repo: `UPDATE messages` / `UPDATE native_messages` over old rows would return **zero hits**, since `renumberImageMarkers` only ever runs at a thumbnail removal on a draft still in the composer, never over a stored transcript. A re-spelling here is therefore "append an arm, forever" and never "replace".
+- **Why there is no `#`.** `TASK_MENTION_RE` (`src/lib/skills.ts`) is `(^|\s)#([a-z0-9]+(?:-[a-z0-9]+)*)`, so a `#`-bearing marker is a syntactically valid **card** token: it could become a picker trigger and expand into a `<taskmention>` block for whichever card carried that number. A space may not appear inside the marker either, because the tokenizer walks whole words — `[image` and `#3]` would split and the `#3` would read as a card, which is the original defect. The mask that keeps that spelling inert lives at send time (`expandComposerDraft.ts`, `useChatPromptDispatch.ts`) and covers **`[image #N]` only** — the other two spellings carry no `$` / `@` / `#` and pass through `expandMentions` untouched.
+- **The corpus measurement behind the brackets.** Of 1,107 real user prompts in the live SQLite corpus, exactly **one** human-typed `image-<digit>` exists (0.09 %), and it is a proposal *for* the bare spelling, written as `` `image-1` `` — inside backticks, where the anchored chip regex rejects it (that prompt's number is **`#123`** — the only such token in the corpus, and quoted here with the parentheses the front-matter rule requires). The conjunction that would renumber a *real* marker — prose `image-N` beside a genuine one — occurs **0** times. So the delimiter buys a human a delimiter, not a lower collision rate. Instrument: `docs/research/image-marker-delimiters-the-cost-is-the-rewriter-not-the-chip.md` (re-censused read-only against the live DB for this pass).
+- **What the brackets do NOT fix.** A **model** can still read a bare prose `image-3` as a reference to the third image, because the marker text is sent verbatim and only the model resolves it. Only a delimiter in the *prose* could close that, and nothing here can add one. Bounded: one turn of confused reasoning, no wrong image ever sent, because binding is positional at send time and cannot mis-fire.
 
 ## Size / validation bounds
 

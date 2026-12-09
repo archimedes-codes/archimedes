@@ -230,12 +230,12 @@ export function useChatAttachments(
     if (next !== stagedBefore) {
       attachmentsRef.current = next;
       setAttachments(next);
-      // ── The `[image #N]` markers, for EVERY staging path ────────────────
+      // ── The `[image-N]` markers, for EVERY staging path ──────────────────
       // `stageFiles` is the single funnel for all four of them (paste with
       // file items, the WebKitGTK empty-paste clipboard fallback, drag-and-drop
       // and the `+` picker), so one insert here covers all four. Doing it in
-      // the callers instead would number a mixed batch `#1, #3` and the number
-      // would stop matching the strip.
+      // the callers instead would number a mixed batch `[image-1], [image-3]`
+      // and the number would stop matching the strip.
       // `N` counts the attachments of THIS message (1-based, in staging
       // order) — see `imageMarker` for why a session-wide number would be
       // unresolvable by the model.
@@ -244,9 +244,10 @@ export function useChatAttachments(
       // / an oversize file, `break` on the cap), so looping the input would
       // emit a marker for a rejected file and the numbers would then name the
       // wrong picture.
-      // ONE string for the WHOLE batch, inserted ONCE (ascending `#k #k+1 …`):
-      // inserting one at a time at the same caret would emit `#3 #2 #1` and
-      // invert the marker→image mapping on every multi-file paste.
+      // ONE string for the WHOLE batch, inserted ONCE (ascending `[image-k]
+      // [image-k+1] …`): inserting one at a time at the same caret would emit
+      // `[image-3] [image-2] [image-1]` and invert the marker→image mapping on
+      // every multi-file paste.
       const markers = next
         .slice(stagedBefore.length)
         .map((_, i) => imageMarker(stagedBefore.length + 1 + i))
