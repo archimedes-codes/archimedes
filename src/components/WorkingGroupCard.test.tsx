@@ -402,6 +402,108 @@ describe("WorkingGroupCard", () => {
     expect(screen.getByText("pnpm test")).toBeTruthy();
   });
 
+  it("omits the clock when a thought member carries a late `at`", () => {
+    // THE KIND-FILTER WITNESS, and the red-before one. A `WorkStepMessage` may
+    // be an `agent-thought` (`toolGroups.ts`'s `isWorkMessage` admits one). A
+    // thought's `at` is a streamed CHUNK stamp, not a settle, so including it
+    // would let a thought arriving AFTER the last tool call drag `endedAt`
+    // forward to a stamp that is no tool's end. The fixture here has two tool
+    // calls with `startedAt` 10 000 and `at` 14 000 / 20 000, and a thought
+    // whose `at` is 99 000 — well after the last tool. With the
+    // `kind !== "tool-call"` filter the span is 10 seconds (10 000 → 20 000).
+    // Deleting the filter makes `workSpanSeconds` read the thought's `at` 99 000
+    // as `endedAt`, printing `1m 29s` (89 seconds = 10 000 → 99 000) instead of
+    // `10 seconds`. Red-before evidence: reverting the filter fails this test
+    // with `TestingLibraryElementError: Unable to find an element with the text:
+    // 10 seconds` and the DOM shows `1m 29s`. This is the mutation the reviewer's
+    // table showed changes no test outcome; this witness pins it.
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 14_000, "completed", { command: "git status" }, 10_000),
+          tool("t2", "read", 20_000, "completed", { path: "/a/b.ts" }, 12_000),
+          { kind: "agent-thought", messageId: "th1", text: "pondering", at: 99_000 },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Worked")).toBeTruthy();
+    // The span is tool-only: earliest startedAt 10 000 → latest tool at 20 000 = 10 s.
+    expect(screen.getByText("10 seconds")).toBeTruthy();
+    expect(screen.queryByText(/89|1m 29/)).toBeNull();
+  });
+
+  it("prefers the measured span over the frozen wall clock when both exist", () => {
+    // THE PRECEDENCE WITNESS, and the red-before one. A group that settles with
+    // a real measured span, then grows a third call that runs and settles.
+    // The pending→settled edge freezes `liveDurationSec` at the wall-clock
+    // figure; the measured span is `workSpanSeconds` = 18 seconds (earliest
+    // `startedAt` 10 000 → latest `at` 28 000). The pre-branch shape
+    // `liveDurationSec ?? workSpanSeconds(messages)` prints the frozen wall
+    // clock (5 seconds) instead — the one case the `NOTE THE ORDER` comment
+    // calls "the whole fix". Reverting the precedence to
+    // `liveDurationSec ?? workSpanSeconds(messages)` makes this test print
+    // `5 seconds` and fail; the branch shape prints `18 seconds` and passes.
+    stubMatchMedia();
+    vi.useFakeTimers();
+    try {
+      const start = 10_000;
+      vi.setSystemTime(start);
+
+      // Phase 1: two calls with real measured spans, pending.
+      const { rerender } = render(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 10_000, "pending", { command: "git status" }, 10_000),
+            tool("t2", "read", 14_000, "pending", { path: "/a/b.ts" }, 12_000),
+          ]}
+        />,
+      );
+      expect(screen.getByText("Working")).toBeTruthy();
+
+      // Phase 2: settle the first two calls → freeze the wall clock.
+      vi.advanceTimersByTime(5_000);
+      rerender(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 10_000, "completed", { command: "git status" }, 10_000),
+            tool("t2", "read", 14_000, "completed", { path: "/a/b.ts" }, 12_000),
+          ]}
+        />,
+      );
+      // The frozen wall clock is 5 seconds; the measured span is also 5 seconds
+      // (10 000 → 15 000), so both arms agree here.
+      expect(screen.getByText("Worked")).toBeTruthy();
+
+      // Phase 3: a third call runs for 2 s, then settles. The wall clock is
+      // still frozen at 5 s; the measured span now reaches 18 s (10 000 → 28 000).
+      rerender(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 10_000, "completed", { command: "git status" }, 10_000),
+            tool("t2", "read", 14_000, "completed", { path: "/a/b.ts" }, 12_000),
+            tool("t3", "bash", 28_000, "pending", { command: "pnpm test" }, 26_000),
+          ]}
+        />,
+      );
+      vi.advanceTimersByTime(2_000);
+      rerender(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 10_000, "completed", { command: "git status" }, 10_000),
+            tool("t2", "read", 14_000, "completed", { path: "/a/b.ts" }, 12_000),
+            tool("t3", "bash", 28_000, "completed", { command: "pnpm test" }, 26_000),
+          ]}
+        />,
+      );
+      expect(screen.getByText("Worked")).toBeTruthy();
+      // THE PRECEDENCE ASSERTION: measured span 18 s wins over frozen clock 5 s.
+      expect(screen.getByText("18 seconds")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("preserves original start time across sequential pending -> settled -> pending -> settled transitions", () => {
     stubMatchMedia();
     vi.useFakeTimers();

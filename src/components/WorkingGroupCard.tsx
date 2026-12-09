@@ -82,6 +82,10 @@ export function formatWorkDuration(seconds: number): string {
  * differenced two `at` stamps of ANY member: on a hydrated row those are
  * last-flush stamps of DIFFERENT calls, and on a live row they are START stamps
  * — one label, two quantities, neither of them the thing the label names.
+ * On the BATCHED path (`applySessionUpdateBatch` in `reducer.ts`) a single `at`
+ * is stamped for the whole batch, so `endedAt` there is the batch drain instant
+ * rather than the individual call's settle; the divergence is immaterial because
+ * it measures a flush interval, not a call duration.
  *
  * Why tool-call members only: a `WorkStepMessage` may be an `agent-thought`
  * (`toolGroups.ts`'s `isWorkMessage` admits one), and a thought's `at` is a
@@ -100,10 +104,10 @@ export function formatWorkDuration(seconds: number): string {
  *
  * A sub-second duration is a REAL duration and is reported as 1 second, not
  * dropped: a fast call that prints nothing reads as a row of a different SHAPE
- * rather than a quick one. (`formatWorkDuration` also floors at 1 — this floor is
- * what keeps the value from being `0`, which the caller would then render as
- * "1 second" anyway via that floor; spelling it here means the function's own
- * contract is not contingent on its formatter's.)
+ * rather than a quick one. (`formatWorkDuration` also floors at 1, so the
+ * formatter would floor anyway; the floor is stated here so the function's own
+ * contract does not DEPEND on that — if the formatter's floor were ever removed
+ * this function would still never return `0`.)
  */
 function workSpanSeconds(messages: WorkStepMessage[]): number | undefined {
   if (messages.length < 2) return undefined;
