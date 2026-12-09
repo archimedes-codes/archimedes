@@ -2,40 +2,41 @@ import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import { InlineMentionText } from "./InlineMentionText";
 
-describe("InlineMentionText — the `[image #N]` marker", () => {
-  it("renders the marker's brackets away in a BUBBLE, and keeps them in the OVERLAY", () => {
-    // The marker is machine-inserted text (`imageMarker()` in
-    // `lib/chatAttachments.ts`), so its square brackets are syntax the reader
-    // does not need — a sent bubble shows `image #3`.
-    //
-    // THE OVERLAY MUST NOT. `InlineMentionText`'s overlay mode exists so its
-    // glyph advance matches the native `<textarea>` caret "100% pixel-for-pixel"
-    // (its own header says so), and dropping two characters there would slide
-    // every following glyph out from under the caret — the composer would render
-    // a draft that is not the draft in the box. So this is display-only, and the
-    // overlay keeps the literal byte-for-byte.
-    //
-    // The SENT text is untouched either way: `ChatWorkspace.test.tsx` pins
-    // `"update this [image #1]"`, and the send path's `IMAGE_MARKER_RE` matches
-    // that exact literal to bind a marker to its picture.
-    const bubble = render(
-      <InlineMentionText text="look at [image #3] and #t12" mode="bubble" />,
-    );
-    expect(bubble.container.textContent).toBe("look at image #3 and #t12");
-    expect(bubble.container.textContent).not.toContain("[");
-    expect(bubble.container.textContent).not.toContain("]");
-    // The real card mention still chips, and the marker's `#3` still does not.
-    expect(
-      [...bubble.container.querySelectorAll("[data-mention-chip]")].map(
-        (n) => n.textContent,
-      ),
-    ).toEqual(["#t12"]);
+/** The `[data-mention-chip]` kinds painted, in order. */
+const chips = (container: HTMLElement): string[] =>
+  [...container.querySelectorAll("[data-mention-chip]")].map(
+    (n) => `${n.getAttribute("data-mention-chip")}:${n.textContent}`,
+  );
 
-    const overlay = render(
-      <InlineMentionText text="look at [image #3] and #t12" mode="overlay" />,
+describe("InlineMentionText — the `[image #N]` marker", () => {
+  it("chips the marker as its OWN kind in both modes, brackets and all", () => {
+    // The marker is a machine-inserted reference to a staged attachment, so it
+    // earns the same treatment a `$skill` or `?file` earns: a chip of its own
+    // kind, painted by its own theme token. It is NOT a task chip — that was the
+    // original defect — and the whole `[image #3]` literal is the chip's text, so
+    // no mode-specific bracket stripping is needed any more.
+    const input = "look at [image #3] and #t12";
+
+    const bubble = render(<InlineMentionText text={input} mode="bubble" />);
+    expect(chips(bubble.container)).toEqual(["image:[image #3]", "task:#t12"]);
+    expect(bubble.container.textContent).toBe(input);
+
+    const overlay = render(<InlineMentionText text={input} mode="overlay" />);
+    expect(chips(overlay.container)).toEqual(["image:[image #3]", "task:#t12"]);
+    // The overlay renders the draft BYTE-FOR-BYTE: its purpose is that glyph
+    // advance matches the native `<textarea>` caret, so no character may be added
+    // or dropped here.
+    expect(overlay.container.textContent).toBe(input);
+  });
+
+  it("leaves an unclosed marker unchipped, so its `#3` is still a task", () => {
+    // `[image #3` under the caret has no closing bracket, so the tokenizer never
+    // masks it and the `#` reads as a card token — the shape
+    // `chatAttachments.ts` documents as a real open token.
+    const { container } = render(
+      <InlineMentionText text="look at [image #3" mode="bubble" />,
     );
-    expect(overlay.container.textContent).toBe(
-      "look at [image #3] and #t12",
-    );
+    expect(chips(container)).toEqual(["task:#3"]);
+    expect(container.textContent).toBe("look at [image #3");
   });
 });

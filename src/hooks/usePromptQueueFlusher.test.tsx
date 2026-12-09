@@ -446,7 +446,7 @@ describe("usePromptQueueFlusher — the Flush: the queue drains when the Session
     act(() => {
       useSessions.getState().beginTurn("s1");
     });
-    enqueue("look at [image #1]", {
+    enqueue("look at image-1", {
       id: "q-img",
       attachments: [queuedAttachment("q.png", "blob:mock-q.png")],
     });
@@ -454,7 +454,7 @@ describe("usePromptQueueFlusher — the Flush: the queue drains when the Session
       useSessions.getState().turnCompleted("s1", "end_turn");
     });
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "look at [image #1]", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "look at image-1", [
         { name: "q.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -472,7 +472,7 @@ describe("usePromptQueueFlusher — the Flush: the queue drains when the Session
       act(() => {
         useSessions.getState().beginTurn("s1");
       });
-      enqueue("see [image #1]", {
+      enqueue("see image-1", {
         id: "q-noimg",
         attachments: [queuedAttachment("q.png", "blob:mock-q.png")],
       });
@@ -482,7 +482,7 @@ describe("usePromptQueueFlusher — the Flush: the queue drains when the Session
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
       // The TWO-arg call — no images array on the wire at all.
       expect(vi.mocked(sendPrompt).mock.calls[0]).toHaveLength(2);
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "see [image #1]");
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "see image-1");
     });
 
   it("renders with no active session without crashing, and still flushes once one appears",
@@ -621,7 +621,7 @@ describe("usePromptQueueFlusher — the Flush: the queue drains when the Session
           reason: "manual",
         });
       });
-      enqueue("look at [image #1]", {
+      enqueue("look at image-1", {
         id: "q-readfail",
         attachments: [queuedAttachment("broken.png", "blob:mock-broken.png")],
       });

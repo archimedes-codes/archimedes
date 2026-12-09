@@ -287,7 +287,7 @@ describe("QueueRow inline editor", () => {
 
   it("disables Save when nothing but an image marker is left and no attachment exists", () => {
     const box = openEditor();
-    fireEvent.change(box, { target: { value: "[image #1]" } });
+    fireEvent.change(box, { target: { value: "image-1" } });
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -354,7 +354,7 @@ describe("QueueRow inline editor", () => {
   it("removing an attachment drops the store entry's copy AND renumbers the draft", () => {
     seed(
       prompt({
-        text: "[image #1] and [image #2]",
+        text: "image-1 and image-2",
         attachments: [attachment("a1"), attachment("a2")],
       }),
     );
@@ -364,9 +364,9 @@ describe("QueueRow inline editor", () => {
     expect(
       useQueuedPrompts.getState().bySession[SESSION]?.[0].attachments.map((a) => a.id),
     ).toEqual(["a2"]);
-    // Position 1 was computed BEFORE the filter, so `[image #1]` went with the
-    // thumbnail and `[image #2]` came down to name the surviving picture.
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("and [image #1]");
+    // Position 1 was computed BEFORE the filter, so `image-1` went with the
+    // thumbnail and `image-2` came down to name the surviving picture.
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("and image-1");
   });
 });
 

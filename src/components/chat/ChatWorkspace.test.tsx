@@ -874,7 +874,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     };
     const userMsg: Message = {
       kind: "user",
-      text: "check this [image #1]",
+      text: "check this image-1",
       images: [img],
       at: 400,
     };
@@ -899,7 +899,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     });
     expect(mockSendPrompt).toHaveBeenCalledWith(
       "chat_1",
-      "check this [image #1]",
+      "check this image-1",
       [img],
     );
   });
@@ -913,7 +913,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     };
     const userMsg: Message = {
       kind: "user",
-      text: "update this [image #1]",
+      text: "update this image-1",
       images: [img],
       at: 500,
     };
@@ -937,7 +937,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
       const textarea = screen.getByRole("textbox", {
         name: /Chat/,
       }) as HTMLTextAreaElement;
-      expect(textarea.value).toBe("update this [image #1]");
+      expect(textarea.value).toBe("update this image-1");
     });
     // Restored image thumbnail is staged and sent on submit.
     fireEvent.click(screen.getByRole("button", { name: /Send/ }));
@@ -946,7 +946,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
       expect(mockSendPrompt).toHaveBeenCalledTimes(1);
     });
     const [, sentText, sentImages] = mockSendPrompt.mock.calls[0];
-    expect(sentText).toBe("update this [image #1]");
+    expect(sentText).toBe("update this image-1");
     expect(sentImages).toEqual([
       expect.objectContaining({
         name: "mockup.png",

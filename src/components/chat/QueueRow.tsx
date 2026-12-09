@@ -326,7 +326,7 @@ function QueueRowEditor({
   const trimmed = draft.trim();
   // An empty edit is REFUSED, never silently deleted — the entry cannot be
   // talked into vanishing by clearing its box. `draftIsMarkerOnly` keeps the
-  // composer's own rule: a bare `[image #1]` is prose about a picture, not a
+  // composer's own rule: a bare `image-1` is prose about a picture, not a
   // prompt, and with no attachments staged it names nothing.
   const canSave = trimmed !== "" && !draftIsMarkerOnly(trimmed);
 

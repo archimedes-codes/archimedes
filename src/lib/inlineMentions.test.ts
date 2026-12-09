@@ -37,42 +37,61 @@ describe("tokenizeInlineMentions", () => {
     expect(segments.some((s) => s.kind === "agent")).toBe(false);
   });
 
-  it("does NOT chip the `#N` inside an `[image #N]` attachment marker", () => {
-    // The marker is MACHINE-INSERTED text (`imageMarker()` in
-    // `lib/chatAttachments.ts`), never a token the user typed, and the square
-    // brackets delimit it. Two consequences, both pinned here:
-    //
-    //  - a COMPLETE marker chips nothing — the `#1` inside it is a picture's
-    //    ordinal, not a card number. This is the chip-pass half of the mask
-    //    `expandDraftMentions` already applies at EXPANSION time; without it the
-    //    two passes disagreed, and a draft that sent correctly still RENDERED a
-    //    task chip over its own image marker (the composer overlay and every
-    //    sent bubble both read this tokenizer).
-    //  - an UNCLOSED marker (`[image #3` with the caret inside it) is a REAL
-    //    `#` token: `chatAttachments.ts`'s own doc names that shape and expects
-    //    `{prefix: "#", remainder: "3"}`, so the picker must still open. Only a
-    //    CLOSED span is inert.
-    const complete = "look at [image #3] and #t12 now";
-    const segments = tokenizeInlineMentions(complete);
-    expect(segments.map((s) => s.text).join("")).toBe(complete);
-    // The card mention beside it STILL chips…
+  it("chips a `image-N` marker as its own kind, never as a task", () => {
+    // The marker is a machine-inserted reference to a staged attachment
+    // (`imageMarker()` writes `image-N`), so it earns the same treatment a
+    // `$skill` or `?file` earns: a chip of its own kind. It must NOT read as a
+    // Task card — that was the original defect, when the marker was
+    // `[image #N]` and its `#` matched the card grammar.
+    const input = "look at image-3 and #t12";
+    const segments = tokenizeInlineMentions(input);
+    // Byte-for-byte, as always.
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    expect(segments).toEqual([
+      { kind: "text", text: "look at " },
+      { kind: "image", text: "image-3" },
+      { kind: "text", text: " and " },
+      { kind: "task", text: "#t12" },
+    ]);
+    // The card mention beside it still chips, and no `image` chip swallows it.
     expect(segments.filter((s) => s.kind === "task")).toEqual([
       { kind: "task", text: "#t12" },
     ]);
-    // …and no SEGMENT is a chip over any part of the marker. The restored TEXT
-    // still contains `#3` — it is the user's own words and must survive
-    // byte-for-byte — so the assertion is about the kind, not the characters.
-    expect(segments.filter((s) => s.kind !== "text")).toEqual([
+  });
+
+  it("STILL chips the retired `[image #N]` spelling, for anything already sent", () => {
+    // v0.19.0 shipped with `[image #N]`, so drafts, queued prompts and sent
+    // messages in the wild carry it. Both spellings render as the SAME chip kind;
+    // only the WRITER changed (`imageMarker()` emits `image-N`).
+    const input = "look at [image #3] and #t12";
+    const segments = tokenizeInlineMentions(input);
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    // The chip keeps the literal it was given, brackets and all: the file's
+    // byte-for-byte contract (`join("") === text`) is the stronger claim, and
+    // an old marker rendering with its brackets is the honest reading of text
+    // that really does contain them. NEW markers never carry brackets.
+    expect(segments.filter((s) => s.kind === "image")).toEqual([
+      { kind: "image", text: "[image #3]" },
+    ]);
+    // And its `#3` is NOT a task, which is the bug the mask exists to prevent.
+    expect(segments.filter((s) => s.kind === "task")).toEqual([
       { kind: "task", text: "#t12" },
     ]);
-    for (const s of segments) {
-      if (s.kind !== "text") expect(s.text).not.toContain("#3");
-    }
+  });
 
-    const unclosed = "look at [image #3";
-    expect(
-      tokenizeInlineMentions(unclosed).filter((s) => s.kind === "task"),
-    ).toEqual([{ kind: "task", text: "#3" }]);
+  it("does NOT chip `image-N` inside a word or a filename", () => {
+    // The bare spelling has no delimiters, so the BOUNDARIES are what keep it
+    // from firing on ordinary prose and filenames. Measured: `gpt-image-1` and
+    // `hero-image-1.png` are one word each, and a word is classified whole.
+    for (const input of [
+      "the gpt-image-1 model",
+      "see hero-image-1.png",
+      "reimage-2 was renamed",
+    ]) {
+      const segments = tokenizeInlineMentions(input);
+      expect(segments.map((s) => s.text).join("")).toBe(input);
+      expect(segments.some((s) => s.kind === "image")).toBe(false);
+    }
   });
 
   it("handles active ? file queries, absolute/home/relative paths, and strips trailing punctuation", () => {

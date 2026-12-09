@@ -15,8 +15,15 @@ export interface ExpandDraftMentionsArgs {
 }
 
 /**
- * Expand `$skill` / `@agent` / `#task` mentions while masking `[image #N]`
- * attachment markers so they are never mistaken for `#` task mentions.
+ * Expand `$skill` / `@agent` / `#task` mentions while masking RETIRED
+ * `[image #N]` attachment markers so their `#` is never mistaken for a `#` task
+ * mention.
+ *
+ * ONLY THE RETIRED SPELLING NEEDS THE MASK. The marker `imageMarker()` writes
+ * today is `image-N` — no `$`, no `@`, no `#` — so it passes through expansion
+ * untouched (measured, not assumed). The mask is here for text written by
+ * v0.19.0 and earlier, which still carries `[image #N]` and whose `#` WOULD
+ * expand as a task mention if it reached `expandMentions` unmasked.
  */
 export async function expandDraftMentions({
   rawText,

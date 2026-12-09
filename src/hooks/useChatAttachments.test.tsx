@@ -785,13 +785,13 @@ describe("useChatAttachments — the held-for-send boundary (via the send relay)
 });
 
 describe("useChatAttachments — the [image #N] staging marker", () => {
-  it("a pasted screenshot leaves [image #1] in the draft", () => {
+  it("a pasted screenshot leaves image-1 in the draft", () => {
     seedLiveSessionWithImages();
     render(<Harness />);
     pasteToComposer([
       new File([new Uint8Array([1, 2, 3])], "s.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("[image #1]");
+    expect(composerValue()).toBe("image-1");
   });
 
   it("a second paste is #2 — the number counts THIS message's attachments in staging order",
@@ -803,7 +803,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("[image #1] [image #2]");
+      expect(composerValue()).toBe("image-1 image-2");
     });
 
   it("a batch of three staged in ONE event numbers ascending #1 #2 #3", () => {
@@ -816,7 +816,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
         (n) => new File([new Uint8Array([1])], `${n}.png`, { type: "image/png" }),
       ),
     );
-    expect(composerValue()).toBe("[image #1] [image #2] [image #3]");
+    expect(composerValue()).toBe("image-1 image-2 image-3");
     expect(screen.getAllByRole("img")).toHaveLength(3);
   });
 
@@ -831,7 +831,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
         new File([new Uint8Array([1])], "ok.png", { type: "image/png" }),
         new File([new Uint8Array([1])], "bad.txt", { type: "text/plain" }),
       ]);
-      expect(composerValue()).toBe("[image #1]");
+      expect(composerValue()).toBe("image-1");
       expect(screen.getAllByAltText("ok.png")).toHaveLength(1);
     });
 
@@ -850,7 +850,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     dropOnComposer([
       new File([new Uint8Array([1])], "d.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("[image #1]");
+    expect(composerValue()).toBe("image-1");
   });
 
   it("the `+` file-picker path inserts a marker too", async () => {
@@ -862,7 +862,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     await waitFor(() => expect(vi.mocked(readFileBytes)).toHaveBeenCalled());
-    expect(composerValue()).toBe("[image #1]");
+    expect(composerValue()).toBe("image-1");
   });
 
   it("the WebKitGTK empty-paste clipboard fallback inserts a marker too", async () => {
@@ -873,7 +873,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     render(<Harness />);
     pasteToComposer([]); // no items, no text — the WebKitGTK shape
     await flush();
-    expect(composerValue()).toBe("[image #1]");
+    expect(composerValue()).toBe("image-1");
   });
 
   it("a drop onto an UNFOCUSED composer with a non-empty draft appends the marker at the END",
@@ -892,7 +892,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       dropOnComposer([
         new File([new Uint8Array([1])], "d.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("explain this [image #1]");
+      expect(composerValue()).toBe("explain this image-1");
     });
 
   it("a paste while the composer is focused lands at the CARET, not at the end",
@@ -906,7 +906,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("explain [image #1] this");
+      expect(composerValue()).toBe("explain image-1 this");
     });
 
   it("removing an attachment drops its marker and renumbers the survivors", () => {
@@ -918,13 +918,13 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     pasteToComposer([
       new File([new Uint8Array([4, 5, 6])], "b.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("[image #1] [image #2]");
-    // ✕ on the FIRST thumbnail: `[image #1]` goes and `#2` shifts down, so the
+    expect(composerValue()).toBe("image-1 image-2");
+    // ✕ on the FIRST thumbnail: `image-1` goes and `#2` shifts down, so the
     // remaining number still names the remaining picture.
     fireEvent.click(
       screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
     );
-    expect(composerValue()).toBe("[image #1]");
+    expect(composerValue()).toBe("image-1");
   });
 
   it("the strip badges each thumbnail with the number its marker uses", () => {
@@ -968,7 +968,7 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
       // The 9th, staged while the turn runs (the live list is empty — all 8
       // are held), so its marker is `#1`.
       pasteToComposer([png("late.png", 90)]);
-      expect(composerValue()).toBe("[image #1]");
+      expect(composerValue()).toBe("image-1");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -991,7 +991,7 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
       expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock-h8.png");
       // The draft's number still names the surviving picture: `late.png` is
       // position 8 of the restored list.
-      expect(composerValue()).toBe("[image #8]");
+      expect(composerValue()).toBe("image-8");
     });
 });
 

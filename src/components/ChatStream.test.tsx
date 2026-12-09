@@ -1687,9 +1687,9 @@ describe("ChatStream — send wiring: images ride along with the prompt (Task 5)
     async () => {
       // `hasImages` exists for exactly one case a session switch cannot produce:
       // a same-session capability regression. With the draft now reading
-      // `[image #1]` instead of `""`, the "image-only send is blocked" rule
+      // `image-1` instead of `""`, the "image-only send is blocked" rule
       // needs to see a marker-only draft as no prose — otherwise the sentence
-      // "here is [image #1]" ships to an agent that receives NO image.
+      // "here is image-1" ships to an agent that receives NO image.
       seedLiveSessionWithImages();
       render(<ChatStream />);
       pasteToComposer([
@@ -1717,13 +1717,13 @@ describe("ChatStream — send wiring: images ride along with the prompt (Task 5)
     const sendButton = screen.getByRole("button", { name: "Send" });
     expect(sendButton.hasAttribute("disabled")).toBe(false);
     fireEvent.click(sendButton);
-    // The text is now `"[image #1]"`, NOT `""` — and that is the intended
+    // The text is now `"image-1"`, NOT `""` — and that is the intended
     // semantics of this task: a bare screenshot paste now TELLS the model which
     // image it is (the marker names the Nth image of this prompt, which is the
     // only reading the wire supports), instead of sending an empty prompt with an
     // anonymous image attached.
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image #1]", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
         { name: "s.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -1889,7 +1889,7 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
     // NEVER called. (A bare `waitFor` on the negative would be false green —
     // the fake-timer advance guarantees the read has settled first.)
     // WHICH guard catches this: removing the thumbnail also removes its
-    // `[image #1]` marker (`removeAttachment` → `renumberImageMarkers`), so the
+    // `image-1` marker (`removeAttachment` → `renumberImageMarkers`), so the
     // draft is empty by the time the read lands and the STALE-DRAFT GUARD
     // (`draftRef.current.trim() !== rawText`) aborts the send — it fires before
     // the images-empty block below, which no longer sees an empty text to
@@ -2088,7 +2088,7 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
     );
     // Blocked: no prompt is sent (an empty prompt + unsent images is
     // meaningless — the same fail-closed posture as `!imageCapable`). With the
-    // `[image #1]` marker now IN the draft this also pins that the guard sees a
+    // `image-1` marker now IN the draft this also pins that the guard sees a
     // marker-only draft as "no prose" (`draftIsMarkerOnly`) — otherwise the
     // marker alone would carry the prompt through to an agent that receives no
     // image at all.
@@ -2133,7 +2133,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image #1]", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
         { name: "b.png", mimeType: "image/png", sizeBytes: 3, data: "BAUG" },
       ]),
     );
@@ -2141,7 +2141,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
 
   // ── The `#` collision (kept load-bearing for a DIFFERENT owner) ───────────
   //
-  // `[image #3]` IS a syntactically valid `#` mention token, and `#` stays in
+  // `image-3` IS a syntactically valid `#` mention token, and `#` stays in
   // the composer grammar for the Task Mention. So the marker must never be
   // readable as one: the mask in `send()` lifts the markers out BEFORE the
   // expansion and puts them back byte-exact AFTER it. `#` names a Task card now
@@ -2165,7 +2165,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
       // Byte-exact: the markers round-trip through the mask verbatim and NO
       // block is appended.
-      expect(sent).toBe("[image #1] [image #2] [image #3]");
+      expect(sent).toBe("image-1 image-2 image-3");
     });
 
   it("markers-only with no colliding catalog is sent BYTE-IDENTICAL", async () => {
@@ -2177,7 +2177,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image #1]", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
         { name: "s.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -2219,7 +2219,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
       ]);
-      const draft = `look [image #1] at #3 and \uE000 tail`;
+      const draft = `look image-1 at #3 and \uE000 tail`;
       fireEvent.change(screen.getByRole("textbox"), { target: { value: draft } });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
@@ -2227,7 +2227,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
       // The pathological draft (a marker to mask AND a stray sentinel to
       // restore) sends the user's own text UNEXPANDED: corrupting the prompt is
       // worse than one send without mention expansion.
-      expect(sent).toContain("[image #1]");
+      expect(sent).toContain("image-1");
       // And the pasted sentinel survives as the byte it was, not as "undefined".
       expect(sent).toBe(draft);
     });
@@ -2260,7 +2260,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // FRONT of whatever was staged during the turn. So staging A, sending
       // (A leaves the list), then pasting B mid-turn numbers B `#1` — and a
       // restore that puts A back in front without moving the draft's numbers
-      // leaves `[image #1]` naming A while the user means B: the next prompt
+      // leaves `image-1` naming A while the user means B: the next prompt
       // names the wrong picture, which is exactly what the marker contract
       // exists to prevent.
       seedLiveSessionWithImages();
@@ -2268,7 +2268,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       vi.mocked(sendPrompt).mockImplementationOnce(() => inflight.promise);
       render(<ChatStream />);
       pasteToComposer([png("a.png", 1)]);
-      expect(composerValue()).toBe("[image #1]");
+      expect(composerValue()).toBe("image-1");
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       // Wait until the send is genuinely IN FLIGHT: only then has the draft
       // been cleared and A moved to the held map (pasting earlier would edit
@@ -2279,7 +2279,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       pasteToComposer([png("b.png", 4)]);
       // B is numbered against the list as it stands NOW (empty — A is held),
       // so it is `#1`. This is the premise of the bug, not a bug itself.
-      expect(composerValue()).toBe("[image #1]");
+      expect(composerValue()).toBe("image-1");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -2287,12 +2287,12 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // Both pictures are back, A first (the restore prepends).
       expect(composerThumbs()).toEqual(["a.png", "b.png"]);
       // …so B — still the picture the draft names — is position 2.
-      expect(composerValue()).toBe("[image #2]");
+      expect(composerValue()).toBe("image-2");
       // And the contract end to end: the NEXT send ships the pictures in list
       // order with the marker naming the right one.
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image #2]", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-2", [
         { name: "a.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
         { name: "b.png", mimeType: "image/png", sizeBytes: 3, data: "BAUG" },
       ]);

@@ -272,14 +272,22 @@ export function useChatPromptDispatch(
     // semantically it's safe — expansion maps `""`→`""`, so `!text` is
     // identical to `!rawText`).
     //
-    // THE MASK, and why it is not cosmetic: `[image #3]` IS a syntactically
-    // valid `#` token, and `#` now HAS an owner — the Task Mention (Task 4) — so
-    // an un-masked marker would be a card token the user never typed, expanding
-    // into a `<taskmention>` block for whichever card happens to carry that
-    // number. The markers are lifted out BEFORE the expansion and put back
-    // byte-exact AFTER it, so expansion sees no `#` token from a marker at all,
-    // and the marker text is stashed rather than re-derived, so the round trip is
-    // exact. (The mask was written while `#` named nothing, as protection against
+    // THE MASK, and why it is not cosmetic: a RETIRED `[image #3]` marker IS a
+    // syntactically valid `#` token, and `#` now HAS an owner — the Task Mention
+    // (Task 4) — so an un-masked marker would be a card token the user never
+    // typed, expanding into a `<taskmention>` block for whichever card happens to
+    // carry that number. The markers are lifted out BEFORE the expansion and put
+    // back byte-exact AFTER it, so expansion sees no `#` token from a marker at
+    // all, and the marker text is stashed rather than re-derived, so the round
+    // trip is exact.
+    //
+    // THIS NOW PROTECTS LEGACY TEXT ONLY. `imageMarker()` writes `image-N`, which
+    // holds no `$`, `@` or `#` and so passes through expansion untouched (measured:
+    // the pattern below matches nothing in `"look at image-3 and #t12"`). The mask
+    // is still needed because drafts, queued prompts and sent messages written by
+    // v0.19.0 and earlier carry `[image #N]`. DO NOT widen this pattern to cover
+    // `image-N`: there is no `#` to protect, and a wider match would only make the
+    // sentinel round trip longer than it has to be. (The mask was written while `#` named nothing, as protection against
     // a future owner; that future arrived and the mask is now load-bearing.)
     //
     // THE SENTINEL IS PASTABLE, and that is what the collision guard below is

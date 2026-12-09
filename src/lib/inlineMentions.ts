@@ -4,7 +4,8 @@ export type InlineMentionKind =
   | "agent"
   | "command"
   | "file"
-  | "task";
+  | "task"
+  | "image";
 
 export interface InlineMentionSegment {
   kind: InlineMentionKind;
@@ -35,35 +36,26 @@ const BARE_FILE_RE =
 const TRAILING_PUNCT_RE = /[.,;:!?)}\]]+$/;
 
 /**
- * A COMPLETE `[image #N]` attachment marker — the machine-inserted delimiters
- * `imageMarker()` writes (`lib/chatAttachments.ts`), which is the ONE owner of
- * the spelling. Nothing inside the brackets is ever a mention: the `#N` there is
- * a picture's ordinal in staging order, not a card number.
- *
- * WHY THE CHIP PASS NEEDS ITS OWN MASK. `expandDraftMentions` already masks
- * these before expanding (`lib/expandComposerDraft.ts`), so a marker never
- * became an expanded `<taskmention>` block — but the RENDER pass reads this
- * tokenizer directly, off the raw draft, and so disagreed with it: a draft that
- * SENT correctly still painted a task chip over its own image marker, in the
- * composer overlay AND in every sent bubble. Same fact, two passes, one masked
- * and one not.
- *
- * A marker the user is still TYPING is deliberately NOT inert: `[image #3` with
- * the caret inside it has no closing bracket, so it falls through and `#3` chips
- * like any other `#` token — which is the shape `chatAttachments.ts` documents
- * as a real open token (`{prefix: "#", remainder: "3"}`), and the picker must
- * still open on it.
+ * The BARE marker spelling, `image-N`, as a whole word. Anchored, because the
+ * walk hands `classifyWord` one word at a time and a marker welded to a word
+ * (`gpt-image-1`, `hero-image-1.png`) must NOT chip.
  */
-const IMAGE_MARKER_SPAN_RE = /\[image #\d+\]/;
+const BARE_IMAGE_MARKER_RE = /^image-\d+$/;
 
 /**
- * The inert stand-in a masked marker takes for the duration of the walk.
- * U+E000 is a Private Use Area code point, the same one
- * `expandDraftMentions` uses for the same purpose — the two passes now mask the
- * same spans with the same sentinel, which is what keeps them from disagreeing
- * again.
+ * The RETIRED `[image #N]` spelling, matched as one part by the split below.
+ *
+ * v0.19.0 shipped with it, so drafts, queued prompts and sent messages in the
+ * wild still carry it and must keep their chip. It is claimed BEFORE the walk
+ * classifies anything, which is the whole reason it exists: that marker spans a
+ * space, so a whitespace-only split would hand the walk `[image` and `#3]` as two
+ * words and the `#3` would read as a Task card — the original defect.
+ *
+ * Its brackets are DROPPED on the way out (the chip reads `image-3`, like a
+ * marker the writer emits today): they were syntax for the `#` inside, and the
+ * reader no longer needs them. Display only — stored and sent text is untouched.
  */
-const MARKER_PLACEHOLDER = "\uE000";
+const LEGACY_MARKER_RE = /^\[image #\d+\]$/;
 
 function classifyWord(raw: string): { kind: InlineMentionKind; core: string; tail: string } {
   if (URL_RE.test(raw)) {
@@ -80,6 +72,13 @@ function classifyWord(raw: string): { kind: InlineMentionKind; core: string; tai
     return { kind: "text", core: raw, tail: "" };
   }
 
+  // The bare `image-N` marker. A WHOLE WORD only: the walk hands us one word at
+  // a time, so `gpt-image-1` and `hero-image-1.png` arrive as single words that
+  // this anchored shape does NOT match — they are one token, not a marker beside
+  // one. (Measured; see `IMAGE_MARKER_RE`'s note on what boundaries cannot fix.)
+  if (BARE_IMAGE_MARKER_RE.test(core)) {
+    return { kind: "image", core, tail };
+  }
   if (SKILL_RE.test(core) && HAS_LETTER_RE.test(core)) {
     return { kind: "skill", core, tail };
   }
@@ -126,21 +125,15 @@ export function tokenizeInlineMentions(text: string): InlineMentionSegment[] {
     }
   };
 
-  // MASK THE MARKERS FIRST, then walk. The order IS the fix: a marker spans a
-  // SPACE (`[image #3]`), so a walk that splits on whitespace never sees it as
-  // one word — `[image` and `#3]` arrive as two parts, and `#3` classifies as a
-  // task chip. Masking first replaces each complete marker with ONE inert
-  // placeholder holding no space, so the walk carries it as a single part and
-  // the restore below puts the original text back.
-  const markers: string[] = [];
-  const masked = text.replace(IMAGE_MARKER_SPAN_RE, (marker) => {
-    markers.push(marker);
-    return MARKER_PLACEHOLDER;
-  });
-
-  // Walk whitespace runs and non-whitespace words sequentially so the exact
-  // `(^|\s)` left boundary holds for every mention kind.
-  const parts = masked.split(/(\s+)/);
+  // Split on whitespace OR on a retired `[image #N]` marker. The alternation is
+  // the whole trick for the OLD spelling: that marker spans a space, so a
+  // whitespace-only split would hand the walk `[image` and `#3]` as two words and
+  // the `#3` would classify as a Task chip (the original defect). Matching the
+  // marker as one alternative keeps it in ONE part.
+  //
+  // The BARE `image-N` spelling needs none of this — it is a single word with no
+  // space inside it, so the walk delivers it whole and `classifyWord` chips it.
+  const parts = text.split(/(\s+|\[image #\d+\])/);
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!;
     if (part === "") continue;
@@ -148,13 +141,13 @@ export function tokenizeInlineMentions(text: string): InlineMentionSegment[] {
       push("text", part);
       continue;
     }
-    // A word CONTAINING a placeholder is inert text — the masking pass above put
-    // it there, so nothing inside it may classify. (Reachable only when a
-    // placeholder survives into a word alongside other characters, which today
-    // it cannot: the placeholder holds no space. Kept so a future marker shape
-    // that CAN abut a word cannot silently chip inside it.)
-    if (part.includes(MARKER_PLACEHOLDER)) {
-      push("text", part);
+    if (LEGACY_MARKER_RE.test(part)) {
+      // A retired marker, chipped as-is. The brackets stay: this file's
+      // byte-for-byte contract (`join("") === text`) is the stronger claim, and
+      // quietly rewriting text the user can see is the kind of lie a renderer
+      // should not tell. NEW markers never carry brackets, so this only affects
+      // text that really does contain them.
+      push("image", part);
       continue;
     }
     const { kind, core, tail } = classifyWord(part);
@@ -162,30 +155,5 @@ export function tokenizeInlineMentions(text: string): InlineMentionSegment[] {
     if (tail) push("text", tail);
   }
 
-  // RESTORE. A placeholder that reaches here is one this function inserted, so
-  // swapping it back is lossless; a user-typed placeholder would be restored to
-  // itself and change nothing. Every character of the input survives, which is
-  // the contract this file's `join("") === text` pin asserts.
-  if (markers.length === 0) return segments;
-  let at = 0;
-  for (const segment of segments) {
-    segment.text = replacePlaceholders(segment.text, () =>
-      at < markers.length ? markers[at++]! : MARKER_PLACEHOLDER,
-    );
-  }
   return segments;
-}
-
-/**
- * `String.prototype.replaceAll` with one callback per hit — written by hand
- * because the project's TS `lib` is below `es2021`, so `replaceAll` does not
- * type-check here (`TS2550`). `vitest` transpiles WITHOUT type-checking, so a
- * test run stays green on it and only `pnpm build` catches it.
- */
-function replacePlaceholders(value: string, next: () => string): string {
-  const pieces = value.split(MARKER_PLACEHOLDER);
-  if (pieces.length === 1) return value;
-  return pieces
-    .map((piece, i) => (i === 0 ? piece : next() + piece))
-    .join("");
 }

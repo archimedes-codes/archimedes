@@ -1723,7 +1723,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
   //
   // `ChatStream.test.tsx`'s marker group was weakened when the MCP mention
   // retired: its collision case lost the "a catalog entry is named `3`" seeding
-  // along with the MCP catalog, so `[image #3]` stayed unexpanded for the WRONG
+  // along with the MCP catalog, so `image-3` stayed unexpanded for the WRONG
   // reason — no card was numbered 3, so nothing could match even if the mask in
   // `send()` stopped working entirely. A guard that passes because the collision
   // is impossible is not a guard.
@@ -1737,10 +1737,10 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     async () => {
       seedLiveSessionWithImages();
       // THE COLLISION, seeded: a card numbered **1**, because the marker is
-      // POSITIONAL — one staged image yields `[image #1]`, never `[image #3]`.
+      // POSITIONAL — one staged image yields `image-1`, never `image-3`.
       //
       // THE CARD MUST NOT BE NAMED ANYWHERE ELSE IN THE DRAFT, and that took two
-      // failed attempts to see. An earlier draft wrote `see #t1 and [image #1]`
+      // failed attempts to see. An earlier draft wrote `see #t1 and image-1`
       // and PASSED WITH THE MASK DISABLED — it proved nothing, for a reason worth
       // recording: `expandMentions`'s `seen` Set dedupes by CATALOG ENTRY, so the
       // real mention's `#t1` and the marker's `#1` both resolve to card 1 and emit
@@ -1769,7 +1769,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       // THE MARKER ONLY. No `#t1` anywhere: the marker's `#1` is the sole `#`
       // token in the draft and card 1 exists, so a broken mask expands it.
       fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "[image #1]" },
+        target: { value: "image-1" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
@@ -1777,7 +1777,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       // BYTE-EXACT: the marker round-trips and appends NO block. Remove the mask
       // in `useChatPromptDispatch` and this becomes a `<taskmention name="1">`
       // block — the mutation check that makes this a guard rather than a pin.
-      expect(sent).toBe("[image #1]");
+      expect(sent).toBe("image-1");
       expect(sent).not.toContain("<taskmention");
     });
 
@@ -1803,7 +1803,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
         new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
       ]);
       fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "see #t7 and [image #1]" },
+        target: { value: "see #t7 and image-1" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
@@ -1812,7 +1812,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       expect(sent).toContain("<taskmention");
       expect(sent).toContain('name="t7"');
       // The marker survived the round trip, in place, and added no block.
-      expect(sent.startsWith("see #t7 and [image #1]")).toBe(true);
+      expect(sent.startsWith("see #t7 and image-1")).toBe(true);
       expect(sent.match(/<taskmention/g)).toHaveLength(1);
     });
 

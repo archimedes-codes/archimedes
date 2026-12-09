@@ -138,7 +138,7 @@ export function agentSupportsImages(
   return prompt?.image === true;
 }
 
-// ── The `[image #N]` draft markers ─────────────────────────────────────────
+// ── The `image-N` draft markers ─────────────────────────────────────────
 //
 // A staged screenshot leaves a marker in the draft, and the marker is SENT
 // with the prompt so a prompt can name a specific attachment. `N` counts the
@@ -150,21 +150,32 @@ export function agentSupportsImages(
 // read well to the user and be unresolvable by the model.
 
 /**
- * The draft marker naming the Nth attachment of THIS message (1-based).
+ * The draft marker naming the Nth attachment of THIS message (1-based):
+ * `image-3`, a hyphenated word with NO delimiters.
  *
- * The closing `]` is LOAD-BEARING TWICE OVER:
- *  • it ends the `#`-mention token (`TASK_MENTION_RE` in `src/lib/skills.ts`
- *    would otherwise keep a trailing marker's digits in play), and
- *  • it is what keeps a marker from OPENING the TASK picker — the one the
- *    composer's `#` catalog lists, the Space's CARDS. `activeMentionToken`
- *    returns `null` for `look [image #3]` with the caret after the `]`, but
- *    `{prefix: "#", remainder: "3"}` for `look [image #3` — so a marker WITHOUT
- *    the bracket would pop the picker the moment the user kept typing after it,
- *    on every staging path. Drop the bracket and every marker becomes a picker
- *    trigger.
+ * WHY THE BRACKETS AND THE `#` ARE GONE. The old spelling was `[image #N]`, and
+ * its closing `]` was load-bearing twice over — it ended the `#`-mention token
+ * (`TASK_MENTION_RE` in `src/lib/skills.ts`), and it was the only thing keeping a
+ * marker from OPENING the TASK picker (`activeMentionToken` answers
+ * `{prefix: "#", remainder: "3"}` for `look [image #3`). Both hazards came from
+ * the `#`, and this spelling has none, so a marker can no longer become a picker
+ * trigger and the delimiters buy nothing. It also reads as the token it is —
+ * `InlineMentionText` chips it by shape — and stays easy to type by hand.
+ *
+ * THE COST, STATED PLAINLY: `image-3` carries no delimiters, so the READ side
+ * cannot tell a marker from prose. `see image-3 above` and `we used image-3 in
+ * the benchmark` are the same string. Filenames and model names are safe —
+ * `gpt-image-1` and `hero-image-1.png` are single words and the tokenizer chips a
+ * word whole — but ordinary prose that happens to say `image-<digit>` will read
+ * as a reference. The writer is precise; the reader is necessarily generous.
+ *
+ * `[image #N]` (v0.19.0's spelling) is still ACCEPTED on read, so anything
+ * already typed, queued or sent keeps working; only what this function WRITES
+ * changed. Both spellings are handled by `IMAGE_MARKER_RE` here and by
+ * `lib/inlineMentions.ts` for the chip.
  */
 export function imageMarker(n: number): string {
-  return `[image #${n}]`;
+  return `image-${n}`;
 }
 
 /**
@@ -196,10 +207,31 @@ export function insertAtCaret(
 }
 
 /**
- * The marker pattern — the EXACT literal `[image #N]`, nothing looser, so
- * ordinary prose mentioning `#3` is untouched by the renumber.
+ * The marker pattern — BOTH spellings, and nothing looser:
+ *   `image-(\d+)`      what `imageMarker()` writes today
+ *   `\[image #(\d+)\]`  what v0.19.0 wrote, still accepted on read
+ *
+ * "Nothing looser" is the point: ordinary prose mentioning `#3`, or the words
+ * `image 3`, must be untouched by the renumber. The BARE spelling is bounded by a
+ * non-word character on each side, so `gpt-image-1` and `hero-image-1.png` are
+ * not markers (they are one word each, and `\b` plus the digit run excludes a
+ * following `.`-extension only when the digits END the word — see the note on
+ * `imageMarker`'s prose cost for what this cannot fix).
  */
-const IMAGE_MARKER_RE = /\[image #(\d+)\]/g;
+const IMAGE_MARKER_RE = /(^|[^\w-])(?:image-(\d+)|\[image #(\d+)\])/g;
+
+/**
+ * The marker's number out of a `replace` callback's capture list.
+ *
+ * The pattern is an ALTERNATION of two spellings, so the digits land in one of
+ * two groups and which one depends on which arm matched. Taking the first
+ * DEFINED capture is the whole job; a lone `digits: string` parameter would read
+ * the boundary group instead and produce `NaN`, which every caller's arithmetic
+ * would then silently pass through.
+ */
+function markerNumberOf(captures: string[]): string {
+  return captures.find((c) => c !== undefined) ?? "";
+}
 
 /**
  * True when the draft says NOTHING except "here are images" — one or more
@@ -208,7 +240,7 @@ const IMAGE_MARKER_RE = /\[image #(\d+)\]/g;
  * This is what `send()`'s fail-closed capability guards need: the marker is
  * draft TEXT, so a bare screenshot paste is no longer an "empty prompt" and a
  * `rawText === ""` test alone would let a text-only send through to an agent
- * that cannot take images at all — sending `[image #1]` to a model that receives
+ * that cannot take images at all — sending `image-1` to a model that receives
  * no image, which is worse than the empty prompt those guards exist to block.
  * `""` is FALSE here on purpose ("nothing but markers" is the question, not
  * "nothing"), so a caller keeps its own emptiness check.
@@ -221,7 +253,7 @@ export function draftIsMarkerOnly(text: string): boolean {
 
 /**
  * Rewrite the draft after the attachment at 1-based position `removedAt` was
- * removed: drop `[image #removedAt]` and decrement every marker ABOVE it.
+ * removed: drop the marker numbered `removedAt`, and decrement every marker ABOVE it.
  *
  * Keyed on the NUMBER, not on the order the markers appear in the text — a
  * marker lands at the caret, so text order and staging order can differ, and a
@@ -236,7 +268,7 @@ export function draftIsMarkerOnly(text: string): boolean {
  *     rewrite blanks the user typed themselves, far from the deletion. And the
  *     space is deliberately NOT part of the marker match: a match that consumed
  *     a trailing space would swallow the separator following the LAST marker of
- *     a mid-sentence draft (`"see [image #1] and [image #2] now"` would lose the
+ *     a mid-sentence draft (`"see image-1 and image-2 now"` would lose the
  *     space before `and`).
  *  2. decrement every marker whose number is above `removedAt`.
  * The repair runs only where a marker was actually deleted, so a draft the user
@@ -250,7 +282,14 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
   // Pass 1 — delete the named marker and repair the SEAM it leaves. The repair
   // is local on purpose: a global "collapse every 2+ space run" would rewrite
   // blanks the user typed themselves, far from the deletion.
-  const doomed = new RegExp(`\\[image #${removedAt}\\]`, "g");
+  // BOTH spellings, so a marker written today is deleted like one written by
+  // v0.19.0. The bare arm is bounded on the left by a non-word character and on
+  // the right by a non-digit, so `gpt-image-1` is not a marker (its `e` is a word
+  // character) and `image-12` is not matched when `removedAt` is 1.
+  const doomed = new RegExp(
+    `(^|[^\\w-])image-${removedAt}(?![\\d])|\\[image #${removedAt}\\]`,
+    "g",
+  );
   let out = "";
   let from = 0;
   let m: RegExpExecArray | null;
@@ -275,10 +314,17 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
   out += text.slice(from);
   // Pass 2 — decrement every marker ABOVE the removed one (keyed on the
   // number, so text order is irrelevant).
-  return out.replace(IMAGE_MARKER_RE, (whole, digits: string) => {
-    const n = Number(digits);
-    return n > removedAt ? imageMarker(n - 1) : whole;
-  });
+  return out.replace(
+    IMAGE_MARKER_RE,
+    (whole, boundary: string, ...rest: string[]) => {
+      const n = Number(markerNumberOf(rest));
+      // `boundary` is the pattern's LEADING capture and it is INSIDE `whole`, so
+      // a replacement emitting only the marker would eat the separator before it
+      // and weld the marker to the previous word. Re-emit it.
+      if (n > removedAt) return `${boundary ?? ""}${imageMarker(n - 1)}`;
+      return whole;
+    },
+  );
 }
 
 /**
@@ -299,12 +345,21 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
  */
 export function shiftImageMarkers(text: string, by: number): string {
   if (by === 0) return text;
-  return text.replace(IMAGE_MARKER_RE, (whole, digits: string) => {
-    const n = Number(digits);
-    // Guard the one case the arithmetic cannot express: a shift that would
-    // drive a marker to 0 or below invents a number no attachment holds, so
-    // leaving it alone is the only honest answer. Unreachable from the current
-    // caller (`by` is a list length), pinned rather than assumed.
-    return n + by >= 1 ? imageMarker(n + by) : whole;
-  });
+  return text.replace(
+    IMAGE_MARKER_RE,
+    (whole, boundary: string, ...rest: string[]) => {
+      const n = Number(markerNumberOf(rest));
+      // Guard the one case the arithmetic cannot express: a shift that would
+      // drive a marker to 0 or below invents a number no attachment holds, so
+      // leaving it alone is the only honest answer. Unreachable from the current
+      // caller (`by` is a list length), pinned rather than assumed.
+      //
+      // The boundary is re-emitted for the same reason as in
+      // `renumberImageMarkers`: it sits inside `whole`, so dropping it welds the
+      // shifted marker to the word before it.
+      return n + by >= 1
+        ? `${boundary ?? ""}${imageMarker(n + by)}`
+        : whole;
+    },
+  );
 }

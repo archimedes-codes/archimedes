@@ -25,6 +25,14 @@ const OVERLAY_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
   // palette paints it (a `--color-task-node` does not exist in any of the seven).
   task:
     "rounded-[4px] bg-session-node py-[1px] text-session-node-foreground [box-shadow:-2px_0_0_var(--color-session-node),2px_0_0_var(--color-session-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  // The `[image #N]` ATTACHMENT marker. `bg-plugin-node` is the amber role-chip
+  // token the theme already defines for every palette (all seven declare it, and
+  // `paletteCompleteness.test.ts` counts `plugin-*` among the 18 role chips), and
+  // no component claimed it before — so an image marker gets a hue of its own
+  // without a new token or a per-palette edit. Distinct from all five above: a
+  // picture reference is not a skill, an agent, a command, a path or a card.
+  image:
+    "rounded-[4px] bg-plugin-node py-[1px] text-plugin-node-foreground [box-shadow:-2px_0_0_var(--color-plugin-node),2px_0_0_var(--color-plugin-node)] [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
 };
 
 /**
@@ -42,6 +50,9 @@ const BUBBLE_STYLES: Record<Exclude<InlineMentionKind, "text">, string> = {
     "rounded-md bg-file-node px-1.5 py-0.5 font-medium text-file-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
   task:
     "rounded-md bg-session-node px-1.5 py-0.5 font-medium text-session-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
+  // The amber role-chip token, same reasoning as the overlay's `image` arm.
+  image:
+    "rounded-md bg-plugin-node px-1.5 py-0.5 font-medium text-plugin-node-foreground [-webkit-box-decoration-break:clone] [box-decoration-break:clone]",
 };
 
 /**
@@ -62,11 +73,7 @@ export function InlineMentionText({
     <>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
-          mode === "bubble" ? (
-            stripMarkerBrackets(segment.text)
-          ) : (
-            segment.text
-          )
+          segment.text
         ) : (
           <span
             key={index}
@@ -79,31 +86,4 @@ export function InlineMentionText({
       )}
     </>
   );
-}
-
-/**
- * Drop a complete `[image #N]` marker's square brackets for DISPLAY.
- *
- * DISPLAY ONLY, and the split is deliberate:
- *
- *  - **Bubble.** The marker is machine-inserted text (`imageMarker()` in
- *    `lib/chatAttachments.ts`), so its brackets are syntax a reader does not
- *    need — a sent message reads `image #3`, and the picture it names is beside
- *    it in the attachment strip.
- *  - **Overlay.** The composer's overlay must render the draft BYTE-FOR-BYTE:
- *    its whole purpose is that glyph advance matches the native `<textarea>`
- *    caret "100% pixel-for-pixel" (this file's header). Removing two characters
- *    would slide every following glyph out from under the caret, so the composer
- *    would show a draft that is not the one in the box.
- *  - **The sent text.** Untouched by either. `ChatWorkspace.test.tsx` pins
- *    `"update this [image #1]"`, and the send path's `IMAGE_MARKER_RE` matches
- *    that exact literal to bind a marker to its picture — this function never
- *    runs on anything that is stored or sent.
- *
- * An UNCLOSED marker (`[image #3`, still being typed) has no brackets to close
- * and is left exactly as it is, matching the tokenizer's rule that only a
- * CLOSED span is inert.
- */
-function stripMarkerBrackets(value: string): string {
-  return value.replace(/\[image (#\d+)\]/g, "image $1");
 }

@@ -99,7 +99,7 @@ export default function AttachmentStrip({
                 alt={att.filename}
                 className="size-full object-cover"
               />
-              {/* The `[image #N]` the draft uses for this picture (1-based, in
+              {/* The `image-N` the draft uses for this picture (1-based, in
                   staging order), so the number in the text is checkable against
                   the image it names. Decoration beside the thumbnail, so
                   `aria-hidden`: a screen reader already gets the file name from
