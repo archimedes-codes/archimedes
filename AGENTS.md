@@ -448,14 +448,19 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
 
 ## Standing answers
 
-Forks a skill would otherwise `ask` about, answered for this repo. A skill reads this
-section before it asks, acts on the key, and **says in one line which key it acted on** —
-a silent decision is the failure the ask exists to avoid. An instruction given in the
-conversation outranks anything here.
+Pre-answered decisions for agent sessions in this repo. One fork per line:
+`<key>: <value>`. An agent holding a key here acts on it and says so in one
+line instead of asking. Legal keys and values:
+`~/.agents/skills/research/guides/guide-standing-answers.md` — a value that is
+not legal there is ignored, not guessed.
 
-- **`after-tasks: review-loop`** — when a run's tasks are all complete, go straight into the
-  `review` skill (explore → classify → reviewer → parse → fix → re-review, looping until
-  clean) and **do not ask again what to do next**. Its delivery step then **opens a PR**
-  (`delivery: open-pr`); it does not merge to `main` on its own. Recorded 2026-12-09 from
-  the `tool-call-duration` run (card #97): the owner's answer was "review first then pr".
-  `implement`, `finish` and `review` all read this key instead of re-asking the fork.
+```
+after-tasks: review-loop
+```
+
+Recorded 2026-12-09 from the `tool-call-duration` run (card #97): "review first then pr" — run
+`review` to completion, then open a PR, never merge to `main` unasked. The `open-pr` **delivery**
+needs no second line: `implement` DERIVES it from this key and states it in the handoff, so do not
+add a `delivery:` line duplicating that. `finish`'s fork is `merge-mode` (`pr-then-merge` /
+`direct`) — separate, still uncovered — so a run reaching `finish` directly can still be asked.
+Acting on any of this costs one line naming it; a conversation instruction outranks it.
