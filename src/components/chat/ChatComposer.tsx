@@ -88,6 +88,20 @@ export default function ChatComposer({
   // refused on purpose, exactly as the locked fork's `/compact` case does. It is
   // cleared at the top of the next submit, so a stale line can never outlive the
   // refusal that earned it.
+  //
+  // A SECOND SURFACE HAS THE SAME PROBLEM AND SOLVES IT DIFFERENTLY, deliberately:
+  // `ScratchpadWorkspace` renders the line through `attachmentError` (it has no
+  // slot of its own), so it clears that shared slot once a submit gets past the
+  // guards instead of keeping a separate cell. Same rule, different shape, because
+  // the two panes do not share a slot to clear.
+  //
+  // AND IT IS NOT THE ONLY REASON THIS SURFACE SHOWS THE LINE TWICE: the
+  // transcript row below (`addSystemLine`, the `/compact` precedent) and this
+  // in-composer line are both the refusal, on purpose — the transcript is the
+  // record of the send that did not happen, and the in-composer line is what sits
+  // next to the draft the user is about to fix. `ScratchpadWorkspace` has no
+  // transcript channel at all (a cold Space has no session row yet), so it renders
+  // the line ONCE, through its error slot.
   const [refusal, setRefusal] = useState<string | null>(null);
 
   useAutoGrowComposer(textareaRef, draft);

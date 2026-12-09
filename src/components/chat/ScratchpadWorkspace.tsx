@@ -320,6 +320,39 @@ export default function ScratchpadWorkspace({
     if (!hasImages && trimmed === "") return;
 
     const targetSpacePath = activeSpacePath;
+    // THE REFUSAL'S SLOT IS SPENT HERE — one line, and the placement is forced by
+    // measurement rather than taste.
+    //
+    // WHY IT IS NEEDED: the only other `null` clear on this slot sat in the send
+    // TAIL, below a successful image read — which the marker-only refusal
+    // `return`s before ever reaching. So the sentence stayed in the
+    // destructive-ink slot reserved for "Failed to read an attached image" until
+    // something reached that tail.
+    //
+    // WHY IT IS NOT AT THE TOP OF THE FUNCTION: the two guards above `return`
+    // BEFORE this point, and they are the two no-ops. An empty draft cannot even
+    // be submitted (`ComposerRow` disables Send on `draft.trim() === "" &&
+    // !hasImages`), and a locked composer must not be answered. Clearing above
+    // them would put a `set` on both, re-rendering the pane for a click that did
+    // nothing. The composer's comment says "cleared at the top of the next
+    // submit"; the honest form of that rule for a pane whose no-ops return early
+    // is "at the top of the next submit THIS PANE ACTS ON".
+    //
+    // WHAT IT FIXES, exactly: a submit that ACTS and returns BEFORE the tail — a
+    // Composer command, consumed by ADR 0044 and never sent — used to leave the
+    // marker refusal on screen underneath the user's fresh command. It is pinned
+    // by "a marker refusal is spent by a submit that ACTS and never reaches the
+    // send tail", which is RED without this line. A plain-prose send was already
+    // cleared by the tail, before it awaited anything.
+    //
+    // WHAT IT DOES NOT FIX: a refusal followed by a submit that reaches the tail
+    // and then fails an image read is overwritten with "Failed to read an attached
+    // image". That is a real failure's line in a real failure's slot, so it is
+    // left alone rather than given a second slot the way `ChatComposer` does.
+    //
+    // The store's own `error` still outranks this slot at both render sites
+    // (`error ?? attachmentError`), so a scratchpad-level error is never masked.
+    setAttachmentError(null);
     submittingRef.current = true;
     try {
       const command = parseComposerCommand(trimmed);
