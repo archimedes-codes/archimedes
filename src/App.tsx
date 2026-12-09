@@ -623,18 +623,26 @@ function App() {
     //
     // THE ONE PLACE `bootSpacesLoaded` IS WRITTEN, and it is written from the
     // run's own outcome rather than from a value the run also writes — the
-    // distinction the declaration above argues for at length. `retryBoot` never
-    // rejects (it captures the rejection in order to record `describeIpcError`),
-    // so the `.catch` is a formality; it stays because a store that ever DID rethrow
-    // would otherwise turn a failed boot into an unhandled rejection out of a mount
-    // effect, and the failure would still be on screen either way.
-    useAppBoot
+    // distinction the declaration above argues for at length.
+    //
+    // THE OUTCOME IS THE RESOLVED BOOLEAN, and that is not a style choice.
+    // `retryBoot` never rejects — it captures the rejection in order to record
+    // `describeIpcError` — so an earlier `.then(onOk, onErr)` here had an
+    // UNREACHABLE second arm: an `async` function that caught everything always
+    // resolves, so a FAILED boot took `onOk` and wrote `bootSpacesLoaded = true`.
+    // The onboarding gate below could not tell that from a real load, so on a
+    // fresh install it read the unread Space list as `spacesCount === 0` and
+    // auto-opened a wizard the person never asked for — the affirmative lie this
+    // branch exists to remove, one layer up. The store now resolves the outcome
+    // (`true` landed / `false` captured) and `src/store/appBoot.test.ts` pins it.
+    //
+    // There is deliberately no `.catch` any more: with a resolved boolean there is
+    // no rejection to catch, and a store that ever DID rethrow would surface as a
+    // failed mount effect rather than being silently read as a success.
+    void useAppBoot
       .getState()
       .retryBoot()
-      .then(
-        () => setBootSpacesLoaded(true),
-        () => setBootSpacesLoaded(false),
-      );
+      .then(setBootSpacesLoaded);
     //
     // (#85) The model catalog, for the surfaces that read model METADATA (the
     // subagent card's context %). Boot loads it once, through the store so the

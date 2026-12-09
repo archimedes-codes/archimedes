@@ -24,6 +24,9 @@ import {
 } from "./lib/tauri";
 import { useSessions } from "./store/sessions";
 import { useAppBoot } from "./store/appBoot";
+import { useSettings } from "./store/settings";
+import { useOnboarding } from "./store/onboarding";
+import { makeSettings } from "./test/fixtures";
 import { useSubagents } from "./store/subagents";
 import { useInteractive } from "./store/interactive";
 import { usePermissions } from "./store/permissions";
@@ -2887,6 +2890,17 @@ describe("App (the boot retry re-runs the fetch WITHOUT re-arming itself)", () =
       taskNumbers: {},
     });
     useAppBoot.setState({ error: null });
+    // The two stores the onboarding case seeds. This file calls no `resetStores()`
+    // and hand-writes its key lists per case (its standing pattern), so a field
+    // seeded by one case leaks into the next unless it is cleared here — and
+    // `autoOpenArmed`/`completed`/`settings` leaking would put a live onboarding
+    // gate inside every later render in the file.
+    useSettings.setState({ settings: null, loaded: false });
+    useOnboarding.setState({
+      autoOpenArmed: false,
+      completed: false,
+      open: false,
+    });
   };
   beforeEach(clearStores);
   afterEach(clearStores);
@@ -2919,5 +2933,62 @@ describe("App (the boot retry re-runs the fetch WITHOUT re-arming itself)", () =
     // re-arm itself would be spinning here, not settled after one click.
     expect(screen.queryByTestId("boot-error")).toBeNull();
     expect(useAppBoot.getState().error).toBeNull();
+  });
+
+  it("a FAILED boot never auto-opens onboarding — an unread Space list is not 'a fresh install'", async () => {
+    // THE USER-VISIBLE HALF OF THE OUTCOME CONTRACT, and the reason the store now
+    // resolves a boolean instead of nothing.
+    //
+    // `App`'s onboarding gate is `bootSpacesLoaded !== true → return`, and its own
+    // comment states the rule this case defends: a FAILED boot is `false` there, so
+    // a rejected `list_spaces` is never read as "no spaces yet, so this is a fresh
+    // install". That guard was unreachable in practice. `retryBoot` captures its
+    // rejection, so the promise ALWAYS resolved, and the mount effect's
+    // `.then(onOk, onErr)` took `onOk` on a failure — writing `bootSpacesLoaded =
+    // true`, passing the gate, and reaching `spacesCount === 0 && providers.length
+    // === 0` with a Space list that was never read. The result is a first-run
+    // wizard opened on a machine that is NOT fresh, which is the same affirmative
+    // lie as `No spaces yet.` rendered over a database that has Spaces in it — one
+    // layer up, where this branch was not looking.
+    //
+    // WHY THE STORES ARE ARMED BY HAND. The gate needs `settingsLoaded` true AND
+    // `settings` non-null, and nothing on `App`'s own mount path loads settings
+    // (`useSettingsDocument` is mounted by `SettingsPage` / `OnboardingFlow`,
+    // neither of which is up here). `autoOpenArmed` is likewise `main.tsx`'s to
+    // set, and this file renders `App` directly. So the three preconditions the
+    // gate reads are seeded exactly as `main.tsx` + a loaded settings document
+    // would leave them, and the case asserts the ONE thing under test.
+    //
+    // `listSpaces` rejects ONCE, so the fresh-install condition (`spaces: []`) is
+    // true for the wrong reason unless the gate is doing its job — that is the
+    // whole point of the assertion.
+    useSettings.setState({
+      settings: makeSettings({ providers: [] }),
+      loaded: true,
+    });
+    useOnboarding.setState({
+      autoOpenArmed: true,
+      completed: false,
+      open: false,
+    });
+    vi.mocked(listSpaces).mockRejectedValueOnce("the spaces table is locked");
+
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Settle the mount effect's `.then` too — the outcome is written asynchronously,
+    // and asserting before it lands would pass for the wrong reason.
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The failure is announced …
+    expect(screen.getByTestId("boot-error")).toBeTruthy();
+    // … and onboarding did NOT open. This is the assertion the old shape failed.
+    expect(useOnboarding.getState().open).toBe(false);
+    // Nor was it silently marked completed, which would suppress the wizard for a
+    // genuine fresh install that failed its first boot.
+    expect(useOnboarding.getState().completed).toBe(false);
   });
 });
