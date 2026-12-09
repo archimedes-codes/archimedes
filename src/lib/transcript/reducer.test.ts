@@ -770,4 +770,133 @@ is the failure an engine-side swap of the emission order would ship",
       expect(initial).toEqual(snapshot);
     });
   });
+
+  describe("the tool call's START instant", () => {
+    // The engine stamps `tool_started_at` on the announce frame ONLY; the settle frame carries
+    // none (fulcrum-harness 0.12.4, `normalize`'s tool-call announce arms). These five tests pin
+    // the desktop's side of that contract: carry it live, carry it through the batch twin, and
+    // read it back off disk — plus the two ways it must be refused rather than defaulted.
+
+    it("keeps the announce's start instant across a settle", () => {
+      const announced = applySessionUpdate([], {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc1",
+        title: "read",
+        tool_started_at: 1000,
+      }, 1000);
+
+      const settled = applySessionUpdate(announced, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc1",
+        status: "completed",
+      }, 31_000);
+
+      expect(settled).toHaveLength(1);
+      const msg = settled[0];
+      if (msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+      // `toEqual` on the fields, not `toMatchObject`: the point is the VALUE, and
+      // `toMatchObject` would accept an absent `startedAt`.
+      expect(msg.startedAt).toEqual(1000);
+      // The settle must NOT move `at`. That is the defect this whole card is about —
+      // `tool_call_update`'s in-place arm spreads `...prev` and never re-stamps — so it is
+      // stated as an assertion rather than left to be inferred.
+      expect(msg.at).toEqual(1000);
+    });
+
+    it("carries the start instant through the BATCHED arm identically", () => {
+      const announce: AcpSessionUpdate = {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc1",
+        title: "read",
+        tool_started_at: 1000,
+      };
+      const settle: AcpSessionUpdate = {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc1",
+        status: "completed",
+      };
+
+      // ONE `at` for the WHOLE batch, not one per frame — so the two frames cannot take 1000
+      // and 31_000 the way the singular twin does. The batch's own stamp wins for `at`;
+      // `startedAt` is the announce's own engine reading and is carried through unchanged.
+      const [msg] = applySessionUpdateBatch([], [announce, settle], 31_000);
+      if (!msg || msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+
+      expect(msg.startedAt).toEqual(1000);
+      // NOT `at === 1000`, which the singular twin asserts and which is unsatisfiable here.
+      // The fold-equals-batch guard above passes a single `500` to both arms, so it cannot
+      // detect an `at` disagreement between them either — which is why this states it.
+      expect(msg.at).toEqual(31_000);
+    });
+
+    it("reads startedAt back off disk", () => {
+      // Built with `msgRowBase`, NOT the `toolRow` helper — that one hardcodes
+      // `createdAt: 1000` and would collide with these values.
+      const row = msgRowBase({
+        kind: "tool-call",
+        payloadJson: JSON.stringify({
+          toolCallId: "t1",
+          title: "read",
+          status: "completed",
+          tool_started_at: 5000,
+        }),
+        createdAt: 9000,
+      });
+
+      const [msg] = rowToMessages(row);
+      if (!msg || msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+
+      expect(msg.startedAt).toEqual(5000);
+      expect(msg.at).toEqual(9000);
+    });
+
+    it("a row written before the field shipped has no startedAt", () => {
+      const row = msgRowBase({
+        kind: "tool-call",
+        payloadJson: JSON.stringify({
+          toolCallId: "t1",
+          title: "read",
+          status: "completed",
+        }),
+        createdAt: 9000,
+      });
+
+      const [msg] = rowToMessages(row);
+      if (!msg || msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+
+      // The missing key and the unusable values below are the SAME answer, so no caller has
+      // to distinguish them.
+      expect(msg.startedAt).toBeUndefined();
+      // And the row's own stamp is untouched by the absence.
+      expect(msg.at).toEqual(9000);
+    });
+
+    it.each([
+      ["a numeric STRING", "5000"],
+      ["zero", 0],
+      ["a negative", -1],
+      ["null", null],
+    ])("a non-numeric or non-positive tool_started_at reads as no start (%s)", (_label, value) => {
+      const row = msgRowBase({
+        kind: "tool-call",
+        payloadJson: JSON.stringify({
+          toolCallId: "t1",
+          title: "read",
+          status: "completed",
+          // The wire is schemaless here (`payloadJson` is `Record<string, unknown>`), so a
+          // string / 0 / negative / null all physically reach this reader.
+          tool_started_at: value as never,
+        }),
+        createdAt: 9000,
+      });
+
+      const [msg] = rowToMessages(row);
+      if (!msg || msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+
+      // `0` in particular must NOT become an instant: it is the epoch, and would render as a
+      // duration of 56 years.
+      expect(msg.startedAt).toBeUndefined();
+      expect(msg.at).toEqual(9000);
+    });
+  });
 });

@@ -43,6 +43,18 @@ export type Message =
       rawInput?: unknown;
       /** The ACP rawOutput (the tool's result — the RPC AgentToolResult, live-partial while running). */
       rawOutput?: unknown;
+      /**
+       * The call's START instant, unix ms — the engine's `tool_started_at`. Additive and
+       * OPTIONAL: `at` keeps its meaning untouched (eight sites across six files move if its
+       * semantics do — `sessionDuration.ts:26`, the merge-dedupe key at `sessions.ts:2474`/
+       * `:2479`, the recency salvage at `sessions.ts:270`, `sessionRecency.ts`,
+       * `ChangesGroupCard.tsx:75`, and `MessageBubble.tsx:484` → `SubagentDelegatingCard`'s
+       * rendered timestamp; see the plan's Decision 2 for the full enumeration).
+       * `undefined` means no START was ever seen — an orphan, or a row written before the field
+       * shipped. It must never be defaulted to `0`: `0` is a real instant (the epoch) and would
+       * render as a duration of 56 years.
+       */
+      startedAt?: number;
       at: number;
     }
   | { kind: "diff"; path: string; patch: string; at: number };

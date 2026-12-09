@@ -23,6 +23,19 @@ export function mapStatus(status: AcpToolCallStatus | undefined): ToolCallUiStat
 }
 
 /**
+ * Narrow a payload/wire `tool_started_at` to a usable instant, or `undefined`.
+ *
+ * Defensive by requirement: `hydrateRow` parses DISK BYTES (`payloadJson` is a
+ * `Record<string, unknown>`, and the module doc says it is parsed defensively), and a row
+ * written before the field shipped has no key at all. A non-number, `NaN`, or a non-positive
+ * value all read as "no START" — the same answer the missing key gets, so no caller has to
+ * distinguish them.
+ */
+function readStartedAt(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+/**
  * The HYDRATE-path status mapper — a row read back off disk, not a live frame.
  *
  * Deliberately NOT `mapStatus`, and the two must not be collapsed back into
@@ -349,6 +362,7 @@ export function applySessionUpdate(
         diff: diffs[0],
         rawInput: update.rawInput,
         rawOutput: update.rawOutput,
+        startedAt: readStartedAt(update.tool_started_at),
         at,
       };
       return [...messages, msg, ...diffMessages(diffs, at)];
@@ -369,12 +383,19 @@ export function applySessionUpdate(
           diff: diffs[0],
           rawInput: update.rawInput,
           rawOutput: update.rawOutput,
+          startedAt: readStartedAt(update.tool_started_at),
           at,
         };
         return [...messages, msg, ...diffMessages(diffs, at)];
       }
       const prev = messages[index];
       if (prev.kind !== "tool-call") return messages;
+      // NOTE: `startedAt` needs NO line here — the `...prev` spread carries it forward. Do NOT
+      // add `startedAt: update.tool_started_at ?? prev.startedAt`: the settle frame carries no
+      // `tool_started_at` (the engine deliberately left that arm alone, because `merge_json` is
+      // additive and the announce's key already rides the row), so that line would be dead — and
+      // if a later engine release ever DID stamp the settle it would overwrite a good start with
+      // a second start.
       const updated: Message = {
         ...prev,
         title: update.title ?? prev.title,
@@ -493,6 +514,7 @@ export function applySessionUpdateBatch(
           diff: diffs[0],
           rawInput: update.rawInput,
           rawOutput: update.rawOutput,
+          startedAt: readStartedAt(update.tool_started_at),
           at,
         };
         const target = ensureMutable();
@@ -515,6 +537,7 @@ export function applySessionUpdateBatch(
             diff: diffs[0],
             rawInput: update.rawInput,
             rawOutput: update.rawOutput,
+            startedAt: readStartedAt(update.tool_started_at),
             at,
           };
           const target = ensureMutable();
@@ -523,6 +546,8 @@ export function applySessionUpdateBatch(
         }
         const prev = arr[index];
         if (prev.kind !== "tool-call") break;
+        // `startedAt` needs no line here either — the `...prev` spread carries it, exactly as in
+        // `applySessionUpdate`'s in-place arm above. See that comment for why.
         const updated: Message = {
           ...prev,
           title: update.title ?? prev.title,
@@ -639,6 +664,14 @@ function hydrateRow(row: MessageRow): Message[] {
         diff: diffs[0],
         rawInput: payload.rawInput,
         rawOutput: payload.rawOutput,
+        // The engine's announce stamp, read off the persisted payload. `payloadJson` is disk
+        // bytes parsed defensively, so this goes through `readStartedAt` rather than a cast.
+        //
+        // `at: row.createdAt` below is deliberately UNCHANGED. It is the wrong quantity for a
+        // duration — `record_message` stamps its own `now_ms()` per statement, so it is the row's
+        // LAST flush — but it is still `sessionDuration.ts`'s turn-end candidate and `sessions.ts`'s
+        // dedupe discriminator, and changing its meaning is out of scope here.
+        startedAt: readStartedAt(payload.tool_started_at),
         at: row.createdAt,
       };
       return [

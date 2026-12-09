@@ -1082,6 +1082,12 @@ export type AcpSessionUpdate =
       rawInput?: unknown;
       rawOutput?: unknown;
       content?: ToolCallContent[];
+      /**
+       * The instant this call was ANNOUNCED, unix ms — stamped by the engine's `normalize` on the
+       * announce frame only. Absent on a row written before that release, and absent on an orphan
+       * whose announce never arrived. `undefined` means "no START", never "zero".
+       */
+      tool_started_at?: number;
     }
   | {
       sessionUpdate: "tool_call_update";
@@ -1091,6 +1097,15 @@ export type AcpSessionUpdate =
       rawInput?: unknown;
       rawOutput?: unknown;
       content?: ToolCallContent[];
+      /**
+       * The instant this call was ANNOUNCED, unix ms — stamped by the engine's `normalize` on the
+       * announce frame only. Absent on a row written before that release, and absent on an orphan
+       * whose announce never arrived. `undefined` means "no START", never "zero".
+       *
+       * Present on this variant only because the engine's `merge_json` carries the announce's key
+       * into the merged row; the settle frame itself carries none today.
+       */
+      tool_started_at?: number;
     }
   | { sessionUpdate: "config_option_update"; configOptions: SessionConfigOption[] }
   | {
