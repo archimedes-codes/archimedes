@@ -27,6 +27,7 @@ import { useModelCatalog } from "@/store/modelCatalog";
 import { useSessions } from "@/store/sessions";
 import { useOnboarding } from "@/store/onboarding";
 import { Button } from "@/components/ui/button";
+import { ArchimedesLogo } from "@/components/ArchimedesLogo";
 import { cn } from "@/components/lib/utils";
 import OnboardingProviderStep from "./OnboardingProviderStep";
 import OnboardingThemeStep from "./OnboardingThemeStep";
@@ -150,12 +151,7 @@ export default function OnboardingFlow({
       {/* Top bar: brand + stepper + skip */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-panel/60 px-6 py-3.5">
         <div className="flex items-center gap-2.5">
-          <img
-            src="/app-icon-large.png"
-            alt="Archimedes"
-            className="size-5 rounded-sm object-contain select-none"
-            draggable={false}
-          />
+          <ArchimedesLogo className="size-5 text-foreground" />
           <span className="text-ui-base font-semibold text-foreground">
             Welcome to Archimedes
           </span>
