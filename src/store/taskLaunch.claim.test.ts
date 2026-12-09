@@ -1042,6 +1042,45 @@ describe("consumeAdvanceAdvice — the claim's launch reservation", () => {
     expect(startTaskSession).toHaveBeenCalledTimes(2);
   });
 
+  it("does not steal activeSessionId when a background claim launches the next stage", async () => {
+    claimCatalogs();
+    useSessions.getState().setActiveSession("sess_user_current");
+
+    expect(consumeAdvanceAdvice("sess_claim", claimFrame(advancing()))).toBe(true);
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+
+    // The newly launched session is live in the store, but the user's active session stays put.
+    expect(useSessions.getState().sessions.some((s) => s.sessionId === "sess_new")).toBe(true);
+    expect(useSessions.getState().activeSessionId).toBe("sess_user_current");
+  });
+
+  it("does not steal activeSessionId when a settling turn auto-advances in the background", async () => {
+    vi.mocked(startTaskSession)
+      .mockResolvedValueOnce(info("sess_first"))
+      .mockResolvedValueOnce(info("sess_auto_next"));
+    let settleTurn!: (reason: StopReason) => void;
+    answerOnce(advancing());
+    vi.mocked(sendPrompt).mockImplementation(
+      () => new Promise<StopReason>((resolve) => (settleTurn = resolve)),
+    );
+
+    await launchTaskSession(
+      SPACE,
+      taskRow(),
+      { slug: "research", label: "Research", onEnterSkill: null, promptPrefix: null },
+      CLAIM_CATALOGS(),
+    );
+    expect(useSessions.getState().activeSessionId).toBe("sess_first");
+
+    // User switches to another session before the background task settles.
+    useSessions.getState().setActiveSession("sess_other");
+    settleTurn("end_turn");
+
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
+    expect(useSessions.getState().sessions.some((s) => s.sessionId === "sess_auto_next")).toBe(true);
+    expect(useSessions.getState().activeSessionId).toBe("sess_other");
+  });
+
   /** A launch of the card through the ONE verb the settle edge also uses — the probe that
    *  answers "was the reservation released?". A leaked key answers `null` here, and `null`
    *  is what the guard-trip arm returns, so this cannot be confused with a launch that ran. */

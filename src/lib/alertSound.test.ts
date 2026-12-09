@@ -32,6 +32,7 @@ describe("ALERT_SOUND_FILES — the playable presets", () => {
   it("every documented id resolves to its shipped asset", () => {
     expect(ALERT_SOUND_FILES.pop).toBe("/sounds/pop.mp3");
     expect(ALERT_SOUND_FILES.chime).toBe("/sounds/chime.mp3");
+    expect(ALERT_SOUND_FILES.mention).toBe("/sounds/mention.mp3");
     expect(ALERT_SOUND_FILES.alert).toBe("/sounds/alert.mp3");
   });
 
@@ -39,7 +40,7 @@ describe("ALERT_SOUND_FILES — the playable presets", () => {
     // Not mapped to a file, not mapped to `undefined` explicitly: they are simply
     // not keys, which is what makes `alertSoundUrl` return `undefined` for them
     // through the same lookup that rejects a typo.
-    expect(Object.keys(ALERT_SOUND_FILES)).toEqual(["pop", "chime", "alert"]);
+    expect(Object.keys(ALERT_SOUND_FILES)).toEqual(["pop", "chime", "mention", "alert"]);
     expect(ALERT_SOUND_FILES).not.toHaveProperty("system");
     expect(ALERT_SOUND_FILES).not.toHaveProperty("none");
   });

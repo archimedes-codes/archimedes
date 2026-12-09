@@ -45,6 +45,8 @@ import {
 } from "../hooks/useMentionCatalogs";
 import { useMentionPicker, type MentionPickerState } from "../hooks/useMentionPicker";
 import { useAutoGrowComposer } from "../hooks/useAutoGrowComposer";
+import { useScopedDraft } from "../store/drafts";
+import { sentPromptsOf } from "../hooks/usePromptHistory";
 import { useWindowDropBackstop } from "../hooks/useWindowDropBackstop";
 import {
   getAttentionFocusRequest,
@@ -243,7 +245,10 @@ export default function ChatStream() {
   // crashing React when one appears. `null` → `[]` (no session, no transcript).
   const childGates = useChildGates(activeSessionId);
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useScopedDraft(
+    activeSessionId ? `session:${activeSessionId}` : null,
+  );
+  const promptHistory = useMemo(() => sentPromptsOf(messages), [messages]);
   const [error, setError] = useState<string | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -992,6 +997,8 @@ export default function ChatStream() {
         compacting={compacting}
         spinnerStyle={spinnerStyle}
         quip={quip}
+        promptHistory={promptHistory}
+        historyScopeKey={activeSessionId}
       />
       {/* Interactive modals (rendered at the `ChatStream` root — `fixed`
           overlays, NOT inside the scroll region). */}

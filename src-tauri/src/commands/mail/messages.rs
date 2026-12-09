@@ -7,8 +7,8 @@ use tauri::State;
 use crate::mail::error::MailError;
 use crate::mail::service::DownloadedAttachment;
 use crate::mail::types::{
-    DraftInput, MailMutation, MailThreadDetail, MailThreadSummary, Mailbox, OutboxEntry,
-    SavedDraft, SmartCategory,
+    DraftAttachment, DraftInput, MailMutation, MailThreadDetail, MailThreadSummary, Mailbox,
+    OutboxEntry, SavedDraft, SmartCategory,
 };
 use crate::mail::MailService;
 
@@ -154,6 +154,18 @@ pub(crate) async fn mail_download_attachment_inner(
     name: &str,
 ) -> Result<DownloadedAttachment, MailError> {
     service.download_attachment(account_id, blob_id, name).await
+}
+
+pub(crate) async fn mail_upload_attachment_inner(
+    service: &MailService,
+    account_id: &str,
+    name: &str,
+    mime_type: &str,
+    bytes: Vec<u8>,
+) -> Result<DraftAttachment, MailError> {
+    service
+        .upload_attachment(account_id, name, mime_type, bytes)
+        .await
 }
 
 #[tauri::command]
@@ -336,4 +348,15 @@ pub async fn mail_download_attachment(
     name: String,
 ) -> Result<DownloadedAttachment, MailError> {
     mail_download_attachment_inner(service.inner(), &account_id, &blob_id, &name).await
+}
+
+#[tauri::command]
+pub async fn mail_upload_attachment(
+    service: State<'_, Arc<MailService>>,
+    account_id: String,
+    name: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+) -> Result<DraftAttachment, MailError> {
+    mail_upload_attachment_inner(service.inner(), &account_id, &name, &mime_type, bytes).await
 }

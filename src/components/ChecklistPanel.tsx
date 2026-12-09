@@ -1,6 +1,13 @@
-import { Check } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+} from "lucide-react";
 import { Progress } from "./ui/progress";
 import { MutedCaption } from "./MutedCaption";
+import { Button } from "./ui/button";
 import { useInteractive, type ChecklistItem } from "../store/interactive";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useChecklists, type Checklist } from "../hooks/useChecklists";
@@ -247,7 +254,15 @@ function TodoItems({
  * because the counts are the progress cue for the board as a whole (each ROW
  * carries its own state word — see `TodoIndicator`).
  */
-function ChildBoard({ board, full }: { board: Checklist; full: boolean }) {
+function ChildBoard({
+  board,
+  full,
+  onToggle,
+}: {
+  board: Checklist;
+  full: boolean;
+  onToggle: () => void;
+}) {
   const current = currentTodo(board.items);
   // REDUCED means exactly one row; the `undefined` guard is the same
   // load-bearing one the parent's rows carry (a board the derivation kept always
@@ -258,51 +273,65 @@ function ChildBoard({ board, full }: { board: Checklist; full: boolean }) {
     <div
       data-testid="todo-board-child"
       data-child={board.childSessionId}
-      /* The MOUSE target: the whole block (see the component doc). No `role`, no
-         `tabIndex` — it must stay a non-control container so the rows and the
-         header inside it remain exposed.
-
-         GUARDED, because "any click inside the block" is wider than "the user
-         meant to activate it": finishing a select-drag over a row releases the
-         pointer INSIDE the block, and that used to throw the child's sheet on
-         top of the text the user had just selected. See `endsSelection` for the
-         predicate and why BOTH handlers read it. */
       onClick={() => {
         if (endsSelection()) return;
         useSubagentSelection.getState().select(board.childSessionId);
       }}
       className="min-w-0 cursor-pointer rounded-md border-l border-foreground-subtlest pr-1 pl-2.5 hover:bg-surface-hover"
     >
-      {/* The header IS the control: one obvious target, and nothing it names.
-          Its handler stops propagation so the container's click (the same
-          action) does not also fire, and then reads the SAME guard — the line's
-          own label and count are selectable text, so a drag can end on the
-          control just as it ends on a row. The TASK is deliberately absent — the
-          pane is 240–480px wide and the task text already fills the child's own
-          sheet and the "Delegating" card. */}
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label={`Open ${board.label} transcript`}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (endsSelection()) return;
-          useSubagentSelection.getState().select(board.childSessionId);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
+      <div className="flex w-full items-center gap-1">
+        <div
+          role="button"
+          tabIndex={0}
+          data-testid="todo-board-child-toggle"
+          aria-expanded={full}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (endsSelection()) return;
+            onToggle();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggle();
+            }
+          }}
+          className="flex min-w-0 flex-1 items-center gap-1 rounded-md py-0.5 text-left focus-visible:outline-1"
+        >
+          {full ? (
+            <ChevronDown
+              className="size-3.5 shrink-0 text-foreground-subtlest"
+              aria-hidden="true"
+            />
+          ) : (
+            <ChevronRight
+              className="size-3.5 shrink-0 text-foreground-subtlest"
+              aria-hidden="true"
+            />
+          )}
+          <MutedCaption as="p" className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate">{board.label}</span>
+            <span className="shrink-0">
+              {board.completed}/{board.items.length}
+            </span>
+          </MutedCaption>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={`Open ${board.label} transcript`}
+          title={`Open ${board.label} transcript`}
+          className="shrink-0 text-foreground-subtlest hover:bg-surface-hover hover:text-foreground"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (endsSelection()) return;
             useSubagentSelection.getState().select(board.childSessionId);
-          }
-        }}
-        className="flex w-full items-center gap-1.5 rounded-md text-left focus-visible:outline-1"
-      >
-        <MutedCaption as="p" className="flex items-center gap-1.5">
-          <span className="truncate">{board.label}</span>
-          <span>
-            {board.completed}/{board.items.length}
-          </span>
-        </MutedCaption>
+          }}
+        >
+          <ExternalLink className="size-3" />
+        </Button>
       </div>
       {/* The counts, for assistive tech: inside the control they are swallowed
           by its `aria-label`, so they need this sibling to be readable at all.
@@ -364,6 +393,19 @@ export default function ChecklistPanel({
   // The running children of THIS session that have a board (arrival order,
   // labelled — `useChecklists`).
   const boards = useChecklists(sessionId);
+  // Accordion override: `undefined` follows the automatic rule (main expanded
+  // when alone; single child expanded when 1 child runs; all reduced when 2+
+  // children run). Clicking any header sets an explicit target (`"main"`, a
+  // `childSessionId`, or `null` to collapse all to their current todo).
+  const [expandedOverride, setExpandedOverride] = useState<
+    "main" | string | null | undefined
+  >(undefined);
+
+  // Reset user override when switching sessions.
+  useEffect(() => {
+    setExpandedOverride(undefined);
+  }, [sessionId]);
+
   // The visibility filter (the SAME open-item rule `useBoardOpenCount` applies):
   // the section renders only while SOME list has an OPEN item — a fully-completed
   // list is hidden, at either level.
@@ -379,45 +421,78 @@ export default function ChecklistPanel({
   const completed = mainItems.filter((t) => t.status === "completed").length;
   const current = currentTodo(mainItems);
 
+  const defaultExpanded: "main" | string | null =
+    boards.length === 0
+      ? "main"
+      : boards.length === 1
+        ? boards[0].childSessionId
+        : null;
+
+  const effectiveExpanded: "main" | string | null =
+    expandedOverride === undefined
+      ? defaultExpanded
+      : expandedOverride === "main" || expandedOverride === null
+        ? expandedOverride
+        : boards.some((b) => b.childSessionId === expandedOverride)
+          ? expandedOverride
+          : defaultExpanded;
+
+  const mainExpanded = effectiveExpanded === "main";
+
+  const toggleMain = () => {
+    setExpandedOverride(mainExpanded ? null : "main");
+  };
+
+  const toggleChild = (childId: string) => {
+    setExpandedOverride(effectiveExpanded === childId ? null : childId);
+  };
+
   return (
     <div className="flex flex-col gap-3">
       {mainOpen > 0 && (
         <div>
-          {/* The section header (the ZCode `Goal` row treatment): the
-              label + the open count (N/M — the completed count is part
-              of the fraction; the OPEN count carries the cue). Gated on
-              the PARENT's own open items: with nothing open it has no
-              board to head, and a header counting 0 rows would be a
-              label for empty space. */}
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="todo-board-main-toggle"
+            aria-expanded={mainExpanded}
+            onClick={toggleMain}
+            className="flex w-full cursor-pointer items-center gap-1.5 rounded-md text-left hover:text-foreground focus-visible:outline-1"
+          >
+            {mainExpanded ? (
+              <ChevronDown
+                className="size-3.5 shrink-0 text-foreground-subtlest"
+                aria-hidden="true"
+              />
+            ) : (
+              <ChevronRight
+                className="size-3.5 shrink-0 text-foreground-subtlest"
+                aria-hidden="true"
+              />
+            )}
             <p className="text-ui-base font-medium">Todos</p>
             <MutedCaption>
               {completed}/{mainItems.length}
             </MutedCaption>
-          </div>
+          </button>
           <Progress
             value={(completed / mainItems.length) * 100}
             className="mt-2"
           />
         </div>
       )}
-      {/* The parent's rows: the FULL list while it is the only board, its one
-          Current todo once a child board shares the pane. `current ===
-          undefined` → NO row (see the doc). */}
-      {boards.length === 0 ? (
+      {mainExpanded ? (
         <TodoItems items={mainItems} />
       ) : (
         current !== undefined && <TodoItems items={[current]} />
       )}
-      {/* The child blocks, in board (arrival) order. One board → its FULL list;
-          two or more → each reduced to its Current todo. */}
       {boards.length > 0 && (
         <div className="flex flex-col gap-2">
           {boards.map((board) => (
             <ChildBoard
               key={board.childSessionId}
               board={board}
-              full={boards.length === 1}
+              full={effectiveExpanded === board.childSessionId}
+              onToggle={() => toggleChild(board.childSessionId)}
             />
           ))}
         </div>

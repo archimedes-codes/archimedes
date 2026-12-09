@@ -36,6 +36,8 @@ export interface ChatComposerProps {
   restoreImagesRef?: RefObject<((images: ReadonlyArray<ImageRef>) => void) | null>;
   /** A rewind (Resend / Edit) is in flight for this chat. */
   rewinding?: boolean;
+  promptHistory?: readonly string[];
+  historyScopeKey?: string | null;
 }
 
 export default function ChatComposer({
@@ -47,6 +49,8 @@ export default function ChatComposer({
   textareaRef: externalRef,
   restoreImagesRef,
   rewinding = false,
+  promptHistory,
+  historyScopeKey = null,
 }: ChatComposerProps = {}) {
   const activeSessionId = useChat((s) => s.activeSessionId);
   const workspaceDir = useChat((s) => s.workspaceDir);
@@ -256,6 +260,8 @@ export default function ChatComposer({
       sendAriaLabel="Send message"
       showStop={inTurn}
       onStop={() => void cancelTurn()}
+      promptHistory={promptHistory}
+      historyScopeKey={historyScopeKey}
     />
   );
 }

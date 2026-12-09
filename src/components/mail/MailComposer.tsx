@@ -1,7 +1,32 @@
 import { useEffect, useRef, useState } from "react";
-import { Paperclip, Send, Sparkles, X } from "lucide-react";
-import type { DraftInput, EmailAddress } from "../../lib/tauri";
+import {
+  Bold,
+  Code,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Paperclip,
+  Quote,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  mailUploadAttachment,
+  type DraftAttachment,
+  type DraftInput,
+} from "../../lib/tauri";
+import { describeIpcError } from "../../lib/ipcError";
 import { useMail } from "../../store/mail";
+import { IpcErrorLine } from "../IpcErrorLine";
+import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -13,29 +38,28 @@ import {
   SelectValue,
 } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import {
+  applyMarkdownFormat,
+  formatAddressesForInput,
+  formatAttachmentSize,
+  parseAddressInput,
+  seedAttachmentsFromDraft,
+  type MailFormatKind,
+} from "./mailComposerHelpers";
 
-function formatAddressesForInput(addresses: EmailAddress[]): string {
-  return addresses
-    .map((a) => (a.name?.trim() ? `${a.name.trim()} <${a.email}>` : a.email))
-    .join(", ");
-}
-
-function parseAddressInput(raw: string): EmailAddress[] {
-  return raw
-    .split(/[,;]/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const match = entry.match(/^(.*)<([^>]+)>$/);
-      if (match) {
-        const name = match[1]?.trim() || null;
-        const email = match[2]?.trim() || "";
-        return { name, email };
-      }
-      return { name: null, email: entry };
-    })
-    .filter((addr) => addr.email.length > 0);
-}
+const FORMAT_ACTIONS: {
+  kind: MailFormatKind;
+  label: string;
+  icon: typeof Bold;
+}[] = [
+  { kind: "bold", label: "Bold", icon: Bold },
+  { kind: "italic", label: "Italic", icon: Italic },
+  { kind: "code", label: "Inline code", icon: Code },
+  { kind: "bullet", label: "Bullet list", icon: List },
+  { kind: "numbered", label: "Numbered list", icon: ListOrdered },
+  { kind: "quote", label: "Quote", icon: Quote },
+  { kind: "link", label: "Insert link", icon: Link2 },
+];
 
 export default function MailComposer() {
   const composerDraft = useMail((s) => s.composerDraft);
@@ -60,37 +84,37 @@ export default function MailComposer() {
     composerDraft ? formatAddressesForInput(composerDraft.bcc) : "",
   );
   const [showCcBcc, setShowCcBcc] = useState(
-    Boolean(composerDraft && (composerDraft.cc.length > 0 || composerDraft.bcc.length > 0)),
+    Boolean(
+      composerDraft &&
+        (composerDraft.cc.length > 0 || composerDraft.bcc.length > 0),
+    ),
   );
   const [subject, setSubject] = useState(composerDraft?.subject ?? "");
   const [body, setBody] = useState(composerDraft?.textBody ?? "");
-  const [attachments, setAttachments] = useState<string[]>(
-    composerDraft?.attachmentBlobIds ?? [],
+  const [attachments, setAttachments] = useState<DraftAttachment[]>(
+    composerDraft
+      ? seedAttachmentsFromDraft(
+          composerDraft.attachments,
+          composerDraft.attachmentBlobIds,
+        )
+      : [],
   );
-  // The confirm step for the destructive button. `draftId` is set as soon as
-  // autosave runs, so "Discard" usually means "delete a real message from my
-  // Fastmail Drafts" — irreversible, and not something an unlabelled single click
-  // should do. Reset whenever a different composer is mounted.
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [sending, setSending] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const dirtyRef = useRef(false);
   const syncedKeyRef = useRef<string>("");
-  // The HTML part the composer is still entitled to send, and the exact body text
-  // it describes. See `buildDraftPayload` for why the pair is the whole rule.
   const htmlVouchRef = useRef<{ html: string | null; text: string } | null>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
 
-  // Re-sync local fields when a distinct draft is opened (e.g., new compose or agent draft-ready).
-  //
-  // Deliberately NOT keyed on composerDraft.draftId (nor threadId): the first
-  // autosave of a new draft mints a real JMAP id, and a key that embedded it
-  // would flip `new:` → `M_123` ~1.2s after the first keystroke, firing this
-  // effect and overwriting the To/Subject/body the user is mid-way through
-  // typing. `composerSeed` is bumped only where a genuinely different draft is
-  // installed — openComposer (new compose, reply, and wave 6's editDraft) and
-  // applyDraftReadyEvent — and `draftAgentNotice` stays in the key as the
-  // agent-draft discriminator, so a real draft switch still re-seeds.
   const draftKey = composerDraft
     ? `${composerSeed}:${composerDraft.inReplyTo ?? ""}:${draftAgentNotice ? "agent" : "user"}`
     : "";
@@ -100,8 +124,6 @@ export default function MailComposer() {
     if (syncedKeyRef.current === draftKey) return;
     syncedKeyRef.current = draftKey;
     dirtyRef.current = false;
-    // The installed draft's HTML part is vouched for exactly as long as the body
-    // text it arrived with is the body text on screen.
     htmlVouchRef.current = composerDraft.htmlBody
       ? { html: composerDraft.htmlBody, text: composerDraft.textBody }
       : null;
@@ -112,9 +134,16 @@ export default function MailComposer() {
     setShowCcBcc(composerDraft.cc.length > 0 || composerDraft.bcc.length > 0);
     setSubject(composerDraft.subject);
     setBody(composerDraft.textBody);
-    setAttachments(composerDraft.attachmentBlobIds);
+    setAttachments(
+      seedAttachmentsFromDraft(
+        composerDraft.attachments,
+        composerDraft.attachmentBlobIds,
+      ),
+    );
     setSaveState("idle");
     setConfirmDiscard(false);
+    setUploadError(null);
+    setMinimized(false);
   }, [composerDraft, draftKey, identities]);
 
   const buildDraftPayload = (): DraftInput | null => {
@@ -128,40 +157,12 @@ export default function MailComposer() {
       bcc: parseAddressInput(bccText),
       subject,
       textBody: body,
-      // FIX 4 (thread `PRRT_kwDOUl7Qls6_Xhlb`): the `text/html` part may not
-      // outlive the text it describes.
-      //
-      // `buildDraftPayload` spreads `...current` and overwrites every field the
-      // boxes can edit — but `htmlBody` has no box, so it was NEVER updated. An
-      // edited draft therefore saved the edited plaintext alongside the HTML copy of
-      // the PRE-edit wording, and `jmap/mutate.rs` writes both parts whenever
-      // `html_body` is `Some`. An HTML reader (which is most mail clients) showed
-      // text the sender had deleted: a silent divergence between what the user sent
-      // and what the recipient read, on exactly the path — continuing a draft — that
-      // is most likely to carry an HTML part at all.
-      //
-      // The chosen fix is INVALIDATE, not "stop carrying HTML into an editable
-      // seed", and the reason is which half is the real defect. `htmlBody` is null
-      // for every composer this app opens by itself (Compose, Reply, Forward, and
-      // the agent's draft-ready), so a seed-level change would delete a
-      // round-tripping capability that is sound in principle — the sanitizer runs at
-      // ingest and an untouched HTML part still matches its text — while the
-      // staleness would survive anyway, because `get_draft` returns `htmlBody` too,
-      // so the store copy would still be carrying one. Invalidating at the one place
-      // that knows whether the text moved fixes BOTH sources, and it is the narrower
-      // claim: HTML is dropped precisely when it stops describing the body.
-      //
-      // The comparison is against the text the part arrived with, not against
-      // `current.textBody`, because autosave rewrites the store copy with its own
-      // payload — after the first autosave `current.textBody` IS the edited text and
-      // would vouch for the stale part forever. A subject-only edit leaves the part
-      // alone, which is correct: it still matches.
       htmlBody:
-        htmlVouchRef.current !== null &&
-        htmlVouchRef.current.text === body
+        htmlVouchRef.current !== null && htmlVouchRef.current.text === body
           ? htmlVouchRef.current.html
           : null,
-      attachmentBlobIds: attachments,
+      attachmentBlobIds: attachments.map((a) => a.blobId),
+      attachments,
     };
   };
 
@@ -193,10 +194,9 @@ export default function MailComposer() {
   };
 
   const hasServerDraft = Boolean(composerDraft.draftId);
+  const headerTitle =
+    subject.trim() || (composerDraft.inReplyTo ? "Reply" : "New Message");
 
-  // Two-step for the destructive button. `closeComposer` (the X) is the keep path;
-  // this one deletes a real message from Fastmail, so the first press only arms it
-  // and the copy changes to name what is about to happen.
   const handleDiscard = () => {
     if (hasServerDraft && !confirmDiscard) {
       setConfirmDiscard(true);
@@ -206,6 +206,7 @@ export default function MailComposer() {
   };
 
   const handleSend = async () => {
+    if (sending || uploadingCount > 0) return;
     const payload = buildDraftPayload();
     if (!payload) return;
     const resolvedIdentityId = payload.identityId ?? identities[0]?.id ?? "";
@@ -233,22 +234,157 @@ export default function MailComposer() {
     }
   };
 
+  const uploadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0 || !composerDraft.accountId) return;
+    setUploadError(null);
+    setUploadingCount((n) => n + files.length);
+    const uploaded: DraftAttachment[] = [];
+    const errors: string[] = [];
+
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = Array.from(new Uint8Array(buffer));
+        const result = await mailUploadAttachment(
+          composerDraft.accountId,
+          file.name || "attachment",
+          file.type || "application/octet-stream",
+          bytes,
+        );
+        uploaded.push(result);
+      } catch (err) {
+        errors.push(`${file.name || "File"}: ${describeIpcError(err)}`);
+      } finally {
+        setUploadingCount((n) => Math.max(0, n - 1));
+      }
+    }
+
+    if (uploaded.length > 0) {
+      markDirty();
+      setAttachments((prev) => {
+        const seen = new Set(prev.map((a) => a.blobId));
+        return [...prev, ...uploaded.filter((u) => !seen.has(u.blobId))];
+      });
+    }
+    if (errors.length > 0) {
+      setUploadError(errors.join(" · "));
+    }
+  };
+
   const removeAttachment = (blobId: string) => {
     markDirty();
-    setAttachments((prev) => prev.filter((id) => id !== blobId));
+    setAttachments((prev) => prev.filter((a) => a.blobId !== blobId));
   };
+
+  const applyFormat = (kind: MailFormatKind) => {
+    const el = bodyRef.current;
+    const start = el?.selectionStart ?? body.length;
+    const end = el?.selectionEnd ?? body.length;
+    const { nextText, nextStart, nextEnd } = applyMarkdownFormat(
+      body,
+      start,
+      end,
+      kind,
+    );
+    markDirty();
+    setBody(nextText);
+    requestAnimationFrame(() => {
+      const target = bodyRef.current;
+      if (!target) return;
+      target.focus();
+      target.setSelectionRange(nextStart, nextEnd);
+    });
+  };
+
+  if (minimized) {
+    return (
+      <section
+        data-testid="mail-composer"
+        data-minimized="true"
+        aria-label="Email composer"
+        className="fixed bottom-4 right-20 z-30 flex w-80 items-center justify-between gap-2 rounded-xl border border-border bg-chat px-3.5 py-2.5 shadow-xl"
+      >
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <span className="truncate text-ui-sm font-semibold text-foreground">
+            {headerTitle}
+          </span>
+          {attachments.length > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 text-ui-xs text-foreground-subtle">
+              <Paperclip className="size-3" />
+              {attachments.length}
+            </span>
+          ) : null}
+        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Restore composer"
+            title="Restore"
+            onClick={() => setMinimized(false)}
+          >
+            <Maximize2 className="size-3" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Close composer"
+            title="Close (keep draft)"
+            onClick={closeComposer}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
       data-testid="mail-composer"
       aria-label="Email composer"
-      className="m-1 mt-0 flex shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-sm"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types.includes("Files")) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types.includes("Files")) return;
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types.includes("Files")) return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDraggingFiles(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDraggingFiles(false);
+        void uploadFiles(e.dataTransfer.files);
+      }}
+      className={cn(
+        "fixed z-30 flex flex-col overflow-hidden rounded-2xl border border-border bg-chat shadow-2xl",
+        expanded && "inset-6 z-40",
+        !expanded &&
+          "bottom-4 right-20 h-[clamp(540px,76vh,calc(100vh-5rem))] w-[clamp(560px,50vw,calc(100vw-6rem))]",
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-ui-sm font-semibold text-foreground">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <span className="min-w-0 truncate text-ui-sm font-semibold text-foreground">
           {composerDraft.inReplyTo ? "Reply" : "New Message"}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {saveState === "saving" ? (
             <MutedCaption>Saving draft…</MutedCaption>
           ) : saveState === "saved" ? (
@@ -258,25 +394,50 @@ export default function MailComposer() {
             type="button"
             variant="ghost"
             size="icon-xs"
+            aria-label="Minimize composer"
+            title="Minimize"
+            onClick={() => setMinimized(true)}
+          >
+            <Minus className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={expanded ? "Restore composer size" : "Expand composer"}
+            title={expanded ? "Restore size" : "Expand"}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? (
+              <Minimize2 className="size-3.5" />
+            ) : (
+              <Maximize2 className="size-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
             aria-label="Close composer"
+            title="Close (keep draft)"
             onClick={closeComposer}
           >
             <X className="size-3.5" />
           </Button>
         </div>
-      </div>
+      </header>
 
       {draftAgentNotice ? (
         <div
           data-testid="mail-composer-agent-notice"
-          className="flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-ui-sm text-foreground"
+          className="mx-4 mt-2.5 flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-ui-sm text-foreground"
         >
           <Sparkles className="size-3.5 shrink-0 text-brand" />
           <span>Draft prepared by agent — review before sending.</span>
         </div>
       ) : null}
 
-      <div className="grid grid-cols-[56px_1fr] items-center gap-x-2 gap-y-1.5">
+      <div className="grid shrink-0 grid-cols-[56px_1fr] items-center gap-x-2 gap-y-1.5 border-b border-border/70 px-4 py-2.5">
         {identities.length > 0 ? (
           <>
             <label
@@ -387,70 +548,157 @@ export default function MailComposer() {
         />
       </div>
 
-      <Textarea
-        id="mail-composer-body"
-        aria-label="Message"
-        rows={5}
-        placeholder="Write your message…"
-        value={body}
-        onChange={(e) => {
-          markDirty();
-          setBody(e.target.value);
-        }}
-        className="min-h-24 resize-y"
-      />
+      <div className="relative flex min-h-0 flex-1 flex-col px-4 py-3">
+        <Textarea
+          ref={bodyRef}
+          id="mail-composer-body"
+          aria-label="Message"
+          placeholder="Write your message…"
+          value={body}
+          onChange={(e) => {
+            markDirty();
+            setBody(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          className="h-full min-h-40 flex-1 resize-none border-0 bg-transparent p-0 shadow-none focus-visible:ring-0"
+        />
 
-      {attachments.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
-          {attachments.map((blobId) => (
+        {draggingFiles ? (
+          <div
+            data-testid="mail-composer-dropzone"
+            className="pointer-events-none absolute inset-2 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary bg-chat/90 text-ui-sm font-medium text-foreground backdrop-blur-xs"
+          >
+            <Upload className="size-5 text-primary" />
+            <span>Drop files to attach</span>
+          </div>
+        ) : null}
+      </div>
+
+      {uploadError ? (
+        <div className="shrink-0 px-4 pb-2">
+          <IpcErrorLine error={uploadError} />
+        </div>
+      ) : null}
+
+      {attachments.length > 0 || uploadingCount > 0 ? (
+        <div
+          data-testid="mail-composer-attachments"
+          className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-border/60 px-4 py-2"
+        >
+          {attachments.map((att) => (
             <span
-              key={blobId}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+              key={att.blobId}
+              className="inline-flex max-w-64 items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1 text-ui-xs text-foreground"
             >
-              <Paperclip className="size-3 shrink-0" />
-              <span>{blobId}</span>
+              <Paperclip className="size-3 shrink-0 text-foreground-subtle" />
+              <span className="truncate">{att.name}</span>
+              {att.size > 0 ? (
+                <span className="shrink-0 text-foreground-subtlest">
+                  {formatAttachmentSize(att.size)}
+                </span>
+              ) : null}
               <button
                 type="button"
-                aria-label={`Remove attachment ${blobId}`}
-                onClick={() => removeAttachment(blobId)}
-                className="text-foreground-subtle hover:text-foreground"
+                aria-label={`Remove attachment ${att.name}`}
+                onClick={() => removeAttachment(att.blobId)}
+                className="shrink-0 text-foreground-subtle hover:text-foreground"
               >
                 <X className="size-3" />
               </button>
             </span>
           ))}
+          {uploadingCount > 0 ? (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-surface/60 px-2 py-1 text-ui-xs text-foreground-subtle">
+              <Loader2 className="size-3 animate-spin" />
+              <span>
+                Uploading {uploadingCount}{" "}
+                {uploadingCount === 1 ? "file…" : "files…"}
+              </span>
+            </span>
+          ) : null}
         </div>
       ) : null}
 
-      <div className="flex items-center justify-end gap-2">
-        {/* Discard DELETES (the draft is on the server once autosave has run);
-            the X above only closes and keeps it. The label says which, and with a
-            saved draft behind it the first press asks before destroying. */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="mail-composer-discard"
-          onClick={handleDiscard}
-        >
-          {confirmDiscard
-            ? "Delete draft?"
-            : hasServerDraft
-              ? "Discard draft"
-              : "Discard"}
-        </Button>
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          disabled={sending}
-          onClick={() => void handleSend()}
-          className="bg-primary text-primary-foreground"
-        >
-          <Send className="size-3.5" />
-          Send
-        </Button>
-      </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        data-testid="mail-composer-file-input"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            void uploadFiles(e.target.files);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-2">
+        <div className="flex items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Attach files"
+            title="Attach files"
+            disabled={!composerDraft.accountId}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Paperclip className="size-3.5" />
+          </Button>
+          <span
+            aria-hidden="true"
+            className="mx-1 h-4 w-px bg-border"
+          />
+          {FORMAT_ACTIONS.map(({ kind, label, icon: Icon }) => (
+            <Button
+              key={kind}
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={label}
+              title={label}
+              onClick={() => applyFormat(kind)}
+            >
+              <Icon className="size-3.5" />
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="mail-composer-discard"
+            onClick={handleDiscard}
+          >
+            <Trash2 className="size-3.5" />
+            {confirmDiscard
+              ? "Delete draft?"
+              : hasServerDraft
+                ? "Discard draft"
+                : "Discard"}
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={sending || uploadingCount > 0}
+            onClick={() => void handleSend()}
+            title="Send (⌘Enter)"
+            className="bg-primary text-primary-foreground"
+          >
+            <Send className="size-3.5" />
+            Send
+          </Button>
+        </div>
+      </footer>
     </section>
   );
 }

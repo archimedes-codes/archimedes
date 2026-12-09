@@ -186,6 +186,17 @@ pub struct MailThreadDetail {
     pub messages: Vec<MailMessage>,
 }
 
+/// Attachment metadata carried on a composer draft (uploaded via `mail_upload_attachment`
+/// or loaded back from an existing server draft).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftAttachment {
+    pub blob_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
 /// Input payload for creating or updating a server draft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +214,8 @@ pub struct DraftInput {
     pub text_body: String,
     pub html_body: Option<String>,
     pub attachment_blob_ids: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<DraftAttachment>,
 }
 
 /// State of a crash-safe SQLite Outbox entry (Undo Send / submission queue).

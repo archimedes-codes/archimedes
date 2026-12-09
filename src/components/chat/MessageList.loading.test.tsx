@@ -269,16 +269,122 @@ describe("MessageList — session loading & scroll stability", () => {
     });
     expect(onStartReached).not.toHaveBeenCalled();
 
-    // After cooldown, scrollTop is 1200 (>= 800), so no spurious fetch fires.
+    // After cooldown, scrollTop is 1200 (>= 120), so no spurious fetch fires.
     act(() => {
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(650);
     });
     expect(onStartReached).not.toHaveBeenCalled();
 
     // Once user actually scrolls near the top after cooldown, startReached fires.
+    Object.defineProperty(scroller, "scrollTop", {
+      value: 40,
+      configurable: true,
+    });
     act(() => {
       capturedVirtuosoProps.startReached();
     });
     expect(onStartReached).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores spurious mount-time startReached with hasMore=true before initial bottom landing", () => {
+    const onStartReached = vi.fn();
+    const { container } = render(
+      <MessageList
+        {...makeProps({
+          units: [textUnit("older"), textUnit("latest")],
+          hasMore: true,
+          onStartReached,
+        })}
+      />,
+    );
+    const scroller = container.querySelector(
+      '[data-testid="virtuoso-stand-in"]',
+    ) as HTMLElement;
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo;
+
+    let scrollHeight = 1200;
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 500,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => scrollHeight,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollTop", {
+      value: 0,
+      configurable: true,
+    });
+
+    // Virtuoso fires startReached on mount at scrollTop=0 before landing at bottom.
+    act(() => {
+      capturedVirtuosoProps.startReached();
+    });
+    expect(onStartReached).not.toHaveBeenCalled();
+
+    // Reveal snaps to the bottom and late layout growth stays pinned.
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1200 });
+
+    scrollTo.mockClear();
+    scrollHeight = 1800;
+    act(() => {
+      capturedVirtuosoProps.atBottomStateChange(false);
+      vi.advanceTimersByTime(20);
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1800 });
+  });
+
+  it("does not falsely unlock when Virtuoso adjusts scrollTop downward right after a height change", () => {
+    const { container } = render(
+      <MessageList {...makeProps({ units: [textUnit("a"), textUnit("b")], hasMore: true })} />,
+    );
+    const scroller = container.querySelector(
+      '[data-testid="virtuoso-stand-in"]',
+    ) as HTMLElement;
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo;
+
+    let scrollHeight = 2000;
+    let scrollTop = 1500;
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 500,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => scrollHeight,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTop,
+      configurable: true,
+    });
+
+    // Initial landing at bottom (distance = 0).
+    act(() => {
+      fireEvent.scroll(scroller);
+      capturedVirtuosoProps.totalListHeightChanged(2000);
+    });
+
+    // Frame N: Virtuoso measures items and height grows.
+    scrollHeight = 2600;
+    act(() => {
+      capturedVirtuosoProps.totalListHeightChanged(2600);
+    });
+
+    // Frame N+1 (16ms later): Virtuoso adjusts scrollTop downward with same scrollHeight.
+    scrollTop = 1200;
+    act(() => {
+      vi.advanceTimersByTime(16);
+      fireEvent.scroll(scroller);
+      vi.advanceTimersByTime(20);
+    });
+
+    // Must NOT unlock (no Scroll to bottom button) and must snap back to bottom.
+    expect(screen.queryByRole("button", { name: /scroll to bottom/i })).toBeNull();
+    expect(scrollTo).toHaveBeenCalledWith({ top: 2600 });
   });
 });

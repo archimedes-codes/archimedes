@@ -289,6 +289,7 @@ async fn messages_inner_commands_cover_read_search_mutate_draft_outbox_and_attac
             text_body: "Ship it!".into(),
             html_body: None,
             attachment_blob_ids: vec![],
+            attachments: vec![],
         },
     )
     .await
@@ -483,6 +484,9 @@ async fn get_draft_inner_returns_the_full_saved_draft_for_repair() {
         vec!["blob_att_1".to_string()],
         "an attachment reference lost here is an attachment the resend does not have"
     );
+    assert_eq!(draft.attachments.len(), 1);
+    assert_eq!(draft.attachments[0].blob_id, "blob_att_1");
+    assert_eq!(draft.attachments[0].name, "notes.pdf");
     assert_eq!(
         draft.in_reply_to.as_deref(),
         Some("<orig@example.com>"),
@@ -524,4 +528,22 @@ async fn get_draft_inner_refuses_an_unknown_id_and_a_non_draft() {
         mail_get_draft_inner(&svc, "acc_1", "draft_inbox").await,
         Err(MailError::InvalidInput(_))
     ));
+}
+
+#[tokio::test]
+async fn upload_attachment_inner_uploads_blob_and_returns_metadata() {
+    let (_dir, svc, _provider) = seeded_service().await;
+    let uploaded = crate::commands::mail::messages::mail_upload_attachment_inner(
+        &svc,
+        "acc_1",
+        "notes.txt",
+        "text/plain",
+        b"hello attachment".to_vec(),
+    )
+    .await
+    .unwrap();
+    assert!(!uploaded.blob_id.is_empty());
+    assert_eq!(uploaded.name, "notes.txt");
+    assert_eq!(uploaded.mime_type, "text/plain");
+    assert_eq!(uploaded.size, 16);
 }

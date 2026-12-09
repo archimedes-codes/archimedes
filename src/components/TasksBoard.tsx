@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { BotIcon, PlusIcon, Settings2Icon, XIcon } from "lucide-react";
+import { PlusIcon, Settings2Icon, XIcon } from "lucide-react";
 import NewTaskDialog from "./NewTaskDialog";
 import type { TaskCardProps } from "./TaskCard";
 import TaskDetailDialog from "./TaskDetailDialog";
 import { TaskColumn } from "./tasks/TaskColumn";
+import { FloatingAssistantFab } from "./FloatingAssistantShell";
 import TaskAssistantSidecar from "./tasks/TaskAssistantSidecar";
 import { EmptyListLine } from "./EmptyListLine";
 import { IpcErrorLine } from "./IpcErrorLine";
@@ -168,6 +169,12 @@ export default function TasksBoard({
   const dismissBoostNote = useTasks((s) => s.dismissBoostNote);
   const sidecarOpen = useTaskAssistant((s) => s.sidecarOpen);
   const toggleSidecar = useTaskAssistant((s) => s.toggleSidecar);
+  const taskAssistantSessionId = useTaskAssistant((s) =>
+    activeSpacePath ? (s.activeSessionBySpace[activeSpacePath] ?? null) : null,
+  );
+  const taskAssistantWorking = useSessions((s) =>
+    taskAssistantSessionId ? Boolean(s.inTurn[taskAssistantSessionId]) : false,
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -557,19 +564,6 @@ export default function TasksBoard({
           <Settings2Icon className="size-3.5" />
           <span>Configure</span>
         </Button>
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          aria-label="Task Assistant"
-          aria-pressed={sidecarOpen}
-          className="h-7 shrink-0 gap-1.5 px-2.5"
-          disabled={activeSpacePath === null}
-          onClick={toggleSidecar}
-        >
-          <BotIcon className="size-3.5" />
-          <span>Assistant</span>
-        </Button>
       </header>
 
       {/* The two things a board render needs that are NOT board rows, and they are NOT
@@ -778,7 +772,18 @@ export default function TasksBoard({
         />
       )}
     </section>
-    {sidecarOpen && <TaskAssistantSidecar spacePath={activeSpacePath} />}
+    {sidecarOpen ? (
+      <TaskAssistantSidecar spacePath={activeSpacePath} />
+    ) : (
+      <FloatingAssistantFab
+        testId="task-assistant-fab"
+        label="Open Task Assistant"
+        title="Task Assistant (⌘J)"
+        disabled={activeSpacePath === null}
+        working={taskAssistantWorking}
+        onClick={toggleSidecar}
+      />
+    )}
     </>
   );
 }

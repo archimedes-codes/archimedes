@@ -561,7 +561,7 @@ describe("SessionListRow — the Task badge slot (D5/D6/D7)", () => {
     );
     // The badge lives INSIDE the title span, so the title span is its parent and
     // the title span is still a direct child of the row.
-    const badge = row.querySelector("span[title]")!;
+    const badge = row.children[1].querySelector("span[title]")!;
     expect(badge.parentElement).toBe(row.children[1]);
     expect(row.children[1].parentElement).toBe(row);
   });

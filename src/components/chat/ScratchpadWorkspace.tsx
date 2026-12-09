@@ -19,6 +19,8 @@ import { dirPartOfOutsideQuery, isOutsideSpaceQuery } from "../../lib/skills";
 import { compactSession, getBoard } from "../../lib/tauri";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import { sentPromptsOf } from "../../hooks/usePromptHistory";
+import { useScopedDraft } from "../../store/drafts";
 import { useChatAttachments } from "../../hooks/useChatAttachments";
 import { useChildGates } from "../../hooks/useChildGates";
 import {
@@ -189,7 +191,10 @@ export default function ScratchpadWorkspace({
     prompts.length > 0 ||
     interactiveRequests.some((r) => isInteractivePause(r.method));
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useScopedDraft(
+    activeSpacePath ? `scratchpad:${activeSpacePath}` : null,
+  );
+  const promptHistory = useMemo(() => sentPromptsOf(messages), [messages]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const draftRef = useRef(draft);
@@ -448,20 +453,60 @@ export default function ScratchpadWorkspace({
               offText=""
             />
           )}
+          {activeSpacePath && (
+            <div
+              data-testid="scratchpad-floating-bar"
+              className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center"
+            >
+              <div className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-xl border border-border/60 bg-chat/70 px-3 py-1.5 backdrop-blur-md">
+                <p className="min-w-0 truncate text-ui-sm text-foreground-subtle">
+                  Nothing here is saved to your session list unless you click Save Session.
+                </p>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="h-7 gap-1.5 rounded-lg px-2.5"
+                    disabled={!canPromote}
+                    onClick={() => void handlePromote()}
+                    data-testid="scratchpad-promote"
+                  >
+                    <BookmarkPlusIcon className="size-3.5" />
+                    Save Session
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 rounded-lg text-foreground-subtle hover:bg-surface-hover hover:text-destructive"
+                    disabled={!canClear}
+                    onClick={handleClear}
+                    data-testid="scratchpad-clear"
+                    aria-label="Clear scratchpad"
+                    title="Clear scratchpad"
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
           {!activeSpacePath ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
               <p className="text-ui-base text-foreground-subtle">
                 Select a Space to open its Scratchpad.
               </p>
             </div>
-          ) : sessionId === null ? (
+          ) : sessionId === null ||
+            (messages.length === 0 &&
+              !isLoadingHistory &&
+              !hasPendingRequest &&
+              !workingOrInTurn) ? (
             <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
               <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
                 <p className="text-ui-base text-foreground-subtle">
                   Chat inside this Space — explore, ask questions, or prototype freely.
-                </p>
-                <p className="mt-1 text-ui-sm text-foreground-subtlest">
-                  Nothing here is saved to your session list unless you click Save Session.
                 </p>
                 <IpcErrorLine error={error ?? attachmentError} className="mt-2" />
               </div>
@@ -527,6 +572,8 @@ export default function ScratchpadWorkspace({
           ariaLabel="Scratchpad message"
           showStop={showWorking}
           onStop={() => activeSpacePath && void cancelTurn(activeSpacePath)}
+          promptHistory={promptHistory}
+          historyScopeKey={activeSpacePath}
         />
       </div>
       <SidePane
@@ -535,35 +582,6 @@ export default function ScratchpadWorkspace({
         messagesOverride={messages}
         configOptionsOverride={scratchpadSession?.configOptions ?? null}
         onSetConfigOption={activeSpacePath ? handleSetConfigOption : undefined}
-        headerActions={
-          <div className="flex w-full flex-col gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-full justify-start"
-              disabled={!canPromote}
-              onClick={() => void handlePromote()}
-              data-testid="scratchpad-promote"
-            >
-              <BookmarkPlusIcon className="size-3.5" />
-              Save Session
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="w-full justify-start"
-              disabled={!canClear}
-              onClick={handleClear}
-              data-testid="scratchpad-clear"
-              aria-label="Clear scratchpad"
-            >
-              <Trash2Icon className="size-3.5" />
-              Clear
-            </Button>
-          </div>
-        }
       />
     </SpaceCwdProvider>
   );

@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { SessionInfo, TaskRow } from "../types";
 import type {
   DownloadedAttachment,
+  DraftAttachment,
   DraftInput,
   MailAccount,
   MailIdentity,
@@ -203,6 +204,20 @@ export async function mailDownloadAttachment(
     accountId,
     blobId,
     name,
+  });
+}
+
+export async function mailUploadAttachment(
+  accountId: string,
+  name: string,
+  mimeType: string,
+  bytes: number[],
+): Promise<DraftAttachment> {
+  return invoke<DraftAttachment>("mail_upload_attachment", {
+    accountId,
+    name,
+    mimeType,
+    bytes,
   });
 }
 

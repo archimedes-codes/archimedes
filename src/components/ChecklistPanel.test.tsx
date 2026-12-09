@@ -405,7 +405,8 @@ describe("ChecklistPanel", () => {
     expect(second.querySelector("p span")!.textContent).toBe("researcher 2");
     // And the CONTROL's accessible name carries the same disambiguation — a
     // screen reader tabbing the two targets hears two different buttons.
-    expect(screen.getAllByRole("button")).toHaveLength(2);
+    // Each child board has a toggle button and an open-transcript button.
+    expect(screen.getAllByRole("button")).toHaveLength(4);
     const firstControl = screen.getByRole("button", {
       name: "Open researcher transcript",
     });
@@ -531,9 +532,9 @@ describe("ChecklistPanel", () => {
     const control = screen.getByRole("button", {
       name: "Open reviewer transcript",
     });
-    // The control is INSIDE the block and holds only the header line…
+    // The open-transcript control is INSIDE the block and separate from the checklist rows.
     expect(block.contains(control)).toBe(true);
-    expect(control.tagName).toBe("DIV");
+    expect(control.tagName).toBe("BUTTON");
     expect(control.tabIndex).toBe(0);
     // …so NO row of the checklist sits inside it. THE STRUCTURAL CHECKS BELOW
     // (`control.contains(row) === false`, `row.closest('[role="button"]') ===
@@ -594,17 +595,11 @@ describe("ChecklistPanel", () => {
     const control = screen.getByRole("button", {
       name: "Open reviewer transcript",
     });
-    expect(control.getAttribute("role")).toBe("button");
+    expect(control.tagName).toBe("BUTTON");
     expect(control.tabIndex).toBe(0);
     // The click-through routes on the CHILD id (never the name) and opens
     // `SubagentDetailHost`.
     fireEvent.click(control);
-    expect(useSubagentSelection.getState().selectedSessionId).toBe("sub1");
-    useSubagentSelection.getState().select(null);
-    fireEvent.keyDown(control, { key: "Enter" });
-    expect(useSubagentSelection.getState().selectedSessionId).toBe("sub1");
-    useSubagentSelection.getState().select(null);
-    fireEvent.keyDown(control, { key: " " });
     expect(useSubagentSelection.getState().selectedSessionId).toBe("sub1");
   });
 
@@ -644,7 +639,7 @@ describe("ChecklistPanel", () => {
     const control = screen.getByRole("button", {
       name: "Open reviewer transcript",
     });
-    expect(control.getAttribute("role")).toBe("button");
+    expect(control.tagName).toBe("BUTTON");
     expect(control.tabIndex).toBe(0);
   });
 
@@ -727,12 +722,6 @@ describe("ChecklistPanel", () => {
       // A row activates the container alone — also exactly one write.
       fireEvent.click(block.querySelector("li")!);
       expect(calls).toEqual(["sub1", "sub1"]);
-      // Keyboard activation still routes, and still writes once (the header's
-      // own handler — Enter does not synthesize a click in jsdom, so the
-      // container is not involved).
-      calls.length = 0;
-      fireEvent.keyDown(control, { key: "Enter" });
-      expect(calls).toEqual(["sub1"]);
     } finally {
       useSubagentSelection.setState({ select: real });
     }
@@ -867,5 +856,43 @@ describe("ChecklistPanel", () => {
     expect(row!.className).toContain("min-h-8");
     expect(row!.className).toContain("items-start");
     expect(row!.classList.contains("h-8")).toBe(false);
+  });
+
+  it("accordion-toggles between main and subagent todos when headers are clicked", () => {
+    useInteractive.getState().applyTodoUpdate("main1", {
+      source: "main",
+      todos: [
+        { content: "main one", status: "in_progress" },
+        { content: "main two", status: "pending" },
+      ],
+    });
+    seedChild("sub1", "reviewer", [
+      { content: "child one", status: "in_progress" },
+      { content: "child two", status: "pending" },
+    ]);
+
+    render(<ChecklistPanel sessionId="main1" />);
+
+    // Default with 1 running child: main collapsed (1 row), child expanded (2 rows).
+    expect(screen.getByText("main one")).toBeTruthy();
+    expect(screen.queryByText("main two")).toBeNull();
+    expect(screen.getByText("child one")).toBeTruthy();
+    expect(screen.getByText("child two")).toBeTruthy();
+
+    // Clicking the main header expands main AND collapses the subagent.
+    fireEvent.click(screen.getByTestId("todo-board-main-toggle"));
+    expect(screen.getByText("main one")).toBeTruthy();
+    expect(screen.getByText("main two")).toBeTruthy();
+    expect(screen.getByText("child one")).toBeTruthy();
+    expect(screen.queryByText("child two")).toBeNull();
+
+    // Clicking the subagent header expands the subagent AND collapses main.
+    fireEvent.click(screen.getByTestId("todo-board-child-toggle"));
+    expect(screen.getByText("main one")).toBeTruthy();
+    expect(screen.queryByText("main two")).toBeNull();
+    expect(screen.getByText("child one")).toBeTruthy();
+    expect(screen.getByText("child two")).toBeTruthy();
+    // Toggling the header did NOT open the transcript sheet.
+    expect(useSubagentSelection.getState().selectedSessionId).toBeNull();
   });
 });

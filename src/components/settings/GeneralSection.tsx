@@ -50,6 +50,7 @@ const ALERT_SOUNDS: { value: string; label: string }[] = [
   { value: "none", label: "None" },
   { value: "pop", label: "Message pop" },
   { value: "chime", label: "Chime" },
+  { value: "mention", label: "Mention" },
   { value: "alert", label: "Alert" },
 ];
 

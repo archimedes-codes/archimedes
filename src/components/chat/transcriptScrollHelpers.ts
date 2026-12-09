@@ -1,6 +1,23 @@
+import type { RenderUnit } from "../../lib/toolGroups";
+
 /**
  * Pure DOM scroll-container predicates and helpers for `MessageList`.
  */
+
+export function tailSignatureOf(lastUnit: RenderUnit | undefined): string {
+  if (!lastUnit) return "";
+  if (lastUnit.kind === "changes-group" || lastUnit.kind === "tool-group") {
+    return `${lastUnit.kind}:${lastUnit.messages.length}`;
+  }
+  const m = lastUnit.message;
+  if (m.kind === "agent-text" || m.kind === "agent-thought") {
+    return `${m.kind}:${m.text.length}`;
+  }
+  if (m.kind === "tool-call") {
+    return `tool:${m.id}:${m.status}`;
+  }
+  return m.kind;
+}
 
 export function scrollElementToBottom(scroller: HTMLElement | null): void {
   if (!scroller || scroller.clientHeight <= 0) return;
@@ -73,6 +90,26 @@ export function isInsideNestedScrollable(
     curr = curr.parentElement;
   }
   return false;
+}
+
+export function nowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+export function isPreLandingStartReached(
+  el: HTMLElement | null,
+  hasLanded: boolean,
+  isBottomLocked: boolean,
+  userDetached: boolean,
+): boolean {
+  return Boolean(
+    el &&
+      el.clientHeight > 0 &&
+      el.scrollHeight > el.clientHeight &&
+      !hasLanded &&
+      isBottomLocked &&
+      !userDetached,
+  );
 }
 
 /**

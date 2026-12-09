@@ -189,6 +189,7 @@ export function SessionListRow({
           so it works over `bg-frame` / `bg-selected` / `bg-surface-hover` alike), and
           the text overflows UNDER the fade rather than being ellipsized. */}
       <span
+        title={title}
         className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-base text-foreground"
         style={{
           maskImage:

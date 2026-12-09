@@ -59,7 +59,9 @@ describe("MailSessionSidecar", () => {
 
     const island = screen.getByTestId("mail-session-sidecar");
     expect(island.className).toContain("bg-chat");
-    expect(island.style.width).toBe("400px");
+    expect(island.className).toContain("fixed");
+    expect(island.className).toContain("bottom-4");
+    expect(island.className).toContain("right-4");
     expect(screen.getByText("Mail Assistant")).toBeTruthy();
     expect(loadMailSessions).toHaveBeenCalledTimes(1);
 
@@ -73,8 +75,8 @@ describe("MailSessionSidecar", () => {
     fireEvent.click(screen.getByRole("button", { name: /New Session/i }));
     expect(startMailSession).toHaveBeenCalledWith("acc_1", "t1");
 
-    // Close sidecar
-    fireEvent.click(screen.getByRole("button", { name: /Close Mail Assistant/i }));
+    // Minimize floating assistant
+    fireEvent.click(screen.getByRole("button", { name: /Minimize Mail Assistant/i }));
     expect(useAppMode.getState().mailSidecarOpen).toBe(false);
   });
 

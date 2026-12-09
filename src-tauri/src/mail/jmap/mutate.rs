@@ -210,7 +210,18 @@ impl JmapClient {
         if !draft.references.is_empty() {
             email["references"] = json!(draft.references);
         }
-        if !draft.attachment_blob_ids.is_empty() {
+        if !draft.attachments.is_empty() {
+            email["attachments"] = json!(draft
+                .attachments
+                .iter()
+                .map(|a| json!({
+                    "blobId": a.blob_id,
+                    "type": if a.mime_type.trim().is_empty() { "application/octet-stream" } else { a.mime_type.as_str() },
+                    "disposition": "attachment",
+                    "name": if a.name.trim().is_empty() { "attachment" } else { a.name.as_str() },
+                }))
+                .collect::<Vec<_>>());
+        } else if !draft.attachment_blob_ids.is_empty() {
             email["attachments"] = json!(draft
                 .attachment_blob_ids
                 .iter()

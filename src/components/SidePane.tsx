@@ -7,10 +7,12 @@ import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
 import type { SessionConfigOption } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useSidePane } from "../store/sidePane";
 import ChecklistPanel from "./ChecklistPanel";
 import { cn } from "./lib/utils";
 import SessionConfigBlock from "./SessionConfigBlock";
-import { SessionCostLine } from "./SessionCostLine";
+import { SessionStatsCard } from "./SessionStatsCard";
+import { SidePaneGitSection } from "./SidePaneGitSection";
 import { TaskNumberBadge } from "./TaskNumberBadge";
 
 const WIDTH_KEY = "side-pane-width";
@@ -96,6 +98,7 @@ export default function SidePane({
   onSetConfigOption,
   headerActions,
 }: SidePaneProps = {}) {
+  const open = useSidePane((s) => s.open);
   const [width, setWidthState] = useState(initialWidth);
 
   // Live width state (the drag updates it on every `mousemove`); `widthRef`
@@ -247,6 +250,8 @@ export default function SidePane({
           ? basenameOfPath(activeCwd)
           : null;
 
+  if (!open) return null;
+
   return (
     // The frame is PERMANENT: its width is the dragged value and nothing else.
     // It used to drop to a 40px sliver while collapsed, which is why the
@@ -304,12 +309,15 @@ export default function SidePane({
               {sessionTitle}
             </div>
           )}
-          {/* The session's cumulative USD figure (#87), directly under the title
-              and above the todo board. It renders NOTHING — no element, so no
-              `gap-4` slot either — unless some call this session made reported a
-              cost, which is the ordinary case (absence is per-CALL). The line
-              itself owns the money rules; nothing is decided here. */}
-          <SessionCostLine sessionId={activeSessionId} />
+          {/* Session metrics: Cost (+ token breakdown) and Active time. Renders
+              nothing when neither a cost figure nor active duration exists. */}
+          <SessionStatsCard
+            sessionId={activeSessionId}
+            messages={activeMessages}
+          />
+          {/* Git branch / worktree and working-tree diff summary (`+N -M`,
+              staged, unstaged, untracked). Renders nothing outside a git repo. */}
+          <SidePaneGitSection cwd={activeCwd} sessionId={activeSessionId} />
           {/* The CALLER's own controls (a surface's `Save` / `Clear` pair, say),
               rendered BARE and after the cost line: the pane decides nothing about
               what they are or whether they apply — `undefined` (the default)

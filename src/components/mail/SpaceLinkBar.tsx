@@ -17,7 +17,6 @@ import { useMailAi } from "../../store/mailAi";
 import { useMailLinks } from "../../store/mailLinks";
 import { useSessions } from "../../store/sessions";
 import { cn } from "../lib/utils";
-import { MutedCaption } from "../MutedCaption";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -28,7 +27,94 @@ import {
   SelectValue,
 } from "../ui/select";
 
-export default function SpaceLinkBar() {
+/** Compact inline Space-linking controls (`Link Space` selector + `Check Spaces`),
+ *  mounted on the right of the MailReadingPane toolbar so unlinked threads take
+ *  zero extra header rows. */
+export function SpaceLinkActions() {
+  const activeThread = useMail((s) => s.activeThread);
+  const threadId = activeThread?.summary.id ?? null;
+  const storeLinks = useMailLinks((s) =>
+    threadId ? s.linksByThread[threadId] : undefined,
+  );
+  const linksLoading = useMailLinks((s) => s.loading);
+  const spaces = useSessions((s) => s.spaces);
+
+  if (!activeThread) return null;
+
+  const { summary } = activeThread;
+  const accountId = summary.accountId;
+  const currentThreadId = summary.id;
+  const rawLinks = storeLinks ?? summary.spaceLinks;
+  const visibleLinks = rawLinks.filter((link) => link.state !== "dismissed");
+  const linkedSpacePaths = new Set(visibleLinks.map((l) => l.spacePath));
+  const linkableSpaces = spaces.filter((s) => !linkedSpacePaths.has(s.path));
+
+  const handleCheckSpaces = () => {
+    useAppMode.getState().setMailSidecarOpen(true);
+    const prompt = [
+      `Check which Space relates to email conversation "${summary.subject || "(no subject)"}" (thread ${currentThreadId}).`,
+      `Use list_spaces_context to inspect available Spaces, and if a Space matches, call link_mail_to_space for account ${accountId} and thread ${currentThreadId}.`,
+    ].join(" ");
+    void useMailAi.getState().sendMailPrompt(prompt, {
+      accountId,
+      threadId: currentThreadId,
+    });
+  };
+
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-1">
+      {linkableSpaces.length > 0 ? (
+        <Select
+          value=""
+          disabled={linksLoading}
+          onValueChange={(nextPath) => {
+            if (!nextPath) return;
+            void useMailLinks
+              .getState()
+              .linkThreadToSpace(accountId, currentThreadId, nextPath, false);
+          }}
+        >
+          <SelectTrigger
+            variant="ghost"
+            size="sm"
+            aria-label="Link Space"
+            className="h-7 px-2 text-ui-xs text-foreground-subtle hover:text-foreground"
+          >
+            <FolderPlus className="size-3.5 shrink-0" />
+            <SelectValue placeholder="Link Space" />
+          </SelectTrigger>
+          <SelectContent position="popper" align="end">
+            {linkableSpaces.map((space) => (
+              <SelectItem key={space.path} value={space.path}>
+                {basenameOfPath(space.path) || space.path}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={handleCheckSpaces}
+        className="shrink-0 text-ui-xs text-foreground-subtle hover:text-foreground"
+      >
+        <FolderSearch className="size-3.5" />
+        Check Spaces
+      </Button>
+    </div>
+  );
+}
+
+export interface SpaceLinkBarProps {
+  /** Hide the inline `Link Space` / `Check Spaces` controls when mounted
+   *  elsewhere (e.g. inline in the MailReadingPane action toolbar). */
+  hideInlineActions?: boolean;
+}
+
+export default function SpaceLinkBar({
+  hideInlineActions = false,
+}: SpaceLinkBarProps = {}) {
   const activeThread = useMail((s) => s.activeThread);
   const threadId = activeThread?.summary.id ?? null;
 
@@ -67,20 +153,10 @@ export default function SpaceLinkBar() {
     messages[messages.length - 1]?.from[0]?.email?.trim().toLowerCase() ??
     summary.participants[0]?.email?.trim().toLowerCase() ??
     null;
-  const linkedSpacePaths = new Set(visibleLinks.map((l) => l.spacePath));
-  const linkableSpaces = spaces.filter((s) => !linkedSpacePaths.has(s.path));
 
-  const handleCheckSpaces = () => {
-    useAppMode.getState().setMailSidecarOpen(true);
-    const prompt = [
-      `Check which Space relates to email conversation "${summary.subject || "(no subject)"}" (thread ${currentThreadId}).`,
-      `Use list_spaces_context to inspect available Spaces, and if a Space matches, call link_mail_to_space for account ${accountId} and thread ${currentThreadId}.`,
-    ].join(" ");
-    void useMailAi.getState().sendMailPrompt(prompt, {
-      accountId,
-      threadId: currentThreadId,
-    });
-  };
+  if (hideInlineActions && visibleLinks.length === 0 && !linksError) {
+    return null;
+  }
 
   const handleOpenCreateTask = (linkId: string) => {
     if (creatingForLinkId === linkId) {
@@ -123,13 +199,8 @@ export default function SpaceLinkBar() {
       data-testid="space-link-bar"
       className="flex shrink-0 flex-col border-b border-border bg-surface/30"
     >
-      <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
-        {visibleLinks.length === 0 ? (
-          <div className="flex items-center gap-1.5">
-            <FolderGit2 className="size-3.5 text-foreground-subtlest" />
-            <MutedCaption>No Space linked</MutedCaption>
-          </div>
-        ) : (
+      <div className="flex flex-wrap items-center gap-2 px-3 py-1">
+        {visibleLinks.length > 0 ? (
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             {visibleLinks.map((link) => {
               const spaceName =
@@ -383,49 +454,9 @@ export default function SpaceLinkBar() {
               );
             })}
           </div>
-        )}
+        ) : null}
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {linkableSpaces.length > 0 ? (
-            <Select
-              value=""
-              disabled={linksLoading}
-              onValueChange={(nextPath) => {
-                if (!nextPath) return;
-                void useMailLinks
-                  .getState()
-                  .linkThreadToSpace(accountId, currentThreadId, nextPath, false);
-              }}
-            >
-              <SelectTrigger
-                variant="outline"
-                size="sm"
-                aria-label="Link Space"
-                className="text-ui-xs"
-              >
-                <FolderPlus className="size-3 shrink-0" />
-                <SelectValue placeholder="Link Space" />
-              </SelectTrigger>
-              <SelectContent position="popper" align="end">
-                {linkableSpaces.map((space) => (
-                  <SelectItem key={space.path} value={space.path}>
-                    {basenameOfPath(space.path) || space.path}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={handleCheckSpaces}
-            className="shrink-0"
-          >
-            <FolderSearch className="size-3" />
-            Check Spaces
-          </Button>
-        </div>
+        {!hideInlineActions ? <SpaceLinkActions /> : null}
       </div>
 
       {linksError ? (

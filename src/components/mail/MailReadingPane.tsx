@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   ChevronDown,
   ChevronRight,
   Download,
   Forward,
+  Info,
   Mail,
   MailOpen,
   Pencil,
   Reply,
   ReplyAll,
+  Shield,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
@@ -26,6 +30,10 @@ import { useMail, draftSeedFromMessage } from "../../store/mail";
 import { senderDomainOf } from "../../store/mailOptimistic";
 import { replyThreadHeaders } from "../../lib/replyThreadHeaders";
 import {
+  authBadgeOf,
+  headerMismatchSignals,
+} from "../../lib/mailHeaderSignals";
+import {
   inspectEmailLink,
   tokenizePlainTextLinks,
   type InspectedEmailLink,
@@ -39,7 +47,7 @@ import {
 } from "./EmailLinkSafetyBar";
 import MailAiBar from "./MailAiBar";
 import SafeEmailHtml from "./SafeEmailHtml";
-import SpaceLinkBar from "./SpaceLinkBar";
+import SpaceLinkBar, { SpaceLinkActions } from "./SpaceLinkBar";
 
 function formatAddress(addr: EmailAddress): string {
   return addr.name?.trim() ? `${addr.name.trim()} <${addr.email}>` : addr.email;
@@ -53,14 +61,6 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatAuthSummary(auth: AuthHeaderResult): string {
-  const parts: string[] = [];
-  if (auth.spf) parts.push(`SPF: ${auth.spf}`);
-  if (auth.dkim) parts.push(`DKIM: ${auth.dkim}`);
-  if (auth.dmarc) parts.push(`DMARC: ${auth.dmarc}`);
-  return parts.join(" · ") || auth.raw || "Authenticated";
 }
 
 function buildReplySubject(subject: string): string {
@@ -220,6 +220,17 @@ function MessageCard({
     (allowedDomains?.includes(senderDomain) ?? false) &&
     headerAuthenticityConfirmed(message.authResults);
 
+  const accountEmail = useMail(
+    (s) => s.accounts.find((a) => a.id === message.accountId)?.email ?? null,
+  );
+  const authBadge = useMemo(
+    () => authBadgeOf(message.authResults),
+    [message.authResults],
+  );
+  const mismatchSignals = useMemo(
+    () => headerMismatchSignals(message, accountEmail),
+    [message, accountEmail],
+  );
   const senderLabel =
     message.from[0]?.name?.trim() || message.from[0]?.email || "Unknown";
 
@@ -285,6 +296,50 @@ function MessageCard({
             <MutedCaption className="truncate">
               To: {formatAddressList(message.to) || "Undisclosed"}
             </MutedCaption>
+            {authBadge ? (
+              <span
+                data-testid={`mail-auth-badge-${message.id}`}
+                title={authBadge.tooltip}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-ui-xs",
+                  authBadge.severity === "pass" &&
+                    "bg-emerald-500/10 text-emerald-400",
+                  authBadge.severity === "warn" &&
+                    "bg-warning/15 text-warning",
+                  authBadge.severity === "neutral" &&
+                    "bg-surface text-foreground-subtle",
+                )}
+              >
+                {authBadge.severity === "pass" ? (
+                  <ShieldCheck className="size-3 shrink-0" />
+                ) : authBadge.severity === "warn" ? (
+                  <ShieldAlert className="size-3 shrink-0" />
+                ) : (
+                  <Shield className="size-3 shrink-0" />
+                )}
+                <span>{authBadge.summary}</span>
+              </span>
+            ) : null}
+            {mismatchSignals.map((sig) => (
+              <span
+                key={sig.id}
+                data-testid={`mail-header-signal-${sig.id}`}
+                title={sig.detail}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-ui-xs",
+                  sig.severity === "warn" && "bg-warning/15 text-warning",
+                  sig.severity === "info" &&
+                    "bg-surface text-foreground-subtle",
+                )}
+              >
+                {sig.severity === "warn" ? (
+                  <AlertTriangle className="size-3 shrink-0" />
+                ) : (
+                  <Info className="size-3 shrink-0" />
+                )}
+                <span>{sig.label}</span>
+              </span>
+            ))}
             <Button
               type="button"
               variant="ghost"
@@ -310,6 +365,12 @@ function MessageCard({
             <span className="font-medium text-foreground">From: </span>
             {formatAddressList(message.from)}
           </div>
+          {message.replyTo.length > 0 ? (
+            <div>
+              <span className="font-medium text-foreground">Reply-To: </span>
+              {formatAddressList(message.replyTo)}
+            </div>
+          ) : null}
           <div>
             <span className="font-medium text-foreground">To: </span>
             {formatAddressList(message.to)}
@@ -320,12 +381,11 @@ function MessageCard({
               {formatAddressList(message.cc)}
             </div>
           ) : null}
-          {message.authResults ? (
-            <div className="mt-1 inline-flex w-fit items-center gap-1 rounded bg-selected px-2 py-0.5 text-ui-xs text-foreground">
-              <ShieldCheck className="size-3 shrink-0" />
-              <span>{formatAuthSummary(message.authResults)}</span>
+          {mismatchSignals.map((sig) => (
+            <div key={sig.id} className="text-ui-xs text-warning">
+              {sig.detail}
             </div>
-          ) : null}
+          ))}
         </div>
       ) : null}
 
@@ -576,11 +636,13 @@ export default function MailReadingPane() {
           <Forward className="size-3.5" />
           Forward
         </Button>
+
+        <SpaceLinkActions />
       </div>
 
-      {/* SpaceLinkBar slot (Task 16) */}
+      {/* SpaceLinkBar slot (Task 16) — only renders when Spaces are linked/suggested */}
       <div data-testid="mail-space-link-bar-slot">
-        <SpaceLinkBar />
+        <SpaceLinkBar hideInlineActions />
       </div>
 
       {/* MailAiBar slot (Task 13) */}

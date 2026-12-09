@@ -81,7 +81,7 @@ describe("GeneralSection — the Alert sound select (ADR 0133)", () => {
     fireEvent.click(trigger);
     expect(
       screen.getAllByRole("option").map((o) => o.textContent ?? ""),
-    ).toEqual(["System default", "None", "Message pop", "Chime", "Alert"]);
+    ).toEqual(["System default", "None", "Message pop", "Chime", "Mention", "Alert"]);
   });
 
   it("emits ONLY attentionAlertSound on change, and plays the picked cue immediately", () => {

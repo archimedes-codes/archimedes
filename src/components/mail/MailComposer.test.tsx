@@ -21,11 +21,12 @@ vi.mock("@/lib/tauri", async () => {
     mailCancelSend: vi.fn(),
     mailListOutbox: vi.fn(),
     mailDownloadAttachment: vi.fn(),
+    mailUploadAttachment: vi.fn(),
     mailSyncNow: vi.fn(),
   };
 });
 
-import { mailDeleteDraft, mailSaveDraft } from "@/lib/tauri";
+import { mailDeleteDraft, mailSaveDraft, mailUploadAttachment } from "@/lib/tauri";
 import { useMail } from "../../store/mail";
 import { resetStores } from "../../test/resetStores";
 import MailComposer from "./MailComposer";
@@ -358,5 +359,68 @@ describe("MailComposer discard", () => {
 
     expect(mailDeleteDraft).not.toHaveBeenCalled();
     expect(useMail.getState().composerDraft).toBeNull();
+  });
+
+  it("floats in the bottom-right, supports minimize/restore and expand, uploads attachments, and formats text", async () => {
+    vi.mocked(mailUploadAttachment).mockResolvedValue({
+      blobId: "blob_up_1",
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      size: 2048,
+    });
+    vi.mocked(mailSaveDraft).mockResolvedValue({
+      draftEmailId: "M_att",
+      threadId: "T_att",
+      cleanupWarning: null,
+    });
+
+    useMail.getState().openComposer({ subject: "Design doc" });
+    render(<MailComposer />);
+
+    const section = screen.getByTestId("mail-composer");
+    expect(section.className).toContain("fixed");
+    expect(section.className).toContain("bottom-4");
+
+    // Expand / restore
+    fireEvent.click(screen.getByRole("button", { name: "Expand composer" }));
+    expect(screen.getByTestId("mail-composer").className).toContain("inset-6");
+    fireEvent.click(screen.getByRole("button", { name: "Restore composer size" }));
+    expect(screen.getByTestId("mail-composer").className).toContain("bottom-4");
+
+    // Minimize / restore
+    fireEvent.click(screen.getByRole("button", { name: "Minimize composer" }));
+    expect(screen.getByTestId("mail-composer").getAttribute("data-minimized")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Restore composer" }));
+    expect(screen.getByTestId("mail-composer").getAttribute("data-minimized")).toBeNull();
+
+    // Formatting toolbar (Bold)
+    const body = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    fireEvent.change(body, { target: { value: "hello world" } });
+    body.setSelectionRange(6, 11);
+    fireEvent.click(screen.getByRole("button", { name: "Bold" }));
+    expect(body.value).toBe("hello **world**");
+
+    // Attach file via file input
+    const file = new File(["pdf-bytes"], "spec.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+    const input = screen.getByTestId("mail-composer-file-input");
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file] } });
+    });
+
+    expect(mailUploadAttachment).toHaveBeenCalledWith(
+      "acc_1",
+      "spec.pdf",
+      "application/pdf",
+      [1, 2, 3],
+    );
+    expect(screen.getByText("spec.pdf")).toBeTruthy();
+    expect(screen.getByText("2.0 KB")).toBeTruthy();
+
+    // Remove attachment
+    fireEvent.click(screen.getByRole("button", { name: "Remove attachment spec.pdf" }));
+    expect(screen.queryByText("spec.pdf")).toBeNull();
   });
 });

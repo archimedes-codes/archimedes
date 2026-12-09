@@ -124,45 +124,44 @@ export function EmailLinksInspector({
   return (
     <div
       data-testid="email-links-inspector"
-      className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-ui-xs"
+      className={cn(
+        "flex flex-col gap-1.5 text-ui-xs",
+        open && "rounded-md border border-border bg-card p-2",
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2 text-foreground-subtle">
-          <Link2 className="size-3.5 shrink-0" />
-          <span>
-            {links.length} link{links.length === 1 ? "" : "s"} in email
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-expanded={open}
+        data-testid="email-links-inspector-toggle"
+        onClick={onToggleOpen}
+        className="w-fit gap-1.5 px-1.5 text-ui-xs text-foreground-subtle hover:text-foreground"
+      >
+        {open ? (
+          <ChevronDown className="size-3 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3 shrink-0" />
+        )}
+        <Link2 className="size-3.5 shrink-0" />
+        <span>
+          {links.length} link{links.length === 1 ? "" : "s"} in email
+        </span>
+        {warningCount > 0 ? (
+          <span
+            data-testid="email-links-warning-count"
+            className={cn(
+              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium",
+              dangerCount > 0
+                ? "bg-destructive/15 text-destructive"
+                : "bg-warning/15 text-warning",
+            )}
+          >
+            <AlertTriangle className="size-2.5 shrink-0" />
+            {warningCount} {warningCount === 1 ? "warning" : "warnings"}
           </span>
-          {warningCount > 0 ? (
-            <span
-              data-testid="email-links-warning-count"
-              className={cn(
-                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium",
-                dangerCount > 0
-                  ? "bg-destructive/15 text-destructive"
-                  : "bg-warning/15 text-warning",
-              )}
-            >
-              <AlertTriangle className="size-2.5 shrink-0" />
-              {warningCount} {warningCount === 1 ? "warning" : "warnings"}
-            </span>
-          ) : null}
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-expanded={open}
-          data-testid="email-links-inspector-toggle"
-          onClick={onToggleOpen}
-        >
-          {open ? (
-            <ChevronDown className="size-3" />
-          ) : (
-            <ChevronRight className="size-3" />
-          )}
-          {open ? "Hide links" : "Inspect links"}
-        </Button>
-      </div>
+        ) : null}
+      </Button>
 
       {open ? (
         <ul

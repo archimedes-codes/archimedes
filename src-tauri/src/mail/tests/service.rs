@@ -725,6 +725,7 @@ async fn save_draft_persists_via_provider_and_emits_draft_ready() {
         text_body: "Looks good!".into(),
         html_body: None,
         attachment_blob_ids: Vec::new(),
+        attachments: Vec::new(),
     };
 
     // UI auto-save (emit_ready = false) must NOT emit mail:draft-ready.

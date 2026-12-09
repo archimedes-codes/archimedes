@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 
 const POP_MP3: &[u8] = include_bytes!("../../../public/sounds/pop.mp3");
 const CHIME_MP3: &[u8] = include_bytes!("../../../public/sounds/chime.mp3");
+const MENTION_MP3: &[u8] = include_bytes!("../../../public/sounds/mention.mp3");
 const ALERT_MP3: &[u8] = include_bytes!("../../../public/sounds/alert.mp3");
 
 /// Process-private fallback cache directory used only when neither
@@ -108,6 +109,7 @@ pub fn preset_bytes(id: &str) -> Option<&'static [u8]> {
     match id {
         "pop" => Some(POP_MP3),
         "chime" => Some(CHIME_MP3),
+        "mention" => Some(MENTION_MP3),
         "alert" => Some(ALERT_MP3),
         _ => None,
     }
@@ -254,6 +256,7 @@ mod tests {
     fn preset_bytes_matches_the_three_shipped_clips_verbatim() {
         assert!(preset_bytes("pop").is_some_and(|b| !b.is_empty()));
         assert!(preset_bytes("chime").is_some_and(|b| !b.is_empty()));
+        assert!(preset_bytes("mention").is_some_and(|b| !b.is_empty()));
         assert!(preset_bytes("alert").is_some_and(|b| !b.is_empty()));
         for silent in ["system", "none", "", "Pop", "pop ", "bell", "../pop"] {
             assert!(

@@ -261,8 +261,10 @@ describe("MailThreadList r shortcut on a draft", () => {
     render(<MailThreadList />);
 
     const actions = screen.getByTestId("mail-thread-actions-t1");
-    expect(actions.className).toContain("flex-col");
-    expect(actions.querySelectorAll("button")).toHaveLength(4);
+    expect(actions.className).toContain("group-hover:opacity-100");
+    // Star is always visible next to the timestamp; hover bar holds the other 3 actions.
+    expect(actions.querySelectorAll("button")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Star" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     expect(mutateThread).toHaveBeenCalledWith(

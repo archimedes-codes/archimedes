@@ -167,6 +167,13 @@ export interface MailThreadDetail {
   messages: MailMessage[];
 }
 
+export interface DraftAttachment {
+  blobId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface DraftInput {
   draftId: string | null;
   accountId: string;
@@ -181,6 +188,7 @@ export interface DraftInput {
   textBody: string;
   htmlBody: string | null;
   attachmentBlobIds: string[];
+  attachments?: DraftAttachment[];
 }
 
 export interface SavedDraft {

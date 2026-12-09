@@ -5,6 +5,7 @@ pub mod attention;
 pub mod chat;
 pub mod clipboard;
 pub mod files;
+pub mod git;
 pub mod history;
 pub mod key_focus;
 pub mod mail;

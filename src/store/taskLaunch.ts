@@ -523,6 +523,7 @@ export async function launchTaskSession(
   task: TaskRow,
   supplied: TaskLaunchDestination,
   catalogs: TaskLaunchCatalogs,
+  options?: { select?: boolean },
 ): Promise<TaskLaunchOutcome> {
   // The parameter IS the trust claim (see the header): holding the row is the whole
   // declaration, so `trusted` and `sliceFree` are no longer derived from an argument's
@@ -699,6 +700,7 @@ export async function launchTaskSession(
       // is dispatched BEFORE the badge fetch is awaited, which its own test pins) into two
       // call sites, and the ordering is the part that must not drift.
       () => releaseGuard(),
+      options,
     );
     return { sessionId: launched.sessionId, note };
   } finally {
@@ -961,7 +963,13 @@ async function carryOutClaim(
       // THE OUTCOME IS CAPTURED, and it is what the other chain door gets. Awaiting the
       // launch (not its turn — `startAndSendLinked` resolves at the dispatch) is what makes
       // the hand-back a fact rather than a guess.
-      outcome = await launchTaskSession(spacePath, task, destination, { skills, agents });
+      outcome = await launchTaskSession(
+        spacePath,
+        task,
+        destination,
+        { skills, agents },
+        { select: false },
+      );
     } catch (err) {
       console.error(`The advance advice could not be carried out for ${taskId}:`, err);
       // THE REPORTER IS GUARDED, and the guard is what keeps the diagnosis truthful
@@ -1071,15 +1079,16 @@ async function startAndSendLinked(
   // spells out: this helper still awaits a cosmetic badge refetch afterwards, and a turn
   // can settle inside it.
   onDispatched: () => void,
+  options?: { select?: boolean },
 ): Promise<TaskLaunchOutcome> {
   // `stageSlug: null` and not `task.stageSlug`: the Rust command resolves a null to
   // the card's CURRENT stage, so "which stage was it in when linked" has ONE answer
   // — the value the server reads — instead of one here and another there.
   const info = await startTaskSession(spacePath, task.id, null);
-  // `addSession` is the store's own "a Session was started" action: it upserts the
-  // row AND selects it, which is what puts the row in the sidebar and makes this
-  // transcript the one on screen.
-  useSessions.getState().addSession(info);
+  // `addSession` upserts the row into the sidebar and selects it for manual
+  // launches; background auto-advances pass `{ select: false }` so they never
+  // hijack the session the user is currently working in.
+  useSessions.getState().addSession(info, options);
   // DISPATCHED, NOT AWAITED — see `sendLaunchMessage`'s header for why awaiting it
   // deadlocks. The Session exists and the prompt is committed, so this half's job is
   // done; the turn's outcome belongs to the transcript, not to the click.
@@ -1256,7 +1265,8 @@ async function sendLaunchMessage(
       // this window, so it resolved a Skill-less destination, skipped the move and set a
       // note nobody renders. Passing the row the advice carried is what lets the Skill
       // actually reach the message with no board anywhere.
-      launch: (next) => launchTaskSession(task.spacePath, task, next, catalogs),
+      launch: (next) =>
+        launchTaskSession(task.spacePath, task, next, catalogs, { select: false }),
     }).catch((err: unknown) => {
       console.error(`Auto-advance chain failed for task ${task.id}:`, err);
       useSessions

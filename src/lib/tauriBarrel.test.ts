@@ -375,6 +375,8 @@ const TAURI_PUBLIC_API = [
   "externalOpen",
   "FilePolicy",
   "FontSettings",
+  "GitDiffStat",
+  "GitSummary",
   // (issue #180 D1, spec §1) The artifact READ — the one call that brings artifact
   // content over the wire. Returns `Artifact | null`: a missing artifact and a
   // missing Task both answer `null` (absence is an answer, not an error).
@@ -495,6 +497,7 @@ const TAURI_PUBLIC_API = [
   "saveSettings",
   "scratchpadClearSession",
   "scratchpadEnsureSession",
+  "getGitSummary",
   "scratchpadPromoteSession",
   "sendPrompt",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
@@ -659,6 +662,7 @@ const TAURI_PUBLIC_API = [
   "SpaceMailRule",
   "MailThreadSummary",
   "MailThreadDetail",
+  "DraftAttachment",
   "DraftInput",
   "SavedDraft",
   "OutboxStatus",
@@ -709,6 +713,7 @@ const TAURI_PUBLIC_API = [
   "mailCancelSend",
   "mailListOutbox",
   "mailDownloadAttachment",
+  "mailUploadAttachment",
   "mailStartSession",
   "mailResumeSession",
   "mailListSessions",
@@ -854,6 +859,7 @@ const TAURI_RUNTIME_API = [
   "saveSettings",
   "scratchpadClearSession",
   "scratchpadEnsureSession",
+  "getGitSummary",
   "scratchpadPromoteSession",
   "sendPrompt",
   "sessionRecency",
@@ -977,6 +983,7 @@ const TAURI_RUNTIME_API = [
   "mailCancelSend",
   "mailListOutbox",
   "mailDownloadAttachment",
+  "mailUploadAttachment",
   "mailStartSession",
   "mailResumeSession",
   "mailListSessions",

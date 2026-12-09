@@ -1215,7 +1215,7 @@ describe("TasksBoard — the Configure door (T3, now a navigation)", () => {
     const header = screen.getByTestId("tasks-board").querySelector("header")!;
     expect(
       [...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
-    ).toEqual(["New task", "Configure", "Task Assistant"]);
+    ).toEqual(["New task", "Configure"]);
   });
 
   it("Configure is disabled with no Selected Space (there is no board to configure)", () => {

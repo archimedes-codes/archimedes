@@ -1,7 +1,8 @@
-import { memo, useMemo, useRef, useEffect, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useEffect, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChevronDown } from "lucide-react";
 import TranscriptFooter, { transcriptFooterIsEmpty } from "./TranscriptFooter";
+import { TranscriptHeader } from "./TranscriptHeader";
 import {
   TRANSCRIPT_ROW_TOP_CLASS,
   TranscriptUnitRow,
@@ -18,19 +19,24 @@ import { isInlineChildGate } from "../../hooks/useChildGates";
 import type { StopReason } from "../../lib/tauri";
 import { unitKeys } from "../../lib/transcript/unitKeys";
 import { useFirstItemIndex } from "../../hooks/useFirstItemIndex";
+import { useTranscriptPageKeys } from "../../hooks/useTranscriptPageKeys";
 import {
   setAttentionFocusRequest,
   type AttentionFocusRequest,
 } from "../../lib/attentionFocusSignal";
 import {
   isInsideNestedScrollable,
+  isPreLandingStartReached,
   isTranscriptShort,
+  nowMs,
   scrollElementToBottom,
+  tailSignatureOf,
 } from "./transcriptScrollHelpers";
 
 interface VirtuosoContext {
   loadingMore: boolean;
   hasMore: boolean;
+  onStartReached: () => void;
   activeSessionId: string;
   prompts: PermissionPromptData[];
   stackedAskRequests: InteractiveRequestData[];
@@ -38,23 +44,6 @@ interface VirtuosoContext {
   turnDiffs: { path: string; patch: string }[];
   stopReason: StopReason | undefined;
   inTurn: boolean;
-}
-
-function TranscriptHeader({ context }: { context?: VirtuosoContext }) {
-  if (!context) return null;
-  return (
-    <div className="pt-4">
-      <div className="flex h-6 items-center justify-center">
-        {context.loadingMore ? (
-          <Spinner className="size-4 text-foreground-subtle" />
-        ) : !context.hasMore ? (
-          <p className="text-ui-sm text-foreground-subtlest">
-            Start of session
-          </p>
-        ) : null}
-      </div>
-    </div>
-  );
 }
 
 function VirtuosoFooterWrapper({ context }: { context?: VirtuosoContext }) {
@@ -165,10 +154,10 @@ const SETTLE_MAX_DURATION_MS = 1500;
 const ARRIVAL_OBSERVER_MS = 2500;
 /** Brief settle cooldown after a scrollback prepend lands so Virtuoso's own
  *  scroll-position adjustment does not chain-fire back-to-back DB fetches. */
-const PREPEND_COOLDOWN_MS = 250;
-/** Distance from the top within which a deferred `startReached` still fires
- *  once the post-prepend settle cooldown elapses. */
-const PREPEND_TOP_RETRY_PX = 800;
+const PREPEND_COOLDOWN_MS = 600;
+/** Distance from the top within which auto-scrollback fires. Keeps Virtuoso's
+ *  800px top overscan from yanking scroll position mid-momentum. */
+const PREPEND_TOP_RETRY_PX = 120;
 
 interface TranscriptScrollerProps {
   units: RenderUnit[];
@@ -280,6 +269,8 @@ function TranscriptScroller({
   // cleared on Send or clicking the scroll-to-bottom button. While false and
   // bottom-locked, late layout/Shiki/Footer growth snaps flush to the bottom.
   const userDetachedRef = useRef(false);
+  const hasLandedAtBottomRef = useRef(false);
+  const lastLayoutOrPinAtRef = useRef(-Infinity);
   const arrivalWindowOpenRef = useRef(false);
   const arrivalObserverRef = useRef<ResizeObserver | null>(null);
   const arrivalTimerRef = useRef<number | null>(null);
@@ -317,8 +308,8 @@ function TranscriptScroller({
         stopArrivalObserver();
         return;
       }
-      const el = getScrollerElement();
-      scrollElementToBottom(el);
+      lastLayoutOrPinAtRef.current = nowMs();
+      scrollElementToBottom(getScrollerElement());
     });
     observer.observe(scroller);
     const viewport = scroller.firstElementChild;
@@ -335,29 +326,23 @@ function TranscriptScroller({
     arrivalObserverRef.current = observer;
   };
 
-  // Hold the scroller at `opacity-0` for Virtuoso's initial 2-frame layout &
-  // bottom-jump so the user never sees a flash of unmeasured rows at the wrong
-  // scroll offset when switching sessions. Still laid out normally (never
-  // `display: none`) so ResizeObserver / scrollToIndex measure accurately.
-  const [revealed, setRevealed] = useState(false);
-  useEffect(() => {
+  // Snap to bottom synchronously before first paint (no `opacity-0` blank flash
+  // on session switch), then re-attach the arrival ResizeObserver once Virtuoso
+  // has mounted its inner item list and footer.
+  useLayoutEffect(() => {
     startArrivalObserver();
-    let raf2: number | null = null;
-    const reveal = () => {
+    if (isBottomLockedRef.current && !userDetachedRef.current) {
+      scrollElementToBottom(getScrollerElement());
+    }
+    const raf = requestAnimationFrame(() => {
       if (isBottomLockedRef.current && !userDetachedRef.current) {
+        startArrivalObserver();
         scrollElementToBottom(getScrollerElement());
       }
-      setRevealed(true);
-    };
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(reveal);
     });
-    const fallback = window.setTimeout(reveal, 120);
     return () => {
       stopArrivalObserver();
-      cancelAnimationFrame(raf1);
-      if (raf2 !== null) cancelAnimationFrame(raf2);
-      window.clearTimeout(fallback);
+      cancelAnimationFrame(raf);
     };
   }, []);
 
@@ -372,6 +357,7 @@ function TranscriptScroller({
       containerRef.current
     );
   };
+  useTranscriptPageKeys({ getScroller: getScrollerElement, onUnlockBottom: unlockBottom });
 
   const prevLastUserKeyRef = useRef<string | null>(null);
   const keys = useMemo(() => unitKeys(units), [units]);
@@ -383,8 +369,7 @@ function TranscriptScroller({
   latestStartReachedPropsRef.current = { hasMore, loadingMore, onStartReached };
 
   if (firstItemIndex < prevFirstItemIndexRef.current) {
-    lastPrependAtRef.current =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
+    lastPrependAtRef.current = nowMs();
   }
   prevFirstItemIndexRef.current = firstItemIndex;
 
@@ -451,12 +436,12 @@ function TranscriptScroller({
   };
 
   const snapScrollerToAbsoluteBottom = () => {
-    if (bottomSnapRafRef.current !== null) {
-      cancelAnimationFrame(bottomSnapRafRef.current);
-    }
+    lastLayoutOrPinAtRef.current = nowMs();
+    if (bottomSnapRafRef.current !== null) cancelAnimationFrame(bottomSnapRafRef.current);
     bottomSnapRafRef.current = requestAnimationFrame(() => {
       bottomSnapRafRef.current = null;
       if (!isBottomLockedRef.current || userDetachedRef.current) return;
+      lastLayoutOrPinAtRef.current = nowMs();
       scrollElementToBottom(getScrollerElement());
     });
   };
@@ -487,7 +472,10 @@ function TranscriptScroller({
     if (scroller.scrollHeight <= scroller.clientHeight) return;
     const distance =
       scroller.scrollHeight - (scroller.scrollTop + scroller.clientHeight);
-    if (distance <= BOTTOM_THRESHOLD) closeSettle();
+    if (distance <= BOTTOM_THRESHOLD) {
+      hasLandedAtBottomRef.current = true;
+      closeSettle();
+    }
   };
 
   const executeSettlePin = (now: number) => {
@@ -507,6 +495,7 @@ function TranscriptScroller({
 
   const handleTotalListHeightChanged = (height: number) => {
     const previousHeight = lastListHeightRef.current;
+    if (height !== previousHeight) lastLayoutOrPinAtRef.current = nowMs();
     if (!settleOpenRef.current) {
       lastListHeightRef.current = height;
       // Even after the Virtuoso settle closes on the first atBottom(true),
@@ -533,8 +522,7 @@ function TranscriptScroller({
     // a real height counts as an increase and pins.
     lastListHeightRef.current = height;
     if (height <= previousHeight) return;
-    const now =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
+    const now = nowMs();
     if (
       settlePinsRef.current >= SETTLE_MAX_PINS ||
       now - settleStartedAtRef.current > SETTLE_MAX_DURATION_MS
@@ -549,8 +537,7 @@ function TranscriptScroller({
       if (settleTrailingTimerRef.current === null) {
         settleTrailingTimerRef.current = window.setTimeout(() => {
           settleTrailingTimerRef.current = null;
-          const t =
-            typeof performance !== "undefined" ? performance.now() : Date.now();
+          const t = nowMs();
           executeSettlePin(t);
         }, SETTLE_PIN_INTERVAL_MS - elapsed);
       }
@@ -570,21 +557,7 @@ function TranscriptScroller({
   }, [prompts.length, stackedAskRequests.length, inlineGateCount]);
 
   const lastUnit = units[units.length - 1];
-  let tailSig = "";
-  if (lastUnit) {
-    if (lastUnit.kind === "changes-group" || lastUnit.kind === "tool-group") {
-      tailSig = `${lastUnit.kind}:${lastUnit.messages.length}`;
-    } else {
-      const m = lastUnit.message;
-      if (m.kind === "agent-text" || m.kind === "agent-thought") {
-        tailSig = `${m.kind}:${m.text.length}`;
-      } else if (m.kind === "tool-call") {
-        tailSig = `tool:${m.id}:${m.status}`;
-      } else {
-        tailSig = m.kind;
-      }
-    }
-  }
+  const tailSig = tailSignatureOf(lastUnit);
 
   // Effect 2: Streaming tail growth — follows in-place reply deltas; guarded by isBottomLockedRef so it never pulls a user who scrolled up.
   const prevTailSigRef = useRef<string | null>(null);
@@ -734,23 +707,36 @@ function TranscriptScroller({
     const heightChanged =
       prevScrollHeightRef.current !== null &&
       prevScrollHeightRef.current !== currentScrollHeight;
+    const now = nowMs();
+    if (heightChanged) lastLayoutOrPinAtRef.current = now;
     if (!isBottomLockedRef.current) {
       prevScrollTopRef.current = currentScrollTop;
       prevScrollHeightRef.current = currentScrollHeight;
       return;
     }
+    const distanceFromBottom =
+      currentScrollHeight - (currentScrollTop + scroller.clientHeight);
+    if (scroller.clientHeight > 0 && distanceFromBottom <= BOTTOM_THRESHOLD) {
+      hasLandedAtBottomRef.current = true;
+    }
+    const recentLayoutOrPin = now - lastLayoutOrPinAtRef.current < 300;
     if (
       !heightChanged &&
+      !recentLayoutOrPin &&
       prevScrollTopRef.current !== null &&
-      currentScrollTop < prevScrollTopRef.current
+      currentScrollTop < prevScrollTopRef.current &&
+      (hasLandedAtBottomRef.current || scroller.clientHeight <= 0)
     ) {
-      if (!isTranscriptShort(scroller)) {
-        const distanceFromBottom =
-          currentScrollHeight - (currentScrollTop + scroller.clientHeight);
-        if (distanceFromBottom > BOTTOM_THRESHOLD) {
-          unlockBottom();
-        }
+      if (!isTranscriptShort(scroller) && distanceFromBottom > BOTTOM_THRESHOLD) {
+        unlockBottom();
       }
+    } else if (
+      recentLayoutOrPin &&
+      !userDetachedRef.current &&
+      scroller.clientHeight > 0 &&
+      distanceFromBottom > BOTTOM_THRESHOLD
+    ) {
+      snapScrollerToAbsoluteBottom();
     }
     prevScrollTopRef.current = currentScrollTop;
     prevScrollHeightRef.current = currentScrollHeight;
@@ -760,6 +746,7 @@ function TranscriptScroller({
     () => ({
       loadingMore,
       hasMore,
+      onStartReached,
       activeSessionId,
       prompts,
       stackedAskRequests,
@@ -771,6 +758,7 @@ function TranscriptScroller({
     [
       loadingMore,
       hasMore,
+      onStartReached,
       activeSessionId,
       prompts,
       stackedAskRequests,
@@ -785,6 +773,8 @@ function TranscriptScroller({
     <div
       ref={containerRef}
       className="relative flex-1 min-h-0 min-w-0 max-w-full flex flex-col"
+      onPointerDown={() => { lastLayoutOrPinAtRef.current = -Infinity; }}
+      onKeyDown={() => { lastLayoutOrPinAtRef.current = -Infinity; }}
       onWheel={handleWheel}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
@@ -818,6 +808,22 @@ function TranscriptScroller({
         totalListHeightChanged={handleTotalListHeightChanged}
         onScroll={handleScroll}
         startReached={() => {
+          const el = getScrollerElement();
+          if (
+            isPreLandingStartReached(
+              el,
+              hasLandedAtBottomRef.current,
+              isBottomLockedRef.current,
+              userDetachedRef.current,
+            )
+          ) {
+            return;
+          }
+          // Wait until the user actually scrolls near the top (`scrollTop <= 120`)
+          // rather than letting Virtuoso's 800px top overscan yank scroll mid-momentum.
+          if (el && el.clientHeight > 0 && el.scrollTop > PREPEND_TOP_RETRY_PX) {
+            return;
+          }
           // Only when older history actually exists does a prepend own the
           // scroll anchor (`useFirstItemIndex`). When `hasMore` is false,
           // Virtuoso fires `startReached` on mount whenever row 0 sits inside
@@ -848,10 +854,7 @@ function TranscriptScroller({
           onStartReached();
         }}
         increaseViewportBy={{ top: 800, bottom: 200 }}
-        className={cn(
-          "flex-1 min-w-0 max-w-full overflow-x-hidden [overflow-anchor:none] focus:outline-none",
-          !revealed && "opacity-0",
-        )}
+        className="flex-1 min-w-0 max-w-full overflow-x-hidden [overflow-anchor:none] focus:outline-none"
         context={virtuosoContext}
         components={VIRTUOSO_COMPONENTS}
         itemContent={(index, unit) => {

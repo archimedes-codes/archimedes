@@ -14,6 +14,8 @@ import type { UserMessage } from "../../lib/transcriptRewind";
 import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
 import { describeIpcError } from "../../lib/ipcError";
 import { useChildGates } from "../../hooks/useChildGates";
+import { sentPromptsOf } from "../../hooks/usePromptHistory";
+import { useScopedDraft } from "../../store/drafts";
 import { mergeChatTranscript, useChat } from "../../store/chat";
 import { isInteractivePause, useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
@@ -189,7 +191,10 @@ export default function ChatWorkspace() {
     prompts.length > 0 ||
     interactiveRequests.some((r) => isInteractivePause(r.method));
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useScopedDraft(
+    `chat:${activeSessionId ?? "__new__"}`,
+  );
+  const promptHistory = useMemo(() => sentPromptsOf(messages), [messages]);
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -348,6 +353,8 @@ export default function ChatWorkspace() {
           compacting={compacting}
           draft={draft}
           onDraftChange={setDraft}
+          promptHistory={promptHistory}
+          historyScopeKey={activeSessionId ?? "__new__"}
           textareaRef={composerRef}
           restoreImagesRef={restoreImagesRef}
           rewinding={rewinding}

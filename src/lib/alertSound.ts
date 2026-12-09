@@ -28,6 +28,7 @@ import { playAlertSound } from "./tauri";
 export const ALERT_SOUND_FILES: Record<string, string> = {
   pop: "/sounds/pop.mp3",
   chime: "/sounds/chime.mp3",
+  mention: "/sounds/mention.mp3",
   alert: "/sounds/alert.mp3",
 };
 

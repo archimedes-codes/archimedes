@@ -255,6 +255,7 @@ export type {
   SpaceMailRule,
   MailThreadSummary,
   MailThreadDetail,
+  DraftAttachment,
   DraftInput,
   SavedDraft,
   OutboxStatus,
@@ -520,6 +521,7 @@ export {
   mailCancelSend,
   mailListOutbox,
   mailDownloadAttachment,
+  mailUploadAttachment,
   mailStartSession,
   mailResumeSession,
   mailListSessions,
@@ -538,6 +540,9 @@ export {
   mailOpenSpaceSession,
   mailCreateTaskInSpace,
 } from "./tauri/commands/mail";
+
+export { getGitSummary } from "./tauri/commands/git";
+export type { GitDiffStat, GitSummary } from "./tauri/commands/git";
 
 export {
   listenSessionUpdate,

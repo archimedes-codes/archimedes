@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { MailThreadDetail } from "../../lib/tauri";
-import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
 import { cacheKey, useMailAi } from "../../store/mailAi";
 import { resetStores } from "../../test/resetStores";
@@ -101,10 +100,6 @@ describe("MailAiBar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Draft reply/i }));
     expect(runQuickDraft).toHaveBeenCalledWith("acc_1", "t1");
-
-    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: /Ask Agent/i }));
-    expect(useAppMode.getState().mailSidecarOpen).toBe(true);
   });
 
   it("renders collapsible Summary card with key points, action items checklist, and Continue in Mail Session escalation", () => {

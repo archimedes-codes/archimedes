@@ -1,4 +1,5 @@
 import { useRef, type RefObject } from "react";
+import { usePromptHistory } from "../../hooks/usePromptHistory";
 import { ArrowUp, Bot, Plus, Sparkles, SquareIcon } from "lucide-react";
 import { cn } from "../lib/utils";
 import { Button } from "../ui/button";
@@ -65,6 +66,8 @@ export default function ComposerRow({
   sendAriaLabel = "Send",
   showStop = false,
   onStop,
+  promptHistory,
+  historyScopeKey = null,
 }: {
   composerRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -130,8 +133,17 @@ export default function ComposerRow({
   sendAriaLabel?: string;
   showStop?: boolean;
   onStop?: () => void;
+  promptHistory?: readonly string[];
+  historyScopeKey?: string | null;
 }) {
   const backdropRef = useRef<HTMLDivElement | null>(null);
+  const { handleHistoryKeyDown, resetHistory } = usePromptHistory({
+    scopeKey: historyScopeKey,
+    history: promptHistory ?? [],
+    draft,
+    setDraft,
+    textareaRef: composerRef,
+  });
 
   /** Trigger the `$` (Skills) or `@` (Agents) mention picker from the composer
    *  toolbar, inserting the sigil at the caret just as typing `$`/`@` does. */
@@ -238,6 +250,7 @@ export default function ComposerRow({
             e.target.value,
             e.target.selectionStart ?? e.target.value.length,
           );
+          resetHistory();
           setDraft(e.target.value);
           setPicker(
             token
@@ -336,8 +349,12 @@ export default function ComposerRow({
             e.preventDefault();
             return;
           }
+          if (handleHistoryKeyDown(e)) {
+            return;
+          }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
+            resetHistory();
             void send();
           }
         }}

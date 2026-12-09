@@ -693,6 +693,7 @@ pub(super) async fn save_mail_draft(
         text_body,
         html_body: None,
         attachment_blob_ids: Vec::new(),
+        attachments: Vec::new(),
     };
 
     with_board_deadline("save_mail_draft", async move {

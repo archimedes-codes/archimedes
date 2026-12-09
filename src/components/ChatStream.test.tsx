@@ -1830,8 +1830,12 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
     // `send()` aborted: it never reached `sendPrompt` (no send to the stale
     // `s1`).
     expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled();
-    // The draft is PRESERVED (the abort `return` runs before `setDraft("")`):
-    // the textarea (now `s2`'s) still holds "hi".
+    // Drafts are per-session: `s2` starts blank, and `s1`'s unsent draft is
+    // preserved (abort ran before `setDraft("")`) when switching back.
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    await act(async () => {
+      useSessions.setState({ activeSessionId: "s1" });
+    });
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("hi");
     // NO user message was added to either session's transcript.
     const msgs = useSessions.getState().messages;

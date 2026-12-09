@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
+import { useMailAi } from "../../store/mailAi";
+import { useSessions } from "../../store/sessions";
+import { FloatingAssistantFab } from "../FloatingAssistantShell";
 import MailActionToast from "./MailActionToast";
 import MailComposer from "./MailComposer";
 import MailReadingPane from "./MailReadingPane";
@@ -11,6 +14,11 @@ import UndoSendToast from "./UndoSendToast";
 export default function MailWorkspace() {
   const composerOpen = useMail((s) => s.composerDraft !== null);
   const mailSidecarOpen = useAppMode((s) => s.mailSidecarOpen);
+  const toggleMailSidecar = useAppMode((s) => s.toggleMailSidecar);
+  const activeMailSessionId = useMailAi((s) => s.activeMailSessionId);
+  const mailAssistantWorking = useSessions((s) =>
+    activeMailSessionId ? Boolean(s.inTurn[activeMailSessionId]) : false,
+  );
 
   // MOUNT-TIME REFRESH, not a `loadedOnce` gate.
   //
@@ -49,9 +57,19 @@ export default function MailWorkspace() {
       <MailThreadList />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <MailReadingPane />
-        {composerOpen ? <MailComposer /> : null}
       </div>
-      {mailSidecarOpen ? <MailSessionSidecar /> : null}
+      {composerOpen ? <MailComposer /> : null}
+      {mailSidecarOpen ? (
+        <MailSessionSidecar />
+      ) : (
+        <FloatingAssistantFab
+          testId="mail-assistant-fab"
+          label="Open Mail Assistant"
+          title="Mail Assistant (⌘J)"
+          working={mailAssistantWorking}
+          onClick={toggleMailSidecar}
+        />
+      )}
       <MailActionToast />
       <UndoSendToast />
     </div>

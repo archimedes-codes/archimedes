@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  Bot,
   ChevronDown,
   ChevronRight,
   Languages,
@@ -10,7 +9,6 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useAppMode } from "../../store/appMode";
 import { useMail } from "../../store/mail";
 import { cacheKey, useMailAi } from "../../store/mailAi";
 import { cn } from "../lib/utils";
@@ -38,8 +36,6 @@ const TARGET_LANGUAGES = [
 
 export default function MailAiBar() {
   const activeThread = useMail((s) => s.activeThread);
-  const mailSidecarOpen = useAppMode((s) => s.mailSidecarOpen);
-  const toggleMailSidecar = useAppMode((s) => s.toggleMailSidecar);
 
   const summaryByThread = useMailAi((s) => s.summaryByThread);
   const translationByMessage = useMailAi((s) => s.translationByMessage);
@@ -133,7 +129,7 @@ export default function MailAiBar() {
       data-testid="mail-ai-bar"
       className="flex shrink-0 flex-col border-b border-border bg-surface/50"
     >
-      <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5">
+      <div className="flex flex-wrap items-center gap-1 px-3 py-1">
         <Button
           type="button"
           variant="ghost"
@@ -222,22 +218,6 @@ export default function MailAiBar() {
             <PenLine className="size-3" />
           )}
           Draft reply
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-pressed={mailSidecarOpen}
-          onClick={toggleMailSidecar}
-          className={cn(
-            "ml-auto",
-            mailSidecarOpen && "bg-selected text-foreground",
-          )}
-        >
-          <Bot className="size-3" />
-          <span>Ask Agent</span>
-          <MutedCaption>⌘J</MutedCaption>
         </Button>
       </div>
 

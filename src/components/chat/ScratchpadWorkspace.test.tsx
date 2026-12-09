@@ -269,6 +269,10 @@ describe("ScratchpadWorkspace", () => {
       });
 
       expect(mockSendPrompt).not.toHaveBeenCalled();
+      expect(composer.value).toBe("");
+      await act(async () => {
+        useSessions.setState({ activeSpacePath: "/tmp/my-space" });
+      });
       expect(composer.value).toBe(draftBefore);
     } finally {
       readSpy.mockRestore();
@@ -349,15 +353,12 @@ describe("ScratchpadWorkspace", () => {
     expect(screen.queryByText(/not saved unless promoted/i)).toBeNull();
   });
 
-  it("renders both controls in the SIDE PANE, still disabled with no live session, under the new label", () => {
-    // NO session for this Space: `canPromote` and `canClear` are both false, so
-    // this is the state that proves the buttons MOVED rather than VANISHED. The
-    // `SidePane` slot renders unconditionally, which is what makes it possible —
-    // gating them on a live session would redden this as "the button is gone".
+  it("renders both controls in the floating bar inside the workspace, still disabled with no live session, under the new label", () => {
     mockEnsure.mockResolvedValue(stubSession);
 
     render(<ScratchpadWorkspace />);
 
+    const bar = screen.getByTestId("scratchpad-floating-bar");
     const promote = screen.getByTestId("scratchpad-promote") as HTMLButtonElement;
     const clear = screen.getByTestId("scratchpad-clear") as HTMLButtonElement;
     expect(promote.disabled).toBe(true);
@@ -366,14 +367,18 @@ describe("ScratchpadWorkspace", () => {
     // The label text changed; "as" is gone.
     expect(promote.textContent).toContain("Save Session");
     expect(promote.textContent).not.toContain("Save as Session");
-    // `aria-label` survives: it is the only place the destructive OBJECT is named,
-    // and Decision 2 keeps the visible verb ambiguous on purpose.
+    // `aria-label` survives: Clear is icon-only, so aria-label names the action.
     expect(clear.getAttribute("aria-label")).toBe("Clear scratchpad");
+    expect(clear.textContent).toBe("");
 
-    // And they are inside the pane's scroll column, not the workspace `<main>`.
+    // Both controls and the notice sit inside the floating bar in `<main>`.
     const workspace = screen.getByTestId("scratchpad-workspace");
-    expect(workspace.contains(promote)).toBe(false);
-    expect(workspace.contains(clear)).toBe(false);
+    expect(workspace.contains(bar)).toBe(true);
+    expect(bar.contains(promote)).toBe(true);
+    expect(bar.contains(clear)).toBe(true);
+    expect(bar.textContent).toContain(
+      "Nothing here is saved to your session list unless you click Save Session.",
+    );
     // The pane's own title is what remains as the surface's name.
     expect(screen.getAllByText("Scratchpad").length).toBeGreaterThan(0);
   });
@@ -738,5 +743,30 @@ describe("ScratchpadWorkspace", () => {
     // The store-side delete is what makes this true; the component only reads.
     expect(useScratchpad.getState().resumedHistory["sp-1"]).toBeUndefined();
     expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
+  });
+
+  it("shows the Scratchpad explanation copy (not generic 'Send a prompt to start') when a fresh session is attached with zero messages", () => {
+    // Entry-time `ensureSession` attaches a live session immediately on mount,
+    // leaving `sessionId !== null` while `messages.length === 0`. The pane must
+    // still explain what the Scratchpad is for instead of falling through to
+    // `MessageList`'s generic "Send a prompt to start" hint.
+    useScratchpad.setState({
+      sessionsBySpace: { "/tmp/my-space": stubSession },
+      resumedForSpace: { "/tmp/my-space": "sp-1" },
+    });
+
+    render(<ScratchpadWorkspace />);
+
+    expect(
+      screen.getByText(
+        "Chat inside this Space — explore, ask questions, or prototype freely.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Nothing here is saved to your session list unless you click Save Session.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Send a prompt to start")).toBeNull();
   });
 });

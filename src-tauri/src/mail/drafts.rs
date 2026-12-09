@@ -10,7 +10,7 @@
 use crate::mail::error::MailError;
 use crate::mail::service::MailService;
 use crate::mail::sync::ingest_raw_message;
-use crate::mail::types::DraftInput;
+use crate::mail::types::{DraftAttachment, DraftInput};
 
 impl MailService {
     /// Load a stored draft's COMPLETE contents, as the payload the composer edits.
@@ -87,6 +87,19 @@ impl MailService {
                 .attachments
                 .iter()
                 .map(|attachment| attachment.blob_id.clone())
+                .collect(),
+            attachments: message
+                .attachments
+                .iter()
+                .map(|attachment| DraftAttachment {
+                    blob_id: attachment.blob_id.clone(),
+                    name: attachment
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "attachment".to_string()),
+                    mime_type: attachment.mime_type.clone(),
+                    size: attachment.size,
+                })
                 .collect(),
         })
     }

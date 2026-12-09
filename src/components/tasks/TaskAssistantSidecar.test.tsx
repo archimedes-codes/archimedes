@@ -57,7 +57,9 @@ describe("TaskAssistantSidecar", () => {
 
     const island = screen.getByTestId("task-assistant-sidecar");
     expect(island.className).toContain("bg-chat");
-    expect(island.style.width).toBe("400px");
+    expect(island.className).toContain("fixed");
+    expect(island.className).toContain("bottom-4");
+    expect(island.className).toContain("right-4");
     expect(screen.getByText("Task Assistant")).toBeTruthy();
     expect(loadSessions).toHaveBeenCalledWith("/repo");
 
@@ -73,7 +75,7 @@ describe("TaskAssistantSidecar", () => {
     expect(startSession).toHaveBeenCalledWith("/repo");
 
     fireEvent.click(
-      screen.getByRole("button", { name: /Close Task Assistant/i }),
+      screen.getByRole("button", { name: /Minimize Task Assistant/i }),
     );
     expect(useTaskAssistant.getState().sidecarOpen).toBe(false);
   });
@@ -168,7 +170,7 @@ describe("TaskAssistantSidecar", () => {
     expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
   });
 
-  it("toggles TaskAssistantSidecar from TasksBoard header button and ⌘J / Ctrl+J", () => {
+  it("toggles TaskAssistantSidecar from the floating FAB and ⌘J / Ctrl+J", () => {
     const loadSessions = vi.fn().mockResolvedValue(undefined);
     useSessions.setState({ activeSpacePath: "/repo" });
     useTasks.setState({
@@ -179,15 +181,21 @@ describe("TaskAssistantSidecar", () => {
 
     render(<TasksBoard />);
     expect(screen.queryByTestId("task-assistant-sidecar")).toBeNull();
+    expect(screen.getByTestId("task-assistant-fab")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Task Assistant" }));
+    fireEvent.click(screen.getByTestId("task-assistant-fab"));
     expect(screen.getByTestId("task-assistant-sidecar")).toBeTruthy();
+    expect(screen.queryByTestId("task-assistant-fab")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Minimize Task Assistant/i }));
+    expect(screen.queryByTestId("task-assistant-sidecar")).toBeNull();
+    expect(screen.getByTestId("task-assistant-fab")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "j", metaKey: true });
-    expect(screen.queryByTestId("task-assistant-sidecar")).toBeNull();
+    expect(screen.getByTestId("task-assistant-sidecar")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "j", ctrlKey: true });
-    expect(screen.getByTestId("task-assistant-sidecar")).toBeTruthy();
+    expect(screen.queryByTestId("task-assistant-sidecar")).toBeNull();
   });
 });
 

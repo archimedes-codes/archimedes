@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Bot, Plus, X } from "lucide-react";
+import { ArrowUp, Bot, Minus, Plus } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { describeIpcError } from "../../lib/ipcError";
 import type { Message } from "../../lib/sessionTypes";
@@ -10,6 +10,7 @@ import { useMail } from "../../store/mail";
 import { mergeMailTranscript, useMailAi } from "../../store/mailAi";
 import { useSessions } from "../../store/sessions";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
+import { FLOATING_ASSISTANT_WINDOW_CLASS } from "../FloatingAssistantShell";
 import { IpcErrorLine } from "../IpcErrorLine";
 import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
@@ -159,8 +160,7 @@ export default function MailSessionSidecar() {
     <aside
       data-testid="mail-session-sidecar"
       aria-label="Mail Assistant"
-      style={{ width: 400 }}
-      className="m-1 flex shrink-0 flex-col overflow-hidden rounded-xl bg-chat"
+      className={FLOATING_ASSISTANT_WINDOW_CLASS}
     >
       <header className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
         <Bot className="size-4 shrink-0 text-brand" />
@@ -213,10 +213,11 @@ export default function MailSessionSidecar() {
           type="button"
           variant="ghost"
           size="icon-xs"
-          aria-label="Close Mail Assistant"
+          aria-label="Minimize Mail Assistant"
+          title="Minimize (⌘J)"
           onClick={() => setMailSidecarOpen(false)}
         >
-          <X className="size-3.5" />
+          <Minus className="size-3.5" />
         </Button>
       </header>
 

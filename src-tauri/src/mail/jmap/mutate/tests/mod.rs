@@ -73,6 +73,7 @@ async fn save_draft_creates_first_then_destroys_old_draft() {
         text_body: "B".into(),
         html_body: None,
         attachment_blob_ids: vec![],
+        attachments: vec![],
     };
     let saved = c.save_draft(&draft).await.unwrap();
     assert_eq!(
@@ -122,6 +123,7 @@ async fn save_draft_never_destroys_old_draft_when_create_fails() {
         text_body: "B".into(),
         html_body: None,
         attachment_blob_ids: vec![],
+        attachments: vec![],
     };
     assert!(matches!(
         c.save_draft(&draft).await,
@@ -180,6 +182,7 @@ fn supersede_input(draft_id: Option<&str>) -> DraftInput {
         text_body: "B".into(),
         html_body: None,
         attachment_blob_ids: vec![],
+        attachments: vec![],
     }
 }
 
@@ -396,6 +399,7 @@ async fn save_draft_with_identity_uses_submission_capability_for_from() {
         text_body: "Body".into(),
         html_body: None,
         attachment_blob_ids: vec![],
+        attachments: vec![],
     };
     let saved = c.save_draft(&draft).await.unwrap();
     assert_eq!(saved.draft_email_id, "e6");

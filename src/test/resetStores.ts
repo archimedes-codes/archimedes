@@ -16,6 +16,8 @@ import { useMailLinks } from "../store/mailLinks";
 import { useTaskAssistant } from "../store/taskAssistant";
 import { useChat } from "../store/chat";
 import { useScratchpad } from "../store/scratchpad";
+import { useDrafts } from "../store/drafts";
+import { useSidePane } from "../store/sidePane";
 import { resetMailOptimisticState } from "../store/mailOptimistic";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
@@ -98,6 +100,8 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useTaskAssistant,
   useChat,
   useScratchpad,
+  useDrafts,
+  useSidePane,
 ];
 
 /**

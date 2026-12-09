@@ -82,7 +82,7 @@ function ChatSessionRow({
     <button
       type="button"
       aria-pressed={active}
-      title={sess.sessionId}
+      title={sess.title ?? "Untitled"}
       onClick={onSelect}
       className={cn(ROW_BASE, active ? ROW_ACTIVE : ROW_IDLE)}
     >

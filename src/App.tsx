@@ -49,6 +49,7 @@ import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
 import SidePane from "./components/SidePane";
 import WindowControls from "./components/WindowControls";
+import { SidePaneToggleButton } from "./components/SidePaneToggleButton";
 import SubagentDetailHost from "./components/SubagentDetailHost";
 import { SubagentModals } from "./components/SubagentModals";
 import SettingsPage from "./components/settings/SettingsPage";
@@ -940,6 +941,7 @@ function App() {
             <SpaceTabs />
           </>
         )}
+        <SidePaneToggleButton visible={mode === "chat" || (mode === "spaces" && (view === "workspace" || view === "scratchpad"))} />
         <WindowControls />
       </div>
       {/* Why the last new-session attempt failed, when it failed. MOUNTED OUTSIDE

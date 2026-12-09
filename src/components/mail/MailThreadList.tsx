@@ -332,7 +332,7 @@ export default function MailThreadList() {
                     }
                   }}
                   className={cn(
-                    "group flex w-full cursor-pointer items-start gap-2 border-b border-border px-3 py-2.5 text-left transition-colors",
+                    "group relative flex w-full cursor-pointer items-start gap-2 border-b border-border px-3 py-2.5 text-left transition-colors",
                     selected
                       ? "bg-selected"
                       : "hover:bg-surface-hover",
@@ -362,12 +362,37 @@ export default function MailThreadList() {
                           className="size-3 shrink-0 text-foreground-subtlest"
                         />
                       ) : null}
-                      {thread.isFlagged && !previewActions.includes("star") ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={thread.isFlagged ? "Unstar" : "Star"}
+                        aria-pressed={thread.isFlagged}
+                        title={thread.isFlagged ? "Unstar" : "Star"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void mutateThread(thread, {
+                            kind: "setFlagged",
+                            flagged: !thread.isFlagged,
+                          });
+                        }}
+                        className={cn(
+                          "size-5 shrink-0",
+                          thread.isFlagged
+                            ? "text-warning hover:text-warning"
+                            : "text-foreground-subtlest hover:text-warning",
+                        )}
+                      >
                         <Star
-                          aria-label="Starred"
-                          className="size-3 shrink-0 text-warning"
+                          className={cn(
+                            "size-3.5",
+                            thread.isFlagged && "fill-current",
+                          )}
                         />
-                      ) : null}
+                      </Button>
+                      <MutedCaption className="shrink-0">
+                        {formatRelativeTime(thread.lastReceivedAt)}
+                      </MutedCaption>
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -417,65 +442,33 @@ export default function MailThreadList() {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    <MutedCaption className="shrink-0">
-                      {formatRelativeTime(thread.lastReceivedAt)}
-                    </MutedCaption>
-                    {previewActions.length > 0 ? (
+                  {(() => {
+                    const hoverActions = previewActions.filter(
+                      (a) => a !== "star",
+                    );
+                    if (hoverActions.length === 0) return null;
+                    return (
                       <div
                         data-testid={`mail-thread-actions-${thread.id}`}
-                        className="flex flex-col items-center gap-0.5"
+                        className="pointer-events-none absolute bottom-2 right-2.5 flex items-center gap-1 rounded-lg border border-border bg-card/95 p-1 opacity-0 shadow-md backdrop-blur-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
                       >
-                        {previewActions.map((action) => {
+                        {hoverActions.map((action) => {
                           if (action === "archive") {
                             return (
                               <Button
                                 key={action}
                                 type="button"
                                 variant="ghost"
-                                size="icon-xs"
+                                size="icon"
                                 aria-label="Archive"
                                 title="Archive"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void mutateThread(thread, { kind: "archive" });
                                 }}
-                                className="size-5 text-foreground-subtlest hover:text-foreground"
+                                className="size-7 text-brand hover:bg-brand/15 hover:text-brand"
                               >
-                                <Archive className="size-3" />
-                              </Button>
-                            );
-                          }
-                          if (action === "star") {
-                            return (
-                              <Button
-                                key={action}
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={thread.isFlagged ? "Unstar" : "Star"}
-                                aria-pressed={thread.isFlagged}
-                                title={thread.isFlagged ? "Unstar" : "Star"}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void mutateThread(thread, {
-                                    kind: "setFlagged",
-                                    flagged: !thread.isFlagged,
-                                  });
-                                }}
-                                className={cn(
-                                  "size-5",
-                                  thread.isFlagged
-                                    ? "text-warning"
-                                    : "text-foreground-subtlest hover:text-foreground",
-                                )}
-                              >
-                                <Star
-                                  className={cn(
-                                    "size-3",
-                                    thread.isFlagged && "fill-current",
-                                  )}
-                                />
+                                <Archive className="size-4" />
                               </Button>
                             );
                           }
@@ -485,7 +478,7 @@ export default function MailThreadList() {
                                 key={action}
                                 type="button"
                                 variant="ghost"
-                                size="icon-xs"
+                                size="icon"
                                 aria-label={unread ? "Mark read" : "Mark unread"}
                                 title={unread ? "Mark read" : "Mark unread"}
                                 onClick={(e) => {
@@ -495,12 +488,12 @@ export default function MailThreadList() {
                                     seen: unread,
                                   });
                                 }}
-                                className="size-5 text-foreground-subtlest hover:text-foreground"
+                                className="size-7 text-primary hover:bg-primary/15 hover:text-primary"
                               >
                                 {unread ? (
-                                  <MailOpen className="size-3" />
+                                  <MailOpen className="size-4" />
                                 ) : (
-                                  <Mail className="size-3" />
+                                  <Mail className="size-4" />
                                 )}
                               </Button>
                             );
@@ -510,22 +503,22 @@ export default function MailThreadList() {
                               key={action}
                               type="button"
                               variant="ghost"
-                              size="icon-xs"
+                              size="icon"
                               aria-label="Trash"
                               title="Move to Trash"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void mutateThread(thread, { kind: "trash" });
                               }}
-                              className="size-5 text-foreground-subtlest hover:text-destructive"
+                              className="size-7 text-destructive/85 hover:bg-destructive/15 hover:text-destructive"
                             >
-                              <Trash2 className="size-3" />
+                              <Trash2 className="size-4" />
                             </Button>
                           );
                         })}
                       </div>
-                    ) : null}
-                  </div>
+                    );
+                  })()}
                 </div>
               );
             })

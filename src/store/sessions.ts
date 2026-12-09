@@ -52,8 +52,8 @@ import { useSubagents } from "./subagents";
 import { useInteractive, type ChecklistItem } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
 
-export const INITIAL_HISTORY_PAGE = 60;
-export const OLDER_HISTORY_PAGE = 120;
+export const INITIAL_HISTORY_PAGE = 400;
+export const OLDER_HISTORY_PAGE = 300;
 
 // The transcript types are DEFINED in `lib/sessionTypes.ts` (finding 13b) and
 // re-exported here only so the component layer keeps one import site. `lib/`
@@ -889,7 +889,7 @@ export interface SessionsState {
    *  twice would be a second, unrelated claim. */
   clearStalled: (sessionId: string) => void;
 
-  addSession: (info: SessionInfo) => void;
+  addSession: (info: SessionInfo, options?: { select?: boolean }) => void;
   /**
    * Point the view at a session — and NOTHING else. A bare
    * `set({ activeSessionId })`: no Space is resolved, no transcript is loaded,
@@ -1434,7 +1434,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
   clearStalled: (sessionId) =>
     set((state) => ({ stalled: { ...state.stalled, [sessionId]: undefined } })),
 
-  addSession: (info) =>
+  addSession: (info, options) =>
     set((state) => ({
       sessions: [
         ...state.sessions.filter((s) => s.sessionId !== info.sessionId),
@@ -1449,11 +1449,10 @@ export const useSessions = create<SessionsState>((set, get) => ({
       archivedSessions: state.archivedSessions.filter(
         (s) => s.sessionId !== info.sessionId,
       ),
-      // A session that was just *started* (dialog or "new conversation")
-      // is the one the user wants to look at: start flows ALWAYS switch
-      // the view to it. (The live-session handling in `openSession` is
-      // unchanged.)
-      activeSessionId: info.sessionId,
+      // Interactive start flows switch the view to the new session by default;
+      // background auto-advances pass `{ select: false }` so they never yank
+      // the user out of their current session or Space.
+      activeSessionId: options?.select === false ? state.activeSessionId : info.sessionId,
       messages: { ...state.messages, [info.sessionId]: [] },
       configOptions: info.configOptions
         ? { ...state.configOptions, [info.sessionId]: info.configOptions }

@@ -1321,29 +1321,19 @@ describe("SidePane (the status panel)", () => {
     useInteractive.getState().applyCost("main1", { costUsd: 0.15 });
     const { container } = render(<SidePane />);
 
-    const cost = container.querySelector(
-      '[data-testid="session-cost"]',
-    ) as HTMLElement;
-    expect(cost).toBeTruthy();
-    expect(cost.textContent).toBe("$0.15");
+    const stats = container.querySelector('[data-testid="session-stats"]') as HTMLElement;
+    const cost = container.querySelector('[data-testid="session-cost"]') as HTMLElement;
+    expect(stats).toBeTruthy();
+    expect(cost?.textContent).toBe("$0.15");
 
-    // DOM ORDER among the scroll column's children: title → cost → todos.
-    const column = cost.parentElement as HTMLElement;
-    const children = Array.from(column.children);
-    const title = screen.getByText("the prompt");
-    const todos = screen.getByText("Todos");
-    const titleIndex = children.findIndex((el) => el.contains(title));
-    const costIndex = children.indexOf(cost);
-    const todosIndex = children.findIndex((el) => el.contains(todos));
+    // DOM ORDER among the scroll column's children: title → stats (cost) → todos.
+    const children = Array.from(stats.parentElement!.children);
+    const titleIndex = children.findIndex((el) => el.contains(screen.getByText("the prompt")));
+    const statsIndex = children.indexOf(stats);
+    const todosIndex = children.findIndex((el) => el.contains(screen.getByText("Todos")));
     expect(titleIndex).toBeGreaterThanOrEqual(0);
-    expect(costIndex).toBeGreaterThanOrEqual(0);
-    expect(todosIndex).toBeGreaterThanOrEqual(0);
-    expect(titleIndex).toBeLessThan(costIndex);
-    expect(costIndex).toBeLessThan(todosIndex);
-    // And the line is a direct child of the column, not nested inside the todo
-    // section (a line that rode inside the board would vanish with the board's
-    // data gate — the figure is not gated on todos).
-    expect(costIndex).toBe(titleIndex + 1);
+    expect(statsIndex).toBe(titleIndex + 1);
+    expect(statsIndex).toBeLessThan(todosIndex);
   });
 
   it("renders NO cost element when the session has no figure (no $0.00, no extra gap-child) (#87)", () => {
@@ -1435,16 +1425,12 @@ describe("SidePane — the Task badge in the title (D5/D6/D7)", () => {
     useInteractive.getState().applyCost("main1", { costUsd: 0.15 });
     const { container } = render(<SidePane />);
 
-    const cost = container.querySelector(
-      '[data-testid="session-cost"]',
-    ) as HTMLElement;
-    expect(cost.textContent).toBe("$0.15");
-    const column = cost.parentElement as HTMLElement;
+    const stats = container.querySelector('[data-testid="session-stats"]') as HTMLElement;
+    expect(container.querySelector('[data-testid="session-cost"]')?.textContent).toBe("$0.15");
+    const column = stats.parentElement as HTMLElement;
     expect(column.children).toHaveLength(2);
     expect(column.children[0]).toBe(screen.getByText("the prompt"));
-    // The cost line is still the column child immediately after the title's —
-    // the badge slipped in BETWEEN those two and this pin is what catches it.
-    expect(column.children[1]).toBe(cost);
+    expect(column.children[1]).toBe(stats);
   });
 
   it("renders no badge for a Session the map has no row for (absent, not T-undefined)", () => {

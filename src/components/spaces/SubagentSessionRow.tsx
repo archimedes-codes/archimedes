@@ -1,9 +1,11 @@
 import { SquareIcon } from "lucide-react";
+import { sessionFieldOf } from "../../lib/sessionLookup";
 import { cancelSession } from "../../lib/tauri";
 import type { SubagentEntry } from "../../store/subagents";
 import { useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
 import { useQueuedPrompts } from "../../store/queuedPrompts";
+import { useSessions } from "../../store/sessions";
 import { StatusIcon } from "../SubagentStatusIcon";
 import { SessionStatusMark } from "../SessionStatusMark";
 import { cn } from "../lib/utils";
@@ -35,6 +37,12 @@ export function SubagentSessionRow({
       s.bySession[entry.sessionId]?.filter((p) => !p.leaving).length ?? 0,
   );
 
+  const storedTitle = useSessions(
+    (s) => sessionFieldOf(s, entry.sessionId, "title") ?? null,
+  );
+  const tooltip =
+    storedTitle && storedTitle.trim() !== "" ? storedTitle : entry.agentName;
+
   return (
     <div
       data-testid="subagent-sidebar-row"
@@ -49,7 +57,7 @@ export function SubagentSessionRow({
       <button
         type="button"
         onClick={() => onSelect(entry)}
-        title={entry.task || entry.agentName}
+        title={tooltip}
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
       >

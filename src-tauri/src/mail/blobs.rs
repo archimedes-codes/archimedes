@@ -12,6 +12,7 @@ use crate::mail::error::MailError;
 use crate::mail::jmap::client::MAX_ATTACHMENT_DOWNLOAD_BYTES;
 use crate::mail::service::MailService;
 use crate::mail::sync::current_time_ms;
+use crate::mail::types::DraftAttachment;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 
@@ -75,6 +76,39 @@ pub(crate) async fn write_blob_atomic(
 }
 
 impl MailService {
+    /// Uploads an outgoing attachment blob to the account's mail provider and
+    /// returns the `DraftAttachment` metadata for the composer to attach.
+    pub async fn upload_attachment(
+        &self,
+        account_id: &str,
+        name: &str,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<DraftAttachment, MailError> {
+        let size = bytes.len() as u64;
+        let normalized_name = if name.trim().is_empty() {
+            "attachment"
+        } else {
+            name.trim()
+        };
+        let normalized_mime = if mime_type.trim().is_empty() {
+            "application/octet-stream"
+        } else {
+            mime_type.trim()
+        };
+        let blob_id = self
+            .provider_for(account_id)
+            .await?
+            .upload_blob(normalized_mime, bytes)
+            .await?;
+        Ok(DraftAttachment {
+            blob_id,
+            name: normalized_name.to_string(),
+            mime_type: normalized_mime.to_string(),
+            size,
+        })
+    }
+
     /// Serves an attachment from the `mail-blobs/` LRU cache or downloads it
     /// (capped at 50 MiB), persisting atomically under `<sha256(blob_id)>.blob`
     /// and evicting older entries above cap while exempting the new blob.
