@@ -191,7 +191,9 @@ describe("chatAttachments", () => {
       ["a [image-1] [image-2] [image-3] b", 3, "a [image-1] [image-2] b"],
       ["prose with #3 unbracketed [image-1]", 1, "prose with #3 unbracketed"],
       // BARE ON PURPOSE: the legacy spelling, where the doomed `image-1` is
-      // PROSE. Deleted with its seam, exactly as the queue path does it.
+      // PROSE. Deleted with its seam — the seam repair `lib/queuedPromptMarkers.ts`
+      // re-implements for the queued-row path, and the shape the ledger's
+      // `seamAwareRange` performs over real spans.
       ["look at image-1 and stuff", 1, "look at and stuff"],
     ];
     for (const [input, removedAt, output] of table) {
@@ -359,13 +361,29 @@ describe("chatAttachments", () => {
     //   "[image-1] we used image-1 in the benchmark"  remove 1
     //     -> "we used in the benchmark"                the PROSE's copy deleted
     //
-    // It stays live ON PURPOSE. Task 1 moved the composer's two call sites onto
-    // the ledger, so this is no longer reachable from the composer, but
-    // `src/components/chat/QueueRow.tsx` still calls it and the queue path is out
-    // of scope for this branch. A guard suppressing the bare arm whenever a
-    // bracketed one is present would be a second, subtler version of the same
-    // guess-the-meaning regex the ledger exists to retire — so the trade-off is
-    // named in `renumberImageMarkers`'s comment and pinned here instead.
+    // THE HARM STAYS UNFIXED ON PURPOSE, BUT IT IS PINNED AND NOT LIVE — a
+    // previous version of this comment claimed `QueueRow.tsx` still called the
+    // function "and the queue path is out of scope for this branch". BOTH HALVES
+    // WERE FALSE ON THIS TREE: `bcab7321` — card #102, headline work here — moved
+    // the queue-row editor's thumbnail ✕ onto `lib/queuedPromptMarkers.ts`, whose
+    // `renumberQueuedPromptText` degrades to rewriting nothing rather than falling
+    // back to this function. Measured: `grep -rn renumberImageMarkers src src-tauri
+    // --include=*.ts --include=*.tsx` outside `*.test.*` names the definition here
+    // and prose references only, and NO call. So the exposure this block pins is
+    // reached by nothing in the shipped app — which is precisely why it is worth
+    // pinning rather than deleting: the shape is the record of what the ledger
+    // replaced, and the test is what makes the callerless state safe to keep.
+    // A guard suppressing the bare arm whenever a bracketed one is present would
+    // be a second, subtler version of the same guess-the-meaning regex the ledger
+    // exists to retire — so the trade-off is named in `renumberImageMarkers`'s
+    // comment and pinned here instead.
+    //
+    // ONE HALF OF THE TITLE BELOW IS NOW STALE, AND IT IS THE SAME HALF AS THE
+    // SENTENCE JUST RETRACTED ABOVE: "live in the queue path". `bcab7321` moved
+    // the queue off this function, so the harm is no longer LIVE ANYWHERE in
+    // production — it is live in THIS assertion only, which is the whole point:
+    // the exported function keeps the shape, and this is the record of it. The
+    // "not fixed here" half is still true, and deliberately: no guard is written.
     test("the bare arm still deletes PROSE (D2's harm, live in the queue path — not fixed here)", () => {
       expect(
         renumberImageMarkers("[image-1] we used image-1 in the benchmark", 1),

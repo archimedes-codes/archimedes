@@ -290,9 +290,13 @@ describe("QueueRow inline editor", () => {
   });
 
   it("disables Save when nothing but an image marker is left and no attachment exists", () => {
-    // `[image-1]` — the CURRENT spelling, because `draftIsMarkerOnly` reads the
-    // writer's marker. A bare `image-1` here would prove nothing: it is prose now,
-    // and Save is correctly ENABLED for prose.
+    // `[image-1]` — the CURRENT spelling, because that is what the writer emits
+    // and what the marker-only rule exists for. A bare `image-1` in this box
+    // would NOT prove anything different either: D3 keeps all three spellings
+    // readable, so `draftIsMarkerOnly("image-1")` is true as well (measured) and
+    // Save is disabled for it by the SAME rule. Bare reads as prose only inside a
+    // longer draft; a box holding nothing but `image-1` names no attachment
+    // either way.
     const box = openEditor();
     fireEvent.change(box, { target: { value: "[image-1]" } });
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(

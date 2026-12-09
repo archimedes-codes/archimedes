@@ -361,8 +361,10 @@ function QueueRowEditor({
   const handleRemoveAttachment = (attachmentId: string) => {
     // The 1-based position IN THE LIST AS SHOWN, computed BEFORE the store's
     // filter — after the filter the index names the SURVIVOR, and the rewrite
-    // would delete the wrong marker. `ChatStream`'s own `removeAttachment`
-    // (`:1531-1546`) applies the same rule to the composer's draft.
+    // would delete the wrong marker. The composer's `removeAttachment`
+    // (`hooks/useChatAttachments.ts`, `:474` — it moved out of `ChatStream`, which
+    // records that at `ChatStream.tsx:919-922`) applies the same rule to the
+    // composer's draft.
     const position = prompt.attachments.findIndex((a) => a.id === attachmentId) + 1;
     // THE REWRITE IS SCOPED TO THE MARKERS THE WRITER ACTUALLY INSERTED (card
     // #102). It used to be `renumberImageMarkers(current, position)` — a

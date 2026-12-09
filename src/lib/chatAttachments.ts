@@ -317,7 +317,7 @@ export function draftIsMarkerOnly(text: string): boolean {
  * ⚠️ NO PRODUCTION CALLER ANY MORE — RETAINED DELIBERATELY, do not delete it and
  * do not resurrect a caller. Measured on this tree: `grep -rn renumberImageMarkers
  * src src-tauri --include=*.ts --include=*.tsx` outside `*.test.*` names this
- * definition, prose references in `lib/queuedPromptMarkers.ts`,
+ * definition and these prose references — in this file, in `lib/queuedPromptMarkers.ts`,
  * `lib/draftMarkerLedger.ts`, `store/queuedPrompts.ts` and
  * `hooks/useChatAttachments.ts` ("The old call was …"), and no call. The live
  * rewrite is the marker LEDGER (`recordBatch` → `reconcile` → `removeMarker` →
@@ -341,9 +341,11 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
   // `image-1` must not match inside `image-12`, and `gpt-image-1` is excluded by
   // the bare arm's `(^|[^\w-])` left boundary (`e` is a word character).
   //
-  // ⚠️ THE ASYMMETRY BELOW IS DELIBERATE, AND IT IS D2'S HARM STILL LIVE HERE.
-  // Pass 1 deletes a BARE `image-<N>` sitting in prose with NO guard, while a
-  // BRACKETED marker of the same number is protected by its own brackets.
+  // ⚠️ THE ASYMMETRY BELOW IS DELIBERATE, AND IT IS D2'S HARM STILL LIVE IN THIS
+  // FUNCTION — pinned, not reachable: it has no production caller any more (the
+  // list below measures that). Pass 1 deletes a BARE `image-<N>` sitting in
+  // prose with NO guard, while a BRACKETED marker of the same number is protected
+  // by its own brackets.
   // Measured, this exact string:
   //
   //   "[image-1] we used image-1 in the benchmark"  remove 1
@@ -353,18 +355,36 @@ export function renumberImageMarkers(text: string, removedAt: number): string {
   // number was present would be a second, subtler version of the very
   // guess-the-meaning regex the marker ledger (`lib/draftMarkerLedger`) was built
   // to retire — it would decide, from text alone, which occurrence was "really"
-  // the marker. So it is NOT written, and the trade-off is accepted instead:
+  // the marker. So the guess is NOT written and the asymmetry is accepted
+  // instead. WHAT IT COSTS TODAY IS MEASURED, NOT ASSUMED:
   //
-  //   - The composer no longer calls this function. Task 1 moved both of its
-  //     call sites onto the ledger, which knows WHERE the writer put each marker.
-  //   - `src/components/chat/QueueRow.tsx` still calls it (the queue-row editor's
-  //     thumbnail ✕), and the queue path is out of scope for this branch.
-  //   - The composer-side behaviour that this asymmetry used to corrupt is pinned
-  //     by `useChatAttachments.test.tsx`'s "removing a thumbnail leaves prose that
+  //   - The composer stopped calling this at Task 1, onto the ledger
+  //     (`useChatAttachments.removeAttachment`: `reconcile` → `removeMarker` →
+  //     `applyMarkerEdits`), which knows WHERE the writer put each marker.
+  //   - `bcab7321` moved the queue-row editor's thumbnail ✕ off it too —
+  //     `src/components/chat/QueueRow.tsx` now runs `renumberQueuedPromptText`
+  //     (`lib/queuedPromptMarkers.ts`), the same ledger-scoped rewrite over the
+  //     spans the queue fork carried on `QueuedPrompt.markerSpans`. That helper
+  //     degrades to REWRITING NOTHING when the spans are absent or do not match,
+  //     and says so; it does NOT fall back to this function. Card #102 is that
+  //     queue path, and it is headline work on this branch.
+  //   - So the exposure above is PINNED, NOT LIVE: `grep -rn renumberImageMarkers
+  //     src src-tauri --include=*.ts --include=*.tsx` outside `*.test.*` names
+  //     this definition and prose references, and no call — the function has zero
+  //     production callers. Nothing in the shipped app reaches this arm any more.
+  //   - That is why the guess is still not written: it would buy no safety on a
+  //     path no production caller takes, and it would re-import exactly the
+  //     guess-the-meaning regex the ledger exists to retire. The shape stays
+  //     pinned by tests, which is what makes deleting a caller safe.
+  //   - And the composer-side behaviour this asymmetry used to corrupt stays
+  //     pinned on the LIVE path:
+  //     `useChatAttachments.test.tsx`'s "removing a thumbnail leaves prose that
   //     says image-<digit> ALONE".
   //
   // Pinned rather than discovered: `chatAttachments.test.ts`'s "the bare arm still
-  // deletes PROSE" asserts the outcome above exactly.
+  // deletes PROSE (D2's harm …)" — whose title still says "live in the queue path",
+  // stale since `bcab7321`; that block's comment carries the retraction — asserts
+  // the outcome above exactly.
   const doomed = new RegExp(
     `(^|[^\\w-])(?:\\[image-${removedAt}\\]|image-${removedAt}(?![\\d])|\\[image #${removedAt}\\])`,
     "g",
