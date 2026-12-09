@@ -235,10 +235,10 @@ describe("ScratchpadWorkspace", () => {
     render(<ScratchpadWorkspace />);
 
     const composer = screen.getByLabelText("Scratchpad message");
+    // Set-up, not a claim: the read-back this replaced asserted the value the
+    // change had just written. The same string is asserted at the END of this
+    // test, after Send, where it means "the draft was LEFT ALONE".
     fireEvent.change(composer, { target: { value: "[image-1]" } });
-    expect(
-      (screen.getByLabelText("Scratchpad message") as HTMLTextAreaElement).value,
-    ).toBe("[image-1]");
 
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 

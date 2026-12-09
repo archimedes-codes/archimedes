@@ -135,25 +135,52 @@ describe("chatAttachments", () => {
     // because that would swallow the separator following the LAST marker of a
     // mid-sentence draft.
     //
-    // THE TABLE'S LITERALS ARE ALL BRACKETED ON PURPOSE, and the split is by
-    // INTENT, not by substitution: every `image-N` in here was a MARKER the
-    // writer emitted, so under the new spelling it is `[image-N]`. A bare
-    // `image-1` is PROSE now, and the row that says so lives further down
-    // ("the bare arm still deletes PROSE") — a table row that quietly became
-    // prose-destroying would read as a regression rather than as the truth.
+    // FIVE ROWS ARE BRACKETED ON PURPOSE, and the split is by INTENT, not by
+    // substitution: those five `image-N`s were MARKERS the writer emitted, so
+    // under the new spelling each one is `[image-N]`. A table row that quietly
+    // became prose-destroying would read as a regression rather than as the
+    // truth, so a bare `image-N` is NOT substituted into these rows.
     //
-    // `["image-1 image-2", 1] -> "image-1"` is the ONE row whose expectation
-    // survives a bare input unchanged, and it is a coincidence of numbers rather
-    // than a statement that bare markers survive: pass 1 deletes the doomed BARE
-    // `image-1`, pass 2 re-emits the survivor as `imageMarker(1)` = `[image-1]`.
-    // The legacy `"look at image-1 and stuff"` and `"…unbracketed image-1"` rows
-    // are the D2 prose cases and are pinned further down, not here.
+    // THE SIXTH ROW IS THE EXCEPTION, AND IT IS THE ONLY ROW THAT SAYS
+    // "THIS FUNCTION DELETES PROSE". `["look at image-1 and stuff", 1] ->
+    // "look at and stuff"` is the LEGACY BARE spelling — the one `QueueRow.tsx`
+    // still calls `renumberImageMarkers` on, and the shape harm card #102 was
+    // filed against. Its input is deliberately NOT bracketed: pass 1 must
+    // delete it through the BARE arm, which is the arm with no guard, so the
+    // row pins the destructive shape rather than a marker deletion. Measured on
+    // this tree — `"look at image-1 and stuff"` minus 1 → `"look at and stuff"`
+    // — so it is a true statement about the exported function.
+    //
+    // WHY IT IS NOT REDUNDANT WITH `["[image-1]", 1] -> ""` above, even though
+    // BRACKETING THIS INPUT WOULD YIELD THE SAME OUTPUT STRING (measured:
+    // `"look at [image-1] and stuff"` → `"look at and stuff"` too). The output
+    // is shared; the ARM is not. The bracketed row's doomed match is a marker,
+    // so it cannot say anything about prose, and this row's is not. Deleting
+    // the doomed text and repairing the seam it was wrapped in are the two
+    // halves of the harm, and only the bare row exercises the first.
+    //
+    // That row is also DISTINCT from the D2 prose tests further down, which pin
+    // the same arm through DIFFERENT input strings ("[image-1] we used image-1
+    // in the benchmark" → "we used in the benchmark", and its no-bracketed-
+    // marker variant): those assert the harm in a draft that ALSO carries a
+    // bracketed marker, this row asserts it in a draft that carries none. Both
+    // are wanted; neither stands in for the other. The `"…unbracketed"` row was
+    // never bare either: it read `image-1` in v0.19.1 and became
+    // `["prose with #3 unbracketed [image-1]", …]` here, the one row of the six
+    // whose intent was a MARKER all along.
+    //
+    // NO ROW HERE is a bare input whose expectation survives unchanged by
+    // accident of numbers: `["[image-1] [image-2]", 1] -> "[image-1]"` deletes
+    // its doomed marker and re-emits the survivor as `imageMarker(1)`.
     const table: [string, number, string][] = [
       ["[image-1]", 1, ""],
       ["[image-1] [image-2]", 1, "[image-1]"],
       ["a [image-1] [image-2] [image-3] b", 2, "a [image-1] [image-2] b"],
       ["a [image-1] [image-2] [image-3] b", 3, "a [image-1] [image-2] b"],
       ["prose with #3 unbracketed [image-1]", 1, "prose with #3 unbracketed"],
+      // BARE ON PURPOSE: the legacy spelling, where the doomed `image-1` is
+      // PROSE. Deleted with its seam, exactly as the queue path does it.
+      ["look at image-1 and stuff", 1, "look at and stuff"],
     ];
     for (const [input, removedAt, output] of table) {
       test(`"${input}" minus #${removedAt} → "${output}"`, () => {

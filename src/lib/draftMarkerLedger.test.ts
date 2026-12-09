@@ -589,7 +589,7 @@ describe("the three-marker table (record -> remove -> the string applyMarkerEdit
     ).toBe("[image-1] [image-2]");
   });
 
-  test("removing the THIRD of three gives exactly image-1 image-2", () => {
+  test("removing the THIRD of three gives exactly [image-1] [image-2]", () => {
     const spans = threeSpans();
     const survivors = removeMarker(spans, 3);
     expect(survivors).toEqual([

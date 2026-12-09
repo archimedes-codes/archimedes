@@ -450,8 +450,10 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     // be seeded by a paste — every staging path returns early on `!imageCapable`,
     // which is FALSE for this session by construction — so this test pins the
     // marker-only half of the premise, which is the half the guard reads.
+    // Set-up, not a claim: the read-back this replaced asserted the value the
+    // change had just written. The same string is asserted at the END of this
+    // test, after Send, where it means "the draft was LEFT ALONE".
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
-    expect(composerValue()).toBe("[image-1]");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await flush();
     // Nothing dispatched, nothing queued.

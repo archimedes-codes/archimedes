@@ -771,10 +771,12 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     await flushMicrotasks();
 
     const textarea = screen.getByRole("textbox", { name: /Chat/ });
+    // Set-up, not a claim: this used to read the textarea straight back
+    // (`expect(...value).toBe("[image-1]")`) and assert what the line above had
+    // just written. A controlled component echoing its own value proves nothing
+    // about the guard, and the same string is asserted at the END of this test —
+    // there, after Send, where it means "the draft was LEFT ALONE".
     fireEvent.change(textarea, { target: { value: "[image-1]" } });
-    expect(
-      (screen.getByRole("textbox", { name: /Chat/ }) as HTMLTextAreaElement).value,
-    ).toBe("[image-1]");
     // THE PREMISE, pinned by making the read FAIL. Without this the test could go
     // green for the wrong reason: `imageCapable` is hard-coded `true` in
     // `ChatComposer`, so if the capability ever became real the paste would send

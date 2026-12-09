@@ -1101,6 +1101,106 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
     });
 });
 
+describe("useChatAttachments — the marker-ledger reader (what the queue fork snapshots)", () => {
+  it("readMarkerSpans returns the recorded spans, and the array it hands back is a COPY", () => {
+    // THE UNTESTED EXPORT. `readMarkerSpans` joined this file's surface pin with
+    // card #102, and the only thing that pin proved was that the KEY exists —
+    // `() => []` would have shipped green. Two contracts, both asserted here:
+    //
+    //  (a) it returns the spans the ledger actually holds;
+    //  (b) it returns them COPIED, so a caller that mutates what it got cannot
+    //      reach the composer's live ledger.
+    //
+    // (b) is not defensive politeness: `useChatPromptDispatch` stores the reader's
+    // output on a `QueuedPrompt`, a value that OUTLIVES this composer render, and
+    // then mutates it in place — `splice` to drop a span and field writes to
+    // renumber the survivors. Without the copy those writes land on the array the
+    // ref still points at.
+    //
+    // WHAT THIS TEST PROVES, AND WHAT IT DELIBERATELY DOES NOT — stated so nobody
+    // reads it as covering more than it does. `toEqual` DEEP-CLONES, so no
+    // `toEqual` assertion can ever observe array identity; the copy is proven by
+    // MUTATION REACH (damage the returned array, then re-read), the only
+    // observable form. The copy is SHALLOW — see the measurement at the end.
+    seedLiveSessionWithImages();
+    let api!: UseChatAttachmentsResult;
+    function LedgerHarness() {
+      const [draft, setDraft] = useState("");
+      const composerRef = useRef<HTMLTextAreaElement | null>(null);
+      const activeSessionIdRef = useRef<string | null>("s1");
+      const draftRef = useRef(draft);
+      draftRef.current = draft;
+      api = useChatAttachments({
+        setDraft,
+        setError: () => {},
+        draftRef,
+        activeSessionIdRef,
+        composerRef,
+        imageCapable: true,
+        composerEnabled: true,
+      });
+      return (
+        <textarea
+          ref={composerRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onPaste={api.handlePaste}
+        />
+      );
+    }
+    render(<LedgerHarness />);
+
+    // Nothing staged yet: the reader answers on an empty ledger too, rather than
+    // throwing or returning `undefined` for a caller that has not staged anything.
+    expect(api.readMarkerSpans()).toEqual([]);
+
+    // STAGING is what records a span — one batch of two, into an empty draft.
+    pasteToComposer([png("a.png", 1), png("b.png", 2)]);
+    expect(composerValue()).toBe("[image-1] [image-2]");
+
+    // (a) THE SPANS, spelled out rather than re-derived from the implementation.
+    // `[image-N]` is 9 characters and `join(" ")` puts one blank BETWEEN the two,
+    // so the recorded offsets are the marker's own characters: 0..9 and 10..19.
+    // `n` is the 1-based number the thumbnail's badge shows, so a span whose `n`
+    // disagreed with the strip would aim the queued ✕ at the wrong marker.
+    expect(api.readMarkerSpans()).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
+    ]);
+
+    // (b) THE ISOLATION CONTRACT, in the shape the queue fork uses it: drop a
+    // span off a queued prompt, then renumber the survivor.
+    const handed = api.readMarkerSpans();
+    handed.splice(0, 1);
+    handed[0]!.n = 99;
+    // The mutation is real; were it a no-op the assertion below would pass for
+    // free and prove nothing, so pin that the array we damaged IS damaged.
+    expect(handed).toEqual([{ n: 99, start: 10, end: 19 }]);
+    // …and the composer's ledger kept BOTH spans and kept span 2's number. The
+    // length is the load-bearing half: it reddens if the reader hands back the
+    // ref itself, because the splice would then shorten the live ledger to one.
+    expect(api.readMarkerSpans()).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 99, start: 10, end: 19 },
+    ]);
+    // `n: 99` IS the leak, written down rather than hidden: the ARRAY is what got
+    // copied, and the span objects are shared, because `reconcile`'s case 1
+    // re-emits the span it validated (`out.push(span)`) instead of a copy. So a
+    // FIELD write on a returned span does reach the live ledger, and a later ✕
+    // then aims at the corrupted number (measured: the draft came back
+    // `[image-2]` where the truth was `[image-1]`).
+    //
+    // NOT a defect and NOT fixed here. Nothing in the tree writes a span's fields:
+    // `removeMarker` and `shiftMarkers` both spread (`{ ...s, n: … }`),
+    // `reconcile` case 2 spreads, and the queue fork re-copies at
+    // `readMarkerSpans().slice()` before `applyMarkerEdits` reads it. The shallow
+    // copy covers every caller that exists; deep-freezing the spans would be the
+    // change that closes the field-write hole, and it is out of scope for this
+    // branch. Recorded here so the next reader does not mistake it for a passing
+    // accident.
+  });
+});
+
 /** The surface pin's host: the hook called with the MINIMUM args (the wrapper is
  * an implementation detail — the sorted key list is the pin). */
 function renderHookLike(): { result: UseChatAttachmentsResult } {
