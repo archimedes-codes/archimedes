@@ -899,4 +899,126 @@ is the failure an engine-side swap of the emission order would ship",
       expect(msg.at).toEqual(9000);
     });
   });
+
+  describe("the tool call's END instant", () => {
+    // WHY THIS EXISTS, and why `startedAt` above does not cover it. The START is the engine's
+    // `tool_started_at`, so the desktop only has to CARRY it. The END has no wire field at all:
+    // `tool_execution_end` is `{ sessionUpdate, toolCallId, status, rawOutput }` and carries no
+    // timing key (fulcrum-harness 0.12.4 `normalize`), and the desktop's `at` is stamped at the
+    // ANNOUNCE and never re-stamped by the settle — so on the LIVE path a row knows when a call
+    // began and nowhere records when it finished. A group whose members all announce close
+    // together and run long therefore had no end to measure to, and the Worked header printed the
+    // span between two STARTS. Measured at the commit that introduced the regression: two calls
+    // announced 10 000 and 12 000 with the last settling at 42 000 printed `2 seconds` for a
+    // 32-second span, where the code before it printed the frozen wall clock's correct `32
+    // seconds`. `endedAt` is the missing half of the pair.
+    //
+    // `at` is NOT the place to put it. `at` is a required field with a named reader population
+    // (`sessionTypes.ts`'s tool-call docblock lists it and says to re-measure rather than trust
+    // the list), so re-stamping it on settle would silently move a turn-end candidate, a
+    // dedupe discriminator and a rendered timestamp. `endedAt` is additive and optional.
+
+    it("records the settle's arrival as endedAt, leaving `at` at the announce", () => {
+      const announced = applySessionUpdate([], {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc1",
+        title: "read",
+        tool_started_at: 1000,
+      }, 1000);
+
+      const settled = applySessionUpdate(announced, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc1",
+        status: "completed",
+      }, 31_000);
+
+      const msg = settled[0];
+      if (msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+      // The END is the settle's own arrival instant.
+      expect(msg.endedAt).toEqual(31_000);
+      // `at` is untouched — the assertion the START-instant block above already makes, restated
+      // here so a change to `at`'s handling reddens both blocks rather than neither.
+      expect(msg.at).toEqual(1000);
+    });
+
+    it("does NOT stamp endedAt on an in-progress update — the call has not ended", () => {
+      // A `tool_call_update` is not necessarily a SETTLE: the wire reuses it for a partial
+      // result (`tool_execution_update`) while the call is still running. Stamping `endedAt` on
+      // every update would record an end for a call that is still going, and the header would
+      // freeze a duration at the first partial.
+      const announced = applySessionUpdate([], {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc1",
+        title: "read",
+        tool_started_at: 1000,
+      }, 1000);
+
+      const partial = applySessionUpdate(announced, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc1",
+        status: "in_progress",
+        rawOutput: "partial…",
+      }, 5000);
+
+      const msg = partial[0];
+      if (msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+      expect(msg.endedAt).toBeUndefined();
+      // And the later real settle still lands.
+      const settled = applySessionUpdate(partial, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc1",
+        status: "completed",
+      }, 9000);
+      const done = settled[0];
+      if (done.kind !== "tool-call") throw new Error("expected a tool-call row");
+      expect(done.endedAt).toEqual(9000);
+    });
+
+    it("carries endedAt through the BATCHED arm", () => {
+      const announce: AcpSessionUpdate = {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc1",
+        title: "read",
+        tool_started_at: 1000,
+      };
+      const settle: AcpSessionUpdate = {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc1",
+        status: "completed",
+      };
+
+      const [msg] = applySessionUpdateBatch([], [announce, settle], 31_000);
+      if (!msg || msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+
+      // ONE stamp for the whole batch — the same limitation `at` has on this path, inherited
+      // rather than introduced, and stated rather than discovered.
+      expect(msg.endedAt).toEqual(31_000);
+      expect(msg.startedAt).toEqual(1000);
+    });
+
+    it("reads endedAt back off disk, falling back to the row's last-flush stamp", () => {
+      // A persisted row carries no `endedAt`: the payload is the wire frames merged by the
+      // engine, and the settle frame has no timing key. `at: row.createdAt` IS the row's last
+      // flush, which for a settled row is its end — so hydration keeps working through `at`
+      // rather than losing its end entirely.
+      const row = msgRowBase({
+        kind: "tool-call",
+        payloadJson: JSON.stringify({
+          toolCallId: "t1",
+          title: "read",
+          status: "completed",
+          tool_started_at: 5000,
+        }),
+        createdAt: 9000,
+      });
+
+      const [msg] = rowToMessages(row);
+      if (!msg || msg.kind !== "tool-call") throw new Error("expected a tool-call row");
+
+      // Absent, NOT defaulted to the row stamp: the fallback belongs to the READER
+      // (`workSpanSeconds`), which is the one place that knows `at`'s meaning differs by path.
+      expect(msg.endedAt).toBeUndefined();
+      expect(msg.at).toEqual(9000);
+    });
+  });
 });

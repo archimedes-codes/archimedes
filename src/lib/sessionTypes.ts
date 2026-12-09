@@ -83,6 +83,23 @@ export type Message =
        * render as a duration of 56 years.
        */
       startedAt?: number;
+      /**
+       * The call's END instant, unix ms — the arrival of the frame that SETTLED it. Additive and
+       * OPTIONAL, and it exists because nothing else on a live row records an end: `at` is
+       * stamped at the ANNOUNCE and the settle's `...prev` spread never re-stamps it, so a group
+       * whose calls announce close together and run long had no end to measure to.
+       *
+       * `undefined` means no settle has been seen — the call is still running, or its settle
+       * frame never arrived. It must never be defaulted to `at`: `at` is the announce instant on
+       * the LIVE path and the last-flush instant on the HYDRATE path, and the one reader that
+       * depends on that distinction is the Worked header's span, which falls back to `at` itself
+       * for exactly the rows that carry no `endedAt`.
+       *
+       * Stamped only on a SETTLE (`completed` / `failed`), never on an in-progress update: the
+       * wire reuses `tool_call_update` for a partial result while the call is still running, and
+       * an end on a partial would freeze a duration at the first fragment.
+       */
+      endedAt?: number;
       at: number;
     }
   | { kind: "diff"; path: string; patch: string; at: number };
