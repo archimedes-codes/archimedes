@@ -120,12 +120,12 @@ export default function WorkingGroupCard({
     (m): m is ToolCallMessage => m.kind === "tool-call",
   );
   const latest = messages[messages.length - 1];
-  const trailingThoughtStreaming =
-    isStreaming && latest?.kind === "agent-thought";
   const anyPending =
-    toolMessages.some((m) => m.status === "pending") || trailingThoughtStreaming;
+    isStreaming || toolMessages.some((m) => m.status === "pending");
   const allFailed =
-    toolMessages.length > 0 && toolMessages.every((m) => m.status === "failed");
+    !anyPending &&
+    toolMessages.length > 0 &&
+    toolMessages.every((m) => m.status === "failed");
   const firstStartTimeRef = useRef<number | null>(
     anyPending ? Date.now() : null,
   );

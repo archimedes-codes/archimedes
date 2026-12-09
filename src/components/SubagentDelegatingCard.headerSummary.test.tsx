@@ -142,20 +142,16 @@ function headerButton(): HTMLButtonElement {
 }
 
 /**
- * THE AGGREGATE ITSELF, as one string: `ToolCallCardHeader`'s summary span
- * (`min-w-0 truncate text-ui-sm text-foreground-subtlest`).
- *
- * Pinned by CLASS, not by the whole row's text, for a measured reason: the
- * button's `textContent` is `Delegatingresearcher · 5m34s` with NO space between
- * the verb span and the summary span, so a pin written as
- * `getByText("Delegating researcher · 5m34s")` can never match — RTL compares a
- * node's OWN normalised text and the verb and the aggregate are two nodes. The
- * summary span is the one node that holds exactly the aggregate, which is also
- * what the plan's acceptance criterion asks for (verb from the row, then the
- * aggregate), so asserting on it is the narrower and truer claim.
+ * THE AGGREGATE ITSELF, as segments extracted from the header's chips
+ * (`span.text-foreground-subtlest`), uniform with `WorkingGroupCard`.
  */
 function summarySlot(): string | null {
-  return headerButton().querySelector(".text-foreground-subtlest")?.textContent ?? null;
+  const spans = Array.from(headerButton().querySelectorAll("span.text-foreground-subtlest"));
+  if (spans.length === 0) return null;
+  const parts = spans
+    .map((s) => s.textContent?.trim() ?? "")
+    .filter((t) => t !== "" && t !== "·");
+  return parts.join(" · ");
 }
 
 /**
@@ -198,11 +194,26 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
 
     // NO `expandCard()` — the collapsed row is the whole feature.
     expect(screen.getByText("Delegating")).toBeTruthy();
-    // The four segments are ONE ` · `-joined string in the header's summary
-    // slot, so they are adjacent and in order — not four separate elements that
-    // could reorder or drop out independently. The verb is the row's own span and
-    // is never IN the string.
     expect(summarySlot()).toBe("researcher · 5m34s · Todo: 3/5 · bash");
+
+    // Each segment is preceded by a dot separator, uniform with WorkingGroupCard.
+    const chipSpans = Array.from(
+      headerButton().querySelectorAll("span.text-foreground-subtlest"),
+    );
+    expect(chipSpans.map((s) => s.textContent)).toEqual([
+      "·",
+      "researcher",
+      "·",
+      "5m34s",
+      "·",
+      "Todo: 3/5",
+      "·",
+      "bash",
+    ]);
+    // Does NOT carry text-ui-sm, so font size inherits text-ui-base from TRANSCRIPT_ROW.
+    for (const span of chipSpans) {
+      expect(span.className).not.toContain("text-ui-sm");
+    }
   });
 
   it("drops the Todo and tool segments when the running child has NO board (the gate)", () => {

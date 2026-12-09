@@ -728,11 +728,15 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
-    expect(screen.getByText("coder")).toBeTruthy();
+    expect(
+      screen.getByText("coder", { selector: "span.text-foreground" }),
+    ).toBeTruthy();
 
     // Still collapsible manually via the header toggle.
     fireEvent.click(screen.getAllByRole("button")[0]);
-    expect(screen.queryByText("coder")).toBeNull();
+    expect(
+      screen.queryByText("coder", { selector: "span.text-foreground" }),
+    ).toBeNull();
   });
 
   it("falls back to 'subagent' when agent name is empty string or absent", () => {

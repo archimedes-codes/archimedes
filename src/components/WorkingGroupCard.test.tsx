@@ -69,6 +69,37 @@ describe("WorkingGroupCard", () => {
     expect(container.querySelector(".border-l")).toBeNull();
   });
 
+  it("stays 'Working' when current tools have completed but isStreaming is true", () => {
+    stubMatchMedia();
+    const { rerender } = render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 1, "completed", { command: "git status" }),
+          tool("t2", "read", 2, "completed", { path: "/a/b/stages.rs" }),
+        ]}
+        isStreaming={true}
+      />,
+    );
+
+    const label = screen.getByText("Working");
+    expect(label.className).toContain("animated-gradient-text");
+    expect(screen.queryByText("Worked")).toBeNull();
+
+    // Switches to 'Worked' once streaming stops (turn settled or next non-work message rendered)
+    rerender(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 1, "completed", { command: "git status" }),
+          tool("t2", "read", 2, "completed", { path: "/a/b/stages.rs" }),
+        ]}
+        isStreaming={false}
+      />,
+    );
+
+    expect(screen.getByText("Worked")).toBeTruthy();
+    expect(screen.queryByText("Working")).toBeNull();
+  });
+
   it("does not show a failure cue in the header when only some members failed", () => {
     stubMatchMedia();
     render(

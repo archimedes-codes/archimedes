@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useModelCatalog } from "../store/modelCatalog";
@@ -587,16 +587,9 @@ export default function SubagentDelegatingCard({
   }, [hasRunning]);
 
   // ── THE COLLAPSED HEADER'S AGGREGATE ───────────────────────────────────────
-  // `agentName · 5m34s · Todo: 3/5 · bash`, built HERE (card level) and threaded
-  // into `ToolCallCardHeader` through its `summaryOverride` prop. Three shapes
-  // were considered and rejected, so they are named rather than re-argued: a
-  // STORE READ INSIDE `ToolCallCardHeader` (three call sites render it, and
-  // `themeTokens.test.ts` pins the three row files' muted-utility TOTAL at 19,
-  // which a new element there reddens); `headerChips` (it would collide with the
-  // `div.font-mono.text-ui-xs` metadata line `SubagentDelegatingCard.test.tsx`
-  // reads); and a child component lifting its string into card state via
-  // `useState` + `useEffect` (one extra render per child per frame, for nothing,
-  // now that one child per card makes a card-level read sufficient).
+  // `agentName · 5m34s · Todo: 3/5 · bash`, built HERE (card level) and rendered
+  // via `ToolCallCardHeader`'s `headerChips` prop. Each segment is preceded by
+  // a `·` dot separator, uniform with `WorkingGroupCard`'s font size and spacing.
 
   // THE ONE CHILD THIS CARD'S HEADER SUMMARISES, or `undefined` for "no
   // aggregate". `rows.length === 1` is the normal case and the only one the
@@ -663,7 +656,7 @@ export default function SubagentDelegatingCard({
       : undefined,
   );
 
-  const headerSummary = (() => {
+  const headerChips = (() => {
     if (!summaryRow) return undefined;
     const row = summaryRow;
     // Segment 1 is NEVER omitted (`agentName` already defaults to `"subagent"`),
@@ -707,7 +700,18 @@ export default function SubagentDelegatingCard({
     // cannot distinguish from a genuine mid-batch wait.
     const tool = currentToolTitle(childMessages);
     if (tool) parts.push(tool);
-    return parts.join(" · ");
+    return (
+      <>
+        {parts.map((part, idx) => (
+          <Fragment key={idx}>
+            <span className="shrink-0 text-foreground-subtlest">·</span>
+            <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
+              {part}
+            </span>
+          </Fragment>
+        ))}
+      </>
+    );
   })();
 
   return (
@@ -724,7 +728,7 @@ export default function SubagentDelegatingCard({
         range={undefined}
         isShell={false}
         command={undefined}
-        summaryOverride={headerSummary}
+        headerChips={headerChips}
       />
       {open && rows.length > 0 && (
         <div className="mt-1.5 flex flex-col gap-2">

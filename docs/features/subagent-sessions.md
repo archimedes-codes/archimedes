@@ -656,16 +656,13 @@ inside the header:
   nothing else, deliberately: see **Known gaps** below for why the per-tool clock
   is not safe in a collapsed row.
 
-HOW IT REACHES THE ROW — `summaryOverride?: string`, an OPTIONAL prop on
-`ToolCallCardHeader`, threaded into `summarizeToolCallHeader(title, rawInput,
-rawOutput, summaryOverride)`'s `case "subagent"`
-(`src/lib/toolHeaderSummary.ts`). The override WINS when present and the
-task-prose cut (`summarizeToolCall`) stays the fallback, so a frame with no
-resolved child renders exactly what it did before. It renders through the
-header's EXISTING summary `<span>` and adds no element and no new
-`text-foreground-subtle*` utility, because `src/lib/themeTokens.test.ts` counts
-the three row files' de-emphasis utilities as a TOTAL of exactly 19 — so every
-separator glyph lives inside the string, never in markup.
+HOW IT REACHES THE ROW — `headerChips?: ReactNode`, passed to
+`ToolCallCardHeader`, which renders the segments and dot separators as siblings
+in the button flex container (`TRANSCRIPT_ROW`), uniform with `WorkingGroupCard`.
+Each segment is rendered as `<span className="shrink-0 whitespace-nowrap text-foreground-subtlest">`
+preceded by `<span className="shrink-0 text-foreground-subtlest">·</span>`,
+inheriting `text-ui-base` and standard `gap-2` flex spacing. When no child resolved,
+`headerChips` is `undefined` and the header falls back to the task-prose cut (`summarizeToolCall`).
 
 WHAT IT COSTS — the card subscribes to `useSubagents.entries` and
 `useModelCatalog.models` and ticks a clock while any child runs, so a collapsed
