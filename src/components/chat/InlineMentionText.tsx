@@ -62,7 +62,11 @@ export function InlineMentionText({
     <>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
-          segment.text
+          mode === "bubble" ? (
+            stripMarkerBrackets(segment.text)
+          ) : (
+            segment.text
+          )
         ) : (
           <span
             key={index}
@@ -75,4 +79,31 @@ export function InlineMentionText({
       )}
     </>
   );
+}
+
+/**
+ * Drop a complete `[image #N]` marker's square brackets for DISPLAY.
+ *
+ * DISPLAY ONLY, and the split is deliberate:
+ *
+ *  - **Bubble.** The marker is machine-inserted text (`imageMarker()` in
+ *    `lib/chatAttachments.ts`), so its brackets are syntax a reader does not
+ *    need — a sent message reads `image #3`, and the picture it names is beside
+ *    it in the attachment strip.
+ *  - **Overlay.** The composer's overlay must render the draft BYTE-FOR-BYTE:
+ *    its whole purpose is that glyph advance matches the native `<textarea>`
+ *    caret "100% pixel-for-pixel" (this file's header). Removing two characters
+ *    would slide every following glyph out from under the caret, so the composer
+ *    would show a draft that is not the one in the box.
+ *  - **The sent text.** Untouched by either. `ChatWorkspace.test.tsx` pins
+ *    `"update this [image #1]"`, and the send path's `IMAGE_MARKER_RE` matches
+ *    that exact literal to bind a marker to its picture — this function never
+ *    runs on anything that is stored or sent.
+ *
+ * An UNCLOSED marker (`[image #3`, still being typed) has no brackets to close
+ * and is left exactly as it is, matching the tokenizer's rule that only a
+ * CLOSED span is inert.
+ */
+function stripMarkerBrackets(value: string): string {
+  return value.replace(/\[image (#\d+)\]/g, "image $1");
 }
