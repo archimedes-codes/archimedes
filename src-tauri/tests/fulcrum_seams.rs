@@ -662,8 +662,8 @@ fn the_config_dtos_are_one_type_across_the_boundary() {
         "the attention delay is 15 SECONDS on the wire (`delaySecs`, not millis) — got {settings_json}"
     );
     assert!(
-        settings_json.contains("\"attentionAlertSound\":\"pop\""),
-        "the alert sound default is the logical id `pop` on the wire — got {settings_json}"
+        settings_json.contains("\"attentionAlertSound\":\"alert\""),
+        "the alert sound default is the logical id `alert` on the wire — got {settings_json}"
     );
     assert!(
         settings_json.contains("\"sessionNamingModel\":null"),
