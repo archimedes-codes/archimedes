@@ -440,10 +440,20 @@ describe("WorkingGroupCard", () => {
     // figure; the measured span is `workSpanSeconds` = 18 seconds (earliest
     // `startedAt` 10 000 → latest `at` 28 000). The pre-branch shape
     // `liveDurationSec ?? workSpanSeconds(messages)` prints the frozen wall
-    // clock (5 seconds) instead — the one case the `NOTE THE ORDER` comment
+    // clock (7 seconds) instead — the one case the `NOTE THE ORDER` comment
     // calls "the whole fix". Reverting the precedence to
     // `liveDurationSec ?? workSpanSeconds(messages)` makes this test print
-    // `5 seconds` and fail; the branch shape prints `18 seconds` and passes.
+    // `7 seconds` and fail; the branch shape prints `18 seconds` and passes.
+    // The frozen figure is 7, not the 5 phase 2 froze, and the arithmetic is
+    // worth spelling out because it looks like a bug: THE CLOCK effect keys on
+    // `[anyPending]`, so phase 3's pending `t3` RE-ENTERS the running arm,
+    // which re-seeds `liveDurationSec` from the ORIGINAL `firstStartTimeRef`
+    // instant (10 000 — never reset, that is what the next test pins),
+    // and phase 3's 2 s tick lands before phase 4 settles. `elapsedSecondsSince`
+    // is `Date.now()`-based, and fake timers move it: 10 000 + 5 000 + 2 000 =
+    // 17 000, so the frozen value is `Math.round(7 000 / 1000)` = 7. A reader
+    // who "fixes" this back to 5 is re-breaking the effect's documented
+    // re-seed, not this comment.
     stubMatchMedia();
     vi.useFakeTimers();
     try {
@@ -461,8 +471,12 @@ describe("WorkingGroupCard", () => {
       );
       expect(screen.getByText("Working")).toBeTruthy();
 
-      // Phase 2: settle the first two calls → freeze the wall clock.
-      vi.advanceTimersByTime(5_000);
+      // Phase 2: settle the first two calls → freeze the wall clock. `act`
+      // wraps each advance because the interval's `setState` must flush before
+      // the next render reads it — same reason as the clock test above.
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
       rerender(
         <WorkingGroupCard
           messages={[
@@ -475,8 +489,11 @@ describe("WorkingGroupCard", () => {
       // (10 000 → 15 000), so both arms agree here.
       expect(screen.getByText("Worked")).toBeTruthy();
 
-      // Phase 3: a third call runs for 2 s, then settles. The wall clock is
-      // still frozen at 5 s; the measured span now reaches 18 s (10 000 → 28 000).
+      // Phase 3: a third call runs for 2 s, then settles. The wall clock is NOT
+      // still frozen at phase 2's 5 s: re-entering the running arm re-seeds it
+      // from the original 10 000 instant, so by the time phase 4 settles it
+      // reads 7 s (see the header comment). The measured span meanwhile reaches
+      // 18 s (10 000 → 28 000).
       rerender(
         <WorkingGroupCard
           messages={[
@@ -486,7 +503,9 @@ describe("WorkingGroupCard", () => {
           ]}
         />,
       );
-      vi.advanceTimersByTime(2_000);
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
       rerender(
         <WorkingGroupCard
           messages={[

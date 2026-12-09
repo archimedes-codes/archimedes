@@ -294,10 +294,15 @@ Executed at this HEAD: `WorkingGroupCard.test.tsx` + `reducer.test.ts` → **53 
 > **Re-measured at `b5b8d21d`, 2026-12-09 (the fix pass): the pair now passes 66 tests** (19 + 47),
 > not 53. Instrument: `npx vitest run src/components/WorkingGroupCard.test.tsx
 > src/lib/transcript/reducer.test.ts` → `Test Files 2 passed (2)` / `Tests 66 passed (66)`; the
-> per-file split is vitest's own `(19 tests)` line. The growth is the fix's own witnesses
-> (`fdb232b4`'s precedence and kind-filter tests, `c5897ca8`'s `startedAt` reducer tests). Everything
-> below is the record as written at `977162f6`; the one test it names by line was rewritten — see the
-> bullet under it and the Evidence block's re-audit.
+> per-file split is vitest's own `(19 tests)` line. **The executed number is what the runner prints —
+> not a grep of `it(`**, which under-counts `reducer.test.ts` at 43 because 4 of its tests sit inside
+> the `it.each` at `:874`; `docs/agents/test-counts-and-splits.md` states the rule (a count that is
+> not compiler/runner-derived is wrong). The growth 53 → 66 is the fix's own witnesses across THREE
+> commits: `c5897ca8` +4 reducer `startedAt` tests (executed 53 → 61), `7f78b8e8` +3 net
+> `WorkingGroupCard` tests — the measured-span, the omission and sub-second witnesses, the last
+> replacing the one it rewrote in place (61 → 64) — and `fdb232b4` +2, the kind-filter and
+> precedence witnesses (64 → 66). Everything below is the record as written at `977162f6`; the one
+> test it names by line was rewritten — see the bullet under it and the Evidence block's re-audit.
 
 - **The only pin on the span:** `WorkingGroupCard.test.tsx:255` *"displays elapsed duration from
   timestamps on settled groups"* — fixtures `at` 10 000 / 24 000, asserts `screen.getByText("14
