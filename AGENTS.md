@@ -445,3 +445,17 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   authoring a `verified-by` for either would fabricate a claim of verification.
   The three mechanisms, the `>-` fix shape and why the mandated awk check cannot
   certify a fix: `docs/agents/repo-gotchas.md`.
+
+## Standing answers
+
+Forks a skill would otherwise `ask` about, answered for this repo. A skill reads this
+section before it asks, acts on the key, and **says in one line which key it acted on** —
+a silent decision is the failure the ask exists to avoid. An instruction given in the
+conversation outranks anything here.
+
+- **`after-tasks: review-loop`** — when a run's tasks are all complete, go straight into the
+  `review` skill (explore → classify → reviewer → parse → fix → re-review, looping until
+  clean) and **do not ask again what to do next**. Its delivery step then **opens a PR**
+  (`delivery: open-pr`); it does not merge to `main` on its own. Recorded 2026-12-09 from
+  the `tool-call-duration` run (card #97): the owner's answer was "review first then pr".
+  `implement`, `finish` and `review` all read this key instead of re-asking the fork.
