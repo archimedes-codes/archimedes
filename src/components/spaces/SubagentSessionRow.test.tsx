@@ -52,3 +52,44 @@ describe("SubagentSessionRow hover tooltip", () => {
     expect(button.getAttribute("title")).toBe("reviewer");
   });
 });
+
+describe("SubagentSessionRow — the trailing state glyph", () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  const entry: SubagentEntry = {
+    sessionId: "sub-1",
+    parentSessionId: "main-1",
+    agentName: "researcher",
+    task: "do the thing",
+    status: "completed",
+    startedAt: 1_000,
+  };
+
+  it("draws the glyph AFTER the title, right-aligned like the parent row's", () => {
+    // The glyph used to sit in a LEADING slot inside the open button, so this
+    // row's spinner and the parent Session row's state (which the parent draws
+    // at its right edge) sat at opposite ends of the pane. Both rows answer
+    // "what is this doing?" in the same place now.
+    const { container } = render(
+      <SubagentSessionRow entry={entry} active={false} onSelect={vi.fn()} />,
+    );
+    const row = screen.getByTestId("subagent-sidebar-row");
+    const button = row.querySelector("button")!;
+    // The glyph is NOT inside the open button any more…
+    expect(button.contains(container.querySelector(".size-4.shrink-0"))).toBe(
+      false,
+    );
+    // …it is the row's LAST child, and the open button comes before it.
+    expect(row.lastElementChild).toBe(row.querySelector(".size-4.shrink-0"));
+    expect(
+      button.compareDocumentPosition(
+        row.lastElementChild!,
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // The title is still the button's own text — moving the glyph out did not
+    // nest it inside the label.
+    expect(button.textContent).toBe("researcher");
+  });
+});

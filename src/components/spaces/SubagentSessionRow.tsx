@@ -61,17 +61,25 @@ export function SubagentSessionRow({
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
       >
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          {waiting ? (
-            <SessionStatusMark status="waiting" active={active} size={14} />
-          ) : (
-            <StatusIcon status={entry.status} />
-          )}
-        </span>
         <span className="min-w-0 flex-1 truncate capitalize">
           {entry.agentName}
         </span>
       </button>
+      {/* THE TRAILING GLYPH — moved out of the leading slot so this row's
+          spinner lines up under the parent Session row's, which draws its own
+          state at the row's right edge. Both rows now answer "what is this
+          doing?" in the same place, and neither pays for it with the title's
+          indent. `pr-0.5` puts the 16px glyph's centre on the parent row's: the
+          parent's right edge is its `px-2` rail, this row's is `px-2` too, and
+          the queued-count badge sits between the glyph and the edge when there
+          is one, so the badge (not the glyph) absorbs that width. */}
+      <span className="flex size-4 shrink-0 items-center justify-center">
+        {waiting ? (
+          <SessionStatusMark status="waiting" active={active} size={14} />
+        ) : (
+          <StatusIcon status={entry.status} />
+        )}
+      </span>
       {queuedCount > 0 && (
         <span
           title={`${queuedCount} queued`}

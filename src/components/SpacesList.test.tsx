@@ -489,16 +489,19 @@ describe("SpacesList", () => {
   });
 
 
-  it("renders the stored row's stored ring and its relative time, and NO spinner", () => {
+  it("renders the stored row's TIME and NO ring — the idle glyph is gone", () => {
     render(<SpacesList />);
     const row = screen
       .getByText("Refactor the parser")
       .closest('[role="button"]');
     expect(row).not.toBeNull();
     expect(row!.querySelector('[role="status"]')).toBeNull();
-    // A STORED session wears the dim ring — the idle cue this list used to omit
-    // entirely (an empty slot unless the session was in a turn).
-    expect(row!.querySelector('[data-dot="stored"]')).toBeTruthy();
+    // A STORED session is IDLE, and idle now reports itself with the relative
+    // time rather than the dim ring this list used to draw beside every row.
+    // The rings went with the leading dots: a column of them cost the title its
+    // indent and the user his recency, to say nothing about any Session.
+    expect(row!.querySelector('[data-dot="stored"]')).toBeNull();
+    expect(row!.querySelector('[data-dot]')).toBeNull();
     // Last message ~1h ago → `1h`.
     expect(row!.textContent).toContain("1h");
   });
@@ -529,7 +532,7 @@ describe("SpacesList", () => {
     expect(row!.textContent).toBe("alpha");
   });
 
-  it("marks a pending-permission row with the ? and KEEPS its relative time", () => {
+  it("marks a pending-permission row with the ? in the RIGHT slot, and the time yields to it", () => {
     usePermissions.setState({
       prompts: {
         s1: [{ requestId: "r1", toolTitle: "Run a tool", options: [] }],
@@ -540,12 +543,16 @@ describe("SpacesList", () => {
       .getByText("Fix the login bug")
       .closest('[role="button"]');
     // The `?` replaces the green "Waiting" PILL: the pill and the leading mark
-    // were one fact in two shapes, and the pill's cost was the time — while a
-    // session waited you could not see how long ago it had been active.
+    // were one fact in two shapes. It NOW also takes the TIME's slot — a session
+    // parked on you is the one state that outranks a stamp, so the row answers
+    // "what should I do here?" once, at the right edge, instead of spending a
+    // leading glyph and a trailing stamp on it.
     expect(screen.queryByText("Waiting")).toBeNull();
     expect(row!.querySelector('[data-dot="waiting"]')).toBeTruthy();
     expect(row!.querySelector('[role="status"]')).toBeNull();
-    expect(row!.textContent).toContain("now");
+    // The stamp is REPLACED, not stacked: the row shows the `?` and no time.
+    expect(row!.textContent).toBe("Fix the login bug");
+    expect(row!.textContent).not.toContain("now");
   });
 
   it("marks a pending interactive ask/confirm/password row with the ? too", () => {
@@ -567,7 +574,8 @@ describe("SpacesList", () => {
       .closest('[role="button"]');
     // `password` included: a pending sudo password had no cue anywhere else.
     expect(row!.querySelector('[data-dot="waiting"]')).toBeTruthy();
-    expect(row!.textContent).toContain("1h");
+    // …and it takes the time's slot, exactly as the prompt case above does.
+    expect(row!.textContent).toBe("Refactor the parser");
   });
 
   it("opens a session on row click (the store's activeSessionId + the selection styling)", () => {
@@ -581,11 +589,12 @@ describe("SpacesList", () => {
     expect(row!.className).toContain("bg-selected");
   });
 
-  it("shows the IDLE mark in the EXPANDED list too", () => {
-    // The bug this pins: the open row's leading slot was empty unless the
-    // session was in a turn, while the collapsed rail (before it was retired)
-    // drew a dot for every session — so the idle Session was drawn as an
-    // absence in the only list the user could actually read.
+  it("shows the IDLE row's TIME in the expanded list, and NO ring", () => {
+    // The bug this used to pin: the open row's leading slot was empty unless the
+    // session was in a turn, while the collapsed rail drew a dot for every
+    // session — so the idle Session was drawn as an absence. That gap is now
+    // closed the other way: IDLE reports itself with the relative time, and the
+    // ring is gone rather than relocated, so the row is never blank at rest.
     useSessions.setState({
       sessions: [
         makeSessionRow({ sessionId: "s1", cwd: "/tmp/alpha" }),
@@ -600,9 +609,12 @@ describe("SpacesList", () => {
     const row = screen
       .getByText("Fix the login bug")
       .closest('[role="button"]');
-    // Live and NOT in a turn → the filled live ring, and no spinner.
-    expect(row!.querySelector('[data-dot="live"]')).toBeTruthy();
+    // Live and NOT in a turn → no glyph at all (idle earns none), and the
+    // stamp is there instead.
+    expect(row!.querySelector('[data-dot="live"]')).toBeNull();
+    expect(row!.querySelector('[data-dot]')).toBeNull();
     expect(row!.querySelector('[role="status"]')).toBeNull();
+    expect(row!.textContent).toContain("now");
   });
 
   it("renders its rows in the store's ONE sessionIds sequence, so a STORED row above a LIVE one in the manual order renders FIRST", () => {
@@ -948,10 +960,13 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(
       row.getByRole("button", { name: "Archive Fix the login bug" }),
     ).toBeTruthy();
-    // The time is still what the row shows at rest (the buttons are hover-only —
-    // and jsdom applies no CSS, so "present in the DOM" is not proof of that;
-    // what this pins is that the swap keeps the time node in the row).
-    expect(row.getByText("now")).toBeTruthy();
+    // This row is LIVE AND IN A TURN, so the right slot holds the spinner
+    // instead of the stamp — a turn in flight is the state that outranks "3m".
+    // (jsdom applies no CSS, so "present in the DOM" is not proof the buttons
+    // are hover-only; what this pins is the slot's occupant and that the row is
+    // never blank at rest.)
+    expect(row.getByRole("status")).toBeTruthy();
+    expect(screen.getByText("Fix the login bug").textContent).not.toContain("now");
   });
 
   it("Stop and Archive swallow the row's own click-to-open", () => {

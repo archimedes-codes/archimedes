@@ -13,11 +13,15 @@ import type { TaskBadge } from "../lib/tauri";
  * and exactly TWO real differences, so exactly two slots are props (plus
  * `time`, which turned out not to be a difference at all — see below):
  *
- *  - **`leading`** — the 16px slot. A live/stored row wears the attention mark
- *    (`SessionStatusMark`, the spinner / `?` / ring the tab draws from the same
- *    rule); an archived row wears NOTHING, because an
- *    archived Session is never live. Both are 16px, which is what keeps the two
- *    sections' titles vertically aligned.
+ *  - **`leading`** — the leading slot. There is NO default: an absent `leading`
+ *    emits NO node, so the title starts at the rail. A row that wants the 16px
+ *    reservation passes `<span className="size-4 shrink-0" />` itself
+ *    (`ArchivedSessionRow` does). The unconditional spacer this used to render
+ *    reserved room for a glyph that was not there, and read as dead space left
+ *    of every title.
+ *  - **`state`** — the state glyph in the RIGHT slot, in place of `time`. The
+ *    sidebar row uses it, and only for a state worth a glyph (`running` /
+ *    `waiting`); its idle states fall through to the stamp.
  *  - **`actions`** — the hover-revealed buttons. Live: Stop then Archive.
  *    Stored: Archive alone. Archived: Unarchive then Delete. The ORDER is a
  *    decision at each site (ADR 0016: Archive is reversible so the live row
@@ -114,10 +118,48 @@ export interface SessionListRowProps {
   title: string;
   /** Whether this is the open Session (the row wears `bg-selected`). */
   active?: boolean;
-  /** The relative time of last activity, or `null` for no loaded transcript. */
+  /** The right-slot value: the state glyph, or the relative time.
+   *
+   * ONE slot, two possible occupants, and `time` is the fallback — so a row
+   * that passes a `state` has decided the state outranks the stamp, and a row
+   * that passes neither gets the empty spacer that keeps the column aligned.
+   *
+   * **The default is the TIME.** A state-carrying row shows the glyph ONLY when
+   * there is something to act on (a turn in flight, or a Session parked on you);
+   * the idle states show no glyph and fall through to the stamp. That is
+   * deliberate: a ring beside every row is a column of decoration that costs the
+   * title its indent and the user his recency, while a spinner and a `?` are the
+   * two facts that change what the user should do next.
+   *
+   * `time` is IGNORED while `state` is present, which is what lets the two
+   * share one slot without either component having to know about the other. */
   time?: string | null;
-  /** The 16px leading slot. Defaults to the empty archived-row slot. */
+  /** The 16px leading slot. Defaults to the empty archived-row slot. A row
+   *  whose state it draws in the RIGHT slot passes NOTHING here, so its title
+   *  starts at the rail — see `state`'s own note. */
   leading?: ReactNode;
+  /** The state glyph in the RIGHT slot, in place of the time — or `null` (the
+   *  default) to let the time through.
+   *
+   * The sidebar row's spinner / `?` used to sit in the LEADING slot and the
+   * relative time in the trailing one, which spent two slots on one question —
+   * "what is this Session doing?" — and pushed the title off the rail. Passing
+   * `state` here collapses them: the glyph takes the time's slot and the leading
+   * slot goes away.
+   *
+   * Pass it ONLY for a state worth a glyph. The idle states pass `null`, so
+   * they keep the stamp — see `time`'s note for the rule.
+   *
+   * It also REPLACES the hover swap for the time node — the `group-hover:hidden`
+   * wrapper is skipped entirely, because hiding a spinner behind the row's own
+   * Stop/Archive buttons would blank the one glyph that says "this is still
+   * working" at the exact moment the user reaches for it. The row is a
+   * drag target with the buttons as its only hover affordance, so the spinner
+   * staying put is not a misread.
+   *
+   * `null` (the default) leaves the row exactly as it was: time in the slot,
+   * swapped for `actions` at hover. */
+  state?: ReactNode | null;
   /** Hover-revealed action buttons, in the order the site wants them. */
   actions?: ReactNode;
   /** The **Task badge** for this Session — the per-Space `tasks.number` of the
@@ -142,6 +184,7 @@ export function SessionListRow({
   active = false,
   time = null,
   leading,
+  state,
   actions,
   badge,
   onOpen,
@@ -173,18 +216,15 @@ export function SessionListRow({
         dropEdge === "after" && "border-b-2 border-brand",
       )}
     >
-      {/* The state glyph, in the slot the spinner already owned: a session that
-          is idle now wears a RING rather than nothing — the cue this list used
-          to omit, which left an idle Session drawn as an absence.
-          16px = the slot's old `size-4`, so the title's indent is unchanged and
-          these rows still line up with the Archived section, whose leading slot
-          is the same 16px. NO ink class here: the mark owns the ink
-          (`text-foreground` on the active row, `text-foreground-subtlest`
-          otherwise), and passing one from the row would fight it — which of two
-          same-specificity utility classes wins is a CSS source-order fact this
-          row cannot control. An archived row passes NOTHING and gets the plain
-          16px spacer. */}
-      {leading ?? <span className="size-4 shrink-0" />}
+      {/* NO NODE when the caller passes no `leading` — the spacer that used to
+          be unconditional is GONE, because an absent leading slot now means
+          "this row has no leading glyph and its title starts at the rail".
+          `leading ?? <span class="size-4 shrink-0" />` reserved 16px for a
+          glyph that was not there, which read as dead space left of every
+          title. A row that still wants the reservation passes the spacer
+          itself (`ArchivedSessionRow` does), so the two sections' alignment is
+          a per-row decision rather than a shell default. */}
+      {leading}
       {/* NOT `truncate`: the fade mask is the sole overflow cue (background-agnostic,
           so it works over `bg-frame` / `bg-selected` / `bg-surface-hover` alike), and
           the text overflows UNDER the fade rather than being ellipsized. */}
@@ -211,15 +251,24 @@ export function SessionListRow({
       {/* Every row — live, stored or archived — swaps the time for its actions at
           hover. The live row used to render the time with no swap at all: the Pause
           button was deleted and nothing replaced it, so a running Session had no way
-          to be stopped or put away without opening it first. */}
-      <span className="group-hover:hidden">
-        {time !== null ? (
-          <span className="text-ui-sm text-foreground-subtle">{time}</span>
-        ) : (
-          // Empty slot — keeps alignment when there is no loaded transcript.
-          <span className="size-4" />
-        )}
-      </span>
+          to be stopped or put away without opening it first.
+          A row that passes `state` skips this wrapper ENTIRELY: the glyph takes the
+          time's slot and is NOT hidden at hover, because the buttons that arrive on
+          hover are the reason the user is looking here. The explicit
+          `!== null && !== undefined` test is what makes "no state" mean exactly
+          the untouched row, the same discipline `badge ?? null` follows. */}
+      {state !== null && state !== undefined ? (
+        state
+      ) : (
+        <span className="group-hover:hidden">
+          {time !== null ? (
+            <span className="text-ui-sm text-foreground-subtle">{time}</span>
+          ) : (
+            // Empty slot — keeps alignment when there is no loaded transcript.
+            <span className="size-4" />
+          )}
+        </span>
+      )}
       {actions}
     </RowButton>
   );

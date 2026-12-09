@@ -17,19 +17,27 @@ import { Button } from "../ui/button";
 import { ROW_HOVER_ACTION, SESSION_ROW_ACTION_ROW } from "./sessionRowStyles";
 
 /**
- * One session row: the leading `SessionStatusMark` (spinner = in a turn,
- * `?` = a pending permission / `ask` / sudo password or a child holding one,
- * filled ring = live and idle, dim ring = stored — the SAME glyph set the
- * tab draw), the title with a gradient-fade mask
+ * One session row: the title with a gradient-fade mask
  * (applied to the text ITSELF — background-agnostic, so it works over
  * `bg-frame` / `bg-selected` / `bg-surface-hover` alike; the text is NOT
  * `truncate`-ellipsized, it overflows under the fade), and the right slot: the
- * relative time of last activity — ALWAYS the time. Hover swaps it for the
- * row's actions: EVERY row swaps, live or stored. A live row offers Stop then
- * Archive (`inTurn` → cancel the turn, else close the Session), a stored row
- * offers Archive alone (reversible — no confirm). The live row used to have no
- * hover action at all: the Pause button was deleted and nothing replaced it, so
- * a running Session could not be stopped or put away without opening it first.
+ * relative time of last activity, REPLACED by the state glyph when the Session
+ * is `running` or `waiting` — a turn in flight, or parked on a permission /
+ * `ask` / sudo password / a child holding one. Those two are the states that
+ * change what the user should do next; `live` and `stored` are idle and keep the
+ * stamp, so the rings they used to wear in the LEADING slot are gone and the
+ * title starts at the rail instead. Hover swaps the right slot for the row's
+ * actions: EVERY row swaps, live or stored. A live row offers Stop then Archive
+ * (`inTurn` → cancel the turn, else close the Session), a stored row offers
+ * Archive alone (reversible — no confirm). The live row used to have no hover
+ * action at all: the Pause button was deleted and nothing replaced it, so a
+ * running Session could not be stopped or put away without opening it first.
+ *
+ * THIS ROW PASSES NO `leading`, so it wears no 16px spacer and its title starts
+ * at the rail — the archived rows below it keep theirs, so the two sections'
+ * titles are NOT aligned any more. That is the intended consequence of moving
+ * the glyph out: a title indented by a dot that says nothing is the thing being
+ * removed.
  *
  * THE TRAILING "Waiting" PILL IS GONE, and the `?` in the leading slot is why.
  * The pill and the leading mark were the same fact drawn twice in two shapes,
@@ -159,19 +167,40 @@ export function SessionRow({
     </>
   );
 
-  // The state glyph, in the slot the spinner already owned: a session that
-  // is idle now wears a RING rather than nothing — the cue this list used
-  // to omit, which left the idle state drawn as an absence.
-  // `dotSize={8}` halves the RING alone: the three states are three different
-  // amounts of ink, and the ring is the only one that reads as a solid chunk of
-  // paint, so at a shared 16px the idle state outshouted the working state
-  // above it — inverting their importance. The spinner and the `?` are outlines
-  // whose weight is what makes them readable, and they keep the full slot. No
-  // `testId`: the tests reach the mark through the STATE it paints
+  // The state glyph, in the RIGHT slot where the time used to be.
+  //
+  // ONLY TWO STATES EARN IT. `running` (a turn in flight) and `waiting` (parked
+  // on a permission, an `ask`, a sudo password, or a child holding one) are the
+  // facts that change what the user should DO; `live` and `stored` are idle, and
+  // an idle Session is reported by the row's own recency stamp — which is what
+  // the right slot holds when this is `null`. The rings they used to draw are
+  // gone with the leading dots: a column of rings beside every row cost the
+  // title its indent and the user his "3m", to say nothing about any Session.
+  //
+  // `dotSize={8}` halves the RING alone, and the spinner and the `?` keep the
+  // full slot: the three states are three different amounts of ink, and the ring
+  // is the only one that reads as a solid chunk of paint. (Only `waiting`
+  // survives to be drawn here, so this now guards the `?` — kept because the
+  // glyph is shared with the tab and the tab's sizing is not this row's
+  // decision.) No `testId`: the tests reach the mark through the STATE it paints
   // (`[data-dot="…"]`) — the hook that asserts what the user sees rather than
   // which node carried it. The mark owns its own ink (`text-foreground` on the
   // active row, `text-foreground-subtlest` otherwise) — see
   // `SessionListRow`'s note on why the row must not pass one.
+  const state =
+    status === "running" || status === "waiting" ? (
+      <SessionStatusMark
+        status={status}
+        active={active}
+        size={16}
+        dotSize={8}
+      />
+    ) : null;
+
+  // THIS ROW PASSES NO `leading`, so it wears no 16px spacer and its title
+  // starts at the rail — the archived rows keep theirs. That is the intended
+  // consequence of moving the glyph out of the leading slot: a title indented by
+  // a dot that says nothing was the thing being removed.
   return (
     <SessionListRow
       title={title}
@@ -180,9 +209,7 @@ export function SessionRow({
       onOpen={() => onOpen(sessionId)}
       drag={drag}
       dropEdge={dropEdge}
-      leading={
-        <SessionStatusMark status={status} active={active} size={16} dotSize={8} />
-      }
+      state={state}
       badge={badge}
       actions={actions}
     />

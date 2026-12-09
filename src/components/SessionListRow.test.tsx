@@ -153,14 +153,34 @@ describe("SessionListRow — the text contract (SpacesList.test.tsx:583)", () =>
 });
 
 describe("SessionListRow — the leading slot", () => {
-  it("renders an empty 16px slot by default (an archived row has no mark)", () => {
+  it("emits NO leading node by default, so the title starts at the rail", () => {
+    // The reservation is gone: an absent `leading` used to render a 16px
+    // spacer, which read as dead space left of every title. A row that wants
+    // the reservation passes it explicitly — see the next test.
     const { unmount } = render(<SessionListRow title="alpha" onOpen={noop()} />);
+    const row = screen.getByText("alpha").closest('[role="button"]')!;
+    expect(row.firstElementChild).toBe(row.children[0]);
+    // The first child is the masked TITLE span, not a spacer: it carries the
+    // `title` attribute and the title's own text.
+    const first = row.firstElementChild as HTMLElement;
+    expect(first.getAttribute("title")).toBe("alpha");
+    expect(first.textContent).toBe("alpha");
+    unmount();
+  });
+
+  it("renders a caller-supplied spacer verbatim (what the Archived rows pass)", () => {
+    render(
+      <SessionListRow
+        title="alpha"
+        onOpen={noop()}
+        leading={<span className="size-4 shrink-0" />}
+      />,
+    );
     const row = screen.getByText("alpha").closest('[role="button"]')!;
     const slot = row.firstElementChild!;
     expect(slot.tagName).toBe("SPAN");
     expect(slot.className).toBe("size-4 shrink-0");
     expect(slot.textContent).toBe("");
-    unmount();
   });
 
   it("renders the caller's leading node FIRST, untouched", () => {
@@ -194,8 +214,9 @@ describe("SessionListRow — the time slot (the two arms, owned once)", () => {
     expect(screen.getByText("1h").className).toBe(
       "text-ui-sm text-foreground-subtle",
     );
-    // …and it is the THIRD child (leading, title, time).
-    expect(row.children[2]).toBe(slot);
+    // …and it is the SECOND child now: with no `leading` passed the row is
+    // (title, time) — the leading node is gone, not spaced.
+    expect(row.children[1]).toBe(slot);
   });
 
   it("no time renders an EMPTY slot, still inside the hover-hidden wrapper", () => {
@@ -203,7 +224,7 @@ describe("SessionListRow — the time slot (the two arms, owned once)", () => {
     // aligned with the rows above when a transcript was never loaded.
     render(<SessionListRow title="alpha" time={null} onOpen={noop()} />);
     const row = screen.getByText("alpha").closest('[role="button"]')!;
-    const slot = row.children[2];
+    const slot = row.children[1];
     expect(slot.className).toBe("group-hover:hidden");
     expect(slot.textContent).toBe("");
     expect(slot.firstElementChild!.className).toBe("size-4");
@@ -502,6 +523,39 @@ describe("SessionListRow — the drag spread (T06, ADR 0075)", () => {
   });
 });
 
+describe("SessionListRow — the right slot: state REPLACES the time", () => {
+  // The two-occupant rule, pinned at the shell so the row's own gate
+  // (`SessionRow` passes `state` for `running`/`waiting` only) cannot silently
+  // stop being the only thing deciding it.
+  it("a passed state occupies the slot and the TIME is not drawn at all", () => {
+    render(
+      <SessionListRow
+        title="alpha"
+        time="3m"
+        onOpen={noop()}
+        state={<span data-dot="waiting" role="status" />}
+      />,
+    );
+    const row = screen.getByText("alpha").closest('[role="button"]')!;
+    // The glyph is there…
+    expect(row.querySelector('[data-dot="waiting"]')).toBeTruthy();
+    // …and the stamp is GONE, not stacked under it: one slot, one occupant.
+    expect(row.textContent).not.toContain("3m");
+    // No hover-hidden wrapper around the glyph either — a spinner that vanished
+    // at hover would blank the one glyph that says "still working" exactly when
+    // the row's Stop/Archive buttons appear.
+    expect(row.querySelector(".group-hover\\:hidden")).toBeNull();
+    expect(row.lastElementChild).toBe(row.querySelector('[data-dot="waiting"]'));
+  });
+
+  it("with NO state the time keeps the slot, unchanged", () => {
+    render(<SessionListRow title="alpha" time="3m" onOpen={noop()} />);
+    const row = screen.getByText("alpha").closest('[role="button"]')!;
+    expect(row.textContent).toContain("3m");
+    expect(row.querySelector('[data-dot]')).toBeNull();
+  });
+});
+
 describe("SessionListRow — the Task badge slot (D5/D6/D7)", () => {
   // THE NESTING PROOF. The badge is an ELEMENT CHILD of the masked title span,
   // not a fifth child of the row (D7). Measured, a badge as a sibling of the
@@ -538,7 +592,7 @@ describe("SessionListRow — the Task badge slot (D5/D6/D7)", () => {
     expect(row.textContent).toBe("T12alpha1h");
   });
 
-  it("costs NO row child: still four, still the same order, still the same action", () => {
+  it("costs NO row child: still three, still the same order, still the same action", () => {
     render(
       <SessionListRow
         title="alpha"
@@ -549,21 +603,22 @@ describe("SessionListRow — the Task badge slot (D5/D6/D7)", () => {
       />,
     );
     const row = screen.getByText("alpha").closest('[role="button"]')!;
-    // leading, title, time, action — the SAME four the untouched row has.
-    expect(row.children).toHaveLength(4);
-    // The time slot is still the THIRD child (`SessionListRow.test.tsx`'s own
-    // positional pin, and the shape `SpacesList.test.tsx` reads through).
-    expect(row.children[2].className).toBe("group-hover:hidden");
-    expect(row.children[2].textContent).toBe("1h");
+    // title, time, action — the SAME three the untouched row has. The leading
+    // node is gone (no `leading` passed, and the shell no longer reserves one).
+    expect(row.children).toHaveLength(3);
+    // The time slot is the SECOND child — `SessionListRow`'s own positional
+    // pin, and the shape `SpacesList.test.tsx` reads through.
+    expect(row.children[1].className).toBe("group-hover:hidden");
+    expect(row.children[1].textContent).toBe("1h");
     // And the action is still LAST — the badge did not push anything right.
     expect(row.lastElementChild).toBe(
       screen.getByRole("button", { name: "Archive alpha" }),
     );
     // The badge lives INSIDE the title span, so the title span is its parent and
     // the title span is still a direct child of the row.
-    const badge = row.children[1].querySelector("span[title]")!;
-    expect(badge.parentElement).toBe(row.children[1]);
-    expect(row.children[1].parentElement).toBe(row);
+    const badge = row.children[0].querySelector("span[title]")!;
+    expect(badge.parentElement).toBe(row.children[0]);
+    expect(row.children[0].parentElement).toBe(row);
   });
 
   it("getByText still finds the title span with a badge inside it (the D7 proof)", () => {
@@ -605,7 +660,7 @@ describe("SessionListRow — the Task badge slot (D5/D6/D7)", () => {
     // The negative half, and the reason two Wave-4 call sites may pass nothing:
     // `badge` is OPTIONAL and `null` renders nothing at all, so a badge-less row
     // is byte-identical to the row this file pinned before the prop existed —
-    // same four children, same `textContent`, same title span with no element
+    // same three children, same `textContent`, same title span with no element
     // child.
     for (const badge of [undefined, null] as const) {
       const { unmount } = render(
@@ -618,10 +673,10 @@ describe("SessionListRow — the Task badge slot (D5/D6/D7)", () => {
         />,
       );
       const row = screen.getByText("alpha").closest('[role="button"]')!;
-      expect(row.children).toHaveLength(4);
+      expect(row.children).toHaveLength(3);
       expect(row.textContent).toBe("alpha1h");
-      expect(row.children[1].firstElementChild).toBeNull();
-      expect(row.children[1].textContent).toBe("alpha");
+      expect(row.children[0].firstElementChild).toBeNull();
+      expect(row.children[0].textContent).toBe("alpha");
       expect(row.lastElementChild).toBe(
         screen.getByRole("button", { name: "Archive alpha" }),
       );

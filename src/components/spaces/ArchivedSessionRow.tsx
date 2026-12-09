@@ -67,12 +67,19 @@ export function ArchivedSessionRow({
   // NO `leading` prop: an archived Session is NEVER live, so the leading slot is
   // `SessionListRow`'s empty 16px spacer — the same width the status mark
   // occupies, which is what keeps these rows aligned with the ones above.
+  // The 16px spacer is passed EXPLICITLY now: `SessionListRow` no longer
+  // reserves a leading slot by default (an absent `leading` means "no leading
+  // glyph", which is what the live/stored row wants — its title starts at the
+  // rail). The archived rows keep the reservation so their titles sit where they
+  // always have; the alignment between the two sections is a per-row decision
+  // now, not a shell default.
   return (
     <SessionListRow
       title={title}
       active={active}
       time={time}
       onOpen={() => onOpen(session.sessionId)}
+      leading={<span className="size-4 shrink-0" />}
       badge={badge}
       actions={
         <>
