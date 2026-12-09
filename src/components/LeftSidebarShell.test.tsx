@@ -62,4 +62,14 @@ describe("LeftSidebarShell — the mode switcher's position", () => {
     ).toBeNull();
     expect(switcher.parentElement?.tagName).toBe("ASIDE");
   });
+
+  it("disables text selection across the left sidebar so click-dragging does not highlight labels", () => {
+    render(
+      <LeftSidebarShell {...PROPS}>
+        <div data-testid="sidebar-body">body</div>
+      </LeftSidebarShell>,
+    );
+    const aside = screen.getByTestId("sidebar-body").closest("aside");
+    expect(aside?.className).toContain("select-none");
+  });
 });

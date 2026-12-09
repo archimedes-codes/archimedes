@@ -46,7 +46,7 @@ export default function LeftSidebarShell({
   return (
     <aside
       style={{ width: LEFT_PANE_WIDTH }}
-      className="relative flex shrink-0 flex-col overflow-hidden bg-frame"
+      className="relative flex shrink-0 flex-col overflow-hidden bg-frame select-none"
     >
       {/* FIRST child, so the switcher sits directly under the chrome bar (the
           drag region and app icon live in `App`, ABOVE this `aside`). Still a
