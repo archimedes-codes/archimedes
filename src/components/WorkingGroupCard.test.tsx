@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ToolCallMessage } from "../lib/toolGroups";
 import WorkingGroupCard, { formatWorkDuration } from "./WorkingGroupCard";
@@ -156,6 +156,92 @@ describe("WorkingGroupCard", () => {
     expect(container.querySelector(".border-l")).not.toBeNull();
     expect(screen.getByText("git status")).toBeTruthy();
     expect(screen.getByText("stages.rs")).toBeTruthy();
+  });
+
+  it("keeps 'N steps' ALONGSIDE the inline tool call while working", () => {
+    // The header used to be EITHER the inline latest-step line OR the
+    // `N steps · duration` pair, never both — so a running group showed
+    // `Working · Ran pnpm test` with no count, and you could not tell how far
+    // into a long run you were. The count and the elapsed time stay; the inline
+    // line is appended after them.
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 1, "completed", { command: "git status" }),
+          tool("t2", "bash", 2, "completed", { command: "ls" }),
+          tool("t3", "bash", 3, "pending", { command: "pnpm test" }),
+        ]}
+        isStreaming
+      />,
+    );
+
+    expect(screen.getByText("Working")).toBeTruthy();
+    // THE COUNT IS THERE while running…
+    expect(screen.getByText("3 steps")).toBeTruthy();
+    // …AND the inline latest step is still there.
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.getByText("pnpm test")).toBeTruthy();
+  });
+
+  it("orders the running header as verb · steps · time · Ran: …", () => {
+    stubMatchMedia();
+    render(
+      <WorkingGroupCard
+        messages={[
+          tool("t1", "bash", 1, "completed", { command: "git status" }),
+          tool("t2", "bash", 2, "pending", { command: "pnpm test" }),
+        ]}
+        isStreaming
+      />,
+    );
+    const header = screen.getByRole("button").textContent ?? "";
+    // The three facts appear, in that order, with the prose LAST so a long
+    // command is what truncates rather than the count.
+    const iVerb = header.indexOf("Working");
+    const iSteps = header.indexOf("2 steps");
+    const iRan = header.indexOf("Running");
+    expect(iVerb).toBeGreaterThanOrEqual(0);
+    expect(iSteps).toBeGreaterThan(iVerb);
+    expect(iRan).toBeGreaterThan(iSteps);
+  });
+
+  it("counts elapsed time UP while the group is still running", () => {
+    // The live timer was seeded on the pending edge but only ever RENDERED once
+    // the group settled, so a running row showed `Working · 3 steps` with no
+    // clock — the one moment you would want it.
+    stubMatchMedia();
+    vi.useFakeTimers();
+    try {
+      const start = 1_700_000_000_000;
+      vi.setSystemTime(start);
+      render(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "bash", 2, "pending", { command: "pnpm test" }),
+          ]}
+          isStreaming
+        />,
+      );
+      // At t=0 nothing has elapsed, so the clock reads its floor.
+      expect(screen.getByText("Working")).toBeTruthy();
+      expect(screen.getByText("1 second")).toBeTruthy();
+
+      // …and it ADVANCES while running. `act` wraps each advance because the
+      // interval's `setState` must flush before the assertion reads the DOM.
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByText("5 seconds")).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(screen.getByText("15 seconds")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("formats durations cleanly in seconds and minutes", () => {

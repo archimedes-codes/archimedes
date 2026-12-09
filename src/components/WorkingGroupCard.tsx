@@ -47,6 +47,18 @@ function stepCountLabel(n: number): string {
   return `${n} step${n === 1 ? "" : "s"}`;
 }
 
+/**
+ * Whole seconds since `startedAt`, floored at 1.
+ *
+ * The floor is the same one `formatWorkDuration` applies, stated here so the
+ * clock cannot read `0 seconds` for the first second of a run: a group that has
+ * started HAS taken some time, and `0 seconds` reads as "nothing happened"
+ * rather than "just now".
+ */
+function elapsedSecondsSince(startedAt: number): number {
+  return Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+}
+
 export function formatWorkDuration(seconds: number): string {
   const s = Math.max(1, Math.round(seconds));
   if (s < 60) {
@@ -133,20 +145,44 @@ export default function WorkingGroupCard({
     undefined,
   );
 
+  // THE CLOCK. Seeded when the group starts running, ticked ONCE A SECOND while
+  // it runs, and frozen at its final value when it settles.
+  //
+  // It used to render only once settled — the effect below computed the elapsed
+  // span on the pending→settled edge and stored it, so a RUNNING row showed
+  // `Working · 3 steps` with no time at all, which is the one moment the clock is
+  // worth having. The header now renders `durationSec` while running too.
+  //
+  // ONE interval per running group, torn down on every edge: the effect returns
+  // its cleanup, so a group that settles clears its own timer rather than
+  // leaving N orphaned intervals across a long transcript. A transcript row that
+  // re-renders on every streamed chunk must not stack timers.
   useEffect(() => {
-    if (anyPending) {
-      if (firstStartTimeRef.current === null) {
-        firstStartTimeRef.current = Date.now();
+    if (!anyPending) {
+      // Settle: freeze the FINAL elapsed value, and clear whatever was ticking.
+      if (firstStartTimeRef.current !== null) {
+        setLiveDurationSec(elapsedSecondsSince(firstStartTimeRef.current));
       }
       return;
     }
-    if (firstStartTimeRef.current !== null) {
-      const elapsedSec = Math.max(
-        1,
-        Math.round((Date.now() - firstStartTimeRef.current) / 1000),
-      );
-      setLiveDurationSec(elapsedSec);
+    if (firstStartTimeRef.current === null) {
+      firstStartTimeRef.current = Date.now();
     }
+    // Seed the state on EVERY running entry, not only inside the null guard
+    // above. `firstStartTimeRef` is initialised DURING RENDER
+    // (`anyPending ? Date.now() : null`), so on the first render of a running
+    // group it is ALREADY non-null and the guard never fires — leaving
+    // `liveDurationSec` undefined and the clock invisible until the first tick a
+    // second later. Setting it unconditionally is what makes the first frame
+    // read its floor instead of showing no clock at all.
+    setLiveDurationSec(elapsedSecondsSince(firstStartTimeRef.current));
+    const id = setInterval(() => {
+      const startedAt = firstStartTimeRef.current;
+      if (startedAt !== null) {
+        setLiveDurationSec(elapsedSecondsSince(startedAt));
+      }
+    }, 1_000);
+    return () => clearInterval(id);
   }, [anyPending]);
 
   const durationSec = liveDurationSec ?? timestampSpanSeconds(messages);
@@ -192,6 +228,45 @@ export default function WorkingGroupCard({
             aria-label="All steps failed"
           />
         )}
+        {/* THE FACT SEGMENTS — count, elapsed, files changed. They come FIRST and
+            are independent of the inline latest-step line, so a RUNNING group
+            reads `Working · 3 steps · Ran: pnpm test` rather than choosing one or
+            the other: the count is how far into a long run you are, and dropping
+            it to make room for the prose was the wrong trade.
+            The elapsed segment stays gated on `!anyPending` — while a group is
+            running the live timer has not been seeded (it is set when the group
+            settles), so a running row would print the span of START times, which
+            is not elapsed time. See `timestampSpanSeconds`. */}
+        <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
+          ·
+        </span>
+        <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
+          {stepCountLabel(toolMessages.length)}
+        </span>
+        {/* THE ELAPSED CLOCK — rendered while running AND once settled. It was
+            gated on `!anyPending`, which hid it during the run; the value itself
+            is now ticked by the effect above, so a running row counts up. */}
+        {durationSec !== undefined && (
+          <>
+            <span className="shrink-0 text-foreground-subtlest">·</span>
+            <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
+              {formatWorkDuration(durationSec)}
+            </span>
+          </>
+        )}
+        {!anyPending && fileChanges.fileCount > 0 && (
+          <>
+            <span className="shrink-0 text-foreground-subtlest">·</span>
+            <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
+              {fileChanges.fileCount} file
+              {fileChanges.fileCount === 1 ? "" : "s"} changed
+            </span>
+            {fileChanges.stat && <DiffCount stat={fileChanges.stat} />}
+          </>
+        )}
+        {/* THE INLINE LATEST STEP — appended after the facts, and the only
+            `flex-1` element in the row, so it is what truncates. Prose last is
+            deliberate: a long command should lose its tail, never the count. */}
         {latestStep && latest ? (
           <>
             <span className="shrink-0 text-foreground-subtlest">·</span>
@@ -223,32 +298,7 @@ export default function WorkingGroupCard({
               />
             </span>
           </>
-        ) : (
-          <>
-            <span className="shrink-0 text-foreground-subtlest">·</span>
-            <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
-              {stepCountLabel(toolMessages.length)}
-            </span>
-            {!anyPending && durationSec !== undefined && (
-              <>
-                <span className="shrink-0 text-foreground-subtlest">·</span>
-                <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
-                  {formatWorkDuration(durationSec)}
-                </span>
-              </>
-            )}
-            {!anyPending && fileChanges.fileCount > 0 && (
-              <>
-                <span className="shrink-0 text-foreground-subtlest">·</span>
-                <span className="shrink-0 whitespace-nowrap text-foreground-subtlest">
-                  {fileChanges.fileCount} file
-                  {fileChanges.fileCount === 1 ? "" : "s"} changed
-                </span>
-                {fileChanges.stat && <DiffCount stat={fileChanges.stat} />}
-              </>
-            )}
-          </>
-        )}
+        ) : null}
         <ChevronRightIcon
           aria-hidden
           className={cn(

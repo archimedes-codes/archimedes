@@ -1,6 +1,7 @@
 import AskQuestionCard from "./AskQuestionCard";
 import PermissionPrompt from "./PermissionPrompt";
 import type { ChildGate } from "../hooks/useChildGates";
+import { agentLabel } from "../store/subagents";
 
 /**
  * The CHILD-GATE CARD — one gate's attribution chip plus the card that answers
@@ -94,7 +95,7 @@ export function InlineGateRow({
           carries — `InteractiveRequestData.source` names no one (every emitter
           sends the transport label `"native"`). */}
       <p className="mb-1 text-ui-xs text-foreground-subtle">
-        ↳ {gate.agentName}
+        ↳ {agentLabel(gate.agentName)}
       </p>
       {gate.kind === "ask" ? (
         <AskQuestionCard

@@ -20,6 +20,35 @@ export type {
 export const MAX_CLOSED_ENTRIES = 20;
 
 /**
+ * The name a subagent is CALLED, with the unnamed case filled in.
+ *
+ * `SubagentEntry.agentName` is copied verbatim off the wire
+ * (`subagent-session-started`), and the engine legitimately sends an EMPTY
+ * string for it: ADR 0020's short-circuit means a child launched with no `agent`
+ * name resolves nothing and the launch is returned verbatim, so the name that
+ * reaches the UI is `""`. Every surface that printed it directly then rendered
+ * an empty label — the sidebar row showed a blank line where `Explore` or
+ * `Reviewer` belongs, with nothing to click and nothing to read.
+ *
+ * `"Subagent"` is the fallback rather than hiding the row or the label, because
+ * the child IS running and its output is real; only its name is unknown.
+ *
+ * ONE OWNER, deliberately. `AskQuestionCard` grew its own inline fallback
+ * (`agentName ? … : "Agent is asking…"`) before this existed, and the same
+ * blank-label defect is reachable at every other print site — the sidebar row,
+ * the gate rows, the follow-up composer's placeholder. A helper is what keeps
+ * the next surface from re-inventing a different word for it.
+ */
+export const UNNAMED_AGENT_LABEL = "Subagent";
+
+export function agentLabel(agentName: string | undefined | null): string {
+  const trimmed = agentName?.trim();
+  return trimmed === undefined || trimmed === ""
+    ? UNNAMED_AGENT_LABEL
+    : trimmed;
+}
+
+/**
  * Returns the oldest closed entry IDs that `markClosed(closingSessionId)` will
  * evict to stay within `MAX_CLOSED_ENTRIES`. Callers invoke this BEFORE
  * `markClosed` so ephemeral transcripts for evicted entries can be discarded

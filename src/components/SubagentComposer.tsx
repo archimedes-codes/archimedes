@@ -3,7 +3,7 @@ import { ArrowUp, SquareIcon } from "lucide-react";
 import { cancelSession } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import { dispatchSubagentFollowUp } from "../store/subagentFollowUp";
-import type { SubagentEntry } from "../store/subagents";
+import { agentLabel, type SubagentEntry } from "../store/subagents";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import { useSettings } from "../store/settings";
@@ -117,8 +117,8 @@ export function SubagentComposer({
         }}
         placeholder={
           isRunning
-            ? `Queue a follow-up for ${entry.agentName}…`
-            : `Ask ${entry.agentName} for follow-up changes…`
+            ? `Queue a follow-up for ${agentLabel(entry.agentName)}…`
+            : `Ask ${agentLabel(entry.agentName)} for follow-up changes…`
         }
         rows={2}
         className="block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"

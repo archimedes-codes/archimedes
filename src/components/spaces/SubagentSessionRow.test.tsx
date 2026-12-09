@@ -93,3 +93,44 @@ describe("SubagentSessionRow — the trailing state glyph", () => {
     expect(button.textContent).toBe("researcher");
   });
 });
+
+describe("SubagentSessionRow — an unnamed subagent", () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  const unnamed: SubagentEntry = {
+    sessionId: "sub-x",
+    parentSessionId: "main-1",
+    agentName: "",
+    task: "do the thing",
+    status: "running",
+    startedAt: 1_000,
+  };
+
+  it("renders \"Subagent\" instead of an empty label", () => {
+    // ADR 0020 lets the engine launch a child with no `agent` name, so
+    // `agentName` arrives as `""` and the row used to render a blank line where
+    // `Explore` or `Reviewer` belongs.
+    render(<SubagentSessionRow entry={unnamed} active={false} onSelect={vi.fn()} />);
+    const row = screen.getByTestId("subagent-sidebar-row");
+    expect(row.textContent).toContain("Subagent");
+    // Scoped: a running row also carries a Stop button, so a bare `getByRole`
+    // would be a multiple-match throw. The OPEN button is the row's first.
+    const open = row.querySelector("button") as HTMLElement;
+    expect(open.getAttribute("title")).toBe("Subagent");
+  });
+
+  it("treats a WHITESPACE-ONLY name as unnamed too", () => {
+    render(
+      <SubagentSessionRow
+        entry={{ ...unnamed, agentName: "   " }}
+        active={false}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("subagent-sidebar-row").textContent).toContain(
+      "Subagent",
+    );
+  });
+});

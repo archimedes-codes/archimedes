@@ -6,6 +6,7 @@ import { useInteractive } from "../../store/interactive";
 import { usePermissions } from "../../store/permissions";
 import { useQueuedPrompts } from "../../store/queuedPrompts";
 import { useSessions } from "../../store/sessions";
+import { agentLabel } from "../../store/subagents";
 import { StatusIcon } from "../SubagentStatusIcon";
 import { SessionStatusMark } from "../SessionStatusMark";
 import { cn } from "../lib/utils";
@@ -40,8 +41,12 @@ export function SubagentSessionRow({
   const storedTitle = useSessions(
     (s) => sessionFieldOf(s, entry.sessionId, "title") ?? null,
   );
+  // The tooltip prefers the session's own title (a subagent that set one); the
+  // LABEL is the fallback, so an unnamed child reads "Subagent" rather than
+  // nothing.
+  const label = agentLabel(entry.agentName);
   const tooltip =
-    storedTitle && storedTitle.trim() !== "" ? storedTitle : entry.agentName;
+    storedTitle && storedTitle.trim() !== "" ? storedTitle : label;
 
   return (
     <div
@@ -62,7 +67,7 @@ export function SubagentSessionRow({
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
       >
         <span className="min-w-0 flex-1 truncate capitalize">
-          {entry.agentName}
+          {label}
         </span>
       </button>
       {/* THE TRAILING GLYPH — moved out of the leading slot so this row's
@@ -91,8 +96,8 @@ export function SubagentSessionRow({
       {entry.status === "running" && (
         <button
           type="button"
-          title={`Stop ${entry.agentName}`}
-          aria-label={`Stop ${entry.agentName}`}
+          title={`Stop ${label}`}
+          aria-label={`Stop ${label}`}
           onClick={(e) => {
             e.stopPropagation();
             void cancelSession(entry.sessionId).catch((err) => {
