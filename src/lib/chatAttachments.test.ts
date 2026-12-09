@@ -473,10 +473,10 @@ describe("chatAttachments", () => {
       // DEFECT and not a style note. `[image #1]` — v0.19.0's spelling, still
       // READABLE under D3 — is marker-only, so a draft of `[image #1]` on a
       // non-image-capable session hits `send()`'s fail-closed guard and is DROPPED
-      // SILENTLY: no send, no queue entry, no error line. That is a real regression
-      // the moment the writer stops emitting a marker-less spelling, because such a
-      // draft can only arrive by TYPING it or by a legacy send's restore, and the
-      // user gets no feedback at all.
+      // SILENTLY: no send, no queue entry, no error line. Such a draft can only
+      // arrive by TYPING it or by a legacy send's restore, and the user gets no
+      // feedback at all. A bare `image-1` is ALSO true here (the reader keeps the
+      // bare arm for D3), so the same silent drop PRE-EXISTS this branch.
       //
       // It is pinned here rather than fixed here because the fix is a change to a
       // FAIL-CLOSED GUARD (`if (!hasImages && …draftIsMarkerOnly(rawText)) return;`
@@ -485,11 +485,6 @@ describe("chatAttachments", () => {
       // any of them. Narrowing it means deciding what "marker-only" means for a
       // spelling that is read but never written — a guard change, not a literal
       // migration. See the task report.
-      //
-      // THE OTHER TWO SPELLINGS ARE UNAFFECTED, and the difference is worth stating
-      // because it is what makes the defect reachable only through `#`: a bare
-      // `image-1` is ALSO true here (the reader keeps the bare arm for D3), so the
-      // same silent drop existed before this branch for anyone who typed it.
       expect(draftIsMarkerOnly("[image #1]")).toBe(true);
       expect(draftIsMarkerOnly("image-1")).toBe(true);
     });
@@ -497,6 +492,19 @@ describe("chatAttachments", () => {
     test("is false for a bare `#3` in prose (the pattern is the bracketed literal)",
       () => {
         expect(draftIsMarkerOnly("#3")).toBe(false);
+      });
+
+    // THE GUARD'S INPUT, pinned at all three spellings, because the UX consequence
+    // is a SEPARATE, UNFIXED defect (a typed marker-only draft on a session with no
+    // image capability gets a dead Send button and no feedback). This test does NOT
+    // argue that is acceptable — it pins the INPUT so the guard's teeth are visible
+    // and cannot drift while that decision is open. Prose defeats it, which is why
+    // a real send stays reachable with the marker in the draft.
+    test("is TRUE for the legacy `[image #1]` and bare `image-1`, FALSE once prose rides along",
+      () => {
+        expect(draftIsMarkerOnly("[image #1]")).toBe(true);
+        expect(draftIsMarkerOnly("image-1")).toBe(true);
+        expect(draftIsMarkerOnly("see [image #1]")).toBe(false);
       });
   });
 

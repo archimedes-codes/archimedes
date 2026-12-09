@@ -60,6 +60,7 @@ import { IPC_EVENTS } from "../lib/ipc/events";
 import {
   seedLiveSession,
   seedLiveSessionWithImages,
+  pasteToComposer,
   deferred,
   flush,
   waitForCatalog,
@@ -1752,29 +1753,32 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       await waitForCatalog(listSkills);
       // THE LEGACY MARKER ONLY — `"image-1"` here would be VACUOUS (see above).
       //
-      // ⚠️ RED, AND THE RED IS A PRODUCTION DEFECT THIS TASK FOUND, NOT A TEST BUG.
-      // `[image #1]` on its own is `draftIsMarkerOnly`-TRUE (v0.19.0's spelling is
-      // still READ under D3), `seedLiveSessionWithImages` gives the session no
-      // staged attachment, and `send()`'s fail-closed guard —
+      // THE PREMISE, repaired: a marker-only draft with NOTHING staged is a
+      // deliberate SILENT no-op, and this test must not be that draft.
+      // `draftIsMarkerOnly("[image #1]")` is TRUE BY DESIGN (v0.19.0's spelling is
+      // still READ under D3), and `send()`'s fail-closed guard —
       // `if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;`
-      // in `useChatPromptDispatch.ts:461`, with the same shape in `ChatComposer.tsx`
-      // and `ScratchpadWorkspace.tsx` — therefore drops the send SILENTLY: no
-      // `sendPrompt`, no queue entry, no error line. MEASURED with a log inside
-      // `send()`: `markerOnly: true`, guard taken, twice.
+      // in `useChatPromptDispatch.ts:461`, the same shape in `ChatComposer.tsx`
+      // and `ScratchpadWorkspace.tsx` — drops it: no `sendPrompt`, no queue
+      // entry, no error line. MEASURED at that line for this test:
+      // `{rawText:"[image #1]", hasImages:false, markerOnly:true}` → guard taken.
+      // So the paste below is load-bearing: `hasImages` is
+      // `attachments.length > 0 && imageCapable` (`ChatStream.tsx:382`), and this
+      // is the shape the test has ALWAYS had — the pre-rewrite version pasted a
+      // screenshot too.
       //
       // WHY THE OLD LITERAL DID NOT SHOW THIS: `"image-1"` was ALSO
-      // marker-only-true, but the old test `pasteToComposer`'d a real screenshot
-      // first, so `hasImages` was true and the guard never ran. The defect is the
-      // intersection of (a) a marker-only draft and (b) no attachments — reachable
-      // today by TYPING `[image #1]` into a non-image-capable session, where the
-      // user gets no feedback at all.
-      //
-      // The mask itself is NOT in question and is proven by the two tests that
-      // carry prose (`"see #t7 and [image #1]"` below, and
-      // `ChatStream.test.tsx`'s three-marker send): both send, and the first goes
-      // RED when the mask is removed. Narrowing the guard is a change to a
-      // FAIL-CLOSED path in files this task does not own, so it is reported rather
-      // than made here. See `chatAttachments.test.ts`'s `draftIsMarkerOnly` pin.
+      // marker-only-true, but the old test pasted a real screenshot first, so
+      // `hasImages` was true and the guard never ran; the rewrite onto the legacy
+      // spelling dropped that paste, which exposed the guard. The underlying UX
+      // gap is REAL and PRE-EXISTS this branch — TYPING `[image #1]` (or a bare
+      // `image-1`) into a session with no image capability still gives a dead Send
+      // button with no feedback — but fixing it means narrowing a FAIL-CLOSED
+      // guard in three files this branch does not own, so it is REPORTED, not
+      // fixed here; `chatAttachments.test.ts` pins the predicate's input.
+      pasteToComposer([
+        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
+      ]);
       fireEvent.change(screen.getByRole("textbox"), {
         target: { value: "[image #1]" },
       });
