@@ -152,6 +152,21 @@ export interface UseChatAttachmentsResult {
    */
   clearStaged: () => void;
   /**
+   * THE MARKER LEDGER, read at the queue fork (card #102) and handed to the
+   * **Prompt queue** entry as `QueuedPrompt.markerSpans`, so the queued row's
+   * thumbnail ✕ can run the SAME scoped rewrite this hook's `removeAttachment`
+   * does instead of falling back to `renumberImageMarkers` — the whole-draft regex
+   * that deletes or decrements every `image-<N>` above the removed position, prose
+   * included.
+   *
+   * A READER and not the ref itself, and it returns a COPY: the entry outlives the
+   * composer, and a live ref would let the next staging event mutate the ledger a
+   * queued row is still pointing at. The copy is the fork's snapshot, which is the
+   * correct one — the spans were recorded against the draft that became the entry's
+   * `text`.
+   */
+  readMarkerSpans: () => MarkerSpan[];
+  /**
    * Edit's restore: stage the rewound message's persisted images (base64 → `File`
    * + object URL) in place of whatever is staged. See the function's comment.
    */
@@ -710,6 +725,7 @@ export function useChatAttachments(
     releaseHeldForSend,
     clearAll,
     clearStaged,
+    readMarkerSpans: () => markerSpansRef.current.slice(),
     restorePersistedImages,
   };
 }

@@ -5,7 +5,8 @@ import { Button } from "../ui/button";
 import { cn } from "../lib/utils";
 import { MutedCaption } from "../MutedCaption";
 import AttachmentStrip from "./AttachmentStrip";
-import { draftIsMarkerOnly, renumberImageMarkers } from "../../lib/chatAttachments";
+import { draftIsMarkerOnly } from "../../lib/chatAttachments";
+import { renumberQueuedPromptText } from "../../lib/queuedPromptMarkers";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
 import { useQueuedPrompts, type QueuedPrompt } from "../../store/queuedPrompts";
 
@@ -363,8 +364,31 @@ function QueueRowEditor({
     // would delete the wrong marker. `ChatStream`'s own `removeAttachment`
     // (`:1531-1546`) applies the same rule to the composer's draft.
     const position = prompt.attachments.findIndex((a) => a.id === attachmentId) + 1;
+    // THE REWRITE IS SCOPED TO THE MARKERS THE WRITER ACTUALLY INSERTED (card
+    // #102). It used to be `renumberImageMarkers(current, position)` — a
+    // whole-draft regex keyed on `(text, number)` alone, which deletes or
+    // decrements EVERY `image-<N>` above the removed position, PROSE INCLUDED,
+    // and the **Flush** then sent the mangled text verbatim. `lib/queuedPromptMarkers`
+    // runs the composer's ledger-scoped rewrite instead, over the spans the fork
+    // carried across on `markerSpans`; a row with no spans gets NO rewrite rather
+    // than the regex, because a rewrite that corrupts text is worse than none.
+    //
+    // Computed from `prompt.markerSpans` and `prompt.text` — the STORE's copies —
+    // not from the local `draft`: the ledger's offsets are recorded against the
+    // text the composer handed over, and an edit in progress has moved past them.
+    // `reconcile` inside the helper re-anchors or drops anything that no longer
+    // matches, so a hand-edited entry degrades instead of corrupting.
+    const rewritten = renumberQueuedPromptText(
+      prompt.text,
+      prompt.markerSpans,
+      position,
+    );
     removeAttachment(sessionId, prompt.id, attachmentId);
-    setDraft((current) => renumberImageMarkers(current, position));
+    // `prompt.text` → the rewritten text, so an edit the user has not saved yet is
+    // NOT silently folded in by this rewrite.
+    setDraft((current) =>
+      current === prompt.text ? rewritten : current,
+    );
   };
 
   return (

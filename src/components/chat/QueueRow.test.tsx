@@ -357,11 +357,17 @@ describe("QueueRow inline editor", () => {
   it("removing an attachment drops the store entry's copy AND renumbers the draft", () => {
     seed(
       prompt({
-        // THE WRITER'S SPELLING: this entry's text is what `stageFiles` would have
-        // left in the composer, and the queue-row editor renumbers it with
-        // `renumberImageMarkers` — the one caller still on the whole-draft regex.
+        // THE WRITER'S SPELLING, and the ledger the composer recorded when it
+        // inserted them: `[image-1]` at 0..7, `[image-2]` at 13..20. Without the
+        // ledger this case would take the legacy whole-draft-regex path and land
+        // on the SAME string — which is exactly why the two paths have to be told
+        // apart by a test rather than assumed equivalent.
         text: "[image-1] and [image-2]",
         attachments: [attachment("a1"), attachment("a2")],
+        markerSpans: [
+          { n: 1, start: 0, end: 8 },
+          { n: 2, start: 13, end: 21 },
+        ],
       }),
     );
     render(<Harness sessionId={SESSION} />);
@@ -371,9 +377,118 @@ describe("QueueRow inline editor", () => {
       useQueuedPrompts.getState().bySession[SESSION]?.[0].attachments.map((a) => a.id),
     ).toEqual(["a2"]);
     // Position 1 was computed BEFORE the filter, so `[image-1]` went with the
-    // thumbnail and `[image-2]` came down to name the surviving picture.
+    // thumbnail (seam and all) and `[image-2]` came down to name the surviving
+    // picture.
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
       "and [image-1]",
+    );
+  });
+
+  // ── Card #102: the queued path's thumbnail removal touches ONLY real markers ─
+  //
+  // `QueueRowEditor.handleRemoveAttachment` used to call `renumberImageMarkers`,
+  // a whole-draft regex keyed on `(text, number)` alone: it deletes or decrements
+  // EVERY `image-<N>` above the removed position, PROSE INCLUDED, and
+  // `usePromptQueueFlusher` then sends the mangled text verbatim. The composer
+  // was fixed for this on this branch by `lib/draftMarkerLedger.ts`; the queue
+  // path is fixed by CARRYING that ledger across the fork (the spans are recorded
+  // by `useChatAttachments` before `send()` forks into the queue, and were being
+  // dropped at the fork).
+  it("removing a QUEUED thumbnail leaves PROSE that says `image-<N>` alone (card #102)", () => {
+    seed(
+      prompt({
+        // `image-2` in the second clause is the user's PROSE, not a marker: the
+        // writer put its markers at 0..8 and 9..17 and nowhere else.
+        text: "look [image-1] then [image-2], we used image-2 in the benchmark",
+        attachments: [attachment("a1"), attachment("a2")],
+        markerSpans: [
+          { n: 1, start: 5, end: 13 },
+          { n: 2, start: 19, end: 27 },
+        ],
+      }),
+    );
+    render(<Harness sessionId={SESSION} />);
+    fireEvent.click(screen.getByTestId("queue-row-body"));
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    // The real marker went with its thumbnail; the prose survived byte-for-byte.
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "look then [image-1], we used image-2 in the benchmark",
+    );
+  });
+
+  it("an entry with NO ledger rewrites NOTHING (the degrade-to-rewrite-nothing pin)", () => {
+    // The degrade decision, pinned. A row that carries no spans — an entry
+    // enqueued by an older build, or one a caller built by hand — has NO evidence
+    // about where its markers are, so the whole-draft regex is the only tool left
+    // and it is exactly the tool that corrupts prose. "Rewrite nothing" is the
+    // safe side: the text is untouched, and the only loss is a marker the user can
+    // fix by hand. "Rewrite everything" would silently delete a sentence.
+    //
+    // The queue is NOT persisted (`store/queuedPrompts.ts` is a plain in-memory
+    // zustand store with no `persist` middleware), so no on-disk row can predate
+    // this change — the only way to land here is a caller that omits the field.
+    seed(
+      prompt({
+        text: "look [image-1] then [image-2], we used image-2 in the benchmark",
+        attachments: [attachment("a1"), attachment("a2")],
+      }),
+    );
+    render(<Harness sessionId={SESSION} />);
+    fireEvent.click(screen.getByTestId("queue-row-body"));
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "look [image-1] then [image-2], we used image-2 in the benchmark",
+    );
+    // The attachment still left the entry — the rewrite is what degrades, not the
+    // removal.
+    expect(entry()!.attachments.map((a) => a.id)).toEqual(["a2"]);
+  });
+
+  it("a MALFORMED span list cannot corrupt text (out-of-range / unsorted / bad numbers)", () => {
+    // A span is `{n, start, end}` and nothing validates it at the boundary, so the
+    // reader has to be total over junk: a negative or reversed range, a range past
+    // the end of the text, a non-integer, and a span whose number matches nothing
+    // must all leave the text alone rather than splice a wrong window out of it.
+    seed(
+      prompt({
+        text: "look [image-1] then [image-2], we used image-2 in the benchmark",
+        attachments: [attachment("a1"), attachment("a2"), attachment("a3")],
+        markerSpans: [
+          { n: 1, start: -5, end: 999 },
+          { n: 2, start: 27, end: 3 },
+          { n: Number.NaN, start: 0, end: 1 },
+          { n: 99, start: 5, end: 13 },
+        ],
+      }),
+    );
+    render(<Harness sessionId={SESSION} />);
+    fireEvent.click(screen.getByTestId("queue-row-body"));
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "look then [image-1], we used image-2 in the benchmark",
+    );
+  });
+
+  it("a shifted-out-of-range ledger entry degrades the same way as no ledger", () => {
+    // Offsets that point PAST the end of the text: `text.slice` would hand back
+    // `""` for the doomed span, which is not a marker of that number, so
+    // `reconcile` drops it and nothing is spliced. Pinned separately from the
+    // empty list because the two reach the guard by different routes.
+    seed(
+      prompt({
+        text: "look [image-1] then [image-2]",
+        attachments: [attachment("a1"), attachment("a2")],
+        markerSpans: [
+          { n: 1, start: 500, end: 508 },
+          { n: 2, start: 600, end: 608 },
+        ],
+      }),
+    );
+    render(<Harness sessionId={SESSION} />);
+    fireEvent.click(screen.getByTestId("queue-row-body"));
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "look then [image-1]",
     );
   });
 });

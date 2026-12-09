@@ -345,12 +345,18 @@ function sendRelay(
 }
 
 describe("useChatAttachments — paste / drop / staging / remove", () => {
-  it("returns exactly the fields ChatStream threads into ComposerRow PLUS the held boundary and the two clears, and no more", () => {
+  it("returns exactly the fields ChatStream threads into ComposerRow PLUS the held boundary, the two clears, the marker-ledger reader and no more", () => {
     // The house surface pin (`useMentionPicker`'s "returns exactly the six
     // fields … and no more"): the sorted key list IS the contract wave 3 codes
     // against, so a name added or dropped reddens here rather than in a
     // dispatch refactor. The minimum args below are an implementation detail —
     // a stub host wrapper would do as well.
+    //
+    // `readMarkerSpans` joined this list with card #102: the queue fork reads the
+    // composer's marker ledger so a QUEUED row's thumbnail ✕ can run the same
+    // scoped rewrite the composer does, instead of the whole-draft regex that
+    // deletes or decrements every `image-<N>` above the removed position, prose
+    // included.
     const { result } = renderHookLike();
     expect(Object.keys(result).sort()).toEqual([
       "attachments",
@@ -365,6 +371,7 @@ describe("useChatAttachments — paste / drop / staging / remove", () => {
       "releaseHeldForSend",
       "clearAll",
       "clearStaged",
+      "readMarkerSpans",
       "restorePersistedImages",
     ].sort());
   });

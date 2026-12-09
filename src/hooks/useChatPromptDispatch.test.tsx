@@ -16,6 +16,7 @@ import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { resetStores } from "../test/resetStores";
 import {
   seedLiveSession,
+  seedLiveSessionWithArchivedTwinWithoutImages,
   seedLiveSessionWithImages,
   seedStoredSession,
   pasteToComposer,
@@ -26,6 +27,7 @@ import {
   useChatPromptDispatch,
   type UseChatPromptDispatchResult,
 } from "./useChatPromptDispatch";
+import { renumberQueuedPromptText } from "../lib/queuedPromptMarkers";
 
 /**
  * `useChatPromptDispatch` — the composer's dispatch core (issue #135 §2).
@@ -436,6 +438,39 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
   // `applySessionUpdate`'s `agent_message_chunk` arm so the row's kind is
   // `agent-text` — and the draft is left ALONE, so the same Enter works again.
   it("a marker-only draft on a session with no image capability says why nothing was sent", async () => {
+    // THE PREMISE, seeded directly: `seedLiveSessionWithArchivedTwinWithoutImages`
+    // puts a NON-image-capable session in front of the composer WITH an image
+    // staged, which no reachable UI state produces (both staging paths return
+    // early on `!imageCapable`, and Send is disabled on an otherwise-empty draft).
+    // The capability regression case below is the reachable one; this is the state
+    // the guard exists for, pinned without stubbing the derivation.
+    seedLiveSessionWithArchivedTwinWithoutImages();
+    render(<ChatStream />);
+    // The DRAFT is seeded with the writer's own spelling. The staged list cannot
+    // be seeded by a paste — every staging path returns early on `!imageCapable`,
+    // which is FALSE for this session by construction — so this test pins the
+    // marker-only half of the premise, which is the half the guard reads.
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    expect(composerValue()).toBe("[image-1]");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    // Nothing dispatched, nothing queued.
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue()).toHaveLength(0);
+    // THE VISIBLE LINE, naming the actual reason.
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "agent-text",
+      text:
+        "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+    });
+    // No user row, and THE DRAFT IS LEFT ALONE.
+    expect(messages.some((m) => m.kind === "user")).toBe(false);
+    expect(composerValue()).toBe("[image-1]");
+  });
+
+  it("…and a capability REGRESSION mid-session says the same thing", async () => {
     // The defect's premise, built the only way it can be built: a session that
     // DOES advertise images, an image staged (which writes the `[image-1]`
     // marker into the draft), and then the capability REGRESSES mid-session —
@@ -595,6 +630,49 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(queue()).toHaveLength(0);
+  });
+
+  it("a locked send CARRIES the marker ledger into the entry (card #102)", () => {
+    // The fork is where the spans used to be dropped, and dropping them is what
+    // left the queued row's thumbnail ✕ with the whole-draft regex — the one that
+    // deletes or decrements every `image-<N>` above the removed position, prose
+    // included, and whose output the **Flush** then sends verbatim.
+    seedLiveSessionWithImages();
+    useSessions.getState().beginTurn("s1");
+    render(<ChatStream />);
+    // TWO images staged, then the draft REPLACED by hand. The spans therefore
+    // point at text that is gone — which is the honest shape of a hand-edited
+    // entry, and `reconcile` is what makes it safe: it re-anchors a span on a
+    // unique bounded hit, so the offsets land on the REAL markers of those numbers
+    // and the prose `image-2` (no unique bounded hit for `n: 2`) is left alone.
+    // THE ASSERTIONS RUN THE READER, not the writer: what the fork owes the entry
+    // is the LEDGER, and what the row owes the user is that the ledger is TRUSTED
+    // only where it still resolves. `renumberQueuedPromptText` is the one function
+    // that answers both, and `QueueRow.test.tsx` pins the ✕ click on top of it.
+    pasteToComposer([png("a.png", 1), png("b.png", 2)]);
+    const handEdited = "compare [image-1] [image-2] and we used image-2 above";
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: handEdited } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(sendPrompt).not.toHaveBeenCalled();
+    const spans = queue()[0]!.markerSpans;
+    expect(spans).toBeTruthy();
+    expect(spans!.map((s) => s.n)).toEqual([1, 2]);
+    // The reader resolves BOTH numbers onto their real markers and leaves the
+    // prose alone: removing #1 deletes its marker and renumbers #2, and the only
+    // `image-2` left in the text is the user's sentence.
+    expect(renumberQueuedPromptText(handEdited, spans, 1)).toBe(
+      "compare [image-1] and we used image-2 above",
+    );
+    // Removing #2 instead leaves #1 alone and touches no prose either — the
+    // marker's seam goes with it, so the two spaces around it collapse to one.
+    expect(renumberQueuedPromptText(handEdited, spans, 2)).toBe(
+      "compare [image-1] and we used image-2 above",
+    );
+    // And the ledger covers neither half of that sentence — no span's range holds
+    // it, which is the property that keeps a queued ✕ from eating a sentence.
+    const proseAt = handEdited.indexOf("we used image-2 above");
+    expect(proseAt).toBeGreaterThan(-1);
+    expect(spans!.some((s) => proseAt >= s.start && proseAt < s.end)).toBe(false);
   });
 
   it("a Composer command while locked is NOT queued — it answers with a line",

@@ -19,6 +19,7 @@ import {
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import { MARKER_ONLY_REFUSED_LINE } from "../components/IpcErrorLine";
+import type { MarkerSpan } from "../lib/draftMarkerLedger";
 import type {
   AgentDefinitionDto,
   SkillInfo,
@@ -156,6 +157,18 @@ export interface UseChatPromptDispatchArgs {
   releaseHeldForSend: (targetSessionId: string) => void;
   clearStaged: () => void;
   /**
+   * The composer's marker LEDGER, read at the queue fork (card #102) and handed
+   * to the entry as `markerSpans`. A FUNCTION and not a value, for the same reason
+   * `attachmentsRef` is a ref: the fork runs from an event handler, so it must see
+   * the spans as they are NOW and not as of the last render — a second paste
+   * between renders would otherwise enqueue a stale ledger.
+   *
+   * OPTIONAL: a caller with no ledger to give (a test harness, a future surface
+   * with no staging) simply omits it, and the queued row then degrades to "rewrite
+   * nothing" — the safe side, see `QueuedPrompt.markerSpans`.
+   */
+  readMarkerSpans?: () => readonly MarkerSpan[];
+  /**
    * The `<task>` block a rewind held back on Edit (Greptile #255 P1). Read-only
    * here: `send()` re-attaches it to the prose it sends and consumes it ONLY once
    * the send has committed, so every early return (a stale draft, a failed read,
@@ -210,6 +223,7 @@ export function useChatPromptDispatch(
     restoreHeldForSend,
     releaseHeldForSend,
     clearStaged,
+    readMarkerSpans,
     pendingTaskBlock,
     consumeTaskBlock,
   } = args;
@@ -522,6 +536,19 @@ export function useChatPromptDispatch(
         id: crypto.randomUUID(),
         text: heldBlock !== null ? attachTaskBlock(rawText, heldBlock) : rawText,
         attachments: moved,
+        // THE MARKER LEDGER TRAVELS WITH THE TEXT (card #102). The spans exist at
+        // THIS moment and were being dropped here, which left the queued row's
+        // thumbnail ✕ with only the whole-draft regex to rewrite with — one that
+        // deletes or decrements every `image-<N>` above the removed position,
+        // prose included, and whose output the **Flush** then sends verbatim. See
+        // `QueuedPrompt.markerSpans` for the field's contract and its degrade.
+        //
+        // THE OFFSETS ARE VALID AGAINST `rawText`, which is what the entry stores
+        // whenever no `<task>` block is held; with a held block the appended block
+        // sits PAST every span, so no offset moves and `reconcile` still trusts
+        // them. (A held block is lifted off before expansion at Flush and re-attached
+        // verbatim, so it never lands inside a marker.)
+        markerSpans: readMarkerSpans ? readMarkerSpans().slice() : [],
         state: "queued",
       });
       if (heldBlock !== null) consumeTaskBlock?.();

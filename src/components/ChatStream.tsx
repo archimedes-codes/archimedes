@@ -355,6 +355,7 @@ export default function ChatStream() {
     releaseHeldForSend,
     clearAll,
     clearStaged,
+    readMarkerSpans,
     restorePersistedImages,
   } = useChatAttachments({
     setDraft,
@@ -654,6 +655,8 @@ export default function ChatStream() {
     restoreHeldForSend,
     releaseHeldForSend,
     clearStaged,
+    // Card #102: the ledger the queue fork carries into `QueuedPrompt.markerSpans`.
+    readMarkerSpans,
     pendingTaskBlock: pendingTaskBlockRef.current,
     consumeTaskBlock: () => {
       pendingTaskBlockRef.current = null;
