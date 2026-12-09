@@ -4,6 +4,7 @@
 //! the private `LiveWorkerSession` / `CloseKind`) with no visibility widening.
 
 use serde_json::json;
+use std::collections::HashSet;
 
 use crate::agent::crashlog::find_crash_log_for_pid;
 use crate::agent::events::RpcEvent;
@@ -780,7 +781,37 @@ impl SessionManager {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             sessions.keys().cloned().collect()
         };
-        let chat_ids = self.live_chat_session_ids().await;
+        // THE ONE SITE WHERE THIS ERROR CANNOT REACH A USER, so it is logged
+        // rather than propagated (#155 Task 4). Propagating it here would mean
+        // changing `push_config_update`'s `usize` return, and the chain above it
+        // forbids that twice over: `save_settings_and_push` returns
+        // `Result<usize, SettingsError>` and `save_settings` (`commands/settings.rs`)
+        // docblocks the push as BEST-EFFORT and deliberately unchecked — the file is
+        // already written by the time the push runs, so a session whose Worker is
+        // mid-teardown must not turn a SAVE that SUCCEEDED into an error the
+        // Settings UI reports — while `src/lib/tauri/commands/settings.ts` records
+        // that `saveSettings`' rejection is contractually unobserved, so surfacing
+        // one would make every `patch` call an unhandled rejection in the webview.
+        //
+        // WHAT THE DEGRADATION IS, stated rather than left to the empty set: an
+        // empty `chat_ids` does NOT hide anything — it makes `file_policy_for_push`'s
+        // `contains` branch never fire, so every live Chat Worker is pushed the
+        // user's GLOBAL `file_policy` instead of its narrowed `settings.chat` one.
+        // That is the SECURITY direction (ADR 0135's closed window), not the privacy
+        // one, and it is why the read is now logged with the failing read named:
+        // silent fail-open is the defect, and a logged, attributable fail-open is
+        // the most this call site can do.
+        let chat_ids = match self.live_chat_session_ids().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                eprintln!(
+                    "push_config_update: the Chat session id snapshot failed ({e}); \
+                     degrading to the GLOBAL file policy for every live Chat Worker \
+                     instead of its narrowed `settings.chat.file_policy`"
+                );
+                HashSet::new()
+            }
+        };
         let (web, overrides) = (&settings.web, &settings.agent_overrides);
         let mut delivered = 0;
         for id in ids {

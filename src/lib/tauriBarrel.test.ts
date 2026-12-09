@@ -1613,12 +1613,24 @@ describe("the scanner actually reads the tree", () => {
     // And 104 → 105 (spread 102 → 103) for PR #256: `src/store/scratchpad.test.ts`,
     // which mocks the barrel with `vi.importActual` to test overlapping per-Space
     // starts and image-bearing sends directly through `useScratchpad`.
-    expect(mockers).toHaveLength(105);
+    // And 105 → 107 (spread 103 → 105) for "a failed boot renders a labelled error
+    // and a retry": TWO new test files, both spreading `vi.importActual`, both
+    // mocking the barrel because the SUBJECT IS THE BOOT FETCH ITSELF — the trio
+    // moved out of `App`'s mount effect into `store/appBoot.retryBoot`, and a
+    // `vi.mock` of a subpath would not reach it (ADR 0074, and the reason the store
+    // imports `../lib/tauri` rather than `lib/tauri/commands/sessions`).
+    // `src/store/appBoot.test.ts` needs the three wrappers to drive `retryBoot`
+    // and to pin that a rejection leaves the four store writes un-run;
+    // `src/components/BootErrorBanner.test.tsx` needs them to drive the Retry
+    // button through the real action. NO mocker is REMOVED, and neither file adds a
+    // name to the barrel's pinned API list — it consumes three wrappers that have
+    // existed since the split.
+    expect(mockers).toHaveLength(107);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(103);
+    ).toBe(105);
   });
 });
 

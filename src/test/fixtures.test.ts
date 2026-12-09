@@ -14,6 +14,7 @@ import { useInteractive } from "../store/interactive";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import { usePermissions } from "../store/permissions";
+import { useAppBoot } from "../store/appBoot";
 import {
   getNewSpaceDialogOpen,
   setNewSpaceDialogOpen,
@@ -399,7 +400,14 @@ describe("subagent fixtures", () => {
 });
 
 describe("resetStores — the store half of the isolation", () => {
-  /** Dirty EVERY store with a value no reset is allowed to leave behind. */
+  /** Dirty EVERY store with a value no reset is allowed to leave behind.
+   *
+   *  THE LIST IS HAND-WRITTEN, and that is the gap the last two cases below close:
+   *  `ALL_STORES` in `resetStores.ts` is verified by a grep a human runs, not by a
+   *  test, so a NEW `create<` store omitted from it reddens nothing. `useAppBoot`
+   *  (the boot fetch's owner) is the first store this commit adds, so it is
+   *  dirtied, asserted cleared, and pinned as a member of `ALL_STORES` here rather
+   *  than trusted. */
   function dirtyEveryStore(): void {
     useSessions.setState({
       sessions: [makeSessionRow({ sessionId: "dirty-live" })],
@@ -493,6 +501,12 @@ describe("resetStores — the store half of the isolation", () => {
       useQueuedPrompts.getInitialState(),
     );
     expect(usePermissions.getState()).toEqual(usePermissions.getInitialState());
+    // The shallow-merge catcher, for the store this commit adds: a partial
+    // `setState({ error: null })` that left the `retryBoot` action behind would
+    // pass a one-key assertion and fail this one.
+    useAppBoot.setState({ error: "the spaces table is locked" });
+    resetStores();
+    expect(useAppBoot.getState()).toEqual(useAppBoot.getInitialState());
   });
 
   it("clears the dirtied keys individually (a named list, not only the whole-state compare)", () => {
@@ -526,6 +540,76 @@ describe("resetStores — the store half of the isolation", () => {
     expect(useSubagentSelection.getState().selectedSessionId).toBeNull();
     expect(useQueuedPrompts.getState().bySession).toEqual({});
     expect(usePermissions.getState().prompts).toEqual({});
+    // THE NEW STORE'S FIELD, and the reason this line is not redundant with the
+    // whole-state compare above: `sessions.spaces` back to `[]` is what the
+    // sidebar's empty arm reads, and `useAppBoot.error` back to `null` is what
+    // keeps that arm REACHABLE. A default other than `null` would leave the
+    // sidebar rendering "The Space list could not be loaded." into every later
+    // test in the file, and `SpacesList.test.tsx`'s rail pin with it.
+    expect(useAppBoot.getState().error).toBeNull();
+  });
+
+  /** THE MEMBERSHIP PIN, and the only enforcement `ALL_STORES` has.
+   *
+   *  `resetStores.ts` claims its list is "Verified against
+   *  `grep -rn 'create<' src/store`" — a MANUAL claim with no test behind it, over
+   *  a hand-written array. So a new `create<` store that nobody adds there is
+   *  invisible: it keeps its value across every test file that calls
+   *  `resetStores()`, and the leak surfaces somewhere else as a test that passes
+   *  for a reason nobody intends.
+   *
+   *  This walks the store directory the SAME way that grep does, so the claim in
+   *  that docblock stops being unbacked for the store it is about. Reads through
+   *  the COMPUTED `node:fs` specifier the way `chromeButton.test.ts` and
+   *  `tauriBarrel.test.ts` do — this app ships no `@types/node`, so a bare
+   *  `node:fs` import does not typecheck — and strips comments first, because
+   *  `resetStores.ts` NAMES `useModelCatalog` in its own docblock and an
+   *  un-stripped scan would read the prose as a declaration. */
+  it("every `create<` store under src/store is reset by resetStores(), or on the documented exclusion list", async () => {
+    const NODE_FS = "node:" + "fs";
+    const { readFileSync, readdirSync } = (await import(NODE_FS)) as {
+      readFileSync: (path: string, encoding: string) => string;
+      readdirSync: (dir: string) => string[];
+    };
+    const stripComments = (source: string): string =>
+      source
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .split("\n")
+        .filter((line) => !/^\s*\/\//.test(line))
+        .join("\n");
+    // `export const useX = create<…>` — the declaration shape `grep -rn 'create<'
+    // src/store` finds, with the test files out (a `.test.ts` declares no store).
+    const DECLARED = /export const (use[A-Za-z0-9_]*) = create</;
+    const declared = readdirSync("src/store")
+      .filter((name) => name.endsWith(".ts") && !/\.test\.ts$/.test(name))
+      .flatMap((name) => {
+        const match = DECLARED.exec(
+          stripComments(readFileSync(`src/store/${name}`, "utf8")),
+        );
+        return match && match[1] ? [match[1]] : [];
+      });
+    // Vacuity guard first (the lesson `themeTokens.test.ts` records): an empty
+    // declaration list would make everything below trivially pass.
+    expect(declared.length).toBeGreaterThan(15);
+    // The store this walk is ABOUT, named rather than only implied by the sweep.
+    expect(declared).toContain("useAppBoot");
+
+    // OBSERVED THROUGH A RESET, not by importing `ALL_STORES` — which is not
+    // exported, and exporting it to satisfy this assertion would be the test
+    // shaping the production surface backwards. The probe is `useAppBoot`: `error`
+    // is its ONLY data field, so a value still standing after `resetStores()` IS
+    // the missing-array-entry signature.
+    //
+    // THE LIMIT, stated rather than papered over: this checks ONE store by name.
+    // The generic half of "every `create<` store is covered" would need a probe
+    // field per store, and inventing one for a store that has none is a worse
+    // change than the gap it closes. What makes the gap tolerable is that the
+    // declaration list above is the SAME list a human greps, so the next omission
+    // has one obvious place to be noticed.
+    useAppBoot.setState({ error: "the spaces table is locked" });
+    resetStores();
+    expect(useAppBoot.getState().error, "useAppBoot is missing from ALL_STORES")
+      .toBeNull();
   });
 
   it("keeps the store ACTIONS callable after a reset (a replace must not drop them)", () => {

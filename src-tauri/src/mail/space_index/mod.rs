@@ -76,6 +76,11 @@ impl SpaceIndex {
     /// Tasks (via `Db::list_tasks` — never `Db::get_board`), and recent Session
     /// titles. Only reads `CONTEXT.md` / `README.md` when `include_overview` is
     /// `true` (Tier-2).
+    ///
+    /// `recent_sessions` excludes the Space-scoped tenants (Task Assistant,
+    /// Scratchpad): they run in a Space's own `cwd`, so `cwd` cannot tell them from
+    /// an ordinary Session, and their titles reach `list_spaces_context`'s rendered
+    /// output. See the exclusion in [`Self::snapshot_filtered`].
     pub fn snapshot(&self, include_overview: bool) -> Result<Vec<SpaceContextEntry>, MailError> {
         self.snapshot_filtered(None, include_overview)
     }
@@ -110,9 +115,37 @@ impl SpaceIndex {
             .into_iter()
             .map(|r| (r.session_id, r.last_active_at))
             .collect();
+        // The Space-scoped tenants — Task Assistant AND Scratchpad — run INSIDE a
+        // Space's own `cwd`, which is the ONE key `sessions_by_cwd` buckets on, so
+        // their auto-titled rows bucket into that Space exactly like an ordinary
+        // coding Session and their titles are rendered into `recent_sessions`, i.e.
+        // into text a model reads (`list_spaces_context` → the `list_spaces_context`
+        // host tool, which a Scratchpad Session is itself granted). The marker rows
+        // are the only evidence distinguishing them, and `list_sessions(false)`'s
+        // `false` is `include_archived` — an archive filter, never a tenant filter —
+        // so the exclusion is read here and applied per session below.
+        //
+        // THE ERROR PROPAGATES, ON PURPOSE. `unwrap_or_default()` would be the
+        // fail-open shape — an unreadable marker table becomes "no tenants are
+        // hidden" and the leak returns silently — and this module is one of the
+        // surfaces the tenant filter exists to protect, so a read failure is a
+        // `MailError::Db` like the two reads beside it.
+        //
+        // `sessions` is deliberately NOT filtered: `recency_map` is built from the
+        // same read, and filtering the vector here would also strip the rows every
+        // future consumer of this snapshot that is NOT `recent_sessions` still has a
+        // use for. The exclusion belongs to the FIELD, so it is applied to the
+        // bucketing loop and nowhere else.
+        let hidden_space_session_ids = self
+            .db
+            .hidden_space_session_ids()
+            .map_err(|e| MailError::Db(e.to_string()))?;
 
         let mut sessions_by_cwd: HashMap<&str, Vec<(i64, &str, &str)>> = HashMap::new();
         for sess in &sessions {
+            if hidden_space_session_ids.contains(&sess.id) {
+                continue;
+            }
             let Some(title) = sess
                 .title
                 .as_deref()

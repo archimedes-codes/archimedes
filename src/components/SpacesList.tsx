@@ -11,6 +11,7 @@ import { groupSessionsByStage } from "../lib/sessionStageGroups";
 import { titleFor } from "../lib/sessionTitle";
 import type { AppView } from "../lib/appView";
 import { useSessions, spaceViewFor } from "../store/sessions";
+import { useAppBoot } from "../store/appBoot";
 import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useTasks } from "../store/tasks";
@@ -228,6 +229,13 @@ export default function SpacesList({
   const sessionOrder = useSessions((s) => s.sessionOrder);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
+  // WHY THE BOOT FAILURE IS A STORE FIELD AND NOT A PROP. This pane's prop type is
+  // an inline object literal of six optional view-door callbacks, and adding a
+  // seventh would mean every bare `<SpacesList />` render site in its test files
+  // (the majority — the pane's own docblock counts them) still compiling only by
+  // accident of optionality. The pane already reads `useSessions` / `useSubagents` /
+  // `useTasks` directly, so a new store field reaches it with no prop change at all.
+  const bootError = useAppBoot((s) => s.error);
   const openSession = useSessions((s) => s.openSession);
   const deleteSession = useSessions((s) => s.deleteSession);
   const subagentEntries = useSubagents((s) => s.entries);
@@ -562,7 +570,25 @@ export default function SpacesList({
           12px in. The rows' own `pl-2` is measured from HERE, so this value and that
           one are one decision — see the pin that resolves both to pixels. */}
       <div className="flex-1 overflow-y-auto px-3">
-        {views.length === 0 && (
+        {/* THE THIRD ARM, and it exists because the arm below it is an AFFIRMATIVE
+            FALSE. `views` is `spaces.map(…)`, so `views.length === 0` says only
+            "the store holds no Spaces" — it has no loading term and no error term,
+            so after a rejected boot it rendered `No spaces yet. Open a folder to get
+            started.` about a database that has Spaces in it. `TasksBoard.tsx` draws
+            the same distinction and says why: "Loaded-but-empty is NOT the same
+            state as never-loaded".
+            The reason an error line is NOT rendered here too is that
+            `BootErrorBanner` already renders one at `App`'s root, and
+            `IpcErrorLine`'s header forbids a second one in a tree — a
+            `getByRole("alert")` would start throwing on multiple matches. So this
+            arm carries the LABELLED sentence and the retry lives one level up, where
+            the announcement is. It is keyed on `useAppBoot.error`, which is why no
+            prop changed: this pane already reads its data from stores directly. */}
+        {bootError !== null ? (
+          <EmptyListLine className="px-0">
+            The Space list could not be loaded.
+          </EmptyListLine>
+        ) : views.length === 0 ? (
           // `px-0` because the scroller now owns the pane's 12px rail: the base's
           // `p-3` would otherwise sum to 24px and hang the sentence twice as deep
           // as the rows it replaces. `px-0` BEATS `p-3` — `.px-0` ships after
@@ -572,7 +598,7 @@ export default function SpacesList({
           <EmptyListLine className="px-0">
             No spaces yet. Open a folder to get started.
           </EmptyListLine>
-        )}
+        ) : null}
         {/* The ACTIVE space's sessions (the Spaces are the top TABS —
             the sidebar is sessions-only: no group headers, no folder
             icons, no `+`, no trust shield, no collapse chevrons — the

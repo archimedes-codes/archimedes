@@ -467,13 +467,27 @@ impl SessionManager {
     /// Snapshot of known Chat session ids for `push_config_update`, so saving
     /// Settings routes `settings.chat.file_policy` to live Chat Workers and
     /// `settings.file_policy` to coding Workers.
-    pub(super) async fn live_chat_session_ids(&self) -> HashSet<String> {
+    ///
+    /// FALLIBLE (#155 Task 4), and the error is NOT swallowed here — it is
+    /// ABSORBED AT THE ONE CALLER (`router.rs`, `push_config_update`), which is
+    /// the only place that can absorb it: this method's own chain ends in
+    /// `save_settings`, whose docblock rules the push best-effort. What the
+    /// signature buys is that the caller has to DECIDE about a failed read
+    /// instead of receiving an empty set it cannot distinguish from "no Chat
+    /// Sessions exist". The two failures it reports are `DbError` (the marker read
+    /// refused) and `JoinError` (the blocking read died).
+    pub(super) async fn live_chat_session_ids(&self) -> Result<HashSet<String>, SessionError> {
         let Some(db) = self.driver.db.clone() else {
-            return HashSet::new();
+            // No `Db` attached: no marker rows can exist, so the set is genuinely
+            // empty rather than unknown — the one arm that stays a value.
+            return Ok(HashSet::new());
         };
-        tauri::async_runtime::spawn_blocking(move || db.chat_session_ids().unwrap_or_default())
+        tauri::async_runtime::spawn_blocking(move || db.chat_session_ids())
             .await
-            .unwrap_or_default()
+            .map_err(|join| {
+                SessionError::Io(format!("chat session id snapshot task died: {join}"))
+            })?
+            .map_err(|e| SessionError::Io(format!("read chat session ids: {e}")))
     }
 
     pub(super) fn file_policy_for_push(

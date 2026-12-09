@@ -9,6 +9,7 @@ import { useTasks } from "../store/tasks";
 import { useWorkflows } from "../store/workflows";
 import { useOnboarding } from "../store/onboarding";
 import { useAppMode } from "../store/appMode";
+import { useAppBoot } from "../store/appBoot";
 import { useMail } from "../store/mail";
 import { useMailAi } from "../store/mailAi";
 import { useMailLinks } from "../store/mailLinks";
@@ -90,6 +91,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useWorkflows,
   useOnboarding,
   useAppMode,
+  useAppBoot,
   useMail,
   useMailAi,
   useMailLinks,
