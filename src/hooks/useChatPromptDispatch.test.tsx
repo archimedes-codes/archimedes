@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useRef } from "react";
 import ChatStream from "../components/ChatStream";
 import {
@@ -28,6 +28,10 @@ import {
   type UseChatPromptDispatchResult,
 } from "./useChatPromptDispatch";
 import { renumberQueuedPromptText } from "../lib/queuedPromptMarkers";
+import {
+  MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+  MARKER_ONLY_REFUSED_NOTHING_STAGED,
+} from "../components/IpcErrorLine";
 
 /**
  * `useChatPromptDispatch` — the composer's dispatch core (issue #135 §2).
@@ -437,13 +441,26 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
   // case, pinned below): `addSystemLine`, which routes through
   // `applySessionUpdate`'s `agent_message_chunk` arm so the row's kind is
   // `agent-text` — and the draft is left ALONE, so the same Enter works again.
-  it("a marker-only draft on a session with no image capability says why nothing was sent", async () => {
-    // THE PREMISE, seeded directly: `seedLiveSessionWithArchivedTwinWithoutImages`
-    // puts a NON-image-capable session in front of the composer WITH an image
-    // staged, which no reachable UI state produces (both staging paths return
-    // early on `!imageCapable`, and Send is disabled on an otherwise-empty draft).
-    // The capability regression case below is the reachable one; this is the state
-    // the guard exists for, pinned without stubbing the derivation.
+  it("a marker-only draft on a session with an IMAGE-STALE archived twin says WHY — and names the missing attachment, not the agent", async () => {
+    // ⚠️ THIS TEST'S TITLE USED TO READ "…on a session with no image capability
+    // says why nothing was sent", and it was MISLABELLED — the label is the second
+    // half of the very defect this change fixes, so it is corrected here rather
+    // than left to keep asserting a cause the fixture does not build.
+    //
+    // WHAT THE FIXTURE ACTUALLY BUILDS, read off `sessions[0]` rather than off the
+    // helper's name: `seedLiveSessionWithArchivedTwinWithoutImages` puts a row in
+    // `sessions` whose capabilities DO advertise `promptCapabilities.image`, and
+    // an ARCHIVED twin that does not. `useChatSessionDerivations.imageCapable`
+    // walks `sessions` FIRST, so the composer's `imageCapable` is TRUE and the
+    // render's `hasImages` is `attachments.length > 0 && true`. Nothing is staged
+    // here (the draft is typed, not pasted — see below), so `hasImages` is FALSE
+    // because THERE IS NO ATTACHMENT. That is cause (b), not (a): the agent takes
+    // images and attaching one would fix this prompt.
+    //
+    // The stale twin is what makes the STATE interesting — it is how a session
+    // reaches "images advertised but nothing staged" without a UI path that stages
+    // nothing — but it does not change which cause the guard is looking at. The
+    // archived twin is never the row the guard reads.
     seedLiveSessionWithArchivedTwinWithoutImages();
     render(<ChatStream />);
     // The DRAFT is seeded with the writer's own spelling. The staged list cannot
@@ -464,8 +481,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
       kind: "agent-text",
-      text:
-        "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+      text: MARKER_ONLY_REFUSED_NOTHING_STAGED,
     });
     // No user row, and THE DRAFT IS LEFT ALONE.
     expect(messages.some((m) => m.kind === "user")).toBe(false);
@@ -510,19 +526,69 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     // prompt is not a prompt the Flush could send better.
     expect(queue()).toHaveLength(0);
     // A VISIBLE line replaces the dead button, naming the real reason: the prompt
-    // is only an image marker and this session's agent cannot receive images.
+    // is only an image marker and this session's AGENT cannot receive images —
+    // cause (a), which is the one this session's capabilities put it in.
     const messages = useSessions.getState().messages["s1"] ?? [];
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
       kind: "agent-text",
       text:
-        "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+        MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
     });
     // No user row and no turn: the refusal consumed nothing.
     expect(messages.some((m) => m.kind === "user")).toBe(false);
     expect(useSessions.getState().inTurn["s1"]).toBeUndefined();
     // THE DRAFT IS LEFT ALONE — the user must not lose their text.
     expect(composerValue()).toBe("[image-1]");
+  });
+
+  it("THE TWO CAUSES ARE DISTINGUISHABLE AT THIS SITE — one session says (a), the twin says (b)", async () => {
+    // THE PIN THAT MAKES THE SPLIT MEANINGFUL. Both runs below type the SAME
+    // draft into the SAME surface and click Send; the ONLY difference is whether
+    // the session's agent advertises `promptCapabilities.image`. The old single
+    // constant printed the same sentence for both, which is why a user on the
+    // (b) row was told their agent could not receive images when attaching one
+    // would have fixed the prompt.
+    //
+    // RUN 1 — `seedLiveSession()` builds `capabilities: {}`, so `imageCapable` is
+    // FALSE and the agent genuinely cannot receive images. Cause (a): no
+    // attachment is suggested, because none would help.
+    seedLiveSession();
+    render(<ChatStream />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    const agentRows = () =>
+      (useSessions.getState().messages["s1"] ?? []).filter(
+        (m) => m.kind === "agent-text",
+      );
+    expect(agentRows()).toHaveLength(1);
+    expect(agentRows()[0]!.text).toBe(MARKER_ONLY_REFUSED_AGENT_CAPABILITY);
+    expect(agentRows()[0]!.text).not.toMatch(/attach/i);
+
+    // RUN 2 — the SAME draft, a session whose agent DOES advertise images, and
+    // still nothing staged. Cause (b): the line names the missing attachment and
+    // says attaching is the fix.
+    //
+    // The first tree is UNMOUNTED rather than left beside this one: two mounted
+    // `ChatStream`s put two `textbox` roles in the document and every query below
+    // would then throw on multiple matches. Unmounting also clears the transcript
+    // out of the DOM, so the store is reset explicitly rather than assumed empty.
+    cleanup();
+    useSessions.setState({ messages: { s1: [] } });
+    seedLiveSessionWithImages();
+    render(<ChatStream />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(agentRows()).toHaveLength(1);
+    expect(agentRows()[0]!.text).toBe(MARKER_ONLY_REFUSED_NOTHING_STAGED);
+    // And the two are NOT the same sentence — the split is real, not a rename.
+    expect(MARKER_ONLY_REFUSED_AGENT_CAPABILITY).not.toBe(
+      MARKER_ONLY_REFUSED_NOTHING_STAGED,
+    );
   });
 
   it("a marker-only draft on a non-image session with nothing staged says why too", async () => {
@@ -543,7 +609,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     expect(messages[0]).toMatchObject({
       kind: "agent-text",
       text:
-        "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+        MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
     });
     expect(composerValue()).toBe("[image-1]");
   });
@@ -578,6 +644,9 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     // is image-capable (so this is not a capability refusal) but the composer is
     // LOCKED and nothing is staged, so the guard still trips before the fork.
     // The line is the same one the fork's `/compact` case produces.
+    //
+    // Cause (b), and the comment above already said so: the agent takes images and
+    // nothing is attached, so the line names the missing attachment.
     seedLiveSessionWithImages();
     useSessions.getState().beginTurn("s1");
     render(<ChatStream />);
@@ -589,8 +658,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
       kind: "agent-text",
-      text:
-        "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+      text: MARKER_ONLY_REFUSED_NOTHING_STAGED,
     });
     expect(composerValue()).toBe("[image-1]");
   });
@@ -864,7 +932,7 @@ describe("useChatPromptDispatch — the resume arm's re-derived marker guard", (
     expect(messages[0]).toMatchObject({
       kind: "agent-text",
       text:
-        "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+        MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
     });
     // No user row: the refusal consumed nothing.
     expect(messages.some((m) => m.kind === "user")).toBe(false);

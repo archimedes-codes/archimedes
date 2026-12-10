@@ -1,3 +1,4 @@
+import { MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as chatAttachments from "../../lib/chatAttachments";
@@ -250,7 +251,7 @@ describe("ScratchpadWorkspace", () => {
     await waitFor(() => {
       expect(
         screen.getByText(
-          "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+          MARKER_ONLY_REFUSED_NOTHING_STAGED,
         ),
       ).toBeTruthy();
     });
@@ -289,7 +290,7 @@ describe("ScratchpadWorkspace", () => {
     render(<ScratchpadWorkspace />);
     const composer = screen.getByLabelText("Scratchpad message");
     const refused =
-      "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.";
+      MARKER_ONLY_REFUSED_NOTHING_STAGED;
 
     // ── The refusal, earned. Nothing is sent and the line is up. ──────────
     fireEvent.change(composer, { target: { value: "[image-1]" } });

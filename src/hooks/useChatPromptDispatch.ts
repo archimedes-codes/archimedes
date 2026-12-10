@@ -18,7 +18,10 @@ import {
 } from "../lib/chatAttachments";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
-import { MARKER_ONLY_REFUSED_LINE } from "../components/IpcErrorLine";
+import {
+  MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+  MARKER_ONLY_REFUSED_NOTHING_STAGED,
+} from "../components/IpcErrorLine";
 import type { MarkerSpan } from "../lib/draftMarkerLedger";
 import type {
   AgentDefinitionDto,
@@ -242,6 +245,42 @@ export function useChatPromptDispatch(
   // RE-DERIVES it — the FRESH agent's capabilities (not the saved ones) decide
   // whether images ship.
   let hasImages = hasImagesArg;
+
+  /**
+   * WHICH of the two causes `!hasImages` is standing for, as the refusal line.
+   *
+   * THIS SITE KNOWS BOTH, and it is the only one of the four that does: the
+   * capability behind `hasImages` is in hand here — `hasImagesArg` comes from
+   * `useChatSessionDerivations.imageCapable` = `agentSupportsImages(...)`, and
+   * the resume arm below RE-DERIVES `hasImages` from the FRESH agent before it
+   * reaches its own guard. So the line is chosen from state rather than hedged
+   * over both causes:
+   *   - `hasImages === false` because the AGENT lacks `promptCapabilities.image`
+   *     → (a), and no attachment would help;
+   *   - `hasImages === false` with a capability that DOES advertise images →
+   *     the attachments are simply empty, which is (b), and attaching IS the fix.
+   *
+   * THE CAPABILITY IS READ OFF THE LIVE SESSION ROW, and that is deliberate rather
+   * than convenient: the resume arm reassigns `hasImages` from `fresh` but cannot
+   * reassign a separate capability flag without a second piece of state to keep in
+   * step with it, and a stale flag is exactly the wrong-line bug this split exists
+   * to end. The store read is fresh at every call because the resume's
+   * `resumeSession` upsert has already landed by the time its guard runs.
+   *
+   * THE TEST IS `agentSupportsImages(session?.capabilities)` — the same one
+   * `useChatSessionDerivations` makes, spelled through the live row rather than
+   * through a second flag to keep in step with `hasImages`. `undefined`
+   * capabilities fail CLOSED to (a): the safe default, because it refuses to tell
+   * a user "attach one" when the app cannot see an agent that would take it.
+   */
+  function markerRefusalLine(): string {
+    const session = useSessions
+      .getState()
+      .sessions.find((x) => x.sessionId === activeSessionIdRef.current);
+    return agentSupportsImages(session?.capabilities)
+      ? MARKER_ONLY_REFUSED_NOTHING_STAGED
+      : MARKER_ONLY_REFUSED_AGENT_CAPABILITY;
+  }
 
   /** The shared send tail: expand → normalise → the user row → beginTurn →
    * sendPrompt. `rawText` is the RAW draft and `images` is the CALLER's already
@@ -491,7 +530,7 @@ export function useChatPromptDispatch(
     // the silence back.
     if (!hasImages && rawText === "") return;
     if (!hasImages && draftIsMarkerOnly(rawText)) {
-      addSystemLine(targetSessionId, MARKER_ONLY_REFUSED_LINE);
+      addSystemLine(targetSessionId, markerRefusalLine());
       return;
     }
     // ── The fork. It sits BEFORE `sendingSessionsRef` and before the `try`, so a
@@ -651,7 +690,7 @@ export function useChatPromptDispatch(
         // double-send slot. The draft is left alone.
         if (!hasImages && rawText === "") return;
         if (!hasImages && draftIsMarkerOnly(rawText)) {
-          addSystemLine(targetSessionId, MARKER_ONLY_REFUSED_LINE);
+          addSystemLine(targetSessionId, markerRefusalLine());
           return;
         }
       }

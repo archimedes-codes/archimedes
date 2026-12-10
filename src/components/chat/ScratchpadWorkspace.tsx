@@ -12,7 +12,7 @@ import {
   readAttachmentAsBase64,
   type ImageRef,
 } from "../../lib/chatAttachments";
-import { MARKER_ONLY_REFUSED_LINE } from "../IpcErrorLine";
+import { MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { parseComposerCommand } from "../../lib/composerCommands";
 import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import type { Message } from "../../lib/sessionTypes";
@@ -313,8 +313,18 @@ export default function ScratchpadWorkspace({
     // may be none yet — a cold Space has no session until the first send), and
     // `attachmentError` already renders through `IpcErrorLine` in BOTH branches of
     // this component's JSX. The wording is chosen to read correctly there.
+    //
+    // ⚠️ AND IT HAS TO BE THE LINE THAT IS TRUE HERE, which is the (b) one.
+    // `imageCapable` above is a hard-coded `true`, so `!hasImages` on this
+    // surface can ONLY mean "nothing is staged" — and this surface is the one
+    // where the old wording was most plainly wrong: a cold Space has no session
+    // row at all, so "this session's agent cannot receive images" was a claim
+    // about a session that does not exist, while attaching an image WOULD have
+    // fixed the prompt. It cannot distinguish the two causes (no session to read
+    // capabilities off), so it says what is observable in both: no image is
+    // attached, and attaching one is the fix. See `IpcErrorLine.tsx`.
     if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
-      setAttachmentError(MARKER_ONLY_REFUSED_LINE);
+      setAttachmentError(MARKER_ONLY_REFUSED_NOTHING_STAGED);
       return;
     }
     if (!hasImages && trimmed === "") return;

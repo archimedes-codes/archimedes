@@ -1,3 +1,4 @@
+import { MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -808,7 +809,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
     );
     expect(lines).toHaveLength(1);
     expect(lines[0]!.text).toBe(
-      "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+      MARKER_ONLY_REFUSED_NOTHING_STAGED,
     );
     // THE DRAFT IS LEFT ALONE — the user must not lose their text.
     expect(

@@ -1,6 +1,90 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { IpcErrorLine } from "./IpcErrorLine";
+import {
+  MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+  MARKER_ONLY_REFUSED_NOTHING_STAGED,
+  IpcErrorLine,
+} from "./IpcErrorLine";
+
+/**
+ * THE TWO REASONS THE MARKER GUARD REFUSES, and why they are two strings.
+ *
+ * `!hasImages` is one boolean over two DIFFERENT states of the world, and the
+ * refusal has to send the user somewhere different for each:
+ *   (a) the session's agent does not advertise `promptCapabilities.image` —
+ *       attaching an image CANNOT help, so the only fix is a different agent;
+ *   (b) the agent does support images and nothing is staged — attaching an image
+ *       IS the fix, and the line that used to be shown here told the user the
+ *       opposite ("this session's agent cannot receive images") on the one
+ *       surface where that is provably false.
+ *
+ * MEASURED, because it is the claim these two constants exist to make:
+ * `ChatComposer.tsx` and `ScratchpadWorkspace.tsx` both hard-code
+ * `const imageCapable = true`, so on those two surfaces `hasImages ===
+ * attachments.length > 0` and cause (a) is UNREACHABLE — the old wording named a
+ * cause that cannot occur there. `useChatPromptDispatch` reaches both: its
+ * `hasImages` arg is capability-derived, and its resume arm re-derives it from
+ * the FRESH agent.
+ *
+ * THE WORDING IS PINNED AS TWO LITERALS HERE AND NOT AS ONE SHARED CONSTANT the
+ * four surfaces import, because that sharing is the defect: the constant was
+ * identical at all four sites precisely so the guards could be "the same guard",
+ * and the guards are the same GUARD while the two of them are not the same REASON.
+ * What must stay shared is the shape — every string starts with the same clause
+ * (what the draft is) and ends with the same clause (that nothing was sent), and
+ * differs only in the middle, which is the cause. That is what the last two tests
+ * below assert, and it is stronger than one constant: a cause that was re-labelled
+ * cannot hide inside a string the tests already read.
+ */
+describe("the two marker-refusal reasons", () => {
+  it("(a) the agent cannot receive images says so, and blames no missing attachment", () => {
+    expect(MARKER_ONLY_REFUSED_AGENT_CAPABILITY).toBe(
+      "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.",
+    );
+    // The claim a user would act on: no attachment is being suggested. Matched
+    // case-insensitively so "Attach one" could not slip through, and on the VERB
+    // rather than the root — "attached" is a past participle and would false-match
+    // the other line's "no image is attached".
+    expect(MARKER_ONLY_REFUSED_AGENT_CAPABILITY).not.toMatch(/attach/i);
+  });
+
+  it("(b) nothing is staged names the missing attachment and does NOT blame the agent", () => {
+    expect(MARKER_ONLY_REFUSED_NOTHING_STAGED).toBe(
+      "This prompt is only an image marker, and no image is attached — attach one, or type some text. Nothing was sent.",
+    );
+    // THE POINT OF THE SPLIT: the old line told a user here that their agent
+    // could not receive images. Attaching WOULD work, so that sentence had to go.
+    expect(MARKER_ONLY_REFUSED_NOTHING_STAGED).not.toContain("cannot receive images");
+    // And it has to say what to do about it.
+    expect(MARKER_ONLY_REFUSED_NOTHING_STAGED).toContain("attach one");
+  });
+
+  it("the two differ ONLY in the cause clause — same opening, same close", () => {
+    const OPEN = "This prompt is only an image marker, and ";
+    // Case matters here: (a) closes with a lower-case clause after an em dash,
+    // (b) starts its own sentence, so the shared claim is matched case-
+    // insensitively and NOT anchored to the end of the string — (b)'s last two
+    // sentences are the cause and the outcome, and the outcome is what both owe.
+    const CLOSE = /nothing was sent\./i;
+    for (const line of [
+      MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+      MARKER_ONLY_REFUSED_NOTHING_STAGED,
+    ]) {
+      expect(line.startsWith(OPEN)).toBe(true);
+      expect(CLOSE.test(line)).toBe(true);
+    }
+    // Neither is a hedge over both causes: each names exactly one, so a reader is
+    // never left to work out which of the two applies to them.
+    expect(MARKER_ONLY_REFUSED_AGENT_CAPABILITY).not.toBe(MARKER_ONLY_REFUSED_NOTHING_STAGED);
+  });
+
+  it("renders through IpcErrorLine like any other line", () => {
+    render(<IpcErrorLine error={MARKER_ONLY_REFUSED_NOTHING_STAGED} />);
+    expect(screen.getByRole("alert").textContent).toBe(
+      MARKER_ONLY_REFUSED_NOTHING_STAGED,
+    );
+  });
+});
 
 /**
  * The class STRING via the ATTRIBUTE, not `el.className` — the property is an

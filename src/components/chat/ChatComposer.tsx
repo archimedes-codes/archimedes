@@ -24,7 +24,7 @@ import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
 import { useSettings } from "../../store/settings";
 import ComposerRow from "./ComposerRow";
-import { IpcErrorLine, MARKER_ONLY_REFUSED_LINE } from "../IpcErrorLine";
+import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 
 export interface ChatComposerProps {
   agentState?: "working" | "idle" | "blocked";
@@ -170,13 +170,26 @@ export default function ChatComposer({
     // prompt appeared to vanish; it now gets the visible line the locked fork's
     // `/compact` case set the precedent for, and the draft is left alone so the
     // same Enter works once the reason is gone.
+    //
+    // ⚠️ THIS SURFACE CAN ONLY REACH ONE OF THE TWO CAUSES, and the line it shows
+    // has to be the one that is true. `imageCapable` above is a hard-coded
+    // `true`, so `hasImages` here reduces to `attachments.length > 0` and
+    // `!hasImages` can ONLY mean "nothing is staged". The agent-capability line
+    // ("this session's agent cannot receive images") would therefore be a claim
+    // this surface cannot support — and it is FALSE here, because attaching an
+    // image would in fact work. `ChatStream` — the other caller of this component
+    // — does hold a real capability and passes it as the `imageCapable` PROP,
+    // which this component does not read for staging; it is not the session's
+    // agent's capability either, so it is not a substitute for cause (a) either.
+    // What IS observable at both callers is that no image is attached, so that is
+    // what the line says. See the two constants' doc in `IpcErrorLine.tsx`.
     if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
       if (activeSessionId) {
         useSessions
           .getState()
-          .addSystemLine(activeSessionId, MARKER_ONLY_REFUSED_LINE);
+          .addSystemLine(activeSessionId, MARKER_ONLY_REFUSED_NOTHING_STAGED);
       }
-      setRefusal(MARKER_ONLY_REFUSED_LINE);
+      setRefusal(MARKER_ONLY_REFUSED_NOTHING_STAGED);
       return;
     }
     if (!hasImages && trimmed === "") return;
