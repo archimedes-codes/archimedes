@@ -17,6 +17,9 @@ vi.mock("../../lib/tauri", async () => {
     chatStartSession: vi.fn(),
     chatResumeSession: vi.fn(),
     chatListSessions: vi.fn(),
+    chatEnsureScratchpadSession: vi.fn(),
+    chatPromoteScratchpadSession: vi.fn(),
+    scratchpadClearSession: vi.fn(),
     loadHistory: vi.fn(),
     sendPrompt: vi.fn(),
     // The Stop control's command. Listed so the case that clicks Stop sees the
@@ -62,7 +65,7 @@ function makeSessionInfo(sessionId: string): tauri.SessionInfo {
 
 /** A Chat rail row (`store/chat`'s `sessions` is `ChatSessionRecord[]`, not `SessionInfo`). */
 function makeChatRecord(sessionId: string): tauri.ChatSessionRecord {
-  return { sessionId, createdAt: 1, title: null };
+  return { sessionId, createdAt: 1, title: null, archived: false };
 }
 
 /** Seed the store the way `resumeSession` leaves it: a hydrated history page. */
@@ -125,7 +128,7 @@ describe("ChatWorkspace", () => {
 
   it("loads the session list on mount", async () => {
     mockList.mockResolvedValueOnce([
-      { sessionId: "chat_1", createdAt: 1000, title: "Refactor notes" },
+      { sessionId: "chat_1", createdAt: 1000, title: "Refactor notes", archived: false },
     ]);
 
     render(<ChatWorkspace />);
@@ -133,7 +136,7 @@ describe("ChatWorkspace", () => {
 
     expect(mockList).toHaveBeenCalledTimes(1);
     expect(useChat.getState().sessions).toEqual([
-      { sessionId: "chat_1", createdAt: 1000, title: "Refactor notes" },
+      { sessionId: "chat_1", createdAt: 1000, title: "Refactor notes", archived: false },
     ]);
   });
 
@@ -289,7 +292,7 @@ describe("ChatWorkspace", () => {
     // the session when there is none, so the first prompt is what creates it —
     // and a mis-click on "New chat" must NOT have done it first.
     mockStart.mockResolvedValueOnce(makeSessionInfo("chat_first"));
-    mockList.mockResolvedValue([{ sessionId: "chat_first", createdAt: 1, title: null }]);
+    mockList.mockResolvedValue([{ sessionId: "chat_first", createdAt: 1, title: null, archived: false }]);
     mockSendPrompt.mockResolvedValue("end_turn");
 
     render(<ChatWorkspace />);
@@ -493,11 +496,11 @@ describe("ChatWorkspace", () => {
       },
     });
     mockList.mockResolvedValueOnce([
-      { sessionId: "chat_1", createdAt: 1000, title: "Chat Inspector Title" },
+      { sessionId: "chat_1", createdAt: 1000, title: "Chat Inspector Title", archived: false },
     ]);
     useChat.setState({
       activeSessionId: "chat_1",
-      sessions: [{ sessionId: "chat_1", createdAt: 1000, title: "Chat Inspector Title" }],
+      sessions: [{ sessionId: "chat_1", createdAt: 1000, title: "Chat Inspector Title", archived: false }],
     });
 
     render(<ChatWorkspace />);

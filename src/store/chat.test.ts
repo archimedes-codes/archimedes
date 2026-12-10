@@ -16,12 +16,18 @@ vi.mock("../lib/tauri", async () => {
     chatStartSession: vi.fn(),
     chatResumeSession: vi.fn(),
     chatListSessions: vi.fn(),
+    chatEnsureScratchpadSession: vi.fn(),
+    chatPromoteScratchpadSession: vi.fn(),
+    scratchpadClearSession: vi.fn(),
     loadHistory: vi.fn(),
     sendPrompt: vi.fn(),
     // The Stop control's command. Listed so the `stopSession` cases see the call
     // instead of reaching a real `invoke` in jsdom; adding a NAME to an existing
     // factory changes no census (the pin counts FILES that mock the barrel).
     cancelSession: vi.fn(),
+    closeSession: vi.fn(),
+    setSessionArchived: vi.fn(),
+    deleteSession: vi.fn(),
   };
 });
 
@@ -37,9 +43,15 @@ import { releaseUnseenTranscripts, useSessions } from "./sessions";
 const mockStart = vi.mocked(tauri.chatStartSession);
 const mockResume = vi.mocked(tauri.chatResumeSession);
 const mockList = vi.mocked(tauri.chatListSessions);
+const mockEnsureScratchpad = vi.mocked(tauri.chatEnsureScratchpadSession);
+const mockPromoteScratchpad = vi.mocked(tauri.chatPromoteScratchpadSession);
+const mockClearScratchpad = vi.mocked(tauri.scratchpadClearSession);
 const mockLoadHistory = vi.mocked(tauri.loadHistory);
 const mockSendPrompt = vi.mocked(tauri.sendPrompt);
 const mockCancel = vi.mocked(tauri.cancelSession);
+const mockClose = vi.mocked(tauri.closeSession);
+const mockSetArchived = vi.mocked(tauri.setSessionArchived);
+const mockDelete = vi.mocked(tauri.deleteSession);
 
 function makeSessionInfo(sessionId: string): tauri.SessionInfo {
   return {
@@ -57,8 +69,9 @@ function makeSessionInfo(sessionId: string): tauri.SessionInfo {
 function makeRecord(
   sessionId: string,
   title: string | null = null,
+  archived = false,
 ): tauri.ChatSessionRecord {
-  return { sessionId, createdAt: 1000, title };
+  return { sessionId, createdAt: 1000, title, archived };
 }
 
 /** An empty transcript page, for the cases that only care about the CALLS. */
@@ -1249,5 +1262,113 @@ describe("useChat", () => {
     expect(useInteractive.getState().todos["chat_resumed"]).toEqual([
       { id: "t1", content: "Check weather", status: "in_progress" },
     ]);
+  });
+
+  it("archiveSession flags the record, clears active selection, and closes an attached worker", async () => {
+    mockSetArchived.mockResolvedValueOnce(true);
+    mockClose.mockResolvedValueOnce(undefined);
+    useChat.setState({
+      activeSessionId: "chat_1",
+      attachedSessionIds: ["chat_1"],
+      sessions: [makeRecord("chat_1", "First"), makeRecord("chat_2", "Second")],
+    });
+
+    await useChat.getState().archiveSession("chat_1");
+
+    expect(mockSetArchived).toHaveBeenCalledWith("chat_1", true);
+    expect(mockClose).toHaveBeenCalledWith("chat_1");
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().attachedSessionIds).toEqual([]);
+    expect(
+      useChat.getState().sessions.find((s) => s.sessionId === "chat_1")?.archived,
+    ).toBe(true);
+  });
+
+  it("unarchiveSession restores an archived chat back to active list", async () => {
+    mockSetArchived.mockResolvedValueOnce(true);
+    useChat.setState({
+      sessions: [makeRecord("chat_1", "Archived chat", true)],
+    });
+
+    await useChat.getState().unarchiveSession("chat_1");
+
+    expect(mockSetArchived).toHaveBeenCalledWith("chat_1", false);
+    expect(useChat.getState().sessions[0].archived).toBe(false);
+  });
+
+  it("deleteSession removes the chat from sessions, history, and active selection", async () => {
+    mockClose.mockResolvedValueOnce(undefined);
+    mockDelete.mockResolvedValueOnce(undefined);
+    useChat.setState({
+      activeSessionId: "chat_1",
+      attachedSessionIds: ["chat_1"],
+      sessions: [makeRecord("chat_1", "Doomed", true), makeRecord("chat_2", "Kept")],
+      resumedHistory: { chat_1: [], chat_2: [] },
+    });
+
+    await useChat.getState().deleteSession("chat_1");
+
+    expect(mockClose).toHaveBeenCalledWith("chat_1");
+    expect(mockDelete).toHaveBeenCalledWith("chat_1");
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().attachedSessionIds).toEqual([]);
+    expect(useChat.getState().sessions.map((s) => s.sessionId)).toEqual(["chat_2"]);
+    expect("chat_1" in useChat.getState().resumedHistory).toBe(false);
+  });
+
+  it("stopSession cancels when in turn and closes the worker when idle", async () => {
+    mockCancel.mockResolvedValueOnce(undefined);
+    mockClose.mockResolvedValueOnce(undefined);
+    useChat.setState({
+      activeSessionId: "chat_1",
+      attachedSessionIds: ["chat_1"],
+      sessions: [makeRecord("chat_1", "Busy")],
+    });
+    useSessions.setState({ inTurn: { chat_1: true } });
+
+    await useChat.getState().stopSession("chat_1");
+    expect(mockCancel).toHaveBeenCalledWith("chat_1");
+    expect(mockClose).not.toHaveBeenCalled();
+
+    useSessions.setState({ inTurn: {} });
+    await useChat.getState().stopSession("chat_1");
+    expect(mockClose).toHaveBeenCalledWith("chat_1");
+    expect(useChat.getState().attachedSessionIds).toEqual([]);
+    expect(useChat.getState().activeSessionId).toBeNull();
+  });
+
+  it("ensureScratchpadSession, promoteScratchpad, and clearScratchpad manage Chat Scratchpad lifecycle", async () => {
+    mockEnsureScratchpad.mockResolvedValueOnce(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+
+    const ensured = await useChat.getState().ensureScratchpadSession();
+    expect(ensured?.sessionId).toBe("chat_scratch_1");
+    expect(useChat.getState().scratchpadSession?.sessionId).toBe("chat_scratch_1");
+
+    // Promote turns it into the active listed Chat and closes Scratchpad view.
+    useChat.setState({ scratchpadOpen: true });
+    mockPromoteScratchpad.mockResolvedValueOnce(undefined);
+    mockList.mockResolvedValueOnce([makeRecord("chat_scratch_1", "Saved thought")]);
+
+    const promotedId = await useChat.getState().promoteScratchpad();
+    expect(promotedId).toBe("chat_scratch_1");
+    expect(mockPromoteScratchpad).toHaveBeenCalledWith("chat_scratch_1");
+    expect(useChat.getState().scratchpadOpen).toBe(false);
+    expect(useChat.getState().scratchpadSession).toBeNull();
+    expect(useChat.getState().activeSessionId).toBe("chat_scratch_1");
+    expect(useChat.getState().attachedSessionIds).toContain("chat_scratch_1");
+    expect(useChat.getState().sessions.map((s) => s.sessionId)).toEqual([
+      "chat_scratch_1",
+    ]);
+
+    // Clear wipes a fresh Scratchpad session.
+    mockEnsureScratchpad.mockResolvedValueOnce(makeSessionInfo("chat_scratch_2"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_2"));
+    await useChat.getState().ensureScratchpadSession();
+    mockClearScratchpad.mockResolvedValueOnce(undefined);
+
+    await useChat.getState().clearScratchpad();
+    expect(mockClearScratchpad).toHaveBeenCalledWith("chat_scratch_2");
+    expect(useChat.getState().scratchpadSession).toBeNull();
   });
 });

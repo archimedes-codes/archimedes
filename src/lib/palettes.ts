@@ -33,6 +33,9 @@ export type PaletteMode = "light" | "dark";
  */
 export type SettingsTheme = "system" | "dark" | "light";
 
+/** Three hex color stops `[valley, mid, peak]` tinting the empty-state plasma. */
+export type PlasmaStops = readonly [string, string, string];
+
 /** One Palette's entry in the registry. */
 export interface PaletteDefinition {
   /** The persisted `palette` value. `null` in `settings.json` means
@@ -60,6 +63,12 @@ export interface PaletteDefinition {
    * bitten by.
    */
   readonly shiki: Readonly<Record<PaletteMode, string | undefined>>;
+  /**
+   * Signature three-stop hex gradient `[valley, mid, peak]` per mode for
+   * `AsciiPlasma`. Drawn from each palette's own stylesheet tokens so the
+   * empty-state aurora feels native to whichever theme is active.
+   */
+  readonly plasma: Readonly<Record<PaletteMode, PlasmaStops | undefined>>;
 }
 
 /** The Palette that answers for every value the registry does not recognise. */
@@ -71,6 +80,12 @@ export const DEFAULT_PALETTE_ID = "default";
  * the app, and a fallback with no name is indistinguishable from a bug.
  */
 export const SHIKI_FALLBACK_THEME = "github-dark";
+
+/** Fallback plasma stops when a palette reading does not publish its own. */
+export const DEFAULT_PLASMA_STOPS: Readonly<Record<PaletteMode, PlasmaStops>> = {
+  light: ["#6d4aff", "#b832a8", "#d93b5c"],
+  dark: ["#7b5ce5", "#d966c8", "#ff9e5e"],
+};
 
 /**
  * Every Palette the app offers: seven, all but Dracula shipping two readings.
@@ -108,6 +123,10 @@ const PALETTE_REGISTRY = [
     // Palette, so a light bubble carried dark paper), and the registry is what
     // makes asking for the right one possible.
     shiki: { light: "github-light", dark: "github-dark" },
+    plasma: {
+      light: ["#6d4aff", "#b832a8", "#d93b5c"],
+      dark: ["#7b5ce5", "#d966c8", "#ff9e5e"],
+    },
   },
   {
     id: "dracula",
@@ -115,6 +134,11 @@ const PALETTE_REGISTRY = [
     // One reading → the Theme mode is inert under it (`system` included).
     modes: ["dark"],
     shiki: { light: undefined, dark: "dracula" },
+    plasma: {
+      light: undefined,
+      // Dracula cyan → purple → pink (`dracula.css`).
+      dark: ["#8be9fd", "#bd93f9", "#ff79c6"],
+    },
   },
   {
     id: "everforest",
@@ -122,6 +146,12 @@ const PALETTE_REGISTRY = [
     // Two readings → the Theme mode is live under it (`system` included).
     modes: ["light", "dark"],
     shiki: { light: "everforest-light", dark: "everforest-dark" },
+    plasma: {
+      // Everforest blue → aqua → green (`everforest.css`).
+      light: ["#3a94c5", "#35a77c", "#8da101"],
+      // Everforest aqua → sage green → warm amber (`everforest.css`).
+      dark: ["#7fbbb3", "#a7c080", "#dbbc7f"],
+    },
   },
   {
     id: "catppuccin",
@@ -133,6 +163,12 @@ const PALETTE_REGISTRY = [
     // Latte = light)"). Shiki ships two further flavours, frappe and macchiato;
     // the registry has one slot per mode, so they are not offered.
     shiki: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
+    plasma: {
+      // Latte sapphire → mauve → red (`catppuccin.css`).
+      light: ["#209fb5", "#8839ef", "#d20f39"],
+      // Mocha sky → mauve → red/rose (`catppuccin.css`).
+      dark: ["#74c7ec", "#cba6f7", "#f38ba8"],
+    },
   },
   {
     id: "ayu",
@@ -143,6 +179,12 @@ const PALETTE_REGISTRY = [
     // of. `ayu-mirage` is the scheme's third variant — a second dark, not a
     // light — so it has no slot.
     shiki: { light: "ayu-light", dark: "ayu-dark" },
+    plasma: {
+      // Ayu Light blue → magenta → burnt orange (`ayu.css`).
+      light: ["#22a4e6", "#a37acc", "#cf6610"],
+      // Ayu Dark blue → purple → signature orange (`ayu.css`).
+      dark: ["#59c2ff", "#c385fe", "#ff8f40"],
+    },
   },
   {
     id: "rose-pine",
@@ -154,6 +196,12 @@ const PALETTE_REGISTRY = [
     // pairing the theme's own `rose-pine-media.css` serves. `moon` is a second
     // dark and has no slot.
     shiki: { light: "rose-pine-dawn", dark: "rose-pine" },
+    plasma: {
+      // Dawn foam → iris → love (`rose-pine.css`).
+      light: ["#56949f", "#907aa9", "#b4637a"],
+      // Main foam → iris → love (`rose-pine.css`).
+      dark: ["#9ccfd8", "#c4a7e7", "#eb6f92"],
+    },
   },
   {
     id: "kanagawa",
@@ -163,6 +211,12 @@ const PALETTE_REGISTRY = [
     // wave (dark) and lotus (light), per the grading row. `dragon`, the third
     // variant, is a second dark and has no slot.
     shiki: { light: "kanagawa-lotus", dark: "kanagawa-wave" },
+    plasma: {
+      // Lotus blue → lotus violet → lotus pink (`kanagawa.css`).
+      light: ["#4d699b", "#624c83", "#b35b79"],
+      // Wave crystalBlue → oniViolet → sakuraPink (`kanagawa.css`).
+      dark: ["#7e9cd8", "#957fb8", "#d27e99"],
+    },
   },
 ] as const satisfies readonly PaletteDefinition[];
 
@@ -290,4 +344,18 @@ export function shikiThemeFor(
 ): string {
   const definition = paletteFor(palette);
   return definition.shiki[paletteModeFor(definition, mode)] ?? SHIKI_FALLBACK_THEME;
+}
+
+/**
+ * The three-stop plasma gradient `[valley, mid, peak]` for a palette AND a
+ * mode, resolved through `paletteModeFor` so single-mode palettes (Dracula)
+ * keep their pinned reading's stops whatever the Theme setting says.
+ */
+export function plasmaStopsFor(
+  palette: string | null | undefined,
+  mode: PaletteMode,
+): PlasmaStops {
+  const definition = paletteFor(palette);
+  const resolved = paletteModeFor(definition, mode);
+  return definition.plasma[resolved] ?? DEFAULT_PLASMA_STOPS[resolved];
 }

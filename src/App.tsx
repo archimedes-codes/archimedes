@@ -28,7 +28,6 @@ import {
   useAppMode,
 } from "./store/appMode";
 import { useAppBoot } from "./store/appBoot";
-import { useChat } from "./store/chat";
 import { useMail } from "./store/mail";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
@@ -63,6 +62,7 @@ import WorkflowsCanvas from "./components/workflows/WorkflowsCanvas";
 import { SpaceCwdProvider } from "./components/SpaceCwd";
 import { cn } from "./components/lib/utils";
 import { useAttentionAlert } from "./hooks/useAttentionAlert";
+import { useModeIndicators } from "./hooks/useModeIndicators";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
 import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
@@ -539,26 +539,7 @@ function App() {
   const returnToWorkspaceNonce = useAppMode((s) => s.returnToWorkspaceNonce);
   const mailAccountCount = useMail((s) => s.accounts.length);
   const activeMailAccountId = useMail((s) => s.activeAccountId);
-  const unreadMailCount = useMail((s) =>
-    s.mailboxes.reduce(
-      (sum, mb) =>
-        mb.role?.toLowerCase() === "inbox"
-          ? sum + (mb.unreadThreads || mb.unreadEmails)
-          : sum,
-      0,
-    ),
-  );
-  const spacesWorking = useSessions((s) =>
-    s.sessions.some((sess) => Boolean(s.inTurn[sess.sessionId])),
-  );
-  const chatSessions = useChat((s) => s.sessions);
-  const chatAttachedIds = useChat((s) => s.attachedSessionIds);
-  const chatActiveSessionId = useChat((s) => s.activeSessionId);
-  const inTurnMap = useSessions((s) => s.inTurn);
-  const chatWorking =
-    (chatActiveSessionId !== null && Boolean(inTurnMap[chatActiveSessionId])) ||
-    chatAttachedIds.some((id) => Boolean(inTurnMap[id])) ||
-    chatSessions.some((sess) => Boolean(inTurnMap[sess.sessionId]));
+  const modeIndicators = useModeIndicators(mode, view);
   const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
   /** The mode the switcher renders first and this launch opens in. Reads
@@ -1041,9 +1022,9 @@ function App() {
             modeOrder={settings?.modeOrder}
             mailEnabled={mailEnabled}
             chatEnabled={chatEnabled}
-            unreadMailCount={unreadMailCount}
-            spacesWorking={spacesWorking}
-            chatWorking={chatWorking}
+            spacesIndicator={modeIndicators.spaces}
+            chatIndicator={modeIndicators.chat}
+            mailIndicator={modeIndicators.mail}
             onSelectSpaces={() => selectMode("spaces")}
             onSelectMail={() => selectMode("mail")}
             // Leaving Settings is the callback's job (SettingsPage shadows mode arms).

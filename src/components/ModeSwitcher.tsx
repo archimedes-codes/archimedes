@@ -7,7 +7,41 @@ import {
   subscribe as subscribeUpdateStore,
 } from "../lib/updateStore";
 import { cn } from "./lib/utils";
-import { BrailleSpinner } from "./ui/braille-spinner";
+import {
+  TRAFFIC_LIGHT_BG_CLASS,
+  type TrafficLightIndicator,
+} from "../lib/trafficLight";
+
+/** Traffic-light status dot for each mode switcher segment:
+ *  - `"action"` (orange): requires user input (question, permission, update)
+ *  - `"working"` (green): a session in this mode is actively running
+ *  - `"notification"` (blue): passive notification (unread mail, finished session) */
+export type ModeIndicator = TrafficLightIndicator;
+
+function ModeStatusDot({
+  indicator,
+  testId,
+  ariaLabel,
+}: {
+  indicator: ModeIndicator | null | undefined;
+  testId?: string;
+  ariaLabel?: string;
+}) {
+  if (!indicator) return null;
+  return (
+    <span
+      data-testid={testId}
+      data-indicator={indicator}
+      role={ariaLabel ? "img" : undefined}
+      aria-label={ariaLabel}
+      aria-hidden={ariaLabel ? undefined : true}
+      className={cn(
+        "pointer-events-none absolute -right-0.5 -top-0.5 size-2 rounded-full",
+        TRAFFIC_LIGHT_BG_CLASS[indicator],
+      )}
+    />
+  );
+}
 
 export interface ModeSwitcherProps {
   mode: AppMode;
@@ -24,11 +58,14 @@ export interface ModeSwitcherProps {
    *  default here is a second copy of the backend's `default_true`, and the
    *  settings document is the only source that should decide. */
   chatEnabled: boolean;
+  /** Convenience fallback for Mail's blue notification dot when `mailIndicator` is omitted. */
   unreadMailCount?: number;
-  /** Whether any Spaces session is currently working (`inTurn`). */
-  spacesWorking?: boolean;
-  /** Whether any Chat session is currently working (`inTurn`). */
-  chatWorking?: boolean;
+  /** Traffic-light dot for Spaces (`action` / `working` / `notification`). */
+  spacesIndicator?: ModeIndicator | null;
+  /** Traffic-light dot for Chat (`action` / `working` / `notification`). */
+  chatIndicator?: ModeIndicator | null;
+  /** Traffic-light dot for Mail (`action` / `working` / `notification`). */
+  mailIndicator?: ModeIndicator | null;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
   onSelectChat: () => void;
@@ -59,8 +96,9 @@ export default function ModeSwitcher({
   mailEnabled,
   chatEnabled,
   unreadMailCount,
-  spacesWorking = false,
-  chatWorking = false,
+  spacesIndicator = null,
+  chatIndicator = null,
+  mailIndicator,
   onSelectSpaces,
   onSelectMail,
   onSelectChat,
@@ -74,7 +112,17 @@ export default function ModeSwitcher({
   const mailActive = currentView !== "settings" && mode === "mail";
   const chatActive = currentView !== "settings" && mode === "chat";
   const settingsActive = currentView === "settings";
-  const hasUnreadMail = (unreadMailCount ?? 0) > 0;
+  const rawMailIndicator: ModeIndicator | null =
+    mailIndicator !== undefined
+      ? mailIndicator
+      : (unreadMailCount ?? 0) > 0
+        ? "notification"
+        : null;
+  // The mode you are IN needs no dot: its own sidebar / tabs already show what
+  // is happening there. Dots exist to report on the OTHER modes.
+  const resolvedMailIndicator = mailActive ? null : rawMailIndicator;
+  const shownSpacesIndicator = spacesActive ? null : spacesIndicator;
+  const shownChatIndicator = chatActive ? null : chatIndicator;
 
   // ORDER IS THE SETTING. When `modeOrder` is configured (Settings → Modes),
   // workspace modes follow that order verbatim; otherwise `primaryMode` goes
@@ -92,15 +140,10 @@ export default function ModeSwitcher({
     icon: (
       <span className="relative flex size-4 shrink-0 items-center justify-center">
         <Code2 className="size-4" />
-        {spacesWorking ? (
-          <BrailleSpinner
-            data-testid="spaces-working-spinner"
-            role="presentation"
-            aria-hidden="true"
-            size={10}
-            className="pointer-events-none absolute -right-2 -top-1 text-brand"
-          />
-        ) : null}
+        <ModeStatusDot
+          indicator={shownSpacesIndicator}
+          testId="spaces-mode-dot"
+        />
       </span>
     ),
   };
@@ -112,19 +155,13 @@ export default function ModeSwitcher({
     icon: (
       <span className="relative flex size-4 shrink-0 items-center justify-center">
         <Mail className="size-4" />
-        {hasUnreadMail ? (
-          <span
-            data-testid="mail-unread-dot"
-            aria-hidden="true"
-            className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-brand"
-          />
-        ) : null}
+        <ModeStatusDot
+          indicator={resolvedMailIndicator}
+          testId="mail-mode-dot"
+        />
       </span>
     ),
   };
-  // No unread dot here, and that is deliberate rather than an omission: the
-  // badge idiom belongs to Mail, which has a real inbox to be unread from. Chat
-  // has no unread concept, and an empty placeholder would invite one.
   const chat: Segment = {
     key: "chat",
     label: "Chat",
@@ -133,15 +170,10 @@ export default function ModeSwitcher({
     icon: (
       <span className="relative flex size-4 shrink-0 items-center justify-center">
         <MessageSquare className="size-4" />
-        {chatWorking ? (
-          <BrailleSpinner
-            data-testid="chat-working-spinner"
-            role="presentation"
-            aria-hidden="true"
-            size={10}
-            className="pointer-events-none absolute -right-2 -top-1 text-brand"
-          />
-        ) : null}
+        <ModeStatusDot
+          indicator={shownChatIndicator}
+          testId="chat-mode-dot"
+        />
       </span>
     ),
   };
@@ -153,13 +185,11 @@ export default function ModeSwitcher({
     icon: (
       <span className="relative flex size-4 shrink-0 items-center justify-center">
         <SettingsIcon className="size-4" />
-        {updatePending ? (
-          <span
-            role="img"
-            aria-label="Update available"
-            className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-caution"
-          />
-        ) : null}
+        <ModeStatusDot
+          indicator={updatePending ? "action" : null}
+          testId="settings-mode-dot"
+          ariaLabel="Update available"
+        />
       </span>
     ),
   };

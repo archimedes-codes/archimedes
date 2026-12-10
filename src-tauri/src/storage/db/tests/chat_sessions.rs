@@ -145,3 +145,28 @@ fn re_recording_a_chat_session_does_not_move_it() {
     );
     assert_eq!(db.chat_session_ids().unwrap().len(), 2);
 }
+
+#[test]
+fn list_chat_sessions_carries_the_sessions_archived_flag() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-chat-", "archived");
+    let db = Db::open(&dir.join("t.db")).expect("open db");
+
+    db.record_session(&make_session("s_active", "/tmp/chat-workspace"))
+        .unwrap();
+    db.record_session(&make_session("s_arch", "/tmp/chat-workspace"))
+        .unwrap();
+    db.record_chat_session("s_active").unwrap();
+    db.record_chat_session("s_arch").unwrap();
+
+    assert!(db.list_chat_sessions().unwrap().iter().all(|r| !r.archived));
+
+    db.set_session_archived("s_arch", true).unwrap();
+    let list = db.list_chat_sessions().unwrap();
+    let arch_row = list.iter().find(|r| r.session_id == "s_arch").unwrap();
+    let active_row = list.iter().find(|r| r.session_id == "s_active").unwrap();
+    assert!(arch_row.archived);
+    assert!(!active_row.archived);
+
+    db.set_session_archived("s_arch", false).unwrap();
+    assert!(db.list_chat_sessions().unwrap().iter().all(|r| !r.archived));
+}

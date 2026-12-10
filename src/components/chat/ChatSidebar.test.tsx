@@ -21,8 +21,15 @@ function record(
   sessionId: string,
   title: string | null,
   createdAt = 1000,
+  archived = false,
 ): ChatSessionRecord {
-  return { sessionId, createdAt, title };
+  return { sessionId, createdAt, title, archived };
+}
+
+function rowOf(title: string): HTMLElement {
+  const row = screen.getByText(title).closest('[role="button"]');
+  if (!row) throw new Error(`No row button found for "${title}"`);
+  return row as HTMLElement;
 }
 
 describe("ChatSidebar", () => {
@@ -77,7 +84,7 @@ describe("ChatSidebar", () => {
     expect(resumeSession).toHaveBeenCalledWith("chat_1");
   });
 
-  it("marks the active row", () => {
+  it("marks the active row with bg-selected (matching Spaces)", () => {
     useChat.setState({
       activeSessionId: "chat_1",
       sessions: [record("chat_1", "Refactor notes"), record("chat_2", "Other")],
@@ -85,16 +92,8 @@ describe("ChatSidebar", () => {
 
     render(<ChatSidebar />);
 
-    // `getAttribute` rather than `toHaveAttribute`: this repo configures no
-    // jest-dom matchers (`vitest.config`'s setup file stubs the environment only).
-    expect(
-      screen.getByRole("button", { name: /Refactor notes/ }).getAttribute(
-        "aria-pressed",
-      ),
-    ).toBe("true");
-    expect(
-      screen.getByRole("button", { name: /Other/ }).getAttribute("aria-pressed"),
-    ).toBe("false");
+    expect(rowOf("Refactor notes").className).toContain("bg-selected");
+    expect(rowOf("Other").className).not.toContain("bg-selected");
   });
 
   it("New chat clears the active id WITHOUT starting a session", () => {
@@ -205,7 +204,7 @@ describe("ChatSidebar", () => {
     expect(resumeSession).toHaveBeenCalledWith("chat_1");
   });
 
-  it("shows SessionStatusMark glyphs matching Spaces (spinner when working, ? when waiting, rings when idle)", () => {
+  it("places status glyphs (spinner / ?) on the RIGHT after the title and omits idle dots (matching Spaces)", () => {
     useChat.setState({
       activeSessionId: "chat_run",
       attachedSessionIds: ["chat_run", "chat_wait", "chat_live"],
@@ -233,14 +232,125 @@ describe("ChatSidebar", () => {
 
     render(<ChatSidebar />);
 
-    const runRow = screen.getByRole("button", { name: /Working chat/ });
-    const waitRow = screen.getByRole("button", { name: /Waiting chat/ });
-    const liveRow = screen.getByRole("button", { name: /Idle live chat/ });
-    const storedRow = screen.getByRole("button", { name: /Stored chat/ });
+    const runRow = rowOf("Working chat");
+    const waitRow = rowOf("Waiting chat");
+    const liveRow = rowOf("Idle live chat");
+    const storedRow = rowOf("Stored chat");
 
-    expect(runRow.querySelector("[data-braille-spinner]")).toBeTruthy();
-    expect(waitRow.querySelector('[data-dot="waiting"]')).toBeTruthy();
-    expect(liveRow.querySelector('[data-dot="live"]')).toBeTruthy();
-    expect(storedRow.querySelector('[data-dot="stored"]')).toBeTruthy();
+    const spinner = runRow.querySelector("[data-braille-spinner]");
+    const waitDot = waitRow.querySelector('[data-dot="waiting"]');
+    expect(spinner).toBeTruthy();
+    expect(waitDot).toBeTruthy();
+
+    // Title is the FIRST child (no leading dot); status glyph sits AFTER the title.
+    expect(runRow.firstElementChild?.textContent).toBe("Working chat");
+    expect(
+      runRow.firstElementChild!.compareDocumentPosition(spinner!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      waitRow.firstElementChild!.compareDocumentPosition(waitDot!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Idle rows draw no dot — they show the recency stamp instead.
+    expect(liveRow.querySelector("[data-dot]")).toBeNull();
+    expect(storedRow.querySelector("[data-dot]")).toBeNull();
+  });
+
+  it("supports stopping a live chat, archiving, unarchiving, and confirmed deletion", () => {
+    const stopSession = vi.fn().mockResolvedValue(undefined);
+    const archiveSession = vi.fn().mockResolvedValue(undefined);
+    const unarchiveSession = vi.fn().mockResolvedValue(undefined);
+    const deleteSession = vi.fn().mockResolvedValue(undefined);
+
+    useChat.setState({
+      attachedSessionIds: ["chat_live"],
+      sessions: [
+        record("chat_live", "Active chat", 2000, false),
+        record("chat_arch", "Old chat", 1000, true),
+      ],
+      stopSession,
+      archiveSession,
+      unarchiveSession,
+      deleteSession,
+    });
+
+    render(<ChatSidebar />);
+
+    // Stop and Archive hover actions on active row.
+    fireEvent.click(screen.getByRole("button", { name: "Stop Active chat" }));
+    expect(stopSession).toHaveBeenCalledWith("chat_live");
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive Active chat" }));
+    expect(archiveSession).toHaveBeenCalledWith("chat_live");
+
+    // Expand Archived section to reveal Old chat with Unarchive + Delete.
+    fireEvent.click(screen.getByText("Archived"));
+    expect(screen.getByText("Old chat")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive Old chat" }));
+    expect(unarchiveSession).toHaveBeenCalledWith("chat_arch");
+
+    // Delete opens confirm dialog before calling deleteSession.
+    fireEvent.click(screen.getByRole("button", { name: "Delete Old chat" }));
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(screen.getByText("Delete session?")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(deleteSession).toHaveBeenCalledWith("chat_arch");
+  });
+
+  it("deletes all archived chats via the Archived header hover button after confirmation", () => {
+    const deleteSession = vi.fn().mockResolvedValue(undefined);
+    useChat.setState({
+      sessions: [
+        record("chat_live", "Keep me", 3000, false),
+        record("chat_a1", "Old 1", 2000, true),
+        record("chat_a2", "Old 2", 1000, true),
+      ],
+      deleteSession,
+    });
+
+    render(<ChatSidebar />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete all archived chats" }),
+    );
+    expect(screen.getByText("Delete 2 archived chats?")).toBeTruthy();
+    expect(deleteSession).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
+    expect(deleteSession).toHaveBeenCalledTimes(2);
+    expect(deleteSession).toHaveBeenCalledWith("chat_a1");
+    expect(deleteSession).toHaveBeenCalledWith("chat_a2");
+  });
+
+  it("renders a Scratchpad toggle at the top and a + icon button on the Chats header", () => {
+    const onReturnToWorkspace = vi.fn();
+    useChat.setState({
+      activeSessionId: "chat_1",
+      sessions: [record("chat_1", "Saved chat")],
+    });
+
+    render(<ChatSidebar onReturnToWorkspace={onReturnToWorkspace} />);
+
+    const scratchpadBtn = screen.getByRole("button", { name: "Scratchpad" });
+    expect(scratchpadBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(rowOf("Saved chat").className).toContain("bg-selected");
+
+    // Clicking Scratchpad opens Chat Scratchpad and dims the selected chat row.
+    fireEvent.click(scratchpadBtn);
+    expect(useChat.getState().scratchpadOpen).toBe(true);
+    expect(scratchpadBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(rowOf("Saved chat").className).not.toContain("bg-selected");
+    expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
+
+    // Clicking the + New chat icon button exits Scratchpad and clears active chat.
+    const newChatBtn = screen.getByRole("button", { name: "New chat" });
+    expect(newChatBtn.textContent).toBe("");
+    fireEvent.click(newChatBtn);
+    expect(useChat.getState().scratchpadOpen).toBe(false);
+    expect(useChat.getState().activeSessionId).toBeNull();
   });
 });

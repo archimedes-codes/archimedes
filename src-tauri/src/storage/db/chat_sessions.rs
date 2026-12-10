@@ -27,13 +27,16 @@ use serde::{Deserialize, Serialize};
 
 use super::{Db, DbError};
 
-/// One recorded Chat session, joined with any generated title from `sessions`.
+/// One recorded Chat session, joined with any generated title and archive flag
+/// from `sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionRecord {
     pub session_id: String,
     pub created_at: i64,
     pub title: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl Db {
@@ -66,7 +69,7 @@ impl Db {
         // Single shared `rusqlite::Connection` — panic on poison.
         let guard = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = guard.prepare(
-            "SELECT cs.session_id, cs.created_at, s.title
+            "SELECT cs.session_id, cs.created_at, s.title, COALESCE(s.archived, 0)
              FROM chat_sessions cs
              LEFT JOIN sessions s ON s.id = cs.session_id
              ORDER BY cs.created_at DESC, cs.session_id DESC",
@@ -77,6 +80,7 @@ impl Db {
                     session_id: row.get(0)?,
                     created_at: row.get(1)?,
                     title: row.get(2)?,
+                    archived: row.get::<_, i64>(3)? != 0,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

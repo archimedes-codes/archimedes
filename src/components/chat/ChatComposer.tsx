@@ -27,6 +27,14 @@ import ComposerRow from "./ComposerRow";
 import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 
 export interface ChatComposerProps {
+  /** Override the target session id (e.g. Chat Scratchpad); defaults to `useChat.activeSessionId`. */
+  sessionId?: string | null;
+  /** Override the loading lock (e.g. Chat Scratchpad); defaults to `useChat.loading`. */
+  loading?: boolean;
+  /** Override the prompt sender (e.g. Chat Scratchpad); defaults to `useChat.sendPrompt`. */
+  onSendPrompt?: (text: string, images?: ImageRef[]) => Promise<void>;
+  /** Override the turn canceller (e.g. Chat Scratchpad); defaults to `useChat.cancelTurn`. */
+  onCancelTurn?: () => Promise<void>;
   agentState?: "working" | "idle" | "blocked";
   workingOrInTurn?: boolean;
   compacting?: string;
@@ -42,6 +50,10 @@ export interface ChatComposerProps {
 }
 
 export default function ChatComposer({
+  sessionId: sessionIdOverride,
+  loading: loadingOverride,
+  onSendPrompt,
+  onCancelTurn,
   agentState,
   workingOrInTurn,
   compacting,
@@ -53,11 +65,16 @@ export default function ChatComposer({
   promptHistory,
   historyScopeKey = null,
 }: ChatComposerProps = {}) {
-  const activeSessionId = useChat((s) => s.activeSessionId);
+  const storeActiveSessionId = useChat((s) => s.activeSessionId);
+  const activeSessionId =
+    sessionIdOverride !== undefined ? sessionIdOverride : storeActiveSessionId;
   const workspaceDir = useChat((s) => s.workspaceDir);
-  const sendPrompt = useChat((s) => s.sendPrompt);
-  const cancelTurn = useChat((s) => s.cancelTurn);
-  const isLoading = useChat((s) => s.loading);
+  const storeSendPrompt = useChat((s) => s.sendPrompt);
+  const storeCancelTurn = useChat((s) => s.cancelTurn);
+  const sendPrompt = onSendPrompt ?? storeSendPrompt;
+  const cancelTurn = onCancelTurn ?? storeCancelTurn;
+  const storeLoading = useChat((s) => s.loading);
+  const isLoading = loadingOverride ?? storeLoading;
   const inTurn = useSessions((s) =>
     activeSessionId ? Boolean(s.inTurn[activeSessionId]) : false,
   );

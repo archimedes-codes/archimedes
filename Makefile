@@ -234,9 +234,29 @@ install-desktop: ## Install icons and desktop entry to ~/.local/share if absent 
 setup: install-desktop ## Install JS dependencies (one-time; system deps are manual)
 	$(PNPM) install
 
+# Dev-only Tauri config overlay (`make dev`):
+# - `productName`: sets the app name to `ArchimedesDev` (macOS menu bar,
+#   native window title via `sync_main_window_title` in `src-tauri/src/lib.rs`,
+#   and GTK application name on Linux).
+# - `identifier` + `app.enableGTKAppId`: on Linux/Wayland, gives the dev
+#   process its own app id (`codes.archimedes.desktop.dev`) distinct from
+#   `archimedes.desktop`, so GNOME separates `ArchimedesDev` from an installed
+#   production `Archimedes` AppImage in Alt-Tab, the dash, and the top bar.
+# - `app.windows` is deliberately omitted: RFC 7396 JSON merge replaces arrays
+#   wholesale (which would drop `decorations`, `transparent`, etc.); Rust syncs
+#   the `"main"` window title from `productName` at startup instead.
+DEV_APP_ID    := codes.archimedes.desktop.dev
+DEV_TAURI_CFG := {"productName":"ArchimedesDev","identifier":"$(DEV_APP_ID)","app":{"enableGTKAppId":true}}
+
 .PHONY: dev
-dev: install-desktop ## Run the app in the Tauri shell (Vite HMR + cargo build)
-	$(PNPM) tauri dev
+dev: install-desktop ## Run the app in the Tauri shell as ArchimedesDev (Vite HMR + cargo build)
+	@if [ "$$(uname -s)" = "Linux" ]; then \
+		mkdir -p "$$HOME/.local/share/applications"; \
+		icon="$$HOME/$(HICOLOR_ICON_REL)"; \
+		printf '[Desktop Entry]\nName=ArchimedesDev\nComment=Archimedes Desktop Coding Agent (Dev)\nExec=true\nTerminal=false\nType=Application\nIcon=%s\nNoDisplay=true\nStartupWMClass=%s\n' "$$icon" "$(DEV_APP_ID)" > "$$HOME/.local/share/applications/$(DEV_APP_ID).desktop"; \
+		update-desktop-database "$$HOME/.local/share/applications" 2>/dev/null || true; \
+	fi
+	$(PNPM) tauri dev --config '$(DEV_TAURI_CFG)'
 
 .PHONY: dev-web
 dev-web: ## Vite dev server only (UI in a browser, no Tauri shell)

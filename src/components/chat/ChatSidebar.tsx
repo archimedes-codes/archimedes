@@ -1,5 +1,7 @@
-import { Plus } from "lucide-react";
+import { useState } from "react";
+import { NotebookPenIcon, PlusIcon } from "lucide-react";
 import type { ChatSessionRecord } from "../../lib/tauri";
+import { relativeTimeFor } from "../../lib/sessionTime";
 import { useChildGates } from "../../hooks/useChildGates";
 import { sessionStatusOf } from "../../hooks/useSessionStatus";
 import { useChat } from "../../store/chat";
@@ -13,8 +15,17 @@ import {
 } from "../../store/permissions";
 import { useSessions } from "../../store/sessions";
 import { cn } from "../lib/utils";
+import { CollapsibleArchivedSection } from "../CollapsibleArchivedSection";
+import DeleteSessionDialog from "../DeleteSessionDialog";
 import { MutedCaption } from "../MutedCaption";
-import { SessionStatusMark } from "../SessionStatusMark";
+import {
+  SidebarArchivedSessionRow,
+  SidebarSessionRow,
+} from "../SidebarSessionRow";
+import {
+  PANE_COMMAND_ROW,
+  SIDEBAR_COMMAND_BUTTON,
+} from "../spaces/sessionRowStyles";
 import { Button } from "../ui/button";
 
 const EMPTY_PROMPTS: PermissionPromptData[] = [];
@@ -23,28 +34,10 @@ const EMPTY_REQUESTS: InteractiveRequestData[] = [];
 /**
  * The Chat Mode's session rail — mounted inside `LeftSidebarShell` under the
  * `ModeSwitcher` (matching `MailSidebar` and `SpacesList`), deliberately
- * separate from the Spaces session list.
- *
- * WHY IT EXISTS AT ALL. Task 7's isolation puts a Chat session in none of
- * `useSessions.sessions` / `historySessions` / `archivedSessions`, which is what
- * keeps Chat rows out of the Spaces sidebar. That is a feature of the coding
- * surface and a gap on this one — a person who chatted yesterday would find
- * nothing to click today — so Chat mounts its own list in the left pane, backed
- * by `chat_list_sessions` (app-wide, no argument: a Chat session belongs to no
- * Space).
- *
- * THE ROWS ARE TITLES, NOT IDS. `ChatSessionRecord.title` is nullable because the
- * read LEFT JOINs `sessions` for it — the marker row is the durable fact and the
- * title is the decoration — so an untitled session still has to read as
- * something, and `Untitled` is what it reads as.
+ * separate from the Spaces session list while reusing the exact same
+ * `SidebarSessionRow`, `SidebarArchivedSessionRow`, `CollapsibleArchivedSection`,
+ * and `DeleteSessionDialog` components.
  */
-
-/** The one row shape this rail renders, matching `SessionListRow` in Spaces. */
-const ROW_BASE =
-  "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-base text-foreground transition-colors";
-const ROW_ACTIVE = "bg-selected";
-const ROW_IDLE = "hover:bg-surface-hover";
-
 function ChatSessionRow({
   sess,
   active,
@@ -57,6 +50,9 @@ function ChatSessionRow({
   const isAttached = useChat((s) =>
     s.attachedSessionIds.includes(sess.sessionId),
   );
+  const stopSession = useChat((s) => s.stopSession);
+  const archiveSession = useChat((s) => s.archiveSession);
+  const messages = useSessions((s) => s.messages[sess.sessionId]);
   const isStalled = useSessions(
     (s) => s.stalled[sess.sessionId] !== undefined,
   );
@@ -77,28 +73,65 @@ function ChatSessionRow({
     requests,
     childGateCount,
   });
+  const title = sess.title ?? "Untitled";
+  const time = relativeTimeFor(sess.sessionId, messages, {
+    [sess.sessionId]: sess.createdAt,
+  });
 
   return (
-    <button
-      type="button"
-      aria-pressed={active}
-      title={sess.title ?? "Untitled"}
-      onClick={onSelect}
-      className={cn(ROW_BASE, active ? ROW_ACTIVE : ROW_IDLE)}
-    >
-      <SessionStatusMark status={status} active={active} size={16} dotSize={8} />
-      <span
-        className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
-        style={{
-          maskImage:
-            "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
-          WebkitMaskImage:
-            "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
-        }}
-      >
-        {sess.title ?? "Untitled"}
-      </span>
-    </button>
+    <SidebarSessionRow
+      title={title}
+      active={active}
+      time={time}
+      status={status}
+      isLive={isLive}
+      inTurn={inTurn}
+      onOpen={onSelect}
+      onStop={() => {
+        void stopSession(sess.sessionId).catch((err) => {
+          console.error("Failed to stop chat session:", err);
+        });
+      }}
+      onArchive={() => {
+        void archiveSession(sess.sessionId).catch((err) => {
+          console.error("Failed to archive chat session:", err);
+        });
+      }}
+    />
+  );
+}
+
+function ChatArchivedRow({
+  sess,
+  active,
+  onSelect,
+  onDelete,
+}: {
+  sess: ChatSessionRecord;
+  active: boolean;
+  onSelect: () => void;
+  onDelete: (sess: ChatSessionRecord) => void;
+}) {
+  const unarchiveSession = useChat((s) => s.unarchiveSession);
+  const messages = useSessions((s) => s.messages[sess.sessionId]);
+  const title = sess.title ?? "Untitled";
+  const time = relativeTimeFor(sess.sessionId, messages, {
+    [sess.sessionId]: sess.createdAt,
+  });
+
+  return (
+    <SidebarArchivedSessionRow
+      title={title}
+      active={active}
+      time={time}
+      onOpen={onSelect}
+      onUnarchive={() => {
+        void unarchiveSession(sess.sessionId).catch((err) => {
+          console.error("Failed to unarchive chat session:", err);
+        });
+      }}
+      onDelete={() => onDelete(sess)}
+    />
   );
 }
 
@@ -121,76 +154,143 @@ export default function ChatSidebar({
   onReturnToWorkspace,
 }: ChatSidebarProps = {}) {
   const activeSessionId = useChat((s) => s.activeSessionId);
+  const scratchpadOpen = useChat((s) => s.scratchpadOpen);
+  const setScratchpadOpen = useChat((s) => s.setScratchpadOpen);
   const sessions = useChat((s) => s.sessions);
   const resumeSession = useChat((s) => s.resumeSession);
   const clearActiveSession = useChat((s) => s.clearActiveSession);
+  const deleteSession = useChat((s) => s.deleteSession);
+  const [pendingDelete, setPendingDelete] = useState<ChatSessionRecord | null>(
+    null,
+  );
 
-  const rows = newestFirst(sessions);
+  const activeRows = newestFirst(sessions.filter((s) => !s.archived));
+  const archivedRows = newestFirst(sessions.filter((s) => s.archived));
+  const archivedHoldsActive =
+    !scratchpadOpen &&
+    archivedRows.some((s) => s.sessionId === activeSessionId);
 
   const newChat = () => {
-    // Clears the active id and returns the surface to its no-session state, and
-    // deliberately does NOT call `useChat.startSession`. Starting on click would
-    // write an empty `chat_sessions` row for every mis-click, and the first
-    // prompt mints the session by itself (`sendPrompt` starts one when there is
-    // none) — so the enabled composer IS the "new chat" action and this button
-    // only steps back to it. `ChatSidebar.test.tsx` pins that no session is
-    // started here by replacing the store action with a spy.
-    //
-    // THE STORE VERB IS LOAD-BEARING, not a tidy wrapper. A chat clicked a moment
-    // ago may still be opening, and a resume that FAILS restores the chat that was
-    // selected before it — for as long as it still owns the newest `resumeToken`.
-    // A bare `useChat.setState({ activeSessionId: null })` cleared the field but
-    // left that ownership intact, so a resume failing after this click wrote the
-    // dismissed chat straight back and the next message went to the old
-    // conversation. `clearActiveSession` takes the newer token, which is what
-    // invalidates those in-flight rollbacks; the earlier "a store action would just
-    // be a one-line wrapper around a `string | null`" reasoning was simply wrong,
-    // because the wrapper owns closure state this component cannot reach.
     clearActiveSession();
+    onReturnToWorkspace?.();
+  };
+
+  const openChat = (sessionId: string) => {
+    void resumeSession(sessionId);
+    onReturnToWorkspace?.();
+  };
+
+  const toggleScratchpad = () => {
+    setScratchpadOpen(!scratchpadOpen);
     onReturnToWorkspace?.();
   };
 
   return (
     <div
       data-testid="chat-sidebar"
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 py-2"
+      className="flex min-h-0 flex-1 flex-col"
     >
-      <Button
-        type="button"
-        variant="default"
-        size="lg"
-        className="w-full justify-center bg-primary text-primary-foreground"
-        onClick={newChat}
-      >
-        <Plus className="size-3.5" />
-        New chat
-      </Button>
+      <div className="flex flex-col gap-1 px-3 pt-2 pb-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="default"
+          aria-pressed={scratchpadOpen}
+          onClick={toggleScratchpad}
+          className={cn(
+            SIDEBAR_COMMAND_BUTTON,
+            PANE_COMMAND_ROW,
+            scratchpadOpen && "bg-selected",
+          )}
+        >
+          <NotebookPenIcon className="size-4" />
+          <span className="flex-1 text-left">Scratchpad</span>
+        </Button>
+      </div>
 
-      <nav aria-label="Chat history" className="flex flex-col gap-0.5">
-        <MutedCaption className="px-2 pb-1 uppercase tracking-wide">
+      <div className="flex items-center justify-between px-3 py-1.5">
+        <span className="pl-2 text-ui-sm font-medium text-foreground-subtlest">
           Chats
-        </MutedCaption>
-        {rows.length === 0 ? (
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="New chat"
+          title="New chat"
+          onClick={newChat}
+          className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+        >
+          <PlusIcon className="size-4" />
+        </Button>
+      </div>
+
+      <nav
+        aria-label="Chat history"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-2"
+      >
+        {activeRows.length === 0 ? (
           <MutedCaption as="p" className="px-2 py-1">
             No chats yet — your first prompt starts one.
           </MutedCaption>
         ) : (
-          rows.map((sess) => {
-            const active = activeSessionId === sess.sessionId;
-            return (
-              <ChatSessionRow
+          activeRows.map((sess) => (
+            <ChatSessionRow
+              key={sess.sessionId}
+              sess={sess}
+              active={!scratchpadOpen && activeSessionId === sess.sessionId}
+              onSelect={() => openChat(sess.sessionId)}
+            />
+          ))
+        )}
+
+        {archivedRows.length > 0 && (
+          <CollapsibleArchivedSection
+            count={archivedRows.length}
+            holdsActiveRow={archivedHoldsActive}
+            emptyText="No archived chats."
+            noun="chat"
+            onDeleteAll={async () => {
+              const ids = archivedRows.map((s) => s.sessionId);
+              const settled = await Promise.allSettled(
+                ids.map((id) => deleteSession(id)),
+              );
+              for (const result of settled) {
+                if (result.status === "rejected") {
+                  console.error(
+                    "Failed to delete archived chat session:",
+                    result.reason,
+                  );
+                }
+              }
+            }}
+          >
+            {archivedRows.map((sess) => (
+              <ChatArchivedRow
                 key={sess.sessionId}
                 sess={sess}
-                active={active}
-                onSelect={() => {
-                  void resumeSession(sess.sessionId);
-                  onReturnToWorkspace?.();
-                }}
+                active={!scratchpadOpen && activeSessionId === sess.sessionId}
+                onSelect={() => openChat(sess.sessionId)}
+                onDelete={setPendingDelete}
               />
-            );
-          })
+            ))}
+          </CollapsibleArchivedSection>
         )}
       </nav>
+
+      {pendingDelete && (
+        <DeleteSessionDialog
+          title={pendingDelete.title ?? "Untitled"}
+          onClose={() => setPendingDelete(null)}
+          onConfirm={() => {
+            const target = pendingDelete.sessionId;
+            setPendingDelete(null);
+            void deleteSession(target).catch((err) => {
+              console.error("Failed to delete chat session:", err);
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

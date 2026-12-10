@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookmarkPlusIcon, Trash2Icon } from "lucide-react";
 import {
   anchoredAskRequestIds,
   classifyInteractiveRequests,
@@ -24,6 +25,7 @@ import { useSettings } from "../../store/settings";
 import { IpcErrorLine } from "../IpcErrorLine";
 import SidePane from "../SidePane";
 import { SpaceCwdProvider } from "../SpaceCwd";
+import { Button } from "../ui/button";
 import AsciiPlasma from "./AsciiPlasma";
 import ChatComposer from "./ChatComposer";
 import MessageList from "./MessageList";
@@ -67,34 +69,48 @@ const NO_MESSAGES: Message[] = [];
  */
 export default function ChatWorkspace() {
   const activeSessionId = useChat((s) => s.activeSessionId);
+  const scratchpadOpen = useChat((s) => s.scratchpadOpen);
+  const scratchpadSession = useChat((s) => s.scratchpadSession);
+  const scratchpadConfigOptions = useChat((s) => s.scratchpadConfigOptions);
+  const scratchpadLoadingHistory = useChat((s) => s.scratchpadLoadingHistory);
+  const scratchpadPromoting = useChat((s) => s.scratchpadPromoting);
+  const scratchpadClearing = useChat((s) => s.scratchpadClearing);
+  const ensureScratchpadSession = useChat((s) => s.ensureScratchpadSession);
+  const sendScratchpadPrompt = useChat((s) => s.sendScratchpadPrompt);
+  const setScratchpadConfigOption = useChat((s) => s.setScratchpadConfigOption);
+  const cancelScratchpadTurn = useChat((s) => s.cancelScratchpadTurn);
+  const clearScratchpad = useChat((s) => s.clearScratchpad);
+  const promoteScratchpad = useChat((s) => s.promoteScratchpad);
+  const displayedSessionId = scratchpadOpen
+    ? (scratchpadSession?.sessionId ?? null)
+    : activeSessionId;
   const emptyStateAnimation = useSettings(
     (s) => s.settings?.emptyStateAnimation ?? null,
   );
-  // THIS SURFACE'S OWN FOLDER, and why it has to be overridden here rather than
-  // inherited. `App` mounts ONE `SpaceCwdProvider` around the whole content
-  // ternary, fed from the SELECTED CODING session — so the value this component
-  // would inherit is the last coding project's folder, not this Session's. The
-  // transcript components reused here (`OpenAnchor`, `ToolCallCard`) read that
-  // context to resolve a relative path, so an inherited value opens a same-named
-  // file in the wrong project. Nesting a provider with an explicit value shadows
-  // `App`'s for everything below, and `null` before the first session resolves is
-  // the SAFE value: `crate::open` refuses a relative path with no cwd rather than
-  // guessing. NOT a sandbox — the Rust join is not canonicalised and is not
-  // boundary-checked, so a `..` escapes whichever base it is given.
   const workspaceDir = useChat((s) => s.workspaceDir);
-  const isLoadingHistory = useChat((s) => s.loading);
+  const chatLoading = useChat((s) => s.loading);
+  const isLoadingHistory = scratchpadOpen
+    ? scratchpadLoadingHistory
+    : chatLoading;
   const error = useChat((s) => s.error);
   const loadSessions = useChat((s) => s.loadSessions);
   const activeConfigOptions = useChat((s) => s.activeConfigOptions);
   const setChatConfigOption = useChat((s) => s.setConfigOption);
+  const effectiveConfigOptions = scratchpadOpen
+    ? scratchpadConfigOptions
+    : activeConfigOptions;
+  const effectiveSetConfigOption = scratchpadOpen
+    ? setScratchpadConfigOption
+    : setChatConfigOption;
   const resumedHistory = useChat((s) =>
-    activeSessionId ? s.resumedHistory[activeSessionId] : undefined,
+    displayedSessionId ? s.resumedHistory[displayedSessionId] : undefined,
   );
   const activeChatTitle = useChat((s) =>
     activeSessionId
       ? (s.sessions.find((x) => x.sessionId === activeSessionId)?.title ?? null)
       : null,
   );
+  const effectiveTitle = scratchpadOpen ? "Scratchpad" : activeChatTitle;
 
   // MOUNT-TIME READ. The rail lists `chat_list_sessions`, and nothing pushes when
   // a Chat session is created elsewhere, so the surface re-reads on mount (the
@@ -103,36 +119,40 @@ export default function ChatWorkspace() {
     void loadSessions();
   }, [loadSessions]);
 
+  // Re-attach any persisted Chat Scratchpad session upon entering Scratchpad.
+  useEffect(() => {
+    if (scratchpadOpen && !scratchpadSession) {
+      void ensureScratchpadSession();
+    }
+  }, [scratchpadOpen, scratchpadSession, ensureScratchpadSession]);
+
   // Selectors return the STORE's own slices — never a `?? []` inside a selector.
-  // zustand v5 re-renders forever on a selector that mints a fresh array; the
-  // fallbacks sit OUTSIDE (the rule is stated in
-  // `useChatSessionDerivations.ts`'s header and applies identically here).
   const liveMessages = useSessions((s) =>
-    activeSessionId ? s.messages[activeSessionId] : undefined,
+    displayedSessionId ? s.messages[displayedSessionId] : undefined,
   );
   const inTurn = useSessions((s) =>
-    activeSessionId ? Boolean(s.inTurn[activeSessionId]) : false,
+    displayedSessionId ? Boolean(s.inTurn[displayedSessionId]) : false,
   );
   const compacting = useSessions((s) =>
-    activeSessionId ? s.compacting[activeSessionId] : undefined,
+    displayedSessionId ? s.compacting[displayedSessionId] : undefined,
   );
   const stopReason = useSessions((s) =>
-    activeSessionId ? s.stopReasons[activeSessionId] : undefined,
+    displayedSessionId ? s.stopReasons[displayedSessionId] : undefined,
   );
   const historyEntry = useSessions((s) =>
-    activeSessionId ? s.history[activeSessionId] : undefined,
+    displayedSessionId ? s.history[displayedSessionId] : undefined,
   );
   const loadOlder = useSessions((s) => s.loadOlderHistory);
   const agentState = useInteractive((s) =>
-    activeSessionId ? s.agentState[activeSessionId] : undefined,
+    displayedSessionId ? s.agentState[displayedSessionId] : undefined,
   );
   const interactiveRequests =
     useInteractive((s) =>
-      activeSessionId ? s.requests[activeSessionId] : undefined,
+      displayedSessionId ? s.requests[displayedSessionId] : undefined,
     ) ?? [];
   const prompts =
     usePermissions((s) =>
-      activeSessionId ? s.prompts[activeSessionId] : undefined,
+      displayedSessionId ? s.prompts[displayedSessionId] : undefined,
     ) ?? [];
 
   // The merged transcript: the resumed page plus whatever has streamed since,
@@ -165,15 +185,11 @@ export default function ChatWorkspace() {
     history: historyEntry,
     loadOlder,
   });
-  const childGates = useChildGates(activeSessionId);
+  const childGates = useChildGates(displayedSessionId);
 
-  // The start-reached callback, memoised the way `ChatStream`'s `handleStartReached`
-  // is (`ChatStream.tsx:160-162`) — `historyPaginationDerivations` returns the
-  // store action UNWRAPPED and never invokes it; this arrow is its only caller, and
-  // it supplies the id the pure derivation deliberately does not own.
   const handleStartReached = useCallback(() => {
-    if (activeSessionId) void loadOlder(activeSessionId);
-  }, [activeSessionId, loadOlder]);
+    if (displayedSessionId) void loadOlder(displayedSessionId);
+  }, [displayedSessionId, loadOlder]);
 
   // `hasPendingRequest` — DERIVED LOCALLY, and the reason is load-bearing.
   //
@@ -192,7 +208,9 @@ export default function ChatWorkspace() {
     interactiveRequests.some((r) => isInteractivePause(r.method));
 
   const [draft, setDraft] = useScopedDraft(
-    `chat:${activeSessionId ?? "__new__"}`,
+    scratchpadOpen
+      ? "chat:__scratchpad__"
+      : `chat:${activeSessionId ?? "__new__"}`,
   );
   const promptHistory = useMemo(() => sentPromptsOf(messages), [messages]);
   const [rewinding, setRewinding] = useState(false);
@@ -204,18 +222,19 @@ export default function ChatWorkspace() {
 
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
-      if (!activeSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
-      // Captured BEFORE the await. The guard below compares the LIVE selection
-      // against this, so a chat switch during the rewind is detected (Greptile #255 P1).
-      const targetSessionId = activeSessionId;
+      if (!displayedSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
+      const targetSessionId = displayedSessionId;
+      const targetWasScratchpad = scratchpadOpen;
       setRewinding(true);
       setRewindError(null);
       try {
         const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res) return;
-        // The user moved to another chat during the rewind: the composer belongs
-        // to the chat on screen now, so this rewound chat's prose must not land in it.
-        if (useChat.getState().activeSessionId !== targetSessionId) return;
+        const st = useChat.getState();
+        const currentId = targetWasScratchpad
+          ? st.scratchpadSession?.sessionId
+          : st.activeSessionId;
+        if (st.scratchpadOpen !== targetWasScratchpad || currentId !== targetSessionId) return;
         setDraft(res.editableText);
         if (res.images && res.images.length > 0) {
           restoreImagesRef.current?.(res.images);
@@ -227,26 +246,29 @@ export default function ChatWorkspace() {
         setRewinding(false);
       }
     },
-    [activeSessionId, workingOrInTurn, isLoadingHistory, rewinding, messages],
+    [displayedSessionId, scratchpadOpen, workingOrInTurn, isLoadingHistory, rewinding, messages],
   );
 
   const handleResendUserMessage = useCallback(
     async (msg: UserMessage) => {
-      if (!activeSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
-      const targetSessionId = activeSessionId;
+      if (!displayedSessionId || workingOrInTurn || isLoadingHistory || rewinding) return;
+      const targetSessionId = displayedSessionId;
+      const targetWasScratchpad = scratchpadOpen;
       setRewinding(true);
       setRewindError(null);
       try {
         const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res) return;
-        // `useChat.sendPrompt` sends to the LIVE selection, not the chat this
-        // Resend rewound. So the guard must hold here, or the prompt lands in the
-        // chat the user switched to (Greptile #255 P1: wrong chat).
-        if (useChat.getState().activeSessionId !== targetSessionId) return;
+        const st = useChat.getState();
+        const currentId = targetWasScratchpad
+          ? st.scratchpadSession?.sessionId
+          : st.activeSessionId;
+        if (st.scratchpadOpen !== targetWasScratchpad || currentId !== targetSessionId) return;
+        const send = targetWasScratchpad ? st.sendScratchpadPrompt : st.sendPrompt;
         if (res.images && res.images.length > 0) {
-          await useChat.getState().sendPrompt(res.resendText, res.images);
+          await send(res.resendText, res.images);
         } else {
-          await useChat.getState().sendPrompt(res.resendText);
+          await send(res.resendText);
         }
       } catch (e) {
         setRewindError(describeIpcError(e));
@@ -254,8 +276,22 @@ export default function ChatWorkspace() {
         setRewinding(false);
       }
     },
-    [activeSessionId, workingOrInTurn, isLoadingHistory, rewinding, messages],
+    [displayedSessionId, scratchpadOpen, workingOrInTurn, isLoadingHistory, rewinding, messages],
   );
+
+  const canPromoteScratchpad =
+    scratchpadOpen &&
+    displayedSessionId !== null &&
+    messages.length > 0 &&
+    !workingOrInTurn &&
+    !scratchpadPromoting &&
+    !scratchpadClearing;
+  const canClearScratchpad =
+    scratchpadOpen &&
+    displayedSessionId !== null &&
+    !workingOrInTurn &&
+    !scratchpadPromoting &&
+    !scratchpadClearing;
 
   return (
     // ADR 0097: the chrome is `bg-frame` and EVERYTHING THAT HAPPENS is an ISLAND,
@@ -280,35 +316,67 @@ export default function ChatWorkspace() {
               offText=""
             />
           )}
-          {activeSessionId === null ? (
-            // STATE 1 — nobody has chatted yet (or "New chat" was just clicked).
-            //
-            // `MessageList` CANNOT render here: `MessageListProps.activeSessionId` is
-            // a non-null `string`, so the only way to mount it would be a placeholder
-            // id — and a fake id would put transcript chunks into
-            // `useSessions.messages["…"]` for a session that does not exist. Instead
-            // the column shows the empty prompt and the composer stays ENABLED: its
-            // submit calls `useChat.getState().sendPrompt(text)`, which starts a
-            // session when there is none, so the FIRST PROMPT is what mints it. That
-            // is this card's `done-when` path and `ChatWorkspace.test.tsx` pins it.
+          {scratchpadOpen && (
+            <div
+              data-testid="chat-scratchpad-floating-bar"
+              className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center"
+            >
+              <div className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-xl border border-border/60 bg-chat/70 px-3 py-1.5 backdrop-blur-md">
+                <p className="min-w-0 truncate text-ui-sm text-foreground-subtle">
+                  Nothing here is saved to your chat list unless you click Save Chat.
+                </p>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="h-7 gap-1.5 rounded-lg px-2.5"
+                    disabled={!canPromoteScratchpad}
+                    onClick={() => void promoteScratchpad()}
+                    data-testid="chat-scratchpad-promote"
+                  >
+                    <BookmarkPlusIcon className="size-3.5" />
+                    Save Chat
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 rounded-lg text-foreground-subtle hover:bg-surface-hover hover:text-destructive"
+                    disabled={!canClearScratchpad}
+                    onClick={() => void clearScratchpad()}
+                    data-testid="chat-scratchpad-clear"
+                    aria-label="Clear scratchpad"
+                    title="Clear scratchpad"
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+          {displayedSessionId === null ||
+          (scratchpadOpen &&
+            messages.length === 0 &&
+            !isLoadingHistory &&
+            !hasPendingRequest &&
+            !workingOrInTurn) ? (
             <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
               <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
                 <p className="text-ui-base text-foreground-subtle">
-                  Ask the agent anything — your first message starts the chat.
+                  {scratchpadOpen
+                    ? "Chat freely here — explore, ask questions, or draft ideas without cluttering your chat list."
+                    : "Ask the agent anything — your first message starts the chat."}
                 </p>
                 <IpcErrorLine error={error} className="mt-2" />
               </div>
             </div>
           ) : (
             <>
-              {/* STATES 2 and 3 share one call: `isLoadingHistory` is the store's own
-                  resume flag, so while `loadHistory` is in flight `MessageList`
-                  renders its loading placeholder instead of the empty-state film, and
-                  no WebGL canvas boots just to be torn down a frame later. */}
               <MessageList
                 units={units}
                 messageCount={messages.length}
-                activeSessionId={activeSessionId}
+                activeSessionId={displayedSessionId}
                 inTurn={inTurn}
                 askRequests={askRequests}
                 prompts={prompts}
@@ -348,24 +416,30 @@ export default function ChatWorkspace() {
           )}
         </main>
         <ChatComposer
+          sessionId={displayedSessionId}
+          loading={isLoadingHistory}
+          onSendPrompt={scratchpadOpen ? sendScratchpadPrompt : undefined}
+          onCancelTurn={scratchpadOpen ? cancelScratchpadTurn : undefined}
           agentState={agentState}
           workingOrInTurn={workingOrInTurn}
           compacting={compacting}
           draft={draft}
           onDraftChange={setDraft}
           promptHistory={promptHistory}
-          historyScopeKey={activeSessionId ?? "__new__"}
+          historyScopeKey={
+            scratchpadOpen ? "__scratchpad__" : (activeSessionId ?? "__new__")
+          }
           textareaRef={composerRef}
           restoreImagesRef={restoreImagesRef}
           rewinding={rewinding}
         />
       </div>
       <SidePane
-        sessionId={activeSessionId}
-        storedTitleOverride={activeChatTitle}
+        sessionId={displayedSessionId}
+        storedTitleOverride={effectiveTitle}
         messagesOverride={messages}
-        configOptionsOverride={activeConfigOptions}
-        onSetConfigOption={setChatConfigOption}
+        configOptionsOverride={effectiveConfigOptions}
+        onSetConfigOption={effectiveSetConfigOption}
       />
     </SpaceCwdProvider>
   );

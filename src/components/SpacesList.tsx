@@ -28,7 +28,11 @@ import { Button } from "./ui/button";
 import { SessionRow } from "./spaces/SessionRow";
 import { SubagentSessionRow } from "./spaces/SubagentSessionRow";
 import { ArchivedSection } from "./spaces/ArchivedSection";
-import { spaceNameFor } from "./spaces/sessionRowStyles";
+import {
+  PANE_COMMAND_ROW,
+  SIDEBAR_COMMAND_BUTTON,
+  spaceNameFor,
+} from "./spaces/sessionRowStyles";
 
 /**
  * THE SIDEBAR'S WIDTH — the pane owns it, because the pane is what wears it.
@@ -126,28 +130,6 @@ export const LEFT_PANE_WIDTH = 260;
  *    (lucide-react v1.47's `createLucideIcon` sets no such attribute, and the two
  *    rows' only children are a lucide icon and a plain `<span>` label).
  */
-const SIDEBAR_COMMAND_BUTTON =
-  "border-0 justify-start transition-none whitespace-normal shrink [user-select:auto]";
-
-/**
- * The box the sidebar command buttons drew, VERBATIM, before C7 routed
- * them through `<Button>`. It is the SECOND argument to `cn()` at every one of
- * the four sites, so it wins every tailwind-merge group it spells against
- * `Button`'s base and the `default` size — that ordering is what makes the swap
- * paint-neutral, and it is why this string is kept whole rather than folded
- * into the constant above. `hover:bg-surface-hover` is one of them: the ghost
- * arm's `hover:bg-hover` is a DIFFERENT colour in three palettes (default-dark and
- * Dracula read 5% where `--color-surface-hover` reads 10%), so letting the arm
- * win that group would repaint the hover fill.
- *
- * `h-8 w-full` is ALSO why the view doors can wear this and not the chrome
- * grammar: `chromeButton.test.ts`'s source gate reserves
- * `h-7 w-7 items-center justify-center` for `chromeButton.ts` alone.
- */
-const PANE_COMMAND_ROW =
-  "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-ui-base hover:bg-surface-hover";
-
-
 /** The row ids while NO **Space** is selected. A module-level constant rather
  *  than an inline `?? []`, so the array's IDENTITY is stable across renders in
  *  that case — see `rowIds`. */

@@ -4,10 +4,9 @@ import { PlusIcon, XIcon } from "lucide-react";
 import { basenameOfPath } from "../lib/paths";
 import { titleFor } from "../lib/sessionTitle";
 import { useSessions } from "../store/sessions";
-import { useSessionStatuses } from "../hooks/useSessionStatus";
-import { sessionStatusRollupOf } from "../lib/sessionStatusRollup";
+import { useSpaceTabIndicators } from "../hooks/useSpaceTabIndicators";
+import { TRAFFIC_LIGHT_BG_CLASS } from "../lib/trafficLight";
 import { useDragReorder } from "../hooks/useDragReorder";
-import { SessionStatusMark } from "./SessionStatusMark";
 import { cn } from "./lib/utils";
 import CloseSpaceDialog from "./CloseSpaceDialog";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
@@ -224,11 +223,7 @@ export default function SpaceTabs() {
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
   const selectSpace = useSessions((s) => s.selectSpace);
   const closeSpace = useSessions((s) => s.closeSpace);
-  const liveSessionIds = useMemo(
-    () => sessions.map((s) => s.sessionId),
-    [sessions],
-  );
-  const statuses = useSessionStatuses(liveSessionIds);
+  const tabIndicators = useSpaceTabIndicators();
   // The tab awaiting confirmation: a Space with live Sessions cannot be
   // closed silently (see the header note). `null` = no dialog. The Sessions are
   // SNAPSHOTTED at request time — the dialog must not lose its subject if the
@@ -380,25 +375,10 @@ export default function SpaceTabs() {
         {spaces.map((s) => {
         const name = basenameOfPath(s.path) || s.path;
         const active = s.path === activeSpacePath;
-        // The Space's OWN status, folded out of its live Sessions with the
-        // SAME precedence `sessionStatusOf` uses for one Session: `waiting`
-        // beats `running`. A Space with two Workers, one blocked on a
-        // permission and one streaming, is blocked on YOU — and the spinner
-        // would be the lie. `null` = nothing to report (no live session, or
-        // live and idle), which is why the slot is a slot and not a dot: an
-        // idle tab has always been blank here, and a tab that is a TAB needs no
-        // idle mark (unlike a sidebar row, which is the only place its session
-        // is listed).
-        //
-        // The rollup itself lives in `lib/sessionStatusRollup`, because the
-        // Task board's cards now answer the SAME question for a card's linked
-        // Sessions and two copies of a precedence is how one starts disagreeing
-        // with the Sessions it summarises.
-        const tabStatus = sessionStatusRollupOf(
-          sessions
-            .filter((sess) => sess.cwd === s.path)
-            .map((sess) => statuses[sess.sessionId]),
-        );
+        // The ACTIVE tab never shows an indicator (you are looking at that
+        // Space already); an inactive tab's dot takes the ✕'s place until the
+        // pill is hovered or focused, when the ✕ comes back.
+        const tabIndicator = active ? null : (tabIndicators[s.path] ?? null);
         // ALL TABS ARE INSET PILLS — active and inactive share the pill
         // geometry (`h-8` inside the `h-10` bar, `rounded-md`). The active one
         // is the same pill lifted: a stronger fill (`bg-surface-hover` over
@@ -444,6 +424,7 @@ export default function SpaceTabs() {
             // pinned twice in `SpaceTabs.test.tsx` (its presence, and its
             // survival of a reorder re-render) rather than trusted.
             className={cn(
+              "group relative",
               // `bg-surface hover:bg-surface-hover` and `bg-surface-hover` are
               // mutually exclusive arms of one background group, so the merge is
               // the identity. `SpaceTabs.test.tsx:350` pins
@@ -528,11 +509,13 @@ export default function SpaceTabs() {
               size="default"
               onClick={() => selectSpace(s.path)}
               title={
-                tabStatus === "waiting"
+                tabIndicator === "action"
                   ? `${s.path} (waiting for you)`
-                  : tabStatus === "running"
+                  : tabIndicator === "working"
                     ? `${s.path} (working)`
-                    : s.path
+                    : tabIndicator === "notification"
+                      ? `${s.path} (finished)`
+                      : s.path
               }
               // `self-stretch` + `flex items-center`: the label owns the
               // pill's height and centres its own line (the wrapper centres the
@@ -550,35 +533,6 @@ export default function SpaceTabs() {
                 active ? "font-medium text-foreground" : "text-foreground-subtle",
               )}
             >
-              {tabStatus !== null && (
-                // The SAME glyph the sidebar row draws,
-                // so a `?` means one thing in both places: the spinner for
-                // a Space that is working, the QUESTION for a Space blocked on
-                // you. Rendered ONLY when there is something to report — the
-                // spinner's rule before it — so an idle tab looks exactly as it
-                // always did (an always-present empty slot would indent every
-                // tab's label by a glyph's width).
-                //
-                // `active` drives the INK (brighter on the selected tab) rather
-                // than being the session's own activity — the tab is the Space,
-                // and the selected tab's glyph should not read dimmer than its
-                // own label.
-                //
-                // NOT `aria-hidden` by default, but the tab passes
-                // `announce={false}`: a name inside the tab button folds into
-                // the tab's accessible name ("beta Waiting for you") and renames
-                // the control mid-conversation, and this is the rule the tab's
-                // spinner already followed (`aria-hidden`). The tab still names
-                // the state, in its `title`. The sidebar ROW keeps the default
-                // announcement — its text "Waiting" pill is gone.
-                <SessionStatusMark
-                  status={tabStatus}
-                  active={active}
-                  size={14}
-                  testId="space-tab-mark"
-                  announce={false}
-                />
-              )}
               <span className="truncate">{name}</span>
             </Button>
             <button
@@ -635,10 +589,29 @@ export default function SpaceTabs() {
               // the base's `disabled:` pair is a change to the shared primitive
               // AND to that test's contract — both out of scope for a sweep whose
               // rule is that no assertion moves.
-              className="ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded text-foreground-subtle hover:bg-surface-hover focus-visible:bg-surface-hover hover:text-foreground focus-visible:text-foreground"
+              className={cn(
+                "ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded text-foreground-subtle hover:bg-surface-hover focus-visible:bg-surface-hover hover:text-foreground focus-visible:text-foreground",
+                // While a dot stands in for the ✕ it is hidden (still in layout, so
+                // the pill does not resize) and returns on hover / keyboard focus.
+                tabIndicator !== null &&
+                  "invisible group-hover:visible group-focus-within:visible",
+              )}
             >
               <XIcon className="size-3.5" />
             </button>
+            {tabIndicator !== null && (
+              <span
+                data-testid="space-tab-mark"
+                data-indicator={tabIndicator}
+                aria-hidden="true"
+                className={cn(
+                  // Centred on the ✕'s 20px box: 6px margin + 10px = 16px from the
+                  // right edge, minus half the 8px dot.
+                  "pointer-events-none absolute right-3 top-1/2 size-2 -translate-y-1/2 rounded-full group-hover:hidden group-focus-within:hidden",
+                  TRAFFIC_LIGHT_BG_CLASS[tabIndicator],
+                )}
+              />
+            )}
           </div>
         );
       })}

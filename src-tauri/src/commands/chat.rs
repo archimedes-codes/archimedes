@@ -40,6 +40,20 @@ pub(crate) fn chat_list_sessions_inner(db: &Db) -> Result<Vec<ChatSessionRecord>
     db.list_chat_sessions().map_err(HistoryError::from)
 }
 
+pub(crate) async fn chat_ensure_scratchpad_session_inner(
+    sessions: &SessionManager,
+    sink: &Arc<dyn EventSink>,
+) -> Result<SessionInfo, SessionError> {
+    sessions.start_chat_scratchpad_session(sink).await
+}
+
+pub(crate) async fn chat_promote_scratchpad_session_inner(
+    sessions: &SessionManager,
+    session_id: &str,
+) -> Result<(), SessionError> {
+    sessions.promote_chat_scratchpad_session(session_id).await
+}
+
 #[tauri::command]
 pub async fn chat_start_session(
     sink: State<'_, Arc<dyn EventSink>>,
@@ -65,6 +79,22 @@ pub async fn chat_list_sessions(
     tauri::async_runtime::spawn_blocking(move || chat_list_sessions_inner(&db))
         .await
         .map_err(|e| HistoryError::Io(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn chat_ensure_scratchpad_session(
+    sink: State<'_, Arc<dyn EventSink>>,
+    sessions: State<'_, Arc<SessionManager>>,
+) -> Result<SessionInfo, SessionError> {
+    chat_ensure_scratchpad_session_inner(sessions.inner(), sink.inner()).await
+}
+
+#[tauri::command]
+pub async fn chat_promote_scratchpad_session(
+    sessions: State<'_, Arc<SessionManager>>,
+    session_id: String,
+) -> Result<(), SessionError> {
+    chat_promote_scratchpad_session_inner(sessions.inner(), &session_id).await
 }
 
 #[cfg(test)]
@@ -373,5 +403,36 @@ mod tests {
             vec!["ordinary_coding_row".to_string()],
             "an unwired chat tenant excludes nobody"
         );
+    }
+
+    #[tokio::test]
+    async fn chat_scratchpad_ensure_reattach_promote_and_clear_isolation() {
+        let env = chat_env();
+
+        let first = chat_ensure_scratchpad_session_inner(&env.sm, &env.sink)
+            .await
+            .expect("ensure chat scratchpad");
+        // Hidden from both Chats list and Spaces list.
+        assert!(chat_list_sessions_inner(&env.db).unwrap().is_empty());
+        assert!(env.sm.list_sessions(true).await.unwrap().is_empty());
+
+        // Closing and re-entering re-attaches the SAME session id.
+        env.sm.close_session(&first.session_id).await.unwrap();
+        let reattached = chat_ensure_scratchpad_session_inner(&env.sm, &env.sink)
+            .await
+            .expect("reattach chat scratchpad");
+        assert_eq!(reattached.session_id, first.session_id);
+
+        // Promoting moves it into chat_list_sessions while keeping it out of Spaces.
+        chat_promote_scratchpad_session_inner(&env.sm, &first.session_id)
+            .await
+            .expect("promote chat scratchpad");
+        let listed = chat_list_sessions_inner(&env.db).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].session_id, first.session_id);
+        assert!(env.sm.list_sessions(true).await.unwrap().is_empty());
+        assert!(env.db.list_spaces().unwrap().is_empty());
+
+        let _ = env.sm.close_session(&first.session_id).await;
     }
 }
