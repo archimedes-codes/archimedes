@@ -463,6 +463,100 @@ describe("QueueRow inline editor", () => {
     );
   });
 
+  // ── THE SECOND REMOVAL, AND THE UNSAVED EDIT ────────────────────────────
+  //
+  // `handleRemoveAttachment` computed its rewrite from the STORE's `prompt.text`
+  // and `prompt.markerSpans` and then guarded the write with
+  // `current === prompt.text`. `removeAttachment` never updates `text`, so after
+  // the FIRST ✕ the guard's premise is false for every ✕ after it — the second
+  // rewrite was discarded. Both sequences below reach that by a different route:
+  // one ✕ after another in the same editing session, and an unsaved prose edit
+  // before a ✕. The composer's own removal (`useChatAttachments:468-528`) has no
+  // such guard: it splices the live draft, writes the survivor ledger back to
+  // `markerSpansRef`, and re-baselines. That is the shape these two pin.
+  it("a SECOND thumbnail removal still renumbers — the draft is rewritten twice, not once", () => {
+    // THREE pictures, TWO removals, so the survivor's renumber is observable:
+    // what is left has to be renumbered TWICE (#3 → #2 → #1) and the draft has
+    // to end up holding exactly ONE marker. Two images would end at zero markers
+    // and could not tell "the second rewrite ran" from "nothing ran at all".
+    //
+    // The ledger is the PRODUCER's shape, not hand-written offsets: one batch of
+    // three staged into an empty draft, marker texts joined by `" "` the way
+    // `stageFiles` builds them (`recordBatch`'s RULE 1 walks them for exactly
+    // that reason).
+    const text = "[image-1] [image-2] [image-3]";
+    const spans = recordBatch([], 0, 1, 3);
+    expect(spans).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
+      { n: 3, start: 20, end: 29 },
+    ]);
+    seed(
+      prompt({
+        text,
+        attachments: [attachment("a1"), attachment("a2"), attachment("a3")],
+        markerSpans: spans,
+      }),
+    );
+    const box = openEditor();
+    // Every badge carries the same aria-label, so the FIRST thumbnail is always
+    // index 0: after a removal the next survivor slides into that slot.
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    expect(box.value).toBe("[image-1] [image-2]");
+    expect(entry()!.attachments.map((a) => a.id)).toEqual(["a2", "a3"]);
+    // THE SECOND ✕, in the SAME editing session. This is the click that used to
+    // be discarded: the draft no longer equalled `prompt.text` (`removeAttachment`
+    // never rewrites it), so `setDraft((current) => current === prompt.text ?
+    // rewritten : current)` threw the new rewrite away — the thumbnail left while
+    // its `[image-N]` stayed in the draft and the survivor kept its old number.
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    // EXACTLY ONE marker survives, renumbered down to the one thumbnail left, and
+    // neither removed picture is referenced.
+    expect(box.value).toBe("[image-1]");
+    expect(box.value.match(/\[image-\d+\]/g) ?? []).toEqual(["[image-1]"]);
+    expect(box.value).not.toContain("image-3");
+    expect(entry()!.attachments.map((a) => a.id)).toEqual(["a3"]);
+  });
+
+  it("an UNSAVED prose edit is not folded in nor discarded: the rewrite lands on the live draft", () => {
+    const text = "[image-1] and [image-2]";
+    const spans = recordBatch(
+      recordBatch([], 0, 1, 1),
+      text.indexOf(imageMarker(2)),
+      2,
+      1,
+    );
+    seed(
+      prompt({
+        text,
+        attachments: [attachment("a1"), attachment("a2")],
+        markerSpans: spans,
+      }),
+    );
+    const box = openEditor();
+    // `image-2` typed as PROSE, unbracketed and after the real marker. It is the
+    // shape the ledger exists for: the writer put its markers at the two
+    // bracketed positions and nowhere else, so a whole-draft regex keyed on
+    // `(text, number)` would delete or decrement THIS sentence.
+    fireEvent.change(box, {
+      target: { value: "[image-1] and [image-2] we used image-2 in the benchmark" },
+    });
+    fireEvent.click(screen.getAllByLabelText("Remove image attachment")[0]);
+    // THE PROSE SURVIVES byte-for-byte and the REAL markers renumber, exactly as
+    // the no-edit case does. Before the fix this assertion failed on the other
+    // side: the unsaved draft was neither folded into the store nor rewritten at
+    // all, so the box kept holding `[image-1] and [image-2] …` beside a single
+    // thumbnail.
+    expect(box.value).toBe(
+      "and [image-1] we used image-2 in the benchmark",
+    );
+    // The entry's OWN text is untouched by an unsaved edit: the ✕ owns the
+    // rewrite of what the user can see, and Save remains the only way text
+    // reaches the store.
+    expect(entry()!.text).toBe(text);
+    expect(entry()!.attachments.map((a) => a.id)).toEqual(["a2"]);
+  });
+
   it("an entry with NO ledger rewrites NOTHING (the degrade-to-rewrite-nothing pin)", () => {
     // The degrade decision, pinned. A row that carries no spans — an entry
     // enqueued by an older build, or one a caller built by hand — has NO evidence

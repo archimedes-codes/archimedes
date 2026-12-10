@@ -375,21 +375,45 @@ function QueueRowEditor({
     // carried across on `markerSpans`; a row with no spans gets NO rewrite rather
     // than the regex, because a rewrite that corrupts text is worse than none.
     //
-    // Computed from `prompt.markerSpans` and `prompt.text` — the STORE's copies —
-    // not from the local `draft`: the ledger's offsets are recorded against the
-    // text the composer handed over, and an edit in progress has moved past them.
-    // `reconcile` inside the helper re-anchors or drops anything that no longer
-    // matches, so a hand-edited entry degrades instead of corrupting.
-    const rewritten = renumberQueuedPromptText(
-      prompt.text,
-      prompt.markerSpans,
-      position,
-    );
+    // THE TEXT IT REWRITES IS THE LIVE DRAFT, not `prompt.text`. This used to be
+    // `renumberQueuedPromptText(prompt.text, …)` behind a
+    // `current === prompt.text` guard, and the guard made the SECOND removal of
+    // an editing session a no-op: `removeAttachment` drops the thumbnail but
+    // never rewrites `prompt.text`, so after the first ✕ the draft no longer
+    // equalled it, the guard failed, and the new rewrite was DISCARDED — the
+    // thumbnail was gone while its `[image-N]` stayed in the draft and the
+    // survivors kept their old numbers. An unsaved prose edit reached the same
+    // wall by the same door, and a **Flush** could then ship stale references
+    // beside the images that survived.
+    //
+    // So the rewrite runs over what the user CAN SEE, and `reconcile` inside the
+    // helper does the work that made that safe: every span is re-validated
+    // against the LIVE text before any offset is trusted, re-anchored on a
+    // unique bounded hit, or DROPPED — a hand-edited entry degrades instead of
+    // corrupting. That is exactly the composer's own contract
+    // (`useChatAttachments:492`, `reconcile(markerSpansRef.current, before)`
+    // against `draftRef.current`), now applied to the queued row's draft.
+    //
+    // `prompt.markerSpans` is NOT rewritten here, and that is deliberate rather
+    // than an omission: the store's `text` and `markerSpans` describe the text
+    // the composer handed over at the FORK, and both stay in step with each
+    // other. An unsaved edit is folded into neither — Save is still the only
+    // way the entry's text changes — and the next ✕ re-reconciles the same fork
+    // ledger against whatever the draft has become. The rewrite is computed
+    // inside the updater so it reads the latest queued draft, not this render's.
+    // ✕ removes the thumbnail and rewrites the markers the writer inserted; the
+    // rewrite runs over the DRAFT the user is looking at, and `removeAttachment`
+    // only drops the attachment — so `position` above has to come from the
+    // store's list before this call.
     removeAttachment(sessionId, prompt.id, attachmentId);
-    // `prompt.text` → the rewritten text, so an edit the user has not saved yet is
-    // NOT silently folded in by this rewrite.
+    // INSIDE THE UPDATER, not computed against `prompt.text`: two ✕ clicks in
+    // one editing session have to compose, and only the updater sees the draft
+    // the previous ✕ left. `renumberQueuedPromptText` reconciles the stored
+    // spans against THIS text, so a stale offset re-anchors, an unresolvable
+    // number drops, and a row with no spans rewrites nothing — the degrade the
+    // helper's own header pins, unchanged by reading the draft instead.
     setDraft((current) =>
-      current === prompt.text ? rewritten : current,
+      renumberQueuedPromptText(current, prompt.markerSpans, position),
     );
   };
 
