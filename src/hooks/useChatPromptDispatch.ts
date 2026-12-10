@@ -18,6 +18,11 @@ import {
 } from "../lib/chatAttachments";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
+import {
+  MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+  MARKER_ONLY_REFUSED_NOTHING_STAGED,
+} from "../components/IpcErrorLine";
+import type { MarkerSpan } from "../lib/draftMarkerLedger";
 import type {
   AgentDefinitionDto,
   SkillInfo,
@@ -155,6 +160,18 @@ export interface UseChatPromptDispatchArgs {
   releaseHeldForSend: (targetSessionId: string) => void;
   clearStaged: () => void;
   /**
+   * The composer's marker LEDGER, read at the queue fork (card #102) and handed
+   * to the entry as `markerSpans`. A FUNCTION and not a value, for the same reason
+   * `attachmentsRef` is a ref: the fork runs from an event handler, so it must see
+   * the spans as they are NOW and not as of the last render — a second paste
+   * between renders would otherwise enqueue a stale ledger.
+   *
+   * OPTIONAL: a caller with no ledger to give (a test harness, a future surface
+   * with no staging) simply omits it, and the queued row then degrades to "rewrite
+   * nothing" — the safe side, see `QueuedPrompt.markerSpans`.
+   */
+  readMarkerSpans?: () => readonly MarkerSpan[];
+  /**
    * The `<task>` block a rewind held back on Edit (Greptile #255 P1). Read-only
    * here: `send()` re-attaches it to the prose it sends and consumes it ONLY once
    * the send has committed, so every early return (a stale draft, a failed read,
@@ -209,6 +226,7 @@ export function useChatPromptDispatch(
     restoreHeldForSend,
     releaseHeldForSend,
     clearStaged,
+    readMarkerSpans,
     pendingTaskBlock,
     consumeTaskBlock,
   } = args;
@@ -227,6 +245,42 @@ export function useChatPromptDispatch(
   // RE-DERIVES it — the FRESH agent's capabilities (not the saved ones) decide
   // whether images ship.
   let hasImages = hasImagesArg;
+
+  /**
+   * WHICH of the two causes `!hasImages` is standing for, as the refusal line.
+   *
+   * THIS SITE KNOWS BOTH, and it is the only one of the four that does: the
+   * capability behind `hasImages` is in hand here — `hasImagesArg` comes from
+   * `useChatSessionDerivations.imageCapable` = `agentSupportsImages(...)`, and
+   * the resume arm below RE-DERIVES `hasImages` from the FRESH agent before it
+   * reaches its own guard. So the line is chosen from state rather than hedged
+   * over both causes:
+   *   - `hasImages === false` because the AGENT lacks `promptCapabilities.image`
+   *     → (a), and no attachment would help;
+   *   - `hasImages === false` with a capability that DOES advertise images →
+   *     the attachments are simply empty, which is (b), and attaching IS the fix.
+   *
+   * THE CAPABILITY IS READ OFF THE LIVE SESSION ROW, and that is deliberate rather
+   * than convenient: the resume arm reassigns `hasImages` from `fresh` but cannot
+   * reassign a separate capability flag without a second piece of state to keep in
+   * step with it, and a stale flag is exactly the wrong-line bug this split exists
+   * to end. The store read is fresh at every call because the resume's
+   * `resumeSession` upsert has already landed by the time its guard runs.
+   *
+   * THE TEST IS `agentSupportsImages(session?.capabilities)` — the same one
+   * `useChatSessionDerivations` makes, spelled through the live row rather than
+   * through a second flag to keep in step with `hasImages`. `undefined`
+   * capabilities fail CLOSED to (a): the safe default, because it refuses to tell
+   * a user "attach one" when the app cannot see an agent that would take it.
+   */
+  function markerRefusalLine(): string {
+    const session = useSessions
+      .getState()
+      .sessions.find((x) => x.sessionId === activeSessionIdRef.current);
+    return agentSupportsImages(session?.capabilities)
+      ? MARKER_ONLY_REFUSED_NOTHING_STAGED
+      : MARKER_ONLY_REFUSED_AGENT_CAPABILITY;
+  }
 
   /** The shared send tail: expand → normalise → the user row → beginTurn →
    * sendPrompt. `rawText` is the RAW draft and `images` is the CALLER's already
@@ -281,13 +335,14 @@ export function useChatPromptDispatch(
     // all, and the marker text is stashed rather than re-derived, so the round
     // trip is exact.
     //
-    // THIS NOW PROTECTS LEGACY TEXT ONLY. `imageMarker()` writes `image-N`, which
-    // holds no `$`, `@` or `#` and so passes through expansion untouched (measured:
-    // the pattern below matches nothing in `"look at image-3 and #t12"`). The mask
-    // is still needed because drafts, queued prompts and sent messages written by
-    // v0.19.0 and earlier carry `[image #N]`. DO NOT widen this pattern to cover
-    // `image-N`: there is no `#` to protect, and a wider match would only make the
-    // sentinel round trip longer than it has to be. (The mask was written while `#` named nothing, as protection against
+    // THIS NOW PROTECTS LEGACY TEXT ONLY. `imageMarker()` writes `[image-N]` — no
+    // `$`, no `@`, no `#` — so it holds nothing this mask exists for and passes
+    // through expansion untouched (measured: the pattern below matches nothing in
+    // `"look at [image-3] and #t12"`). The mask is still needed because drafts,
+    // queued prompts and sent messages written by v0.19.0 and earlier carry
+    // `[image #N]`. DO NOT widen this pattern to cover `[image-N]`: there is no
+    // `#` to protect, and a wider match would only make the sentinel round trip
+    // longer than it has to be. (The mask was written while `#` named nothing, as protection against
     // a future owner; that future arrived and the mask is now load-bearing.)
     //
     // THE SENTINEL IS PASTABLE, and that is what the collision guard below is
@@ -385,7 +440,8 @@ export function useChatPromptDispatch(
       // removing a thumbnail during the read does NOT reach it: `removeAttachment`
       // renumbers the draft, which drops the `[image #N]` marker text, so the
       // CALLER's stale-draft guard (`draftRef.current.trim() !== rawText`)
-      // aborts first — `ChatStream.test.tsx:2368-2377` documents exactly that
+      // aborts first — the test "an image-only send with the image removed during
+      // the read sends nothing" in `ChatStream.test.tsx` documents exactly that
       // (its own comment: "the STALE-DRAFT GUARD ... fires before the
       // images-empty block below, which no longer sees an empty text to
       // reject"). To land here a send must arrive with the reconcile yielding
@@ -458,7 +514,25 @@ export function useChatPromptDispatch(
     // `ComposerRow`'s `disabled` props): the harness is still one-turn-at-a-time
     // and a queued prompt is NEVER dispatched here — the **Flush** sends it later
     // as an ordinary `send_prompt`.
-    if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;
+    //
+    // THE MARKER HALF SPEAKS (card #101). The guard is deliberate and fail-closed
+    // and stays exactly as narrow as it was — but a NON-EMPTY draft it drops used
+    // to vanish with no send, no queue entry and no feedback at all, which is a
+    // dead Send button as far as the user can tell. So it now borrows the
+    // mechanism the locked fork's `/compact` case two branches down already uses
+    // for the same problem: a VISIBLE Client-authored line, and the draft left
+    // alone so the same Enter works once the reason is gone. An EMPTY draft still
+    // returns above, silently — there is nothing to explain.
+    //
+    // THE TWO `return`s ARE NOT REORDERABLE. Both sit ABOVE the fork, so neither
+    // can queue; splitting them is what lets the emptiness arm stay silent while
+    // the marker arm speaks, and merging them back into one condition would put
+    // the silence back.
+    if (!hasImages && rawText === "") return;
+    if (!hasImages && draftIsMarkerOnly(rawText)) {
+      addSystemLine(targetSessionId, markerRefusalLine());
+      return;
+    }
     // ── The fork. It sits BEFORE `sendingSessionsRef` and before the `try`, so a
     // queueing press never occupies the double-send slot (and, because it returns
     // ahead of the `try`, it must not rely on the `finally` for cleanup — and it
@@ -502,6 +576,39 @@ export function useChatPromptDispatch(
         id: crypto.randomUUID(),
         text: heldBlock !== null ? attachTaskBlock(rawText, heldBlock) : rawText,
         attachments: moved,
+        // THE MARKER LEDGER TRAVELS WITH THE TEXT (card #102). The spans exist at
+        // THIS moment and were being dropped here, which left the queued row's
+        // thumbnail ✕ with only the whole-draft regex to rewrite with — one that
+        // deletes or decrements every `image-<N>` above the removed position,
+        // prose included, and whose output the **Flush** then sends verbatim. See
+        // `QueuedPrompt.markerSpans` for the field's contract and its degrade.
+        //
+        // THE OFFSETS ARE RECORDED AGAINST THE UNTRIMMED DRAFT, and the entry does
+        // NOT store that text — which is why the claim this comment used to make
+        // ("valid against `rawText`") was FALSE and is replaced here rather than
+        // kept. `recordBatch` is handed the caret position inside
+        // `draftRef.current`, and `useChatAttachments.removeAttachment` splices
+        // against `draftRef.current` too, so a span's offsets name positions in the
+        // draft AS THE USER TYPED IT; this hook's `rawText` is that draft `.trim()`ed,
+        // and the entry stores `rawText`. With a leading or trailing blank the two
+        // strings differ by that blank, so `reconcile`'s case 1 (the identity test at
+        // the span's own offsets) usually FAILS on the entry's text and case 2
+        // re-anchors instead — onto the unique bounded marker of the same number,
+        // which is the same marker.
+        //
+        // THE RESULT IS STILL CORRECT, and that is the reason this is safe rather
+        // than an argument about offsets lining up: `reconcile` never trusts an
+        // offset it cannot verify. A span whose number resolves re-anchors onto the
+        // one bounded hit, and a span whose number does not resolve is DROPPED (see
+        // `lib/draftMarkerLedger.ts`'s RULE 5); `lib/queuedPromptMarkers.ts` splices
+        // only what came back. A wrong-by-one offset therefore costs a re-anchor, not
+        // a corrupted prompt.
+        //
+        // With a held `<task>` block the block is appended PAST every span, so no
+        // offset moves and the same two cases apply. (A held block is lifted off
+        // before expansion at Flush and re-attached verbatim, so it never lands
+        // inside a marker.)
+        markerSpans: readMarkerSpans ? readMarkerSpans().slice() : [],
         state: "queued",
       });
       if (heldBlock !== null) consumeTaskBlock?.();
@@ -576,7 +683,16 @@ export function useChatPromptDispatch(
         // to a model that receives NO image, which is worse than the empty
         // prompt this guard exists to block. So "nothing but markers" counts as
         // no prose: the same fail-closed posture, unchanged for real text.
-        if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText))) return;
+        //
+        // AND IT SPEAKS (card #101), same line as the guard above and for the
+        // same reason: this arm runs INSIDE the `try`, so the refusal lands after
+        // `setError(null)` and the `finally` below still releases the
+        // double-send slot. The draft is left alone.
+        if (!hasImages && rawText === "") return;
+        if (!hasImages && draftIsMarkerOnly(rawText)) {
+          addSystemLine(targetSessionId, markerRefusalLine());
+          return;
+        }
       }
       let images: SendTextImages | undefined;
       if (hasImages) {

@@ -126,7 +126,52 @@ export function seedArchivedSession(
  * Seed a live session whose agent advertises `promptCapabilities.image`
  * (the image-attachment capability gate — fail-closed otherwise).
  */
+/**
+ * Seed a session that advertises `promptCapabilities.image` (live, fresh
+ * transcript).
+ *
+ * THE CAPABILITY ONLY — this seeds NO attachment. That distinction is the whole
+ * of card #101: `hasImages` is `attachments.length > 0 && imageCapable`, so a
+ * session seeded here with nothing staged still has `hasImages === false`, and
+ * every fail-closed marker guard trips on it. The two halves are seeded by two
+ * different helpers on purpose — conflating them is what makes a marker-guard test
+ * assert the opposite of its title.
+ */
 export function seedLiveSessionWithImages(): void {
+  useSessions.setState({
+    activeSessionId: "s1",
+    sessions: [makeSessionRow({ sessionId: "s1", cwd: "/home/u/proj", capabilities: { promptCapabilities: { image: true } } })],
+    spaces: [makeSpaceRow({ path: "/home/u/proj", createdAt: 1, lastOpenedAt: 1 })],
+    historySessions: [],
+    messages: { s1: [] },
+    inTurn: {},
+    stopReasons: {},
+    closeReasons: {},
+    configOptions: {},
+    compacting: {},
+  });
+}
+
+/**
+ * Seed a live session whose stored row advertises images but whose ARCHIVED twin
+ * does not — the same id, two rows, two capabilities.
+ *
+ * WHY THIS SHAPE EXISTS. It is the only way to put a session in a state the app
+ * cannot otherwise produce: `useChatSessionDerivations.imageCapable` reads
+ * capabilities through `lib/sessionLookup.ts`'s three-list walk, which returns the
+ FIRST row that knows the id, so `sessions` wins over `archivedSessions`. A session
+ * that advertises no images can therefore never stage an attachment (both
+ * `handlePaste` and `handleDrop` return early on `!imageCapable`), and with no
+ * staged attachment there is no `[image-N]` in the draft — so the fail-closed
+ * marker guard looks unreachable on that surface.
+ *
+ * It is NOT unreachable in production: the walk is re-run on every render, so a
+ * session whose capability regresses mid-session (or a row that arrives from a
+ * resume while the archived twin is still in the list) lands exactly here. Seeding
+ * it directly is how the guard's non-empty branch is pinned without stubbing the
+ * derivation itself.
+ */
+export function seedLiveSessionWithArchivedTwinWithoutImages(): void {
   useSessions.setState({
     activeSessionId: "s1",
     sessions: [
@@ -138,11 +183,20 @@ export function seedLiveSessionWithImages(): void {
     ],
     spaces: [makeSpaceRow({ path: "/home/u/proj", createdAt: 1, lastOpenedAt: 1 })],
     historySessions: [],
+    archivedSessions: [
+      makeSessionRow({
+        sessionId: "s1",
+        cwd: "/home/u/proj",
+        capabilities: {},
+        archived: true,
+      }),
+    ],
     messages: { s1: [] },
     inTurn: {},
     stopReasons: {},
     closeReasons: {},
     configOptions: {},
+    compacting: {},
   });
 }
 

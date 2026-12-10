@@ -24,6 +24,7 @@ import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
 import { useSettings } from "../../store/settings";
 import ComposerRow from "./ComposerRow";
+import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 
 export interface ChatComposerProps {
   agentState?: "working" | "idle" | "blocked";
@@ -77,7 +78,31 @@ export default function ChatComposer({
   const sessionIdRef = useRef(activeSessionId);
   sessionIdRef.current = activeSessionId;
   const submittingRef = useRef(false);
+  // `attachmentError` is UNREAD in this component and stays that way: this surface
+  // renders no error line at all (its `IpcErrorLine` lives in `ChatWorkspace`, fed
+  // by the Chat store), so the cell exists only to satisfy
+  // `useChatAttachments`'s `setError` — the same shape it has had.
   const [, setAttachmentError] = useState<string | null>(null);
+  // THE REFUSAL'S OWN SLOT, and it is NOT `attachmentError`: that one is
+  // `IpcErrorLine`'s destructive ink, and this is not an error — the Client
+  // refused on purpose, exactly as the locked fork's `/compact` case does. It is
+  // cleared at the top of the next submit, so a stale line can never outlive the
+  // refusal that earned it.
+  //
+  // A SECOND SURFACE HAS THE SAME PROBLEM AND SOLVES IT DIFFERENTLY, deliberately:
+  // `ScratchpadWorkspace` renders the line through `attachmentError` (it has no
+  // slot of its own), so it clears that shared slot once a submit gets past the
+  // guards instead of keeping a separate cell. Same rule, different shape, because
+  // the two panes do not share a slot to clear.
+  //
+  // AND IT IS NOT THE ONLY REASON THIS SURFACE SHOWS THE LINE TWICE: the
+  // transcript row below (`addSystemLine`, the `/compact` precedent) and this
+  // in-composer line are both the refusal, on purpose — the transcript is the
+  // record of the send that did not happen, and the in-composer line is what sits
+  // next to the draft the user is about to fix. `ScratchpadWorkspace` has no
+  // transcript channel at all (a cold Space has no session row yet), so it renders
+  // the line ONCE, through its error slot.
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   useAutoGrowComposer(textareaRef, draft);
 
@@ -135,9 +160,39 @@ export default function ChatComposer({
 
   const submit = async () => {
     if (submittingRef.current || inTurn || isLoading || rewinding) return;
+    // A previous refusal is spent as soon as a new submit starts.
+    setRefusal(null);
     const capturedDraft = draftRef.current;
     const trimmed = capturedDraft.trim();
-    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
+    // THE MARKER GUARD, and only its NON-EMPTY half speaks (card #101). An empty
+    // draft stays a silent no-op — there is nothing to explain. A marker-only
+    // draft used to return here with no send, no line and no feedback, so the
+    // prompt appeared to vanish; it now gets the visible line the locked fork's
+    // `/compact` case set the precedent for, and the draft is left alone so the
+    // same Enter works once the reason is gone.
+    //
+    // ⚠️ THIS SURFACE CAN ONLY REACH ONE OF THE TWO CAUSES, and the line it shows
+    // has to be the one that is true. `imageCapable` above is a hard-coded
+    // `true`, so `hasImages` here reduces to `attachments.length > 0` and
+    // `!hasImages` can ONLY mean "nothing is staged". The agent-capability line
+    // ("this session's agent cannot receive images") would therefore be a claim
+    // this surface cannot support — and it is FALSE here, because attaching an
+    // image would in fact work. `ChatStream` — the other caller of this component
+    // — does hold a real capability and passes it as the `imageCapable` PROP,
+    // which this component does not read for staging; it is not the session's
+    // agent's capability either, so it is not a substitute for cause (a) either.
+    // What IS observable at both callers is that no image is attached, so that is
+    // what the line says. See the two constants' doc in `IpcErrorLine.tsx`.
+    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+      if (activeSessionId) {
+        useSessions
+          .getState()
+          .addSystemLine(activeSessionId, MARKER_ONLY_REFUSED_NOTHING_STAGED);
+      }
+      setRefusal(MARKER_ONLY_REFUSED_NOTHING_STAGED);
+      return;
+    }
+    if (!hasImages && trimmed === "") return;
 
     const targetSessionId = activeSessionId;
     submittingRef.current = true;
@@ -229,7 +284,12 @@ export default function ChatComposer({
   };
 
   return (
-    <ComposerRow
+    <>
+      {/* The refusal's visible line (card #101). Above the island rather than
+          inside it, so the composer's own box and its two-button row keep the
+          geometry every existing pin asserts. */}
+      <IpcErrorLine error={refusal} className="mb-1 px-3" />
+      <ComposerRow
       composerRef={textareaRef}
       draft={draft}
       setDraft={setDraft}
@@ -262,6 +322,7 @@ export default function ChatComposer({
       onStop={() => void cancelTurn()}
       promptHistory={promptHistory}
       historyScopeKey={historyScopeKey}
-    />
+      />
+    </>
   );
 }

@@ -956,6 +956,11 @@ describe("ChatStream — auto-resume of a RESUMABLE stored session", () => {
     // …and the send was aborted (no prompt was sent to the stored session).
     expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled();
   });
+
+  // Card #101's resume-arm test lives in `useChatPromptDispatch.test.tsx`, which
+  // owns this hook and renders the SAME `<ChatStream />` with the same mocks — it
+  // keeps this file inside the size ratchet without moving the proof anywhere a
+  // reader would not look.
 });
 
 describe("ChatStream — Task 5 resume affordances are gone (ADR 0016)", () => {
@@ -1717,13 +1722,13 @@ describe("ChatStream — send wiring: images ride along with the prompt (Task 5)
     const sendButton = screen.getByRole("button", { name: "Send" });
     expect(sendButton.hasAttribute("disabled")).toBe(false);
     fireEvent.click(sendButton);
-    // The text is now `"image-1"`, NOT `""` — and that is the intended
+    // The text is now `"[image-1]"`, NOT `""` — and that is the intended
     // semantics of this task: a bare screenshot paste now TELLS the model which
     // image it is (the marker names the Nth image of this prompt, which is the
     // only reading the wire supports), instead of sending an empty prompt with an
     // anonymous image attached.
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-1]", [
         { name: "s.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -1889,12 +1894,16 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
     // NEVER called. (A bare `waitFor` on the negative would be false green —
     // the fake-timer advance guarantees the read has settled first.)
     // WHICH guard catches this: removing the thumbnail also removes its
-    // `image-1` marker (`removeAttachment` → `renumberImageMarkers`), so the
-    // draft is empty by the time the read lands and the STALE-DRAFT GUARD
-    // (`draftRef.current.trim() !== rawText`) aborts the send — it fires before
-    // the images-empty block below, which no longer sees an empty text to
-    // reject. Don't read the images-empty path as the only thing protecting an
-    // image-only send: with markers in play the draft guard is the first line.
+    // `[image-1]` marker, through the MARKER LEDGER — `removeAttachment` runs
+    // `reconcile` → `removeMarker` → `seamAwareRange` → `applyMarkerEdits` over
+    // the spans `recordBatch` wrote at staging time (`useChatAttachments`), which
+    // is what replaced the whole-draft regex `renumberImageMarkers` (card #102).
+    // The marker goes with its seam, so the draft is empty by the time the read
+    // lands and the STALE-DRAFT GUARD (`draftRef.current.trim() !== rawText`)
+    // aborts the send — it fires before the images-empty block below, which no
+    // longer sees an empty text to reject. Don't read the images-empty path as
+    // the only thing protecting an image-only send: with markers in play the
+    // draft guard is the first line.
     expect(vi.mocked(sendPrompt)).not.toHaveBeenCalled();
   });
 
@@ -2096,7 +2105,7 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
   });
 });
 
-// ── The `[image #N]` staging marker ───────────────────────────────────────
+// ── The `[image-N]` staging marker ───────────────────────────────────────
 //
 // Every path that stages an image leaves a marker in the draft, and the marker
 // travels to the model as part of the prompt (so a prompt can name a specific
@@ -2109,15 +2118,17 @@ describe("ChatStream — mid-read races (the composer is not locked until beginT
 // picker). The marker surface for those four paths moved to
 // `src/hooks/useChatAttachments.test.tsx` with `stageFiles` (issue #135 §1);
 // what is under test HERE is the marker's other half — the draft text that
-// `send()` puts on the wire, and the `#`-collision mask that protects it.
-describe("ChatStream — the [image #N] staging marker", () => {
+// `send()` puts on the wire, byte-exact, and the pastable-mask-sentinel guards
+// below. (The `#`-collision mask itself is NOT guarded here: this file seeds no
+// card at all, so a collision cannot be staged in it — see the group banner.)
+describe("ChatStream — the [image-N] staging marker", () => {
   // The staging/marker/renumber surface itself (the four staging paths, the
   // caret rule, the batch numbering, the remove-and-renumber) moved to
   // `src/hooks/useChatAttachments.test.tsx` with `stageFiles` and
   // `removeAttachment` (issue #135 §1). What stays here is the half that needs
-  // the real `send()`: the renumber → SEND linkage below, and the `#`-collision
-  // / mask feed-forward pins after it — both of which expand the draft on the
-  // wire, which the hook never does.
+  // the real `send()`: the renumber → SEND linkage below, and the round-trip /
+  // sentinel pins after it — both of which expand the draft on the wire, which
+  // the hook never does.
 
   it("the renumbered draft is what gets sent", async () => {
     seedLiveSessionWithImages();
@@ -2133,41 +2144,44 @@ describe("ChatStream — the [image #N] staging marker", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-1]", [
         { name: "b.png", mimeType: "image/png", sizeBytes: 3, data: "BAUG" },
       ]),
     );
   });
 
-  // ── The `#` collision (kept load-bearing for a DIFFERENT owner) ───────────
+  // ── The byte-exact round trip of TODAY's spelling ─────────────────────────
   //
-  // `image-3` IS a syntactically valid `#` mention token, and `#` stays in
-  // the composer grammar for the Task Mention. So the marker must never be
-  // readable as one: the mask in `send()` lifts the markers out BEFORE the
-  // expansion and puts them back byte-exact AFTER it. `#` names a Task card now
-  // (Task 4), which makes this group a LIVE collision guard rather than a pin on
-  // a retired surface — do not delete it on the reading that a marker is only
-  // prose. It stays green with no board seeded because the mask runs BEFORE the
-  // expansion, so no card can match a marker's number even when one exists.
-
-  it("a marker never expands into a mention block", async () => {
-      seedLiveSessionWithImages();
-      render(<ChatStream />);
-      await waitForCatalog(listSkills);
-      pasteToComposer(
-        ["a", "b", "c"].map(
-          (n) =>
-            new File([new Uint8Array([1])], `${n}.png`, { type: "image/png" }),
-        ),
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
-      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
-      const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
-      // Byte-exact: the markers round-trip through the mask verbatim and NO
-      // block is appended.
-      expect(sent).toBe("image-1 image-2 image-3");
-    });
-
+  // ⚠️ WHAT THIS GROUP CAN AND CANNOT PROVE, and the reason a test was DELETED
+  // from it rather than kept as cover. `imageMarker()` writes `[image-N]`, which
+  // holds no `$`, no `@` and no `#`, so there is no collision left for
+  // `send()`'s mask to protect against on the CURRENT spelling — and a guard that
+  // passes because the collision is impossible is not a guard: that is the standard
+  // `ChatStreamMentionPicker.test.tsx`'s own header sets for these tests, and the
+  // one this group failed.
+  //
+  // This file therefore proves ONE thing about the mask: that the draft `send()`
+  // puts on the wire is byte-exact. The mask itself is a LEGACY-path guard now —
+  // `send()` still lifts `[image #N]` out before expansion and puts it back
+  // byte-exact after, because v0.19.0's markers are still readable (D3) and still
+  // in drafts, queued prompts and sent messages in the wild — and the guard that
+  // proves the mask RUNS lives in `ChatStreamMentionPicker.test.tsx`, which seeds
+  // a colliding card: its "a LEGACY `[image #1]` marker never expands into a
+  // mention block when a card carries its number" asserts `sent === "[image #1]"`
+  // and turns into a `<taskmention name="1">` block the moment the mask is
+  // removed. That file carries ONE such collision guard, not two: its second
+  // legacy test ("a real mention beside a LEGACY marker…") proves the mask does
+  // not suppress a REAL mention, and its third pins that `[image-N]` needs no
+  // mask at all.
+  //
+  // What was deleted here: a test named "a marker never expands into a mention
+  // block" that staged three images and asserted `"[image-1] [image-2]
+  // [image-3]"`. `grep -c 'useTasks\|boardsBySpace\|mentionCard'` over this file
+  // is 0 — NO card is seeded anywhere in it, and `resetStores()` runs in
+  // `beforeEach` — so with no card numbered 1-3 `expandMentions` passes the text
+  // through verbatim whether or not the mask runs. It asserted the round trip,
+  // which is real but already covered by the two tests below and by the first
+  // test in this group, under a name that claimed a guard it did not have.
   it("markers-only with no colliding catalog is sent BYTE-IDENTICAL", async () => {
     seedLiveSessionWithImages();
     render(<ChatStream />);
@@ -2177,7 +2191,7 @@ describe("ChatStream — the [image #N] staging marker", () => {
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-1", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-1]", [
         { name: "s.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
       ]),
     );
@@ -2224,9 +2238,19 @@ describe("ChatStream — the [image #N] staging marker", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
-      // The pathological draft (a marker to mask AND a stray sentinel to
-      // restore) sends the user's own text UNEXPANDED: corrupting the prompt is
-      // worse than one send without mention expansion.
+      // THE PATHOLOGICAL DRAFT, spelled honestly: the marker here is BARE
+      // `image-1`, which is PROSE as far as the mask is concerned — the mask's
+      // pattern is `/\[image #(\d+)\]/` and matches nothing in this string. So
+      // `marks` stays empty and the degrade branch below is NOT taken; what makes
+      // this test meaningful is the sentinel's own arm, which the bounded replacer
+      // has to leave alone. (This file seeds no card, so there is no `#3` for the
+      // draft to expand into either — see the group banner. The mask's own guard
+      // is pinned where a colliding card CAN be seeded:
+      // `ChatStreamMentionPicker.test.tsx`.)
+      //
+      // The draft sends the user's own text UNEXPANDED — which is what a
+      // corrupting rewrite would have broken: an unbounded un-mask replacer
+      // returns `undefined` for the stray sentinel and JS stringifies it.
       expect(sent).toContain("image-1");
       // And the pasted sentinel survives as the byte it was, not as "undefined".
       expect(sent).toBe(draft);
@@ -2260,7 +2284,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // FRONT of whatever was staged during the turn. So staging A, sending
       // (A leaves the list), then pasting B mid-turn numbers B `#1` — and a
       // restore that puts A back in front without moving the draft's numbers
-      // leaves `image-1` naming A while the user means B: the next prompt
+      // leaves `[image-1]` naming A while the user means B: the next prompt
       // names the wrong picture, which is exactly what the marker contract
       // exists to prevent.
       seedLiveSessionWithImages();
@@ -2268,7 +2292,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       vi.mocked(sendPrompt).mockImplementationOnce(() => inflight.promise);
       render(<ChatStream />);
       pasteToComposer([png("a.png", 1)]);
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       // Wait until the send is genuinely IN FLIGHT: only then has the draft
       // been cleared and A moved to the held map (pasting earlier would edit
@@ -2279,7 +2303,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       pasteToComposer([png("b.png", 4)]);
       // B is numbered against the list as it stands NOW (empty — A is held),
       // so it is `#1`. This is the premise of the bug, not a bug itself.
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -2287,12 +2311,12 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // Both pictures are back, A first (the restore prepends).
       expect(composerThumbs()).toEqual(["a.png", "b.png"]);
       // …so B — still the picture the draft names — is position 2.
-      expect(composerValue()).toBe("image-2");
+      expect(composerValue()).toBe("[image-2]");
       // And the contract end to end: the NEXT send ships the pictures in list
       // order with the marker naming the right one.
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
-      expect(sendPrompt).toHaveBeenCalledWith("s1", "image-2", [
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "[image-2]", [
         { name: "a.png", mimeType: "image/png", sizeBytes: 3, data: "AQID" },
         { name: "b.png", mimeType: "image/png", sizeBytes: 3, data: "BAUG" },
       ]);

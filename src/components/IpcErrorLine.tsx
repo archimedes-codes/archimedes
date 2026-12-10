@@ -2,6 +2,80 @@ import type { ReactElement } from "react";
 import { cn } from "./lib/utils";
 
 /**
+ * THE TWO REASONS THE MARKER GUARD REFUSES — one constant per CAUSE, and the split
+ * is the finding.
+ *
+ * The guard is `!hasImages`, and that ONE boolean is true in two states of the
+ * world that need opposite advice:
+ *
+ *   (a) the session's agent does not advertise `promptCapabilities.image`.
+ *       Attaching an image CANNOT help. The only fix is a different agent.
+ *   (b) the agent does support images, and nothing is staged. Attaching an image
+ *       IS the fix, and it is the only thing the user has to do.
+ *
+ * THE OLD SINGLE STRING NAMED (a) AT ALL FOUR SITES, and (a) is not reachable at
+ * two of them. MEASURED: `ChatComposer.tsx:111` and `ScratchpadWorkspace.tsx:228`
+ * both hard-code `const imageCapable = true`, so `hasImages` there reduces to
+ * `attachments.length > 0` and the guard can only ever trip on cause (b). On the
+ * surface `ScratchpadWorkspace` renders — a cold Space, no session row — the
+ * sentence "this session's agent cannot receive images" was a claim about a
+ * session that does not exist, and it sent the user to change agents when what
+ * would have fixed their prompt was one attachment.
+ *
+ * WHICH CAUSE EACH SURFACE SHOWS, decided by what each site actually KNOWS rather
+ * than by which file it is in:
+ *
+ *   `useChatPromptDispatch.send` (both arms) — KNOWS BOTH. Its `hasImages` arg
+ *     comes from `useChatSessionDerivations.imageCapable` =
+ *     `agentSupportsImages(activeCapabilities)`, and its resume arm
+ *     RE-DERIVES it from the FRESH agent's capabilities. So it picks the string
+ *     from the capability it already holds, and `agentSupportsImages(session)`
+ *     says which of (a) and (b) is live.
+ *   `ChatComposer.submit` — KNOWS ONLY (b). `imageCapable` is the hard-coded
+ *     `true`, so cause (a) cannot occur here and the (b) line is the only true
+ *     sentence available. It also has a real capability on hand
+ *     (`imageCapable`, as a prop) but NOT for the session's agent — so it does not
+ *     pretend to.
+ *   `ScratchpadWorkspace.handleSubmit` — KNOWS ONLY (b), for the same hard-coded
+ *     `true`, and additionally has no session to inspect (a cold Space has no
+ *     row yet, which is why it renders through `attachmentError` at all).
+ *
+ * THE SITES THAT CANNOT DISTINGUISH SAY SO IN A WAY THAT IS TRUE IN BOTH CASES.
+ * The two composer surfaces do not hedge into "images are unavailable" — that is
+ * the vagueness this replaces, and it would be false at the scratchpad, where
+ * images are available and merely absent. Their line states what is OBSERVABLE at
+ * both sites (the draft is only a marker; no image is attached) and what the user
+ * can do about it (attach one, or type text), which is correct whichever of (a)
+ * and (b) is behind it and never claims a capability it cannot see.
+ *
+ * WHY THE WORDING. It names the actual reason and deliberately avoids "error" /
+ * "failed": nothing went wrong, the Client refused on purpose. Both strings are
+ * written to read correctly out of BOTH renderers, because the sites do not share
+ * one channel: `useChatPromptDispatch` and `ChatComposer` land a Client-authored
+ * line in the session transcript (`useSessions.addSystemLine`, the `/compact`
+ * precedent, an `agent_message_chunk` the reducer turns into an `agent-text`
+ * row), while `ScratchpadWorkspace` has no transcript of its own and renders
+ * refusals through `attachmentError` → `IpcErrorLine` (the component this file
+ * owns). "Nothing was sent" is true in both, which is why neither sentence names
+ * a mechanism.
+ *
+ * AN EMPTY DRAFT NEVER REACHES EITHER: the emptiness half of the guard stays a
+ * silent no-op, because there is nothing to explain.
+ *
+ * Pinned as two literals in `IpcErrorLine.test.tsx`, including the shared opening
+ * and closing clause — a cause re-labelled at one site cannot hide inside a string
+ * the other sites' tests already read.
+ */
+
+/** Cause (a): the agent cannot receive images, so no attachment would help. */
+export const MARKER_ONLY_REFUSED_AGENT_CAPABILITY =
+  "This prompt is only an image marker, and this session's agent cannot receive images — nothing was sent.";
+
+/** Cause (b): the agent can, and nothing is staged — so attaching IS the fix. */
+export const MARKER_ONLY_REFUSED_NOTHING_STAGED =
+  "This prompt is only an image marker, and no image is attached — attach one, or type some text. Nothing was sent.";
+
+/**
  * The ONE inline IPC-error line: a small destructive-ink sentence that a screen
  * reader actually announces.
  *

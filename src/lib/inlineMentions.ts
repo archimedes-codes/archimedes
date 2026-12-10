@@ -36,9 +36,34 @@ const BARE_FILE_RE =
 const TRAILING_PUNCT_RE = /[.,;:!?)}\]]+$/;
 
 /**
+ * The CURRENT spelling, `[image-N]`, plus any trailing sentence punctuation it is
+ * followed by.
+ *
+ * WHY THE TAIL IS CAPTURED AND WHY THIS SITS BEFORE THE PUNCT STRIP. The walk
+ * hands `classifyWord` one WORD, and `[image-1]` is one word (no space inside) —
+ * but `TRAILING_PUNCT_RE` matches `]`, so a sentence-final marker arrives as
+ * `[image-1].` and the strip would run first, leaving `[image-1` as the core.
+ * That core matches neither the bare arm nor the legacy arm, so the OBVIOUS fix
+ * — `/^\[image-\d+\]$/` tested on `raw` with `tail: ""` — is anchored at `$` and
+ * a sentence-final marker then chips NOTHING AT ALL. This pattern captures the
+ * punct RUN instead, and the arm below hands it back as TEXT rather than absorbing
+ * it into the chip.
+ *
+ * The other variant that was measured and rejected: a group capturing the MARKER
+ * (`/^\[image-(\d+)\]…/` with `core: m[1]`), which puts the digits in the chip and
+ * drops the brackets.
+ *
+ * Anchored on BOTH ends, so it can shadow no other arm: a `[`-leading file path
+ * or a hyphenated filename is not `[image-<digits>]` and nothing else.
+ */
+const BRACKETED_IMAGE_MARKER_RE = /^\[image-\d+\]([.,;:!?)}\]]*)$/;
+
+/**
  * The BARE marker spelling, `image-N`, as a whole word. Anchored, because the
  * walk hands `classifyWord` one word at a time and a marker welded to a word
  * (`gpt-image-1`, `hero-image-1.png`) must NOT chip.
+ *
+ * v0.19.1's spelling, still READ (D3) — it is no longer what the writer emits.
  */
 const BARE_IMAGE_MARKER_RE = /^image-\d+$/;
 
@@ -62,6 +87,17 @@ function classifyWord(raw: string): { kind: InlineMentionKind; core: string; tai
     return { kind: "text", core: raw, tail: "" };
   }
 
+  // BEFORE the punct strip: the bracketed form is self-delimiting, so it is matched
+  // on `raw` and the trailing punct run is handed back as TEXT rather than absorbed
+  // into the chip. `TRAILING_PUNCT_RE` matches `]`, so without this arm a
+  // sentence-final `[image-1].` reaches the strip and comes out as `[image-1`,
+  // which no chip regex accepts — see `BRACKETED_IMAGE_MARKER_RE`.
+  const bm = raw.match(BRACKETED_IMAGE_MARKER_RE);
+  if (bm) {
+    const tail = bm[1] ?? "";
+    return { kind: "image", core: raw.slice(0, raw.length - tail.length), tail };
+  }
+
   // Strip trailing sentence punctuation (e.g. `src/App.tsx,` or `@explore.`)
   // so punctuation stays unstyled text outside the chip.
   const punctMatch = raw.match(TRAILING_PUNCT_RE);
@@ -72,10 +108,11 @@ function classifyWord(raw: string): { kind: InlineMentionKind; core: string; tai
     return { kind: "text", core: raw, tail: "" };
   }
 
-  // The bare `image-N` marker. A WHOLE WORD only: the walk hands us one word at
-  // a time, so `gpt-image-1` and `hero-image-1.png` arrive as single words that
-  // this anchored shape does NOT match — they are one token, not a marker beside
-  // one. (Measured; see `IMAGE_MARKER_RE`'s note on what boundaries cannot fix.)
+  // The bare `image-N` marker (v0.19.1's spelling — still READ, D3). A WHOLE WORD
+  // only: the walk hands us one word at a time, so `gpt-image-1` and
+  // `hero-image-1.png` arrive as single words that this anchored shape does NOT
+  // match — they are one token, not a marker beside one. (Measured; see
+  // `IMAGE_MARKER_RE`'s note on what boundaries cannot fix.)
   if (BARE_IMAGE_MARKER_RE.test(core)) {
     return { kind: "image", core, tail };
   }
@@ -145,8 +182,8 @@ export function tokenizeInlineMentions(text: string): InlineMentionSegment[] {
       // A retired marker, chipped as-is. The brackets stay: this file's
       // byte-for-byte contract (`join("") === text`) is the stronger claim, and
       // quietly rewriting text the user can see is the kind of lie a renderer
-      // should not tell. NEW markers never carry brackets, so this only affects
-      // text that really does contain them.
+      // should not tell. `[image-N]` also carries brackets, but the
+      // bracket-aware arm claims it first.
       push("image", part);
       continue;
     }

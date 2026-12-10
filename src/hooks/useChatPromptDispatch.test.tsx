@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useRef } from "react";
 import ChatStream from "../components/ChatStream";
 import {
@@ -16,6 +16,7 @@ import { clearMentionCatalogsCache } from "../hooks/useMentionCatalogs";
 import { resetStores } from "../test/resetStores";
 import {
   seedLiveSession,
+  seedLiveSessionWithArchivedTwinWithoutImages,
   seedLiveSessionWithImages,
   seedStoredSession,
   pasteToComposer,
@@ -26,6 +27,11 @@ import {
   useChatPromptDispatch,
   type UseChatPromptDispatchResult,
 } from "./useChatPromptDispatch";
+import { renumberQueuedPromptText } from "../lib/queuedPromptMarkers";
+import {
+  MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+  MARKER_ONLY_REFUSED_NOTHING_STAGED,
+} from "../components/IpcErrorLine";
 
 /**
  * `useChatPromptDispatch` — the composer's dispatch core (issue #135 §2).
@@ -40,7 +46,7 @@ import {
  *
  * WHAT STAYED in `ChatStream.test.tsx` on purpose — the things only the real
  * component can prove: the failed-send end-to-end restore group (its second send
- * needs the real `sendText` + `readAttachmentAsBase64`), the `[image #N]`
+ * needs the real `sendText` + `readAttachmentAsBase64`), the `[image-N]`
  * staging-marker group, the staging-while-in-flight group, the capability
  * provenance pin, `"double-send is guarded by sendingRef"` (THE one-Set pin),
  * the `#`-collision/mask pins and the resume-capability pins. The Flush group
@@ -332,8 +338,10 @@ describe("useChatPromptDispatch — the /compact Composer command (ADR 0044)", (
 // gives the draft somewhere to land: the per-Session queue, which a later
 // **Flush** sends as an ordinary `send_prompt`.
 //
-// Three carve-outs are the feature, not incidental: an empty/marker-only draft
-// is still a silent no-op (nothing to queue), a **Composer command** is NEVER
+// Three carve-outs are the feature, not incidental: an EMPTY draft is still a
+// silent no-op (nothing to queue, nothing to explain), a MARKER-ONLY draft is no
+// longer silent (card #101 — the guard that drops it now says why, with the same
+// visible line the next carve-out uses), a **Composer command** is NEVER
 // queued (ADR 0044's defining act is that it is CONSUMED, and a queue entry's
 // whole contract is "becomes an ordinary prompt" — so it gets a visible line
 // instead of the dead key), and the attachments MOVE into the entry (their
@@ -419,17 +427,322 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     expect(useSessions.getState().messages["s1"] ?? []).toHaveLength(0);
   });
 
+  // ── The fail-closed marker guard SPEAKS (card #101) ─────────────────────
+  //
+  // `send()`'s `if (!hasImages && (rawText === "" || draftIsMarkerOnly(rawText)))
+  // return;` is deliberate and fail-closed — shipping the sentence "here is
+  // [image-1]" to an agent that receives no image is worse than the empty prompt
+  // it blocks — so it is NOT widened or narrowed here. What it loses is its
+  // SILENCE: a marker-only draft on a session with no image capability used to
+  // produce no send, no queue entry, no error line and no feedback of any kind,
+  // and the user's prompt appeared to vanish.
+  //
+  // The visible line is the `composerLocked` branch's mechanism (the `/compact`
+  // case, pinned below): `addSystemLine`, which routes through
+  // `applySessionUpdate`'s `agent_message_chunk` arm so the row's kind is
+  // `agent-text` — and the draft is left ALONE, so the same Enter works again.
+  it("a marker-only draft on a session with an IMAGE-STALE archived twin says WHY — and names the missing attachment, not the agent", async () => {
+    // ⚠️ THIS TEST'S TITLE USED TO READ "…on a session with no image capability
+    // says why nothing was sent", and it was MISLABELLED — the label is the second
+    // half of the very defect this change fixes, so it is corrected here rather
+    // than left to keep asserting a cause the fixture does not build.
+    //
+    // WHAT THE FIXTURE ACTUALLY BUILDS, read off `sessions[0]` rather than off the
+    // helper's name: `seedLiveSessionWithArchivedTwinWithoutImages` puts a row in
+    // `sessions` whose capabilities DO advertise `promptCapabilities.image`, and
+    // an ARCHIVED twin that does not. `useChatSessionDerivations.imageCapable`
+    // walks `sessions` FIRST, so the composer's `imageCapable` is TRUE and the
+    // render's `hasImages` is `attachments.length > 0 && true`. Nothing is staged
+    // here (the draft is typed, not pasted — see below), so `hasImages` is FALSE
+    // because THERE IS NO ATTACHMENT. That is cause (b), not (a): the agent takes
+    // images and attaching one would fix this prompt.
+    //
+    // The stale twin is what makes the STATE interesting — it is how a session
+    // reaches "images advertised but nothing staged" without a UI path that stages
+    // nothing — but it does not change which cause the guard is looking at. The
+    // archived twin is never the row the guard reads.
+    seedLiveSessionWithArchivedTwinWithoutImages();
+    render(<ChatStream />);
+    // The DRAFT is seeded with the writer's own spelling. The staged list cannot
+    // be seeded by a paste — every staging path returns early on `!imageCapable`,
+    // which is FALSE for this session by construction — so this test pins the
+    // marker-only half of the premise, which is the half the guard reads.
+    // Set-up, not a claim: the read-back this replaced asserted the value the
+    // change had just written. The same string is asserted at the END of this
+    // test, after Send, where it means "the draft was LEFT ALONE".
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    // Nothing dispatched, nothing queued.
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue()).toHaveLength(0);
+    // THE VISIBLE LINE, naming the actual reason.
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "agent-text",
+      text: MARKER_ONLY_REFUSED_NOTHING_STAGED,
+    });
+    // No user row, and THE DRAFT IS LEFT ALONE.
+    expect(messages.some((m) => m.kind === "user")).toBe(false);
+    expect(composerValue()).toBe("[image-1]");
+  });
+
+  it("…and a capability REGRESSION mid-session says the same thing", async () => {
+    // The defect's premise, built the only way it can be built: a session that
+    // DOES advertise images, an image staged (which writes the `[image-1]`
+    // marker into the draft), and then the capability REGRESSES mid-session —
+    // the one case `hasImages` exists for. `attachments.length > 0` but
+    // `imageCapable` is false, so `hasImages` is FALSE and the guard trips.
+    //
+    // A session that never advertised images cannot reach this guard by hand:
+    // `useChatAttachments.handlePaste` returns early on `!imageCapable` (no
+    // staging, no marker), and Send is disabled on an otherwise-empty draft —
+    // pinned at `ChatStream.test.tsx` "`!imageCapable` still blocks the drop and
+    // the `+` picker". So the guard's reachable non-image cases are exactly this
+    // one and the resume arm's; both must speak.
+    seedLiveSessionWithImages();
+    render(<ChatStream />);
+    pasteToComposer([png("s.png", 1)]);
+    expect(composerThumbs()).toEqual(["s.png"]);
+    expect(composerValue()).toBe("[image-1]");
+    await act(async () => {
+      useSessions.setState({
+        sessions: [
+          {
+            sessionId: "s1",
+            cwd: "/home/u/proj",
+            capabilities: {},
+            archived: false,
+          },
+        ],
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    // Nothing dispatched.
+    expect(sendPrompt).not.toHaveBeenCalled();
+    // Not queued either — the guard sits ABOVE the queue fork, and a marker-only
+    // prompt is not a prompt the Flush could send better.
+    expect(queue()).toHaveLength(0);
+    // A VISIBLE line replaces the dead button, naming the real reason: the prompt
+    // is only an image marker and this session's AGENT cannot receive images —
+    // cause (a), which is the one this session's capabilities put it in.
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "agent-text",
+      text:
+        MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+    });
+    // No user row and no turn: the refusal consumed nothing.
+    expect(messages.some((m) => m.kind === "user")).toBe(false);
+    expect(useSessions.getState().inTurn["s1"]).toBeUndefined();
+    // THE DRAFT IS LEFT ALONE — the user must not lose their text.
+    expect(composerValue()).toBe("[image-1]");
+  });
+
+  it("THE TWO CAUSES ARE DISTINGUISHABLE AT THIS SITE — one session says (a), the twin says (b)", async () => {
+    // THE PIN THAT MAKES THE SPLIT MEANINGFUL. Both runs below type the SAME
+    // draft into the SAME surface and click Send; the ONLY difference is whether
+    // the session's agent advertises `promptCapabilities.image`. The old single
+    // constant printed the same sentence for both, which is why a user on the
+    // (b) row was told their agent could not receive images when attaching one
+    // would have fixed the prompt.
+    //
+    // RUN 1 — `seedLiveSession()` builds `capabilities: {}`, so `imageCapable` is
+    // FALSE and the agent genuinely cannot receive images. Cause (a): no
+    // attachment is suggested, because none would help.
+    seedLiveSession();
+    render(<ChatStream />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    const agentRows = () =>
+      (useSessions.getState().messages["s1"] ?? []).filter(
+        (m) => m.kind === "agent-text",
+      );
+    expect(agentRows()).toHaveLength(1);
+    expect(agentRows()[0]!.text).toBe(MARKER_ONLY_REFUSED_AGENT_CAPABILITY);
+    expect(agentRows()[0]!.text).not.toMatch(/attach/i);
+
+    // RUN 2 — the SAME draft, a session whose agent DOES advertise images, and
+    // still nothing staged. Cause (b): the line names the missing attachment and
+    // says attaching is the fix.
+    //
+    // The first tree is UNMOUNTED rather than left beside this one: two mounted
+    // `ChatStream`s put two `textbox` roles in the document and every query below
+    // would then throw on multiple matches. Unmounting also clears the transcript
+    // out of the DOM, so the store is reset explicitly rather than assumed empty.
+    cleanup();
+    useSessions.setState({ messages: { s1: [] } });
+    seedLiveSessionWithImages();
+    render(<ChatStream />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(agentRows()).toHaveLength(1);
+    expect(agentRows()[0]!.text).toBe(MARKER_ONLY_REFUSED_NOTHING_STAGED);
+    // And the two are NOT the same sentence — the split is real, not a rename.
+    expect(MARKER_ONLY_REFUSED_AGENT_CAPABILITY).not.toBe(
+      MARKER_ONLY_REFUSED_NOTHING_STAGED,
+    );
+  });
+
+  it("a marker-only draft on a non-image session with nothing staged says why too", async () => {
+    // The no-attachment variant: the draft arrived with the marker already in it
+    // (typed, pasted from elsewhere, or restored by an Edit rewind), on a session
+    // whose agent advertises no images. Send is enabled because the draft is
+    // non-empty, so the click is real and must not go dead.
+    seedLiveSession();
+    render(<ChatStream />);
+    expect(composerThumbs()).toEqual([]);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await flush();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue()).toHaveLength(0);
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "agent-text",
+      text:
+        MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+    });
+    expect(composerValue()).toBe("[image-1]");
+  });
+
+  it("a marker-only draft WITH a staged image-capable attachment still sends exactly as before (no line)", async () => {
+    // THE REGRESSION PIN for the over-fix: when `hasImages` is TRUE the guard
+    // never runs, so this path must be byte-identical to what it was — no line,
+    // no refusal, and the marker shipped as text alongside the image.
+    seedLiveSessionWithImages();
+    render(<ChatStream />);
+    pasteToComposer([png("s.png", 1)]);
+    expect(composerValue()).toBe("[image-1]");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+    await flush();
+    // THREE args: the marker text AND the reconciled image. Pinning the third
+    // matters as much as pinning the second — a 2-arg call here would mean the
+    // image was dropped, which is a different regression wearing this test's name.
+    expect(sendPrompt).toHaveBeenCalledWith(
+      "s1",
+      "[image-1]",
+      expect.arrayContaining([expect.objectContaining({ name: "s.png" })]),
+    );
+    // Exactly one row — the user's — and NOT a refusal line beside it.
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.kind).toBe("user");
+  });
+
+  it("a marker-only draft with no attachments while locked says why instead of going dead", () => {
+    // The same refusal, reached through the OTHER arm of the guard: the session
+    // is image-capable (so this is not a capability refusal) but the composer is
+    // LOCKED and nothing is staged, so the guard still trips before the fork.
+    // The line is the same one the fork's `/compact` case produces.
+    //
+    // Cause (b), and the comment above already said so: the agent takes images and
+    // nothing is attached, so the line names the missing attachment.
+    seedLiveSessionWithImages();
+    useSessions.getState().beginTurn("s1");
+    render(<ChatStream />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue()).toHaveLength(0);
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "agent-text",
+      text: MARKER_ONLY_REFUSED_NOTHING_STAGED,
+    });
+    expect(composerValue()).toBe("[image-1]");
+  });
+
+  it("a marker-only draft while locked on an image-capable session with a staged attachment still queues", () => {
+    // The other half of the regression pin: capability + attachment means
+    // `hasImages` is TRUE, the guard is skipped, and the locked fork queues as
+    // before. Same draft, opposite outcome — which is the whole point.
+    seedLiveSessionWithImages();
+    useSessions.getState().beginTurn("s1");
+    render(<ChatStream />);
+    pasteToComposer([png("s.png", 1)]);
+    expect(composerValue()).toBe("[image-1]");
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue()).toHaveLength(1);
+    expect(queue()[0]!.text).toBe("[image-1]");
+    // And NO refusal line — the draft went somewhere.
+    expect(useSessions.getState().messages["s1"] ?? []).toHaveLength(0);
+  });
+
   it("a marker-only draft with no attachments while locked queues nothing", () => {
     // The image-capable session, so the marker is not itself the reason for a
     // no-op: with no staged attachment there is nothing to send and nothing
     // worth queueing (`draftIsMarkerOnly`, the same rule the unlocked path uses).
+    //
+    // What the test does NOT assert is silence — card #101 gave that drop a
+    // visible line, pinned two cases above ("…says why instead of going dead").
+    // What it still pins is the part that must not regress: nothing is DISPATCHED
+    // and nothing is QUEUED.
     seedLiveSessionWithImages();
     useSessions.getState().beginTurn("s1");
     render(<ChatStream />);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "image-1" } });
+    // `[image-1]` — the CURRENT spelling. The premise is `draftIsMarkerOnly`, and
+    // a BARE `image-1` would break it: under the new spelling that string is
+    // prose, the predicate returns false, and the draft would be queued instead of
+    // dropped — the test would then be asserting the opposite of its title.
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "[image-1]" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(queue()).toHaveLength(0);
+  });
+
+  it("a locked send CARRIES the marker ledger into the entry (card #102)", () => {
+    // The fork is where the spans used to be dropped, and dropping them is what
+    // left the queued row's thumbnail ✕ with the whole-draft regex — the one that
+    // deletes or decrements every `image-<N>` above the removed position, prose
+    // included, and whose output the **Flush** then sends verbatim.
+    seedLiveSessionWithImages();
+    useSessions.getState().beginTurn("s1");
+    render(<ChatStream />);
+    // TWO images staged, then the draft REPLACED by hand. The spans therefore
+    // point at text that is gone — which is the honest shape of a hand-edited
+    // entry, and `reconcile` is what makes it safe: it re-anchors a span on a
+    // unique bounded hit, so the offsets land on the REAL markers of those numbers
+    // and the prose `image-2` (no unique bounded hit for `n: 2`) is left alone.
+    // THE ASSERTIONS RUN THE READER, not the writer: what the fork owes the entry
+    // is the LEDGER, and what the row owes the user is that the ledger is TRUSTED
+    // only where it still resolves. `renumberQueuedPromptText` is the one function
+    // that answers both, and `QueueRow.test.tsx` pins the ✕ click on top of it.
+    pasteToComposer([png("a.png", 1), png("b.png", 2)]);
+    const handEdited = "compare [image-1] [image-2] and we used image-2 above";
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: handEdited } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(sendPrompt).not.toHaveBeenCalled();
+    const spans = queue()[0]!.markerSpans;
+    expect(spans).toBeTruthy();
+    expect(spans!.map((s) => s.n)).toEqual([1, 2]);
+    // The reader resolves BOTH numbers onto their real markers and leaves the
+    // prose alone: removing #1 deletes its marker and renumbers #2, and the only
+    // `image-2` left in the text is the user's sentence.
+    expect(renumberQueuedPromptText(handEdited, spans, 1)).toBe(
+      "compare [image-1] and we used image-2 above",
+    );
+    // Removing #2 instead leaves #1 alone and touches no prose either — the
+    // marker's seam goes with it, so the two spaces around it collapse to one.
+    expect(renumberQueuedPromptText(handEdited, spans, 2)).toBe(
+      "compare [image-1] and we used image-2 above",
+    );
+    // And the ledger covers neither half of that sentence — no span's range holds
+    // it, which is the property that keeps a queued ✕ from eating a sentence.
+    const proseAt = handEdited.indexOf("we used image-2 above");
+    expect(proseAt).toBeGreaterThan(-1);
+    expect(spans!.some((s) => proseAt >= s.start && proseAt < s.end)).toBe(false);
   });
 
   it("a Composer command while locked is NOT queued — it answers with a line",
@@ -474,7 +787,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
       pasteToComposer([png("s.png", 1)]);
       expect(composerThumbs()).toEqual(["s.png"]);
       fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "look at image-1" },
+        target: { value: "look at [image-1]" },
       });
       fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
       expect(sendPrompt).not.toHaveBeenCalled();
@@ -483,7 +796,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
       // The attachment travelled WITH the text, and the marker numbering is
       // untouched: `#1` still names the first attachment of THAT message, and
       // message-ness survives the move, so there is nothing to renumber.
-      expect(entry!.text).toBe("look at image-1");
+      expect(entry!.text).toBe("look at [image-1]");
       expect(entry!.attachments.map((a) => a.filename)).toEqual(["s.png"]);
       expect(entry!.attachments[0]!.objectUrl).toBe("blob:mock-s.png");
       // The URL was MOVED, not revoked-and-recreated — revoking here would kill
@@ -558,6 +871,75 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
       await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("s1", "hello"));
       expect(queue()).toHaveLength(0);
     });
+});
+
+// ── Card #101's SECOND site: the resume arm's re-derived guard ───────────────
+//
+// `send()`'s `!isLive` arm re-derives `hasImages` from the FRESH agent's
+// capabilities (the SAVED ones that gated the first check are stale) and repeats
+// the marker guard. That repetition is where the defect is most visible: the
+// saved capability said images were fine, the paste staged one and wrote the
+// marker, the resume landed on an agent that cannot take images, and the click
+// went dead with no send, no queue entry and no line.
+describe("useChatPromptDispatch — the resume arm's re-derived marker guard", () => {
+  function composerValue(): string {
+    return (screen.getByRole("textbox") as HTMLTextAreaElement).value;
+  }
+
+  /** The staged thumbnail names (an EMPTY array is "nothing staged"). */
+  function composerThumbs(): string[] {
+    const composer = document.querySelector('[data-testid="composer-island"]')!;
+    return Array.from(composer.querySelectorAll("img")).map(
+      (el) => el.getAttribute("alt") ?? "",
+    );
+  }
+
+  function queue(sessionId = "s1") {
+    return useQueuedPrompts.getState().bySession[sessionId] ?? [];
+  }
+
+  it("a marker-only draft refused after the resume says WHY (card #101)", async () => {
+    // The STORED session's SAVED capabilities advertise images (an older agent),
+    // so the paste is staged and Send is enabled; the FRESH agent (the resume
+    // result) does NOT. `ChatStream.test.tsx` already pins the block itself —
+    // "an image-only send on a resumed session whose FRESH agent lacks image
+    // capability is blocked (fail-closed)" — and this is the assertion that case
+    // was missing: that the refusal is VISIBLE.
+    seedStoredSession({ loadSession: true, promptCapabilities: { image: true } });
+    vi.mocked(resumeSession).mockResolvedValueOnce({
+      sessionId: "s1",
+      cwd: "/home/u/proj",
+      capabilities: { loadSession: true },
+      archived: false,
+    });
+    render(<ChatStream />);
+    pasteToComposer(
+      [new File([new Uint8Array([1, 2, 3])], "s.png", { type: "image/png" })],
+    );
+    expect(composerThumbs()).toEqual(["s.png"]);
+    expect(composerValue()).toBe("[image-1]");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(resumeSession).toHaveBeenCalledWith("s1", "/home/u/proj"),
+    );
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue()).toHaveLength(0);
+
+    // THE VISIBLE LINE, naming the actual reason.
+    const messages = useSessions.getState().messages["s1"] ?? [];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "agent-text",
+      text:
+        MARKER_ONLY_REFUSED_AGENT_CAPABILITY,
+    });
+    // No user row: the refusal consumed nothing.
+    expect(messages.some((m) => m.kind === "user")).toBe(false);
+    // THE DRAFT IS LEFT ALONE, and so is the staged attachment.
+    expect(composerValue()).toBe("[image-1]");
+    expect(composerThumbs()).toEqual(["s.png"]);
+  });
 });
 
 // ── The surface pin ─────────────────────────────────────────────────────────

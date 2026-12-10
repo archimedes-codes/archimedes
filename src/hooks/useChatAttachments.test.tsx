@@ -279,6 +279,12 @@ function composerValue(): string {
   return (screen.getByRole("textbox") as HTMLTextAreaElement).value;
 }
 
+/** Append prose the way a keystroke would. `fireEvent.change` REPLACES `value`. */
+const typeIntoComposer = (text: string) =>
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: `${composerValue()}${text}` },
+  });
+
 /** The composer strip's thumbnail file names, LEFT TO RIGHT — i.e. the
  * attachment ORDER the `[image #N]` markers count against. */
 function composerThumbs(): string[] {
@@ -339,12 +345,18 @@ function sendRelay(
 }
 
 describe("useChatAttachments — paste / drop / staging / remove", () => {
-  it("returns exactly the fields ChatStream threads into ComposerRow PLUS the held boundary and the two clears, and no more", () => {
+  it("returns exactly the fields ChatStream threads into ComposerRow PLUS the held boundary, the two clears, the marker-ledger reader and no more", () => {
     // The house surface pin (`useMentionPicker`'s "returns exactly the six
     // fields … and no more"): the sorted key list IS the contract wave 3 codes
     // against, so a name added or dropped reddens here rather than in a
     // dispatch refactor. The minimum args below are an implementation detail —
     // a stub host wrapper would do as well.
+    //
+    // `readMarkerSpans` joined this list with card #102: the queue fork reads the
+    // composer's marker ledger so a QUEUED row's thumbnail ✕ can run the same
+    // scoped rewrite the composer does, instead of the whole-draft regex that
+    // deletes or decrements every `image-<N>` above the removed position, prose
+    // included.
     const { result } = renderHookLike();
     expect(Object.keys(result).sort()).toEqual([
       "attachments",
@@ -359,6 +371,7 @@ describe("useChatAttachments — paste / drop / staging / remove", () => {
       "releaseHeldForSend",
       "clearAll",
       "clearStaged",
+      "readMarkerSpans",
       "restorePersistedImages",
     ].sort());
   });
@@ -596,8 +609,13 @@ describe("useChatAttachments — restorePersistedImages (Edit restores attached 
 
   function RestoreHarness(props: {
     images: { name: string; mimeType: string; sizeBytes: number; data: string }[];
+    /** The composer's draft on mount — an Edit rewind has already put the
+     *  rewound message's prose there (`ChatStream` calls `setDraft(res.editableText)`
+     *  just before it calls `restorePersistedImages`). Omitted = empty, the
+     *  shape the three older tests below pin. */
+    draft?: string;
   }) {
-    const [draft, setDraft] = useState("");
+    const [draft, setDraft] = useState(props.draft ?? "");
     const [error, setError] = useState<string | null>(null);
     const draftRef = useRef(draft);
     draftRef.current = draft;
@@ -615,8 +633,19 @@ describe("useChatAttachments — restorePersistedImages (Edit restores attached 
     return (
       <div data-testid="composer-island">
         <button onClick={() => api.restorePersistedImages(props.images)}>Restore</button>
+        <textarea
+          value={draft}
+          placeholder="Ask for follow-up changes"
+          onChange={(e) => setDraft(e.target.value)}
+        />
         {api.attachments.map((a) => (
           <img key={a.id} alt={a.filename} src={a.objectUrl} />
+        ))}
+        {/* The strip's ✕, under the label the `Harness` above already uses. */}
+        {api.attachments.map((a) => (
+          <button key={`x-${a.id}`} onClick={() => api.removeAttachment(a.id)}>
+            Remove image attachment
+          </button>
         ))}
         {error && <div role="alert">{error}</div>}
       </div>
@@ -666,6 +695,41 @@ describe("useChatAttachments — restorePersistedImages (Edit restores attached 
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     expect(composerThumbs()).toEqual([]);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("editing a restored two-image message and removing the FIRST thumbnail renumbers the survivor", () => {
+    seedLiveSessionWithImages();
+    // THE PATH. The two-image message was sent as
+    // `look at [image-1] and [image-2]`; Edit rewinds it, `ChatStream` puts that
+    // prose back in the composer (`res.editableText` — the mention blocks are
+    // stripped off the END, the markers are in the PROSE, so they survive) and
+    // then hands the images to `restorePersistedImages`. The composer therefore
+    // holds BOTH halves: the text with its markers, and the thumbnails.
+    render(
+      <RestoreHarness
+        draft="look at [image-1] and [image-2]"
+        images={[
+          { name: "one.png", mimeType: "image/png", sizeBytes: 3, data: b64([1, 2, 3]) },
+          { name: "two.png", mimeType: "image/png", sizeBytes: 2, data: b64([9, 8]) },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(composerThumbs()).toEqual(["one.png", "two.png"]);
+    expect(composerValue()).toBe("look at [image-1] and [image-2]");
+    // ✕ on the FIRST thumbnail — the one whose `[image-1]` is in the draft.
+    // `removeAttachment` scopes its rewrite to the marker ledger, so what it
+    // deletes depends entirely on whether the RESTORE recorded the spans the
+    // restored text holds. With an empty ledger it rewrites NOTHING and the draft
+    // keeps pointing `[image-2]` at the picture that is now gone.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
+    );
+    // The survivor is renumbered and the removed image is no longer referenced:
+    // the marker that remains is `[image-1]`, i.e. the ONE the surviving thumbnail
+    // (two.png) is numbered, and `image-2` is gone from the draft.
+    expect(composerValue()).toBe("look at and [image-1]");
+    expect(composerValue()).not.toContain("image-2");
   });
 });
 
@@ -784,14 +848,21 @@ describe("useChatAttachments — the held-for-send boundary (via the send relay)
   });
 });
 
-describe("useChatAttachments — the [image #N] staging marker", () => {
-  it("a pasted screenshot leaves image-1 in the draft", () => {
+describe("useChatAttachments — the [image-N] staging marker", () => {
+  // THE LITERALS IN THIS BLOCK ARE THE WRITER'S, so they carry the current
+  // spelling `[image-N]`. The one place a bare `image-<N>` stays bare is
+  // "removing a thumbnail leaves prose that says image-<digit> ALONE" and the
+  // ambiguity test beside it: there the bare string IS the prose the user typed,
+  // and under the new spelling that distinction is sharper than it ever was —
+  // a bare `image-3` in an expected string is prose, full stop.
+
+  it("a pasted screenshot leaves [image-1] in the draft", () => {
     seedLiveSessionWithImages();
     render(<Harness />);
     pasteToComposer([
       new File([new Uint8Array([1, 2, 3])], "s.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("a second paste is #2 — the number counts THIS message's attachments in staging order",
@@ -803,7 +874,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("image-1 image-2");
+      expect(composerValue()).toBe("[image-1] [image-2]");
     });
 
   it("a batch of three staged in ONE event numbers ascending #1 #2 #3", () => {
@@ -816,7 +887,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
         (n) => new File([new Uint8Array([1])], `${n}.png`, { type: "image/png" }),
       ),
     );
-    expect(composerValue()).toBe("image-1 image-2 image-3");
+    expect(composerValue()).toBe("[image-1] [image-2] [image-3]");
     expect(screen.getAllByRole("img")).toHaveLength(3);
   });
 
@@ -831,7 +902,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
         new File([new Uint8Array([1])], "ok.png", { type: "image/png" }),
         new File([new Uint8Array([1])], "bad.txt", { type: "text/plain" }),
       ]);
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       expect(screen.getAllByAltText("ok.png")).toHaveLength(1);
     });
 
@@ -850,7 +921,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     dropOnComposer([
       new File([new Uint8Array([1])], "d.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("the `+` file-picker path inserts a marker too", async () => {
@@ -862,7 +933,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     await waitFor(() => expect(vi.mocked(readFileBytes)).toHaveBeenCalled());
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("the WebKitGTK empty-paste clipboard fallback inserts a marker too", async () => {
@@ -873,7 +944,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     render(<Harness />);
     pasteToComposer([]); // no items, no text — the WebKitGTK shape
     await flush();
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
 
   it("a drop onto an UNFOCUSED composer with a non-empty draft appends the marker at the END",
@@ -892,7 +963,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       dropOnComposer([
         new File([new Uint8Array([1])], "d.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("explain this image-1");
+      expect(composerValue()).toBe("explain this [image-1]");
     });
 
   it("a paste while the composer is focused lands at the CARET, not at the end",
@@ -906,7 +977,7 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
       pasteToComposer([
         new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
       ]);
-      expect(composerValue()).toBe("explain image-1 this");
+      expect(composerValue()).toBe("explain [image-1] this");
     });
 
   it("removing an attachment drops its marker and renumbers the survivors", () => {
@@ -918,14 +989,138 @@ describe("useChatAttachments — the [image #N] staging marker", () => {
     pasteToComposer([
       new File([new Uint8Array([4, 5, 6])], "b.png", { type: "image/png" }),
     ]);
-    expect(composerValue()).toBe("image-1 image-2");
-    // ✕ on the FIRST thumbnail: `image-1` goes and `#2` shifts down, so the
+    expect(composerValue()).toBe("[image-1] [image-2]");
+    // ✕ on the FIRST thumbnail: `[image-1]` goes and `#2` shifts down, so the
     // remaining number still names the remaining picture.
     fireEvent.click(
       screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
     );
-    expect(composerValue()).toBe("image-1");
+    expect(composerValue()).toBe("[image-1]");
   });
+
+  it("removing a thumbnail leaves prose that says image-<digit> ALONE", () => {
+    // THE REGRESSION THIS TASK EXISTS FOR. The old rewrite was a whole-draft
+    // regex (`renumberImageMarkers(text, position)`) whose contract is
+    // `(text, number)` — no offset, no span, no attachment id — so it could not
+    // tell a marker the app inserted from prose that happens to say the same
+    // thing. Clicking ✕ on the first thumbnail therefore deleted the PROSE's
+    // `image-3` and decremented nothing else above it:
+    //
+    //   old: "[image-1] we used image-2 in the benchmark"   (prose DECREMENTED)
+    //   new: "[image-1] we used image-3 in the benchmark"   (prose untouched)
+    //
+    // THE BARE `image-3` IN THE PROSE IS THE POINT OF THE TEST, and the new
+    // spelling makes it sharper rather than less sharp: the markers the app wrote
+    // are `[image-N]`, so a bare `image-<digit>` anywhere in this file's expected
+    // strings is PROSE the user typed. (D2 still holds — a whole-draft regex would
+    // match that prose — which is exactly why the ledger exists and why
+    // `renumberImageMarkers` is not on this path any more.)
+    //
+    // PASTE FIRST, THEN TYPE: `stageFiles` reads the draft at insert time, so a
+    // span recorded before the prose exists cannot cover it — and the ordering is
+    // the same one a user produces (the images are already in the draft).
+    seedLiveSessionWithImages();
+    render(<Harness />);
+    pasteToComposer([
+      new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
+    ]);
+    typeIntoComposer(" we used image-3 in the benchmark");
+    expect(composerValue()).toBe(
+      "[image-1] [image-2] we used image-3 in the benchmark",
+    );
+    // ✕ on the FIRST thumbnail.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
+    );
+    // The app's markers do their business (one marker out, the survivor
+    // renumbered); the prose is not theirs.
+    //
+    // THE PAIR THAT PROVES IT, both measured:
+    //   old code: "[image-1] we used image-2 in the benchmark"  <- prose DECREMENTED
+    //   new code: "[image-1] we used image-3 in the benchmark"  <- prose untouched
+    expect(composerValue()).toBe(
+      "[image-1] we used image-3 in the benchmark",
+    );
+  });
+
+  it("leaves the numbers alone when a marker's text is ambiguous", () => {
+    // D6's accepted consequence, and the lesser of two failures. The user typed a
+    // SECOND `[image-1]` beside the real one. The real marker has NOT moved, so
+    // `reconcile` case 1 trusts its offsets and the ✕ deletes exactly it — the
+    // PROSE copy is left untouched. Under the old whole-draft rewrite the same
+    // click deleted BOTH occurrences and ate the seam between them:
+    //
+    //   old: "and again"                     (both gone, seam eaten)
+    //   new: "and again [image-1]"           (the real one gone, prose intact)
+    //
+    // THE TYPED COPY MUST BE IDENTICAL to the real marker's text — `[image-1]`,
+    // not `[image-2]`. A different number would not be a second occurrence at all
+    // and the test would pass for the wrong reason.
+    //
+    // WHAT THE NEW SPELLING CHANGES HERE IS THE STAKES, not the mechanism: under
+    // the bare spelling the "real marker" and the "prose" were the same bytes and
+    // no reader could tell them apart; `[image-1]` typed by hand is now visibly a
+    // copy of the marker, which is the ambiguity D6 accepts and this test pins.
+    //
+    // What this does NOT yet cover is the ambiguous-DROP path itself: a span whose
+    // offsets have MOVED onto a draft holding its text twice. That case is pinned
+    // at the unit level (`draftMarkerLedger.test.ts`, "a span for n:3 whose
+    // offsets moved, against a draft holding image-3 TWICE, is AMBIGUOUS and
+    // dropped"), because reaching it through the composer needs the draft to move
+    // after staging without the ledger being re-recorded.
+    seedLiveSessionWithImages();
+    render(<Harness />);
+    pasteToComposer([
+      new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+    ]);
+    typeIntoComposer(" and again [image-1]");
+    expect(composerValue()).toBe("[image-1] and again [image-1]");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove image attachment" }),
+    );
+    // The marker the app inserted is gone; the prose that says the same thing is
+    // not, and the seam the deletion left is repaired rather than doubled.
+    expect(composerValue()).toBe("and again [image-1]");
+  });
+
+  it("staging beside prose that already says the SAME marker does not let the ledger point at the user's text",
+    () => {
+      // THE INVERSE OF THE AMBIGUITY TEST ABOVE, and the shape that reaches the
+      // same harm from the other end. There, the app inserted FIRST and the user
+      // typed a copy AFTER; the real marker was still at offset 0, so the ledger
+      // was right by luck. Here the order is REVERSED: the prose is on the page
+      // FIRST, and the marker goes in after it. `stageFiles` recorded the batch's
+      // start by SEARCHING for the marker text from the insert point backwards —
+      // and the search found the USER'S prose `[image-1]` at index 6 instead of
+      // the run just inserted at 17:
+      //
+      //   draft = "quote [image-1], tail"   caret just past the comma
+      //   text  = "quote [image-1], [image-1] tail"   markers = "[image-1]"
+      //   indexOf from 6 -> 6   <- the prose, so ✕ deletes the user's words
+      //
+      // THE PROSE IS TYPED FIRST, never left to the writer: a span recorded
+      // before the text exists cannot cover it, which is the same ordering rule
+      // the test above states. Focus + an explicit caret is what makes the paste
+      // land at the comma rather than at the end of the draft.
+      seedLiveSessionWithImages();
+      render(<Harness />);
+      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+      typeIntoComposer("quote [image-1], tail");
+      textarea.focus();
+      textarea.setSelectionRange(16, 16); // just after the comma, before " tail"
+      pasteToComposer([
+        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
+      ]);
+      expect(composerValue()).toBe("quote [image-1], [image-1] tail");
+      // ✕ on the ONE thumbnail — the newly staged picture, not the quote.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove image attachment" }),
+      );
+      // The user's prose SURVIVES and it is the INSERTED marker that goes, with
+      // the seam the deletion left repaired rather than doubled.
+      expect(composerValue()).toBe("quote [image-1], tail");
+    });
 
   it("the strip badges each thumbnail with the number its marker uses", () => {
     seedLiveSessionWithImages();
@@ -968,7 +1163,7 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
       // The 9th, staged while the turn runs (the live list is empty — all 8
       // are held), so its marker is `#1`.
       pasteToComposer([png("late.png", 90)]);
-      expect(composerValue()).toBe("image-1");
+      expect(composerValue()).toBe("[image-1]");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -991,8 +1186,108 @@ describe("useChatAttachments — the failed-send attachment restore", () => {
       expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock-h8.png");
       // The draft's number still names the surviving picture: `late.png` is
       // position 8 of the restored list.
-      expect(composerValue()).toBe("image-8");
+      expect(composerValue()).toBe("[image-8]");
     });
+});
+
+describe("useChatAttachments — the marker-ledger reader (what the queue fork snapshots)", () => {
+  it("readMarkerSpans returns the recorded spans, and the array it hands back is a COPY", () => {
+    // THE UNTESTED EXPORT. `readMarkerSpans` joined this file's surface pin with
+    // card #102, and the only thing that pin proved was that the KEY exists —
+    // `() => []` would have shipped green. Two contracts, both asserted here:
+    //
+    //  (a) it returns the spans the ledger actually holds;
+    //  (b) it returns them COPIED, so a caller that mutates what it got cannot
+    //      reach the composer's live ledger.
+    //
+    // (b) is not defensive politeness: `useChatPromptDispatch` stores the reader's
+    // output on a `QueuedPrompt`, a value that OUTLIVES this composer render, and
+    // then mutates it in place — `splice` to drop a span and field writes to
+    // renumber the survivors. Without the copy those writes land on the array the
+    // ref still points at.
+    //
+    // WHAT THIS TEST PROVES, AND WHAT IT DELIBERATELY DOES NOT — stated so nobody
+    // reads it as covering more than it does. `toEqual` DEEP-CLONES, so no
+    // `toEqual` assertion can ever observe array identity; the copy is proven by
+    // MUTATION REACH (damage the returned array, then re-read), the only
+    // observable form. The copy is SHALLOW — see the measurement at the end.
+    seedLiveSessionWithImages();
+    let api!: UseChatAttachmentsResult;
+    function LedgerHarness() {
+      const [draft, setDraft] = useState("");
+      const composerRef = useRef<HTMLTextAreaElement | null>(null);
+      const activeSessionIdRef = useRef<string | null>("s1");
+      const draftRef = useRef(draft);
+      draftRef.current = draft;
+      api = useChatAttachments({
+        setDraft,
+        setError: () => {},
+        draftRef,
+        activeSessionIdRef,
+        composerRef,
+        imageCapable: true,
+        composerEnabled: true,
+      });
+      return (
+        <textarea
+          ref={composerRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onPaste={api.handlePaste}
+        />
+      );
+    }
+    render(<LedgerHarness />);
+
+    // Nothing staged yet: the reader answers on an empty ledger too, rather than
+    // throwing or returning `undefined` for a caller that has not staged anything.
+    expect(api.readMarkerSpans()).toEqual([]);
+
+    // STAGING is what records a span — one batch of two, into an empty draft.
+    pasteToComposer([png("a.png", 1), png("b.png", 2)]);
+    expect(composerValue()).toBe("[image-1] [image-2]");
+
+    // (a) THE SPANS, spelled out rather than re-derived from the implementation.
+    // `[image-N]` is 9 characters and `join(" ")` puts one blank BETWEEN the two,
+    // so the recorded offsets are the marker's own characters: 0..9 and 10..19.
+    // `n` is the 1-based number the thumbnail's badge shows, so a span whose `n`
+    // disagreed with the strip would aim the queued ✕ at the wrong marker.
+    expect(api.readMarkerSpans()).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 2, start: 10, end: 19 },
+    ]);
+
+    // (b) THE ISOLATION CONTRACT, in the shape the queue fork uses it: drop a
+    // span off a queued prompt, then renumber the survivor.
+    const handed = api.readMarkerSpans();
+    handed.splice(0, 1);
+    handed[0]!.n = 99;
+    // The mutation is real; were it a no-op the assertion below would pass for
+    // free and prove nothing, so pin that the array we damaged IS damaged.
+    expect(handed).toEqual([{ n: 99, start: 10, end: 19 }]);
+    // …and the composer's ledger kept BOTH spans and kept span 2's number. The
+    // length is the load-bearing half: it reddens if the reader hands back the
+    // ref itself, because the splice would then shorten the live ledger to one.
+    expect(api.readMarkerSpans()).toEqual([
+      { n: 1, start: 0, end: 9 },
+      { n: 99, start: 10, end: 19 },
+    ]);
+    // `n: 99` IS the leak, written down rather than hidden: the ARRAY is what got
+    // copied, and the span objects are shared, because `reconcile`'s case 1
+    // re-emits the span it validated (`out.push(span)`) instead of a copy. So a
+    // FIELD write on a returned span does reach the live ledger, and a later ✕
+    // then aims at the corrupted number (measured: the draft came back
+    // `[image-2]` where the truth was `[image-1]`).
+    //
+    // NOT a defect and NOT fixed here. Nothing in the tree writes a span's fields:
+    // `removeMarker` and `shiftMarkers` both spread (`{ ...s, n: … }`),
+    // `reconcile` case 2 spreads, and the queue fork re-copies at
+    // `readMarkerSpans().slice()` before `applyMarkerEdits` reads it. The shallow
+    // copy covers every caller that exists; deep-freezing the spans would be the
+    // change that closes the field-write hole, and it is out of scope for this
+    // branch. Recorded here so the next reader does not mistake it for a passing
+    // accident.
+  });
 });
 
 /** The surface pin's host: the hook called with the MINIMUM args (the wrapper is

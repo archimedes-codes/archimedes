@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { releaseAttachment, type ChatComposerAttachment } from "../lib/chatAttachments";
+import type { MarkerSpan } from "../lib/draftMarkerLedger";
 
 /**
  * One entry of the **Prompt queue** (ADR 0069): a prompt the user sent while
@@ -14,6 +15,35 @@ export interface QueuedPrompt {
   text: string;
   /** MOVED out of the composer, not copied — this entry owns their object URLs. */
   attachments: ChatComposerAttachment[];
+  /**
+   * WHERE THE WRITER PUT EACH `[image-<N>]` IN `text` — the composer's marker
+   * ledger, carried across the queue fork (card #102).
+   *
+   * WHY IT HAS TO TRAVEL. `useChatAttachments` records a span every time
+   * `stageFiles` inserts a marker, and its ✕ rewrites only those spans
+   * (`lib/draftMarkerLedger` + `applyMarkerEdits`). The spans exist at FORK time
+   * and were being dropped there, which left the queued row's thumbnail ✕ with
+   * only `renumberImageMarkers` — a whole-draft regex keyed on `(text, number)`
+   * alone — to rewrite with. That regex deletes or decrements EVERY `image-<N>`
+   * above the removed position, PROSE INCLUDED, and `usePromptQueueFlusher` then
+   * sends the mangled text verbatim. Carrying the ledger is what lets the queued
+   * path use the same scoped rewrite the composer does, instead of a second,
+   * worse mechanism.
+   *
+   * OPTIONAL, AND "MISSING MEANS REWRITE NOTHING" IS THE DEGRADE. The queue is
+   * NOT persisted — this store is a plain in-memory zustand store with no
+   * `persist` middleware and no storage import, so no row written before this
+   * field existed can come back from disk; the only way to meet a row without it
+   * is a caller that omits it. For those, the reader (`QueueRowEditor`) refuses to
+   * guess: no spans means no evidence, and the one tool that works without
+   * evidence is the one that corrupts prose. Rewriting nothing costs a marker the
+   * user can restore by hand; rewriting everything silently deletes a sentence.
+   * An EMPTY list degrades the same way, for the same reason.
+   *
+   * A type-only import, so `draftMarkerLedger` stays out of this module's runtime
+   * graph (the store is imported by `ChatStream` on every render).
+   */
+  markerSpans?: MarkerSpan[];
   state: "queued" | "editing";
   /**
    * Set at exit; the row calls `forget` when its animation ends.

@@ -37,12 +37,76 @@ describe("tokenizeInlineMentions", () => {
     expect(segments.some((s) => s.kind === "agent")).toBe(false);
   });
 
-  it("chips a `image-N` marker as its own kind, never as a task", () => {
-    // The marker is a machine-inserted reference to a staged attachment
-    // (`imageMarker()` writes `image-N`), so it earns the same treatment a
-    // `$skill` or `?file` earns: a chip of its own kind. It must NOT read as a
-    // Task card — that was the original defect, when the marker was
-    // `[image #N]` and its `#` matched the card grammar.
+  it("chips a `[image-N]` marker as its own kind, brackets and all", () => {
+    // The CURRENT spelling (`imageMarker()` writes `[image-N]`). The brackets are
+    // a READER's delimiter, not syntax: there is no `$`/`@`/`#` inside, so the
+    // marker cannot become a picker trigger or a card token, and the chip keeps
+    // the literal exactly as written (this file's `join("") === text` contract).
+    const input = "look at [image-3] and #t12";
+    const segments = tokenizeInlineMentions(input);
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    expect(segments).toEqual([
+      { kind: "text", text: "look at " },
+      { kind: "image", text: "[image-3]" },
+      { kind: "text", text: " and " },
+      { kind: "task", text: "#t12" },
+    ]);
+  });
+
+  it("chips BOTH markers of `[image-1] and [image-2]`", () => {
+    // Two markers in one sentence, each whole: `[image-1]` is ONE word (no space
+    // inside), so the whitespace walk delivers it whole and `classifyWord` sees it
+    // — the property the bare spelling has and `[image #N]` lacked.
+    const input = "[image-1] and [image-2]";
+    const segments = tokenizeInlineMentions(input);
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    expect(segments.filter((s) => s.kind === "image")).toEqual([
+      { kind: "image", text: "[image-1]" },
+      { kind: "image", text: "[image-2]" },
+    ]);
+  });
+
+  it("SENSE-FINAL `[image-1].` chips the marker and leaves the `.` as TEXT segments", () => {
+    // THE ASSERTION FORM THAT MATTERS. `TRAILING_PUNCT_RE` is
+    // `/[.,;:!?)}\]]+$/` and it strips trailing punctuation BEFORE
+    // classification, so a sentence-final marker arrives at the punct strip as
+    // `[image-1].` — and `]` is in that class. The bracketed arm therefore
+    // captures the punct RUN and sits BEFORE the strip, handing the tail back as
+    // text. The obvious `/^\[image-\d+\]$/` variant is anchored at `$`, so
+    // `[image-1].` matches NEITHER it nor the bare arm and does not chip at all.
+    //
+    // Asserted as SEGMENTS, not as prose: a comment saying "leaves the `.` as
+    // text" is what let the `tail: ""` variant through review.
+    const input = "see [image-1].";
+    const segments = tokenizeInlineMentions(input);
+    expect(segments.filter((s) => s.kind === "image")).toEqual([
+      { kind: "image", text: "[image-1]" },
+    ]);
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    // The tail is its own TEXT segment, and it is the punctuation and nothing else.
+    expect(segments.filter((s) => s.kind === "text")).toEqual([
+      { kind: "text", text: "see " },
+      { kind: "text", text: "." },
+    ]);
+  });
+
+  it("chips a `[image-N]` marker beside a real card mention, and not as a task", () => {
+    // The bracketed arm's independence from the `#` grammar: no `#` inside, so
+    // nothing for the mask sentinels to protect and no card token for it to form.
+    const input = "[image-1] look at #t12";
+    const segments = tokenizeInlineMentions(input);
+    expect(segments.map((s) => s.text).join("")).toBe(input);
+    expect(segments.filter((s) => s.kind === "image")).toEqual([
+      { kind: "image", text: "[image-1]" },
+    ]);
+    expect(segments.filter((s) => s.kind === "task")).toEqual([
+      { kind: "task", text: "#t12" },
+    ]);
+  });
+
+  it("chips a `image-N` marker (the v0.19.1 spelling) as its own kind, never as a task", () => {
+    // D3: all three spellings stay READABLE forever, so the bare `image-N` v0.19.1
+    // wrote still chips. Only what is WRITTEN changed.
     const input = "look at image-3 and #t12";
     const segments = tokenizeInlineMentions(input);
     // Byte-for-byte, as always.
@@ -83,10 +147,15 @@ describe("tokenizeInlineMentions", () => {
     // The bare spelling has no delimiters, so the BOUNDARIES are what keep it
     // from firing on ordinary prose and filenames. Measured: `gpt-image-1` and
     // `hero-image-1.png` are one word each, and a word is classified whole.
+    // `[see this]` is in the list too: a bracketed word is only a marker when its
+    // whole text is `[image-<digits>]`, so an arbitrary bracketed phrase never
+    // chips — and the arm is anchored on BOTH ends, so it cannot shadow a
+    // `[`-leading path either.
     for (const input of [
       "the gpt-image-1 model",
       "see hero-image-1.png",
       "reimage-2 was renamed",
+      "[see this]",
     ]) {
       const segments = tokenizeInlineMentions(input);
       expect(segments.map((s) => s.text).join("")).toBe(input);

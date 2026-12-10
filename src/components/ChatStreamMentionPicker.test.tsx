@@ -1721,72 +1721,89 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
   // ---------------------------------------------------------------------
   // THE `[image #N]` COLLISION, with a card that ACTUALLY matches.
   //
-  // `ChatStream.test.tsx`'s marker group was weakened when the MCP mention
-  // retired: its collision case lost the "a catalog entry is named `3`" seeding
-  // along with the MCP catalog, so `image-3` stayed unexpanded for the WRONG
-  // reason — no card was numbered 3, so nothing could match even if the mask in
-  // `send()` stopped working entirely. A guard that passes because the collision
-  // is impossible is not a guard.
-  //
-  // This is the case that one: a card LITERALLY numbered 3 exists, a real `#`
-  // mention rides the same draft, and the marker must survive byte-exact while
-  // the real mention still expands. The mask in `send()` lifts markers out BEFORE
-  // expansion and restores them AFTER, so both hold at once.
+  // These are tests of the LEGACY spelling, ON PURPOSE. The writer emits
+  // `[image-N]`, which holds NO `#`, so on the current spelling the collision is
+  // impossible and a literal swap of the old `"image-1"` literals would leave a
+  // guard that passes because the collision cannot happen — "a guard that passes
+  // because the collision is impossible is not a guard", the standard these tests
+  // were written to meet. `[image #1]` is v0.19.0's spelling: D3 keeps it readable
+  // forever, the mask in `send()` still lifts it out before expansion and restores
+  // it byte-exact after, and it is therefore the only shape in which the mask has
+  // anything left to do. The third test below pins the other half — that
+  // `[image-N]` needs no mask at all.
   // ---------------------------------------------------------------------
-  it("a marker never expands into a mention block when a card carries its number",
+  it("a LEGACY `[image #1]` marker never expands into a mention block when a card carries its number",
     async () => {
       seedLiveSessionWithImages();
-      // THE COLLISION, seeded: a card numbered **1**, because the marker is
-      // POSITIONAL — one staged image yields `image-1`, never `image-3`.
-      //
-      // THE CARD MUST NOT BE NAMED ANYWHERE ELSE IN THE DRAFT, and that took two
-      // failed attempts to see. An earlier draft wrote `see #t1 and image-1`
-      // and PASSED WITH THE MASK DISABLED — it proved nothing, for a reason worth
-      // recording: `expandMentions`'s `seen` Set dedupes by CATALOG ENTRY, so the
-      // real mention's `#t1` and the marker's `#1` both resolve to card 1 and emit
-      // ONE block. The marker was free to expand and the assertion could not tell.
-      // (Measured with the mask removed: the sent text was BYTE-IDENTICAL.)
-      //
-      // So the discriminating shape is a marker whose number names a card the draft
-      // never mentions by name.
+      // THE COLLISION, seeded: a card numbered **1** (the marker is POSITIONAL —
+      // one staged image yields a marker numbered 1, never 3). THE CARD MUST NOT BE
+      // NAMED ANYWHERE ELSE IN THE DRAFT: an earlier draft wrote `see #t1 and
+      // image-1` and PASSED WITH THE MASK DISABLED, because `expandMentions`'s
+      // `seen` Set dedupes by CATALOG ENTRY — `#t1` and the marker's `#1` both
+      // resolve to card 1 and emit ONE block, so the marker was free to expand and
+      // the assertion could not tell.
       useTasks.setState({
         boardsBySpace: {
           "/home/u/proj": [
-            {
-              stage: mentionStage(),
-              tasks: [
-                mentionCard(1, "A card the marker's number collides with", ""),
-              ],
-            },
+            { stage: mentionStage(), tasks: [mentionCard(1, "A colliding card", "")] },
           ],
         },
       });
       render(<ChatStream />);
       await waitForCatalog(listSkills);
+      // THE LEGACY MARKER ONLY — `"image-1"` here would be VACUOUS (see above).
+      //
+      // THE PREMISE, repaired: a marker-only draft with NOTHING staged is a
+      // deliberate SILENT no-op, and this test must not be that draft.
+      // `draftIsMarkerOnly("[image #1]")` is TRUE BY DESIGN (v0.19.0's spelling is
+      // still READ under D3), and `send()`'s fail-closed marker guard — the
+      // `if (!hasImages && draftIsMarkerOnly(rawText))` half of the SPLIT pair in
+      // `useChatPromptDispatch.ts`, anchored on `send()`'s marker-only guard rather
+      // than on a line number, because that pair moved when `6a07fdf0` split the
+      // empty half out of it — in `useChatPromptDispatch.ts` (send path AND resume
+      // arm), the same shape in `ChatComposer.tsx`
+      // and `ScratchpadWorkspace.tsx` — drops it: no `sendPrompt`, no queue
+      // entry, no error line. MEASURED for this test:
+      // `{rawText:"[image #1]", hasImages:false, markerOnly:true}` → guard taken.
+      // So the paste below is load-bearing: `hasImages` is
+      // `attachments.length > 0 && imageCapable` in `ChatStream.tsx`, and this
+      // is the shape the test has ALWAYS had — the pre-rewrite version pasted a
+      // screenshot too.
+      //
+      // WHY THE OLD LITERAL DID NOT SHOW THIS: `"image-1"` was ALSO
+      // marker-only-true, but the old test pasted a real screenshot first, so
+      // `hasImages` was true and the guard never ran; the rewrite onto the legacy
+      // spelling dropped that paste, which exposed the guard. The underlying UX
+      // gap is REAL and PRE-EXISTS this branch — TYPING `[image #1]` (or a bare
+      // `image-1`) into a session with no image capability still gives a dead Send
+      // button with no feedback — but fixing it means narrowing a FAIL-CLOSED
+      // guard in three files this branch does not own, so it is REPORTED, not
+      // fixed here; `chatAttachments.test.ts` pins the predicate's input.
       pasteToComposer([
         new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
       ]);
-      // THE MARKER ONLY. No `#t1` anywhere: the marker's `#1` is the sole `#`
-      // token in the draft and card 1 exists, so a broken mask expands it.
       fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "image-1" },
+        target: { value: "[image #1]" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
       const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
-      // BYTE-EXACT: the marker round-trips and appends NO block. Remove the mask
-      // in `useChatPromptDispatch` and this becomes a `<taskmention name="1">`
-      // block — the mutation check that makes this a guard rather than a pin.
-      expect(sent).toBe("image-1");
+      // BYTE-EXACT, and NO block. MUTATION-CHECKED: remove the mask in
+      // `useChatPromptDispatch` and this becomes a `<taskmention name="1">` block.
+      expect(sent).toBe("[image #1]");
       expect(sent).not.toContain("<taskmention");
     });
 
-  it("a real mention beside a marker still expands while the marker stays exact",
+  it("a real mention beside a LEGACY marker still expands while the marker stays exact",
     async () => {
       seedLiveSessionWithImages();
-      // THE COMPLEMENT. Card 7 is named as `#t7`; the marker is `#1` and NO card
-      // is numbered 1 here, so this pins the other half: the mask does not merely
-      // suppress a colliding card, it leaves a REAL mention working.
+      // THE COMPLEMENT. Card 7 is named as `#t7`; the LEGACY marker is `#1` and NO
+      // card is numbered 1 here, so this pins the other half: the mask does not
+      // merely suppress a colliding card, it leaves a REAL mention working.
+      //
+      // Legacy spelling for the reason in the block comment — on `[image-N]` there
+      // is no `#` to protect, so a mask-disabled run would produce the same string
+      // and the test would assert nothing.
       useTasks.setState({
         boardsBySpace: {
           "/home/u/proj": [
@@ -1799,11 +1816,8 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       });
       render(<ChatStream />);
       await waitForCatalog(listSkills);
-      pasteToComposer([
-        new File([new Uint8Array([1])], "s.png", { type: "image/png" }),
-      ]);
       fireEvent.change(screen.getByRole("textbox"), {
-        target: { value: "see #t7 and image-1" },
+        target: { value: "see #t7 and [image #1]" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
@@ -1811,8 +1825,83 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       // THE MASK DID NOT DISABLE THE REAL MENTION.
       expect(sent).toContain("<taskmention");
       expect(sent).toContain('name="t7"');
-      // The marker survived the round trip, in place, and added no block.
-      expect(sent.startsWith("see #t7 and image-1")).toBe(true);
+      // THE MARKER IS STILL IN THE SENT TEXT, verbatim.
+      expect(sent).toContain("[image #1]");
+      // EXACTLY ONE BLOCK: the real mention's. Two would mean the marker's own `#1`
+      // resolved to a card — and with no card numbered 1 in this catalog that can
+      // only happen if the mask let the marker through.
+      expect(sent.match(/<taskmention/g)).toHaveLength(1);
+      //
+      // ⚠️ WHAT THIS TEST CAN AND CANNOT PROVE, measured rather than assumed — the
+      // honest half of the guard. `expandMentions` APPENDS its blocks
+      // (`text + "\n\n" + blocks.join("\n\n")`), so with the mask working the sent
+      // text is `see #t7 and [image #1]` + the block, and with the mask DISABLED it
+      // is the same string with the marker's OWN block appended after it. Both
+      // contain `<taskmention`, both contain the marker, and both pass a
+      // `startsWith` — so this shape cannot falsify the mask either. The assertion
+      // that CAN is the block COUNT, and it belongs to the test above, where the
+      // marker is the whole draft: there, mask disabled means 2 blocks and mask
+      // working means 0.
+      //
+      // Kept because it pins the other half of the mask's contract — that lifting a
+      // marker out and putting it back does not disable the real mention riding the
+      // same draft — which is a live property of the legacy path and not a
+      // duplicate of the test above.
+      expect(sent.startsWith("see #t7 and [image #1]")).toBe(true);
+    });
+
+  // ---------------------------------------------------------------------
+  // THE NEW SPELLING NEEDS NO MASK — a CLAIM, so it is tested. `[image-N]` holds
+  // no `$`, `@` or `#`, so `expandMentions` passes it through untouched. A card
+  // numbered 1 EXISTS here and the marker still goes out byte-exact beside a real
+  // `#t7` that DOES expand.
+  //
+  // MUTATION-CHECKED, and the check is the point: deleting the mask in
+  // `useChatPromptDispatch.ts` (`proseRaw.replace(/\[image #(\d+)\]/g, …)`) leaves
+  // this test GREEN — there is no `#` in `[image-1]` for it to match. That is what
+  // "needs no mask" means. The FIRST legacy test goes RED under that mutation,
+  // which is what makes it a guard. (The SECOND does not: appended blocks make its
+  // shape identical either way, and its comment says so.)
+  // ---------------------------------------------------------------------
+  it("a CURRENT `[image-1]` marker needs no mask: it survives byte-exact beside a real mention",
+    async () => {
+      seedLiveSessionWithImages();
+      // THE COLLISION IS STILL SET UP, and card 1 is named NOWHERE ELSE IN THE
+      // DRAFT — the lesson the legacy tests record: `expandMentions`'s `seen` Set
+      // dedupes by CATALOG ENTRY, so a `#t1` naming card 1 alongside the marker
+      // emits ONE block either way and the assertion cannot tell the two apart.
+      useTasks.setState({
+        boardsBySpace: {
+          "/home/u/proj": [
+            {
+              stage: mentionStage(),
+              tasks: [
+                mentionCard(1, "A card the marker's number could collide with", ""),
+                mentionCard(7, "The card the real mention names", ""),
+              ],
+            },
+          ],
+        },
+      });
+      render(<ChatStream />);
+      await waitForCatalog(listSkills);
+      // THE CURRENT SPELLING, exactly what `imageMarker(1)` writes, beside a real
+      // mention of a DIFFERENT card — so the marker's survival and the mention's
+      // expansion are two independent observations in one draft.
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "[image-1] and #t7" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+      const sent = vi.mocked(sendPrompt).mock.calls[0]![1] as string;
+      // THE MARKER SURVIVES BYTE-EXACT — brackets, hyphen, digits, all of it.
+      expect(sent).toContain("[image-1]");
+      // AND THE REAL MENTION EXPANSSES BESIDE IT: the marker's presence does not
+      // suppress expansion, and no SECOND block appears for the marker's number.
+      expect(sent).toContain("<taskmention");
+      expect(sent).toContain('name="t7"');
+      // EXACTLY ONE BLOCK — the real mention's. A second one would mean the
+      // marker's own number resolved to card 1.
       expect(sent.match(/<taskmention/g)).toHaveLength(1);
     });
 

@@ -1,3 +1,4 @@
+import { MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as chatAttachments from "../../lib/chatAttachments";
@@ -215,6 +216,102 @@ describe("ScratchpadWorkspace", () => {
         data: expect.any(String),
       }),
     ]);
+  });
+
+  it("a marker-only draft says why nothing was sent (card #101 — the dead Send button)", async () => {
+    // THE THIRD GUARD SITE, on the Scratchpad surface:
+    // `handleSubmit`'s `if (!hasImages && (trimmed === "" ||
+    // draftIsMarkerOnly(trimmed))) return;` used to drop a marker-only draft with
+    // no feedback at all. It now speaks with the same line the other sites
+    // produce, and leaves the draft alone.
+    mockEnsure.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+    // THE PREMISE, MEASURED: `imageCapable` is a hard-coded `const imageCapable =
+    // true` on this surface too, so `hasImages` is TRUE for any staged attachment
+    // and the guard is unreachable while one is staged — a spy on the base64 read
+    // cannot help, because the guard runs BEFORE the read. The guard's position
+    // here is therefore stood in by a marker-only draft with NOTHING staged, which
+    // is what an Edit-rewind restore, a paste from another app or a v0.19.0 draft
+    // all look like.
+    render(<ScratchpadWorkspace />);
+
+    const composer = screen.getByLabelText("Scratchpad message");
+    // Set-up, not a claim: the read-back this replaced asserted the value the
+    // change had just written. The same string is asserted at the END of this
+    // test, after Send, where it means "the draft was LEFT ALONE".
+    fireEvent.change(composer, { target: { value: "[image-1]" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Nothing sent.
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    // A VISIBLE line, naming the actual reason. The line is the Scratchpad
+    // surface's own error slot (`attachmentError` → `IpcErrorLine`), which is
+    // where this component's other refusal copy already lands.
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          MARKER_ONLY_REFUSED_NOTHING_STAGED,
+        ),
+      ).toBeTruthy();
+    });
+    // THE DRAFT IS LEFT ALONE — the user must not lose their text.
+    expect(
+      (screen.getByLabelText("Scratchpad message") as HTMLTextAreaElement).value,
+    ).toBe("[image-1]");
+  });
+
+  it("a marker refusal is spent by a submit that ACTS and never reaches the send tail (card #101)", async () => {
+    // THE STICKY-LINE BUG, in the only shape that is actually reachable.
+    //
+    // What sticks: this pane keeps ONE slot for both halves of the marker-only
+    // guard, and its only `null` clear sat in the send TAIL — below a successful
+    // image read, which the refusal path returns before ever reaching. So the
+    // sentence stayed in the destructive-ink slot reserved for "Failed to read an
+    // attached image" until something reached that tail.
+    //
+    // What does NOT stick, measured while writing this pin, and recorded here
+    // because it is the part a reviewer would otherwise have to discover: a
+    // PLAIN-PROSE send reaches the tail and the tail clears the slot BEFORE
+    // `await sendPrompt(...)` — so the refusal is already gone the moment that
+    // send resolves, with or without the new clear. And an EMPTY-draft Send is
+    // not a way to leave it up either: `ComposerRow` disables the Send button on
+    // `draft.trim() === "" && !hasImages`, so that submit cannot be made.
+    //
+    // The reachable residue is a submit that ACTS and returns BEFORE the tail —
+    // a Composer command (`/compact`), which is consumed by ADR 0044 and never
+    // sends. Before the clear the pane answered such a command with the marker
+    // refusal still on screen, which is the wrong line for what the user just
+    // did. `ChatComposer.submit` avoids the whole class by keeping its `refusal`
+    // in a slot of its own; this pane shares the slot, so it clears it instead.
+    mockEnsure.mockResolvedValue(stubSession);
+    mockSendPrompt.mockResolvedValue("end_turn");
+    mockCompact.mockResolvedValue(true);
+    render(<ScratchpadWorkspace />);
+    const composer = screen.getByLabelText("Scratchpad message");
+    const refused =
+      MARKER_ONLY_REFUSED_NOTHING_STAGED;
+
+    // ── The refusal, earned. Nothing is sent and the line is up. ──────────
+    fireEvent.change(composer, { target: { value: "[image-1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.getByText(refused)).toBeTruthy());
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+
+    // ── A SECOND refusal re-speaks the line: the clear must not lose it. The
+    // draft is still marker-only, so the guard runs again. ─────────────────
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.getByText(refused)).toBeTruthy());
+
+    // ── The submit that exposes the bug: a command, consumed, no send. ────
+    fireEvent.change(composer, { target: { value: "/compact now" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(mockCompact).toHaveBeenCalledTimes(1));
+    // Nothing was sent, and the marker refusal is SPENT — the pane no longer
+    // answers a `/compact` with a sentence about images.
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    expect(screen.queryByText(refused)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("aborts sending without clearing the draft if activeSpacePath changes during an async image read", async () => {

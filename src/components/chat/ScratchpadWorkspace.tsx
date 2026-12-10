@@ -12,6 +12,7 @@ import {
   readAttachmentAsBase64,
   type ImageRef,
 } from "../../lib/chatAttachments";
+import { MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { parseComposerCommand } from "../../lib/composerCommands";
 import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import type { Message } from "../../lib/sessionTypes";
@@ -303,9 +304,65 @@ export default function ScratchpadWorkspace({
     }
     const capturedDraft = draftRef.current;
     const trimmed = capturedDraft.trim();
-    if (!hasImages && (trimmed === "" || draftIsMarkerOnly(trimmed))) return;
+    // THE MARKER GUARD, and only its NON-EMPTY half speaks (card #101) — the same
+    // three guards, the same line. An empty draft stays a silent no-op.
+    //
+    // THIS SURFACE'S VISIBLE LINE IS `attachmentError`, and it is the closest
+    // thing it has: the Scratchpad pane has no transcript of its own to write a
+    // Client-authored line into (`addSystemLine` needs a session row, and there
+    // may be none yet — a cold Space has no session until the first send), and
+    // `attachmentError` already renders through `IpcErrorLine` in BOTH branches of
+    // this component's JSX. The wording is chosen to read correctly there.
+    //
+    // ⚠️ AND IT HAS TO BE THE LINE THAT IS TRUE HERE, which is the (b) one.
+    // `imageCapable` above is a hard-coded `true`, so `!hasImages` on this
+    // surface can ONLY mean "nothing is staged" — and this surface is the one
+    // where the old wording was most plainly wrong: a cold Space has no session
+    // row at all, so "this session's agent cannot receive images" was a claim
+    // about a session that does not exist, while attaching an image WOULD have
+    // fixed the prompt. It cannot distinguish the two causes (no session to read
+    // capabilities off), so it says what is observable in both: no image is
+    // attached, and attaching one is the fix. See `IpcErrorLine.tsx`.
+    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+      setAttachmentError(MARKER_ONLY_REFUSED_NOTHING_STAGED);
+      return;
+    }
+    if (!hasImages && trimmed === "") return;
 
     const targetSpacePath = activeSpacePath;
+    // THE REFUSAL'S SLOT IS SPENT HERE — one line, and the placement is forced by
+    // measurement rather than taste.
+    //
+    // WHY IT IS NEEDED: the only other `null` clear on this slot sat in the send
+    // TAIL, below a successful image read — which the marker-only refusal
+    // `return`s before ever reaching. So the sentence stayed in the
+    // destructive-ink slot reserved for "Failed to read an attached image" until
+    // something reached that tail.
+    //
+    // WHY IT IS NOT AT THE TOP OF THE FUNCTION: the two guards above `return`
+    // BEFORE this point, and they are the two no-ops. An empty draft cannot even
+    // be submitted (`ComposerRow` disables Send on `draft.trim() === "" &&
+    // !hasImages`), and a locked composer must not be answered. Clearing above
+    // them would put a `set` on both, re-rendering the pane for a click that did
+    // nothing. The composer's comment says "cleared at the top of the next
+    // submit"; the honest form of that rule for a pane whose no-ops return early
+    // is "at the top of the next submit THIS PANE ACTS ON".
+    //
+    // WHAT IT FIXES, exactly: a submit that ACTS and returns BEFORE the tail — a
+    // Composer command, consumed by ADR 0044 and never sent — used to leave the
+    // marker refusal on screen underneath the user's fresh command. It is pinned
+    // by "a marker refusal is spent by a submit that ACTS and never reaches the
+    // send tail", which is RED without this line. A plain-prose send was already
+    // cleared by the tail, before it awaited anything.
+    //
+    // WHAT IT DOES NOT FIX: a refusal followed by a submit that reaches the tail
+    // and then fails an image read is overwritten with "Failed to read an attached
+    // image". That is a real failure's line in a real failure's slot, so it is
+    // left alone rather than given a second slot the way `ChatComposer` does.
+    //
+    // The store's own `error` still outranks this slot at both render sites
+    // (`error ?? attachmentError`), so a scratchpad-level error is never masked.
+    setAttachmentError(null);
     submittingRef.current = true;
     try {
       const command = parseComposerCommand(trimmed);
