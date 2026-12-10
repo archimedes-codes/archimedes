@@ -232,6 +232,19 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
  * `IMAGE_MARKER_RE`'s boundaries, or `null` when there are zero or two-or-more
  * such positions (D6's "exactly one hit, else drop").
  *
+ * EXPORTED, and the ONLY reason is one caller outside this module: the Edit
+ * rewind's `restorePersistedImages` re-derives the ledger's spans from the draft
+ * text a rewind put there (see `useChatAttachments.ts`). It needs THE SAME
+ * discipline `reconcile` applies in its case 2 — left boundary `(^|[^\w-])`,
+ * not followed by a digit, both readable spellings as candidates — and a second
+ * copy of that walk is a second thing to get wrong, so there is one. Nothing
+ * about the rule changed: it is the same function `reconcile` has always called,
+ * with the same "exactly one hit re-anchors, zero or two-or-more DROP, never
+ * clamp" outcome, now reachable from a caller that has no spans to re-anchor
+ * yet. `reconcile`'s own two-branch shape (case 1 trusts the offsets, case 2
+ * searches) is untouched — a spanless caller has no offsets, so it uses the
+ * search arm and nothing else.
+ *
  * Both accepted spellings are candidates for every span, so a draft holding
  * `image-3` and `[image #3]` is ambiguous rather than silently resolved to
  * whichever spelling the search happened to try first.
@@ -248,7 +261,7 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
  * alone and this list stays correct; retiring a READ spelling means editing this
  * list AND case 1. See the coupling note at `reconcile`.
  */
-function findSingleBoundedMarker(text: string, n: number): number | null {
+export function findSingleBoundedMarker(text: string, n: number): number | null {
   const candidates = [imageMarker(n), `[image #${n}]`];
   let found = -1;
   for (const marker of candidates) {

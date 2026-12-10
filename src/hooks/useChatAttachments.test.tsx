@@ -609,8 +609,13 @@ describe("useChatAttachments — restorePersistedImages (Edit restores attached 
 
   function RestoreHarness(props: {
     images: { name: string; mimeType: string; sizeBytes: number; data: string }[];
+    /** The composer's draft on mount — an Edit rewind has already put the
+     *  rewound message's prose there (`ChatStream` calls `setDraft(res.editableText)`
+     *  just before it calls `restorePersistedImages`). Omitted = empty, the
+     *  shape the three older tests below pin. */
+    draft?: string;
   }) {
-    const [draft, setDraft] = useState("");
+    const [draft, setDraft] = useState(props.draft ?? "");
     const [error, setError] = useState<string | null>(null);
     const draftRef = useRef(draft);
     draftRef.current = draft;
@@ -628,8 +633,19 @@ describe("useChatAttachments — restorePersistedImages (Edit restores attached 
     return (
       <div data-testid="composer-island">
         <button onClick={() => api.restorePersistedImages(props.images)}>Restore</button>
+        <textarea
+          value={draft}
+          placeholder="Ask for follow-up changes"
+          onChange={(e) => setDraft(e.target.value)}
+        />
         {api.attachments.map((a) => (
           <img key={a.id} alt={a.filename} src={a.objectUrl} />
+        ))}
+        {/* The strip's ✕, under the label the `Harness` above already uses. */}
+        {api.attachments.map((a) => (
+          <button key={`x-${a.id}`} onClick={() => api.removeAttachment(a.id)}>
+            Remove image attachment
+          </button>
         ))}
         {error && <div role="alert">{error}</div>}
       </div>
@@ -679,6 +695,41 @@ describe("useChatAttachments — restorePersistedImages (Edit restores attached 
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     expect(composerThumbs()).toEqual([]);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("editing a restored two-image message and removing the FIRST thumbnail renumbers the survivor", () => {
+    seedLiveSessionWithImages();
+    // THE PATH. The two-image message was sent as
+    // `look at [image-1] and [image-2]`; Edit rewinds it, `ChatStream` puts that
+    // prose back in the composer (`res.editableText` — the mention blocks are
+    // stripped off the END, the markers are in the PROSE, so they survive) and
+    // then hands the images to `restorePersistedImages`. The composer therefore
+    // holds BOTH halves: the text with its markers, and the thumbnails.
+    render(
+      <RestoreHarness
+        draft="look at [image-1] and [image-2]"
+        images={[
+          { name: "one.png", mimeType: "image/png", sizeBytes: 3, data: b64([1, 2, 3]) },
+          { name: "two.png", mimeType: "image/png", sizeBytes: 2, data: b64([9, 8]) },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(composerThumbs()).toEqual(["one.png", "two.png"]);
+    expect(composerValue()).toBe("look at [image-1] and [image-2]");
+    // ✕ on the FIRST thumbnail — the one whose `[image-1]` is in the draft.
+    // `removeAttachment` scopes its rewrite to the marker ledger, so what it
+    // deletes depends entirely on whether the RESTORE recorded the spans the
+    // restored text holds. With an empty ledger it rewrites NOTHING and the draft
+    // keeps pointing `[image-2]` at the picture that is now gone.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Remove image attachment" })[0]!,
+    );
+    // The survivor is renumbered and the removed image is no longer referenced:
+    // the marker that remains is `[image-1]`, i.e. the ONE the surviving thumbnail
+    // (two.png) is numbered, and `image-2` is gone from the draft.
+    expect(composerValue()).toBe("look at and [image-1]");
+    expect(composerValue()).not.toContain("image-2");
   });
 });
 

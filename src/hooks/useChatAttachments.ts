@@ -14,6 +14,7 @@ import {
 } from "../lib/chatAttachments";
 import {
   applyMarkerEdits,
+  findSingleBoundedMarker,
   reconcile,
   recordBatch,
   removeMarker,
@@ -683,6 +684,19 @@ export function useChatAttachments(
    * the thumbnails are staged, and `send()` lets an image-only send through
    * (`hasImages` ignores an empty draft). The `setDraft` for the prose is the
    * caller's, not this function's.
+   *
+   * THE LEDGER IS REBUILT HERE, AND THAT IS THE POINT OF THIS BLOCK'S TAIL. A
+   * thumbnail ✕ rewrites the draft through `reconcile` over `markerSpansRef`, whose
+   * degrade on an EMPTY ledger is "rewrite nothing" (deliberate: a rewrite that
+   * corrupts text is worse than none). A rewind's restore used to leave that ledger
+   * whatever the PREVIOUS message's spans were, so the first ✕ after an Edit
+   * reconciled against a draft it knew nothing about and left the restored text
+   * holding a marker for an image that was no longer staged. The offsets are
+   * therefore re-derived from `draftRef` — the caller has already set it to
+   * `res.editableText` by the time this runs — under the ledger's own
+   * `findSingleBoundedMarker` discipline, so a marker that is absent or ambiguous
+   * is DROPPED rather than guessed at, and the ✕ degrades to rewriting nothing for
+   * exactly that marker instead of for all of them.
    */
   function restorePersistedImages(
     images: ReadonlyArray<{ name: string; mimeType: string; sizeBytes: number; data: string }>,
@@ -705,6 +719,32 @@ export function useChatAttachments(
     });
     attachmentsRef.current = restored;
     setAttachments(restored);
+    // ── Rebuild the marker ledger against the restored draft ──────────────
+    // `recordBatch` cannot serve this: it knows where a batch it is about to
+    // insert landed, and a rewind inserts nothing — the draft is already holding
+    // the sent prompt's own `[image-1] [image-2]`, at offsets this hook has never
+    // seen. So the numbers are LOCATED, one per restored image, under the same
+    // bounded search `reconcile` uses.
+    //
+    // `draftRef` — not a render closure, for the reason `attachmentsRef` exists —
+    // and read AFTER the `images.length === 0` early return, so the no-images
+    // restore leaves the previous ledger alone exactly as it always did. The
+    // ASSIGNMENT (not an append) is right for the same reason `clearAll()` above
+    // is: this restore REPLACES the composer's images, so spans for the images it
+    // replaced are stale by construction.
+    //
+    // A number whose marker is missing or appears twice yields `null` and is
+    // SKIPPED, not clamped and not placed at the nearest occurrence: that marker
+    // then simply has no span, which is the ledger's own degrade (its ✕ rewrites
+    // nothing rather than something wrong).
+    const restoredDraft = draftRef.current;
+    const spans: MarkerSpan[] = [];
+    for (let i = 0; i < restored.length; i++) {
+      const at = findSingleBoundedMarker(restoredDraft, i + 1);
+      if (at === null) continue;
+      spans.push({ n: i + 1, start: at, end: at + imageMarker(i + 1).length });
+    }
+    markerSpansRef.current = spans;
   }
 
 
