@@ -149,8 +149,14 @@ describe("useSpaceTabIndicators", () => {
     });
 
     // Both finish while alpha is active: alpha clears directly, beta turns blue.
+    // The finish is a REAL one — `stopReasons` rides the fall in the same store
+    // write `turnCompleted` makes, and the dot rule is the `end_turn`
+    // whitelist (issue #193).
     act(() => {
-      useSessions.setState({ inTurn: {} });
+      useSessions.setState({
+        inTurn: {},
+        stopReasons: { "s-alpha": "end_turn", "s-beta": "end_turn" },
+      });
     });
     expect(result.current["/w/alpha"]).toBeNull();
     expect(result.current["/w/beta"]).toBe("notification");
@@ -180,9 +186,10 @@ describe("useSpaceTabIndicators", () => {
     const modeHook = renderHook(() => useModeIndicators("chat", "workspace"));
     expect(modeHook.result.current.spaces).toBe("working");
 
-    // beta finishes while user is in Chat.
+    // beta finishes while user is in Chat — a REAL finish, `end_turn` riding
+    // the same store write (issue #193's whitelist).
     act(() => {
-      useSessions.setState({ inTurn: {} });
+      useSessions.setState({ inTurn: {}, stopReasons: { "s-beta": "end_turn" } });
     });
     expect(modeHook.result.current.spaces).toBe("notification");
 

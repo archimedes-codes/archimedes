@@ -1371,4 +1371,40 @@ describe("useChat", () => {
     expect(mockClearScratchpad).toHaveBeenCalledWith("chat_scratch_2");
     expect(useChat.getState().scratchpadSession).toBeNull();
   });
+
+  it("a CRASHED Scratchpad Worker does not let the cached session block recovery — ensure re-attaches the SAME saved session (Greptile #271)", async () => {
+    // THE CONSERVATIVE CALL. `ensureScratchpadSession` used to treat a cached
+    // `scratchpadSession` as proof the Worker was alive: after a crash nothing
+    // clears that field, so reopening the Scratchpad (which only calls ensure
+    // when the field is EMPTY) could never recover, and a direct send (Resend)
+    // kept targeting the dead Worker. The fix reads liveness the way the Chat
+    // rail reads it — `useSessions.stalled`, the map `App`'s `session-stalled`
+    // listener fills BY ID — and a stalled id falls through to a re-attach,
+    // which is `chat_ensure_scratchpad_session`: Rust re-attaches the SAME
+    // stored session id (its `scratchpad_sessions` marker survives a crash).
+    // NOTE the scope of that claim: re-attaching the SAME saved session is
+    // achievable for the CRASH case (the marker and the transcript row both
+    // survive). The CLOSE case is deliberately NOT re-attached here — a close
+    // is a deliberate act, and reviving a closed session on every reopen would
+    // be the less conservative half of the same field.
+    mockEnsureScratchpad.mockResolvedValue(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+    const ensured = await useChat.getState().ensureScratchpadSession();
+    expect(ensured?.sessionId).toBe("chat_scratch_1");
+    expect(mockEnsureScratchpad).toHaveBeenCalledTimes(1);
+
+    // The Worker crashes: the `session-stalled` event lands on the id.
+    useSessions.getState().markStalled("chat_scratch_1", 1000, null);
+
+    // A second ensure (reopen, or a direct send) must NOT return the cached
+    // session as proof of life — it re-attaches through the backend instead.
+    mockEnsureScratchpad.mockResolvedValueOnce(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+    const reattached = await useChat.getState().ensureScratchpadSession();
+    expect(mockEnsureScratchpad).toHaveBeenCalledTimes(2);
+    expect(reattached?.sessionId).toBe("chat_scratch_1");
+    // And the successful re-attach clears the stall flag, exactly like the
+    // Chat rail's resume does — otherwise every later click re-attaches.
+    expect(useSessions.getState().stalled["chat_scratch_1"]).toBeUndefined();
+  });
 });

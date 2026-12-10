@@ -51,6 +51,7 @@ const mockStart = vi.mocked(tauri.chatStartSession);
 const mockList = vi.mocked(tauri.chatListSessions);
 const mockSendPrompt = vi.mocked(tauri.sendPrompt);
 const mockCancelSession = vi.mocked(tauri.cancelSession);
+const mockEnsureScratchpad = vi.mocked(tauri.chatEnsureScratchpadSession);
 
 function makeSessionInfo(sessionId: string): tauri.SessionInfo {
   return {
@@ -925,6 +926,88 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
 
       expect(mockSendPrompt).not.toHaveBeenCalled();
       expect(textarea.value).toBe("actually wait");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("a Scratchpad prompt with staged images survives the post-await guards (Greptile #271)", async () => {
+    // THE GUARDS READ THE WRONG TENANT. `ChatComposer.submit`'s two post-await
+    // guards compared the captured target against `useChat.getState().
+    // activeSessionId` — the LISTED chat's id — while the Scratchpad composer
+    // targets `scratchpadSession.sessionId` (passed down as the `sessionId`
+    // prop). With the Scratchpad open, `activeSessionId` is a DIFFERENT id
+    // (or null), so the guard tripped on every scratchpad submit that staged
+    // an image, and the prompt was silently dropped before `sendScratchpadPrompt`.
+    const scratchpad = makeSessionInfo("chat_pad_scratch");
+    mockEnsureScratchpad.mockResolvedValueOnce(scratchpad);
+    vi.mocked(tauri.loadHistory).mockResolvedValue({ rows: [], hasMore: false, todos: null });
+    useChat.setState({ scratchpadOpen: true });
+    useChat.setState({ workspaceDir: "/app-data/chat-workspace-scratch" });
+    mockSendPrompt.mockResolvedValue("end_turn");
+
+    let resolveRead!: (v: string) => void;
+    const readSpy = vi
+      .spyOn(chatAttachments, "readAttachmentAsBase64")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveRead = r;
+          }),
+      );
+
+    try {
+      render(<ChatWorkspace />);
+      await flushMicrotasks();
+
+      // The mount effect ensured the scratchpad, so the composer now targets
+      // the SCRATCHPAD id, never `activeSessionId` (still null here).
+      expect(useChat.getState().scratchpadSession?.sessionId).toBe(
+        "chat_pad_scratch",
+      );
+      const textarea = screen.getByRole("textbox", {
+        name: /Chat/,
+      }) as HTMLTextAreaElement;
+      // Type FIRST, then stage: the scratchpad draft is scoped by
+      // `useScopedDraft` under its own key, and the draft-change guard aborts
+      // an edit that arrives while the image read is in flight.
+      fireEvent.change(textarea, { target: { value: "Explain monads briefly" } });
+      const file = new File([new Uint8Array([137, 80, 78, 71])], "pad.png", {
+        type: "image/png",
+      });
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          files: [file],
+          items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+          types: ["Files"],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+      await act(async () => {
+        resolveRead("AAAA");
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+      // The prompt must reach the scratchpad tenant's send, targeted at the
+      // scratchpad session — not vanish at a guard that compared the wrong id.
+      await act(async () => {
+        await vi.waitFor(() => {
+          expect(mockSendPrompt).toHaveBeenCalledWith(
+            "chat_pad_scratch",
+            expect.stringContaining("Explain monads briefly"),
+            expect.any(Array),
+          );
+        });
+      });
     } finally {
       readSpy.mockRestore();
     }

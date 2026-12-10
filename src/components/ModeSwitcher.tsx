@@ -10,7 +10,7 @@ import { cn } from "./lib/utils";
 import {
   TRAFFIC_LIGHT_BG_CLASS,
   type TrafficLightIndicator,
-} from "../lib/trafficLight";
+} from "../hooks/trafficLight";
 
 /** Traffic-light status dot for each mode switcher segment:
  *  - `"action"` (orange): requires user input (question, permission, update)

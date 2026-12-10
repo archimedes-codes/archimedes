@@ -248,7 +248,14 @@ export default function ChatComposer({
             })),
           );
           if (
-            useChat.getState().activeSessionId !== targetSessionId ||
+            // THE DISPLAYED TARGET, NOT THE LISTED CHAT'S FIELD. This component
+            // is generic (`ChatStream` and the Scratchpad composer both mount
+            // it): when the Scratchpad composer runs, `activeSessionId` is a
+            // DIFFERENT id or null, so comparing against the store field made
+            // every scratchpad submit with staged images fail here and the
+            // prompt silently dropped (Greptile #271). `targetSessionId` IS the
+            // displayed session — the same value the send below targets.
+            targetSessionId !== sessionIdRef.current ||
             draftRef.current !== capturedDraft
           ) {
             return;
@@ -266,7 +273,8 @@ export default function ChatComposer({
             }));
           }
         } catch {
-          if (useChat.getState().activeSessionId === targetSessionId) {
+          // The displayed target, same reason as the guard above.
+          if (targetSessionId === sessionIdRef.current) {
             setAttachmentError("Failed to read an attached image");
           }
           return;
@@ -280,7 +288,12 @@ export default function ChatComposer({
         tasks,
       });
       if (
-        useChat.getState().activeSessionId !== targetSessionId ||
+        // THE DISPLAYED TARGET, not `useChat.getState().activeSessionId`: this
+        // component serves the Scratchpad composer too, whose session is NOT
+        // the listed chat's `activeSessionId` (Greptile #271). `sessionIdRef`
+        // tracks the displayed id across renders, so a user switch mid-await
+        // still aborts the send.
+        targetSessionId !== sessionIdRef.current ||
         draftRef.current !== capturedDraft
       ) {
         return;

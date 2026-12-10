@@ -19,7 +19,7 @@ import {
   resolveTrafficLight,
   sessionIdsBySpaceOf,
   type TrafficLightIndicator,
-} from "../lib/trafficLight";
+} from "./trafficLight";
 
 export interface ModeIndicators {
   spaces: TrafficLightIndicator | null;
@@ -40,6 +40,7 @@ export function useModeIndicators(
 ): ModeIndicators {
   const spaceSessions = useSessions((s) => s.sessions);
   const inTurn = useSessions((s) => s.inTurn);
+  const stopReasons = useSessions((s) => s.stopReasons);
   const spaceScratchpads = useScratchpad((s) => s.sessionsBySpace);
   const taskAssistantActive = useTaskAssistant((s) => s.activeSessionBySpace);
   const taskAssistantSessions = useTaskAssistant((s) => s.sessionsBySpace);
@@ -127,7 +128,7 @@ export function useModeIndicators(
     const finishedSpacesNow: string[] = [];
     if (activeWorkspaceMode !== "spaces") {
       for (const [spacePath, ids] of spacesIdsBySpace) {
-        if (anyFinishedForIds(ids, prev, inTurn)) {
+        if (anyFinishedForIds(ids, prev, inTurn, stopReasons)) {
           finishedSpacesNow.push(spacePath);
         }
       }
@@ -138,9 +139,11 @@ export function useModeIndicators(
 
     const spacesFinishedNow = finishedSpacesNow.length > 0;
     const chatFinishedNow =
-      activeWorkspaceMode !== "chat" && anyFinishedForIds(chatIds, prev, inTurn);
+      activeWorkspaceMode !== "chat" &&
+      anyFinishedForIds(chatIds, prev, inTurn, stopReasons);
     const mailFinishedNow =
-      activeWorkspaceMode !== "mail" && anyFinishedForIds(mailIds, prev, inTurn);
+      activeWorkspaceMode !== "mail" &&
+      anyFinishedForIds(mailIds, prev, inTurn, stopReasons);
 
     setUnseenFinished((curr) => {
       const nextSpaces =
@@ -164,6 +167,7 @@ export function useModeIndicators(
   }, [
     activeWorkspaceMode,
     inTurn,
+    stopReasons,
     spacesIdsBySpace,
     chatIds,
     mailIds,

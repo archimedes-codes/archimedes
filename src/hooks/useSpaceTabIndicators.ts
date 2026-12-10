@@ -14,7 +14,7 @@ import {
   resolveTrafficLight,
   sessionIdsBySpaceOf,
   type TrafficLightIndicator,
-} from "../lib/trafficLight";
+} from "./trafficLight";
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
@@ -33,6 +33,7 @@ export function useSpaceTabIndicators(): Record<
   const spaces = useSessions((s) => s.spaces);
   const sessions = useSessions((s) => s.sessions);
   const inTurn = useSessions((s) => s.inTurn);
+  const stopReasons = useSessions((s) => s.stopReasons);
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
   const scratchpads = useScratchpad((s) => s.sessionsBySpace);
   const taskAssistantActive = useTaskAssistant((s) => s.activeSessionBySpace);
@@ -70,7 +71,7 @@ export function useSpaceTabIndicators(): Record<
     const finishedInactive: string[] = [];
     for (const [spacePath, ids] of idsBySpace) {
       if (spacePath === activeSpacePath) continue;
-      if (anyFinishedForIds(ids, prev, inTurn)) {
+      if (anyFinishedForIds(ids, prev, inTurn, stopReasons)) {
         finishedInactive.push(spacePath);
       }
     }
@@ -83,6 +84,7 @@ export function useSpaceTabIndicators(): Record<
   }, [
     activeSpacePath,
     inTurn,
+    stopReasons,
     idsBySpace,
     markSpacesFinished,
     clearSpaceFinished,

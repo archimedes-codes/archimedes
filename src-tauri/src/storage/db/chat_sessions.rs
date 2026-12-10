@@ -99,4 +99,20 @@ impl Db {
             .collect::<Result<HashSet<_>, _>>()?;
         Ok(ids)
     }
+
+    /// `chat_session_ids` UNIONED with every `scratchpad_sessions` marker —
+    /// the Chat TENANT as `push_config_update` needs it (Greptile #271,
+    /// security). A Scratchpad (Chat's OR a Space's) carries a
+    /// `scratchpad_sessions` row and NO `chat_sessions` one, so a
+    /// `chat_sessions`-only lookup reads it as an ordinary coding session and
+    /// routes the GLOBAL `file_policy` to its Worker — replacing the narrowed
+    /// Chat policy that Settings → Chat owns, and under the default global
+    /// policy REMOVING Chat's restricted file reads. Unioned here (not in the
+    /// caller) because the question is "which sessions run the Chat tenant's
+    /// toolset and policy?", and the marker is what answers it.
+    pub fn chat_session_ids_with_scratchpads(&self) -> Result<HashSet<String>, DbError> {
+        let mut ids = self.chat_session_ids()?;
+        ids.extend(self.scratchpad_session_ids()?);
+        Ok(ids)
+    }
 }

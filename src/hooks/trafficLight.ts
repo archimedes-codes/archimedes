@@ -3,14 +3,26 @@ import {
   type InteractiveRequestData,
 } from "../store/interactive";
 import type { PermissionPromptData } from "../store/permissions";
-import type { ChildGate } from "../hooks/useChildGates";
-import type { SessionInfo, TaskAssistantSessionRecord } from "./tauri";
+import type { ChildGate } from "./useChildGates";
+import type {
+  SessionInfo,
+  StopReason,
+  TaskAssistantSessionRecord,
+} from "../lib/tauri";
 
 /**
  * Shared traffic-light indicator used on `ModeSwitcher` and `SpaceTabs`:
  * - `"action"` (orange): requires user input (question, permission, sudo, child gate, update)
  * - `"working"` (green): a session is actively running a turn (`inTurn`)
  * - `"notification"` (blue): passive notification (unread mail, or a session finished while away)
+ *
+ * WHY THIS LIVES IN `hooks/` AND NOT `lib/`: the module reads `src/store/`
+ * state (the interactive-pause predicate) and the FE2 layer census in
+ * `src/lib/layerBoundary.test.ts` convicts any `src/lib/` module that
+ * RUNTIME-imports `src/store/`. Its only consumers are hooks and components —
+ * the layer that is ALLOWED to reach the store — so the home that matches its
+ * dependency shape is `hooks/`, next to `useModeIndicators` and
+ * `useSpaceTabIndicators`, its two callers.
  */
 export type TrafficLightIndicator = "action" | "working" | "notification";
 
@@ -60,13 +72,31 @@ export function isAnyWorkingForIds(
   return false;
 }
 
+/**
+ * Did any of these sessions FINISH a turn on the `prev → inTurn` transition?
+ *
+ * THE FINISH TEST IS THE `end_turn` WHITELIST, and it is deliberately the SAME
+ * rule `src/lib/attention.ts` codifies for the completion alerts (issue #193):
+ * a turn that ended for ANY reason other than `end_turn` is not a finish — not
+ * a user `cancelled`, not a provider `max_tokens` cut-off, not
+ * `max_turn_requests` (the engine's own turn bound), not `error`. A whitelist
+ * keeps the safe direction the default: a reason nobody has considered is a
+ * reason that does not alert. `undefined` (no reason recorded yet) is NOT a
+ * finish either — `turnCompleted` writes `inTurn` and `stopReasons` in ONE
+ * store `set()`, so the snapshot where the turn has fallen already carries the
+ * reason that ended it; a missing reason means the write has not landed, and
+ * guessing "finished" there is the lie this whitelist exists to prevent.
+ */
 export function anyFinishedForIds(
   sessionIds: ReadonlySet<string>,
   prevInTurn: Record<string, boolean>,
   inTurn: Record<string, boolean>,
+  stopReasons: Record<string, StopReason | undefined>,
 ): boolean {
   for (const id of sessionIds) {
-    if (prevInTurn[id] && !inTurn[id]) return true;
+    if (prevInTurn[id] && !inTurn[id] && stopReasons[id] === "end_turn") {
+      return true;
+    }
   }
   return false;
 }

@@ -518,9 +518,11 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("action");
 
     // Answer Chat's question and let it finish while the user is in Spaces -> blue notification.
+    // The finish is a REAL one: `end_turn` rides the same store write
+    // `turnCompleted` makes (the dot rule is issue #193's whitelist).
     act(() => {
       useInteractive.setState({ requests: {} });
-      useSessions.setState({ inTurn: {} });
+      useSessions.setState({ inTurn: {}, stopReasons: { "chat-1": "end_turn" } });
     });
     // Spaces was already visible when s-1 finished, so Spaces clears; Chat was away so Chat turns blue.
     expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();

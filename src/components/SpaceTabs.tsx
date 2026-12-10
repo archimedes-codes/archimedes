@@ -5,7 +5,7 @@ import { basenameOfPath } from "../lib/paths";
 import { titleFor } from "../lib/sessionTitle";
 import { useSessions } from "../store/sessions";
 import { useSpaceTabIndicators } from "../hooks/useSpaceTabIndicators";
-import { TRAFFIC_LIGHT_BG_CLASS } from "../lib/trafficLight";
+import { TRAFFIC_LIGHT_BG_CLASS } from "../hooks/trafficLight";
 import { useDragReorder } from "../hooks/useDragReorder";
 import { cn } from "./lib/utils";
 import CloseSpaceDialog from "./CloseSpaceDialog";

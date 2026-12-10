@@ -45,7 +45,12 @@ describe("SpaceTabs — traffic-light status dots", () => {
     expect(screen.getByRole("tab", { name: "beta" }).querySelector('[role="status"]')).toBeNull();
 
     act(() => {
-      useSessions.setState({ inTurn: { "s-alpha": true, "s-beta": false } });
+      // A REAL finish: `turnCompleted` writes `inTurn` and `stopReasons` in ONE
+      // store write, and the dot rule is the `end_turn` whitelist (issue #193).
+      useSessions.setState({
+        inTurn: { "s-alpha": true, "s-beta": false },
+        stopReasons: { "s-beta": "end_turn" },
+      });
     });
     const done = markOf("beta");
     expect(done?.getAttribute("data-indicator")).toBe("notification");

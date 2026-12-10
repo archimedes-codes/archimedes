@@ -842,7 +842,28 @@ export const useChat = create<ChatState>((set, get) => {
 
     ensureScratchpadSession: async () => {
       const existing = get().scratchpadSession;
-      if (existing) return existing;
+      // THE CACHE IS A CACHE, NOT A LIVENESS PROOF (Greptile #271). Nothing
+      // clears `scratchpadSession` on a Worker crash — the close and crash
+      // events never touched it — so treating it as "the Worker is alive" made
+      // a crash unrecoverable: reopening the Scratchpad only calls ensure when
+      // the field is EMPTY, and a direct send (Resend) kept targeting the dead
+      // Worker. Liveness is read the way the Chat rail's resume reads it:
+      // `useSessions.stalled`, the map `App`'s `session-stalled` listener fills
+      // BY ID. A stalled id falls through to the backend call below, which
+      // re-attaches the SAME stored session (`chat_ensure_scratchpad_session`
+      // finds the `scratchpad_sessions` marker that outlives the crash).
+      //
+      // THE CONSERVATIVE HALF OF THE JUDGEMENT, stated plainly: only the CRASH
+      // case re-attaches the same saved session here. A CLOSED scratchpad is a
+      // deliberate act, and reviving a closed session on every reopen would be
+      // the less conservative reading of the same field — a close is not a
+      // crash, and this verb deliberately does not second-guess one.
+      if (
+        existing &&
+        useSessions.getState().stalled[existing.sessionId] === undefined
+      ) {
+        return existing;
+      }
       if (scratchpadEnsureInFlight) return scratchpadEnsureInFlight;
 
       const task = (async (): Promise<SessionInfo | null> => {
@@ -870,6 +891,14 @@ export const useChat = create<ChatState>((set, get) => {
             scratchpadSession: info,
             scratchpadConfigOptions: info.configOptions ?? null,
           });
+          // THE RE-ATTACH PROVES LIFE. A cached id that arrived here after the
+          // Worker had crashed (the `stalled` arm above) is alive again the
+          // moment the backend re-attached it, so the flag is cleared exactly
+          // like the Chat rail's resume clears it — otherwise every later
+          // ensure would re-attach a session that is now healthy.
+          if (useSessions.getState().stalled[info.sessionId] !== undefined) {
+            useSessions.getState().clearStalled(info.sessionId);
+          }
           const page = await loadHistory(info.sessionId);
           if (
             Array.isArray(page.todos) &&

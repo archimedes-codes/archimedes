@@ -468,21 +468,35 @@ impl SessionManager {
     /// Settings routes `settings.chat.file_policy` to live Chat Workers and
     /// `settings.file_policy` to coding Workers.
     ///
+    /// THE UNION IS THE TENANT, not the `chat_sessions` table alone
+    /// (Greptile #271, security): the Chat Scratchpad carries a
+    /// `scratchpad_sessions` marker and NO `chat_sessions` row, so a
+    /// `chat_sessions`-only lookup read it as an ordinary coding session and
+    /// REPLACED its narrowed Chat policy with the GLOBAL `file_policy` on every
+    /// Settings save — under the default global policy that REMOVES Chat's
+    /// restricted file reads. A Space Scratchpad's marker joins the same set
+    /// for the same reason: its Worker also runs the Chat-tenant toolset and
+    /// policy, so routing it to the global policy would widen it identically.
+    /// Neither marker appears in `chat_list_sessions`, so the visible Chats
+    /// list is unchanged. The union itself lives in
+    /// `Db::chat_session_ids_with_scratchpads` — see that method for the
+    /// tenant argument.
+    ///
     /// FALLIBLE (#155 Task 4), and the error is NOT swallowed here — it is
     /// ABSORBED AT THE ONE CALLER (`router.rs`, `push_config_update`), which is
     /// the only place that can absorb it: this method's own chain ends in
     /// `save_settings`, whose docblock rules the push best-effort. What the
     /// signature buys is that the caller has to DECIDE about a failed read
     /// instead of receiving an empty set it cannot distinguish from "no Chat
-    /// Sessions exist". The two failures it reports are `DbError` (the marker read
-    /// refused) and `JoinError` (the blocking read died).
+    /// Sessions exist". The two failures it reports are `DbError` (either marker
+    /// read refused) and `JoinError` (the blocking read died).
     pub(super) async fn live_chat_session_ids(&self) -> Result<HashSet<String>, SessionError> {
         let Some(db) = self.driver.db.clone() else {
             // No `Db` attached: no marker rows can exist, so the set is genuinely
             // empty rather than unknown — the one arm that stays a value.
             return Ok(HashSet::new());
         };
-        tauri::async_runtime::spawn_blocking(move || db.chat_session_ids())
+        tauri::async_runtime::spawn_blocking(move || db.chat_session_ids_with_scratchpads())
             .await
             .map_err(|join| {
                 SessionError::Io(format!("chat session id snapshot task died: {join}"))

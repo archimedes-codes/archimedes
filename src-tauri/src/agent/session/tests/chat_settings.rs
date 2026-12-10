@@ -338,6 +338,100 @@ async fn push_config_update_routes_chat_policy_to_chat_and_global_policy_to_codi
     let _ = env.manager.close_session(&coding_info.session_id).await;
 }
 
+/// THE SECURITY HOLE (Greptile #271): the Chat Scratchpad carries a
+/// `scratchpad_sessions` marker, NOT a `chat_sessions` one, so a push that
+/// routed by `chat_sessions` alone read the Scratchpad as an ordinary coding
+/// session and REPLACED its narrowed Chat policy with the GLOBAL `file_policy`
+/// — under the default global policy that REMOVES Chat's restricted file reads.
+/// The Scratchpad must keep `settings.chat`'s scoped policy across a Settings
+/// save, exactly like a listed Chat session.
+#[tokio::test]
+async fn push_config_update_routes_chat_scratchpad_to_the_scoped_chat_policy() {
+    let env = setup_env();
+    let initial = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &initial).unwrap();
+
+    let scratch_info = env
+        .manager
+        .start_chat_scratchpad_session(&env.sink)
+        .await
+        .expect("chat scratchpad started");
+    // The premise of the pin: the Scratchpad has NO `chat_sessions` row — its
+    // tenant evidence is the `scratchpad_sessions` marker alone, which is
+    // exactly why a `chat_sessions`-only lookup misroutes it.
+    assert!(
+        !env.manager
+            .driver
+            .db
+            .clone()
+            .expect("the fixture attached its db")
+            .chat_session_ids()
+            .expect("chat ids")
+            .contains(&scratch_info.session_id),
+        "premise: the Chat Scratchpad carries no `chat_sessions` marker"
+    );
+    let coding_info = env
+        .manager
+        .start_session(
+            ScratchDir::in_env_temp("chat-settings-", "space")
+                .path()
+                .to_path_buf(),
+            &env.sink,
+        )
+        .await
+        .expect("coding started");
+
+    let next = Settings {
+        file_policy: FilePolicy {
+            reads: AccessPolicy::Allow,
+            writes: AccessPolicy::Allow,
+            shell: AccessPolicy::Allow,
+            rules: Vec::new(),
+        },
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    let delivered = env.manager.push_config_update(&next).await;
+    assert_eq!(delivered, 2);
+
+    let pad_env = env
+        .wm
+        .test_env_for(&scratch_info.session_id)
+        .expect("scratchpad worker env");
+    assert_eq!(
+        pad_env.file_policy.reads,
+        AccessPolicy::Ask,
+        "the Chat Scratchpad must keep the SCOPED Chat policy — the global one \
+         would widen its reads (Greptile #271)"
+    );
+    assert_eq!(pad_env.file_policy.writes, AccessPolicy::Sandboxed);
+    assert_eq!(pad_env.file_policy.shell, AccessPolicy::Ask);
+
+    // The coding session in the SAME push still gets the global policy — the
+    // union must not leak the Chat policy into the coding tenant.
+    let coding_env = env.wm.test_env_for(&coding_info.session_id).unwrap();
+    assert_eq!(coding_env.file_policy.reads, AccessPolicy::Allow);
+
+    let _ = env.manager.close_session(&scratch_info.session_id).await;
+    let _ = env.manager.close_session(&coding_info.session_id).await;
+}
+
 #[tokio::test]
 async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled() {
     // The Worker's tool set is fixed at START (`send_config_update` has no

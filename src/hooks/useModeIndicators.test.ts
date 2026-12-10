@@ -226,8 +226,11 @@ describe("useModeIndicators", () => {
     expect(result.current.spaces).toBe("working");
 
     // Spaces session finishes while user is in Chat -> blue notification dot.
+    // The finish is a REAL one: `turnCompleted` writes `inTurn` and
+    // `stopReasons` in ONE store `set()`, and the dot rule is the `end_turn`
+    // whitelist (issue #193), so the reason rides along with the fall.
     act(() => {
-      useSessions.setState({ inTurn: {} });
+      useSessions.setState({ inTurn: {}, stopReasons: { "sp-1": "end_turn" } });
     });
     expect(result.current.spaces).toBe("notification");
 
@@ -252,6 +255,37 @@ describe("useModeIndicators", () => {
       useSessions.setState({ inTurn: {} });
     });
     expect(result.current.chat).toBeNull();
+
+    // Greptile #271: a turn that did NOT end in `end_turn` is not a finish.
+    // The dot rule must use `attention.ts`'s `=== "end_turn"` WHITELIST (issue
+    // #193), not a "the turn stopped" rule — a `cancelled` turn the user
+    // Stop-ed, a `max_tokens` cut-off, and `max_turn_requests` all end with
+    // `inTurn` falling, and the blue "finished" dot must not light for any
+    // of them.
+    for (const reason of ["cancelled", "max_tokens", "max_turn_requests", "error"] as const) {
+      act(() => {
+        useSessions.setState({ inTurn: { "sp-1": true }, stopReasons: {} });
+      });
+      act(() => {
+        useSessions.setState({
+          inTurn: {},
+          stopReasons: { "sp-1": reason },
+        });
+      });
+      expect(result.current.spaces).toBeNull();
+    }
+
+    // And the whitelist still lets a REAL finish through.
+    act(() => {
+      useSessions.setState({ inTurn: { "sp-1": true }, stopReasons: {} });
+    });
+    act(() => {
+      useSessions.setState({
+        inTurn: {},
+        stopReasons: { "sp-1": "end_turn" },
+      });
+    });
+    expect(result.current.spaces).toBe("notification");
   });
 
   it("reports Mail unread as notification (blue) and lets Mail AI working/action outrank it", () => {
