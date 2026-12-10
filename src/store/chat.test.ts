@@ -21,6 +21,11 @@ vi.mock("../lib/tauri", async () => {
     scratchpadClearSession: vi.fn(),
     loadHistory: vi.fn(),
     sendPrompt: vi.fn(),
+    // The Scratchpad config write. Listed for the same reason `cancelSession`
+    // is: the `setScratchpadConfigOption` cases would otherwise reach a real
+    // `invoke` in jsdom ("Cannot read properties of undefined (reading
+    // 'invoke')") and fail for a reason that has nothing to do with the case.
+    setSessionConfigOption: vi.fn(),
     // The Stop control's command. Listed so the `stopSession` cases see the call
     // instead of reaching a real `invoke` in jsdom; adding a NAME to an existing
     // factory changes no census (the pin counts FILES that mock the barrel).
@@ -48,6 +53,7 @@ const mockPromoteScratchpad = vi.mocked(tauri.chatPromoteScratchpadSession);
 const mockClearScratchpad = vi.mocked(tauri.scratchpadClearSession);
 const mockLoadHistory = vi.mocked(tauri.loadHistory);
 const mockSendPrompt = vi.mocked(tauri.sendPrompt);
+const mockSetConfigOption = vi.mocked(tauri.setSessionConfigOption);
 const mockCancel = vi.mocked(tauri.cancelSession);
 const mockClose = vi.mocked(tauri.closeSession);
 const mockSetArchived = vi.mocked(tauri.setSessionArchived);
@@ -1405,6 +1411,69 @@ describe("useChat", () => {
     expect(reattached?.sessionId).toBe("chat_scratch_1");
     // And the successful re-attach clears the stall flag, exactly like the
     // Chat rail's resume does — otherwise every later click re-attaches.
+    expect(useSessions.getState().stalled["chat_scratch_1"]).toBeUndefined();
+  });
+
+  it("a CACHED-BUT-STALLLED Scratchpad session re-attaches on a direct send, not the Resend into the dead Worker (Greptile #271)", async () => {
+    // THE RESIDUAL HALF OF THE SAME GAP. `ensureScratchpadSession` learned to
+    // read liveness from `useSessions.stalled`, but the two DIRECT callers
+    // (`sendScratchpadPrompt`, `setScratchpadConfigOption`) still consulted the
+    // cache only when it was EMPTY — `if (!info)`. So the case the round-1 fix
+    // existed for survives one layer up: a crash lands `session-stalled` on the
+    // cached id, the cache is non-null, and the direct send short-circuits past
+    // the re-attach and pushes the prompt into the dead Worker. Liveness is
+    // therefore consulted the SAME way here as it is in ensure — a stalled id
+    // falls through to `chat_ensure_scratchpad_session`, which re-attaches the
+    // SAME stored session.
+    mockEnsureScratchpad.mockResolvedValue(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+    const ensured = await useChat.getState().ensureScratchpadSession();
+    expect(ensured?.sessionId).toBe("chat_scratch_1");
+    expect(mockEnsureScratchpad).toHaveBeenCalledTimes(1);
+
+    // The Worker crashes: the `session-stalled` event lands on the CACHED id.
+    // Nothing clears `scratchpadSession` on a crash — that is the whole premise.
+    useSessions.getState().markStalled("chat_scratch_1", 1000, null);
+    expect(useChat.getState().scratchpadSession?.sessionId).toBe(
+      "chat_scratch_1",
+    );
+
+    // THE SEND. It must re-attach rather than trust the cache.
+    mockEnsureScratchpad.mockResolvedValueOnce(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+    mockSendPrompt.mockResolvedValue("end_turn");
+    await useChat.getState().sendScratchpadPrompt("hello again");
+
+    expect(mockEnsureScratchpad).toHaveBeenCalledTimes(2);
+    // The prompt is sent to the session that came back from the re-attach, and
+    // the stall flag is cleared by that re-attach.
+    expect(mockSendPrompt).toHaveBeenCalledWith("chat_scratch_1", "hello again");
+    expect(useSessions.getState().stalled["chat_scratch_1"]).toBeUndefined();
+  });
+
+  it("a CACHED-BUT-STALLLED Scratchpad session re-attaches before a config option is applied (Greptile #271)", async () => {
+    // The same gap on the second direct caller: `setScratchpadConfigOption`
+    // also gated on `if (!info)` alone, so a config write against a crashed
+    // Worker targeted the dead Worker too.
+    mockEnsureScratchpad.mockResolvedValue(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+    await useChat.getState().ensureScratchpadSession();
+    expect(mockEnsureScratchpad).toHaveBeenCalledTimes(1);
+
+    useSessions.getState().markStalled("chat_scratch_1", 1000, null);
+
+    mockEnsureScratchpad.mockResolvedValueOnce(makeSessionInfo("chat_scratch_1"));
+    mockLoadHistory.mockResolvedValueOnce(emptyPage("chat_scratch_1"));
+    mockSetConfigOption.mockResolvedValue([]);
+    await useChat.getState().setScratchpadConfigOption("mode", "default");
+
+    expect(mockEnsureScratchpad).toHaveBeenCalledTimes(2);
+    // The write lands on the session that came back from the re-attach.
+    expect(mockSetConfigOption).toHaveBeenCalledWith(
+      "chat_scratch_1",
+      "mode",
+      "default",
+    );
     expect(useSessions.getState().stalled["chat_scratch_1"]).toBeUndefined();
   });
 });

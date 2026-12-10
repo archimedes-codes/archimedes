@@ -940,6 +940,17 @@ export const useChat = create<ChatState>((set, get) => {
       setError(null);
 
       let info = get().scratchpadSession;
+      // A CACHED ID IS NOT A LIVE WORKER, here too — the residual half of
+      // Greptile #271. `ensureScratchpadSession` reads liveness from
+      // `useSessions.stalled`, but this caller consulted the cache only when it
+      // was EMPTY, so a crash that landed `session-stalled` on the cached id
+      // short-circuited past the re-attach and pushed the prompt into the dead
+      // Worker. The SAME predicate as ensure, reading the SAME field: a stalled
+      // id falls through to `chat_ensure_scratchpad_session`, which re-attaches
+      // the SAME stored session and clears the flag on success.
+      if (info && useSessions.getState().stalled[info.sessionId] !== undefined) {
+        info = null;
+      }
       if (!info) {
         info = await get().ensureScratchpadSession();
         if (!info) return;
@@ -969,6 +980,12 @@ export const useChat = create<ChatState>((set, get) => {
 
     setScratchpadConfigOption: async (optionId, value) => {
       let info = get().scratchpadSession;
+      // The same cache-is-not-liveness judgement as `sendScratchpadPrompt`: a
+      // stalled id is not a Worker a config write can reach, so it falls through
+      // to the re-attach instead of trusting the cache.
+      if (info && useSessions.getState().stalled[info.sessionId] !== undefined) {
+        info = null;
+      }
       if (!info) {
         info = await get().ensureScratchpadSession();
         if (!info) return;
