@@ -46,7 +46,18 @@ pub const EVENT_OUTBOX_UPDATED: &str = "mail:outbox-updated";
 pub const EVENT_DRAFT_READY: &str = "mail:draft-ready";
 
 const OAUTH_FLOW_TIMEOUT: Duration = Duration::from_secs(300);
-const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
+/// How long `shutdown()` waits for tracked sync tasks to finish before aborting
+/// the rest. `pub(crate)` because a test must derive its own ceiling from THIS
+/// number rather than hand-copy a second one: the drain assertion used to be
+/// `elapsed < 4 s` against a 2.5 s cap, i.e. a FIXED 1.5 s margin, and a runner
+/// that stalls the drain by more than that read as "shutdown is broken"
+/// (registered in the desktop's `docs/agents/flake-registry.md` against CI run
+/// `47621511422`, macOS, whose sibling `pull_request` run `47621517844` passed
+/// the same leg at the identical commit). Deriving the ceiling makes the margin
+/// scale with the production value instead of drifting away from it — and it is
+/// still an ELAPSED assertion, because "does shutdown actually abort a hung task"
+/// has no other witness.
+pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
 
 type AccountLockMap = std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
 

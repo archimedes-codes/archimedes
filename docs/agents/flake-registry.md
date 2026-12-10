@@ -3,6 +3,64 @@
 Every flake this repo has observed, with the evidence that identifies it and the
 instruction to **re-run before investigating**. None of these is a drive-by fix.
 
+## Status: some of these are FIXED, and reading an entry no longer means re-running
+
+The opening rule below is right for an OPEN entry and wrong for a closed one, so
+each entry now says which it is. **Four entries were closed on 2026-12-10** —
+three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
+engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
+below because its entry is still here, but its test does not run from this
+checkout) — after a claim that they "need an owner" turned out to be a scheduling
+gap rather than a technical wall. **Count them from the `— FIXED` / `— DELETED`
+markers rather than from this sentence**, and note the two pre-existing `**FIXED**`
+entries further down (`WebSearchSection`, `MessageBubble`) are not from this
+pass.
+
+**Check the entry's own status
+before re-running anything** — a fixed flake that reddens again is a NEW incident,
+not the old one, and the fix is in the commit named in the entry.
+
+The three that are fixed and still live HERE (the two engine-side ones are in
+`archimedes-codes/fulcrum`, whose tests do not run from this checkout at all):
+
+- **`update_release_notes::a_slow_response_times_out_to_no_body_within_the_bound`
+  — FIXED, and the fix is an injected bound rather than a wider ceiling.** It ran
+  the 5 s production bound against a 10 s mock and asserted `elapsed < 9 s`, a
+  FIXED 4 s margin. `fetch_release_body` now delegates to
+  `fetch_release_body_with_timeout`, so the test injects **200 ms** and asserts
+  under **2 s** — a 10x margin at 1/25th the runtime — and `REQUEST_TIMEOUT` is
+  pinned at 5 s by an assertion in the same test. **Mutation-verified twice:**
+  deleting `.timeout` fails at 10.01 s; widening the constant to 30 s fails on
+  the pin. Do NOT widen either number again.
+- **`mail::resilience::custom_session_url_persists_across_provider_reconnect_and_shutdown_aborts_hung_tasks`
+  — FIXED, and the ceiling is DERIVED.** Its ceiling was a literal 4 s against a
+  2.5 s cap (a 1.5 s margin). `SHUTDOWN_DRAIN_TIMEOUT` is now `pub(crate)` and
+  the test asserts against `SHUTDOWN_DRAIN_TIMEOUT * 3`, so the margin scales
+  with the production value instead of drifting from it. **A paused clock was
+  tried and REJECTED by measurement** — `#[tokio::test(start_paused = true)]`
+  panics at the connect, because this test does real wiremock HTTP and a fake
+  clock does not advance a socket. Mutation-verified: stretching the drain to 4x
+  the cap fails with `took 10.001s (ceiling 7.5s)`.
+- **`agent::childproc::tests::tool_child_reads_eof_on_closed_stdin` — DELETED, in
+  the engine.** Its own docblock said it "passes with OR without `closed_stdin`"
+  on a host whose cargo stdin is `/dev/null`. Measured: neutering `closed_stdin`
+  left it GREEN while `bash_without_stdin_reaches_eof_instead_of_the_deadline`
+  went RED. So the entry below is now history; the EFFECT is pinned by the
+  re-exec test and the SHAPE by the constructor census.
+
+The one that is fixed but is a PRODUCT bug rather than a test bug:
+
+- **`commands::settings::tests::provider_login_oidc_surfaces_the_manual_url_when_the_callback_fails`
+  — FIXED AT THE CAUSE, and the entry below misfiled it.** It was filed as a
+  flaky test; the race is in `CallbackServer::bind_with` in the engine, which
+  probed a free port, DROPPED the listener, and re-bound the same number. The
+  ephemeral branch now retries on `EADDRINUSE` (bounded, errno-matched, not
+  message-matched). **The test needed four attempts to become non-vacuous** and
+  the reason is worth keeping: dooming a PORT is unreachable because the OS hands
+  out ephemeral ports from a wide non-repeating range (20 consecutive probes
+  returned 20 distinct numbers), so the pin dooms an ATTEMPT INDEX instead.
+  Mutation-verified against the pre-fix shape.
+
 Read this file when a test goes red and the diff does not plausibly reach it. The
 discriminator for most entries is the same: **a failure at a commit whose diff
 cannot reach the failing test is proof of a load flake, and the check is one
@@ -17,6 +75,35 @@ Two rules apply to every entry here:
 - **Match on the test NAME, never the line number.** Every line number these
   entries once recorded has already moved; the quoted assertion is the part that
   survives the object.
+
+- **`src/components/SpacesList.test.tsx`'s
+  `lists the Archived rows in RECENCY order when the store's input order (the Manual order) disagrees`
+  flakes on Windows with a TIMEOUT, and the mechanism is NOT located — re-run, and
+  do not read the entry below as a fix.** Observed 2026-12-10 on CI run
+  `48493728227` (`push`), job `148970716406`, step `pnpm test`:
+  `Error: Test timed out in 20000ms.` The junit artifact for that run reports the
+  test at **22.25 s** while its **74** siblings in the same file ran at a median
+  of **0.041 s** (max 0.430 s), and the SAME run had two other far-above-neighbour
+  tests (`ChatStream` 19.67 s, `App.test` 16.70 s) — a runner-wide slowdown, not
+  one broken test. **Locally the file is 75/75 in ~2.6 s and stayed green across
+  four runs including one under 8-way CPU load**, so it is not reproducible here.
+  **The diff-reachability check the header prescribes is decisive and was run:**
+  `git show --stat --format="" 6119832e` is ONE markdown file, +35/-3, and
+  `git diff --stat 2275ee1f 6119832e` shows that same file is the ONLY difference
+  between it and the commit whose Windows leg was green. `gh run rerun 48493728227
+  --failed` went green on the FIRST attempt (attempt 2, all four jobs, including
+  the `pnpm build` step attempt 1 never reached).
+  **What was RULED OUT by reading, and why that is not a mechanism.** The test body
+  is fully synchronous — no `waitFor`, no timer, no fake clock — so a 20 s timeout
+  is a hang rather than a lost race, and none of the candidates can hang: the sort
+  under test is one bounded `Array.prototype.sort` over two ids, `taskBadgeOf` is a
+  map lookup, `SpacesList` has exactly ONE `useEffect` and it is gated by
+  `hasStagedSessions` (the fixture carries no `stage`, so it stays closed), and no
+  row component writes to a store, so there is no render loop. **The honest
+  statement is therefore "a loaded Windows runner", which is a well-supported
+  signature and NOT a proven cause** — the run's jsdom churn was heavy (314
+  environments, 421 s of tracked time against a 336 s wall clock), and this entry
+  does not guess further. Match on the test NAME; the line number moves.
 
 - **`src/components/MessageBubble.codeblock.test.tsx`'s
   `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) flakes**
