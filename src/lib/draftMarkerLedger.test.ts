@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { imageMarker } from "./chatAttachments";
 import {
   applyMarkerEdits,
+  findSingleBoundedMarker,
   reconcile,
   recordBatch,
   removeMarker,
@@ -434,6 +435,126 @@ describe("reconcile", () => {
     for (const s of reconcile(after, rewritten)) {
       expect(rewritten.slice(s.start, s.end)).toBe(imageMarker(s.n));
     }
+  });
+});
+
+/**
+ * RULE 5, CASE 2's RANGE. A re-anchor returns a POSITION; the SPAN's `end` has to
+ * come from the text that was actually matched, because the three readable
+ * spellings are three different LENGTHS — `[image-1]` is 9 characters, `image-1`
+ * is 7, `[image #1]` is 10 — and a range built from `imageMarker(n).length` is
+ * only ever right for the middle of those.
+ *
+ * WHY THIS IS A DELETION BUG AND NOT A RENUMBER BUG. Both arms of a removal
+ * replace `text[start..end)` and only one of them cares how long the range is:
+ *  - a RENUMBER replaces the range with `imageMarker(n)`, so a range too short
+ *    leaves the tail of the OLD spelling behind and a range too long eats prose
+    — visible either way, but the range is never the whole answer;
+ *  - a DELETION replaces it with `""`, so the range length is the ENTIRE
+ *    replacement. A range one character short leaves one orphan character in the
+ *    draft; one character long eats a character of the user's prose. There is no
+ *    replacement to hide behind.
+ * So the "applyMarkerEdits rewrites the range with `imageMarker(n)`" defence
+ * covers the renumber arm only, and the deletion arm — the one that runs on every
+ * ✕ click — was measuring the wrong length.
+ *
+ * THE THREE SPELLINGS, measured rather than reasoned about. `[image #N]` is 10
+ * characters and `imageMarker(N)` is 9, so a re-anchor onto the v0.19.0 form used
+ * to splice 9 of 10 and leave a bare `]`. The BARE `image-N` form is 7 characters
+ * and `findSingleBoundedMarker` never offers it as a search candidate: a bare
+ * candidate matches inside every `[image-N]` it is looking for (`[image-1]`
+ * CONTAINS `image-1`, preceded by `[` and followed by `]`, both of which pass
+ * `IMAGE_MARKER_RE`'s own boundaries), so adding it would make the bracketed
+ * spelling two hits and drop every re-anchor in this file. That is not a
+ * limitation to work around — it is the module's whole reason for existing. A
+ * marker the WRITER spelled bare is only ever recoverable through case 1, at the
+ * offsets it was recorded with; once those move, D6's "zero hits drops" is the
+ * correct answer and the safe one. What the bare row below therefore pins is that
+ * the drop is honest: no span is re-anchored onto a position whose text is not
+ * that marker, which is what stops a future widening of the candidate list from
+ * shipping the orphan silently.
+ */
+describe("the re-anchor's range comes from the MATCHED TEXT (rule 5, case 2)", () => {
+  /** The v0.19.0 spelling, hand-written exactly as the READ side spells it. */
+  const LEGACY_V0_19_0 = (n: number): string => `[image #${n}]`;
+
+  test("a re-anchor onto the CURRENT spelling covers the whole marker", () => {
+    const draft = "a\n\nb [image-1] c";
+    const span: MarkerSpan = { n: 1, start: 2, end: 11 }; // recorded 2 chars short
+    const out = reconcile([span], draft);
+    expect(out).toEqual([{ n: 1, start: 5, end: 14 }]);
+    expect(draft.slice(out[0]!.start, out[0]!.end)).toBe(imageMarker(1));
+  });
+
+  test("a re-anchor onto the LEGACY `[image #N]` spelling covers all TEN of its characters", () => {
+    const draft = "a\n\nb [image #1] c";
+    const span: MarkerSpan = { n: 1, start: 2, end: 11 };
+    const out = reconcile([span], draft);
+    expect(out).toEqual([{ n: 1, start: 5, end: 15 }]);
+    expect(draft.slice(out[0]!.start, out[0]!.end)).toBe(LEGACY_V0_19_0(1));
+  });
+
+  test("a re-anchor onto the BARE `image-N` spelling is a DROP, never a 9-character range over 7 characters of text", () => {
+    const draft = "a\n\nb image-1 c";
+    // Recorded at the offsets a v0.19.1 batch would have given it, which is how a
+    // bare marker reaches the ledger at all. The draft has moved, so case 1 fails.
+    const span: MarkerSpan = { n: 1, start: 4, end: 11 };
+    expect(findSingleBoundedMarker(draft, 1)).toBeNull();
+    expect(reconcile([span], draft)).toEqual([]);
+    // And no span may be handed back pointing at the bare text under a
+    // current-spelling length — that is the orphan, and the drop is what prevents it.
+  });
+
+  test.each([
+    ["the CURRENT spelling", "[image-1]", 9],
+    ["the LEGACY v0.19.0 spelling", "[image #1]", 10],
+  ] as const)("a re-anchor onto %s, then applyMarkerEdits, leaves no orphan character", (_label, marker, len) => {
+    // THE DELETION CASE, end to end, which is where the length actually lands.
+    // The draft is a v0.19.0-era one the user has since typed into: the markers
+    // moved, so `reconcile` re-anchors, and then the ✕ deletes the doomed span by
+    // its SEAM-EXTENDED range.
+    const draft = `see ${marker} now`;
+    // Recorded against the offsets BEFORE the user typed `see ` (4 chars), which
+    // is the shape a moved ledger takes. The length here is deliberately the
+    // CURRENT spelling's, so the span's own `end - start` cannot supply the right
+    // answer for the 10-character legacy row.
+    const span: MarkerSpan = { n: 1, start: 4, end: 4 + imageMarker(1).length };
+    const reconciled = reconcile([span], draft);
+    expect(reconciled).toHaveLength(1);
+    const doomed = reconciled[0]!;
+    expect(draft.slice(doomed.start, doomed.end)).toBe(marker);
+    expect(doomed.end - doomed.start).toBe(len);
+    const out = applyMarkerEdits(draft, [
+      { ...seamAwareRange(draft, doomed), replacement: "" },
+    ]);
+    expect(out).toBe("see now");
+  });
+
+  test("a re-anchor onto the LEGACY spelling under a RENUMBER also leaves no orphan — and the two arms are not the same claim", () => {
+    // The renumber arm, for contrast: the range is REPLACED by `imageMarker(n)`,
+    // so a 9-character range over a 10-character marker used to leave the `]`
+    // behind. This one was already visible; the deletion arm above was not.
+    const draft = "a\n\nb [image #1] c [image #2] d";
+    const spans: MarkerSpan[] = [
+      { n: 1, start: 2, end: 11 },
+      { n: 2, start: 18, end: 28 },
+    ];
+    const reconciled = reconcile(spans, draft);
+    expect(reconciled).toEqual([
+      { n: 1, start: 5, end: 15 },
+      { n: 2, start: 18, end: 28 },
+    ]);
+    const survivors = removeMarker(reconciled, 1);
+    expect(
+      applyMarkerEdits(
+        draft,
+        survivors.map((s) => ({
+          start: s.start,
+          end: s.end,
+          replacement: imageMarker(s.n),
+        })),
+      ),
+    ).toBe("a\n\nb [image #1] c [image-1] d");
   });
 });
 

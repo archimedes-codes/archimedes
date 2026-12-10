@@ -221,8 +221,20 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
     // covers EVERY readable spelling: a draft that moved onto a legacy form (or
     // vice versa) still resolves, and a span whose number appears twice is
     // ambiguous under any of them.
-    const hit = findSingleBoundedMarker(text, span.n);
-    if (hit !== null) out.push({ ...span, start: hit, end: hit + imageMarker(span.n).length });
+    //
+    // ⚠️ THE RANGE COMES FROM THE MATCHED CANDIDATE, NEVER FROM
+    // `imageMarker(span.n).length`. Those two are the same length only for the
+    // CURRENT spelling; `[image #N]` is one character LONGER than
+    // `imageMarker(N)` for every `N` of one digit, so a re-anchor onto the
+    // v0.19.0 form used to splice nine of its ten characters and leave a bare `]`
+    // in the draft. Whether that shows depends entirely on the arm: a RENUMBER
+    // replaces the range with `imageMarker(n)`, so the shortfall leaves a visible
+    // tail, while a DELETION replaces it with `""` and the range length is the
+    // WHOLE answer — one character short is one orphan character, one character
+    // long is one character of the user's prose eaten. Every ✕ click is a
+    // deletion, so the deletion arm is the one that shipped broken.
+    const hit = findSingleBoundedMarkerSpan(text, span.n);
+    if (hit !== null) out.push({ ...span, start: hit.start, end: hit.end });
   }
   return out;
 }
@@ -232,27 +244,68 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
  * `IMAGE_MARKER_RE`'s boundaries, or `null` when there are zero or two-or-more
  * such positions (D6's "exactly one hit, else drop").
  *
- * EXPORTED, and the ONLY reason is one caller outside this module: the Edit
- * rewind's `restorePersistedImages` re-derives the ledger's spans from the draft
- * text a rewind put there (see `useChatAttachments.ts`). It needs THE SAME
- * discipline `reconcile` applies in its case 2 — left boundary `(^|[^\w-])`,
- * not followed by a digit, both readable spellings as candidates — and a second
- * copy of that walk is a second thing to get wrong, so there is one. Nothing
- * about the rule changed: it is the same function `reconcile` has always called,
- * with the same "exactly one hit re-anchors, zero or two-or-more DROP, never
- * clamp" outcome, now reachable from a caller that has no spans to re-anchor
- * yet. `reconcile`'s own two-branch shape (case 1 trusts the offsets, case 2
- * searches) is untouched — a spanless caller has no offsets, so it uses the
- * search arm and nothing else.
+ * A PROJECTION of `findSingleBoundedMarkerSpan` below, which returns the matched
+ * RANGE. The range is the load-bearing half — see why there — and this export keeps
+ * its signature for the callers that only ever place a marker and throw the length
+ * away. The ambiguity rule lives in the one function; the two exports cannot
+ * disagree about which hit wins because there is only one walk.
+ */
+export function findSingleBoundedMarker(text: string, n: number): number | null {
+  const hit = findSingleBoundedMarkerSpan(text, n);
+  return hit === null ? null : hit.start;
+}
+
+/**
+ * Where a marker of number `n` sits in `text`, AND HOW LONG IT IS — the position
+ * `findSingleBoundedMarker` returns plus the length of the CANDIDATE that matched
+ * there, or `null` when there are zero or two-or-more such positions (D6's
+ * "exactly one hit, else drop").
+ *
+ * THE LENGTH IS THE POINT and not a convenience. The three readable spellings
+ * measure 9, 7 and 10 characters, so a caller handed only a position has to guess
+ * the length back, and guessing it as `imageMarker(n).length` is wrong for every
+ * spelling but the current one — which is how a re-anchor onto the v0.19.0 form
+ * used to leave a bare `]` behind. `reconcile` case 2 takes the RANGE;
+ * `findSingleBoundedMarker` above projects it back to a position for callers that
+ * only place a marker.
+ *
+ * The two shapes exist because their callers need different things: one answers
+ * "may I place a marker here", this answers "what range does the marker I found
+ * occupy". The ambiguity rule is stated ONCE, here, and the position-only export
+ * delegates to it — a second walk would be a second thing to get wrong, which is
+ * the reason this pair shares an implementation rather than each spelling out the
+ * boundaries.
+ *
+ * EXPORTED, and the reason the position-only twin is exported at all is one caller
+ * outside this module: the Edit rewind's `restorePersistedImages` re-derives the
+ * ledger's spans from the draft text a rewind put there (see
+ * `useChatAttachments.ts`). It needs THE SAME discipline `reconcile` applies in its
+ * case 2 — left boundary `(^|[^\w-])`, not followed by a digit, both readable
+ * spellings as candidates — and a second copy of that walk is a second thing to get
+ * wrong, so there is one. Nothing about the rule changed: it is the same function
+ * `reconcile` has always called, with the same "exactly one hit re-anchors, zero or
+ * two-or-more DROP, never clamp" outcome, now reachable from a caller that has no
+ * spans to re-anchor yet. `reconcile`'s own two-branch shape (case 1 trusts the
+ * offsets, case 2 searches) is untouched — a spanless caller has no offsets, so it
+ * uses the search arm and nothing else.
+ *
+ * The boundaries are read out of the ORIGINAL `text` for every candidate, which is
+ * what makes two candidates independent of each other: a candidate's left neighbour
+ * can sit before a previous span's `end` and be consumed by it, and reading the
+ * boundary out of a partially-built result would misjudge it.
  *
  * Both accepted spellings are candidates for every span, so a draft holding
  * `image-3` and `[image #3]` is ambiguous rather than silently resolved to
- * whichever spelling the search happened to try first.
- *
- * The boundaries are read out of the ORIGINAL `text` for every candidate, which
- * is what makes two candidates independent of each other: a candidate's left
- * neighbour can sit before a previous span's `end` and be consumed by it, and
- * reading the boundary out of a partially-built result would misjudge it.
+ * whichever spelling the search happened to try first. READ THAT AGAINST the
+ * bare-spelling row in `draftMarkerLedger.test.ts`'s range suite before widening
+ * this list: the BARE `image-N` form is NOT a candidate and cannot be made one,
+ * because `image-3` is a SUBSTRING of `[image-3]` and its own boundaries pass
+ * inside those brackets (`[` precedes it, `]` follows it), so adding the bare form
+ * turns every bracketed marker into TWO hits and drops every re-anchor in the file.
+ * That substring collision is D2's ambiguity, and it is the reason a marker the
+ * writer spelled bare is recoverable only through case 1, at the offsets it was
+ * recorded with — once those move, "zero hits, drop" is the correct and safe
+ * answer rather than a gap to paper over.
  *
  * ⚠️ `candidates` BELOW IS THE SECOND OF THE TWO HAND-SPELLED READ-SIDE SPELLINGS
  * (the first is case 1's identity test in `reconcile`). `imageMarker(n)` follows
@@ -261,9 +314,12 @@ export function reconcile(spans: readonly MarkerSpan[], text: string): MarkerSpa
  * alone and this list stays correct; retiring a READ spelling means editing this
  * list AND case 1. See the coupling note at `reconcile`.
  */
-export function findSingleBoundedMarker(text: string, n: number): number | null {
+export function findSingleBoundedMarkerSpan(
+  text: string,
+  n: number,
+): { start: number; end: number } | null {
   const candidates = [imageMarker(n), `[image #${n}]`];
-  let found = -1;
+  let found: { start: number; end: number } | null = null;
   for (const marker of candidates) {
     let from = 0;
     for (;;) {
@@ -276,11 +332,11 @@ export function findSingleBoundedMarker(text: string, n: number): number | null 
       // longer number's marker is not this one's.
       const next = text.charAt(at + marker.length);
       if (next >= "0" && next <= "9") continue;
-      if (found >= 0) return null; // two hits: ambiguous, and never clamped
-      found = at;
+      if (found !== null) return null; // two hits: ambiguous, and never clamped
+      found = { start: at, end: at + marker.length };
     }
   }
-  return found < 0 ? null : found;
+  return found;
 }
 
 /**
