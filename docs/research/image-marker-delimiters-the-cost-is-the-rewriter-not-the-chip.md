@@ -1,9 +1,41 @@
 ---
-status: current
-last-verified: 2026-12-09
-verified-by: local code research — 4 dispatched angles, 1,108 user prompts censused in the live SQLite corpus, 2 independent execution probes (one against verbatim copies, one against the real vitest suite: 42/42 + 9/9 + 2/2 pass), 2026-12-09
+status: superseded-in-part
+last-verified: 2026-12-10
+verified-by: >-
+  local code research — 4 dispatched angles, 1,108 user prompts censused in the live
+  SQLite corpus, 2 independent execution probes (one against verbatim copies, one
+  against the real vitest suite: 42/42 + 9/9 + 2/2 pass), 2026-12-09. Recommendation
+  re-checked against the shipped code on 2026-12-10 (PR (#269)) — see the banner below.
 task: tsk_7baf74d3-aeef-4edb-bab9-8858a6928483
 ---
+
+> ## ⚠️ PARTLY SUPERSEDED — read this before acting on the recommendation below
+>
+> This report was written against a tree where the marker is spelled bare `image-N`. **The code that
+> shipped alongside it spells it `[image-N]`** (a bracket pair, no `#`), and it prices that spelling
+> zero times. Its 6 mentions of a bracketed marker are all `[image #N]` — the RETIRED v0.19.0 form,
+> with the hashtag — and it rejects that form on its keystroke cost. `[image-N]` is a different
+> shape: same delimiter, no `#`, and therefore none of the cost that made the report reject brackets.
+> That distinction is the whole reversal, and it is easy to misread the report as having considered
+> and declined it.
+>
+> **Half the recommendation holds. Half is reversed.**
+>
+> - **HELD, and shipped:** the harm is the rewriter, not the chip. `src/lib/draftMarkerLedger.ts`
+>     scopes the rewrite to the spans the app inserted, so prose is no longer deleted or decremented.
+> - **REVERSED:** *"close the delimiter question as accepted."* That recommendation priced only the
+>     two sigils this report examines — trailing `>` and leading `~` — and never priced the bracket
+>     pair the operator proposed. `[image-1]` costs zero Shift presses, collides with neither the
+>     Task-mention grammar (no `#`) nor the picker (no interior space), and gives a human reader the
+>     delimiter the report correctly identified as missing. Do **not** read "accepted" below as the
+>     settled decision; the brackets ship.
+> - **STILL TRUE and still worth knowing:** all three spellings (`[image #N]`, `image-N`,
+>     `[image-N]`) stay READABLE forever. There is no migration machinery in this repo, so a
+>     re-spelling is "add an arm forever", never "replace".
+>
+> What survives unchanged is the measurement, and it is the more valuable half: a bare `image-N` in
+> prose is essentially unobserved, and `markers > attachments` is 0, so the renumber had nothing to
+> bite. That is why the corruption was invisible rather than why it was harmless.
 
 # The delimiter question closes as accepted — but the card priced the chip, and the harm is the rewriter
 
