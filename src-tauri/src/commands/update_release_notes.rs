@@ -82,10 +82,37 @@ async fn fetch_release_body(
     token: Option<&str>,
     current_version: &str,
 ) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .ok()?;
+    fetch_release_body_with_timeout(
+        api_base,
+        owner,
+        repo,
+        target,
+        token,
+        current_version,
+        REQUEST_TIMEOUT,
+    )
+    .await
+}
+
+/// [`fetch_release_body`] with the request bound INJECTED.
+///
+/// The seam exists for ONE test — `a_slow_response_times_out_to_no_body_within_the_bound`
+/// — and it is what lets that test stop measuring wall-clock against a fixed
+/// margin. With the bound injected the test drives a 200 ms bound against a mock
+/// that answers at 10 s and asserts the fetch gave up in well under a second, so
+/// a loaded runner cannot tip it; the 5 s production constant is untouched and
+/// still what every production call site passes.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_release_body_with_timeout(
+    api_base: &str,
+    owner: &str,
+    repo: &str,
+    target: &str,
+    token: Option<&str>,
+    current_version: &str,
+    timeout: Duration,
+) -> Option<String> {
+    let client = reqwest::Client::builder().timeout(timeout).build().ok()?;
     let url = format!("{api_base}/repos/{owner}/{repo}/releases/tags/v{target}");
     let mut request = client
         .get(url)
@@ -309,7 +336,9 @@ mod tests {
     #[tokio::test]
     async fn a_slow_response_times_out_to_no_body_within_the_bound() {
         // The bound is the whole point: a hung API must not hold the update
-        // answer. The mock answers after 10 s; the fetcher gives up at 5 s.
+        // answer. The mock answers after 10 s; the fetcher gives up at the
+        // INJECTED 200 ms bound (see below for why the bound is injected and not
+        // the 5 s production constant).
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path(tag_path("0.9.3")))
@@ -321,15 +350,48 @@ mod tests {
             .mount(&server)
             .await;
 
+        // THE BOUND IS INJECTED, and the reason is a measured flake rather than a
+        // preference. This test used to run the 5 s production bound against a
+        // 10 s mock and assert `elapsed < 9 s` — a FIXED 4 s margin on a wall
+        // clock, so a runner that stalls the request by more than that read as
+        // "the bound is broken". Registered in the desktop's
+        // `docs/agents/flake-registry.md` against CI run `47612966985` (macOS,
+        // `push`), whose sibling `pull_request` run at the identical commit
+        // `47612971548` passed the same leg outright, and which went green on the
+        // first re-run. Note WHICH assertion fired there: the `None` arm below —
+        // the behaviour under test — held; only the elapsed bound tripped.
+        //
+        // The production constant is unchanged and is still what every production
+        // call site passes; only this test injects, so a 200 ms bound against a
+        // 10 s mock gives a 9.8 s margin instead of a 4 s one, at ~1/25th the
+        // runtime. Widening the 9 s ceiling instead would have deleted the only
+        // thing this test asserts.
+        const INJECTED_BOUND: Duration = Duration::from_millis(200);
         let started = std::time::Instant::now();
-        let got = fetch_from(&server, "0.9.3").await;
+        let got = fetch_release_body_with_timeout(
+            &server.uri(),
+            OWNER,
+            REPO,
+            "0.9.3",
+            None,
+            "0.9.2",
+            INJECTED_BOUND,
+        )
+        .await;
         let elapsed = started.elapsed();
 
         assert_eq!(got, None, "a response past the bound must not be used");
+        // Well inside the injected bound: a hung fetch that DID honour the bound
+        // gives up at ~200 ms, so anything under 2 s is a pass with a 10x margin.
+        // The old shape needed 9 s of headroom because the bound was 5 s.
         assert!(
-            elapsed < Duration::from_secs(9),
-            "the fetch must give up near the 5 s bound, took {elapsed:?}"
+            elapsed < Duration::from_secs(2),
+            "the fetch must give up near the injected bound, took {elapsed:?}"
         );
+        // And the production bound is still the production one — pinning the
+        // constant so an edit that widens it for speed reddens here rather than
+        // silently changing shipped behaviour.
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(5));
     }
 
     #[tokio::test]

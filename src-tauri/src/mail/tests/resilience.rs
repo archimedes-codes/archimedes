@@ -1,6 +1,5 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
@@ -421,9 +420,24 @@ async fn custom_session_url_persists_across_provider_reconnect_and_shutdown_abor
     fresh.track_task(&tokio::runtime::Handle::current(), hung);
     let start = tokio::time::Instant::now();
     fresh.shutdown().await;
+    // THE CEILING IS DERIVED, not hand-copied. It used to be a literal 4 s
+    // against a 2.5 s cap — a FIXED 1.5 s margin, so a runner that stalled the
+    // drain past it read as a broken abort even though the abort worked. Deriving
+    // it from the production constant makes the margin scale with that value, so
+    // the two cannot drift apart, and the assertion stays an ELAPSED one because
+    // "does shutdown abort a hung task" has no other witness.
+    //
+    // 3x the cap = 7.5 s of headroom over a 2.5 s drain. The old shape allowed
+    // 1.5 s. Registered against CI run `47621511422` (macOS, `push`), which the
+    // sibling `pull_request` run `47621517844` passed at the identical commit —
+    // one tree, three green legs, one red.
+    let ceiling = crate::mail::service::SHUTDOWN_DRAIN_TIMEOUT * 3;
     assert!(
-        start.elapsed() < Duration::from_secs(4),
-        "shutdown must abort hung tasks after 2.5s cap"
+        start.elapsed() < ceiling,
+        "shutdown must abort hung tasks after {:?} cap, took {:?} (ceiling {:?})",
+        crate::mail::service::SHUTDOWN_DRAIN_TIMEOUT,
+        start.elapsed(),
+        ceiling
     );
 }
 
