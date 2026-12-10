@@ -338,6 +338,100 @@ async fn push_config_update_routes_chat_policy_to_chat_and_global_policy_to_codi
     let _ = env.manager.close_session(&coding_info.session_id).await;
 }
 
+/// THE SECURITY HOLE (Greptile #271): the Chat Scratchpad carries a
+/// `scratchpad_sessions` marker, NOT a `chat_sessions` one, so a push that
+/// routed by `chat_sessions` alone read the Scratchpad as an ordinary coding
+/// session and REPLACED its narrowed Chat policy with the GLOBAL `file_policy`
+/// — under the default global policy that REMOVES Chat's restricted file reads.
+/// The Scratchpad must keep `settings.chat`'s scoped policy across a Settings
+/// save, exactly like a listed Chat session.
+#[tokio::test]
+async fn push_config_update_routes_chat_scratchpad_to_the_scoped_chat_policy() {
+    let env = setup_env();
+    let initial = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &initial).unwrap();
+
+    let scratch_info = env
+        .manager
+        .start_chat_scratchpad_session(&env.sink)
+        .await
+        .expect("chat scratchpad started");
+    // The premise of the pin: the Scratchpad has NO `chat_sessions` row — its
+    // tenant evidence is the `scratchpad_sessions` marker alone, which is
+    // exactly why a `chat_sessions`-only lookup misroutes it.
+    assert!(
+        !env.manager
+            .driver
+            .db
+            .clone()
+            .expect("the fixture attached its db")
+            .chat_session_ids()
+            .expect("chat ids")
+            .contains(&scratch_info.session_id),
+        "premise: the Chat Scratchpad carries no `chat_sessions` marker"
+    );
+    let coding_info = env
+        .manager
+        .start_session(
+            ScratchDir::in_env_temp("chat-settings-", "space")
+                .path()
+                .to_path_buf(),
+            &env.sink,
+        )
+        .await
+        .expect("coding started");
+
+    let next = Settings {
+        file_policy: FilePolicy {
+            reads: AccessPolicy::Allow,
+            writes: AccessPolicy::Allow,
+            shell: AccessPolicy::Allow,
+            rules: Vec::new(),
+        },
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    let delivered = env.manager.push_config_update(&next).await;
+    assert_eq!(delivered, 2);
+
+    let pad_env = env
+        .wm
+        .test_env_for(&scratch_info.session_id)
+        .expect("scratchpad worker env");
+    assert_eq!(
+        pad_env.file_policy.reads,
+        AccessPolicy::Ask,
+        "the Chat Scratchpad must keep the SCOPED Chat policy — the global one \
+         would widen its reads (Greptile #271)"
+    );
+    assert_eq!(pad_env.file_policy.writes, AccessPolicy::Sandboxed);
+    assert_eq!(pad_env.file_policy.shell, AccessPolicy::Ask);
+
+    // The coding session in the SAME push still gets the global policy — the
+    // union must not leak the Chat policy into the coding tenant.
+    let coding_env = env.wm.test_env_for(&coding_info.session_id).unwrap();
+    assert_eq!(coding_env.file_policy.reads, AccessPolicy::Allow);
+
+    let _ = env.manager.close_session(&scratch_info.session_id).await;
+    let _ = env.manager.close_session(&coding_info.session_id).await;
+}
+
 #[tokio::test]
 async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled() {
     // The Worker's tool set is fixed at START (`send_config_update` has no
@@ -600,4 +694,220 @@ async fn chat_with_subagents_only_preserves_writes_and_shell_file_policy() {
     assert_eq!(pushed_env.file_policy.shell, AccessPolicy::Ask);
 
     let _ = env.manager.close_session(&chat_info.session_id).await;
+}
+
+/// THE SCOPE OF THE MARKER UNION (Greptile #271, the second half of D2).
+///
+/// Round 1 widened the push's tenant set to `chat_sessions` UNION
+/// `scratchpad_sessions`, and that UNION WAS UNFILTERED — so a Space
+/// Scratchpad's marker joined it too. A Space Scratchpad starts on the GLOBAL
+/// policy BY DESIGN (`start_scratchpad_session` builds its overrides with
+/// `..SessionStartOverrides::default_main()` and sets no `file_policy`), while a
+/// Chat Scratchpad claims with the Chat workspace and is started with
+/// `settings.chat`'s scoped policy. Routing the Space one through the Chat branch
+/// therefore OVERRIDES that design choice in whichever direction
+/// `settings.chat` differs from `settings.file_policy`: TIGHTENING it when Chat is
+/// the narrower of the two, or WIDENING it past plain coding when Chat is the
+/// broader. Both halves of that are asserted below, and the direction is the
+/// reviewer's point rather than decoration — a filter that merely happened to
+/// exclude it here would hide a real leak the moment the two policies swapped.
+///
+/// The premise half of this test is the same shape as the previous one: the
+/// Scratchpad must carry a `scratchpad_sessions` marker and NO `chat_sessions`
+/// row, because that is the whole reason an unfiltered marker union reaches it at
+/// all.
+#[tokio::test]
+async fn push_config_update_leaves_a_space_scratchpad_on_the_global_policy() {
+    let env = setup_env();
+    let initial = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &initial).unwrap();
+    let db = env
+        .manager
+        .driver
+        .db
+        .clone()
+        .expect("the fixture attached its db");
+
+    let scratch_info = env
+        .manager
+        .start_chat_scratchpad_session(&env.sink)
+        .await
+        .expect("chat scratchpad started");
+    let space_dir = ScratchDir::in_env_temp("chat-settings-", "space");
+    let space_info = env
+        .manager
+        .start_scratchpad_session(space_dir.path().to_path_buf(), &env.sink)
+        .await
+        .expect("space scratchpad started");
+
+    // THE PREMISE, and it is three facts, not one. (1) The Space Scratchpad's
+    // marker IS in the UNFILTERED table — the read an unfiltered union extends
+    // from. Without this the test could pass on a fixture that never seeded a
+    // Space Scratchpad at all.
+    assert!(
+        db.scratchpad_session_ids()
+            .expect("the unfiltered marker read")
+            .contains(&space_info.session_id),
+        "premise: the Space Scratchpad carries a `scratchpad_sessions` marker, which is \
+         exactly what an UNFILTERED union lets it through"
+    );
+    // (2) …and it carries NO `chat_sessions` row, so the unfiltered union is the
+    //     only thing that can reach it.
+    assert!(
+        !db.chat_session_ids()
+            .expect("the chat marker read")
+            .contains(&space_info.session_id),
+        "premise: the Space Scratchpad has no `chat_sessions` marker of its own"
+    );
+    // (3) …and the Chat Scratchpad's marker is there too, in the SAME table. The
+    //     distinction the fix must draw is per-MARKER, not per-table, so both
+    //     markers being present is what makes the assertions below the whole test.
+    assert!(
+        db.scratchpad_session_ids()
+            .expect("the unfiltered marker read")
+            .contains(&scratch_info.session_id),
+        "premise: the Chat Scratchpad's marker rides the SAME table"
+    );
+
+    // THE PUSH SETTINGS, deliberately pointing the two policies in OPPOSITE
+    // directions: `settings.chat` is NARROWER than the global one on every axis,
+    // so the wrong branch TIGHTENS the Space Scratchpad and the assertion below
+    // can only fail on a misrouting.
+    let next = Settings {
+        file_policy: FilePolicy {
+            reads: AccessPolicy::Allow,
+            writes: AccessPolicy::Allow,
+            shell: AccessPolicy::Allow,
+            rules: Vec::new(),
+        },
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    assert_eq!(
+        env.manager.push_config_update(&next).await,
+        2,
+        "both Scratchpad Workers must still receive the frame"
+    );
+
+    let space_env = env
+        .wm
+        .test_env_for(&space_info.session_id)
+        .expect("the Space Scratchpad's Worker env");
+    assert_eq!(
+        space_env.file_policy.reads,
+        AccessPolicy::Allow,
+        "A SPACE Scratchpad runs the GLOBAL file policy by design, so a Settings save must \
+         leave it there — routing it through the Chat branch TIGHTENED its reads to Ask \
+         (Greptile #271)"
+    );
+    assert_eq!(
+        space_env.file_policy.writes,
+        AccessPolicy::Allow,
+        "and its writes stay the global ones rather than Chat's `Sandboxed`"
+    );
+    assert_eq!(
+        space_env.file_policy.shell,
+        AccessPolicy::Allow,
+        "and its shell stays the global one rather than Chat's `Ask`"
+    );
+
+    // THE OTHER DIRECTION, driven straight through the seam the misrouting lives
+    // in, because a Worker already started cannot be re-tightened by a later push
+    // (its tool set is fixed at start — the same fact
+    // `push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled`
+    // records). With the CHAT policy the BROADER one, an unfiltered union WIDENS a
+    // Space Scratchpad past plain coding instead of narrowing it — the second half
+    // of the reviewer's point, which the fixture above cannot show.
+    let wider = Settings {
+        file_policy: FilePolicy {
+            reads: AccessPolicy::Sandboxed,
+            writes: AccessPolicy::Sandboxed,
+            shell: AccessPolicy::Ask,
+            rules: Vec::new(),
+        },
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Allow,
+                writes: AccessPolicy::Allow,
+                shell: AccessPolicy::Allow,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    let space_id = space_info.session_id.clone();
+    let chat_pad_id = scratch_info.session_id.clone();
+    // THE KEY MISMATCH GUARD, first: the scoped read must be able to see the Chat
+    // Scratchpad's marker at all. A derivation that silently missed the key would
+    // EMPTY the set, which fails the Chat branch below — and that failure is
+    // indistinguishable from "no Scratchpads exist" unless this line separates
+    // them. ONE READ OF THE SET, so all three assertions read the same snapshot.
+    let pushed = env
+        .manager
+        .live_chat_session_ids()
+        .await
+        .expect("the pushed set reads");
+    assert!(
+        pushed.contains(&chat_pad_id),
+        "premise: the Chat Scratchpad's marker IS in the pushed set — a workspace-key \
+         derivation that silently missed it would empty the set and regress D2"
+    );
+    assert!(
+        !pushed.contains(&space_id),
+        "and the Space Scratchpad is NOT in it — the two markers are in the SAME table, \
+         so the distinction is per-MARKER and not per-table: {pushed:?}"
+    );
+    // THE KEY-AGREEMENT PIN, and it is the one assertion here that crosses the two
+    // units the scoping split apart: `Db::chat_session_ids_with_scratchpads_for`
+    // (`storage/db/`) spells the workspace dir name itself, because `agent`'s
+    // `mod session;` is private and it cannot import `chat_workspace`'s constant. If
+    // those two spellings ever diverge the set goes EMPTY — and an empty set routes
+    // NOBODY to the Chat branch, so every assertion above would still pass while the
+    // D2 fix was gone. This is what notices, through the REAL start path.
+    let derived = db
+        .chat_session_ids_with_scratchpads_for(env._app_data.path())
+        .expect("the derived-key read");
+    assert!(
+        derived.contains(&chat_pad_id) && !derived.contains(&space_id),
+        "the storage-side key derivation lands the SAME two markers the start path \
+         claimed — a divergence between the two units' spellings of the workspace dir \
+         name empties the pushed set: {derived:?}"
+    );
+    assert_eq!(
+        env.manager
+            .file_policy_for_push(&space_id, &pushed, &wider)
+            .reads,
+        AccessPolicy::Sandboxed,
+        "the Space Scratchpad keeps the GLOBAL policy on the other side of the same seam, \
+         so an over-broad `settings.chat` cannot WIDEN it past plain coding"
+    );
+    assert_eq!(
+        env.manager
+            .file_policy_for_push(&chat_pad_id, &pushed, &wider)
+            .reads,
+        AccessPolicy::Allow,
+        "and the Chat Scratchpad still takes the SCOPED branch — narrowing the filter must \
+         not empty it"
+    );
+
+    let _ = env.manager.close_session(&space_info.session_id).await;
+    let _ = env.manager.close_session(&scratch_info.session_id).await;
 }

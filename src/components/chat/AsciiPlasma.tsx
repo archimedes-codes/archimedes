@@ -1,6 +1,11 @@
-import { useEffect, useRef, type ReactElement } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactElement } from "react";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
+import { plasmaStopsFor, type PlasmaStops } from "../../lib/palettes";
+import { resolveMode, subscribeOsAppearance, type PaletteMode } from "../../lib/theme";
+import { useSettings } from "../../store/settings";
 import { cn } from "../lib/utils";
+
+const noSubscription = () => () => {};
 
 const FRAME_INTERVAL_MS = 1000 / 24;
 const STATIC_TIME_SEC = 4.2;
@@ -27,6 +32,42 @@ const BAYER_4X4 = [
   [15 / 16, 7 / 16, 13 / 16, 5 / 16],
 ];
 
+type Rgb = readonly [number, number, number];
+
+function parseHexRgb(hex: string): Rgb {
+  const clean = hex.startsWith("#") ? hex.slice(1) : hex;
+  const n = Number.parseInt(clean, 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+/**
+ * Interpolate a quantized plasma bucket's RGBA fill across the active theme's
+ * three `[valley, mid, peak]` RGB stops, gently shifted by `colorShift` so the
+ * aurora breathes over time without drifting off-palette.
+ *
+ * Light surfaces use higher opacity (0.10–0.38 vs 0.05–0.25 in dark mode) so
+ * thin antialiased braille dots match dark mode's ambient presence.
+ */
+export function plasmaBucketStyle(
+  stops: readonly [Rgb, Rgb, Rgb],
+  norm: number,
+  colorShift: number,
+  mode: PaletteMode,
+): string {
+  const u = Math.max(0, Math.min(1, norm + colorShift));
+  const [a, b, f] =
+    u <= 0.5 ? [stops[0], stops[1], u * 2] : [stops[1], stops[2], (u - 0.5) * 2];
+  const r = Math.round(a[0] + (b[0] - a[0]) * f);
+  const g = Math.round(a[1] + (b[1] - a[1]) * f);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * f);
+  const alpha = mode === "light" ? 0.1 + norm * 0.28 : 0.05 + norm * 0.2;
+  return `rgba(${r}, ${g}, ${bl}, ${alpha.toFixed(2)})`;
+}
+
+function parseStops(stops: PlasmaStops): readonly [Rgb, Rgb, Rgb] {
+  return [parseHexRgb(stops[0]), parseHexRgb(stops[1]), parseHexRgb(stops[2])];
+}
+
 export interface AsciiPlasmaProps {
   /** `AppSettings.emptyStateAnimation`: `"off" | "static" | "animated" | null`. */
   setting?: string | null;
@@ -51,6 +92,12 @@ export default function AsciiPlasma({
   offText = "Send a prompt to start",
 }: AsciiPlasmaProps): ReactElement | null {
   const reducedMotion = usePrefersReducedMotion();
+  const theme = useSettings((s) => s.settings?.theme ?? "dark");
+  const palette = useSettings((s) => s.settings?.palette ?? "default");
+  const mode = useSyncExternalStore(
+    theme === "system" ? subscribeOsAppearance : noSubscription,
+    () => resolveMode(theme, palette),
+  );
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const elapsedRef = useRef<number>(STATIC_TIME_SEC);
@@ -77,6 +124,7 @@ export default function AsciiPlasma({
     const bucketGlyphs: string[][] = Array.from({ length: COLOR_BUCKETS }, () => []);
     const bucketXs: number[][] = Array.from({ length: COLOR_BUCKETS }, () => []);
     const bucketYs: number[][] = Array.from({ length: COLOR_BUCKETS }, () => []);
+    const stops = parseStops(plasmaStopsFor(palette, mode));
 
     const syncSize = () => {
       const rect = wrapper.getBoundingClientRect();
@@ -107,7 +155,7 @@ export default function AsciiPlasma({
       ctx.font = cachedFont;
       ctx.textBaseline = "top";
 
-      const hueDrift = Math.sin(t * 0.25) * 28;
+      const colorShift = Math.sin(t * 0.25) * 0.14;
       const cxOffset = 0.45 * Math.sin(t * 0.45);
       const cyOffset = 0.45 * Math.cos(t * 0.35);
 
@@ -166,10 +214,7 @@ export default function AsciiPlasma({
         const glyphs = bucketGlyphs[b];
         if (glyphs.length === 0) continue;
         const norm = (b + 0.5) / COLOR_BUCKETS;
-        const hue = (250 + norm * 145 + hueDrift) % 360;
-        const light = 54 + norm * 24;
-        const alpha = 0.04 + norm * 0.16;
-        ctx.fillStyle = `hsla(${hue.toFixed(0)}, 82%, ${light.toFixed(0)}%, ${alpha.toFixed(2)})`;
+        ctx.fillStyle = plasmaBucketStyle(stops, norm, colorShift, mode);
         const xs = bucketXs[b];
         const ys = bucketYs[b];
         for (let i = 0; i < glyphs.length; i++) {
@@ -273,7 +318,7 @@ export default function AsciiPlasma({
       intersectionObserver?.disconnect();
       resizeObserver?.disconnect();
     };
-  }, [isOff, isStatic, size]);
+  }, [isOff, isStatic, mode, palette, size]);
 
   if (isOff) {
     if (!offText) return null;

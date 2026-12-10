@@ -280,6 +280,15 @@ pub fn install_gtk_bridge(app: &tauri::App) {
     use tauri::{Emitter, Manager};
     use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
 
+    if let Some(name) = app
+        .config()
+        .product_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        gtk::glib::set_application_name(name);
+    }
+
     let Some(main_win) = app.get_webview_window("main") else {
         eprintln!("window_state: main window not found");
         return;

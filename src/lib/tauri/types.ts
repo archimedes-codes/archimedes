@@ -696,12 +696,14 @@ export interface TaskAssistantSessionRecord {
  *
  *  Rust twin: `pub struct ChatSessionRecord` (`storage/db/chat_sessions.rs`),
  *  `#[serde(rename_all = "camelCase")]`, declaration order `session_id`, `created_at`,
- *  `title` — mirrored here in the same order. `title` is nullable because the read
- *  LEFT JOINs `sessions` (the marker is the durable fact, the title the decoration). */
+ *  `title`, `archived` — mirrored here in the same order. `title` is nullable because
+ *  the read LEFT JOINs `sessions` (the marker is the durable fact, the title the
+ *  decoration). */
 export interface ChatSessionRecord {
   sessionId: string;
   createdAt: number;
   title: string | null;
+  archived: boolean;
 }
 
 

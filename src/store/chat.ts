@@ -4,11 +4,17 @@ import { describeIpcError } from "../lib/ipcError";
 import type { Message } from "../lib/sessionTypes";
 import {
   cancelSession,
+  chatEnsureScratchpadSession,
   chatListSessions,
+  chatPromoteScratchpadSession,
   chatResumeSession,
   chatStartSession,
+  closeSession,
+  deleteSession as deleteSessionCommand,
   loadHistory,
+  scratchpadClearSession,
   sendPrompt,
+  setSessionArchived,
   setSessionConfigOption,
   type ChatSessionRecord,
   type SessionConfigOption,
@@ -100,12 +106,27 @@ export interface ChatState {
   sessions: ChatSessionRecord[];
   resumedHistory: Record<string, Message[]>;
   activeConfigOptions: SessionConfigOption[] | null;
+  /** Whether Chat Mode is currently showing its Scratchpad view instead of a listed chat. */
+  scratchpadOpen: boolean;
+  /** Active Chat Scratchpad session (persistent across restarts, hidden from Chats list). */
+  scratchpadSession: SessionInfo | null;
+  scratchpadConfigOptions: SessionConfigOption[] | null;
+  scratchpadLoadingHistory: boolean;
+  scratchpadPromoting: boolean;
+  scratchpadClearing: boolean;
   loading: boolean;
   error: string | null;
 
   loadSessions: () => Promise<void>;
   startSession: () => Promise<string | null>;
   resumeSession: (sessionId: string) => Promise<void>;
+  setScratchpadOpen: (open: boolean) => void;
+  ensureScratchpadSession: () => Promise<SessionInfo | null>;
+  sendScratchpadPrompt: (text: string, images?: ImageRef[]) => Promise<void>;
+  setScratchpadConfigOption: (optionId: string, value: string) => Promise<void>;
+  cancelScratchpadTurn: () => Promise<void>;
+  clearScratchpad: () => Promise<void>;
+  promoteScratchpad: () => Promise<string | null>;
   /** Step the surface back to its no-session state — this is what "New chat" does.
    *
    *  BUMPING `resumeToken` IS THE POINT of this verb, and it is why the field
@@ -131,6 +152,14 @@ export interface ChatState {
    *  store rather than the caller, so a component cannot cancel a session the
    *  tenant does not own. */
   cancelTurn: () => Promise<void>;
+  /** Stop a Chat session: cancel an active turn, or close an idle live Worker. */
+  stopSession: (sessionId: string) => Promise<void>;
+  /** Archive a Chat session (reversible) and close its live Worker if running. */
+  archiveSession: (sessionId: string) => Promise<void>;
+  /** Restore an archived Chat session to the main Chats list. */
+  unarchiveSession: (sessionId: string) => Promise<void>;
+  /** Permanently delete a Chat session and its transcript. */
+  deleteSession: (sessionId: string) => Promise<void>;
   clearError: () => void;
 }
 
@@ -217,6 +246,7 @@ export const useChat = create<ChatState>((set, get) => {
    *  that guesses a dead chat is the defect this set exists to remove. */
   const failedResumeIds = new Set<string>();
   const configOptionsBySession = new Map<string, SessionConfigOption[]>();
+  let scratchpadEnsureInFlight: Promise<SessionInfo | null> | null = null;
 
   /** Take the tenant-wide loading lock for one resume and return its release.
    *
@@ -293,6 +323,12 @@ export const useChat = create<ChatState>((set, get) => {
     sessions: [],
     resumedHistory: {},
     activeConfigOptions: null,
+    scratchpadOpen: false,
+    scratchpadSession: null,
+    scratchpadConfigOptions: null,
+    scratchpadLoadingHistory: false,
+    scratchpadPromoting: false,
+    scratchpadClearing: false,
     loading: false,
     error: null,
 
@@ -361,28 +397,9 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     resumeSession: async (sessionId) => {
-      // REFUSE to attach a Worker onto a chat that already has one. Two states
-      // answer that, and BOTH are needed:
-      //
-      //  • the id is the SELECTED one (`activeSessionId`) — the case the original
-      //    guard caught: re-clicking the rail's active row;
-      //  • the id is ATTACHED but not selected (`attachedSessionIds`) — the
-      //    A → B → A walk. Leaving a chat does not close its Worker, so the
-      //    active-id check alone lets a second `chat_resume_session` through for
-      //    a chat that is still live behind the rail.
-      //
-      // The engine's `attach` has no already-attached check — it spawns,
-      // `send_start`s and `insert`s over the map entry — so a second resume of
-      // the same id puts a SECOND Worker on it and drops the first `WorkerHandle`
-      // without `send_close`; when that orphan's stdin closes its exit is read as
-      // a crash and fires `session-stalled` on the very session the person is
-      // looking at. The coding surface is protected here by "is this id already
-      // open?", which tests membership in `useSessions`' three lists — and a Chat
-      // session is in NONE of them by design (ADR 0135 D5), so that guard cannot
-      // answer for Chat. `ChatSidebar` deliberately has no `active ===` guard of
-      // its own (its `aria-pressed` is cosmetic), so the store is the only place
-      // that can refuse. A chat that was NEVER attached still resumes: walking
-      // the rail is the only way to reach an older Chat transcript.
+      if (get().scratchpadOpen) {
+        set({ scratchpadOpen: false });
+      }
       if (get().activeSessionId === sessionId) return;
       // THE TOKEN, taken before anything is awaited. Every write of
       // `activeSessionId` below happens at a call's START, so the newest click
@@ -709,13 +726,349 @@ export const useChat = create<ChatState>((set, get) => {
       }
     },
 
+    stopSession: async (sessionId) => {
+      if (useSessions.getState().inTurn[sessionId]) {
+        await cancelSession(sessionId);
+        return;
+      }
+      await closeSession(sessionId);
+      set((state) => {
+        const nextAttached = state.attachedSessionIds.filter(
+          (id) => id !== sessionId,
+        );
+        if (state.activeSessionId === sessionId) {
+          resumeToken += 1;
+          return {
+            attachedSessionIds: nextAttached,
+            activeSessionId: null,
+            activeConfigOptions: null,
+          };
+        }
+        return { attachedSessionIds: nextAttached };
+      });
+      if (useSessions.getState().stalled[sessionId] !== undefined) {
+        useSessions.getState().clearStalled(sessionId);
+      }
+    },
+
+    archiveSession: async (sessionId) => {
+      const before = get();
+      const entry = before.sessions.find((s) => s.sessionId === sessionId);
+      if (!entry || entry.archived) return;
+      const wasAttached = before.attachedSessionIds.includes(sessionId);
+      await setSessionArchived(sessionId, true);
+      set((state) => {
+        const sessions = state.sessions.map((s) =>
+          s.sessionId === sessionId ? { ...s, archived: true } : s,
+        );
+        const attachedSessionIds = state.attachedSessionIds.filter(
+          (id) => id !== sessionId,
+        );
+        if (state.activeSessionId === sessionId) {
+          resumeToken += 1;
+          return {
+            sessions,
+            attachedSessionIds,
+            activeSessionId: null,
+            activeConfigOptions: null,
+          };
+        }
+        return { sessions, attachedSessionIds };
+      });
+      if (wasAttached) {
+        await closeSession(sessionId).catch((err) => {
+          console.error(
+            `failed to close the archived chat session ${sessionId}:`,
+            err,
+          );
+        });
+      }
+    },
+
+    unarchiveSession: async (sessionId) => {
+      const entry = get().sessions.find((s) => s.sessionId === sessionId);
+      if (!entry || !entry.archived) return;
+      await setSessionArchived(sessionId, false);
+      set((state) => ({
+        sessions: state.sessions.map((s) =>
+          s.sessionId === sessionId ? { ...s, archived: false } : s,
+        ),
+      }));
+    },
+
+    deleteSession: async (sessionId) => {
+      const wasAttached = get().attachedSessionIds.includes(sessionId);
+      if (wasAttached) {
+        await closeSession(sessionId).catch((err) => {
+          console.error(
+            `failed to close chat session ${sessionId} before delete:`,
+            err,
+          );
+        });
+      }
+      await deleteSessionCommand(sessionId);
+      useInteractive.getState().applyTodoClear(sessionId);
+      configOptionsBySession.delete(sessionId);
+      failedResumeIds.delete(sessionId);
+      set((state) => {
+        const { [sessionId]: _removed, ...restHistory } = state.resumedHistory;
+        const sessions = state.sessions.filter(
+          (s) => s.sessionId !== sessionId,
+        );
+        const attachedSessionIds = state.attachedSessionIds.filter(
+          (id) => id !== sessionId,
+        );
+        if (state.activeSessionId === sessionId) {
+          resumeToken += 1;
+          return {
+            sessions,
+            attachedSessionIds,
+            resumedHistory: restHistory,
+            activeSessionId: null,
+            activeConfigOptions: null,
+          };
+        }
+        return {
+          sessions,
+          attachedSessionIds,
+          resumedHistory: restHistory,
+        };
+      });
+    },
+
+    setScratchpadOpen: (open) => {
+      set({ scratchpadOpen: open });
+    },
+
+    ensureScratchpadSession: async () => {
+      const existing = get().scratchpadSession;
+      // THE CACHE IS A CACHE, NOT A LIVENESS PROOF (Greptile #271). Nothing
+      // clears `scratchpadSession` on a Worker crash — the close and crash
+      // events never touched it — so treating it as "the Worker is alive" made
+      // a crash unrecoverable: reopening the Scratchpad only calls ensure when
+      // the field is EMPTY, and a direct send (Resend) kept targeting the dead
+      // Worker. Liveness is read the way the Chat rail's resume reads it:
+      // `useSessions.stalled`, the map `App`'s `session-stalled` listener fills
+      // BY ID. A stalled id falls through to the backend call below, which
+      // re-attaches the SAME stored session (`chat_ensure_scratchpad_session`
+      // finds the `scratchpad_sessions` marker that outlives the crash).
+      //
+      // THE CONSERVATIVE HALF OF THE JUDGEMENT, stated plainly: only the CRASH
+      // case re-attaches the same saved session here. A CLOSED scratchpad is a
+      // deliberate act, and reviving a closed session on every reopen would be
+      // the less conservative reading of the same field — a close is not a
+      // crash, and this verb deliberately does not second-guess one.
+      if (
+        existing &&
+        useSessions.getState().stalled[existing.sessionId] === undefined
+      ) {
+        return existing;
+      }
+      if (scratchpadEnsureInFlight) return scratchpadEnsureInFlight;
+
+      const task = (async (): Promise<SessionInfo | null> => {
+        setError(null);
+        set({ scratchpadLoadingHistory: true });
+        try {
+          const info = await chatEnsureScratchpadSession();
+          rememberWorkspace(info.cwd);
+          if (info.configOptions) {
+            configOptionsBySession.set(info.sessionId, info.configOptions);
+            useSessions.getState().applyConfigOptions(info.sessionId, info.configOptions);
+          }
+          if (info.contextUsage) {
+            useSessions.setState((st) => ({
+              contextUsage: {
+                ...st.contextUsage,
+                [info.sessionId]: info.contextUsage,
+              },
+            }));
+          }
+          if (info.costUsd != null) {
+            useInteractive.getState().seedCostFromRow(info.sessionId, info.costUsd);
+          }
+          set({
+            scratchpadSession: info,
+            scratchpadConfigOptions: info.configOptions ?? null,
+          });
+          // THE RE-ATTACH PROVES LIFE. A cached id that arrived here after the
+          // Worker had crashed (the `stalled` arm above) is alive again the
+          // moment the backend re-attached it, so the flag is cleared exactly
+          // like the Chat rail's resume clears it — otherwise every later
+          // ensure would re-attach a session that is now healthy.
+          if (useSessions.getState().stalled[info.sessionId] !== undefined) {
+            useSessions.getState().clearStalled(info.sessionId);
+          }
+          const page = await loadHistory(info.sessionId);
+          if (
+            Array.isArray(page.todos) &&
+            page.todos.length > 0 &&
+            !(info.sessionId in useInteractive.getState().todos)
+          ) {
+            useInteractive
+              .getState()
+              .applyTodoUpdate(info.sessionId, { todos: page.todos as ChecklistItem[] });
+          }
+          const hydrated = page.rows.flatMap((row) => rowToMessages(row));
+          set((state) => ({
+            resumedHistory: {
+              ...state.resumedHistory,
+              [info.sessionId]: hydrated,
+            },
+          }));
+          return info;
+        } catch (err) {
+          setError(describeIpcError(err));
+          return null;
+        } finally {
+          set({ scratchpadLoadingHistory: false });
+        }
+      })();
+
+      scratchpadEnsureInFlight = task;
+      try {
+        return await task;
+      } finally {
+        if (scratchpadEnsureInFlight === task) scratchpadEnsureInFlight = null;
+      }
+    },
+
+    sendScratchpadPrompt: async (text, images) => {
+      const trimmed = text.trim();
+      const hasImages = Boolean(images && images.length > 0);
+      if (!trimmed && !hasImages) return;
+      setError(null);
+
+      let info = get().scratchpadSession;
+      // A CACHED ID IS NOT A LIVE WORKER, here too — the residual half of
+      // Greptile #271. `ensureScratchpadSession` reads liveness from
+      // `useSessions.stalled`, but this caller consulted the cache only when it
+      // was EMPTY, so a crash that landed `session-stalled` on the cached id
+      // short-circuited past the re-attach and pushed the prompt into the dead
+      // Worker. The SAME predicate as ensure, reading the SAME field: a stalled
+      // id falls through to `chat_ensure_scratchpad_session`, which re-attaches
+      // the SAME stored session and clears the flag on success.
+      if (info && useSessions.getState().stalled[info.sessionId] !== undefined) {
+        info = null;
+      }
+      if (!info) {
+        info = await get().ensureScratchpadSession();
+        if (!info) return;
+      }
+      const sessionId = info.sessionId;
+      const sessions = useSessions.getState();
+      const imageRefs = hasImages ? images : undefined;
+      if (imageRefs) {
+        sessions.addUserMessage(sessionId, trimmed, imageRefs);
+      } else {
+        sessions.addUserMessage(sessionId, trimmed);
+      }
+      sessions.beginTurn(sessionId);
+
+      const call = imageRefs
+        ? sendPrompt(sessionId, trimmed, imageRefs)
+        : sendPrompt(sessionId, trimmed);
+      void call
+        .then((stopReason) => {
+          useSessions.getState().turnCompleted(sessionId, stopReason);
+        })
+        .catch((err: unknown) => {
+          useSessions.getState().turnCompleted(sessionId, "end_turn");
+          setError(describeIpcError(err));
+        });
+    },
+
+    setScratchpadConfigOption: async (optionId, value) => {
+      let info = get().scratchpadSession;
+      // The same cache-is-not-liveness judgement as `sendScratchpadPrompt`: a
+      // stalled id is not a Worker a config write can reach, so it falls through
+      // to the re-attach instead of trusting the cache.
+      if (info && useSessions.getState().stalled[info.sessionId] !== undefined) {
+        info = null;
+      }
+      if (!info) {
+        info = await get().ensureScratchpadSession();
+        if (!info) return;
+      }
+      const options = await setSessionConfigOption(info.sessionId, optionId, value);
+      configOptionsBySession.set(info.sessionId, options);
+      set({ scratchpadConfigOptions: options });
+      useSessions.getState().applyConfigOptions(info.sessionId, options);
+    },
+
+    cancelScratchpadTurn: async () => {
+      const sessionId = get().scratchpadSession?.sessionId;
+      if (!sessionId) return;
+      try {
+        await cancelSession(sessionId);
+      } catch (err) {
+        setError(describeIpcError(err));
+      }
+    },
+
+    clearScratchpad: async () => {
+      const info = get().scratchpadSession;
+      if (!info) return;
+      set({ scratchpadClearing: true, error: null });
+      try {
+        await scratchpadClearSession(info.sessionId);
+        useInteractive.getState().applyTodoClear(info.sessionId);
+        configOptionsBySession.delete(info.sessionId);
+        set((state) => {
+          const { [info.sessionId]: _removed, ...restHistory } = state.resumedHistory;
+          return {
+            scratchpadSession: null,
+            scratchpadConfigOptions: null,
+            resumedHistory: restHistory,
+          };
+        });
+        useSessions.setState((st) => {
+          const { [info.sessionId]: _m, ...restMessages } = st.messages;
+          return { messages: restMessages };
+        });
+      } catch (err) {
+        setError(describeIpcError(err));
+      } finally {
+        set({ scratchpadClearing: false });
+      }
+    },
+
+    promoteScratchpad: async () => {
+      const info = get().scratchpadSession;
+      if (!info) return null;
+      set({ scratchpadPromoting: true, error: null });
+      try {
+        await chatPromoteScratchpadSession(info.sessionId);
+        resumeToken += 1;
+        markAttached(info.sessionId);
+        set((state) => ({
+          activeSessionId: info.sessionId,
+          activeConfigOptions:
+            state.scratchpadConfigOptions ??
+            configOptionsBySession.get(info.sessionId) ??
+            null,
+          scratchpadOpen: false,
+          scratchpadSession: null,
+          scratchpadConfigOptions: null,
+        }));
+        const sessions = await chatListSessions().catch(() => get().sessions);
+        set({ sessions });
+        return info.sessionId;
+      } catch (err) {
+        setError(describeIpcError(err));
+        return null;
+      } finally {
+        set({ scratchpadPromoting: false });
+      }
+    },
+
     clearActiveSession: () => {
-      // THE NEWER SELECTION, not just the cleared field. Taking a fresh token is
-      // what retires every rollback still in flight (see the `resumeToken` block),
-      // which is the only reason a resume that fails after this click cannot put
-      // the dismissed chat back. `attachedSessionIds` is untouched on purpose.
       resumeToken += 1;
-      set({ activeSessionId: null, activeConfigOptions: null });
+      set({
+        activeSessionId: null,
+        activeConfigOptions: null,
+        scratchpadOpen: false,
+      });
     },
 
     clearError: () => setError(null),

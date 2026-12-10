@@ -100,6 +100,13 @@ export const ROW_HOVER_ACTION = "border-0 transition-none shrink";
 export const SESSION_ROW_ACTION_ROW =
   "hidden size-6 items-center justify-center rounded-md group-hover:flex hover:bg-surface-hover";
 
+/** Shared negation wall + box classes for sidebar top-level command rows
+ *  (Scratchpad, Workflows, Tasks — used by both `SpacesList` and `ChatSidebar`). */
+export const SIDEBAR_COMMAND_BUTTON =
+  "border-0 justify-start transition-none whitespace-normal shrink [user-select:auto]";
+export const PANE_COMMAND_ROW =
+  "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-ui-base hover:bg-surface-hover";
+
 /** The **Space** a Session belongs to, as a folder NAME — the label `titleFor`
  *  falls back to when a Session has neither a generated title nor a loaded
  *  transcript. Two owners (the pane's delete-confirm title, and the archived

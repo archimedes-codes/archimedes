@@ -468,26 +468,55 @@ impl SessionManager {
     /// Settings routes `settings.chat.file_policy` to live Chat Workers and
     /// `settings.file_policy` to coding Workers.
     ///
+    /// THE UNION IS THE TENANT, not the `chat_sessions` table alone
+    /// (Greptile #271, security): the Chat Scratchpad carries a
+    /// `scratchpad_sessions` marker and NO `chat_sessions` row, so a
+    /// `chat_sessions`-only lookup read it as an ordinary coding session and
+    /// REPLACED its narrowed Chat policy with the GLOBAL `file_policy` on every
+    /// Settings save — under the default global policy that REMOVES Chat's
+    /// restricted file reads. Neither marker appears in `chat_list_sessions`, so
+    /// the visible Chats list is unchanged.
+    ///
+    /// AND THE UNION IS SCOPED TO THE CHAT WORKSPACE, the second half of the same
+    /// thread. A Space Scratchpad's marker is in `scratchpad_sessions` too and is
+    /// DELIBERATELY NOT IN THIS SET: it starts on the GLOBAL `file_policy` by design
+    /// (`start_scratchpad_session` uses `..SessionStartOverrides::default_main()` and
+    /// names no `file_policy`), so the scoped branch would override that choice in
+    /// whichever direction `settings.chat` differs — tightening it when Chat is
+    /// narrower, widening it past plain coding when Chat is broader. Both directions
+    /// are pinned by
+    /// `push_config_update_leaves_a_space_scratchpad_on_the_global_policy`, and the
+    /// KEY is derived in `Db::chat_session_ids_with_scratchpads_for`, through the same
+    /// `canonicalize`-with-raw-fallback shape `claim_scratchpad_session` applies on
+    /// the write — a mismatched key SILENTLY EMPTIES the set.
+    ///
     /// FALLIBLE (#155 Task 4), and the error is NOT swallowed here — it is
     /// ABSORBED AT THE ONE CALLER (`router.rs`, `push_config_update`), which is
     /// the only place that can absorb it: this method's own chain ends in
     /// `save_settings`, whose docblock rules the push best-effort. What the
     /// signature buys is that the caller has to DECIDE about a failed read
     /// instead of receiving an empty set it cannot distinguish from "no Chat
-    /// Sessions exist". The two failures it reports are `DbError` (the marker read
-    /// refused) and `JoinError` (the blocking read died).
+    /// Sessions exist". The two failures it reports are `DbError` (either marker
+    /// read refused) and `JoinError` (the blocking read died).
     pub(super) async fn live_chat_session_ids(&self) -> Result<HashSet<String>, SessionError> {
-        let Some(db) = self.driver.db.clone() else {
-            // No `Db` attached: no marker rows can exist, so the set is genuinely
-            // empty rather than unknown — the one arm that stays a value.
-            return Ok(HashSet::new());
+        let (db, app_data) = match (&self.driver.db, self.chat_app_data_dir()) {
+            (Some(db), Some(dir)) => (db.clone(), dir),
+            // No `Db`: no markers can exist, so the set is genuinely empty rather
+            // than unknown. A `Db` with no chat workspace raises the same
+            // `FolderMissing` the Chat Scratchpad verbs do.
+            (Some(_), None) => {
+                return Err(SessionError::FolderMissing {
+                    path: "chat workspace".into(),
+                })
+            }
+            (None, _) => return Ok(HashSet::new()),
         };
-        tauri::async_runtime::spawn_blocking(move || db.chat_session_ids())
-            .await
-            .map_err(|join| {
-                SessionError::Io(format!("chat session id snapshot task died: {join}"))
-            })?
-            .map_err(|e| SessionError::Io(format!("read chat session ids: {e}")))
+        tauri::async_runtime::spawn_blocking(move || {
+            db.chat_session_ids_with_scratchpads_for(&app_data)
+        })
+        .await
+        .map_err(|join| SessionError::Io(format!("chat session id snapshot task died: {join}")))?
+        .map_err(|e| SessionError::Io(format!("read chat session ids: {e}")))
     }
 
     pub(super) fn file_policy_for_push(

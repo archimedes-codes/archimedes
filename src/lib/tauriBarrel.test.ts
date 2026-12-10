@@ -337,6 +337,8 @@ const TAURI_PUBLIC_API = [
   "chatStartSession",
   "chatResumeSession",
   "chatListSessions",
+  "chatEnsureScratchpadSession",
+  "chatPromoteScratchpadSession",
   "CloseReasonStr",
   "closeSession",
   "compactSession",
@@ -757,6 +759,8 @@ const TAURI_RUNTIME_API = [
   "chatStartSession",
   "chatResumeSession",
   "chatListSessions",
+  "chatEnsureScratchpadSession",
+  "chatPromoteScratchpadSession",
   "closeSession",
   "compactSession",
   // (Task board, ADR 0090) The board wrappers. The SIX companion type names

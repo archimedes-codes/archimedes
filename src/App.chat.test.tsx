@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import App from "./App";
 import { useAppMode } from "./store/appMode";
 import { useChat } from "./store/chat";
+import { useInteractive } from "./store/interactive";
 import { useSessions } from "./store/sessions";
 import { useSettings } from "./store/settings";
 import { makeSettings } from "./test/fixtures/settings";
@@ -118,6 +119,16 @@ vi.mock("./lib/tauri", async () => {
     // does not reach a real `invoke`. A Chat session record is the marker row plus
     // its nullable title.
     chatListSessions: ok([]),
+    chatEnsureScratchpadSession: ok({
+      sessionId: "chat-scratch-1",
+      cwd: "/app-data/chat-workspace",
+      capabilities: {},
+      archived: false,
+      title: null,
+      costUsd: null,
+    }),
+    chatPromoteScratchpadSession: ok(undefined),
+    scratchpadClearSession: ok(undefined),
     chatStartSession: ok({
       sessionId: "chat-1",
       cwd: "/app-data/chat-workspace",
@@ -286,7 +297,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
 
   it("populates the left-pane ChatSidebar when ChatWorkspace's mount read resolves", async () => {
     vi.mocked(chatListSessions).mockResolvedValueOnce([
-      { sessionId: "chat-1", createdAt: 1000, title: "Morning notes" },
+      { sessionId: "chat-1", createdAt: 1000, title: "Morning notes", archived: false },
     ]);
     await bootWithChat();
 
@@ -464,36 +475,66 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     expect(screen.getByTestId("chat-workspace")).toBeTruthy();
   });
 
-  it("shows working spinners in ModeSwitcher independently for Spaces and Chat sessions", async () => {
+  it("shows traffic-light dots in ModeSwitcher for working (green), action (orange), and finished (blue)", async () => {
     await bootWithChat();
     seedSpacesState();
     useChat.setState({
       attachedSessionIds: ["chat-1"],
-      sessions: [{ sessionId: "chat-1", createdAt: 1000, title: "Active chat" }],
+      sessions: [{ sessionId: "chat-1", createdAt: 1000, title: "Active chat", archived: false }],
     });
 
-    expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
-    expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+    expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
+    expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
 
-    // Spaces session inTurn lights only the Spaces selector spinner.
+    // Spaces is the mode we are in: its own work never lights its own dot.
     act(() => {
       useSessions.setState({ inTurn: { "s-1": true } });
     });
-    expect(screen.getByTestId("spaces-working-spinner")).toBeTruthy();
-    expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+    expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
+    expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
 
-    // Chat session inTurn lights the Chat selector spinner too.
+    // Chat session inTurn lights the (other-mode) Chat green dot.
     act(() => {
       useSessions.setState({ inTurn: { "s-1": true, "chat-1": true } });
     });
-    expect(screen.getByTestId("spaces-working-spinner")).toBeTruthy();
-    expect(screen.getByTestId("chat-working-spinner")).toBeTruthy();
+    expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
+    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("working");
 
-    // Clearing Spaces leaves only the Chat spinner running.
+    // A pending question on Chat upgrades Chat to orange (action needed).
     act(() => {
-      useSessions.setState({ inTurn: { "chat-1": true } });
+      useInteractive.setState({
+        requests: {
+          "chat-1": [
+            {
+              requestId: "req-1",
+              method: "ask",
+              source: "native",
+              params: { question: "Which option?" },
+            },
+          ],
+        },
+      });
     });
-    expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
-    expect(screen.getByTestId("chat-working-spinner")).toBeTruthy();
+    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("action");
+
+    // Answer Chat's question and let it finish while the user is in Spaces -> blue notification.
+    // The finish is a REAL one: `end_turn` rides the same store write
+    // `turnCompleted` makes (the dot rule is issue #193's whitelist).
+    act(() => {
+      useInteractive.setState({ requests: {} });
+      useSessions.setState({ inTurn: {}, stopReasons: { "chat-1": "end_turn" } });
+    });
+    // Spaces was already visible when s-1 finished, so Spaces clears; Chat was away so Chat turns blue.
+    expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
+    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("notification");
+
+    // Switching to Chat clears its finished notification, and Spaces (now the
+    // other mode) reports its own work.
+    act(() => {
+      useSessions.setState({ inTurn: { "s-1": true } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
+    expect(screen.getByTestId("spaces-mode-dot").getAttribute("data-indicator")).toBe("working");
   });
 });

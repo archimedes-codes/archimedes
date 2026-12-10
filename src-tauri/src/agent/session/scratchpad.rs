@@ -27,9 +27,11 @@ use crate::agent::harness::{
     SessionStore,
 };
 use crate::agent::host_tools::host_tool_specs;
-use crate::config::load_settings;
+use crate::config::{load_settings, ChatSettings};
 use crate::storage::Db;
 
+use super::chat_session::{build_chat_system_prompt_for, effective_chat_session_tools_for};
+use super::chat_workspace::ensure_chat_workspace;
 use super::overrides::SessionStartOverrides;
 use super::{EventSink, SessionError, SessionInfo, SessionManager};
 
@@ -104,37 +106,36 @@ pub(crate) fn build_scratchpad_system_prompt(cwd: &Path, enabled_tools: &[String
 /// once: `persist_system_message` refuses when `messages.len() != 1`,
 /// `system_text()` would join both rows and send two prompts, and compaction's
 /// system-head detection would pick the wrong one.
-fn refresh_scratchpad_system_row(
+/// Builds the system prompt for the Chat Client Mode's Scratchpad session by
+/// appending a scratchpad note to the Chat prompt.
+pub(crate) fn build_chat_scratchpad_system_prompt(chat: &ChatSettings) -> String {
+    let mut prompt = build_chat_system_prompt_for(chat);
+    prompt.push_str(
+        "\n\n<scratchpad>\n\
+         You are in a Chat Scratchpad — a persistent scratch conversation outside the user's \
+         Chats list.\n\
+         \n\
+         Important context:\n\
+         - This conversation IS stored and survives an app restart. It is NOT listed in the \
+         Chats sidebar unless the user clicks \"Save Chat\".\n\
+         - The user can wipe this Scratchpad at any time with Clear, or save it into their \
+         Chats list with \"Save Chat\".\n\
+         </scratchpad>",
+    );
+    prompt
+}
+
+fn refresh_system_row_with_prompt(
     db: &Arc<Db>,
     session_id: &str,
-    cwd: &Path,
-    enabled_tools: &[String],
+    prompt: String,
 ) -> Result<(), SessionError> {
     let rows = db
         .load_native_messages(session_id)
         .map_err(|e| SessionError::Io(format!("load transcript for seq-0 refresh: {e}")))?;
-    // NON-FATAL ARM 1 of 3. A MISSING seq-0 row is not an error: a session whose
-    // transcript was pruned or never written simply gets its row created by the
-    // Worker on its next turn. It is spelled out here so a reader can tell the
-    // three arms apart — only the parse arm bricks.
     if rows.is_empty() {
         return Ok(());
     }
-    // A PARSE ERROR ABORTS THE WHOLE RE-ATTACH rather than falling back to the
-    // stale prompt. A corrupt row is already a hard failure further down the same
-    // path — `establish_worker_session` propagates `DbError::Json` out of
-    // `load_messages` with `?` and the session never starts — so refusing here
-    // turns a brick into a diagnosable error that names this step, instead of a
-    // resume that silently runs on a prompt frozen months ago.
-    //
-    // THE ABORT IS DELIBERATE AND IS NOT REVERSED HERE. What it must not be is
-    // SILENT: every later entry into the Space fails the same way, so the user's
-    // only lever is **Clear** — a verb this surface keeps deliberately ambiguous
-    // (ADR 0138 §Clear keeps its name) that destroys the transcript. The error
-    // therefore has to carry the escape hatch and its cost in the one sentence the
-    // user can read, which is why the text below names the session, this step, and
-    // that Clearing starts a NEW transcript. Pinned by
-    // `the_brick_error_names_the_session_the_failed_step_and_that_clear_starts_a_new_transcript`.
     let mut first: ChatMessage =
         serde_json::from_str(&rows[0]).map_err(|e| SessionError::Command {
             error: format!(
@@ -143,28 +144,29 @@ fn refresh_scratchpad_system_row(
                  {e} — clearing the Scratchpad gets you going again and starts a NEW transcript"
             ),
         })?;
-    // NON-FATAL ARM 2 of 3, AND THE ONE WITH A USER-VISIBLE CONSEQUENCE. seq 0 not
-    // being a System row means there is no prompt row to refresh, so the re-attach
-    // proceeds — and because `resume_scratchpad_session` deliberately resumes with
-    // `system_prompt: None` (the transcript carries the prompt), the Worker comes up
-    // with NO system prompt at all rather than a stale one. That is INTENDED and it
-    // is the conservative choice, not an oversight: a compaction summary head is a
-    // `System` row too, and a heuristic that reached for "the first system row
-    // anywhere in the transcript" would overwrite the summary that is the whole of
-    // that head's content. So the arm refuses to guess, the session runs unprompted,
-    // and a caller that wants a summary head refreshed has to say so explicitly.
-    // Unlike arm 1 this is not silent — it is just not an error, and it is pinned by
-    // `refresh_leaves_a_non_system_head_alone`.
     if first.role != ChatRole::System {
         return Ok(());
     }
-    first.content = MessageContent::Text(build_scratchpad_system_prompt(cwd, enabled_tools));
+    first.content = MessageContent::Text(prompt);
     let json = serde_json::to_string(&first)
         .map_err(|e| SessionError::Io(format!("serialize the refreshed seq-0 row: {e}")))?;
     SessionStore::new(db.clone())
         .insert_message(session_id, 0, "system", &json)
         .map_err(|e| SessionError::Io(format!("write the refreshed seq-0 row: {e}")))?;
     Ok(())
+}
+
+fn refresh_scratchpad_system_row(
+    db: &Arc<Db>,
+    session_id: &str,
+    cwd: &Path,
+    enabled_tools: &[String],
+) -> Result<(), SessionError> {
+    refresh_system_row_with_prompt(
+        db,
+        session_id,
+        build_scratchpad_system_prompt(cwd, enabled_tools),
+    )
 }
 
 impl SessionManager {
@@ -494,6 +496,148 @@ impl SessionManager {
 
         space_path.ok_or_else(|| SessionError::Command {
             error: format!("session `{session_id}` is not a Scratchpad session"),
+        })
+    }
+
+    /// Attach the Chat Mode's existing Scratchpad session if it has one, else
+    /// start a fresh one inside `<app_data_dir>/chat-workspace/` using the Chat
+    /// toolset and policies. Hidden from both Spaces and `chat_list_sessions`.
+    pub async fn start_chat_scratchpad_session(
+        &self,
+        sink: &Arc<dyn EventSink>,
+    ) -> Result<SessionInfo, SessionError> {
+        let app_data = self
+            .chat_app_data_dir()
+            .ok_or_else(|| SessionError::FolderMissing {
+                path: "chat workspace".into(),
+            })?;
+        let workspace = tauri::async_runtime::spawn_blocking(move || {
+            ensure_chat_workspace(&app_data).map_err(|e| {
+                SessionError::Io(format!("prepare chat workspace for scratchpad: {e}"))
+            })
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))??;
+
+        let db = self.driver.db.clone().ok_or_else(|| {
+            SessionError::Io("Chat Scratchpad requires an attached database".to_string())
+        })?;
+        let workspace_str = workspace.display().to_string();
+        let existing_ids = {
+            let db = db.clone();
+            let key = workspace_str.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                db.list_scratchpad_sessions(&key)
+                    .map_err(|e| SessionError::Io(format!("list chat scratchpad sessions: {e}")))
+            })
+            .await
+            .map_err(|join| SessionError::Io(join.to_string()))??
+        };
+
+        let settings = load_settings(&self.config_dir);
+        let enabled_tools =
+            effective_chat_session_tools_for(&settings.enabled_tools, &settings.chat);
+        let file_policy = settings
+            .chat
+            .effective_file_policy_for_tools(Some(&enabled_tools));
+
+        if let Some(existing) = existing_ids.first() {
+            let resumable = {
+                let db = db.clone();
+                let id = existing.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    db.session(&id)
+                        .map_err(|e| SessionError::Io(format!("read chat scratchpad row: {e}")))
+                })
+                .await
+                .map_err(|join| SessionError::Io(join.to_string()))??
+                .is_some()
+            };
+            if resumable {
+                self.flush_batched(existing, "chat-scratchpad-resume");
+                refresh_system_row_with_prompt(
+                    &db,
+                    existing,
+                    build_chat_scratchpad_system_prompt(&settings.chat),
+                )?;
+                let overrides = SessionStartOverrides {
+                    system_prompt: None,
+                    subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
+                    enabled_tools: Some(enabled_tools),
+                    skip_upsert_space: true,
+                    file_policy: Some(file_policy),
+                    default_model: settings.chat.default_model.clone(),
+                    default_thinking_level: settings.chat.default_thinking_level.clone(),
+                    mcp_enabled: settings.chat.allow_mcp,
+                };
+                return self
+                    .resume_worker_session(existing, workspace, overrides, sink)
+                    .await;
+            }
+        }
+
+        let overrides = SessionStartOverrides {
+            system_prompt: Some(build_chat_scratchpad_system_prompt(&settings.chat)),
+            subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
+            enabled_tools: Some(enabled_tools),
+            skip_upsert_space: true,
+            file_policy: Some(file_policy),
+            default_model: settings.chat.default_model.clone(),
+            default_thinking_level: settings.chat.default_thinking_level.clone(),
+            mcp_enabled: settings.chat.allow_mcp,
+        };
+        let info = self
+            .establish_worker_session(workspace, None, overrides, sink)
+            .await?;
+
+        let session_id = info.session_id.clone();
+        let batched = self.batched_decorator();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), SessionError> {
+            if let Some(batched) = &batched {
+                let _ = batched.flush();
+            }
+            if let Err(e) = db.claim_scratchpad_session(&session_id, &workspace_str) {
+                crate::agent::debuglog::log(&format!(
+                    "chat scratchpad claim for {session_id} failed: {e}"
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))??;
+
+        Ok(info)
+    }
+
+    /// Promote a Chat Scratchpad session into a normal listed Chat session:
+    /// removes its `scratchpad_sessions` marker and records its `chat_sessions`
+    /// marker without ever registering `chat-workspace` as a Space.
+    pub async fn promote_chat_scratchpad_session(
+        &self,
+        session_id: &str,
+    ) -> Result<(), SessionError> {
+        let db = self.driver.db.clone().ok_or_else(|| {
+            SessionError::Io("Chat Scratchpad promote requires an attached database".to_string())
+        })?;
+        let id = session_id.to_string();
+        let promoted = tauri::async_runtime::spawn_blocking(
+            move || -> Result<Option<String>, SessionError> {
+                let space = db
+                    .promote_scratchpad_session(&id)
+                    .map_err(|e| SessionError::Io(format!("promote chat scratchpad: {e}")))?;
+                if space.is_some() {
+                    db.record_chat_session(&id).map_err(|e| {
+                        SessionError::Io(format!("record promoted chat session: {e}"))
+                    })?;
+                }
+                Ok(space)
+            },
+        )
+        .await
+        .map_err(|join| SessionError::Io(join.to_string()))??;
+
+        promoted.map(|_| ()).ok_or_else(|| SessionError::Command {
+            error: format!("session `{session_id}` is not a Chat Scratchpad session"),
         })
     }
 }

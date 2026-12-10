@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { AppView } from "../lib/appView";
 import type { AppMode } from "../store/appMode";
 import { LEFT_PANE_WIDTH } from "./SpacesList";
-import ModeSwitcher from "./ModeSwitcher";
+import ModeSwitcher, { type ModeIndicator } from "./ModeSwitcher";
 
 export interface LeftSidebarShellProps {
   mode: AppMode;
@@ -15,11 +15,12 @@ export interface LeftSidebarShellProps {
   mailEnabled: boolean;
   /** Forwarded to `ModeSwitcher`: whether the Chat segment exists at all. */
   chatEnabled: boolean;
-  unreadMailCount?: number;
-  /** Forwarded to `ModeSwitcher`: whether any Spaces session is working. */
-  spacesWorking?: boolean;
-  /** Forwarded to `ModeSwitcher`: whether any Chat session is working. */
-  chatWorking?: boolean;
+  /** Forwarded to `ModeSwitcher`: traffic-light dot for Spaces. */
+  spacesIndicator?: ModeIndicator | null;
+  /** Forwarded to `ModeSwitcher`: traffic-light dot for Chat. */
+  chatIndicator?: ModeIndicator | null;
+  /** Forwarded to `ModeSwitcher`: traffic-light dot for Mail. */
+  mailIndicator?: ModeIndicator | null;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
   onSelectChat: () => void;
@@ -34,9 +35,9 @@ export default function LeftSidebarShell({
   modeOrder,
   mailEnabled,
   chatEnabled,
-  unreadMailCount,
-  spacesWorking,
-  chatWorking,
+  spacesIndicator,
+  chatIndicator,
+  mailIndicator,
   onSelectSpaces,
   onSelectMail,
   onSelectChat,
@@ -62,9 +63,9 @@ export default function LeftSidebarShell({
         modeOrder={modeOrder}
         mailEnabled={mailEnabled}
         chatEnabled={chatEnabled}
-        unreadMailCount={unreadMailCount}
-        spacesWorking={spacesWorking}
-        chatWorking={chatWorking}
+        spacesIndicator={spacesIndicator}
+        chatIndicator={chatIndicator}
+        mailIndicator={mailIndicator}
         onSelectSpaces={onSelectSpaces}
         onSelectMail={onSelectMail}
         onSelectChat={onSelectChat}

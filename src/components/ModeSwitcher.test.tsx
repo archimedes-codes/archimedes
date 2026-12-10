@@ -141,7 +141,7 @@ describe("ModeSwitcher", () => {
     expect(onToggleSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a brand unread dot on Mail only when unreadMailCount > 0", () => {
+  it("shows a blue notification dot on Mail only when unreadMailCount > 0", () => {
     const { rerender } = render(
       <ModeSwitcher
         mode="spaces"
@@ -154,7 +154,7 @@ describe("ModeSwitcher", () => {
       />,
     );
 
-    expect(screen.queryByTestId("mail-unread-dot")).toBeNull();
+    expect(screen.queryByTestId("mail-mode-dot")).toBeNull();
 
     rerender(
       <ModeSwitcher
@@ -168,12 +168,13 @@ describe("ModeSwitcher", () => {
       />,
     );
 
-    const dot = screen.getByTestId("mail-unread-dot");
-    expect(dot.className).toContain("bg-brand");
+    const dot = screen.getByTestId("mail-mode-dot");
+    expect(dot.getAttribute("data-indicator")).toBe("notification");
+    expect(dot.className).toContain("bg-icon-blue");
     expect(dot.closest("button")).toBe(screen.getByRole("button", { name: "Mail" }));
   });
 
-  it("renders the caution update dot on Settings when an update is pending", async () => {
+  it("renders the orange action dot on Settings when an update is pending", async () => {
     mockedCheck.mockResolvedValue({
       state: "available",
       version: "0.2.0",
@@ -197,7 +198,8 @@ describe("ModeSwitcher", () => {
     });
 
     const dot = screen.getByRole("img", { name: "Update available" });
-    expect(dot.className).toContain("bg-caution");
+    expect(dot.getAttribute("data-indicator")).toBe("action");
+    expect(dot.className).toContain("bg-warning");
     expect(dot.closest("button")).toBe(screen.getByRole("button", { name: "Settings" }));
   });
 
@@ -461,41 +463,78 @@ describe("ModeSwitcher", () => {
       ).toEqual(["Spaces", "Mail", "Chat", "Settings"]);
     });
 
-    it("renders working spinners on Spaces and Chat mode selectors when working", () => {
+    it("renders traffic-light dots (green working, blue notification, orange action) on the modes you are NOT in, with no spinners", () => {
       const { rerender } = render(
         <ModeSwitcher
           mode="spaces"
-          currentView="workspace"
+          currentView="settings"
           {...PROPS}
-          spacesWorking={false}
-          chatWorking={false}
+          spacesIndicator={null}
+          chatIndicator={null}
+          mailIndicator={null}
         />,
       );
 
-      expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
-      expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+      expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
+      expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
+      expect(screen.queryByTestId("mail-mode-dot")).toBeNull();
 
+      // Settings view: no workspace mode is the one you are in, so all show.
       rerender(
         <ModeSwitcher
           mode="spaces"
-          currentView="workspace"
+          currentView="settings"
           {...PROPS}
-          spacesWorking
-          chatWorking
+          spacesIndicator="working"
+          chatIndicator="notification"
+          mailIndicator="action"
         />,
       );
 
-      const spacesSpinner = screen.getByTestId("spaces-working-spinner");
-      const chatSpinner = screen.getByTestId("chat-working-spinner");
-      expect(spacesSpinner.closest("button")).toBe(
+      const spacesDot = screen.getByTestId("spaces-mode-dot");
+      const chatDot = screen.getByTestId("chat-mode-dot");
+      const mailDot = screen.getByTestId("mail-mode-dot");
+
+      expect(spacesDot.getAttribute("data-indicator")).toBe("working");
+      expect(spacesDot.className).toContain("bg-success");
+      expect(spacesDot.className).toContain("rounded-full");
+      expect(spacesDot.className).toContain("absolute");
+      expect(spacesDot.closest("button")).toBe(
         screen.getByRole("button", { name: "Spaces" }),
       );
-      expect(chatSpinner.closest("button")).toBe(
+
+      expect(chatDot.getAttribute("data-indicator")).toBe("notification");
+      expect(chatDot.className).toContain("bg-icon-blue");
+      expect(chatDot.closest("button")).toBe(
         screen.getByRole("button", { name: "Chat" }),
       );
-      // Overlay positioned in the top-right corner so the mode icon stays centered.
-      expect(spacesSpinner.className).toContain("absolute");
-      expect(chatSpinner.className).toContain("absolute");
+
+      expect(mailDot.getAttribute("data-indicator")).toBe("action");
+      expect(mailDot.className).toContain("bg-warning");
+      expect(mailDot.closest("button")).toBe(
+        screen.getByRole("button", { name: "Mail" }),
+      );
+
+      // No spinners remain anywhere inside the switcher.
+      expect(screen.queryByTestId("spaces-working-spinner")).toBeNull();
+      expect(screen.queryByTestId("chat-working-spinner")).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("never shows a dot on the mode you are currently in", () => {
+      render(
+        <ModeSwitcher
+          mode="chat"
+          currentView="workspace"
+          {...PROPS}
+          spacesIndicator="working"
+          chatIndicator="action"
+          mailIndicator="notification"
+        />,
+      );
+      expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
+      expect(screen.getByTestId("spaces-mode-dot")).toBeTruthy();
+      expect(screen.getByTestId("mail-mode-dot")).toBeTruthy();
     });
   });
 });

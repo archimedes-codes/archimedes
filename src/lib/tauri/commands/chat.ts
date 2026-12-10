@@ -21,3 +21,13 @@ export async function chatResumeSession(sessionId: string): Promise<SessionInfo>
 export async function chatListSessions(): Promise<ChatSessionRecord[]> {
   return invoke<ChatSessionRecord[]>("chat_list_sessions");
 }
+
+export async function chatEnsureScratchpadSession(): Promise<SessionInfo> {
+  return invoke<SessionInfo>("chat_ensure_scratchpad_session");
+}
+
+export async function chatPromoteScratchpadSession(
+  sessionId: string,
+): Promise<void> {
+  return invoke<void>("chat_promote_scratchpad_session", { sessionId });
+}

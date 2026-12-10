@@ -739,6 +739,8 @@ pub fn run() {
             commands::chat::chat_start_session,
             commands::chat::chat_resume_session,
             commands::chat::chat_list_sessions,
+            commands::chat::chat_ensure_scratchpad_session,
+            commands::chat::chat_promote_scratchpad_session,
             commands::scratchpad::scratchpad_ensure_session,
             commands::scratchpad::scratchpad_clear_session,
             commands::scratchpad::scratchpad_promote_session,
@@ -825,6 +827,7 @@ pub fn run() {
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
             setup_dirs_with_factory_refresher(app, config_dir, app_data_dir, None)?;
+            sync_main_window_title(app);
 
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
@@ -843,6 +846,27 @@ pub fn run() {
     // current-thread runtime drives it (a short-lived, bounded block —
     // the process is exiting anyway).
     app.run(run_event_callback);
+}
+
+/// Returns the configured `productName` when present and non-blank.
+fn resolved_product_name(config: &tauri::Config) -> Option<&str> {
+    config
+        .product_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Syncs the `"main"` window title from `productName` so a `--config` overlay
+/// (e.g. `make dev` setting `"productName": "ArchimedesDev"`) updates the
+/// native window title without having to duplicate the `app.windows` array in
+/// the overlay (RFC 7396 merge replaces arrays wholesale).
+fn sync_main_window_title<R: tauri::Runtime>(app: &tauri::App<R>) {
+    if let Some(name) = resolved_product_name(app.config()) {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.set_title(name);
+        }
+    }
 }
 
 /// The `app.run` callback, EXTRACTED from `run` so the `Exit` arm is reachable
@@ -1397,5 +1421,39 @@ mod tests {
         super::shutdown_mail_service(svc.clone());
 
         assert!(svc.sync_cancel().is_cancelled());
+    }
+
+    #[test]
+    fn resolved_product_name_returns_non_blank_override_and_ignores_empty() {
+        let mut ctx: tauri::Context<tauri::test::MockRuntime> =
+            tauri::test::mock_context(tauri::test::noop_assets());
+        ctx.config_mut().product_name = Some("ArchimedesDev".into());
+        assert_eq!(
+            super::resolved_product_name(ctx.config()),
+            Some("ArchimedesDev")
+        );
+
+        ctx.config_mut().product_name = Some("   ".into());
+        assert_eq!(super::resolved_product_name(ctx.config()), None);
+
+        ctx.config_mut().product_name = None;
+        assert_eq!(super::resolved_product_name(ctx.config()), None);
+    }
+
+    #[test]
+    fn sync_main_window_title_tolerates_missing_or_present_main_window() {
+        let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+        ctx.config_mut().product_name = Some("ArchimedesDev".into());
+        let app = tauri::test::mock_builder()
+            .build(ctx)
+            .expect("mock app should build");
+        // No "main" window yet — must be a safe no-op.
+        super::sync_main_window_title(&app);
+
+        let _win = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .title("Archimedes")
+            .build()
+            .expect("main window should build");
+        super::sync_main_window_title(&app);
     }
 }

@@ -1355,7 +1355,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
     render(<SpacesList />);
     fireEvent.click(screen.getByText("Archived"));
     // The destructive action opens the confirm dialog.
-    fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
+    fireEvent.click(rowOf("alpha").getByRole("button", { name: /Delete/ }));
     expect(screen.getByText("Delete session?")).toBeTruthy();
     // Cancel: the row remains, the dialog closes.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -1364,7 +1364,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
       useSessions.getState().archivedSessions.some((s) => s.sessionId === "a1"),
     ).toBe(true);
     // Delete: the row vanishes from the store and the dialog closes.
-    fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
+    fireEvent.click(rowOf("alpha").getByRole("button", { name: /Delete/ }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(
@@ -1461,7 +1461,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     render(<SpacesList />);
     fireEvent.click(screen.getByText("Archived"));
-    fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
+    fireEvent.click(rowOf("alpha").getByRole("button", { name: /Delete/ }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     // The dialog closes even on failure (a stuck-open dialog is worse
     // than a logged failure) — the close is deferred into the `.catch`,

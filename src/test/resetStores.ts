@@ -18,6 +18,7 @@ import { useChat } from "../store/chat";
 import { useScratchpad } from "../store/scratchpad";
 import { useDrafts } from "../store/drafts";
 import { useSidePane } from "../store/sidePane";
+import { useUnseenFinished } from "../store/unseenFinished";
 import { resetMailOptimisticState } from "../store/mailOptimistic";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
@@ -102,6 +103,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useScratchpad,
   useDrafts,
   useSidePane,
+  useUnseenFinished,
 ];
 
 /**
