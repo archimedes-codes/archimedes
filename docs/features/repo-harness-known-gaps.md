@@ -106,16 +106,38 @@ perfectly green guard. Re-measured at `69d922ea`: running 18c's own awk predicat
 ledger prints `entry 16: 1151 > 1109` (the literal output — no prefix); against the production
 ledger it prints nothing.
 
-The probable cause is a `--update` interrupted between writing the two ledgers; `sort` itself is
-not the culprit (measured in isolation, the exact sort command orders `1152/1109/1151/1072/1051`
-correctly descending). **Not attributed to a commit** — the interrupted-run explanation is inferred
-from the reproduction, not proven from history.
+**The attribution is `4cce1441`, measured from history, and it reproduces** (2026-12-08, *feat
+(scratchpad): the session survives a restart — persist, re-attach, and stop claiming it is
+incognito*). Both commits are `main`-reachable. At `94af00d1` the row sits in
+order: its figure is `1079`, two rows below `1109 …/provider_oauth_flow.rs`, so the book is
+correctly descending (`… 1124 fulcrum_seams.rs, 1109 provider_oauth_flow.rs, 1086
+db/tests/sessions.rs, 1079 batching/tests/mod.rs …`). At `4cce1441` the same row's figure is edited
+**in place**, `1079 → 1151`, and `1151` outruns its neighbours, so the inversion is born; the
+commit's own ledger diff is the whole story — `1079` becomes `1151` **without moving**, which
+puts the figure above `1109`'s row but leaves the row where it stood. That reading survives because
+an in-place
+figure edit is exactly the change no instrument can see: the guard has no ordering variable at all
+and no assertion checks the test book, so raising a figure past its neighbour is green everywhere.
+`sort` itself is not the culprit (measured in isolation, the exact sort command orders
+`1152/1109/1151/1072/1051` correctly descending).
+
+**Mechanism and attribution are different claims, and neither stands in for the other.** The
+interrupted-`--update` hazard is real and stays recorded — a bare run re-sorts unconditionally, so
+one that died between the two books would leave both internally sorted — and it is why this row was
+first read as an interrupted run, from the reproduction alone. What the history settles is which
+mechanism produced THIS row, and it is not that one.
 
 **Accepted, not fixed.** Repairing it needs a hand-move or `--update`, and `--update` rewrites
 **both** ledgers — measured on an isolated copy at `69d922ea`: the production book loses two rows
-(`agent/provider_auth/refresh.rs`, `App.tsx`) and shifts five figures, and the test book shifts
-seven. That is a ratchet change, not a docs change. See `docs/agents/file-size.md` for the
-placement rule (a `N` row goes where `LC_ALL=C sort -k1,1rn` puts it — after every row larger,
+(`agent/provider_auth/refresh.rs`, `App.tsx`) and shifts five figures, while the test book
+re-measures **five named figures** and `skills.test.ts` and `provider_oauth_flow.rs` move position —
+and that run's own summary counted the movement as a **sixth** test figure even though its per-row
+list substantiates only the five, the discrepancy being recorded rather than papered over. Both
+tallies are `docs/agents/file-size.md`'s item 4, whose per-row list is the authority here; the run
+was **not** re-executed to settle the count, because re-running `--update` is the one mutation this
+record exists to warn against. That is a ratchet change, not a docs change. See
+`docs/agents/file-size.md` for the placement rule (a `N` row goes where
+`LC_ALL=C sort -k1,1rn` puts it — after every row larger,
 before every row smaller) and for why the duplicate-row trap matters more than this one.
 
 **Re-check:** 18c's predicate against the file —
@@ -168,9 +190,13 @@ split is a *string* — `-F'\t'` does change how awk tokenises — but a string 
 is tagged a **strnum** and carries its numeric value along with its text, so a comparison against
 another numeric-looking operand is a **numeric** comparison however the field arrived. `-F'\t'` is
 why `"909"` and `"1109"` are different strings at all; it is not what decides how they compare. The
-crossing fires in the other direction too, which is the same rule seen from the far side: `999`
-below `1000` prints `verbatim : FIRES` while the forced-string reading prints `silent` — a string
-reading would have let a real inversion pass.
+rule also fires on a figure carrying its neighbour, which is the same rule seen from the far side: a
+`999` row sitting ABOVE a `1000` row — a real inversion — prints `verbatim : FIRES` while the
+forced-string reading prints `silent`, measured 2026-12-11 with the instrument above fed `999`
+first and `1000` second. Read the other way round, a `1000` row above a `999` one — correct
+descending order, no inversion — prints `verbatim : silent` and the forced-string reading `FIRES`,
+the same shape as the pair this section opens with. The first half is the case that matters: a
+string reading would have let a real inversion pass.
 
 **What the real predicate actually does.** Run against the committed ledger, verbatim:
 
@@ -207,13 +233,11 @@ is a defect in the predicate:
   change that must be re-measured against 18c's own TEETH case in the same change. It is listed here
   only so it is not mistaken for an oversight.
 
-One sibling doc needs naming, because a reader will meet it before meeting this file.
-`docs/agents/repo-gotchas.md` carries the same trap under the same name and still asserts the
-refuted comparator in its heading — one occurrence, in its size-ratchet ordering bullet, and the
-bullet's own placement measurements and its `--update` account are sound and unrelated to that
-heading. That doc is outside this file's scope, so it was left as it stands. Where the two disagree
-about the comparator, this section is the measured one and repo-gotchas is the stale one; the
-re-check below settles it in one command rather than asking anyone to take the doc's word for it.
+The sibling to read is `docs/agents/file-size.md`, in its ledger-ordering section — that is where a
+reader repairing an out-of-order row actually needs to go, for the placement rule and for why the
+duplicate-row trap outweighs this one. It does not carry the refuted comparator: its own ordering
+item was corrected to NUMERIC in this same review round, and `docs/agents/repo-gotchas.md` says
+NUMERIC too, so there is no stale sibling left to name here.
 
 **Re-check:** the three-way instrument above, then the predicate verbatim against both ledgers
 (`scripts/file-size-baseline.txt` and `scripts/file-size-baseline-test.txt`) and against a synthetic
