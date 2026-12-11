@@ -10,7 +10,24 @@ export type RenderUnit =
   | { kind: "tool-group"; messages: WorkStepMessage[] };
 
 const CHANGE_TOOLS = new Set(["write", "edit"]);
-const UNGROUPED_TOOLS = new Set(["subagent", "codemode", "ask"]);
+/// The tools that stay a `single` unit and END a run.
+///
+/// Each earns its place, and the reason is structural rather than stylistic:
+/// - `subagent` owns a transcript view (`SubagentTranscript` passes `flat`, the
+///   ONE place in the app that opts out of collapsing), so folding it into the
+///   main chat's group would hide the only place its tool calls are visible.
+/// - `ask` blocks on a human and renders `AskQuestionCard`, so it has to stay
+///   addressable in place.
+///
+/// `codemode` is NOT here. It was swept in with these two when grouping landed
+/// (#256), but it has neither property: it is a plain tool call whose output is
+/// the payload, and the transcript already gives it `isStreaming` while it runs
+/// (`TranscriptUnitList`'s `isStreaming` arm names it explicitly). Grouping it is
+/// what makes an MCP-heavy turn legible — a script that searches a server,
+/// inspects a schema and calls several tools is ONE step, and the reason to reach
+/// for codemode at all is that it collapses into a single `Working` row instead of
+/// a run of identical rows.
+const UNGROUPED_TOOLS = new Set(["subagent", "ask"]);
 
 function isWorkMessage(m: Message): m is WorkStepMessage {
   if (m.kind === "agent-thought") return true;
@@ -27,8 +44,10 @@ function isWorkMessage(m: Message): m is WorkStepMessage {
  *   summarizing step count, duration, and changed-file stats (`N files changed +A -R`)
  *   in one expandable block.
  *
- * Runs with fewer than 2 tool calls, special tools (`subagent`, `codemode`, `ask`),
- * and non-work messages (`agent-text`, `user`, `diff`) pass through as `single`.
+ * Runs with fewer than 2 tool calls, the exempt tools (`subagent`, `ask` — see
+ * `UNGROUPED_TOOLS` for why each earns its exemption and why `codemode` does
+ * not), and non-work messages (`agent-text`, `user`, `diff`) pass through as
+ * `single`.
  *
  * `flat` folds NOTHING: every work message leaves as its own `single` unit, in
  * source order, and neither collapsing branch runs. `SubagentTranscript` passes
