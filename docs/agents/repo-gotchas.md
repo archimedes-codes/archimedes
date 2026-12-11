@@ -609,13 +609,14 @@ These are properties of the repo, not of any branch:
   treats the ledger as a set. An out-of-order hand-edit is therefore **green to the guard** and red
   only in 18c — which CI's `Shell scripts` job runs and `make check` does not. The rule for placing a
   new row: **a `N` row goes where `LC_ALL=C sort -k1,1rn` puts it — after every larger row, before
-  every smaller one — and you never inflate a figure to satisfy string ordering.** Two measured
-  placements, both run against a throwaway copy of the ledger with 18c's exact predicate at
-  `773c9e0f` (the commit whose ledger still carried the `708`/`711` rows the plan measured against;
-  at `69d922ea` those rows are gone — a half-completed `--update`, see the next paragraph): a `736`
-  row placed after the `708` row printed `entry 20: 736 > 708`; placed above the `737` row
-  (`src/components/settings/EmailSection.tsx`) it printed `entry 16: 737 > 736` — the second is what
-  string ordering does when a larger row follows a smaller one. Both readings agree with the sort
+  every smaller one — and you never inflate a figure to satisfy string ordering.** Three measured
+  placements, all run at `69d922ea` (2026-12-11) against throwaway copies of the committed ledger
+  with 18c's exact predicate: a `736 src-tauri/src/commands/tray.rs` row placed after the `708` row
+  printed `entry 20: 736 > 708`; placed directly above the `737` row
+  (`src/components/settings/EmailSection.tsx`) it printed `entry 16: 737 > 736` — a larger row
+  following a smaller one, the inversion the predicate exists to catch; placed directly below that
+  `737` row (between `737` and `735`) it printed nothing, which is the clean placement. The first two
+  are the sort rule's two failure modes and the third is the rule itself. Both readings agree with the sort
   rule above, which is the placement to use. Two further measured facts from the same pass: a
   **duplicate** row silently LOOSENS the ratchet, because `verdict_class` looks a measured path up by
   exact match and takes the FIRST row — a second, SMALLER row for the same path (say, a second
@@ -626,11 +627,20 @@ These are properties of the repo, not of any branch:
   `entry 16: 1151 > 1109` (1151 `src-tauri/src/storage/batching/tests/mod.rs` below 1109
   `src-tauri/tests/provider_oauth_flow.rs`; that is the predicate's literal output — there is no
   "OUT OF ORDER" prefix, that phrase is this file's gloss, never instrument text) while the same awk
-  against the production ledger prints nothing. Measured 2026-12-11 at `69d922ea`. The probable cause
-  is a prior `--update` killed between writing the two ledgers: measured in isolation on an isolated
-  copy, `bash scripts/check-file-size.sh --update` rewrites BOTH books and drops two production rows
-  (`agent/provider_auth/refresh.rs` at 866 and `App.tsx` at 711 — the same two absences that moved
-  this bullet's measured figures between `773c9e0f` and `69d922ea`), so add rows by hand and leave
+  against the production ledger prints nothing. Measured 2026-12-11 at `69d922ea`. The swap has a
+  simple, verified cause: `batching/tests/mod.rs` has sat below `1109` since the test ledger was
+  born (`94af00d1`, figure 1079), and `4cce1441` edited its figure IN PLACE to 1151 without
+  re-sorting, carrying it past `1109` — `sort` is not the culprit, since
+  `LC_ALL=C sort -t$'\t' -k1,1rn -k2,2` on `1152/1109/1151/1072/1051` emits `1152, 1151, 1109,
+  1072, 1051`, correctly descending. The fix for the out-of-order row is a hand-move, not
+  `--update`, because of what `--update` does to the rest of the tree: measured on an isolated copy
+  of the tracked tree at `69d922ea` (its own `git init`, so the root argument cannot reach the real
+  checkout), `bash scripts/check-file-size.sh --update` exits 0 and rewrites **both** ledgers — and
+  in the production book it **drops** the `agent/provider_auth/refresh.rs` (866) and `App.tsx` (711)
+  rows entirely. That is a prediction about the command, not a statement that the rows are already
+  missing: both rows are PRESENT in the committed ledger at `69d922ea`, and they drop because they
+  are LAG rows — those two files now measure 337 and 679 code lines, under
+  the 700 production seed, so a fresh `--update` stops recording them. So add rows by hand and leave
   `--update` to a deliberate, whole-tree run.
 
 ## ADR numbers collide on disk
