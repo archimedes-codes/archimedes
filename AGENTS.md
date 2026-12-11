@@ -537,8 +537,15 @@ folding anything:
    other family — 18 files whose anchors moved into the published `fulcrum-harness` crate and are
    absent from this checkout (`0064` carries 7 dead anchors with zero amendment). Measured
    separately, the desktop-shaped class ADR 0125 calls *"a defect, with no exemption"* is **4 tokens in
-   3 files**: `0088`'s `agent/session/router.rs`, `0079`'s `agent/harness/prompt.rs` and `0087`'s
-   `agent/harness/provider/mod.rs` — each names a file that resolves nowhere here. `0088`'s two
+   3 files**: `0064` (×2, both `agent/harness/prompt.rs`), `0079`'s `agent/harness/prompt.rs` and
+   `0087`'s `agent/harness/provider/mod.rs` — each names a file that resolves nowhere here, though both
+   spellings do resolve in the sibling crate. Membership turns on the resolution rule, and getting it
+   wrong is easy: **a desktop-shaped `agent/X` token is dead only if `src-tauri/src/agent/X` is absent**
+   — the spelling `agent/…` means `src-tauri/src/agent/…`, so testing `src-tauri/agent/…` is an
+   off-by-one-directory test that makes live tokens look dead. `0088`'s `agent/session/router.rs` was
+   checked that way and **resolves**, so it is not in the class; `0064`'s own `agent/session/router.rs`,
+   `agent/session/mod.rs` and `agent/web/render.rs` tokens resolve too, which is why `0064` is a member
+   for exactly its two `prompt.rs` tokens and not for the file whole. `0088`'s two
    `src/worker/*` tokens are **not** in this class: both are already `fulcrum:`-prefixed, the labelled
    form ADR 0125 exempts. `0091`'s `crates/fulcrum-core/src/…` tokens are an adjudicated class that
    stays, by its own two recorded amendments. The rest is deferred.
