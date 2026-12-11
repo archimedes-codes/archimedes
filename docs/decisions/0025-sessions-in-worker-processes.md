@@ -130,10 +130,10 @@ if the window is ever shortened, this amendment is the file that has to be revis
   would bury the Worker-process architecture under a retention rule. ADR 0016 rejected the same shape for the same
   reason: *"a separate ADR superseding this one — rejected because nothing above reverses this ADR's decision, only
   its stated reach."*
-- **Correct the clause in place (rejected 2026-11-23; that rejection is now itself superseded, by ADR 0140).** On
+- **Correct the clause in place (rejected 2026-11-23; that rejection is now itself superseded).** On
   2026-11-23 `docs/decisions/` was append-only, so editing the clause in place was refused and the clause was left
-  standing as the record of what was believed on 2026-10-04. ADR 0140 (2026-12-11) supersedes that convention, so
-  the clause above is now struck at its site and corrected beside it rather than held in a separate layer. The
+  standing as the record of what was believed on 2026-10-04. The archive-condensation convention now supersedes that,
+  so the clause above is struck at its site and corrected beside it rather than held in a separate layer. The
   2026-11-23 objection is kept rather than dropped, because the distinction it drew is the part that still binds.
 - **A `*Partial: see ADR 0118*` note instead (rejected).** That is the instrument for narrowing one sentence of an
   already-merged ADR from the new file. It was considered — and the narrowing sentence does live in ADR 0118 as well — but
