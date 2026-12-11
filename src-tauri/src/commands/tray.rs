@@ -805,8 +805,15 @@ pub(crate) fn restore_to_tray(handle: &AppHandle) {
 /// |-------------|------------------|--------|-------------------------------------------------|
 /// | `false`     | anything         | `false`| no D-Bus session bus to ask                     |
 /// | `true`      | `Some(Ok(()))`   | `true` | a watcher owns its bus name                     |
-/// | `true`      | `Some(Err(_))`   | `false`| FAIL CLOSED: an unknown host is no host         |
+/// | `true`      | `Some(Err(_))`   | `false`| FAIL CLOSED: unknown, or measured absent        |
 /// | `true`      | `None`           | `false`| no probe was run (the non-Linux sibling)        |
+///
+/// ⚠ `Some(Err(_))` carries TWO different facts, and this table deliberately
+/// does not separate them, because the answer is the same for both: the bus
+/// refused to answer (unknown), or `NameHasOwner` answered `false` (measured
+/// absence — a watcher-less desktop). [`probe_status_notifier_host`] folds the
+/// second into `Err` through [`host_answer_to_outcome`]; the reason string keeps
+/// them apart for the log, and the decision does not need to.
 ///
 /// ⚠ `IsStatusNotifierHostRegistered` is NEVER called, and that is the point of
 /// the probe existing at all. KDE Plasma and GNOME's AppIndicator extension
@@ -826,11 +833,13 @@ fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool
         // The platform gate first: on macOS/Windows there is no session bus, so
         // no probe can have run and a stale `Some(Ok(()))` must not be believed.
         (false, _) => false,
-        // Fail closed. `Err` is "the bus refused to answer", which is NOT
-        // "there is no watcher" and NOT "there is one" — and the cost of
-        // guessing wrong in each direction is asymmetric: a tray we should not
-        // have built is a broken icon, a tray we should have built is a missing
-        // feature the user can work around by opening the window.
+        // Fail closed, and note what `Err` now covers: "the bus refused to
+        // answer" AND "the bus answered — nobody owns the name". The former is
+        // genuinely unknown; the latter is a measured `no` (see
+        // [`host_answer_to_outcome`]), and both are `false` because the cost of
+        // guessing wrong is asymmetric: a tray we should not have built is a
+        // broken icon, a tray we should have built is a missing feature the user
+        // can work around by opening the window.
         (true, Some(Err(reason))) => {
             debuglog::log(&format!(
                 "tray: the StatusNotifier probe failed ({reason}) — assuming no tray \
@@ -846,6 +855,10 @@ fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool
 /// The real probe: does anything own `org.kde.StatusNotifierWatcher` on the
 /// SESSION bus?
 ///
+/// `Some(Ok(()))` out of here means a watcher was MEASURED to own the name —
+/// not merely that the call succeeded. The distinction is the bug this probe
+/// had: see [`probe_status_notifier_host`].
+///
 /// The SESSION bus, matching [`crate::attention::delivery::bus`]'s connection —
 /// reaching for `SystemConnection` returns a silent `false` on every desktop,
 /// because that is where the watcher is not.
@@ -860,6 +873,31 @@ fn status_notifier_host_probe() -> Option<Result<(), String>> {
 }
 
 /// The Linux probe proper: `NameHasOwner` for the watcher's bus name.
+///
+/// TWO refusals come out of here, and they mean different things to a reader of
+/// the log while asking the SAME question of [`tray_host_present`]:
+///
+///   * the call could not be made (no session bus, no proxy, the bus refused
+///     `NameHasOwner`) — "unknown", which is NOT "no watcher";
+///   * the call was made and answered `false` — "no process owns the name",
+///     which is a real `no`, measured, on a desktop that simply has no watcher
+///     (stock GNOME, i3bar, dwm: ADR 0141's silently-invisible rows).
+///
+/// The second one used to be discarded. `zbus`'s signature is
+/// `fn name_has_owner(&self, name: BusName<'_>) -> Result<bool>`
+/// (`zbus-5.19.0/src/fdo/dbus.rs:352`), and an unowned name answers `Ok(false)`
+/// — it never errors — so a `.map(|_| ())` at the end of this body meant `Ok(())`
+/// on EVERY desktop with a session bus at all. The gate reported "host present"
+/// exactly where it should have reported absence.
+///
+/// The fold now sits behind a named function, and that is a second line of
+/// defence rather than decoration: with the `bool` BOUND and handed on, the
+/// discarded-answer shape no longer type-checks — `host_answer_to_outcome` takes
+/// a `bool`, so `.map(|_| ())` in this chain is `E0308: expected bool, found ()`.
+/// The shipped bug was a silent wrong answer; the same edit today is a compile
+/// error. [`host_answer_to_outcome`] is pure and tested in both directions, and
+/// a source-text pin in this module's tests asserts this body still routes
+/// through it.
 #[cfg(target_os = "linux")]
 fn probe_status_notifier_host() -> Result<(), String> {
     let connection = zbus::blocking::Connection::session()
@@ -876,10 +914,43 @@ fn probe_status_notifier_host() -> Result<(), String> {
     // so: `try_from` here would be a fallible conversion where an infallible one
     // exists).
     let bus_name: zbus::names::BusName<'_> = zbus::names::BusName::from(name);
-    proxy
+    let owned = proxy
         .name_has_owner(bus_name)
-        .map(|_| ())
-        .map_err(|e| format!("NameHasOwner was refused: {e}"))
+        .map_err(|e| format!("NameHasOwner was refused: {e}"))?;
+    host_answer_to_outcome(owned)
+}
+
+/// The `NameHasOwner` ANSWER folded into the probe's `Result<(), String>`.
+///
+/// PURE — one `bool` in, no bus, no `App` — so the fold is unit-testable on any
+/// host and in CI with no D-Bus session at all. That is the whole point: the
+/// probe body above cannot be tested without a desktop, and this bug lived
+/// precisely in the seam between the two. Same platform-facts-as-data shape
+/// [`tray_host_present`] uses.
+///
+/// `false` → `Err`, NOT a second `Ok` shape. [`tray_host_present`]'s four-shape
+/// table already routes `Some(Err(_))` to `false`, so "no owner" needs no new
+/// arm there — and that is correct rather than convenient: an unowned name is a
+/// measured `no`, while `Err` at that seam means "no tray", which is the same
+/// answer. What is NOT collapsed is the log line: the reason distinguishes
+/// "refused" from "refused to have an answer" for whoever reads it.
+///
+/// `#[cfg(target_os = "linux")]` for the same reason
+/// [`STATUS_NOTIFIER_WATCHER_NAME`] carries it, and for the same measured
+/// reason: the fold names that constant, and ungated it is `dead_code` on macOS
+/// and Windows — which `cargo clippy --all-targets -- -D warnings` and
+/// `cargo check --target x86_64-pc-windows-gnu` both turn into an error. Gating
+/// it also costs nothing at the gate that matters: this module's tests run on the
+/// host, and a Windows CI job cannot exercise a Linux D-Bus probe either way.
+#[cfg(target_os = "linux")]
+fn host_answer_to_outcome(owned: bool) -> Result<(), String> {
+    if owned {
+        return Ok(());
+    }
+    Err(format!(
+        "no process owns {STATUS_NOTIFIER_WATCHER_NAME} on the session bus \
+         (NameHasOwner answered false)"
+    ))
 }
 
 /// The non-Linux sibling: no probe, because there is no D-Bus session bus.
@@ -1017,6 +1088,23 @@ mod tests {
             .join("\n")
     }
 
+    /// Drop every comment line from a source slice, so a source-text pin searches
+    /// CODE and not prose.
+    ///
+    /// `//` AND `///` BOTH: this module documents WHY each trap matters, so a
+    /// `//`-only strip leaves the explanation in and the search finds the sentence
+    /// explaining the token instead of the token. (This is the
+    /// `commands/update.rs` pin's instrument, widened by one prefix — that file's
+    /// prose happens to use `//` only.) Shared by every pin in this module so
+    /// they cannot drift into different notions of "what counts as code".
+    fn strip_comments(source: &str) -> String {
+        source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The tray is a LUXURY, never a blocker: a desktop with no StatusNotifier
     /// watcher owns no tray icon, and the app must still run and still be
     /// reachable by its window. The four input shapes below are the whole
@@ -1046,6 +1134,126 @@ mod tests {
         assert!(!tray_host_present(true, None));
     }
 
+    /// The `name_has_owner` ANSWER folded into the probe's `Result`, in BOTH
+    /// directions.
+    ///
+    /// This test exists for one bug and only that bug: the probe used to end
+    /// `.name_has_owner(bus_name).map(|_| ())`, and `zbus`'s signature is
+    /// `Result<bool>` (`zbus-5.19.0/src/fdo/dbus.rs:352`). The `_` threw the
+    /// answer away, so `Ok(())` meant "the D-Bus CALL worked" rather than "a
+    /// watcher owns the name" — and a name nobody owns answers `Ok(false)`, it
+    /// does not error. On a watcher-less desktop (stock GNOME, i3bar, dwm —
+    /// every row of ADR 0141's "silently invisible" table) the probe therefore
+    /// reported a host that was not there and
+    /// [`tray_host_present`] returned `true`. The GATE DID NOT GATE.
+    ///
+    /// WHY NOT TEST THE PROBE ITSELF: it opens a session bus, so asserting
+    /// "the probe returns `Err` here" would be asserting a fact about whichever
+    /// desktop CI happens to run on — the flake class this repo documents. The
+    /// fold is PURE, so both directions are testable everywhere, and the probe
+    /// body is then a call to the thing under test rather than a copy of it.
+    ///
+    /// ⚠ THE MUTATIONS THIS IS WRITTEN AGAINST, both measured:
+    ///
+    ///   1. The fold IGNORING its argument (`fn host_answer_to_outcome(_owned:
+    ///      bool) -> …` with the `if owned` test removed). Measured: this test
+    ///      FAILS on clause (a) — `true` came back `Err`.
+    ///   2. The probe body bypassing the fold and answering `Ok(())` whatever
+    ///      the bus said — the shipped bug, in its type-correct form. Measured:
+    ///      this test FAILS on the wiring pin below.
+    ///
+    /// Mutation 2 is why the pin is here and why it is not the whole test, and
+    /// it was measured rather than reasoned: a test over the pure fold ALONE
+    /// stayed GREEN through mutation 2, because the fold was right and the probe
+    /// was ignoring it. A pure function nobody calls is the same shape as no
+    /// function. So the pin reads this file's OWN source text and asserts the
+    /// probe routes through the fold — the instrument `commands/update.rs`'s
+    /// ordering pin uses, for the reason a comment is not a gate. It gates
+    /// refactoring rather than behaviour, so it is the SECOND line of defence and
+    /// the fold's own assertions are the first; comments are stripped before the
+    /// search, because this module explains the trap in prose and an unstripped
+    /// search finds the sentence and not the code.
+    ///
+    /// What neither mutation covers, stated plainly: no test on this host opens a
+    /// session bus, so "the real probe answers `false` on a watcher-less desktop"
+    /// remains unproven here. That is the honest limit of this test, and it is
+    /// why the fix also makes the bug a TYPE error (see the probe's docs).
+    ///
+    /// Linux-gated, with the fold and the constant it names: the reason string is
+    /// built FROM that constant, so an ungated test is `E0425` on macOS and
+    /// Windows. The gate costs nothing that a non-Linux job could have used —
+    /// there is no D-Bus session bus to probe there, so this test could only ever
+    /// have checked the fold's arithmetic on a platform that never calls it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_probe_folds_a_missing_watcher_into_err_and_a_present_one_into_ok() {
+        // (a) A WATCHER IS PRESENT: `Ok(())` is the only thing
+        //     [`tray_host_present`] believes as "a watcher owns its bus name".
+        assert_eq!(
+            host_answer_to_outcome(true),
+            Ok(()),
+            "a name with an owner must read as present"
+        );
+        // (b) THE WATCHER IS ABSENT. `NameHasOwner` answers `Ok(false)` here — it
+        //     does NOT error — so the fold has to turn it into `Err` by hand.
+        //     `Err` is the arm [`tray_host_present`] already routes to `false`,
+        //     which is why absence needs no new shape in that table.
+        let absent = host_answer_to_outcome(false);
+        assert!(
+            absent.is_err(),
+            "an unowned watcher name must NOT read as present — got {absent:?}"
+        );
+        // (c) The reason is a sentence a user or a log reader can act on, and it
+        //     names the bus name. Not asserted for its exact wording, only for
+        //     being the one this module means.
+        let reason = absent.unwrap_err();
+        assert!(
+            reason.contains(STATUS_NOTIFIER_WATCHER_NAME),
+            "the refusal should name the bus name it asked about, got {reason:?}"
+        );
+        // (d) AND THE FOLD REACHES THE GATE: an absence answer must land in the
+        //     same `false` as a refused call. This is the end-to-end half — the
+        //     fold alone could be right while the probe's `?` routed it somewhere
+        //     else.
+        assert!(
+            !tray_host_present(true, Some(host_answer_to_outcome(false))),
+            "an unowned watcher name must fail closed at the gate"
+        );
+        assert!(
+            tray_host_present(true, Some(host_answer_to_outcome(true))),
+            "an owned watcher name must pass the gate"
+        );
+
+        // (e) THE WIRING PIN. The probe's body must hand `name_has_owner`'s
+        //     `bool` to the fold and return the fold's result — not discard the
+        //     `bool` and answer `Ok(())` itself. Comments stripped, as above.
+        let source = include_str!("tray.rs");
+        let body = item_body(source, "fn probe_status_notifier_host()");
+        assert!(
+            !body.is_empty(),
+            "the pin found no `fn probe_status_notifier_host()` — the slice is \
+             broken, and an empty body would make every assertion below vacuous"
+        );
+        let code = strip_comments(&body);
+        assert!(
+            code.contains("host_answer_to_outcome(owned)"),
+            "the probe must route `name_has_owner`'s bool through \
+             `host_answer_to_outcome` — discarding it is the bug this test exists \
+             for. Body was:\n{body}"
+        );
+        assert!(
+            code.contains("let owned = proxy"),
+            "the probe must BIND the bool it is given (`let owned = proxy…`) \
+             before folding it"
+        );
+        assert!(
+            !code.contains(".map(|_| ())"),
+            "the probe must not discard `name_has_owner`'s answer with \
+             `.map(|_| ())` — `Ok(())` from that call means \"the D-Bus call \
+             worked\", not \"a watcher owns the name\""
+        );
+    }
+
     /// The two traps an editor "simplifies" away, pinned against this file's own
     /// text (the instrument `commands/update.rs`'s ordering pin uses, for the
     /// same reason a comment is not a gate).
@@ -1056,19 +1264,7 @@ mod tests {
         // times over (it is explaining them), so searching the raw text finds the
         // sentence and not the call — which is how a pin like this goes
         // vacuously green.
-        // COMMENTS STRIPPED, `//` AND `///` BOTH: this module documents WHY each
-        // trap matters, so a `//`-only strip leaves the prose in and the search
-        // finds the sentence explaining `PredefinedMenuItem` instead of the call.
-        // (This is the `commands/update.rs` pin's instrument, widened by one
-        // prefix — that file's prose happens to use `//` only.)
-        let code: String = source
-            .lines()
-            .filter(|line| {
-                let trimmed = line.trim_start();
-                !trimmed.starts_with("//")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let code = strip_comments(source);
 
         let menu_body = item_body(&code, "fn build_menu_for<M: tauri::Manager<tauri::Wry>>(");
 

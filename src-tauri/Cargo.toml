@@ -218,17 +218,28 @@ fulcrum-harness = "0.12.5"
 # `tray-icon` crate is already in the graph through tauri's own dependency, so
 # this line adds no package and moves no version.
 #
-# `image-png` is the second half of the same line, and it is what lets
-# `commands/tray.rs` decode its asset with `Image::from_bytes` instead of
-# hand-rolling a PNG unfilter. MEASURED: this app ALREADY depends on the `image`
-# crate directly (`image = { version = "0.25", features = ["png"] }`, for the
-# WebKitGTK clipboard paste fallback), so `image-png` → `image/png` unifies with
-# an existing edge and adds NO package to `Cargo.lock`. Without it,
-# `Image::from_bytes` does not exist and the alternative is ~90 lines of chunk
-# walk + zlib + scanline unfilter in this module — measured, and rejected: it is
-# more code, more surface, and it buys nothing the crate below does not already
-# do correctly.
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+# `image-png` is the second half of the same line, and it buys NOTHING today. The
+# comment it used to carry justified it by `Image::from_bytes`; `commands/tray.rs`
+# does not call that — `grep -n "Image::from_bytes"` there returns one hit, in a
+# comment explaining why the module does NOT use it. The real decode is
+# `image::load_from_memory(..).to_rgba8()` against the app's OWN
+# `image = { version = "0.25", features = ["png"] }` edge, and tauri's re-export
+# is not what feeds it: `tauri::image::Image::from_bytes` is gated
+# `#[cfg(any(feature = "image-ico", feature = "image-png"))]`
+# (`tauri-2.12.2/src/image/mod.rs:215`), while `new_owned`/`rgba()`/`width()`/
+# `height()` — the four this module uses — are ungated.
+#
+# So it is DROPPED, and the measurement behind that is here rather than assumed.
+# `cargo check --all-targets` is green without it. `Cargo.lock` keeps all 735
+# packages and the `image` PACKAGE stays (line 2588 either way, reached through
+# `tray-icon` → `tauri`), so no dependency comes or goes; the single change is
+# that `tauri`'s own dependency list in the lockfile loses one line, `"image",`,
+# because tauri's `[dependencies.image]` is `optional = true`
+# (`tauri-2.12.2/Cargo.toml:182`) and this feature is what made that edge
+# non-optional. The `image` crate is still BUILT for tauri either way — it is a
+# hard dep of `tray-icon`, not an optional one — so this is one lockfile line and
+# nothing else.
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-window-state = "2"
@@ -441,7 +452,6 @@ zbus = "5"
 # `@tauri-apps/cli` is pinned to (AGENTS.md), which 2.14 respects (`tauri = "2.12"`).
 tauri-plugin-updater = "2.14.0"
 
-
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 #
 # The `[profile.release]` block that used to sit here lives in the WORKSPACE ROOT's
@@ -449,5 +459,4 @@ tauri-plugin-updater = "2.14.0"
 # workspace and warns "profiles for the non root package will be ignored" from here, so
 # leaving it in the member would have made it dead configuration — and the five settings
 # (including ADR 0025's `panic = "unwind"`) must keep applying exactly as before.
-
 
