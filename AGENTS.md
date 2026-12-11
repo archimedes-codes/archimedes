@@ -235,15 +235,29 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   `lib.exe` and there is no wine here, so `#[cfg(windows)]` code type-checks
   locally and only RUNS on CI's `windows-latest` leg — never describe Windows
   behaviour as behaviourally verified from this machine.
-- **`TMPDIR` is not a usable workaround for temp-dir pressure in the Rust
-  suite.** Two `commands::files` tests (`completion.rs`, `space_walk.rs`, via
-  `assert_readdir_disagrees_with_sorted_order`) PANIC on unix unless the temp
-  dir's `readdir` is unsorted — i.e. a tmpfs — because their "the survivors are
-  the alphabetically first" assertion needs raw order to disagree with the sort.
-  Two `sandbox` tests shell out to `TMPDIR=/tmp mktemp`, pinning `/tmp`
-  explicitly. So pointing `TMPDIR` at a real disk fixes most tests and breaks
-  those four. (Both halves re-measured, not copied from the plan that recorded
-  them.)
+- **`TMPDIR` is not a usable workaround for temp-dir pressure in the Rust suite —
+  it is usable only OUTSIDE a repository.** Scope it to the frontend command and
+  point it somewhere that is not inside a repository. The old reason is dead:
+  the two readdir-guarded cap fixtures (`completion.rs`'s
+  `completion_dir_truncates_at_the_cap`, `space_walk.rs`'s
+  `collect_files_truncation_keeps_the_alphabetically_first_entries_not_readdir_order`)
+  take their directory from `/dev/shm` first via `tmpfs_base_candidates()`
+  and never consult `TMPDIR` on Linux, so a non-tmpfs `TMPDIR` no longer
+  trips `assert_readdir_disagrees_with_sorted_order`. What is still sensitive
+  is any fixture whose premise is "no ancestor repository":
+  `commands::git::tests::non_git_directory_returns_none` and
+  `commands::files::tests::completion::completion_dir_treats_a_gitignore_as_inert_without_an_ancestor_repository`
+  fail when `TMPDIR` sits inside a repo — `ignore` 0.4.33's
+  `Ignore::add_parents` probes `parent/.git` up the whole chain, and
+  `git rev-parse`'s own discovery walks up to a `.git` too; `/tmp` has
+  no `.git` ancestor, so the common case is safe. Measured at HEAD, four
+  filters each `--exact --test-threads=1`: all four **pass** with `TMPDIR`
+  unset, `=/tmp`, or `=` a non-repo directory; the two git-premise ones
+  **FAIL, exit 101** with `TMPDIR` set to the checkout itself. Measurement
+  in `docs/agents/repo-gotchas.md`. (The two `sandbox` tests this bullet
+  used to blame are gone: `src-tauri/src/agent/tools/sandbox.rs` left this
+  tree in `eb8ac18b`, and `scripts/check-temp-dir-census.sh:521-526`
+  still cites it.)
 - **A full `pnpm test` can report ~170 failed files and "no tests", and that is
   not a broken suite.** Here `/tmp` is a tmpfs shared with everything else on the
   machine, and vitest creates one jsdom environment per file, each needing temp
@@ -252,8 +266,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   N failed (N) / Tests no tests`. The tell is **"0 tests ran"** — a real failure
   runs tests and names them. Check `df -h /tmp`, then
   `export TMPDIR=/some/dir/on/real/disk` **for the frontend command only** — a
-  repo-wide export trades a green frontend for four red Rust tests (see the
-  bullet above). No free-space threshold was measured, so do not encode one. A
+  repo-wide export trades a green frontend for two red Rust tests when the
+  directory sits inside a repository (see the bullet above). No free-space
+  threshold was measured, so do not encode one. A
   single test file re-run in isolation passes, so "it works alone" is the wrong
   conclusion. If this ever bites CI the honest fix is `pool: 'vmThreads'` /
   `isolate: false`.
