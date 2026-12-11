@@ -56,20 +56,26 @@
 //!
 //! | `close_to_tray_setting` | tray present | action   | why                                    |
 //! |-------------------------|--------------|----------|----------------------------------------|
-//! | `false`                 | anything     | `Quit`   | the default (D5): today's behaviour    |
+//! | `false`                 | anything     | `Quit`   | the DEFAULT (D5): today's behaviour    |
 //! | `true`                  | no watcher   | `Quit`   | hiding would strand the user           |
 //! | `true`                  | probe error  | `Quit`   | FAIL CLOSED: unknown is not present    |
 //! | `true`                  | `Present`    | `Hide`   | the ONE pair that hides                |
 //!
-//! ⚠ THE SEAM IS A STUB AND THE HIDE PATH IS UNREACHABLE AT THIS COMMIT.
-//! [`close_to_tray_setting`] returns `false` because `Settings` has no
-//! `closeToTray` field yet — Task 3 adds it. So Close quits on every platform
-//! exactly as it does without this module, which is correct and safe (it is the
-//! default-OFF behaviour), but it means **nothing in the shipped app hides today**.
-//! A test that asserted the app hides would be asserting something false, so none
-//! exists; what IS tested is the decision table above, the seam's own contract, and
-//! — by reading this file's source text — that the hide path emits no
-//! `RunEvent::Exit` and does not route through [`quit_app`].
+//! ⚠ THE SETTING IS NOW REAL, AND THE HIDE PATH IS NOW REACHABLE — but only for a
+//! person who has turned it on. [`close_to_tray_setting`] reads
+//! `Settings::close_to_tray` from the settings document, and that field is
+//! `#[serde(default)]` = `false`, so a default install still quits on Close exactly
+//! as it did before this module existed (D5's default-OFF, and the reason is
+//! Microsoft's Notification Area guidance rather than this app's taste). What the
+//! switch changes is the opt-in case: `"closeToTray": true` plus a provable tray is
+//! the ONE pair that reaches [`CloseAction::Hide`].
+//!
+//! ⚠ STILL no test that the app hides at RUNTIME, and the reason is unchanged: there
+//! is no tray daemon in this repository's checks, so such a test would be asserting
+//! something nobody can observe. What IS tested is the decision table above, the
+//! seam's own contract (that the body installs the named read and nothing else), the
+//! field's defaulting, and — by reading this file's source text — that the hide path
+//! emits no `RunEvent::Exit` and does not route through [`quit_app`].
 //!
 //! Two further facts about the close path, both load-bearing:
 //!
@@ -628,43 +634,52 @@ impl ProbeOutcome {
 
 /// Does the user want Close to hide the window instead of quitting?
 ///
-/// ⚠ THE SEAM. **This returns `false` today, and the hide path is unreachable at
-/// this commit.** `Settings` has no `closeToTray` field yet — Task 3 adds it — so
-/// the read that belongs here cannot be written without trespassing into files
-/// this task must not touch (`config/settings_types.rs`, `config.rs`). Inventing
-/// the field here would be the worse sin: it would compile, look finished, and
-/// silently change nothing.
+/// THE ONE PLACE Close learns the answer, and it reads it from the settings
+/// document on disk through the managed `SessionManager`'s config dir — the same
+/// path `commands::settings::get_settings` takes (`load_settings(state.config_dir())`),
+/// so the switch in Settings → General and this read cannot disagree about which
+/// file is authoritative.
 ///
-/// So Close quits on every platform, exactly as it does without this module. That
-/// is the correct and safe default (D5's default-OFF), and it is also a real
-/// limitation that must be stated rather than glossed: a reader who finds "Close
-/// hides to tray" in a commit message and finds the app never hides is right to
-/// call it a false claim. The behaviour arrives with Task 3.
+/// ⚠ THE READ IS FRESH AT EVERY CLOSE, NOT CACHED FROM BOOT. Two reasons, and they
+/// are the same reason [`handle_close_requested`] re-probes for a tray: a person who
+/// has just flipped the switch expects the NEXT close to obey it, and a cached boot
+/// value would make the setting appear to do nothing until a restart. `load_settings`
+/// is a small JSON read of a file the settings page writes, and it runs once per
+/// close request — not per keystroke, not per frame.
 ///
-/// TASK-3 SEAM: replace the body with
-/// `crate::config::load_settings(&config_dir).close_to_tray`, where `config_dir`
-/// comes from the managed session manager:
-/// ```ignore
-/// let config_dir = handle
-///     .state::<std::sync::Arc<crate::agent::SessionManager>>()
-///     .config_dir()
-///     .clone();
-/// ```
-/// (Verified by content at this commit, not trusted from the plan: `SessionManager`
-/// is managed as an `Arc<SessionManager>` by `builder.build()`'s return and
-/// `app.manage(manager)` in `lib.rs`'s `setup_dirs_with_factory`, and
-/// `SessionManager::config_dir()` returns `&PathBuf` from
-/// `agent/session/mod.rs`.)
+/// ⚠ A FILE THAT CANNOT BE READ IS NOT AN ERROR HERE. `load_settings` never returns
+/// `Result`: a missing file is written with `Settings::default()` and a malformed one
+/// degrades to defaults rather than failing the load. So this function's failure mode
+/// is the DEFAULT — `close_to_tray: false`, Close quits — which is fail-closed in the
+/// same direction as the rest of the tray gate: an unreadable answer never turns a
+/// behaviour on by itself.
 ///
-/// The stub is marked with `TODO(task-3)` rather than an ordinary comment, and
-/// `the_close_to_tray_seam_pins_its_contract_and_announces_its_stub` reddens if
-/// that marker is deleted without the body being filled in — so the seam cannot be
-/// quietly rewritten into something else instead of being completed. The pin does
-/// NOT assert `false`: a test that is red at every commit is not a gate.
-pub(crate) fn close_to_tray_setting<R: tauri::Runtime>(_handle: &AppHandle<R>) -> bool {
-    // TODO(task-3): TODO(task-3) is the marker the pin looks for — delete it only
-    // together with the stub, in the same commit that installs the real read.
-    false
+/// `false` is the SHIPPED default (`Settings::close_to_tray`'s `#[serde(default)]`,
+/// pinned by `config/settings_types.rs`'s
+/// `close_to_tray_ships_off_so_a_pre_feature_file_keeps_quitting_on_close`), so a
+/// person who has never opened Settings → General gets today's behaviour verbatim:
+/// Close quits. That is D5's default-OFF, and Microsoft's Notification Area guidance
+/// is why — minimise-to-tray is "no longer recommended", must be "optional and users
+/// must opt in", and Minimize rather than Close is the button to change.
+///
+/// The seam this used to be — a marked stub returning a constant — is now the real
+/// read, `crate::config::load_settings(&config_dir).close_to_tray`. Its pin still
+/// reads this file's own text, and now requires the OPPOSITE of what it required of
+/// the stub: that the body DOES install that expression, and that no stub marker
+/// survives. A stub that outlived its task would be the failure that pin was written
+/// to prevent, in the other direction.
+pub(crate) fn close_to_tray_setting<R: tauri::Runtime>(handle: &AppHandle<R>) -> bool {
+    // `tauri::Manager` in scope for `.state()` — imported HERE rather than at the
+    // module top because the module's other users of it are function-local, and a
+    // top-level `use tauri::Manager` would widen the trait's reach across the whole
+    // file for no reason.
+    use tauri::Manager;
+
+    let config_dir = handle
+        .state::<std::sync::Arc<crate::agent::SessionManager>>()
+        .config_dir()
+        .clone();
+    crate::config::load_settings(&config_dir).close_to_tray
 }
 
 /// Handle one `RunEvent::WindowEvent` close request for the `main` window.
@@ -1160,14 +1175,14 @@ mod tests {
     /// quo rather than a broken app.
     ///
     /// ⚠ There is deliberately NO test that the app hides at RUNTIME. The setting
-    /// seam ([`close_to_tray_setting`]) returns `false` until Task 3 lands the
-    /// `closeToTray` field, so the hide path is unreachable in this commit and a
-    /// test asserting it would be asserting something false. What is testable here
-    /// is the decision, the same way [`tray_host_present`]'s table is.
+    /// is real now — [`close_to_tray_setting`] reads `Settings::close_to_tray` from
+    /// disk — but there is no tray daemon in this repository's checks, so a runtime
+    /// assertion would be asserting something nobody can observe. What is testable
+    /// here is the decision, the same way [`tray_host_present`]'s table is.
     #[test]
     fn close_hides_only_when_the_setting_is_on_and_a_tray_is_provably_there() {
-        // (a) THE DEFAULT, and the state this commit actually runs in: the setting
-        //     is off. Quit, whatever the tray is doing.
+        // (a) THE DEFAULT, and the state a default install actually runs in: the
+        //     setting is off. Quit, whatever the tray is doing.
         assert_eq!(
             close_action(false, ProbeOutcome::Present),
             CloseAction::Quit,
@@ -1287,38 +1302,41 @@ mod tests {
         assert!(!tray_present(false, None));
     }
 
-    /// The seam's CONTRACT, pinned against this file's own text.
+    /// The seam's CONTRACT, pinned against this file's own text — now the
+    /// COMPLETED contract, after the stub was filled in.
     ///
-    /// Two assertions, and they answer different questions:
+    /// ⚠ THIS TEST CHANGED WHEN THE SEAM WAS FILLED IN, and that is a decision
+    /// rather than a regression. The same pin used to assert the OPPOSITE pair: the
+    /// body must NOT call `load_settings` yet, and a stub marker had to still be
+    /// present. Both of those became false the moment the real read was installed,
+    /// which is exactly what the task was for — a pin that pinned the stub's absence
+    /// would have reddened a correct implementation. What survives is the invariant
+    /// the pin was always FOR: the read is `load_settings(&config_dir)
+    /// .close_to_tray`, in the body and not in a comment, and nothing is left behind
+    /// to advertise a hide path that does not work.
     ///
-    ///   * the body NAMES the expression Task 3 must install. The pin is what stops
-    ///     the seam from being quietly rewritten into something else instead of
-    ///     being filled in;
-    ///   * the stub announces itself with `TODO(task-3)`, and the pin requires that
-    ///     marker while the stub is still in place.
+    /// ⚠ The marker's NAME is spelled out only in the assertion below (and built
+    /// there by concatenation), never as a plain literal anywhere else in this file:
+    /// the assertion searches the RAW source for it, so a prose mention in a doc
+    /// block would satisfy that search and turn the assertion into a tautology.
+    /// (Measured — the first draft of this test named the marker in its own doc
+    /// comment and reddened on a perfectly correct body.)
     ///
-    /// ⚠ DELIBERATELY NOT an assertion that the body returns `false`. That would be
-    /// red at every commit until Task 3 lands and green again after it — a test that
-    /// is red by design is not a gate, it is noise, and CI's `-D warnings`-style
-    /// green/red would stop meaning anything. The `TODO(task-3)` marker plus the
-    /// named expression is the honest invariant: "this is a stub, and here is what
-    /// goes in it". Whether the app hides today is recorded in the commit message
-    /// and in the module docs, where a reader will actually find it.
+    /// ⚠ DELIBERATELY STILL not an assertion that the body returns anything. The
+    /// value depends on a file on disk, and this module has no `App` to test it
+    /// against — `close_action`'s table is the place the DECISION is pinned, and
+    /// `Settings::close_to_tray`'s defaulting is pinned in
+    /// `config/settings_types.rs`. What can be pinned here is that the WIRING is the
+    /// one expression, which is what a rewrite would break.
     #[test]
-    fn the_close_to_tray_seam_pins_its_contract_and_announces_its_stub() {
+    fn the_close_to_tray_seam_pins_its_completed_contract() {
         let source = include_str!("tray.rs");
         // COMMENTS STRIPPED, `//` AND `///` BOTH — the instrument
         // `build_menu_keeps_quit_a_plain_item_…` uses, because this module's prose
         // names the seam many times over and searching the raw text finds the
-        // SENTENCE about the seam rather than the seam.
-        //
-        // ⚠ THE SLICE FOR THE EXPRESSION ASSERTION IS **NOT** STRIPPED, and that is
-        // not an oversight but the only way the assertion can be non-vacuous: the
-        // expression Task 3 must install is written in the seam's DOC BLOCK, which
-        // stripping deletes — measured, the stripped slice found neither
-        // `load_settings` nor `close_to_tray` and the assertion reddened on a
-        // perfectly correct stub. The body slice (below) IS stripped, because a
-        // `//`-commented-out body must not satisfy it.
+        // SENTENCE about the seam rather than the seam. This is also what makes the
+        // body assertion non-vacuous: a body whose `load_settings(…)` line were
+        // commented out would not satisfy it.
         let code: String = source
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -1328,45 +1346,70 @@ mod tests {
         assert!(
             !body.is_empty(),
             "`close_to_tray_setting` must exist — it is the ONE place Close learns \
-             whether the user wants to hide, and the seam Task 3 fills in"
+             whether the user wants to hide"
         );
-        // The stub's own body must not merely NAME the read in a comment and leave
-        // it unimplemented: the comment-stripped body has to be a stub, i.e. contain
-        // no live call. (Today it contains none — that is the whole point of N1.)
+        // THE REAL READ, in the comment-stripped BODY. This is the assertion that
+        // used to be inverted: the stub was required to contain no live call, and
+        // the completed seam is required to contain exactly this one.
         assert!(
-            !body.contains("load_settings("),
-            "the seam's body must not call `load_settings` yet — the `closeToTray` \
-             field does not exist until Task 3, and a call here would not compile"
+            body.contains("crate::config::load_settings(&config_dir).close_to_tray"),
+            "the seam's body must BE `crate::config::load_settings(&config_dir).close_to_tray`, \
+             read from the managed `SessionManager`'s config dir — the same path \
+             `commands::settings::get_settings` takes. Got: {body}"
         );
-        // The expression Task 3 must install, named in the doc block above the
-        // function. `find` on the raw source, anchored at the function's own name so
-        // the doc block of some OTHER item cannot satisfy it.
+        // And it must come from the MANAGED state rather than re-deriving a config
+        // dir. `dirs::config_dir().map(|p| p.join(\"archimedes\"))` already exists twice
+        // in this tree (`lib.rs`'s setup path and one more), and a third copy is a
+        // second source of truth for where `settings.json` lives: the settings page
+        // writes through `SessionManager::config_dir()`, so a second derivation could
+        // read a file nobody writes.
+        assert!(
+            body.contains(".state::<std::sync::Arc<crate::agent::SessionManager>>()"),
+            "the config dir must come from the managed `SessionManager`, never a \
+             re-derived `dirs::config_dir()` — the settings page writes through the \
+             same manager, so a second derivation reads a different file"
+        );
+        assert!(
+            !body.contains("dirs::config_dir"),
+            "`dirs::config_dir()` must not reappear in the seam: the config dir is \
+             managed state, and a second derivation of it can read a `settings.json` \
+             that `save_settings` never writes"
+        );
+        // The seam must still DOCUMENT the read, in the doc block above the
+        // signature — the body assertion above is the one that matters, but the
+        // prose is what a reader reaches first, and the fail-closed reasoning only
+        // lives there. The doc block sits immediately ABOVE the signature, so a
+        // bounded look-back is the slice that holds it; `find` on the raw source,
+        // anchored at the function's own name so the doc block of some OTHER item
+        // cannot satisfy it.
         let seam_at = source
             .find("fn close_to_tray_setting<")
             .expect("the seam exists");
-        // The doc block sits immediately ABOVE the signature, so a bounded look-back
-        // is the slice that holds it. 4 KiB is generous: the block is ~1.6 KiB.
         let lookback = source
             .get(seam_at.saturating_sub(4096)..seam_at)
             .unwrap_or("");
         assert!(
             lookback.contains("load_settings(&config_dir).close_to_tray"),
-            "the seam must document the EXACT expression Task 3 installs — \
-             `crate::config::load_settings(&config_dir).close_to_tray`. Naming it is \
-             what makes the hand-off greppable instead of a comment a reader has to \
-             infer"
+            "the seam's doc block must still name the expression the body installs — \
+             the reasoning about WHY the read is fresh at every close and why an \
+             unreadable file fails closed lives only there"
         );
-        // The marker, asserted against the RAW source: the stub's `TODO(task-3)`
-        // lives in a `//` comment, which `code` has already stripped, so searching
-        // `code` for it would find nothing and the assertion would be hollow.
+        // NO STUB MARKER LEFT BEHIND, asserted against the RAW source: the marker
+        // lived in a `//` comment, which `code` has stripped, so searching `code`
+        // for it would find nothing and the assertion would be hollow. Its absence
+        // is now the claim — a marker surviving the commit that filled the seam in
+        // would advertise an unfinished hide path to the next reader.
+        //
+        // ⚠ This literal is the ONLY occurrence of the marker's name in the file,
+        // and it has to stay that way: the assertion scans the raw text, so a prose
+        // mention anywhere else would satisfy it and make the assertion a tautology.
+        const STUB_MARKER: &str = concat!("TODO(", "task-3", ")");
         assert!(
-            source.contains("TODO(task-3)"),
-            "the `closeToTray` stub must stay marked `TODO(task-3)` until Task 3 \
-             installs the real read. If you are reading this failure: either you \
-             deleted the marker without filling the seam in (the hide path is then \
-             unreachable and nothing says so), or Task 3 has landed — in which \
-             case install `load_settings(&config_dir).close_to_tray` and delete \
-             this marker and this assertion together"
+            !source.contains(STUB_MARKER),
+            "the seam is FILLED IN, so no `{STUB_MARKER}` stub marker may survive it. \
+             If you are reading this failure: that marker means \"this body is a \
+             stub\", and a stub that outlives its task is the drift this pin exists \
+             to prevent"
         );
     }
 
@@ -1457,14 +1500,17 @@ mod tests {
              stands in for the main window, and hiding a `fetch_content` render \
              webview would be a bug"
         );
-        // (a') The setting is read through the SEAM, never by inventing a
-        //      `config_dir` binding in this scope (N1): the field does not exist
-        //      until Task 3, so a direct read here would not compile, and the
-        //      temptation to add it is exactly what the seam exists to refuse.
+        // (a') The setting is read through the SEAM, never inline in this scope.
+        //      The reason it was routed through a named function has changed — the
+        //      field exists now, so a direct read here WOULD compile — but the
+        //      reason it stays routed has not: the read is one of two things this
+        //      handler does (the other is the tray probe), and keeping each behind a
+        //      named function is what lets the decision table be tested with no
+        //      `App` at all.
         assert!(
             handler.contains("close_to_tray_setting("),
             "`handle_close_requested` must read the setting through \
-             `close_to_tray_setting`, the one greppable seam Task 3 fills in"
+             `close_to_tray_setting`, the one place Close learns whether to hide"
         );
         // Show goes through Task 1's restore helper, so the
         // `unminimize → show → set_focus` order stays in ONE place.

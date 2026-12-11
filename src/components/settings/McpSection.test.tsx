@@ -75,6 +75,7 @@ const settings: AppSettings = {
   chatEnabled: true,
   chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
   modeOrder: null,
+  closeToTray: false,
 };
 
 /** Render the section standalone — pure props, no store, no boot. */

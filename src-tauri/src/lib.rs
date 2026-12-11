@@ -972,9 +972,11 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
     // `commands::tray::handle_close_requested` holds the whole decision, and it is
     // the fail-closed half that matters: the close is refused and the window hidden
     // ONLY when the `closeToTray` setting is on AND a tray is provably there. The
-    // setting read goes through `commands::tray::close_to_tray_setting`, which
-    // returns `false` until Task 3 lands the field — so at this commit every close
-    // on every platform is a quit, exactly as it was before this arm existed.
+    // setting read goes through `commands::tray::close_to_tray_setting`, which reads
+    // `Settings::close_to_tray` from the settings document on every close. That field
+    // defaults to `false`, so a default install still quits on Close exactly as it
+    // did before this arm existed — the hide path is reachable only for someone who
+    // turned the Settings → General switch on.
     if let tauri::RunEvent::WindowEvent {
         label,
         event: tauri::WindowEvent::CloseRequested { api, .. },
