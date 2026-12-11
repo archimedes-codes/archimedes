@@ -67,11 +67,9 @@ session**. Re-opening the folder makes it an ordinary card again.
   the Space path. A bare integer resolves per-Space, a `tsk_` prefix resolves globally.
 
 
-## Amendment (2026-11-09) — the "never reused" claim is **false** of the SQL this ADR mandates, and by-number resolution was not built
+## Two statements in the body do not survive contact with the implementation
 
-**The body above is left as written, because it records the decision as it was made. Two of its
-statements do not survive contact with the implementation, and a reader must not have to discover
-that by experiment.**
+**The body above is the decision as it was made, and these two statements in it are false of the tree. A reader must not have to discover that by experiment.**
 
 **1. Numbers are not "never reused after a delete".** The Considered-options section rejects
 per-Space numbering as a primary key and mandates
@@ -104,3 +102,4 @@ without its Space) is exactly why the shipped signature refuses to accept one. *
 integer path without first settling item 1** — resolving `T2` to a card whose number was reused is
 the failure this ADR foresaw, and it is reachable the moment both a delete verb and a number-based
 lookup exist.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

@@ -130,9 +130,9 @@ the bare `rail`) remain deferred. Nothing here re-authorises them.
   needs terms to conform to the moment it is written. The **Checklist** entry names the pending
   rename explicitly so the disagreement reads as scheduled rather than as drift.
 
-## Amendment (2026-11-09) — the dependency is now the published `fulcrum-harness`; **none** of the four frozen names was renamed
+## The dependency is now the published `fulcrum-harness`; **none** of the four frozen names was renamed
 
-**This task renames NONE of the four frozen names.** Stated explicitly so a reader of this ADR does
+**The crate rename renames NONE of the four frozen names.** Stated explicitly so a reader of this ADR does
 not have to guess: `manage_todo_list`, `todos_update`, `todos_clear` and `sessions.todos_json` are
 untouched by the crate rename. The rename's instrument was a case-sensitive replacement of the
 exact tokens `fulcrum_core` (the Rust path prefix) and `fulcrum-core` (prose), and no occurrence of
@@ -149,11 +149,14 @@ tag — which if anything raises the cost of changing it, since a published vers
 a git tag was mutable. The rename of the tool itself is fulcrum#20 and remains gated on the
 desktop's dual-match widen releasing first.
 
-**What changed is only the dependency description.** `:33` said the name sits at ~28 sites inside
-`fulcrum-core`, "a tag-pinned git dependency — a two-repo change plus a tag bump". Read that as:
-the name sits at 28 sites inside **`fulcrum-harness`**, a crates.io-pinned dependency — a two-repo
-change plus a **version publish**. `:37` cites `fulcrum-core/src/interactive/mod.rs` as the emitter
-of `todos_update`; the current address is `fulcrum/src/interactive/mod.rs` in
+**What changed is only the dependency description.** This ADR first said the name sits at ~28 sites
+inside `fulcrum-core`, "a tag-pinned git dependency — a two-repo change plus a tag bump". Read that
+as: the name sits at 28 sites inside **`fulcrum-harness`**, a crates.io-pinned dependency — a
+two-repo change plus a **version publish**. It cited `fulcrum-core/src/interactive/mod.rs` as the
+emitter of `todos_update`; the current address is `fulcrum/src/interactive/mod.rs` in
 `archimedes-codes/fulcrum`, published inside `fulcrum-harness`, and that file exists in the published
 `0.1.0` artifact — verified — so the emitter the ADR points at is still findable at the re-aimed
-address. The `crates/fulcrum-core/...` form in the body is left as written, per ADR 0091's amendment.
+address. The `crates/fulcrum-core/...` form in the body is left as written, per ADR 0091's amendment,
+which records that fulcrum's own rename commit preserved all 22 of its historical citations and that
+the current address form for a crate file is `fulcrum/src/<path>.rs`.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
