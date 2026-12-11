@@ -485,3 +485,55 @@ nobody read.
 pre-answers the two gates whose entire job is a human looking at the output before it moves. `finish`
 Step 2's pending-human-reviewers fork is **excluded** from it and must be opted into by its own
 explicit key (`pending-reviewers: wait` / `merge-anyway`).
+
+## ADR archive: condense in place, slug-preserved
+
+Decided by the owner 2026-12-10 on card #103. `docs/decisions/` IS being rewritten so every
+surviving ADR reads as one current statement — body plus its amendment stack folded in. That
+decision is settled; **the shape below is not up for renegotiation, and the two rules that make it
+safe are**:
+
+- **Never renumber and never rename.** Every `NNNN` number and every filename stays byte-identical.
+  Measured at `4d9191a7`: **3,976 lines** outside `docs/decisions/` cite an `ADR NNNN`, plus 93
+  full-filename citations and 16 `docs/decisions/NNNN-….md:LINE` anchors, and **no test, script or CI
+  step reads the directory** — so an orphaned citation is silent forever. Slug preservation makes
+  all 4,069 of those valid by construction; deleting files would orphan 238+ with no instrument able
+  to notice. The 16 line-number anchors are the only citations any fold can break, and they are the
+  ones to repair.
+- **Do not delete superseded files.** Deleting has precedent (ADR 0022 removed 7 files in `056e9742`,
+  and the archive already carries 9 gaps: `0001`–`0005`, `0009`, `0012`, `0058`, `0059`) but those
+  were whole retired generations. **No commit in this repo's history has ever rewritten a surviving
+  ADR body**, and ADR 0125's 2026-12-03 carve-out — the one sanctioned in-place edit — excludes "a
+  deleted sentence" and "a changed conclusion" by name. So this rewrite is a **replacement of the
+  append-only convention, not an extension of it**: it needs a new ADR superseding ADR 0093's
+  Consequences clause in the open, not a quiet edit across the 22 files that restate that clause.
+
+This overrides ADR 0093's "`docs/decisions/` is append-only — never edit a merged decision's body"
+for the files it touches, and it is recorded here rather than only in a research report because that
+rule lives exclusively inside `docs/decisions/` (`AGENTS.md` and `CONTEXT.md` never stated it) and
+22 files restate it in their own words.
+
+Three traps that have already cost a measurement on this card, all verified — read them before
+folding anything:
+
+1. **`## Amendment` is only HALF the amendment population.** A second inline grammar carries **76
+   markers across 41 files** — `**AMENDED …**`, `> **Amended …**`, `**Superseded …**`, and the
+   mid-line `(Amended by ADR NNNN …)`. Load-bearing amendments exist **only** in that dialect:
+   `0037`, `0094` (its D8 reversed by `0095`), `0107` (roster-is-six), `0119` (the partial-supersession
+   scope note), `0120`, `0137` (its self-amendment), `0023`, `0060` (mid-bullet), `0078`, `0090`.
+   A fold keyed on `grep '^## Amendment'` alone silently drops every one of them.
+2. **`status:` discriminates nothing and `superseded-by:` is forward-only and often partial.** It is
+   `accepted` on all **132** files that have one — including the fully superseded `0042` and the
+   partially superseded `0017`/`0031`/`0032`/`0092`/`0098`. (`0129` is the 133rd file and has **no
+   front matter at all** — no `---` fence — so any front-matter parser drops it; normalise it in the
+   same pass.) Of the 10 non-empty `superseded-by:` fields, **every one still carries live inbound
+   citations**: `0098` → **79** lines (its core `on_enter_skill` decision STANDS and is edited by
+   `NodeSettingsBody.tsx`), `0031` → 63, `0119` → 53 (only **§7** falls, not the file). Read the
+   successor's prose before believing any pointer.
+3. **Do not "fix" the engine-side anchors in `0006`, `0007`, `0029`, `0061`.** They cite a *sibling*
+   repo (ZCode, pi, wry/tauri) deliberately, as provenance. The staleness worth repairing is the
+   other family — 18 files whose anchors moved into the published `fulcrum-harness` crate and are
+   absent from this checkout (`0064` carries 7 dead anchors with zero amendment; `0088` cites
+   `src/worker/*` unlabelled, so a reader will `ls` a directory that does not exist).
+
+Evidence, the full 133-row classification, and the per-file folds: `docs/research/adr-archive-condensation-what-binds-today.md`.
