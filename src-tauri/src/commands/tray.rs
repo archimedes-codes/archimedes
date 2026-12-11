@@ -47,6 +47,45 @@
 //! unverified. The minimized-window caveat is
 //! [`crate::commands::window_state::raise_attention_window`]'s to document and
 //! [`restore_window`] inherits it verbatim.
+//!
+//! ## The close-to-tray gate, and the seam that keeps it off
+//!
+//! [`handle_close_requested`] answers one question — when the user closes the
+//! window, does the app hide it or quit? — and the answer is fail-closed in the
+//! same shape [`tray_host_present`] is:
+//!
+//! | `close_to_tray_setting` | tray present | action   | why                                    |
+//! |-------------------------|--------------|----------|----------------------------------------|
+//! | `false`                 | anything     | `Quit`   | the default (D5): today's behaviour    |
+//! | `true`                  | no watcher   | `Quit`   | hiding would strand the user           |
+//! | `true`                  | probe error  | `Quit`   | FAIL CLOSED: unknown is not present    |
+//! | `true`                  | `Present`    | `Hide`   | the ONE pair that hides                |
+//!
+//! ⚠ THE SEAM IS A STUB AND THE HIDE PATH IS UNREACHABLE AT THIS COMMIT.
+//! [`close_to_tray_setting`] returns `false` because `Settings` has no
+//! `closeToTray` field yet — Task 3 adds it. So Close quits on every platform
+//! exactly as it does without this module, which is correct and safe (it is the
+//! default-OFF behaviour), but it means **nothing in the shipped app hides today**.
+//! A test that asserted the app hides would be asserting something false, so none
+//! exists; what IS tested is the decision table above, the seam's own contract, and
+//! — by reading this file's source text — that the hide path emits no
+//! `RunEvent::Exit` and does not route through [`quit_app`].
+//!
+//! Two further facts about the close path, both load-bearing:
+//!
+//!   * `prevent_close()` must come FIRST. [`on_close_requested`] in
+//!     `tauri-runtime-wry-2.12.1/src/lib.rs` signals the `CloseRequestApi` channel
+//!     and then, UNLESS it received `true`, drops the window
+//!     (`on_window_close`) — so a hide performed after the close is allowed
+//!     through races a window that is already leaving the store.
+//!   * There is no competing auto-prevent in this app. tauri refuses a close only
+//!     when the JS side registered a listener for `tauri://window-close-requested`
+//!     (`tauri-2.12.2/src/manager/window.rs`'s `on_window_event`:
+//!     `if window.has_js_listener(WINDOW_CLOSE_REQUESTED_EVENT) { api.prevent_close(); }`),
+//!     and neither `src-tauri/src` nor `src/` contains that string (measured by
+//!     grep). The signal channel carries a single `bool` with no way to
+//!     distinguish two refusals, so a second `prevent_close` would be silent
+//!     rather than loud — worth knowing, not worth guarding.
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
@@ -141,6 +180,10 @@ pub fn install(app: &App) -> Result<(), String> {
             "tray: no StatusNotifier host owns its bus name on the session bus — \
              no tray icon (the app is unaffected)",
         );
+        // Recorded for the close gate (see [`tray_install_outcome`]): the install
+        // did not FAIL, it declined — there is no icon to restore from, so a
+        // close-to-tray hide must not be offered.
+        INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(Ok(())));
         return Ok(());
     }
 
@@ -149,6 +192,17 @@ pub fn install(app: &App) -> Result<(), String> {
     // an exit-101 the `Result` below could never carry. Caught, logged, and
     // reported as "no tray" like every other failure here.
     let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(app)));
+    // THE RECORD THE CLOSE GATE READS, written on every path out of here — the
+    // `Ok`, the build `Err`, and the caught panic alike. A later close request has
+    // no other way to ask whether an icon exists: `app.tray_by_id` is a lookup into
+    // the resource table, and this is the process's own answer about what it put
+    // there. See [`tray_install_outcome`].
+    match &installed {
+        Ok(result) => INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(result.clone())),
+        Err(_) => INSTALL_OUTCOME.with(|cell| {
+            *cell.borrow_mut() = Some(Err("the tray construction panicked".to_string()))
+        }),
+    }
     match installed {
         Ok(result) => result,
         Err(panic) => {
@@ -427,6 +481,297 @@ fn set_toggle_label(app: &AppHandle, visible: bool) {
 fn quit_app(app: &AppHandle) {
     debuglog::log("tray: Quit — exiting through the event loop");
     app.exit(0);
+}
+
+// What [`install`] decided, recorded for the close gate to read.
+//
+// ⚠ A `//` BLOCK, NOT `///`, AND THAT IS LOAD-BEARING. This documents a
+// `thread_local!` INVOCATION, and rustdoc generates no docs for a macro expansion,
+// so a `///` block here is an `unused_doc_comments` WARNING — which CI's
+// `-D warnings` makes red. Measured, twice: the first version of this block was
+// `///` and warned. Do not "restore" it to doc comments; the item it describes is
+// documented at its own definition, [`tray_install_outcome`].
+//
+// A `thread_local` rather than managed state because the reader runs on the event
+// loop's thread and the writer runs on the same thread inside `setup()` — no
+// sharing is needed, and a `RefCell` is neither `Sync` nor cheap to clone into
+// tauri's resource table. `Option` is the third state the table needs: `None`
+// means `install` never ran (a `tauri::test` app, or a build where the tray was
+// skipped), which is NOT the same as "install said no".
+//
+// `RefCell` and NOT `Cell`: `Cell::get` requires `T: Copy`, and the payload carries
+// a `String` reason (measured — `Cell` gave E0599 here). `Cell::take` would also
+// work but would leave the reader unable to ask twice.
+thread_local! {
+    static INSTALL_OUTCOME: std::cell::RefCell<Option<Result<(), String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What [`install`] decided about this process's tray icon, if it ran at all.
+fn tray_install_outcome() -> Option<Result<(), String>> {
+    INSTALL_OUTCOME.with(|cell| cell.borrow().clone())
+}
+
+/// What Close does: quit the app, or hide the window and wait.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CloseAction {
+    /// Let the close proceed — today's behaviour, unchanged.
+    Quit,
+    /// Refuse the close and hide the window.
+    Hide,
+}
+
+/// Did a tray icon actually end up on this desktop?
+///
+/// The tray half of [`close_action`]'s table, and the platform half enters as
+/// DATA — the split [`tray_host_present`] uses, and for the same reason: `zbus` is
+/// a Linux-target dependency, so an ungated call to the probe is `E0433` on macOS
+/// and Windows.
+///
+/// ⚠ THE ASYMMETRY WITH [`tray_host_present`] IS DELIBERATE, and it is the one
+/// fact here a reader gets wrong. At INSTALL time the platform gate answers "may
+/// we even build a tray on this OS", and on Linux the answer is decided by a
+/// D-Bus probe. At CLOSE time the question is "is there an icon for the user to
+/// click", and on macOS/Windows the tray is the platform's own, so presence IS the
+/// managed-resource lookup succeeding — the plan's instruction, and the honest
+/// reading, because `install` returns `Ok(())` when there is no watcher and its
+/// `Err` alone therefore cannot answer this question on Linux.
+///
+/// Note also that `install`'s no-watcher branch records `Ok(())`, not a refusal —
+/// it is a success with nothing to show. So on Linux a declined install is caught
+/// by the probe arm below, and an install that FAILED is caught by the `Err`.
+/// Neither can hide.
+pub(crate) fn tray_present(cfg_linux: bool, install_result: Option<Result<(), String>>) -> bool {
+    match (cfg_linux, install_result) {
+        // macOS/Windows: the platform owns the tray, so the lookup succeeding IS
+        // the presence. No `None` arm conflates "no install" with "no tray".
+        (false, Some(Ok(()))) => true,
+        (false, _) => false,
+        // Linux: only a build that got past the watcher probe can have produced an
+        // icon. `None` (no probe ran) is `false` for the same reason it is in
+        // [`tray_host_present`], and the probe's own failure is already folded into
+        // the `Err` `install` records.
+        (true, Some(Ok(()))) => true,
+        (true, _) => false,
+    }
+}
+
+/// The pure decision: does a close request hide the window, or quit the app?
+///
+/// PURE — no `App`, no window, no bus, no settings file — so the whole
+/// fail-closed contract is unit-tested, in the same data-passing shape
+/// [`tray_host_present`] uses.
+///
+/// `Hide` is reached by exactly ONE of the four input pairs. The other three are
+/// `Quit`, which is what the app does today, so a bug in any of them ships the
+/// status quo rather than a broken app: the cost of guessing wrong toward
+/// `Hide` is a user with no window and no tray icon, and the cost of guessing
+/// wrong toward `Quit` is a window that closed.
+pub(crate) fn close_action(close_to_tray: bool, tray: ProbeOutcome) -> CloseAction {
+    match (close_to_tray, tray) {
+        // THE DEFAULT (D5). Off means the setting was never opted into, so the
+        // close is a quit and nothing below is consulted.
+        (false, _) => CloseAction::Quit,
+        // On, and there is no icon to come back to.
+        (true, ProbeOutcome::Absent) => CloseAction::Quit,
+        // On, and the presence question could not be answered. FAIL CLOSED —
+        // "the probe refused" is not "there is a tray", and this is the same
+        // reasoning [`tray_host_present`] applies to `Some(Err(_))`.
+        (true, ProbeOutcome::Failed(reason)) => {
+            debuglog::log(&format!(
+                "tray: close-to-tray refused — the tray could not be confirmed \
+                 ({reason}); the window will close and the app will quit (fail \
+                 closed)"
+            ));
+            CloseAction::Quit
+        }
+        (true, ProbeOutcome::Present) => CloseAction::Hide,
+    }
+}
+
+/// The tray half of [`close_action`], with the probe's three answers made
+/// explicit.
+///
+/// A three-way `enum` rather than reusing `tray_present`'s `bool`, because
+/// collapsing "no tray" and "the probe failed" into one `false` would make the
+/// fail-closed arm of the table untestable — the plan asks for a test that a
+/// probe ERROR quits, and a `bool` cannot express that it was an error.
+/// [`ProbeOutcome::from_install`] is where the folding happens, and it folds
+/// conservatively: anything other than a confirmed build is `Absent`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ProbeOutcome {
+    /// A tray icon is on this desktop.
+    Present,
+    /// There is none, and nothing went wrong establishing that.
+    Absent,
+    /// The question could not be answered.
+    Failed(String),
+}
+
+impl ProbeOutcome {
+    /// Fold [`install`]'s recorded result into the outcome the table reads.
+    ///
+    /// `None` — `install` never ran — is `Failed`, not `Absent`: an unanswered
+    /// question must fail closed, and treating "we never asked" as "we know
+    /// there is none" would hide the difference between the two in a log a
+    /// supporter reads.
+    fn from_install(cfg_linux: bool, install_result: Option<Result<(), String>>) -> ProbeOutcome {
+        match install_result {
+            Some(Ok(())) if tray_present(cfg_linux, Some(Ok(()))) => ProbeOutcome::Present,
+            // `install` ran and refused, or ran and recorded a probe failure.
+            Some(Err(reason)) => ProbeOutcome::Failed(reason),
+            Some(Ok(())) => ProbeOutcome::Absent,
+            None => ProbeOutcome::Failed("the tray was never installed".to_string()),
+        }
+    }
+}
+
+/// Does the user want Close to hide the window instead of quitting?
+///
+/// ⚠ THE SEAM. **This returns `false` today, and the hide path is unreachable at
+/// this commit.** `Settings` has no `closeToTray` field yet — Task 3 adds it — so
+/// the read that belongs here cannot be written without trespassing into files
+/// this task must not touch (`config/settings_types.rs`, `config.rs`). Inventing
+/// the field here would be the worse sin: it would compile, look finished, and
+/// silently change nothing.
+///
+/// So Close quits on every platform, exactly as it does without this module. That
+/// is the correct and safe default (D5's default-OFF), and it is also a real
+/// limitation that must be stated rather than glossed: a reader who finds "Close
+/// hides to tray" in a commit message and finds the app never hides is right to
+/// call it a false claim. The behaviour arrives with Task 3.
+///
+/// TASK-3 SEAM: replace the body with
+/// `crate::config::load_settings(&config_dir).close_to_tray`, where `config_dir`
+/// comes from the managed session manager:
+/// ```ignore
+/// let config_dir = handle
+///     .state::<std::sync::Arc<crate::agent::SessionManager>>()
+///     .config_dir()
+///     .clone();
+/// ```
+/// (Verified by content at this commit, not trusted from the plan: `SessionManager`
+/// is managed as an `Arc<SessionManager>` by `builder.build()`'s return and
+/// `app.manage(manager)` in `lib.rs`'s `setup_dirs_with_factory`, and
+/// `SessionManager::config_dir()` returns `&PathBuf` from
+/// `agent/session/mod.rs`.)
+///
+/// The stub is marked with `TODO(task-3)` rather than an ordinary comment, and
+/// `the_close_to_tray_seam_pins_its_contract_and_announces_its_stub` reddens if
+/// that marker is deleted without the body being filled in — so the seam cannot be
+/// quietly rewritten into something else instead of being completed. The pin does
+/// NOT assert `false`: a test that is red at every commit is not a gate.
+pub(crate) fn close_to_tray_setting<R: tauri::Runtime>(_handle: &AppHandle<R>) -> bool {
+    // TODO(task-3): TODO(task-3) is the marker the pin looks for — delete it only
+    // together with the stub, in the same commit that installs the real read.
+    false
+}
+
+/// Handle one `RunEvent::WindowEvent` close request for the `main` window.
+///
+/// `api` is the caller's `CloseRequestApi` out of the `CloseRequested` arm — the
+/// ONLY thing that can refuse a close, and the only reason this function takes a
+/// generic `R` rather than an `&AppHandle`.
+///
+/// Returns `true` when the close was REFUSED and the window was hidden — the
+/// caller has nothing further to do — and `false` when the close should be left
+/// alone. Every other window label returns `false` untouched: the tray is a
+/// stand-in for the main window, and hiding a `fetch_content` render webview
+/// because the user closed the app's window would be a bug with no name.
+pub(crate) fn handle_close_requested<R: tauri::Runtime>(
+    handle: &AppHandle<R>,
+    api: &tauri::CloseRequestApi,
+    label: &str,
+) -> bool {
+    use tauri::Manager;
+
+    if label != "main" {
+        return false;
+    }
+    if !close_to_tray_setting(handle) {
+        // THE DEFAULT PATH. Nothing is refused, nothing is hidden, and the close
+        // proceeds exactly as it does with no tray code in the tree at all.
+        return false;
+    }
+    // A window we cannot find has nothing to hide; let the close through rather
+    // than strand the request.
+    let Some(window) = handle.get_webview_window("main") else {
+        debuglog::log("tray: no window labelled \"main\" — the close was not intercepted");
+        return false;
+    };
+    // THE GATE, re-read at CLOSE time rather than cached from boot: a StatusNotifier
+    // watcher can appear after launch (Chromium #580998950, tray-icon #372 — both
+    // recorded in [`tray_host_present`]'s docs), and the same argument that forbids
+    // caching the install-time answer forbids caching this one.
+    let outcome = ProbeOutcome::from_install(cfg!(target_os = "linux"), tray_install_outcome());
+    match close_action(true, outcome) {
+        CloseAction::Hide => {
+            hide_to_tray(api, &window);
+            true
+        }
+        // Setting on, tray absent or unconfirmed: the close proceeds. `close_action`
+        // has already logged why for the `Failed` arm.
+        CloseAction::Quit => false,
+    }
+}
+
+/// Refuse the close and hide the window, in that order.
+///
+/// THE ORDER IS A RACE GUARD, NOT A STYLE POINT. `on_close_requested`
+/// (`tauri-runtime-wry-2.12.1/src/lib.rs`) signals this `CloseRequestApi` channel
+/// and, UNLESS it received `true`, immediately calls `on_window_close` to drop the
+/// window out of the store. A `hide()` issued after the close is allowed through
+/// therefore races a window that is already leaving.
+///
+/// ⚠ A hide that FAILED still leaves the close refused, and that is deliberate
+/// rather than an oversight: the alternative is a window that both failed to hide
+/// and was closed, which is the data-loss outcome. The failure is logged loudly
+/// instead, and the tray's Show/Hide item can still raise it.
+///
+/// ⚠ NO `RunEvent::Exit` IS EMITTED, AND THAT IS THE POINT. ADR 0021's
+/// window-state plugin saves geometry ONLY on that event, so a hide that looked
+/// like a quit would commit the hidden window's geometry over the real one AND run
+/// the quit flush and the Worker reap against a live process that is still taking
+/// prompts. The `StateFlags::all()`/`VISIBLE` interaction this leaves in place is
+/// ADR 0141's subject, not this task's — do not "fix" it by dropping a flag, which
+/// would make the plugin never `show()` on restore.
+pub(crate) fn hide_to_tray<R: tauri::Runtime>(
+    api: &tauri::CloseRequestApi,
+    window: &tauri::WebviewWindow<R>,
+) {
+    // FIRST, or see the note above.
+    api.prevent_close();
+    match window.hide() {
+        Ok(()) => {
+            debuglog::log("tray: close-to-tray — the window is hidden, not closed");
+        }
+        Err(e) => debuglog::log(&format!(
+            "tray: close-to-tray could NOT hide the window ({e}) — the close was \
+             still refused so the app is not quit by accident"
+        )),
+    }
+}
+
+/// Bring the window back from the tray's hide, in the one order that works.
+///
+/// Delegates to [`restore_window`] rather than being a second copy of the sequence,
+/// because `unminimize → show → set_focus` is pinned in one place
+/// (`raise_trace`'s unit tests plus the raise group in
+/// `tests/attention_alert_click.rs`) and tao's Linux `set_focus()` silently no-ops
+/// on a hidden or minimized window, so focus has to go LAST.
+///
+/// ⚠ The show path Task 1 ALREADY ships is [`toggle_window_visibility`]'s
+/// `window.show()` branch (the tray menu's Show/Hide item), and this is NOT
+/// re-wired onto it. Two reasons: the menu's label swap is what makes ONE menu item
+/// serve both directions, so routing the menu through here would desynchronise the
+/// label from the window; and a left click already calls [`restore_window`]
+/// directly. This is the close-to-tray feature's named entry point for the show
+/// direction, held to the same order, and it is deliberately `#[allow(dead_code)]`
+/// rather than deleted — deleting it leaves Task 3 no single place to send a
+/// restore, which is the drift this function exists to prevent.
+#[allow(dead_code)] // wired by Task 3's restore path; see the note above.
+pub(crate) fn restore_to_tray(handle: &AppHandle) {
+    restore_window(handle);
 }
 
 /// The pure decision: does a tray exist to be built?
@@ -805,6 +1150,331 @@ mod tests {
             position: tauri::PhysicalPosition::new(0.0, 0.0),
             rect: tauri::Rect::default(),
         }));
+    }
+
+    /// Close's whole decision, asserted with no `App`, no tray and no bus.
+    ///
+    /// The load-bearing half is the NEGATIVE half: `Hide` is the one answer, and
+    /// it is reached by exactly ONE input pair. The other three are `Quit`, which
+    /// is today's behaviour verbatim — so a bug in any of them ships the status
+    /// quo rather than a broken app.
+    ///
+    /// ⚠ There is deliberately NO test that the app hides at RUNTIME. The setting
+    /// seam ([`close_to_tray_setting`]) returns `false` until Task 3 lands the
+    /// `closeToTray` field, so the hide path is unreachable in this commit and a
+    /// test asserting it would be asserting something false. What is testable here
+    /// is the decision, the same way [`tray_host_present`]'s table is.
+    #[test]
+    fn close_hides_only_when_the_setting_is_on_and_a_tray_is_provably_there() {
+        // (a) THE DEFAULT, and the state this commit actually runs in: the setting
+        //     is off. Quit, whatever the tray is doing.
+        assert_eq!(
+            close_action(false, ProbeOutcome::Present),
+            CloseAction::Quit,
+            "the setting off must leave Close as a quit — that is today's behaviour \
+             and D5's default-OFF"
+        );
+        assert_eq!(close_action(false, ProbeOutcome::Absent), CloseAction::Quit);
+        // (b) The setting is on but NO watcher owns the bus name. Hiding here
+        //     would strand the user: no window and no icon to bring it back.
+        assert_eq!(
+            close_action(true, ProbeOutcome::Absent),
+            CloseAction::Quit,
+            "a setting-on close with no tray must NOT hide — there would be nothing \
+             to restore it from"
+        );
+        // (c) The setting is on and the PROBE FAILED. Fail closed: "the bus
+        //     refused to answer" is not "there is a tray".
+        assert_eq!(
+            close_action(true, ProbeOutcome::Failed("session bus refused".into())),
+            CloseAction::Quit,
+            "a probe error must NOT hide (fail closed) — an unknown tray is no tray"
+        );
+        // (d) The ONE pair that hides.
+        assert_eq!(
+            close_action(true, ProbeOutcome::Present),
+            CloseAction::Hide,
+            "hide is reachable only with the setting on AND a tray provably there"
+        );
+    }
+
+    /// The folding from [`install`]'s recorded result into the table's input, with
+    /// the fail-closed arm reached directly rather than through a `bool`.
+    ///
+    /// This is the test the acceptance criterion "setting on with a probe error"
+    /// asks for, spelled at the layer where "an error" is still visible:
+    /// [`close_action`]'s `Failed` arm is the fail-closed one, and
+    /// [`ProbeOutcome::from_install`] is what produces it.
+    #[test]
+    fn an_install_that_never_ran_or_refused_is_not_a_tray_to_hide_into() {
+        // `install` never ran (a `tauri::test` app, or a build that skipped it):
+        // FAIL CLOSED as `Failed`, NOT silently as `Absent`. "We never asked" and
+        // "we know there is none" are different sentences in a log a supporter
+        // reads, and only one of them may hide.
+        assert_eq!(
+            ProbeOutcome::from_install(true, None),
+            ProbeOutcome::Failed("the tray was never installed".to_string())
+        );
+        assert_eq!(
+            close_action(true, ProbeOutcome::from_install(true, None)),
+            CloseAction::Quit
+        );
+        // `install` refused: the reason it carried becomes the `Failed` reason.
+        let refused = Err("the tray icon could not be built".to_string());
+        assert_eq!(
+            ProbeOutcome::from_install(true, Some(refused.clone())),
+            ProbeOutcome::Failed("the tray icon could not be built".to_string())
+        );
+        assert_eq!(
+            close_action(true, ProbeOutcome::from_install(true, Some(refused))),
+            CloseAction::Quit
+        );
+        // A build that got past the watcher probe IS a tray, on both platforms.
+        let built = Ok(());
+        assert_eq!(
+            ProbeOutcome::from_install(true, Some(built)),
+            ProbeOutcome::Present
+        );
+        assert_eq!(
+            ProbeOutcome::from_install(false, Some(Ok(()))),
+            ProbeOutcome::Present,
+            "macOS/Windows: the managed lookup succeeding IS the tray being there"
+        );
+        assert_eq!(
+            close_action(true, ProbeOutcome::from_install(true, Some(Ok(())))),
+            CloseAction::Hide,
+            "the one pair that hides, reached through the folding rather than a \
+             hand-written `Present`"
+        );
+    }
+
+    /// [`tray_present`] is the tray half of the table, and the platform half of it
+    /// enters as DATA — the same split [`tray_host_present`] uses, and for the
+    /// same reason: `zbus` is a Linux-target dependency, so an ungated probe call
+    /// is `E0433` on macOS and Windows.
+    ///
+    /// Note the asymmetry with the `install`-time gate, which is the one fact here
+    /// a reader gets wrong: `tray_present(false, Some(Ok(())))` is `true`, while
+    /// `tray_host_present(false, Some(Ok(())))` is `false`. At INSTALL time the
+    /// platform gate asks "may we even build a tray on this OS" and the answer on
+    /// Linux is decided by a D-Bus probe. At CLOSE time the question is "is there
+    /// an icon for the user to click", and on macOS/Windows the tray is the
+    /// platform's own — so presence IS the managed-resource lookup succeeding
+    /// (the plan's instruction, and the honest reading: `install` returns `Ok(())`
+    /// when there is no watcher, so its `Err` alone cannot answer this question).
+    #[test]
+    fn tray_presence_is_the_managed_lookup_on_macos_and_windows_and_a_probe_on_linux() {
+        // `assert!` and NOT `assert_eq!(.., true)` — `clippy::bool_assert_comparison`
+        // rejects the latter under CI's `-D warnings` (measured: six of them here).
+        // The other two platforms: `install` succeeded means the tray is there.
+        assert!(tray_present(false, Some(Ok(()))));
+        // `install` refused → there is no icon, whatever the platform.
+        assert!(
+            !tray_present(false, Some(Err("the icon could not be built".into()))),
+            "a refused install means no icon exists"
+        );
+        // Linux, the watcher owns its bus name.
+        assert!(tray_present(true, Some(Ok(()))));
+        // Linux, the PROBE failed. Note this is a different failure from the line
+        // above and the answer is the same for a different reason: `install`'s own
+        // gate failed closed and built nothing.
+        assert!(
+            !tray_present(true, Some(Err("the StatusNotifier probe failed".into()))),
+            "a failed probe must not be read as a tray being present"
+        );
+        // No `install` result recorded at all: nothing says a tray exists.
+        assert!(!tray_present(true, None));
+        assert!(!tray_present(false, None));
+    }
+
+    /// The seam's CONTRACT, pinned against this file's own text.
+    ///
+    /// Two assertions, and they answer different questions:
+    ///
+    ///   * the body NAMES the expression Task 3 must install. The pin is what stops
+    ///     the seam from being quietly rewritten into something else instead of
+    ///     being filled in;
+    ///   * the stub announces itself with `TODO(task-3)`, and the pin requires that
+    ///     marker while the stub is still in place.
+    ///
+    /// ⚠ DELIBERATELY NOT an assertion that the body returns `false`. That would be
+    /// red at every commit until Task 3 lands and green again after it — a test that
+    /// is red by design is not a gate, it is noise, and CI's `-D warnings`-style
+    /// green/red would stop meaning anything. The `TODO(task-3)` marker plus the
+    /// named expression is the honest invariant: "this is a stub, and here is what
+    /// goes in it". Whether the app hides today is recorded in the commit message
+    /// and in the module docs, where a reader will actually find it.
+    #[test]
+    fn the_close_to_tray_seam_pins_its_contract_and_announces_its_stub() {
+        let source = include_str!("tray.rs");
+        // COMMENTS STRIPPED, `//` AND `///` BOTH — the instrument
+        // `build_menu_keeps_quit_a_plain_item_…` uses, because this module's prose
+        // names the seam many times over and searching the raw text finds the
+        // SENTENCE about the seam rather than the seam.
+        //
+        // ⚠ THE SLICE FOR THE EXPRESSION ASSERTION IS **NOT** STRIPPED, and that is
+        // not an oversight but the only way the assertion can be non-vacuous: the
+        // expression Task 3 must install is written in the seam's DOC BLOCK, which
+        // stripping deletes — measured, the stripped slice found neither
+        // `load_settings` nor `close_to_tray` and the assertion reddened on a
+        // perfectly correct stub. The body slice (below) IS stripped, because a
+        // `//`-commented-out body must not satisfy it.
+        let code: String = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = item_body(&code, "fn close_to_tray_setting<");
+        assert!(
+            !body.is_empty(),
+            "`close_to_tray_setting` must exist — it is the ONE place Close learns \
+             whether the user wants to hide, and the seam Task 3 fills in"
+        );
+        // The stub's own body must not merely NAME the read in a comment and leave
+        // it unimplemented: the comment-stripped body has to be a stub, i.e. contain
+        // no live call. (Today it contains none — that is the whole point of N1.)
+        assert!(
+            !body.contains("load_settings("),
+            "the seam's body must not call `load_settings` yet — the `closeToTray` \
+             field does not exist until Task 3, and a call here would not compile"
+        );
+        // The expression Task 3 must install, named in the doc block above the
+        // function. `find` on the raw source, anchored at the function's own name so
+        // the doc block of some OTHER item cannot satisfy it.
+        let seam_at = source
+            .find("fn close_to_tray_setting<")
+            .expect("the seam exists");
+        // The doc block sits immediately ABOVE the signature, so a bounded look-back
+        // is the slice that holds it. 4 KiB is generous: the block is ~1.6 KiB.
+        let lookback = source
+            .get(seam_at.saturating_sub(4096)..seam_at)
+            .unwrap_or("");
+        assert!(
+            lookback.contains("load_settings(&config_dir).close_to_tray"),
+            "the seam must document the EXACT expression Task 3 installs — \
+             `crate::config::load_settings(&config_dir).close_to_tray`. Naming it is \
+             what makes the hand-off greppable instead of a comment a reader has to \
+             infer"
+        );
+        // The marker, asserted against the RAW source: the stub's `TODO(task-3)`
+        // lives in a `//` comment, which `code` has already stripped, so searching
+        // `code` for it would find nothing and the assertion would be hollow.
+        assert!(
+            source.contains("TODO(task-3)"),
+            "the `closeToTray` stub must stay marked `TODO(task-3)` until Task 3 \
+             installs the real read. If you are reading this failure: either you \
+             deleted the marker without filling the seam in (the hide path is then \
+             unreachable and nothing says so), or Task 3 has landed — in which \
+             case install `load_settings(&config_dir).close_to_tray` and delete \
+             this marker and this assertion together"
+        );
+    }
+
+    /// Close must never look like a QUIT to the rest of the app, and must never
+    /// route through the quit path. Pinned against this file's own text because
+    /// the two ways to get this wrong are both one-word edits.
+    ///
+    /// (a) NO `RunEvent::Exit` on the hide path. ADR 0021's window-state plugin
+    ///     saves geometry ONLY on `RunEvent::Exit`, so a hide that emitted it
+    ///     would commit the hidden window's zero-size geometry over the real one —
+    ///     and would run the quit flush and the Worker reap against a process that
+    ///     is still alive and still taking prompts.
+    /// (b) The close path is not [`quit_app`]. That is Task 1's tray-menu Quit, and
+    ///     it is right for the menu and fatal for a close request: `app.exit(0)`
+    ///     from a close handler quits the app on a click the user meant as
+    ///     "hide this window".
+    /// (c) `prevent_close()` comes BEFORE `hide()`. `on_close_requested`
+    ///     (`tauri-runtime-wry-2.12.1/src/lib.rs`) signals the `CloseRequestApi`
+    ///     channel and, unless it got `true`, drops the window out of the store —
+    ///     so the reverse order is a race with a window that is already leaving.
+    ///     ⚠ The two calls live in DIFFERENT functions by necessity: `hide()` needs
+    ///     the window, `prevent_close()` needs the `CloseRequestApi`, and a
+    ///     `RunEvent` arm has the latter but no window. This pin therefore reads
+    ///     the ORDER across both, which is the only place the constraint can be
+    ///     written down at all.
+    /// (d) The `main`-only filter, or closing the app would hide a `fetch_content`
+    ///     render webview.
+    #[test]
+    fn the_hide_path_never_emits_exit_and_never_takes_the_quit_path() {
+        let source = include_str!("tray.rs");
+        let code: String = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let handler = item_body(&code, "pub(crate) fn handle_close_requested<");
+        let hide = item_body(&code, "pub(crate) fn hide_to_tray<");
+
+        // (c) The refusal is real and it is in the hide path.
+        assert!(
+            hide.contains("api.prevent_close()"),
+            "`hide_to_tray` must call `api.prevent_close()` — the close request has \
+             to be REFUSED before the window hides, or tauri drops the window and \
+             the app quits on a click the user meant as \"hide\""
+        );
+        assert!(
+            hide.contains("window.hide()"),
+            "`hide_to_tray` must actually hide the window"
+        );
+        // The order across the two bodies: the handler must refuse via `hide_to_tray`
+        // (which refuses first), and must not hide on its own.
+        assert!(
+            handler.contains("hide_to_tray("),
+            "`handle_close_requested` must route the hide through `hide_to_tray`, \
+             which is the only place the `prevent_close`-then-`hide` order is held"
+        );
+        assert!(
+            !handler.contains(".hide()"),
+            "`handle_close_requested` must not hide the window itself — the order \
+             would be lost"
+        );
+        // (a) The NEGATIVE check searches a CALL-shaped token, not the word `exit`
+        //     bare: this test's own prose contains "Exit" and "exit", and a bare
+        //     `contains` would find them — the vacuous-green trap this file's
+        //     `PredefinedMenuItem` assertion already documents. `::` cannot appear
+        //     in prose that is merely NAMING the variant.
+        assert!(
+            !handler.contains("RunEvent::Exit") && !hide.contains("RunEvent::Exit"),
+            "the close path must not emit `RunEvent::Exit` — ADR 0021's window-state \
+             plugin saves geometry only on that event, so a hide would commit the \
+             hidden window's geometry over the real one and run the quit teardown \
+             against a live process"
+        );
+        // (b) Not the quit path, in either direction.
+        assert!(
+            !handler.contains("quit_app(") && !hide.contains("quit_app("),
+            "the close path must not route through `quit_app` — `app.exit(0)` from \
+             a close handler quits the app on a click the user meant as \"hide\""
+        );
+        assert!(
+            !handler.contains(".exit(") && !hide.contains(".exit("),
+            "the close path must not exit the event loop — a hide is not a quit"
+        );
+        // (d) The label filter.
+        assert!(
+            handler.contains("label != \"main\""),
+            "`handle_close_requested` must ignore every label but `main` — the tray \
+             stands in for the main window, and hiding a `fetch_content` render \
+             webview would be a bug"
+        );
+        // (a') The setting is read through the SEAM, never by inventing a
+        //      `config_dir` binding in this scope (N1): the field does not exist
+        //      until Task 3, so a direct read here would not compile, and the
+        //      temptation to add it is exactly what the seam exists to refuse.
+        assert!(
+            handler.contains("close_to_tray_setting("),
+            "`handle_close_requested` must read the setting through \
+             `close_to_tray_setting`, the one greppable seam Task 3 fills in"
+        );
+        // Show goes through Task 1's restore helper, so the
+        // `unminimize → show → set_focus` order stays in ONE place.
+        let restore_body = item_body(&code, "pub(crate) fn restore_to_tray(");
+        assert!(
+            restore_body.contains("restore_window("),
+            "`restore_to_tray` must delegate to `restore_window` — the \
+             `unminimize → show → set_focus` order is pinned in one place and a \
+             second copy here would drift from it"
+        );
     }
 
     /// The asset's own shape, read back through the SAME decoder the builder
