@@ -893,3 +893,5 @@ what *this narrowing* rejected, in the same house idiom those sections establish
   only if a second sweep finds new dead anchors **after** this narrowing has been in the tree long enough to
   be the rule a writer actually reads. Until then the enforcement mechanism is this file, the classification
   record, and the instrument a person runs.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
