@@ -14,7 +14,9 @@ This cuts against ADR 0027, which classes transcript-row hues as **Identity colo
 
 `--color-trajectory-*` split by **row kind** (`-user`, `-assistant`, `-reasoning`, `-tool-call`, `-tool-result`): the hue answered "which kind of row is this?", which is exactly the identity question 0027 was protecting. The new pair splits by **role within a row** — glyph versus verb — uniformly across all three `TRANSCRIPT_ROW` consumers. It encodes nothing about what the row *is*: every tool icon gets one hue and every verb another, so removing the hue loses no information. A token whose value carries no meaning is decoration, and decoration is what a **Palette** exists to re-hue. That is the distinction 0027's rule turns on, and it is why these two tokens belong to the palette while `git-*` and the role chips do not.
 
-The alias-back is what makes the change free where it should be free: `@theme`, `.dark`, `.theme-default-light` and `.theme-default-dark` all read `var(--color-foreground-subtle)` / `var(--color-foreground-subtlest)` — today's values — so the default palette renders byte-identically. `.theme-dracula-dark` is the only block with its own reading. This is the `--color-context-track` precedent, which was split out of a text token the same way and aliased straight back in every palette but Dracula's.
+The alias-back is what makes the change free where it should be free: `@theme`, `.dark`, `.theme-default-light` and `.theme-default-dark` all read `var(--color-foreground-subtle)` / `var(--color-foreground-subtlest)` — today's values. `.theme-dracula-dark` is the only block with its own reading. This is the `--color-context-track` precedent, which was split out of a text token the same way and aliased straight back in every palette but Dracula's.
+
+**"The default palette renders byte-identically" is too strong, and the claim as it stands is corrected here.** It does leave every *token* reading identical, and every row of the default palette renders as it did, with **one glyph** as the exception — the `Thought` glyph moves, and that is the intended outcome. See *The one glyph that moves* below.
 
 ## The warning-hue collision is accepted, and looks like a bug
 
@@ -38,14 +40,14 @@ The collision is reversible in one line, which is the whole argument for taking 
 - **A pending tool call keeps the shimmer, not the verb hue.** `animated-gradient-text` is the "this call is working" cue and outranks a static colour while `status === "pending"`; `--color-row-verb` applies once the call settles. A future reader should not "simplify" the verb to one colour and lose the motion signal.
 - **Any future row hue must state which axis it splits on.** The failure mode here was two families with similar names splitting on different axes, one of them dead. Row kind is identity and stays inherited; role within a row is decoration and belongs to the palette. Say which in the token's comment.
 
-## Amendment (same change, before it shipped)
+## The one glyph that moves, and why that is the argument for the naming
 
-**Correction 1: "the default palette renders byte-identically" is too strong — the `Thought` glyph moves, and that is the intended outcome.**
-
-The body above claims the alias-back leaves the default palette "byte-identically". It does leave every *token* reading identical, and every row of the default palette renders as it did, with **one glyph** as the exception, and the reason is an asymmetry in the three consumers that the family's naming exposes.
+The reason is an asymmetry in the three consumers that the family's naming exposes.
 
 The three `TRANSCRIPT_ROW` glyphs did not agree with each other before this change: `ToolCallCardHeader`'s icon and `ChangesGroupCard`'s icon both read `text-foreground-subtle`, while `Reasoning`'s `BrainIcon` read `text-foreground-subtlest` — one step dimmer than its two siblings for no recorded reason. A single `--color-row-icon` token can only hold one value, and the alias takes `--color-foreground-subtle`, so the `Thought` brain glyph becomes very slightly more opaque under the default palette. Measured on the default dark page that is `foreground-subtle` at 60% instead of 30% of the same foreground; nothing about the row's layout, size or wording moves.
 
 This is a **fix, not a regression**, and it is the argument for naming the token after the shared row class rather than after `ToolCall`: the three glyphs are the same affordance in three components, and a token that describes the row cannot express the drift that let them disagree in the first place. Recording it here rather than silently widening the claim keeps "the alias is free" checkable — it is free in four of five layers and costs one glyph's opacity everywhere, which is precisely the price of making three siblings agree.
 
 The `--color-row-verb` half has no such asymmetry: all three verbs/labels (`Ran`/`Edited`, `Changes`, `Thought`) already read `text-foreground-subtlest`, so aliasing to that token is byte-identical for every verb in every palette but Dracula's.
+
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
