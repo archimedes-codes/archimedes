@@ -299,7 +299,7 @@ never mentioned. Without this step there is nothing to branch on and the rest of
 | 4 | `src/components/settings/McpSection.tsx` | the result-state shape change + `kind` branch **with the sentence fallback kept**. |
 | 5 | `src/components/settings/McpSection.test.tsx` | un-skip `:153` **and edit its mock `kind`** to `mcp_auth_failed`; rewrite the `:136–152` comment block, which currently prescribes the wrong recipe. |
 | 6 | `src/lib/tauri/commands/settings.ts:59` | **not optional** — the wrapper doc states in prose that "`kind` is `mcp_test_failed` for EVERY test failure — the auth case carries no machine discriminator of its own today". The unblock makes that sentence FALSE. |
-| 7 | `docs/decisions/0063-ipc-errors-carry-a-kind-and-a-message.md` | **not optional** — `:163–174` ("One free-text match the envelope does not yet cover") asserts "The `kind` is **always** `mcp_test_failed`, so there is no machine discriminator on the auth case". ADR prose the unblock falsifies; mark it resolved (keep the section as history). |
+| 7 | `docs/decisions/0063-ipc-errors-carry-a-kind-and-a-message.md` | **not optional** — the section **"One free-text match the envelope does not yet cover"** asserts "The `kind` is **always** `mcp_test_failed`, so there is no machine discriminator on the auth case". ADR prose the unblock falsifies; mark it resolved (keep the section as history). |
 
 Plus one **comment-only** edit that the draft's "nothing outside the four files changes" missed:
 `src/lib/ipcError.test.ts:65–77` — the pin's comment reads *"why the sentence, not the kind, is doing
@@ -555,7 +555,7 @@ what changed here:
 
 | claim | was | is |
 |---|---|---|
-| recipe file list | "4 files, and ONLY that" | **7 files** + 1 comment-only edit (`ipcError.test.ts`) — `settings.ts:59`, ADR 0063 `:163–174`, and the `McpSection.tsx` result-state shape were all load-bearing |
+| recipe file list | "4 files, and ONLY that" | **7 files** + 1 comment-only edit (`ipcError.test.ts`) — `settings.ts:59`, ADR 0063's **"One free-text match the envelope does not yet cover"** section, and the `McpSection.tsx` result-state shape were all load-bearing |
 | parked test `:153` | "un-skips green **as written**, the unblock's arbiter" | **un-skip-with-edit**: its mock `kind` must change `mcp_test_failed` → `mcp_auth_failed`, so it is NOT an independent arbiter |
 | the sentence match at `:114` | branch on `kind` **instead of** it | branch on `kind` **and keep** it — `:118` pins the legacy envelope and reddens otherwise |
 | acceptance check | the parked TS test | **two new Rust command pins** (a 401 listener asserting `mcp_auth_failed`, a 500 listener asserting `mcp_test_failed`); the first is genuinely red-first |

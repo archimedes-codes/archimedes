@@ -97,7 +97,8 @@ $ grep -l 'ADR 0140' docs/decisions/*.md | wc -l
 63
 ```
 
-The 63 citing files = the 62 folded population files + `0113` (its exemption note is the cite).
+folded population files + `0113` (its exemption note is the cite) — **this gloss is refuted, see §8**; the
+63rd sentence-carrying file is `0132`.
 ADR `0140` itself carries no cite of its own (it IS the decision — `grep -c 'ADR 0140'` on it
 returns 0), and no file outside the population carries it. The one population file that does NOT
 carry the cite is a finding, recorded in §2:
@@ -180,7 +181,9 @@ key line; note `0091` was the fourth file of that commit but was already in the 
 `0121-a-search-provider` was in the population but NOT in the changed set at `09e05394` — the
 OPEN QUESTION below, **RESOLVED 2026-12-12** (§8): re-measured after its fold, the arithmetic is
 **69 changed = 63 population files folded + the same 6 non-population files**, and the cite census
-is **64** = the 63 folded population files + `0113` (its exemption note is the cite); ADR `0140`
+is **64** = the 63 folded population files + `0113`'s exemption note — **but see §8 on that gloss: at
+`09e05394` the 63rd sentence-carrying file is `0132`, not `0113`, and `0113` is not sentence-carrying at
+all**; ADR `0140`
 itself names no cite of its own (it IS the decision), and no non-population file carries it.
 
 **`0113` — deliberately NOT folded, exempt by a recorded prior ruling. Verified.**
@@ -198,10 +201,16 @@ itself names no cite of its own (it IS the decision), and no non-population file
   that is a member.
 
 **`0132` — was left by its batch as "already in folded shape", then FIXED. Verified.**
-- At base: 1 `## Amendment` heading, 0 `ADR 0140` cites.
+- At base: 1 `## Amendment` heading, 0 `ADR 0140` cites, 0 fold sentences
+  (`git show 591d4481:docs/decisions/0132-*.md | grep -c '^## Amendment'` → 1; same for `'ADR 0140'` → 0).
+  It IS a population member — `grep -c 0132` over the base population set → 1.
 - At HEAD: `grep -c '^## Amendment' docs/decisions/0132-*.md` → **0**; the file appears in
   `grep -l 'ADR 0140' docs/decisions/0132-*.md` → carries the cite. The fix is commit `410db7d3`
   ("finish the fold in 0092 and 0132 — collapse the duplicated tally, absorb 0132's amendment").
+- ⚠ **`410db7d3` is an ancestor of `09e05394`** (`git merge-base --is-ancestor 410db7d3 09e05394` exits 0),
+  so "FIXED" means fixed by a commit in the same range — NOT after the census rev. At `09e05394` the file
+  already carried the fold sentence. §8's correction used to say "folded after the census was taken", which
+  the ancestry check refutes; both places now say what the history supports.
 
 **`0121-a-search-provider-is-host-tool-territory-…` — ⚠ OPEN QUESTION (recorded 2026-12-11 at
 `09e05394`) → **RESOLVED 2026-12-12: it WAS in the population, the two briefs that excluded it were
@@ -579,12 +588,22 @@ is a base-side instrument check and is untouched, and so is §4's anchor class a
 `09e05394`, and `grep -l 'ADR 0140' docs/decisions/*.md | wc -l` → **63** reproduces exactly, including
 at that rev (`git grep -l 'ADR 0140' 09e05394 -- 'docs/decisions/*.md'` → 63). Its gloss — *"the 62
 folded population files + `0113`"* — does not. Measured at `09e05394`, the files carrying the fold's
-cite *sentence* are **62**, and `0113` is not among them: it carries the string `ADR 0140` in its
-exemption note, not the fold sentence. The 63rd sentence-carrying file is `0132`, folded by the later
-fix `410db7d3` (§2). So the honest decomposition at `09e05394` is **63 citing files = 62
-fold-sentence population files + `0132`**, where `0132` is a population member folded after the census
-was taken; after this fold the two instruments agree at **64** — the 63 population files that carry the
-fold sentence, `0121-a-search-provider` included, plus `0113`'s exemption note. Both numbers are stated
+cite *sentence* (`Condensed to one current statement under ADR 0140`) are **62**, and `0113` is not among
+them: it carries the string `ADR 0140` in its exemption note, not the fold sentence
+(`grep -c 'ADR 0140' docs/decisions/0113-*.md` → 1; `grep -c 'Condensed to one current statement under
+ADR 0140' docs/decisions/0113-*.md` → 0). The 63rd sentence-carrying file at `09e05394` is **`0132`**
+(`git grep -l 'Condensed to one current statement under ADR 0140' 09e05394 -- 'docs/decisions/0132-*.md'`
+→ 1 hit). So the honest decomposition at `09e05394` is **63 citing files = 62 fold-sentence population
+files + `0132`**.
+
+`0132`'s fold landed in `410db7d3`, and **that commit is an ANCESTOR of `09e05394`** —
+`git merge-base --is-ancestor 410db7d3 09e05394` exits 0 — so the census rev already contained it and no
+later fix introduced it. The 63rd sentence-carrying file is not "folded after the census was taken"; it was
+folded before it, in the same batch as the other 62. (An earlier draft of this paragraph said exactly that
+and was wrong: it described `0132` as arriving after the census, which the ancestry check refutes.)
+
+After this fold the two instruments agree at **64** — the 63 population files that carry the fold sentence,
+`0121-a-search-provider` included, plus `0113`'s exemption note. Both numbers are stated
 with their own command; neither is averaged with the other.
 
 **Decay note.** §6's second bullet is the one this section exercises: a further fold touching the
