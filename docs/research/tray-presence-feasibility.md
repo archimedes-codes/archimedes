@@ -1,7 +1,7 @@
 ---
 status: current
 last-verified: 2026-12-11
-verified-by: six dispatched researcher angles (source-read + web), 2026-12-11, at fc160cf9
+verified-by: six dispatched researcher angles (source-read + web), 2026-12-11, at fc160cf9; Linux click claim CORRECTED same day from an owner counterexample
 task: tsk_90a02ebb-8792-42e6-97ae-ff8c8da5a1f5
 ---
 
@@ -41,15 +41,25 @@ finding that should change the card's plan.**
    initialiser**, exit 101, not a graceful degradation. Tray creation must be wrapped and must never
    be fatal.
 
-2. **On Linux at this pin, the tray has NO click event and NO tooltip.** `TrayIconEvent` is
-   documented "Unsupported" on Linux (`tauri-2.12.2/src/tray/mod.rs:63-67`), `show_menu_on_left_click`
-   is unsupported, and the GTK backend's `set_tooltip` literally discards its argument
-   (`tray-icon-0.25.1/src/platform_impl/gtk/mod.rs:82-84`) because libappindicator exposes no
-   `Activate` method. **A right-click menu is the ONLY way back on Linux.** Click-to-toggle — the
-   thing most people picture when they say "tray icon" — is not implementable here without tauri
-   2.13's `linux-ksni` feature (which drags `gtk` 0.18→0.19 and `tray-icon` 0.25→0.27) or a direct
+2. **On Linux at this pin, `TrayIcon` gives the app no click event and no tooltip — but that is a
+   limit of *this library stack*, not of Linux trays.** `TrayIconEvent` is documented "Unsupported"
+   on Linux (`tauri-2.12.2/src/tray/mod.rs:63-67`), `show_menu_on_left_click` is unsupported, and
+   the GTK backend's `set_tooltip` discards its argument
+   (`tray-icon-0.25.1/src/platform_impl/gtk/mod.rs:82-84`). The cause is three layers down and it is
+   **not** a protocol gap: the SNI spec has had `Activate` since forever
+   ([spec](https://specifications.freedesktop.org/status-notifier-item/latest-single) §3.2.2 —
+   "typically a consequence of user input, such as mouse left click"), KDE Plasma and Waybar send it,
+   and **Electron apps implement StatusNotifierItem themselves and get click-to-restore** — which is
+   exactly what the user observes in Discord and Karere (see the correction below). The gap is that
+   `tray-icon`'s GTK backend goes through **libappindicator-rs**, whose FFI table loads only
+   `…secondary_activate_target` symbols (`libappindicator-sys-0.9.0/src/lib.rs:1049`, `:1205`) and
+   has **no `activate` symbol at all** (`grep -c activate` over the safe crate: 0) — so there is
+   nothing for a left-click to land on, and `tray-icon`'s GTK backend connects **zero signals**
+   (`platform_impl/gtk/mod.rs` is 159 lines with no `connect`). Click-to-toggle therefore needs
+   tauri 2.13's `linux-ksni` (which drags `gtk` 0.18→0.19 and `tray-icon` 0.25→0.27) or a direct
    `tray-icon = { features = ["ksni"] }` edge that turns every predefined menu item into a
-   permanently-disabled row.
+   permanently-disabled row. **A right-click menu is the only way back *for this stack* — say it
+   that way, never as "Linux can't do it".**
 
 3. **`IsStatusNotifierHostRegistered` is a lie, and three shipped apps found out.** KDE Plasma and
    GNOME's AppIndicator extension both hardcode it to `true`. The correct probe is
@@ -122,7 +132,7 @@ split in tauri#14234 is a *library-presence* difference, not a display-server on
 | KDE Plasma | Icon appears. Plasma 6/Wayland has an open registration bug (tray-icon#336, reported on 0.21.3 — unverified at 0.25.1). |
 | XFCE | Appears via `xfce4-panel`'s systray plugin (an SNI host); a known parsing regression in 4.20+. |
 | i3bar / dwm / wlroots / bare Xvfb | **Silently invisible.** XEmbed-only or no host at all. |
-| Any of the above | **Icon inert to left-click, no tooltip**, on every one. |
+| Any of the above | **Icon inert to left-click through `tray-icon`, no tooltip** — a property of this stack, not of the desktop. Electron's own docs are explicit that the Linux tray "uses StatusNotifierItem by default" and emits `click` on activation; Discord and Karere (which uses `ksni`) both click-to-restore. See the correction in *Unresolved contradictions*. |
 
 **The ksni alternative is reachable, but it is a one-way door at this pin.** tauri 2.12.2 has **no
 ksni passthrough whatsoever** (`grep -rn "ksni"` over the whole crate: empty) and its `tray-icon`
@@ -152,15 +162,17 @@ would be dead text. The upstream fix already exists one minor later: tauri **2.1
 
 ### Q2 (interaction model) — the per-platform cost, and what is actually cheap
 
-**The single fact that decides it:** at this pin the app gets the **AppIndicator backend, which emits
-no click events at all.** `TrayIconEvent::send(` appears in exactly three platform impls —
-`ksni/mod.rs:151`, `macos/mod.rs:561`, `windows/mod.rs:499,529` — and **nowhere in
-`platform_impl/gtk/`**. Structural, not documentary.
+**The single fact that decides it:** at this pin the app gets the **AppIndicator backend, through
+which `tray-icon` emits no click events at all.** `TrayIconEvent::send(` appears in exactly three
+platform impls — `ksni/mod.rs:151`, `macos/mod.rs:561`, `windows/mod.rs:499,529` — and **nowhere in
+`platform_impl/gtk/`**. Structural, not documentary. **This is a property of `tray-icon`'s GTK
+backend, not of Linux:** the same protocol delivers `Activate` to Electron apps and to anything
+built on `ksni`, and both click-to-restore in practice.
 
-| Model | macOS | Windows | Linux | Code cost |
+| Model | macOS | Windows | Linux (this stack) | Code cost |
 |---|---|---|---|---|
-| (i) left-click toggles; right-click menu | ⚠ needs `show_menu_on_left_click(false)` or you get toggle **+** menu on one click | ⚠ left-click fires **Down *and* Up** — must filter to `Up` or the window flickers (tauri#8869) | ❌ **not reachable** | most: a `cfg` fork + an up-filter |
-| (ii) every click opens a menu | ✅ the default | ✅ both buttons open it | ✅ **the only option that works** | **least** |
+| (i) left-click toggles; right-click menu | ⚠ needs `show_menu_on_left_click(false)` or you get toggle **+** menu on one click | ⚠ left-click fires **Down *and* Up** — must filter to `Up` or the window flickers (tauri#8869) | ❌ **not reachable without `ksni`** — reachable on Linux, just not through libappindicator | most: a `cfg` fork + an up-filter |
+| (ii) every click opens a menu | ✅ the default | ✅ both buttons open it | ✅ **the only option that works here** | **least** |
 | (iii) icon only | ✅ | ✅ | ❌ no click, no tooltip, may not even render | least, but worthless on Linux |
 
 **Recommendation: (ii) as the baseline.** It is the only model that is uniform across all three
@@ -407,6 +419,53 @@ shipped incumbent's choice (Slack uses discrete dot *states*, not counts).
 
 ## Unresolved contradictions
 
+0. **RESOLVED AGAINST THE FIRST DRAFT — "Linux can't do tray clicks" was wrong, and the reason it
+   was written is the lesson.** The first draft of this report said, in three places, that a Linux
+   tray has no click event and that click-to-toggle "is not implementable" — reading it as a property
+   of Linux. **The owner pushed back with a counterexample from their own desktop: Discord's and
+   [Karere](https://github.com/tobagin/karere)'s tray icons both click-to-restore/unminimize.** That
+   is correct, and the draft was wrong.
+
+   **What the evidence actually says.** The SNI spec has carried `Activate` since the beginning —
+   [§3.2.2](https://specifications.freedesktop.org/status-notifier-item/latest-single): *"VOID
+   org.freedesktop.StatusNotifierItem.Activate (INT x, INT y); Asks the status notifier item for
+   activation, this is typically a consequence of user input, such as mouse left click."* KDE Plasma
+   and Waybar send it. [Electron's own docs](https://electronjs.org/docs/latest/api/tray) say the
+   Linux tray *"uses StatusNotifierItem by default"* and emits `click` on activation — Discord is
+   Electron, so it implements SNI directly. **Karere is the sharper counterexample**: its CHANGELOG
+   records *"System tray (StatusNotifierItem via `ksni`)"* — a Rust/GTK4/libadwaita app that reaches
+   `ksni` **directly**, which is the same crate this repo *could* reach. Two apps on two unrelated
+   stacks both get left-click, so the capability is plainly in the protocol.
+
+   **Where my claim was actually true, and why I over-scoped it.** The limit is one library deep:
+   `tray-icon`'s GTK backend calls into **libappindicator-rs**, whose FFI table loads only
+   `app_indicator_set_secondary_activate_target` / `…get_…` (`libappindicator-sys-0.9.0/src/lib.rs:1049`,
+   `:1205`) and has **no `activate` symbol whatsoever** — `grep -c activate` over the safe wrapper
+   crate returns 0. The GTK backend is **159 lines with no `connect` call at all**. So there is no
+   handler for a left-click to reach. `libayatana-appindicator` later added an `activate` signal +
+   `Activate` D-Bus method ([`90ce95a6`](https://github.com/AyatanaIndicators/libayatana-appindicator/commit/90ce95a6ba93f4f4b2e777041b77e4e7e7e65284),
+   2026-04-28), but the onboard-osk maintainer's note is the honest state of it: *"the 'activate'
+   signal only exists with [libayatana-appindicator#4], **not yet in any released lib**"* — and the
+   repo is now marked **OBSOLETE** in favour of `libayatana-appindicator-glib`. **So even the
+   appindicator route is a dead end upstream, which strengthens the `ksni` conclusion rather than
+   weakening it.**
+
+   **The failure mode this is an instance of.** The draft's angle found true, source-verified facts —
+   `TrayIconEvent::send` absent from the GTK impl, `set_tooltip` discarding its argument — and then
+   attributed them one level too high, to *Linux*, because that was the level the question was asked
+   at. It is the same shape as this repo's own recorded trap: *"A grounding report's silence is not a
+   measurement of absence."* **A library not supporting something is not the platform not supporting
+   it.** The counterexample that caught it came from one person's desktop, which is what a counter-
+   example from a human is for.
+
+   **What survives:** the recommendation. Model (ii) — menu on every click — is still the right
+   baseline, because it is the only model reachable through *this* stack on all three platforms with
+   the least code. But the honest framing is "not reachable through libappindicator, and the
+   appindicator route is deprecated upstream", **not** "Linux can't do it". The `ksni` route is real,
+   it is what Karere uses, and if left-click-to-restore matters to the owner it is a live option —
+   with its known cost (predefined menu items render permanently disabled on `tray-icon` 0.25.1, so
+   Quit must be a plain `MenuItem` with a hand-written handler).
+
 1. **Fail-open vs fail-closed on the tray probe.** Atomic-Chat probes at close time and exits on any
    failure or timeout; cinny uses `unwrap_or(false)`; limusic is optimistic then cleared by the
    backend; jellyfin-mpv-shim fails **open** on a read error (`return True`). Both directions are
@@ -523,5 +582,10 @@ The card asked to re-verify its baseline. Four corrections, all measured at `fc1
 4. **`WindowControls.test.tsx` is not touched.** `win.close()` still fires `CloseRequested`; only
    its meaning changes. The card's done-when anticipated an update there — **it does not need one**,
    and that is worth stating so nobody "fixes" a passing test.
-5. **Defer:** the badge, recent-Spaces-in-menu, the tauri 2.13 bump, and the ksni backend. Each is
-   its own decision with its own cost, and none is needed for a working tray.
+5. **Defer:** the badge, recent-Spaces-in-menu, and the tauri 2.13 bump. Each is its own decision
+   with its own cost, and none is needed for a working tray. **The `ksni` backend is a different
+   case** — it is not "deferred", it is **the live option for left-click-to-restore** (contradiction
+   0), and if the owner wants that behaviour it should be decided at `specify` time rather than
+   discovered during implementation. Its cost is known and bounded: predefined menu items render
+   permanently disabled on `tray-icon` 0.25.1, so Quit becomes a plain `MenuItem` with a
+   hand-written handler.
