@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "ammonia",
  "arboard",
@@ -1730,9 +1730,9 @@ dependencies = [
 
 [[package]]
 name = "fulcrum-harness"
-version = "0.12.5"
+version = "0.12.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc4bcd3bae7ac222e1a3ab3b4589bebce9e88490f6f2534c3bc1497399ea9f2"
+checksum = "281b02fb7ef4806cced11e512edc3a014439ebb6477e0501e7920f4f26f4ca74"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
