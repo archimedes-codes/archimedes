@@ -73,7 +73,7 @@ FLOOR_FILES=100
 #
 # Format: exactly one `|`, reason on the right, no other `|` in the reason.
 allowlist_entries=(
-  'get_stalled_info|ADR 0025 pull-half amendment (docs/decisions/0025-*.md:44 — "the pushed event and the pulled stalled_info can no longer name different files for one crash") + live consumer src-tauri/tests/ipc.rs:518-528 (invoke_ok literal at ipc.rs:520, registered by that test harness at ipc.rs:166). Kept by decision: this is the pull half of ADR 0025, not an orphan.'
+  'get_stalled_info|ADR 0025 pull-half amendment (docs/decisions/0025-*.md, the "Decision: the name carries the pid." paragraph — "the pushed event and the pulled stalled_info can no longer name different files for one crash") + live consumer src-tauri/tests/ipc.rs:518-528 (invoke_ok literal at ipc.rs:520, registered by that test harness at ipc.rs:166). Kept by decision: this is the pull half of ADR 0025, not an orphan.'
 )
 
 # --- extraction ---------------------------------------------------------------

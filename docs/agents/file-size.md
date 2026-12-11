@@ -302,7 +302,7 @@ unlike the count above it, is now true rather than merely intended.
 ## What reopens a declined file
 
 **Four preconditions, each necessary, none sufficient** — every one of them gates
-a *re-look*, none of them ever gates a split. `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md:89`
+a *re-look*, none of them ever gates a split. `docs/decisions/0123-user-supplied-tool-code-is-declined-the-registered-tool-surface-is-mcp-and-data.md` *(the "What would reopen it" section)*
 owns this shape, and it is the shape this section copies.
 
 State the premise precisely, because a reader who checks it will otherwise
@@ -359,9 +359,9 @@ shape it wants — `## What refutes this` occurs four times (`0079:72`, `0080:18
    exists **at this HEAD** — measured, not re-quoted. ADR 0112 already stakes the
    mechanism on exactly this visibility: the relocated region "appears in the
    walk, in the ledger and in the `--update` diff, so the move is a decision a
-   reviewer sees" (`docs/decisions/0112-the-size-ratchet-governs-test-sources-as-their-own-class-gated-at-the-same-1000-code-lines.md:56-57`),
+   reviewer sees" (`docs/decisions/0112-the-size-ratchet-governs-test-sources-as-their-own-class-gated-at-the-same-1000-code-lines.md` — the "And the honest boundary of that claim, measured" paragraph),
    and adding one code line to a baselined file "requires a `--update` diff a
-   reviewer sees" (`:83` — of the test class there; the production ledger's
+   reviewer sees" (`0112-the-size-ratchet-governs-test-sources-as-their-own-class-gated-at-the-same-1000-code-lines.md` — its **Consequences** section) — of the test class there; the production ledger's
    may-not-grow-by-one rule is the same instrument). Say the limit in the same
    breath: **no CI in this repo reads a PR body**, so this precondition is a
    human promise and nothing more. A diff is a place to stand, not a detector —

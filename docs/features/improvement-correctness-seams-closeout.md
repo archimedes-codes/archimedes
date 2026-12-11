@@ -618,7 +618,7 @@ deletion rules. Those are not repeated here.
 ### `get_stalled_info` was KEPT on purpose — it is not an orphan the guard missed
 
 The audit called it dead IPC. It was **kept by decision** (status Decisions log, 2026-10-30): it is the
-**pull half of ADR 0025**, whose amendment is the alternative reading — `docs/decisions/0025-sessions-in-worker-processes.md:44`,
+**pull half of ADR 0025**, whose amendment is the alternative reading — `docs/decisions/0025-sessions-in-worker-processes.md` *(the "Decision: the name carries the pid." paragraph)*,
 "the pushed event and the pulled `stalled_info` can no longer name different files for one crash". The
 report's rule is never a silent delete, so task13 exempted it in the CI guard with that citation rather
 than removing it: the sole entry of `scripts/check-commands.sh:71–73`'s allowlist, whose reason names both

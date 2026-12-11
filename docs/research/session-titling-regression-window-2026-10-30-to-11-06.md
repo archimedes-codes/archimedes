@@ -79,8 +79,8 @@ Citations:
 - `src-tauri/src/agent/session/naming.rs:796-812` — what happens when the cap binds: a
   `FinishReason::Length` answer is accepted **only** if it cleans to ≥2 words with no newline;
   otherwise `note_failure(...)` and return. A cut-off answer is a counted failure.
-- `docs/decisions/0086-two-stage-async-session-titling-with-wire-isolation.md:20-24` — the decision
-  itself, including the sibling rule at line 23: *"When reasoning effort is resolved, `max_tokens` is
+- docs/decisions/0086-two-stage-async-session-titling-with-wire-isolation.md *(its "**Wire isolation (`{id}-title`)**" group, the sibling rule under it)* — the decision
+  itself, including that sibling rule: *"When reasoning effort is resolved, `max_tokens` is
   omitted (`None`) so reasoning tokens cannot starve title generation; otherwise it is bounded to
   `Some(100)`."*
 - `git show 7e06b1b9:src-tauri/src/agent/session/naming.rs` (lines ~515-522) — the PRE-#136 value was
@@ -444,7 +444,7 @@ Repo files:
 - `src-tauri/src/config.rs` (`session_naming_enabled`, `default_true`)
 - `src-tauri/src/lib.rs:545`
 - `docs/decisions/0037-supervisor-side-session-naming.md`
-- `docs/decisions/0086-two-stage-async-session-titling-with-wire-isolation.md:20-24`
+- docs/decisions/0086-two-stage-async-session-titling-with-wire-isolation.md *(the "**Wire isolation (`{id}-title`)**" group)*
 - `docs/decisions/0088-session-titling-is-level-triggered-from-undroppable-supervisor-calls.md`
 - `docs/research/max-tokens-is-never-sized-and-the-live-cut-is-reasoning-not-the-tool-call.md` §B
 
