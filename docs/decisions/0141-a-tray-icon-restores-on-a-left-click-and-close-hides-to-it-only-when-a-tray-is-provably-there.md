@@ -599,13 +599,16 @@ Each of these is a decision to leave something, with the reason. None is an over
   `Click { button: MouseButton::Middle, .. }` (`tray-icon-0.25.1/src/platform_impl/ksni/mod.rs`,
   `emit_click`); `is_restore_click`'s `MouseButton::Left` filter ignores it, on purpose. A middle
   click does nothing and should not be reported as broken.
-- **`restore_to_tray` is dead code, by choice.** It is `#[allow(dead_code)]`, and an unexplained
-  attribute reads as an oversight, so here is the reason: the plan's "hide/show pair" collides with the
-  show path Task 1 already ships (`toggle_window_visibility`'s `window.show()` branch, which the tray
-  menu's Show/Hide item drives). Routing the menu through `restore_to_tray` would desynchronise that
-  item's label from the window for zero benefit, because the tray's left click already restores via
-  `restore_window`. So it is the close-to-tray feature's named entry point for the show direction,
-  held to the same `unminimize → show → set_focus` order, and deliberately not wired.
+- **The show direction has no separate entry point, and that is settled rather than deferred.** An
+  earlier draft of this ADR recorded a `restore_to_tray` helper held as dead code (`#[allow(dead_code)]`)
+  on the argument that routing the tray menu through it would desynchronise `toggle_window_visibility`'s
+  Show/Hide label. **It has been deleted**, because the argument described work that never happened:
+  the tray's left click already restores via `restore_window`, the menu already drives
+  `toggle_window_visibility`, and a helper nothing calls is a `#[allow(dead_code)]` pointing at a
+  wiring that does not exist. Its unit assertion went with it, and that pairing was the point — the
+  assertion sliced its own function by name, so once the function was gone the slice ran past the
+  assert and `contains("restore_window(")` matched the assert's own literal, leaving a test green while
+  asserting nothing. The show direction is `restore_window` alone.
 - **No runtime verification of any of it.** No macOS host and no tray daemon exist in this repo's
   checks. Whether the icon appears, and **whether a left click restores a MINIMIZED window on Linux**,
   are unverified. The minimized-window caveat is inherited from `raise_attention_window`: on Linux
@@ -685,7 +688,7 @@ file + symbol + test name instead), `930d7e82` (the `CloseRequested` arm, `close
 instruments are: `commands::tray` (`install`, `build`, `build_menu_for`, `is_restore_click`,
 `restore_window`, `toggle_window_visibility`, `set_toggle_label`, `quit_app`, `tray_host_present`,
 `tray_present`, `close_action`, `ProbeOutcome`, `close_to_tray_setting`, `handle_close_requested`,
-`hide_to_tray`, `restore_to_tray`, `tray_icon_image`), `run_event_callback`'s `CloseRequested` arm in
+`hide_to_tray`, `tray_icon_image`), `run_event_callback`'s `CloseRequested` arm in
 `lib.rs`, `Settings::close_to_tray` and `AppSettings.closeToTray`, the General-section row labelled
 "Hide to tray instead of quitting", and the ten unit tests in `commands/tray.rs`'s `mod tests` plus
 `config/settings_types.rs`'s `close_to_tray_ships_off_so_a_pre_feature_file_keeps_quitting_on_close`
