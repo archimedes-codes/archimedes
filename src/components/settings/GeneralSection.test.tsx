@@ -222,6 +222,38 @@ describe("GeneralSection — the hide-to-tray switch (D5)", () => {
   });
 });
 
+describe("GeneralSection — the start-at-login switch (card #106)", () => {
+  it("renders OFF on a default document — autostart is opt-in", () => {
+    // The same default rule as hide-to-tray and the same reason: enabling writes
+    // an entry into the user's login items that outlives the app, so the opt-in
+    // is not negotiable and a fresh install's switch is off. `makeSettings` gives
+    // `startAtLogin: false`, so an untouched document is the OFF document.
+    renderSection();
+    const control = screen.getByRole("switch", { name: "Start at login" });
+    expect(control.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("turns startAtLogin ON — and sends ONLY startAtLogin — when flipped on", () => {
+    // THE WIRING, exactly as the hide-to-tray row's: `onCheckedChange` IS the
+    // save path. `onSave` is `SettingsPage`'s `update`, which merges the patch
+    // into the document, so a patch carrying sibling fields would re-send values
+    // the person never touched. The single key is the assertion, not a detail.
+    const onSave = renderSection({ startAtLogin: false });
+    fireEvent.click(screen.getByRole("switch", { name: "Start at login" }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ startAtLogin: true });
+  });
+
+  it("turns startAtLogin OFF — and sends ONLY startAtLogin — when flipped off", () => {
+    // The other direction, and the one the rollback story rides on: switching
+    // back off removes the OS login entry. It has to emit the same narrow patch.
+    const onSave = renderSection({ startAtLogin: true });
+    fireEvent.click(screen.getByRole("switch", { name: "Start at login" }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ startAtLogin: false });
+  });
+});
+
 describe("GeneralSection — the settings-absent case", () => {
   it("renders nothing while the document is still loading", () => {
     // `settings === null` is the loading state; the section must not render

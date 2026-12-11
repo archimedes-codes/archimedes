@@ -264,6 +264,23 @@ export default function GeneralSection({
           />
         }
       />
+      {/* Start at login (card #106). THE `onCheckedChange` IS THE SAVE PATH, exactly as the
+          hide-to-tray row's is — without it the switch would render, move and persist nothing,
+          which is the one failure this feature can have silently.
+          THE COPY NAMES THE ARTEFACT, because this is the ONE setting in the app whose rollback
+          leaves something on the user's disk that the app can no longer see: turning it off
+          removes the login entry, but the app has no uninstall path of its own at all. */}
+      <SettingsRow
+        label="Start at login"
+        description="When this is on, Archimedes starts when you log in to your computer, and the change takes effect the next time you log in. On macOS and Windows it starts in the system tray instead of on screen — click the tray icon to show the window. On Linux it starts normally with its window shown, because a hidden window with no tray to bring it back would be unreachable. Turning this off removes the start-at-login entry."
+        control={
+          <Switch
+            checked={settings.startAtLogin}
+            aria-label="Start at login"
+            onCheckedChange={(checked) => onSave({ startAtLogin: checked })}
+          />
+        }
+      />
       {/* The enabled-tools list (the tool filter — `[]` = all tools: "none
           checked" is a valid, meaningful state, it means all).
           AS OF ADR 0102 / issue #183 D2 this list is the COMPOSED set: the
