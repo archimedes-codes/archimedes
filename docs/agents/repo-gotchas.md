@@ -324,9 +324,10 @@ These are properties of the repo, not of any branch:
   deleting the pinned function leaves every `contains` below comparing against nothing. Four
   `is_empty()` guards stand against NINE `item_body` call sites (`grep -c 'is_empty()'
   src-tauri/src/commands/tray.rs` → 4 at `69d922ea` — two of the four sites spell `!body.is_empty()`,
-  the other two are `!install.is_empty()` and `!restore.is_empty()`; nine `grep -n 'item_body'` hits,
-  one of which is the definition's own
-  doc comment), so the unguarded majority is five. **But the emptiness guard itself is only inert
+  the other two are `!install.is_empty()` and `!restore.is_empty()`; ELEVEN
+  `grep -n 'item_body'` hits, of which nine are the call sites and the other two are
+  the definition itself and one prose mention of the name inside a comment), so the
+  unguarded majority is five. **But the emptiness guard itself is only inert
   under TWO conditions at once, and naming only one would teach a rule that reddens a WORKING
   guard.** (1) the text being sliced is a **raw** `include_str!` — not `strip_comments(source)` — AND
   (2) the guard's own message contains the needle, so on deletion the slice runs past the gone
@@ -806,8 +807,12 @@ four `AGENTS.md` used to claim (measured at `69d922ea` on 2026-12-11), and only
 when the exported directory sits inside a repository, which is what makes
 `/tmp` safe: it has no `.git` ancestor, so the git-premise tests
 (`git::non_git_directory_returns_none` and
-`completion::completion_dir_truncates_at_the_cap_without_an_ancestor_repository`)
+`completion::completion_dir_treats_a_gitignore_as_inert_without_an_ancestor_repository`)
 never resolve a parent repository, while the other two readdir-guarded tests take
 `/dev/shm` first and never consult `TMPDIR` on Linux at all. The TMPDIR entry in
 `AGENTS.md` now carries this same corrected statement; the evidence and the
-four-cell measurement matrix are in `docs/features/repo-harness-known-gaps.md`.
+three-row measurement matrix — which cells are ok and which two go exit 101 with
+`TMPDIR` set to the checkout itself — live in
+`docs/features/repo-harness-known-gaps.md`, **not** here: this file stops at the
+rule. The record also holds the accepted-defect list, so read it before citing
+this paragraph as the source of a cell.
