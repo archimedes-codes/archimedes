@@ -1,7 +1,10 @@
-# 0129 — Keep test-double binaries out of the shipped bundle with a default-on `required-features` gate
+---
+status: accepted
+date: 2026-12-03
+superseded-by:
+---
 
-Status: accepted
-Date: 2026-12-03
+# Keep test-double binaries out of the shipped bundle with a default-on `required-features` gate
 
 ## Context
 

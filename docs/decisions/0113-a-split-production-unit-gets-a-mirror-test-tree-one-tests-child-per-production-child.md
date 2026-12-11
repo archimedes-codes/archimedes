@@ -253,3 +253,9 @@ mirror ruling, its `status:`, its date, its numbering, the `mod.rs` parent rever
 pricing, the “mirror binds the *naming*, not the count” permission and its withdrawal for
 `seams.rs`, and the ADR 0112 self-defending consequence are untouched. **No new decision is
 made here.**
+
+> **Exempt from the 2026-12-10 archive condensation (ADR 0140).** This file is its own counter-example: the
+> three coexisting figures for `src-tauri/src/commands/tasks.rs` (`540` → `721` → `735`) are the evidence for
+> its stamping rule, and a one-statement fold would pin a single unstamped figure — the exact artefact
+> `:239-242` names as false within days. Also ruled do-not-touch by
+> `docs/research/docs-hygiene-consolidation-seven-cards-re-measured-at-head.md`.
