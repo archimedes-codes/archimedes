@@ -741,6 +741,13 @@ object moves (§*Known gaps, stated not hidden*):
 >   raises the stakes of the "stock GNOME / no host" row above rather than lowering them, and it is the
 >   first thing to build if this feature ever gets real usage. A product decision is owed, not a patch.
 
+⚠ Read "this HEAD" in the quoted bullet as **the tree ADR 0141 was written in**, not the amended one:
+the quote above is verbatim and so still says `grep -rn 'RunEvent::Reopen' src-tauri/src` returns
+**zero**, and that was true of its own tree. At the amended tree the same grep returns **hits** —
+`run_event_callback` in `src-tauri/src/lib.rs` now matches, because this very feature added the arm
+below — so a reader who takes the quoted "zero" for the current state will draw exactly the wrong
+conclusion from it. The bullet's zero is a fact about the past, not a claim about here.
+
 **The decision that was owed is now made, and the bullet is closed.** `run_event_callback` in
 `src-tauri/src/lib.rs` handles the event: a new `if let` arm reveals the window when
 `has_visible_windows` is false, through
