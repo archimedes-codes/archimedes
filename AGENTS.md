@@ -76,7 +76,12 @@ When a change moves code between the two packages, what matters is test
 wrong**. The instruments, the two ways a grep disagrees with them, and how to
 prove a move lost nothing are in
 `docs/agents/test-counts-and-splits.md`. The short form: enumerate with `cargo
-test -- --list`, prove **loss = 0**, and never assert a total.
+test -- --list`, prove **loss = 0**, and never assert a total. The same rule
+governs a filter: `cargo test --lib <filter>` that matches nothing prints
+`0 passed; … filtered out` and still exits 0, so the evidence is **both** a zero
+exit **and** a non-zero pass count — the count alone would accept `5 passed; 1
+failed` at exit 1, and the exit code alone accepts the zero-match run — measured
+in `docs/agents/repo-gotchas.md`.
 
 **The Rust compiler is pinned** in the repo-root `rust-toolchain.toml`, so plain
 `cargo …` from the repo root (the workspace) is the pinned one — CI installs
@@ -235,15 +240,30 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   `lib.exe` and there is no wine here, so `#[cfg(windows)]` code type-checks
   locally and only RUNS on CI's `windows-latest` leg — never describe Windows
   behaviour as behaviourally verified from this machine.
-- **`TMPDIR` is not a usable workaround for temp-dir pressure in the Rust
-  suite.** Two `commands::files` tests (`completion.rs`, `space_walk.rs`, via
-  `assert_readdir_disagrees_with_sorted_order`) PANIC on unix unless the temp
-  dir's `readdir` is unsorted — i.e. a tmpfs — because their "the survivors are
-  the alphabetically first" assertion needs raw order to disagree with the sort.
-  Two `sandbox` tests shell out to `TMPDIR=/tmp mktemp`, pinning `/tmp`
-  explicitly. So pointing `TMPDIR` at a real disk fixes most tests and breaks
-  those four. (Both halves re-measured, not copied from the plan that recorded
-  them.)
+- **`TMPDIR` is not a usable workaround for temp-dir pressure in the Rust suite —
+  it is usable only OUTSIDE a repository.** Scope it to the frontend command and
+  point it somewhere that is not inside a repository. The old reason is dead:
+  the two readdir-guarded cap fixtures (`completion.rs`'s
+  `completion_dir_truncates_at_the_cap`, `space_walk.rs`'s
+  `collect_files_truncation_keeps_the_alphabetically_first_entries_not_readdir_order`)
+  take their directory from `/dev/shm` first via `tmpfs_base_candidates()`
+  and never consult `TMPDIR` on Linux, so a non-tmpfs `TMPDIR` no longer
+  trips `assert_readdir_disagrees_with_sorted_order`. What is still sensitive
+  is any fixture whose premise is "no ancestor repository":
+  `commands::git::tests::non_git_directory_returns_none` and
+  `commands::files::tests::completion::completion_dir_treats_a_gitignore_as_inert_without_an_ancestor_repository`
+  fail when `TMPDIR` sits inside a repo — `ignore` 0.4.33's
+  `Ignore::add_parents` probes `parent/.git` up the whole chain, and
+  `git rev-parse`'s own discovery walks up to a `.git` too; `/tmp` has
+  no `.git` ancestor, so the common case is safe. Measured at `69d922ea` on
+  2026-12-11, four filters each `--exact --test-threads=1`: all four **pass**
+  with `TMPDIR` unset, `=/tmp`, or `=` a non-repo directory; the two
+  git-premise ones **FAIL, exit 101** with `TMPDIR` set to the checkout
+  itself. Measurement in `docs/agents/repo-gotchas.md`; the four-cell matrix
+  in `docs/features/repo-harness-known-gaps.md` (§4). (The two `sandbox` tests
+  this bullet used to blame are gone:
+  `src-tauri/src/agent/tools/sandbox.rs` left this tree in `eb8ac18b`, and
+  `scripts/check-temp-dir-census.sh:521-526` still cites it.)
 - **A full `pnpm test` can report ~170 failed files and "no tests", and that is
   not a broken suite.** Here `/tmp` is a tmpfs shared with everything else on the
   machine, and vitest creates one jsdom environment per file, each needing temp
@@ -252,8 +272,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   N failed (N) / Tests no tests`. The tell is **"0 tests ran"** — a real failure
   runs tests and names them. Check `df -h /tmp`, then
   `export TMPDIR=/some/dir/on/real/disk` **for the frontend command only** — a
-  repo-wide export trades a green frontend for four red Rust tests (see the
-  bullet above). No free-space threshold was measured, so do not encode one. A
+  repo-wide export trades a green frontend for two red Rust tests when the
+  directory sits inside a repository (see the bullet above). No free-space
+  threshold was measured, so do not encode one. A
   single test file re-run in isolation passes, so "it works alone" is the wrong
   conclusion. If this ever bites CI the honest fix is `pool: 'vmThreads'` /
   `isolate: false`.
@@ -313,8 +334,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   guard says "broke", not "over" — grepping for the wrong word turns a real exit 1
   into a green you invented). `check-file-size.test.sh` additionally REDS while a
   legitimate `--update` ledger line is staged-but-uncommitted, by design. Prefix
-  `TMPDIR=/real/disk` to the one command, never export it repo-wide. All three
-  details, with the measurement: `docs/agents/repo-gotchas.md`.
+  `TMPDIR=/real/disk` to the one command, never export it repo-wide. The
+  measurement behind each is in `docs/agents/repo-gotchas.md` — the CI-only
+  harness set, the staged-uncommitted-ledger red, and the `TMPDIR` scoping.
 - **ADR numbers collide on disk, and a plan will confidently name one that is
   taken.** `0086` and `0121` are each used by two files — both pre-existing;
   re-measure with the command below rather than trusting this list. **Do not derive the
@@ -401,14 +423,16 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   integration tests that lint source text by path, and `Path::is_file()` not
   appending `EXE_SUFFIX` where `CreateProcessW` does. All three, with the
   detection commands, are in `docs/agents/repo-gotchas.md`.
-- **A pin that passes on the broken thing is worse than no pin**, and four
+- **A pin that passes on the broken thing is worse than no pin**, and several
   shapes hide it — assert *equality* against a known-good root, scope a
   source-text scan to the function's own body, remember that only a mutation
   that **still compiles** and changes what something **returns** tests
   behaviour, and check that a scan's delimiter is the **subject's own** closing
   brace rather than the next item's — a window a neighbour delimits is set by
   geography, so both its extent and its verdict are owned by something the
-  subject does not control. Worked examples in `docs/agents/repo-gotchas.md`.
+  subject does not control. Worked examples and the shapes themselves are in
+  `docs/agents/repo-gotchas.md` — deliberately not counted here, so the next
+  addition cannot leave a stale number in this sentence.
 - **Do not `git add -f` a file under `docs/roadmap/` — `cp` it into the sibling
   worktree instead.** The directory is gitignored and plan families are working
   memory, but an ignored, untracked file **does not exist in another worktree**,
