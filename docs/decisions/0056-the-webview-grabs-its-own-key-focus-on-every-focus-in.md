@@ -30,3 +30,45 @@ What remains true is weaker and needs a measurement to carry it: the widget is g
 - **The match must bind `&event`, and the `..` is mandatory.** The `run` callback owns the `RunEvent` and `label` is a `String`, so a by-value `if let RunEvent::WindowEvent { label, .. } = event` partially moves `event` and breaks the existing `RunEvent::Exit` arm with E0382. `RunEvent` and its `WindowEvent` variant are `#[non_exhaustive]`, so `..` is required cross-crate (E0638).
 - **No mock app in the Rust unit tests, on pain of a macOS-only failure.** A second `generate_context!()` in the lib unit-test binary duplicates `embed_plist`'s `#[no_mangle] static _EMBED_INFO_PLIST` (already emitted once by `lib.rs`) — a **link** error, so `cargo clippy`/`check`, which emit metadata only, stay green while macOS `cargo test` reddens. This is the same hazard class that forced `src-tauri/tests/ipc.rs`'s `#![cfg(target_os = "linux")]` gate (`docs/research/tauri-mock-runtime-test-crashes.md`). Instead the seam is split the way `focus_probe_trace` already splits in the same file: a pure `Option<Result<(), String>> → Option<String>` reduction, unit-tested with no `App`, plus the `#[ignore]`d human-read check for behaviour. A future contributor should expect no green test to point at the behaviour itself.
 - **The ungated call stays cross-platform on purpose.** WebView2's `focus()` is `MoveFocus(PROGRAMMATIC)` (which moves focus *within* an already-focused CoreWebView2 and does not call Win32 `SetFocus`) and macOS's is `makeFirstResponder`; gating to Linux was rejected because "the webview holds no key focus" is not obviously Linux-specific and the call costs nothing where focus already works. Narrow it on a platform that demonstrably misbehaves rather than pre-emptively.
+
+## Amendment (2026-12-11) — the "no tray" clause in the third bullet of Consequences is now false; the safety argument is re-stated, not withdrawn
+
+**AMENDED 2026-12-11.** The third bullet of Consequences above ends: *"the honest safety statement is
+not "it can never steal focus" — it is that the re-assert moves focus between **widgets of the same
+GTK window**, and this app has exactly one (`decorations: false`, no native menu bar, **no tray**).
+Adding a second focusable widget or a native menu is what would make this arm misbehave."* **The
+parenthetical's tray clause is false.** This app now ships a system tray with a two-item menu
+(Show/Hide, Quit), and "a second focusable widget" is exactly what that menu is. **The line is not
+edited** — the sentence was true on the day it was written, and the amendment is the instrument for
+changing a merged body (ADR 0140's Consequences: outside the fold, *"amendments remain the only
+sanctioned instrument for changing a merged body"*). The full reasoning is in
+`0141-a-tray-icon-restores-on-a-left-click-and-close-hides-to-it-only-when-a-tray-is-provably-there.md`.
+
+**What actually follows, in three parts — and the conclusion survives all three:**
+
+- **The tray menu is a focusable surface OUTSIDE the GTK window, so it is not a widget of the window
+  this arm re-asserts into.** It is a native status-item menu — an `NSMenu` on macOS, a
+  `TrackPopupMenu`-style HMENU on Windows, a DBusMenu served over the session bus by `ksni` on Linux.
+  None of the three is a `gtk::Widget` child of the `main` window, so "widgets of the same GTK window"
+  still counts exactly one, and the re-assert still moves focus between widgets of one window.
+- **The arm is WINDOW-scoped, and no tray event can reach it.** `KeyFocusTrigger` has exactly two
+  variants — `Ready` and `WindowFocused(bool, &str)` — and `key_focus_grab_needed` answers on those two
+  only. `RunEvent::WindowEvent` carrying a tray click is not a shape this callback matches: the only
+  arm added for the tray is `CloseRequested`, which returns early and touches no focus. So the tray
+  cannot cause a re-assert, and cannot be the target of one.
+- **The residual risk is real, narrower than the ADR's own sentence, and is the one to watch.** A tray
+  **hide** (`window.hide()`, reached only when the `closeToTray` setting is on and a tray is provably
+  present) followed by a **restore** is a map-without-a-focus-widget path of exactly the kind the
+  "Native menu items with accelerators" bullet rejected — and a restore from a tray click produces no
+  `Focused(true)` event, because the pointer never entered the window. So the re-assert does **not**
+  run on that path. Nothing in this ADR's own reasoning says it must: the symptom it fixes is
+  "the keyboard is dead until the user clicks inside the window", and a tray-restore that leaves the
+  keyboard dead is a **fresh symptom report, not a regression of this decision** — the same
+  classify-and-measure discipline the `Ready`-only rejection applies. If it is ever reproduced, the
+  fix belongs beside `commands::tray::restore_window`, not in this arm.
+
+**Unchanged by this amendment, and reaffirmed:** the `Ready`-plus-`Focused(true)` shape; the
+`&event` binding and the mandatory `..` (the tray's `CloseRequested` arm binds `&event` for the same
+E0382 reason and cites this ADR); the no-mock-app rule; and the cross-platform ungated call. **The
+tray adds a surface outside the window; it does not add a widget inside it, and that is the whole of
+why this amendment is a re-statement rather than a withdrawal.**

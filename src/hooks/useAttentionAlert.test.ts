@@ -102,6 +102,11 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
   chatEnabled: true,
   chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
   modeOrder: null,
+  // THE EASY MISS, and the one the plan's grep did not find by name: the spread
+  // sits INSIDE this arrow body, AFTER the keys, so `...over` cannot stand in for
+  // a new REQUIRED key — the hand-enumerated set has to carry it. `false` is the
+  // shipped default (see `src/lib/tauri/types.ts`'s `closeToTray`).
+  closeToTray: false,
   ...over,
 });
 

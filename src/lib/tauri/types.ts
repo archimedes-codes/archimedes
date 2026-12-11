@@ -1774,6 +1774,30 @@ export interface AppSettings {
    *  OPTIONAL here (the backend always serialises it) so the many hand-written
    *  settings literals in tests need no edit. */
   linux?: LinuxSettings;
+  /**
+   * Whether pressing the window's Close button HIDES the app to the system tray
+   * instead of quitting it (Settings → General). Mirror of Rust
+   * `Settings::close_to_tray`.
+   *
+   * REQUIRED, not optional like `linux?`, and that asymmetry is deliberate:
+   * `linux?` exists only to avoid editing the hand-written settings literals in
+   * tests, at the cost of letting a consumer read `undefined` for a field the UI
+   * renders a switch from. This one is read by a `Switch` whose `checked` must be
+   * a boolean, so `undefined` would be a switch that cannot tell you which way it
+   * is. The backend always emits the key (`#[serde(default)]`, no
+   * `skip_serializing_if`), so `makeSettings` and every literal fed by it carry
+   * it; the literals that are hand-written rather than built through
+   * `makeSettings` are the compile errors this choice buys, and they are the
+   * point of it.
+   *
+   * `false` by default, on both sides: close-to-tray changes an interaction every
+   * user already has, so Microsoft's Notification Area guidance ("no longer
+   * recommended", "optional and users must opt in", use Minimize rather than
+   * Close) decides it, and a serde default is consulted only for a MISSING key so
+   * it can never override a stored `true`. LAST key, matching the Rust struct's
+   * LAST field — the order is contractual between the two files.
+   */
+  closeToTray: boolean;
 }
 
 /** Mirror of Rust `LinuxSettings`. Strings are read verbatim by the backend;

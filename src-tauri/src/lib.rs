@@ -832,6 +832,20 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
 
+            // The system tray, and its ONLY construction site. HERE means inside
+            // `setup()`: tray-icon's docs require the event loop to be running,
+            // and tauri#11462 reports an icon created asynchronously that "does
+            // not react to mouse at all".
+            //
+            // An `Err` is "no tray", never fatal — `install` logs the reason and
+            // the app runs on. A desktop with no StatusNotifier watcher owns no
+            // tray icon, and that is a normal state, not a failure of startup.
+            if let Err(reason) = commands::tray::install(app) {
+                crate::agent::debuglog::log(&format!(
+                    "tray: not installed ({reason}) — the app is unaffected"
+                ));
+            }
+
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -942,6 +956,37 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
     if let Some(trigger) = trigger {
         if key_focus_grab_needed(cfg!(windows), &trigger) {
             grab_webview_key_focus(handle);
+        }
+    }
+    // THE CLOSE-TO-TRAY GATE. `CloseRequested` is the only window event that can be
+    // refused, and `api` is the ONLY handle on that refusal — a `RunEvent` arm has
+    // it, and nothing else in this callback does.
+    //
+    // `&event`, never by value: the `Exit` arm below is `if let tauri::RunEvent::Exit
+    // = event`, which MOVES. A by-value arm here would partially move `event` and
+    // redden that line with E0382 (ADR 0056:30, ADR 0057:40 — both record it). The
+    // nested `if let` inside a match arm is written as a guard rather than a
+    // nested `if` because `clippy::collapsible_match` rejects the nesting under CI's
+    // `-D warnings`.
+    //
+    // `commands::tray::handle_close_requested` holds the whole decision, and it is
+    // the fail-closed half that matters: the close is refused and the window hidden
+    // ONLY when the `closeToTray` setting is on AND a tray is provably there. The
+    // setting read goes through `commands::tray::close_to_tray_setting`, which reads
+    // `Settings::close_to_tray` from the settings document on every close. That field
+    // defaults to `false`, so a default install still quits on Close exactly as it
+    // did before this arm existed — the hide path is reachable only for someone who
+    // turned the Settings → General switch on.
+    if let tauri::RunEvent::WindowEvent {
+        label,
+        event: tauri::WindowEvent::CloseRequested { api, .. },
+        ..
+    } = &event
+    {
+        if commands::tray::handle_close_requested(handle, api, label) {
+            // Refused and hidden — the window is still alive and the app is still
+            // running. Nothing else here has anything to do.
+            return;
         }
     }
     if let tauri::RunEvent::Exit = event {
