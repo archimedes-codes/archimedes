@@ -202,8 +202,10 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   **Split for navigability and read cost, never because you think long means buggy.**
   Bands, the raw-vs-code conversion, and the threshold history: `docs/agents/file-size.md`.
 - **Docs**: durable design decisions live in `docs/decisions/NNNN-slug.md`
-  (ADR format); in-flight plans live in `docs/roadmap/<feature>.md` and are
-  deleted on ship. Anything a roadmap records that must survive that deletion
+  (ADR format); the condensation convention that now governs that directory — ADR 0140, and the
+  `## ADR archive: condense in place, slug-preserved` section of this same file — is stated only
+  there. In-flight plans live in `docs/roadmap/<feature>.md` and are deleted on
+  ship. Anything a roadmap records that must survive that deletion
   moves while the branch is still open — a durable fact or accepted defect goes
   to `docs/features/` (see `docs/features/mcp-known-gaps.md`) or an ADR, not to
   a comment in the plan.
@@ -316,7 +318,7 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   `TMPDIR=/real/disk` to the one command, never export it repo-wide. All three
   details, with the measurement: `docs/agents/repo-gotchas.md`.
 - **ADR numbers collide on disk, and a plan will confidently name one that is
-  taken.** `0086` and `0121` are each used by two files — both pre-existing;
+  taken.** `0086`, `0121` and `0131` are each used by two files — all pre-existing;
   re-measure with the command below rather than trusting this list. **Do not derive the
   number from a plan or from `max+1` alone**: the directory has gaps, so `max+1`
   avoids collisions but a gap-filler will not. **Verify against the DIRECTORY,
@@ -324,8 +326,8 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   a tracked-only check declared free. After you pick, run
   `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` and require that
   **your chosen number is not in its output**. Do NOT require the output to be
-  empty: `0086` and `0121` are already duplicated, so this prints `0086` and `0121` on a
-  perfectly healthy directory and an "expect nothing" gate can never be satisfied — a gate
+  empty: `0086`, `0121` and `0131` are already duplicated, so this prints `0086`, `0121` and
+  `0131` on a perfectly healthy directory and an "expect nothing" gate can never be satisfied — a gate
   that always fails is worse than no gate, because it trains the next agent to
   wave the check off as broken noise and skip it. The rule is **no NEW
   duplicate**, not "no duplicate".
@@ -533,7 +535,12 @@ folding anything:
 3. **Do not "fix" the engine-side anchors in `0006`, `0007`, `0029`, `0061`.** They cite a *sibling*
    repo (ZCode, pi, wry/tauri) deliberately, as provenance. The staleness worth repairing is the
    other family — 18 files whose anchors moved into the published `fulcrum-harness` crate and are
-   absent from this checkout (`0064` carries 7 dead anchors with zero amendment; `0088` cites
-   `src/worker/*` unlabelled, so a reader will `ls` a directory that does not exist).
+   absent from this checkout (`0064` carries 7 dead anchors with zero amendment). Measured
+   separately, the desktop-shaped class ADR 0125 calls *"a defect, with no exemption"* is **4 tokens in
+   3 files**: `0088`'s `agent/session/router.rs`, `0079`'s `agent/harness/prompt.rs` and `0087`'s
+   `agent/harness/provider/mod.rs` — each names a file that resolves nowhere here. `0088`'s two
+   `src/worker/*` tokens are **not** in this class: both are already `fulcrum:`-prefixed, the labelled
+   form ADR 0125 exempts. `0091`'s `crates/fulcrum-core/src/…` tokens are an adjudicated class that
+   stays, by its own two recorded amendments. The rest is deferred.
 
 Evidence, the full 133-row classification, and the per-file folds: `docs/research/adr-archive-condensation-what-binds-today.md`.
