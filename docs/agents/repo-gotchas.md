@@ -186,7 +186,7 @@ These are properties of the repo, not of any branch:
      `mcp` spawners have no vacuity guard of their own, so only
      `childproc::target_debug_dir_is_where_cargo_actually_builds` stands between a wrong root and a
      silently-green suite.**
-- **A pin that passes on the broken thing is worse than no pin, and four shapes hide it.** Measured
+- **A pin that passes on the broken thing is worse than no pin, and five shapes hide it.** Measured
   live during the extraction: (a) a fixture path asserting `starts_with(pkg_root.parent())` **and**
   `!starts_with(pkg_root.join("target"))` — **both true of the wrong path**, so it printed "verified"
   while ~45 spawners would hit `ENOENT`; assert **equality** against the known-good root instead.
@@ -316,6 +316,39 @@ These are properties of the repo, not of any branch:
   `docs/features/godfile-decomposition-closeout.md`, `docs/agents/file-size.md` and
   `commands/tasks/tests/mod.rs` are all deliberate follow-ups for the doc-hygiene pass, and touching
   them here would mix a prose sweep into a measurement record.
+
+  **(e) A slice helper that turns a deleted needle into an EMPTY STRING rather than a panic.** Added
+  2026-12-11 from the tray-presence run, measured at `69d922ea`. `item_body` in
+  `src-tauri/src/commands/tray.rs` slices a pin out of its own file with
+  `.split(header).nth(1).unwrap_or("")` — a missing header yields an empty String, not a panic — so
+  deleting the pinned function leaves every `contains` below comparing against nothing. Four
+  `is_empty()` guards stand against NINE `item_body` call sites (`grep -c 'is_empty()'
+  src-tauri/src/commands/tray.rs` → 4 at `69d922ea` — two of the four sites spell `!body.is_empty()`,
+  the other two are `!install.is_empty()` and `!restore.is_empty()`; nine `grep -n 'item_body'` hits,
+  one of which is the definition's own
+  doc comment), so the unguarded majority is five. **But the emptiness guard itself is only inert
+  under TWO conditions at once, and naming only one would teach a rule that reddens a WORKING
+  guard.** (1) the text being sliced is a **raw** `include_str!` — not `strip_comments(source)` — AND
+  (2) the guard's own message contains the needle, so on deletion the slice runs past the gone
+  function INTO the assert's prose, `nth(1)` returns non-empty text and the guard PASSES; the test
+  then survives only because unrelated token assertions happen to be absent from that prose. The pin
+  at `:1317` has both conditions — its message names `fn probe_status_notifier_host()` and `:1314`
+  slices raw `include_str!("tray.rs")` — and is inert; the pin at `:1636` has condition 2 ALONE and is
+  **sound**: `:1633` runs `let code = strip_comments(source);` before `item_body(&code, …)`, and
+  `strip_comments` (`:1184`) drops only lines whose `trim_start().starts_with("//")`, so the stripped
+  text cannot contain the needle even though the assert's continuation lines — indented, so not
+  comment lines — survive the strip. **Never remove a needle from a STRIPPED guard's message: that is
+  the one move that destroys a working guard.** Rule: delete a pinned function and its pin in the
+  same commit. Second measured lesson from the same file: a needle over a long formatted expression
+  reddens on `cargo fmt` — no `rustfmt.toml` anywhere in the repo, so defaults with `max_width = 100`,
+  which `tray.rs`'s longest line (exactly 100 chars) sits at by construction. Today every needle is
+  intra-line so the risk is nil; structurally, the exposed needles are the three multi-line-shaped
+  ones — the `.state::<std::sync::Arc<crate::agent::SessionManager>>()` needle and the two
+  `cfg!(target_os = "linux")` needles. **Match tokens formatting cannot move** (`.close_to_tray`,
+  `load_settings(`) **or a `.find()`-order relationship** — the `decline_at < build_at` assertion in
+  the same test is already reflow-proof — never a literal substring of a long expression. The general
+  mutation rule above still governs: mutate the thing the pin names and require the pin to redden
+  **for its stated reason**.
 - **`CARGO_TARGET_DIR` pointed at another checkout's `target/` breaks the `fake_worker` fixture and
   the red reads like a regression in your code.** `AGENTS.md` says a second cold Rust build in a
   sibling worktree is not affordable here (`target/` is ~150 G), and that pressure is exactly what
@@ -545,6 +578,61 @@ These are properties of the repo, not of any branch:
   and nothing else. **Pass/fail on this class needs a parser** (`yaml.safe_load`, then compare the
   parsed string against the text you intended), never a line-counting awk.
 
+- **`cargo test --lib <filter>` with a filter that matches NOTHING prints `running 0 tests` and exits
+  0 — libtest reports a zero-test run as `ok`, not as a no-op.** Measured at `69d922ea` on 2026-12-11
+  with the `--lib` test binary built from that exact tree (`./target/debug/deps/archimedes_lib-999b383d802fd51d`,
+  the same instrument as `cargo test --lib`):
+
+      running 0 tests
+      test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1445 filtered out; finished in 0.00s
+
+  with exit status **0**. `1445` is the suite's total at that commit, printed by the run itself and
+  re-derivable as `cargo test --lib -- --list | grep -c ": test$"`. The working discriminator is the
+  opposite shape: a filter that matches something prints `running 1 test` and `1 passed; … 1444
+  filtered out`. So under `set -e` a typo'd filter is invisible — the command "succeeds", and a
+  dispatched child reading only the exit code takes the run as evidence its test passed when it
+  selected nothing. **The rule is a non-zero pass count in the output, never the exit code** —
+  `AGENTS.md`'s two rules underneath: "any test count is compiler-derived or it is wrong", and "a
+  command that checks less than you think still exits 0".
+
+- **The size ratchet's ordering trap: the 18c predicate compares figures as STRINGS, the generator's
+  order is numeric, and the guard itself never checks either.** `check-file-size.test.sh`'s case 18c
+  asserts the ledger runs largest-first with
+
+      awk -F'\t' '!/^#/ && NF == 2 { seen++; if (seen > 1 && $1 > prev) print "entry " seen ": " $1 " > " prev; prev = $1 }' "$real_baseline"
+
+  — `-F'\t'` is set but **`+0` is not**, so `$1 > prev` is a STRING comparison, while the ledger's
+  authoritative order is numeric-descending (`check-file-size.sh`'s `--update` writes it with
+  `LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`, and the generated header says "largest first"). And the
+  guard never checks ordering at all: every `sort` in `check-file-size.sh` ranks freshly-measured
+  data, `grep -c '\bprev\b' scripts/check-file-size.sh` → **0** at `69d922ea`, and `read_baseline`
+  treats the ledger as a set. An out-of-order hand-edit is therefore **green to the guard** and red
+  only in 18c — which CI's `Shell scripts` job runs and `make check` does not. The rule for placing a
+  new row: **a `N` row goes where `LC_ALL=C sort -k1,1rn` puts it — after every larger row, before
+  every smaller one — and you never inflate a figure to satisfy string ordering.** Two measured
+  placements, both run against a throwaway copy of the ledger with 18c's exact predicate at
+  `773c9e0f` (the commit whose ledger still carried the `708`/`711` rows the plan measured against;
+  at `69d922ea` those rows are gone — a half-completed `--update`, see the next paragraph): a `736`
+  row placed after the `708` row printed `entry 20: 736 > 708`; placed above the `737` row
+  (`src/components/settings/EmailSection.tsx`) it printed `entry 16: 737 > 736` — the second is what
+  string ordering does when a larger row follows a smaller one. Both readings agree with the sort
+  rule above, which is the placement to use. Two further measured facts from the same pass: a
+  **duplicate** row silently LOOSENS the ratchet, because `verdict_class` looks a measured path up by
+  exact match and takes the FIRST row — a second, SMALLER row for the same path (say, a second
+  `tray.rs` row recorded below the real 909 one) drops that file's effective floor with a green guard,
+  so never add a second row for a path already in the ledger; and
+  `scripts/file-size-baseline-test.txt` carries an out-of-order row TODAY that no assertion catches —
+  the test ledger gets no sortedness predicate at all, so 18c's own awk run against it prints
+  `entry 16: 1151 > 1109` (1151 `src-tauri/src/storage/batching/tests/mod.rs` below 1109
+  `src-tauri/tests/provider_oauth_flow.rs`; that is the predicate's literal output — there is no
+  "OUT OF ORDER" prefix, that phrase is this file's gloss, never instrument text) while the same awk
+  against the production ledger prints nothing. Measured 2026-12-11 at `69d922ea`. The probable cause
+  is a prior `--update` killed between writing the two ledgers: measured in isolation on an isolated
+  copy, `bash scripts/check-file-size.sh --update` rewrites BOTH books and drops two production rows
+  (`agent/provider_auth/refresh.rs` at 866 and `App.tsx` at 711 — the same two absences that moved
+  this bullet's measured figures between `773c9e0f` and `69d922ea`), so add rows by hand and leave
+  `--update` to a deliberate, whole-tree run.
+
 ## ADR numbers collide on disk
 
 TWO numbers are each used by two files. `0086`:
@@ -645,7 +733,20 @@ decide whether the guard means anything.
 harnesses build throwaway git repos and fixture trees; on a box whose `/tmp` is a
 quota'd tmpfs they die with `error: copy-fd: write returned: Disk quota exceeded`
 / `fatal: cannot copy ... exit 128`, which is an environment failure wearing a
-test-failure costume. `TMPDIR=/real/disk bash scripts/check-file-size.test.sh` fixes
-it — **prefixed on the one command, never exported repo-wide**, because the
-repo-wide export trades a green frontend for four red Rust tests (see the TMPDIR
-entry in `AGENTS.md`).
+test-failure costume. A `TMPDIR=/real/disk` prefix fixes it — but read that as
+**a placeholder for a real on-disk directory you have checked, not a runnable
+command**: the literal path `/real/disk` does not exist on a normal box, so the
+command as written dies with
+`failed to create directory via template '/real/disk/tmp.XXXXXXXXXX'` before any
+harness runs. Prefix it on the one command, never export it repo-wide, and pick
+the target directory so it is **not inside a repository**: a repo-wide export
+trades a green frontend for exactly two red Rust tests — and only two, not the
+four `AGENTS.md` used to claim (measured at `69d922ea` on 2026-12-11), and only
+when the exported directory sits inside a repository, which is what makes
+`/tmp` safe: it has no `.git` ancestor, so the git-premise tests
+(`git::non_git_directory_returns_none` and
+`completion::completion_dir_truncates_at_the_cap_without_an_ancestor_repository`)
+never resolve a parent repository, while the other two readdir-guarded tests take
+`/dev/shm` first and never consult `TMPDIR` on Linux at all. The TMPDIR entry in
+`AGENTS.md` now carries this same corrected statement; the evidence and the
+four-cell measurement matrix are in `docs/features/repo-harness-known-gaps.md`.
