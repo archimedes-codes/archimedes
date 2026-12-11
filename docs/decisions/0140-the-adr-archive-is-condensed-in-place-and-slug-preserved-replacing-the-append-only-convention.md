@@ -108,7 +108,7 @@ that carries it, and the load-bearing quote was re-verified in the file itself.
 2. **`## Honest limits` enumerations whose count is the claim.** ADR 0082's `## Honest limits` section states
    *"six, stated as
    shipped"*; its three 2026-10-27 amendments (the sections headed *"The ledger arithmetic WAS reconciled by the
-   operator: limit 4 is discharged, and the other six are not"*, *"Limit 1 is closed by #105; the accumulator moved
+   operator: limit 4 is discharged, and the other five are not"*, *"Limit 1 is closed by #105; the accumulator moved
    seam, and the decision stands"* and *"Limit 2 is closed by #106: the summariser's own call is costed, and F2 and
    F3 are closed"*) closed limits 4, 1 and 2
    **and opened a seventh** ("treat this as limit 7"), so the heading's count is false at three separate
