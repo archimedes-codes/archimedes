@@ -179,8 +179,10 @@ Two deliberate asymmetries, both recorded in the script's own comments:
 ## The ledger is ordered — and only one harness ever sees it
 
 Both ledger headers say "largest first" (`file-size-baseline.txt:3`,
-`file-size-baseline-test.txt:3`), and the order is real and enforced — just not
-where a reader would look. The authoritative spelling is
+`file-size-baseline-test.txt:3`), and the order is real — enforced for one of
+the two books, `scripts/file-size-baseline.txt`, and enforced by nothing at all
+for the test book (item 1) — just not where a reader would look. The
+authoritative spelling is
 `LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`: figure numeric-descending, ties broken
 by path, and it is what `--update` writes every ledger with
 (`update_class_ledger`, `scripts/check-file-size.sh:556`; a second ranking of
@@ -199,14 +201,36 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    `scripts/file-size-baseline.txt`, **the production book only**. The test
    ledger's path is spelled once at `:1121` and no sortedness assertion reads
    it, so an out-of-order **test** ledger is invisible to both instruments.
-2. **The predicate compares figures as strings — and that is not the live
-   defect.** The assertion's awk runs `-F'\t'` with **no `+0`**, so `$1 > prev`
-   is a string comparison. Say what that does not mean: today every figure in
-   both books is 3–4 digits, so string and numeric order coincide; the
-   divergence needs a figure of 10000+ against a 4-digit neighbour, unreachable
-   in this tree. The live defect is that a contributor does not know where a row
-   goes. **The rule:** a `N` row goes where `LC_ALL=C sort -k1,1rn` would put
-   it — after every row larger than it, before every row smaller. Measured
+2. **The predicate compares figures NUMERICALLY — its missing `+0` does not
+   change that, and the live defect is not the comparator at all.** The
+   assertion's awk runs `-F'\t'` with **no `+0`**, yet `$1 > prev` is a
+   **numeric** comparison: under POSIX a field that looks like a number keeps
+   numeric value, and GNU Awk 5.4.1 carries it as a `strnum`, so the missing
+   coercion changes nothing here. Measured 2026-12-11 at `69d922ea`
+   (`git diff --stat 69d922ea HEAD -- scripts/` prints nothing, so these are the
+   committed scripts). The counterfactual, one pair three ways — `FIRES` means
+   the `print` would have run: `printf '1086\tx\n909\ty\n'` through the same
+   awk gives `verbatim=silent forced-string=FIRES forced-numeric=silent`, and
+   `(( $1 + 0 ) == $1)` names the mechanism, printing `strnum` for both figures.
+   The discriminator is the committed ledger: entries 8→9 of
+   `scripts/file-size-baseline.txt` are `1086 src-tauri/src/agent/errors.rs`
+   above `909 src-tauri/src/commands/tray.rs`, a genuine digit-count crossing
+   that is numerically CORRECT, and 18c's awk verbatim prints **nothing**
+   against that book while the forced-string form prints
+   `entry 9: 909 > 1086`. Silence from the real predicate is the correct numeric
+   answer and the wrong text one. The reading is **not** carried by the tree
+   staying small — an earlier version of this item argued the divergence merely
+   needs a figure of 10000+ against a 4-digit neighbour, which the instrument
+   above already decides: measured here, `10000` above `9999` prints
+   `verbatim=silent forced-string=FIRES forced-numeric=silent`, the same shape
+   as the crossing at entries 8→9, and every figure in both books is digit-only
+   today (20 production entries, 18 test entries, **none** non-digit-only), so
+   `strnum` holds for the whole ledger and not merely for that pair. The live
+   defect is that a contributor does not know where a row goes — the guard never
+   checks ordering (item 1), and the one assertion that does checks the
+   production book only. **The rule:** a `N` row goes where
+   `LC_ALL=C sort -k1,1rn` would put it — after every row larger than it,
+   before every row smaller. Measured
    2026-12-11 at `69d922ea`, the exact awk 18c runs against throwaway copies of
    the real ledger with `736 src-tauri/src/commands/tray.rs` spliced in three
    ways (each output below is the predicate's literal stdout):
@@ -259,8 +283,10 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
      there — the guard refuses a non-checkout root (the `git rev-parse`
      refusal at `:845-846`, with the production-root check at `:848-849`),
      so a bare file copy will not run at all.
-   - **An interrupted `--update` leaves the two ledgers in different states**,
-     which is the probable origin of the out-of-order test row in item 5.
+   - **An interrupted `--update` leaves the two ledgers in different states** —
+     the general hazard, not this row's history: item 5 attributes the
+     out-of-order test row from the commits, and an interrupted run re-sorts
+     unconditionally, so it could not have produced a single out-of-order row.
    One safety property does hold: `--update` refuses to regenerate from a tree
    it could not read (the unreadable-file walk refusal at `:923-962`, its
    `--update`-specific message "the baselines were NOT rewritten" at `:956`),
@@ -278,12 +304,29 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    ledger, and no assertion checks the test book. **`sort -k1,1rn -k2,2` is not
    the cause**: measured in isolation on 2026-12-11, feeding that set's five
    figures through the authoritative sort emits them correctly descending
-   (`1152, 1151, 1109, 1072, 1051`). Which commit left it there is
-   **unattributed — not established from history**. The **mechanism** is
-   measured, though, and must not be collapsed into the attribution: `--update`
-   is the one thing in the repo that re-sorts, and an interrupted run that wrote
-   the production book and died before the test book produces exactly this swap
-   — the reproduction is the evidence, the history is silent.
+   (`1152, 1151, 1109, 1072, 1051`). **The attribution is established, and it is
+   `4cce1441`** (2026-12-08, *feat(scratchpad): the session survives a
+   restart*). Measured 2026-12-11; both commits are `main`-reachable
+   (`git merge-base --is-ancestor <sha> main` exits 0 for each). At `94af00d1`
+   the row sits in order — entry 15 is `1086 …/db/tests/sessions.rs` and entry
+   17 is `1079 …/batching/tests/mod.rs`, two rows below `1109
+   …/provider_oauth_flow.rs`, so the book is correctly descending. At `4cce1441`
+   the same row's figure is edited **in place**, `1079 → 1151`, and 1151
+   outruns its neighbours, so it is carried above `1109` and the inversion is
+   born. That reading survives a direct check, because an in-place figure edit
+   is exactly the one change no instrument can see: the guard has no ordering
+   variable at all (item 1) and no assertion checks the test book's order (item
+   1), so raising a figure past its neighbour is green everywhere. This
+   **replaces** the earlier "unattributed — not established from history"
+   disclaimer, which was written before the history was read.
+   **The MECHANISM and the ATTRIBUTION are still different claims, and neither
+   stands in for the other.** The attribution above is measured from history;
+   the mechanism below is measured from the reproduction, and an interrupted
+   `--update` is **not** thereby exonerated as a shape that would produce the
+   same swap — item 4's second caution records it as a real hazard. What the
+   history does settle is which of the two this row is, and it is not that one:
+   a bare interrupted run re-sorts unconditionally (item 4) and so could not
+   leave a single row out of order.
    **Recorded as a known state; this section does not repair it.** There are two
    honest repairs, with different costs: a hand-move
    of the single row — swap entries 15 and 16 by hand — is the surgical repair;
@@ -294,6 +337,19 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    isolated-copy provenance, not re-run here), at the cost of re-measuring
    every row in both books: the five test figures above and two dropped
    production rows.
+   **The durable accepted-defect record for this row is
+   `docs/features/repo-harness-known-gaps.md`,** which the branch that added
+   this section created alongside it — its gap **#2**,
+   *"`scripts/file-size-baseline-test.txt` has an out-of-order row"*, is this
+   row, and its gap **#3** records the numeric-comparator refutation behind item
+   2 above. If you are repairing this row, that is the file to read and the
+   file to update: it carries the re-check command and the expected output while
+   the defect is live. Its gap #2 still names the interrupted-`--update`
+   hypothesis as the probable cause and records the row as not attributed to a
+   commit, so the attribution established here (`4cce1441`) has not yet been
+   written back into it — that file is outside this file's scope, and where the
+   two disagree about the attribution, the measured history in this item is the
+   one to trust.
 
 ## The in-repo worked example of a good split
 
