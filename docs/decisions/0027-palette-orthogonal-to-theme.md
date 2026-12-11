@@ -6,19 +6,14 @@ superseded-by:
 
 # `Palette` is a color-scheme axis orthogonal to `Theme` (and Dracula pins dark)
 
-> **Amended 2026-10-06** (same day, spec audit; see *Amendments* at the end). Two things
-> in the original text were wrong or have since changed: the premise that
-> Dracula "has no light variant" is **factually false** — the specification
-> publishes Alucard Classic, an official light companion — and the decision to
-> leave the `--color-terminal-*` tokens inherited has been **reversed**. The
-> axis decision below stands; the premise it was argued from did not.
-
 The Client ships its color tokens as CSS custom properties (`.dark` /
 `.theme-zai-light` / `.theme-zai-dark` in `src/index.css`) and wants a second
 color scheme — the user's Dracula palette, already the house palette for the
 agent TUI (`pi-dracula`). Dracula was taken to have **no light variant**
-(`dracula` and `dracula-soft` are both dark), while the existing persisted
-`theme` setting is a light/dark **mode** (`system | dark | light`). We decided:
+(`dracula` and `dracula-soft` are both dark) — **that premise is factually false:
+the specification publishes Alucard Classic, an official light companion** — while
+the existing persisted `theme` setting is a light/dark **mode**
+(`system | dark | light`). We decided:
 add a second persisted field `palette: "zai" | "dracula"` beside `theme` rather
 than widening `theme` into a flat `zai-light | zai-dark | dracula` list, and
 **`palette: "dracula"` pins the app dark** — the mode is ignored, `system`
@@ -46,10 +41,11 @@ ADR 0026's fourth `api` value).
   Dracula would silently get no Dracula.
 - **Author a Dracula Light variant**: rejected — invented design rather than the
   palette supplied, and it doubles the token surface to maintain for a scheme
-  the user did not ask for. (Amended note: this was argued against a
-  hand-authored variant. There IS an official light variant, Alucard Classic,
-  so "author one" is not the only alternative to "ship none" — but adopting it
-  is still a separate decision, see *Amendments*.)
+  the user did not ask for. **Read this bullet with that correction attached
+  rather than as a live refusal:** it was argued against a HAND-AUTHORED variant.
+  There IS an official light variant, Alucard Classic, so "author one" is not the
+  only alternative to "ship none" — but adopting it is still a separate decision,
+  and it is precisely the case the two-axis design was bought for.
 
 **Consequences**
 
@@ -63,8 +59,8 @@ ADR 0026's fourth `api` value).
   over `.dark` — and because `.dark` itself declares every identity token, a new
   palette may be a PARTIAL block: `.theme-dracula` declares 83 structural
   overrides + 25 `file-*` restatements + 6 ramp tokens (114) and inherits 59 of
-  `.theme-zai-dark`'s 167. (Originally 61 + 25 + 6 = 92 with 81 inherited; the
-  amendment below moves the 22 terminal tokens from inherited to owned.)
+  `.theme-zai-dark`'s 167. (Originally 61 + 25 + 6 = 92 with 81 inherited;
+  the 2026-10-06 spec audit moves the 22 terminal tokens from inherited to owned.)
 - **`applySettingsTheme` must REMOVE the sibling palette class.** Both palette
   blocks are single-class selectors of equal specificity, so if two ever
   co-exist the winner is decided by **source order in `index.css`** — silently,
@@ -72,7 +68,7 @@ ADR 0026's fourth `api` value).
   palette.
 - **A palette block must be COMPLETE, and every palette-owned token must be
   restated.** The 25 `--color-file-*` descriptor tokens ~~exist ONLY in
-  `.theme-zai-dark`~~ — **Amended note: false as written.** `@theme` declares all
+  `.theme-zai-dark`~~ — **false as written.** `@theme` declares all
   25 (light-safe) and `.theme-zai-dark` declares all 25 (vivid dark); `.dark` and
   `.theme-zai-light` declare only the three `file-node*` role chips. The hazard
   this bullet is about is real, only the mechanism differs: a block that omits a
@@ -88,17 +84,22 @@ ADR 0026's fourth `api` value).
   so diffs use `pi-dracula`'s `diffAdd`/`diffDelete` instead. Hue faithfulness
   never outranks contrast.
 - **Data-identity palettes stay inherited** (usage charts, context-breakdown,
-  git status, trajectory, role chips) — **except the terminal, which the
-  amendment below moves into palette ownership**. Those encode *what kind of
-  thing this is*, not decoration; deriving them from Dracula's 11 hues would
-  make distinct file types and git states visually indistinguishable.
+  git status, trajectory, role chips). The 22 `--color-terminal-*` tokens are
+  **NOT** among them: the decision to leave them inherited was **reversed** on
+  the 2026-10-06 spec audit and they are now palette-owned. The identity rule
+  still stands for everything left over — those encode *what kind of thing this
+  is*, not decoration; deriving them from Dracula's 11 hues would make distinct
+  file types and git states visually indistinguishable. The ANSI set is a
+  *protocol* (what a shell means by "red"), whereas `git-*`, `usage-*`,
+  `context-breakdown-*`, `trajectory-*` and the role chips remain identity hues
+  that encode *what a thing is* and stay inherited.
 - **The Shiki theme loads both themes in one `createHighlighter`** and picks per
   `codeToHtml` call, so switching palette re-highlights without rebuilding the
   module-level singleton. Note Shiki emits an **inline** `background-color` on
   its `<pre>`, which beats any Tailwind class — so a `bg-card` on the code body
   is already dead CSS under both palettes.
 
-**Amendments (2026-10-06, same day, spec audit)**
+**The 2026-10-06 spec audit (same day)**
 
 A user looked at the shipped palette, said it looked bad, and pointed at
 <https://draculatheme.com/spec>. Auditing against it found that the block had
@@ -125,7 +126,7 @@ recorded here because they change what this ADR asserts.
    ever ships, the picker names the variant.
 2. **`--color-terminal-*` is now palette-owned** (all 22 tokens, in
    `.theme-dracula`). **Correcting the record: an earlier draft of this
-   amendment asserted "the app has a real terminal surface". It does not.**
+   audit asserted "the app has a real terminal surface". It does not.**
    Verified: no xterm dependency, no PTY dependency, no terminal component, and
    zero `(bg|text|border)-terminal-*` class consumers. The original reasoning
    ("no terminal component") was *true*; what was wrong was the second half —
@@ -164,8 +165,8 @@ recorded here because they change what this ADR asserts.
    `--color-foreground-subtle` is Foreground at 70% rather than a hue, because
    the spec has no subtle-text token.
 
-**Amendment (2026-10-06, later the same day) — the Consequences figures were
-stale, and one of them was never true**
+**The 2026-10-06 measurement correction (later the same day) — the Consequences
+figures were stale, and one of them was never true**
 
 The `Consequences` list above quotes token counts taken from the stylesheet as
 it stood when the ADR was written. Four commits later (three same-day landings, then
@@ -195,12 +196,12 @@ Two further corrections that are about the app rather than the arithmetic, both
 of the same kind as the retracted "no light variant" premise above — a claim
 stated as fact that a grep would have falsified:
 
-1. **There is no terminal.** An earlier draft of amendment 2 asserted the
+1. **There is no terminal.** An earlier draft of the spec audit's point 2 asserted the
    terminal tokens were owned because the app "has a real terminal surface". It
    does not: no terminal component, no `xterm`/`node-pty`/`portable-pty`/
    `alacritty`/`vt100` dependency, zero `(bg|text|border)-terminal-*` consumers.
    21 of the 22 tokens are forward declarations; the one live effect is
-   `@theme`'s `--color-icon-blue` alias. See amendment 2, which already says
+   `@theme`'s `--color-icon-blue` alias. See the spec audit's point 2, which already
    this — the point recorded *here* is how it got written: a doc-comment
    asserting a component existed was trusted without being checked.
 2. **`--color-background-win-alt` paints no titlebar.** It was documented as
@@ -217,7 +218,7 @@ in a test that measures the stylesheet (`paletteCompleteness.test.ts`,
 `themeTokens.test.ts`, `fileIconContrast.test.ts`) rather than in prose — which
 is the only form of this correction that stops repeating itself.
 
-**Amendment (the ladder, re-anchored one step down — everything a touch darker)**
+**The ladder, re-anchored one step down — everything a touch darker**
 
 A user reviewed the shipped Dracula palette and asked for the chrome/titlebar/
 left pane and the gaps to read `#191A21`, the composer `#21222C`, and the chat
@@ -298,8 +299,8 @@ translucent overlay is legal. The gate's job was never "use the ladder in the
 order the spec prints it" — it was "use only the spec's published values," and
 this shift does that.
 
-**Amendment (the default Palette is renamed `zai` → `default`, and the class
-names are uniform)**
+**The default Palette is renamed `zai` → `default`, and the class names are
+uniform**
 
 Two renames, one commit, no migration and no Rust change. The DECISION below —
 two orthogonal axes, at most one `.theme-*` class on `<html>`, palette blocks
@@ -347,8 +348,8 @@ Two consequences worth stating, because both were latent rather than obvious:
   that ships a light reading follows the mode; the wording now says so. That is
   what the five further Palettes added after this amendment rely on.
 
-**Amendment (2026-11-12) — the axis became data, and two of this ADR's
-Dracula-shaped rules turned out not to be about axes at all**
+**2026-11-12: the axis became data, and two of this ADR's Dracula-shaped rules
+turned out not to be about axes at all**
 
 The registry landed (`src/lib/palettes.ts`, one entry per Palette;
 `src/lib/palettes/<id>.ts` the grading rows; `src/lib/paletteTestKit.ts` the
@@ -362,7 +363,7 @@ them is now a decision in its own right rather than a clause here:
   `modes: ["dark"]` on Dracula's entry, resolved by `paletteModeFor`, instead of
   the `palette === "dracula"` branch that ran *before* the mode was consulted.
   That branch is why "dark-only" read as a law about palettes for as long as it
-  did. The amendment above already announced both renames; ADR 0104 records the
+  did. The rename amendment above already announced both renames; ADR 0104 records the
   two things it could not — that the hard drop was **measured by execution**
   before it was written as code (`palette="tokyonight"` → the default's class),
   including the residue that the picker only *renders* the default label and
@@ -388,3 +389,4 @@ applies one level up: a rule stated while exactly one subject exists to test it
 is a hypothesis about that subject, not a rule about the axis. Both of these ADRs
 exist because the second and third subjects disagreed.
 
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. The DECISION is untouched by every correction above: the two axes are orthogonal, at most one `.theme-*` class rides `<html>`, palette blocks restate palette-owned tokens, and `palette: "dracula"` still pins dark.
