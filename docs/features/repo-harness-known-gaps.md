@@ -10,7 +10,9 @@ verified-by: >-
   and `:1266`, so this record cites the file plus the quoted comment text rather than line numbers
   alone); 18c's own awk predicate re-run against both size ledgers — it prints the literal
   `entry 16: 1151 > 1109` against `scripts/file-size-baseline-test.txt` and nothing against
-  `scripts/file-size-baseline.txt`; the prebuilt `--lib` test binary built from this exact commit
+  `scripts/file-size-baseline.txt`; the comparison inside that predicate then measured with its
+  own forced-form instrument and found NUMERIC, not the textual one an earlier reading of the same
+  awk asserted (section (#3) records the measurement, the refutation, and what it leaves standing); the prebuilt `--lib` test binary built from this exact commit
   (`target/debug/deps/archimedes_lib-999b383d802fd51d`, built 2026-12-11 from a clean tree at
   `69d922ea`, run with `--exact --test-threads=1` and full filter paths, every row scored on a
   non-zero pass count and never on an exit code), over the four named tests under `TMPDIR` unset
@@ -37,7 +39,8 @@ live here because the plan family that measured them (`docs/roadmap/`-deleted pl
 ship, and the card bodies that recorded them are not repo artifacts; per AGENTS.md's Docs rule a
 durable fact or accepted defect moves to `docs/features/` while the branch is open. Read this
 before "fixing" any of the four below, and before concluding that a guard's green says anything
-about the thing its comment claims.
+about the thing its comment claims. One of the four (#3) is not a defect: it records a claim this
+file made, the measurement that refuted it, and the two smaller things that remain of it.
 
 ## `scripts/check-temp-dir-census.sh` cites a file that left the tree (#1)
 
@@ -124,35 +127,100 @@ awk -F'\t' '!/^#/ && NF == 2 { seen++; if (seen > 1 && $1 > prev) print "entry "
 Expected output while this defect is live: the literal line `entry 16: 1151 > 1109`. Expected
 after a repair: nothing.
 
-## `scripts/check-file-size.test.sh`'s 18c predicate compares figures as strings (#3)
+## The 18c ordering predicate compares NUMERICALLY — and its coverage, not its comparator, is the gap (#3)
 
-**The defect.** 18c's assertion compares the ledger's figures with `$1 > prev` under `-F'\t'` and
-**no `+0` coercion** (`scripts/check-file-size.test.sh:1227-1228`, verbatim):
+**The claim this section replaces, and why it was refuted.** An earlier reading of this file asserted
+that 18c's ordering predicate compares the ledger's figures textually, on the strength of a `-F'\t'`
+split carrying no `+0`, and argued a digit-count crossing from it. **That claim was false and is not
+restated anywhere in this file.** It is recorded here anyway, because the reasoning that produced it
+reproduces itself in the next reader: the awk really does have no `+0`, so the next person to read
+line 1227 really does conclude the same thing.
 
 ```bash
 assert_eq "the ledger's recorded figures run largest-first" "" \
   "$(awk -F'\t' '!/^#/ && NF == 2 { seen++; if (seen > 1 && $1 > prev) print "entry " seen ": " $1 " > " prev; prev = $1 }' "$real_baseline")"
 ```
 
-So the comparison is **lexicographic**: `"909" > "1109"` is true, because `9` sorts after `1`. The
-predicate therefore only "passes" on a ledger whose largest figure happens to have the most digits
-— a 4-digit production ledger where `1152` leads is safe by luck of the digit count, and any
-crossing of a digit-count boundary (a 999→1000 move in either book, or a hand-inserted row of the
-wrong digit class) can make the predicate pass on a genuinely mis-ordered ledger, or fail on a
-correctly-ordered one. The ledger's authoritative order is numeric-descending; the guard never
-checks that order numerically.
+**The measurement that refuted it — 2026-12-11, re-run against the committed scripts at `69d922ea`;
+`git diff --stat 69d922ea HEAD -- scripts/` prints nothing, so every figure in this section is the
+same figure the earlier reading measured.** One awk, one pair, three ways of comparing it. `FIRES`
+means the predicate's `print` would have run:
 
-**Accepted, not fixed.** The harness's own TEETH case depends on the current semantics — changing
-the comparison changes what the guard asserts, and that is a shell-harness change, not a docs
-change. The fix, when someone makes it, is `($1+0) > (prev+0)` plus an assertion run against the
-TEST ledger too (closing gap #2's blind spot); it must be re-measured against the TEETH case in the
-same change. See `docs/agents/repo-gotchas.md` for the general lesson (an instrument that checks a
-property with the wrong comparator is worse than no instrument, because its green is load-bearing).
+```bash
+printf '1086\tx\n909\ty\n' | awk -F'\t' '{if(NR==1){p=$1}else{
+  printf "verbatim       : %s\n",(($1>p)?"FIRES":"silent");
+  printf "forced-string  : %s\n",((($1"")>(p""))?"FIRES":"silent");
+  printf "forced-numeric : %s\n",((($1+0)>(p+0))?"FIRES":"silent");}}'
+```
 
-**Re-check:** the predicate quoted above, run against both ledgers
-(`scripts/file-size-baseline.txt` and `scripts/file-size-baseline-test.txt`) and read for digit-count
-crossings; or re-run `bash scripts/check-file-size.test.sh` read-only and note that no case fails
-while both of this file's ledger defects are live.
+    verbatim       : silent
+    forced-string  : FIRES
+    forced-numeric : silent
+
+(GNU Awk 5.4.1.) **Verbatim tracks the numeric reading and disagrees with the textual one.** The
+pair is `1086` over `909` — the ledger's own digit-count crossing, entries 8 → 9 of
+`scripts/file-size-baseline.txt`, `src-tauri/src/agent/errors.rs` at `1086` and
+`src-tauri/src/commands/tray.rs` at `909` — and it is the discriminating pair: forcing the operands
+to strings is the only one of the three readings that would have fired.
+
+**The mechanism is POSIX's strnum rule, and it has nothing to do with `+0`.** A field assigned from a
+split is a *string* — `-F'\t'` does change how awk tokenises — but a string that looks like a number
+is tagged a **strnum** and carries its numeric value along with its text, so a comparison against
+another numeric-looking operand is a **numeric** comparison however the field arrived. `-F'\t'` is
+why `"909"` and `"1109"` are different strings at all; it is not what decides how they compare. The
+crossing fires in the other direction too, which is the same rule seen from the far side: `999`
+below `1000` prints `verbatim : FIRES` while the forced-string reading prints `silent` — a string
+reading would have let a real inversion pass.
+
+**What the real predicate actually does.** Run against the committed ledger, verbatim:
+
+- `scripts/file-size-baseline.txt` → **nothing**. `1086` at entry 8 above `909` at entry 9 is
+  correctly DESCENDING and must print nothing; it does. Under the refuted reading it would have
+  printed `entry 9: 909 > 1086` and reddened a correctly-ordered ledger — that contradiction is why
+  the reading was wrong, not merely unproven.
+- `scripts/file-size-baseline-test.txt` → the literal `entry 16: 1151 > 1109`, gap #2's row and
+  gap #2's only symptom.
+- A synthetic two-row book holding a real `708` → `736` inversion (`736` BELOW `708`) →
+  `entry 2: 736 > 708`. The predicate catches the inversion it exists to catch.
+
+**The durable lesson, which is worth more than the claim it replaces.** The absence of `+0` does not
+make an awk field comparison textual, and there is no textual-comparison warning printed anywhere to
+warn you. An instrument can look wrong and be right; the way to settle it is to force both operands
+to the reading in doubt and compare, which is the instrument above — not to read the source and
+reason from its shape. A second, smaller reason the old claim never reproduced: the digit-count
+argument was built on a pair the predicate never sees. `1086` and `909` are never compared with each
+other, because `prev` is the previous entry's figure; the pair only exists as an abstraction, and the
+abstraction was the wrong one.
+
+**Accepted, not fixed — and what is actually left.** Two things survive the refutation, and neither
+is a defect in the predicate:
+
+- **The ordering property is unchecked by the GUARD and checked only for the PRODUCTION book by the
+  harness.** `grep -c '\bprev\b' scripts/check-file-size.sh` → **0**: the guard never looks at order
+  at all, every `sort` in it ranks freshly-measured data and `read_baseline` treats the ledger as a
+  set, so an out-of-order ledger is green to the guard and red only in 18c — which CI's `scripts`
+  job runs (`.github/workflows/ci.yml:405`) and `make check` does not (`Makefile:424-429` is
+  `cargo fmt --check`, `clippy`, `cargo test`, `pnpm build`, `pnpm test`). The test ledger gets no
+  sortedness assertion at all, which is gap #2 and is the part worth acting on.
+- **18c could be pointed at the TEST ledger too.** That is a RECOMMENDATION, not a defect: nothing is
+  broken today, the predicate is correct as written, and adding a comparison is a shell-harness
+  change that must be re-measured against 18c's own TEETH case in the same change. It is listed here
+  only so it is not mistaken for an oversight.
+
+One sibling doc needs naming, because a reader will meet it before meeting this file.
+`docs/agents/repo-gotchas.md` carries the same trap under the same name and still asserts the
+refuted comparator in its heading — one occurrence, in its size-ratchet ordering bullet, and the
+bullet's own placement measurements and its `--update` account are sound and unrelated to that
+heading. That doc is outside this file's scope, so it was left as it stands. Where the two disagree
+about the comparator, this section is the measured one and repo-gotchas is the stale one; the
+re-check below settles it in one command rather than asking anyone to take the doc's word for it.
+
+**Re-check:** the three-way instrument above, then the predicate verbatim against both ledgers
+(`scripts/file-size-baseline.txt` and `scripts/file-size-baseline-test.txt`) and against a synthetic
+inversion such as `708`-then-`736`. Expected, while this holds: `silent / FIRES / silent` for the
+pair, nothing against the production ledger, `entry 16: 1151 > 1109` against the test ledger,
+`entry 2: 736 > 708` for the inversion. A `silent` forced-string reading would mean the strnum rule
+no longer holds on the awk in use and this section needs re-deriving, not re-quoting.
 
 ## The AGENTS.md TMPDIR bullet was stale, and the card's replacement cause was wrong too (#4)
 
