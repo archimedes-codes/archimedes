@@ -262,8 +262,8 @@ that slug, so the chain follows nothing here"), because "follows a ghost" is a t
 same as "follows nothing". Pinned by the cases in `NodeDestinations.test.tsx`'s
 `the destination list — the fan-out truth`.
 
-**AMENDED by `stages.next_outcomes` (D6/D13) — the tail clause above is now conditional, and this ADR
-said it was false until it was corrected here.** An edge can now carry a NAME, positionally
+**The tail clause is conditional, because an edge can carry a NAME.** An edge
+can now carry a NAME, positionally
 (`next_outcomes[i]` names the edge at `next_slugs[i]`, `null` meaning that edge names nothing), and
 `mark_done` takes an optional outcome: `advise.rs` answers a claim with **the first edge whose label the
 claim named**, falling back to the head only when no edge matches. So a named non-head edge **is**
@@ -272,7 +272,7 @@ edges are all unnamed. That is the ordinary case and every board that predates t
 `next_outcomes` has no SQL `DEFAULT` and is never backfilled, so `fanOutSentence` prints the sentence
 above verbatim for an unnamed set and a different one once any edge carries a name.
 
-What did NOT move, and is the reason this is an amendment and not a retraction: **exactly one edge fires
+What did NOT move: **exactly one edge fires
 per claim.** A name selects a door, it does not open two — `tasks.stage_slug` is still one value and
 `idx_workflow_runs_open` still allows one open run per card, so §6's schema argument and the rejection of
 parallel execution below both stand untouched. The panel's named-edge sentence therefore keeps the
@@ -317,19 +317,18 @@ principle applied, not abandoned. Deleting the dialog is how the ruling is honou
 **LOST:** that the canvas is read-only; that the dialog is the sole owner; and the position argument's
 "no column to live in" half.
 
-**The house mechanism, and why the front matter is empty.** This repo distinguishes a **full**
+**The house mechanism, and why 0119's front matter is filled.** This repo distinguishes a **full**
 supersession — fill `superseded-by:` — from a **partial** one, where the original's front matter stays
 empty and the scope is stated inline. `docs/decisions/0030-*.md` states the rule for a narrowing: *"No
 `superseded-by` — a narrowing that keeps the original's decisions intact"*, and 0033 and 0033's peers
 carry partial notes in their Consequences while their `superseded-by:` stays empty. **0107 is the
 precedent this file copies directly**, because it is the same case: it opens *"**Supersedes ADR 0098
-PARTIALLY.**"* and then names, one by one, what falls and what stands. Note that **0098's own front
-matter is nonetheless filled** with `superseded-by: 0107-…`, which is the one ambiguity in the house
-pattern: two readings are available and the tree contains an instance of each. **(Amended
-2026-11-27:** 0098's pointer now carries its scope inline — `(PARTIAL — …)` — and 0098 gained a dated
-amendment naming what 0107 superseded and what it left standing, so the ambiguity this paragraph
-records is closed in the direction this section already argued for: the line is filled, the inline
-note governs. Read the sentence above as the history of the ambiguity, not as its current state.**)**
+PARTIALLY.**"* and then names, one by one, what falls and what stands. **0098's own front
+matter is filled** with `superseded-by: 0107-…` and its pointer carries its scope inline —
+`(PARTIAL — …)` — and 0098's body names what 0107 superseded and what it left standing: the line is
+filled, the inline note governs. (That shape closed an earlier ambiguity in the house pattern — two
+readings were available and the tree at one point contained an instance of each; the filled-line-plus-
+governing-inline-note reading is the one that won.)
 
 **This file therefore does both, and says which half is authoritative.** 0119's front matter is filled
 with `superseded-by: 0120-…` so that a tool reading only front matter does not read §7 as live policy,
@@ -360,7 +359,7 @@ who prefers it loses nothing that this file's §7 does not already state.
 - **Execute fan-out in parallel (rejected).** The schema forbids it: `tasks.stage_slug` is one value and
   `idx_workflow_runs_open` allows one open run per card. Drawing it without saying it is not followed is
   the dishonest option this ADR's §6 exists to refuse. `next_outcomes` does not change this: an edge name
-  routes one claim to one edge, and §6's amendment says which sentence the panel prints for each case.
+  routes one claim to one edge, and §6's named-edge rule says which sentence the panel prints for each case.
 - **Say "parallel branches, execution later" in the UI copy (rejected).** 0116 is the cautionary precedent
   in this repo for a claim sized by the wrong distribution and justified by an upstream band nobody
   verified; the same failure mode in copy is a sentence that reads as shipped. The panel states the
@@ -377,9 +376,9 @@ who prefers it loses nothing that this file's §7 does not already state.
   only because both node components forward `isConnectable` into all three of a `<Handle>`'s
   connectability props; a `Handle` that does not forward it is a handle that cannot connect.
 
-  **This bullet claimed the panel re-spelled the rule, and that is now FALSE — the fix landed.**
-  It is kept here, amended rather than deleted, because the correction is the evidence for why this
-  ADR's subject matters. Measured on the tree as it now stands: `grep -rln workflowEdgeWrite src/ |
+  **An earlier version of this bullet claimed the panel re-spelled the rule; that claim was FALSE and the
+  fix landed.** It is recorded here rather than deleted, because the correction is the evidence for why
+  this ADR's subject matters. Measured on the tree as it stands: `grep -rln workflowEdgeWrite src/ |
   grep -v '\.test\.'` answers **two** files — `WorkflowsCanvas.tsx` and `NodeSettingsBody.tsx` — and
   `NodeSettingsBody.tsx`'s `addDestination` calls `nextSlugsAfterConnect(columns, stage.slug,
   destination)` while its `candidates` filter calls `canConnectStages`. So the one-owner sentence this
@@ -486,3 +485,5 @@ who prefers it loses nothing that this file's §7 does not already state.
   people reach for out of despair rather than choice, then 0119's "second answer to what this workflow
   is" objection has been *earned* rather than answered, and the right response is to narrow persistence,
   not to defend it.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
