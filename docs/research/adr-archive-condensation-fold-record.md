@@ -89,7 +89,8 @@ $ grep -Hn '^superseded-by:.' docs/decisions/*.md | wc -l
 10
 ```
 
-**ADR 0140 cite coverage — 63 of 134 files.**
+**ADR 0140 cite coverage — 63 of 134 files** (at `09e05394`; **64** re-measured 2026-12-12 after
+`0121-a-search-provider` was folded — §8).
 
 ```
 $ grep -l 'ADR 0140' docs/decisions/*.md | wc -l
@@ -159,7 +160,9 @@ used the wrong instrument and got 54; the corrected measurement is 64/63. The HE
 not the population — the fold removed the marker grammar.
 
 **62 of the 63 population files were changed** (per-file intersection with the diff list); the
-one not changed is `0121-a-search-provider` — the OPEN QUESTION below.
+one not changed is `0121-a-search-provider` — the OPEN QUESTION below, **RESOLVED 2026-12-12**
+(§8): at `09e05394` the intersection was 62/63, and re-measured after the fold lands it is
+**63 of 63** — nothing in the population is left unfolded.
 
 ### How many files were actually CHANGED — 68.
 
@@ -174,10 +177,11 @@ $ git diff --name-only 591d4481..HEAD -- docs/decisions/ | wc -l
 `0064`/`0079`/`0087` (Task 5's dead-path-token repair, §4), `0086`/`0088`/`0111` (the
 `superseded-by:` key normalisation, commit `3e19343a` — each gained an empty `superseded-by:`
 key line; note `0091` was the fourth file of that commit but was already in the population).
-`0121-a-search-provider` is in the population but NOT in the changed set — the OPEN QUESTION
-below. The cite census (§1: 63 files carry `ADR 0140`) is consistent: 63 = the 62 folded
-population files + `0113` (its exemption note is the cite); ADR `0140` itself names no cite of
-its own (it IS the decision), and no non-population file carries it.
+`0121-a-search-provider` was in the population but NOT in the changed set at `09e05394` — the
+OPEN QUESTION below, **RESOLVED 2026-12-12** (§8): re-measured after its fold, the arithmetic is
+**69 changed = 63 population files folded + the same 6 non-population files**, and the cite census
+is **64** = the 63 folded population files + `0113` (its exemption note is the cite); ADR `0140`
+itself names no cite of its own (it IS the decision), and no non-population file carries it.
 
 **`0113` — deliberately NOT folded, exempt by a recorded prior ruling. Verified.**
 - The file is byte-identical between base and HEAD: `git diff --stat 591d4481..HEAD -- 'docs/decisions/0113-*.md'`
@@ -199,8 +203,10 @@ its own (it IS the decision), and no non-population file carries it.
   `grep -l 'ADR 0140' docs/decisions/0132-*.md` → carries the cite. The fix is commit `410db7d3`
   ("finish the fold in 0092 and 0132 — collapse the duplicated tally, absorb 0132's amendment").
 
-**`0121-a-search-provider-is-host-tool-territory-…` — ⚠ OPEN QUESTION. The card's claim does NOT
-reproduce.**
+**`0121-a-search-provider-is-host-tool-territory-…` — ⚠ OPEN QUESTION (recorded 2026-12-11 at
+`09e05394`) → **RESOLVED 2026-12-12: it WAS in the population, the two briefs that excluded it were
+wrong about its marker grammar, and it is now folded.** The original finding is kept in full below
+because both halves are durable; the resolution and the re-measured counts are in §8.
 The card says this file's mid-line `**Amended by …**` mentions "are prose about OTHER files, not
 leading markers on its own stack, so it is not in the fold population" and instructs: *"If it DOES
 appear in the union but was not folded, that is a finding: report it as an OPEN QUESTION rather
@@ -222,11 +228,11 @@ the bare `^\*\*AMENDED` alternative would NOT, being uppercase-only). They are a
 THIS file's own stack, not prose about other files.
 And the file was NOT folded: `git log --oneline 591d4481..HEAD -- 'docs/decisions/0121-a-search-provider*'`
 is empty — the file is byte-identical across the whole fold range, and it is the one population
-file with no `ADR 0140` cite (§1). **This is recorded as an OPEN QUESTION, not explained away:**
+file with no `ADR 0140` cite (§1). **This was recorded as an OPEN QUESTION, not explained away:**
 either the population claim ("not in the union") was wrong when the batches were planned, or the
 file was dropped from a batch by mistake. Its four amendment blocks predate the base (they cite
-`specstream_search` 2026-11-30 and ADR 0126 2026-12-01), so the file may be defensible unfiolded
-on other grounds, but this record does not have evidence for that, and the card's stated reason
+`specstream_search` 2026-11-30 and ADR 0126 2026-12-01), so the file may have been defensible
+unfiolded on other grounds, but this record has no evidence for that, and the card's stated reason
 for its exclusion measurably does not hold.
 
 ### The no-amendment residual — measured.
@@ -480,11 +486,14 @@ both numbers are recorded and neither is averaged.
    BASE commit, not `grep -l` over the working tree. `0025` carried a `## Amendment` heading at
    the base and had it folded away by HEAD, so a HEAD-side plain grep loses it; a first pass of
    this record did exactly that and got 54, corrected on re-measurement. With the corrected
-   instrument: base union 64, minus `0113` = **63**, of which 62 were changed (the 63rd is the
-   OPEN-QUESTION file). The HEAD union (4 files) is not the population — the fold removed the
+   instrument: base union 64, minus `0113` = **63**, of which 62 were changed at `09e05394` (the
+   63rd was the OPEN-QUESTION file, `0121-a-search-provider`; it is folded now, so the intersection
+   re-measures 63 of 63 — §8). The HEAD union is not the population — the fold removed the
    marker grammar the regex matches.
 2. **`0121-a-search-provider` "not in the union" claim: refuted.** It IS in the union (base and
-   HEAD) and was NOT folded — recorded as an OPEN QUESTION in §2, per the card's own instruction.
+   HEAD) and was NOT folded at `09e05394` — recorded as an OPEN QUESTION in §2, per the card's own
+   instruction. **Resolved 2026-12-12** (§8): it is folded, and the exclusion reason the two earlier
+   briefs gave was itself refuted — its markers are line-initial and amend its own stack.
 3. **Citing lines: 3,976 vs 3,988 — the drift story reproduces exactly.** `3,976` measured at
    `4d9191a7` (the research report's command, `git grep -lE "ADR [0-9]{4}" -- . | grep -v
    '^docs/decisions/' | xargs grep -chE "ADR [0-9]{4}" | paste -sd+ | bc` run at that rev);
@@ -507,3 +516,70 @@ both numbers are recorded and neither is averaged.
 6. **File count "133 + ADR 0140":** the count 134 is correct but the arithmetic is wrong — ADR
    0140 is already in the base `591d4481` (created pre-base by `684d5cd6`); the fold range added
    no files. Noted in §1.
+## 8. The `0121-a-search-provider` gap — RESOLVED, re-measured 2026-12-12
+
+**Stamp for this section only.** Everything above is measured at `09e05394` in the worktree
+`/home/daniel/Coding/Archimedes/archimedes-adr-fold-t8` (the front matter's `verified-by:` line is left
+untouched, because its stamp still describes the tree it describes). The figures below were re-measured
+on **2026-12-12** in `/home/daniel/Coding/Archimedes/archimedes-adr-fold-fix3` on branch
+`feature/adr-archive-fold-fix3`, at `65a61f2d` **plus** the fold of `0121-a-search-provider` this
+section accounts for — the tree the fix commit carries. The base `591d4481` is unchanged, so every
+`591d4481..` figure below is comparable with §1–§2. Nothing else in the tree moved: `git status` shows
+exactly the two files named here.
+
+**The resolution.** The file WAS in the fold population, and the two earlier briefs that excluded it
+were wrong about its marker grammar: they read its four `**Amended by …**` blocks as *mid-line prose
+about other files*, and they are line-initial markers on this file's OWN stack — three from the
+`specstream_search` sitting of 2026-11-30 and one from ADR 0126 on 2026-12-01, at base lines 85, 113,
+131 and 140. The wide regex matches them through the bullet-class alternative, not through
+`^\*\*AMENDED`, which is why an uppercase-only instrument missed them. It is now folded to one current
+statement: all four markers are absorbed into the body — the `narrow` reversal carried through ADR
+0127, which amended ADR 0126's own position the next day — the five-defect enumeration states each item
+in its post-amendment shape with **five** standing, and the file carries the standard ADR 0140 cite.
+Its front matter, filename, ADR number and H1 are byte-identical, and no figure, test name, symbol or
+citation it carried was dropped.
+
+**The counts this moves — re-measured with the commands shown, not adjusted by hand.**
+
+| figure | at `09e05394` (§1–§2) | re-measured after the fold | command |
+|---|---|---|---|
+| ADR-0140-cite files | 63 | **64** | `grep -l 'ADR 0140' docs/decisions/*.md \| wc -l` |
+| files carrying the fold's cite sentence | 62 | **63** | `grep -l 'Condensed to one current statement under ADR 0140' docs/decisions/*.md \| wc -l` |
+| population files changed | 62 of 63 | **63 of 63** | intersection of `git diff --name-only 591d4481 -- docs/decisions/` with the base population set |
+| population files NOT changed | 1 (`0121-a-search-provider`) | **0** | the same two sets, complemented |
+| changed files vs base | 68 | **69** | `git diff --name-only 591d4481 -- docs/decisions/ \| wc -l` |
+| changed files vs this branch's tip | 0 | **1** (`0121-a-search-provider`) | `git diff --name-only 09e05394 -- docs/decisions/ \| wc -l` |
+| name-status vs base | 68 M | **69 M** — still no A/D/R | `git diff --name-status 591d4481 -- docs/decisions/ \| awk '{print $1}' \| sort \| uniq -c` |
+| HEAD-side marker residual | 4 files | **3 files** (`0053`, `0090`, `0113`) | `grep -lE '<the wide regex>' docs/decisions/*.md \| wc -l` |
+| `^## Amendment` at the working tree | 1 (`0113`) | **1** (`0113`) | `grep -l '^## Amendment' docs/decisions/*.md` |
+| no-amendment residual at HEAD | 130 | **131** (134 − 3) | `comm -23 <(ls docs/decisions/*.md \| sort) <(sort <union>) \| wc -l` |
+| file count | 134 | **134** | `ls docs/decisions/*.md \| wc -l` |
+| duplicate numbers | `0086 0121 0131` | **`0086 0121 0131`** | `ls docs/decisions/ \| grep -oE '^[0-9]{4}' \| sort \| uniq -d` |
+| `status:` coverage | 134 | **134** | `grep -rl '^status:' docs/decisions/*.md \| wc -l` |
+
+The 69-vs-63 arithmetic closes exactly as before, with one member moved across the line:
+**69 changed = 63 population files folded + the same 6 non-population files** (`0064`/`0079`/`0087`,
+Task 5's dead-path-token repair, §4; `0086`/`0088`/`0111`, the `superseded-by:` key normalisation
+`3e19343a`). Verified by set difference rather than by subtraction: the files that changed but are not
+in the population are exactly those six.
+
+**What the base figures do NOT move, and must not be re-read as moving.** The base union is still
+**64** and the population is still **63** (`… | grep -v '/0113-' | wc -l` → 64 and 63); those are
+measured at `591d4481` and a later fold does not rewrite them. The narrow-regex comparison (46 vs 48)
+is a base-side instrument check and is untouched, and so is §4's anchor class and §5's gate exits.
+
+**§1's cite-coverage decomposition does not reproduce; its number does.** §1 states 63 citing files at
+`09e05394`, and `grep -l 'ADR 0140' docs/decisions/*.md | wc -l` → **63** reproduces exactly, including
+at that rev (`git grep -l 'ADR 0140' 09e05394 -- 'docs/decisions/*.md'` → 63). Its gloss — *"the 62
+folded population files + `0113`"* — does not. Measured at `09e05394`, the files carrying the fold's
+cite *sentence* are **62**, and `0113` is not among them: it carries the string `ADR 0140` in its
+exemption note, not the fold sentence. The 63rd sentence-carrying file is `0132`, folded by the later
+fix `410db7d3` (§2). So the honest decomposition at `09e05394` is **63 citing files = 62
+fold-sentence population files + `0132`**, where `0132` is a population member folded after the census
+was taken; after this fold the two instruments agree at **64** — the 63 population files that carry the
+fold sentence, `0121-a-search-provider` included, plus `0113`'s exemption note. Both numbers are stated
+with their own command; neither is averaged with the other.
+
+**Decay note.** §6's second bullet is the one this section exercises: a further fold touching the
+population moves the HEAD-side residual (now 3), the changed-file count (now 69) and the cite census
+(now 64). The commands are the ones in the table above.
