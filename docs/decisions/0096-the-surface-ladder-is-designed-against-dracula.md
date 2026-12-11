@@ -6,14 +6,30 @@ superseded-by:
 
 # The surface ladder is designed against Dracula; a palette that collapses a step degrades rather than vetoing the design
 
-> **Narrowed 2026-11-12 by ADR 0105.** This ADR decided *which palette to design the ladder against*,
-> and that decision stands. What it silently also decided — because Dracula was the only Palette the
-> ladder gate *graded* — was that the gate's **tables** were Dracula's too: one shared group table, and
-> one rule, strictly ascending. Neither survives a second Palette. ADR 0105 moves group membership to
-> per-Palette spec-data and splits the rule (dark ascends strictly, light may plateau at its top group).
-> "Design to Dracula" now means *the floors are calibrated there*, not *the tables are Dracula's*. Read
-> that ADR before quoting "four strictly ascending steps" or `secondary`-on-the-raised-rung as a
-> property of the ladder rather than of Dracula.
+**Narrowed 2026-11-12 by ADR 0105, and the narrowing is part of this decision now.** This ADR decided
+*which palette to design the ladder against*, and **that decision stands**. What it silently also
+decided — because Dracula was the only Palette the ladder gate *graded* — was that the gate's
+**tables** were Dracula's too: one shared group table, and one rule, strictly ascending. **Neither
+survives a second Palette.** ADR 0105 moves group membership to per-Palette spec-data and splits the
+rule (dark ascends strictly, light may plateau at its top group). "Design to Dracula" now means *the
+floors are calibrated there*, not *the tables are Dracula's*. **Read ADR 0105 before quoting "four
+strictly ascending steps" or `secondary`-on-the-raised-rung as a property of the ladder rather than of
+Dracula** — the palette choice STANDS and the gate's tables do not.
+
+**And the fallback this decision rests on is falsified on the transcript.** `docs/research/surface-separation-the-fallback-adr-0096-assumed-does-not-exist.md`
+(verified at `docs/research/…`, measured at HEAD `9ee79c22`) measures what the transcript elements
+actually carry, and the premise of this decision's chosen option — *"separation falling back to the
+`border-border` that cards and columns already carry"* — is **false there**: `ToolCallCard.tsx` has
+ZERO `border` occurrences, `ChatStream.tsx` has ZERO, and `MessageBubble.tsx`'s user band carries
+**NONE** ("NO border (asked for)"). ADR 0105 narrowed which palette's tables the gate grades and left
+this layout premise standing; it is not standing on fact. **The research report classifies this ADR as
+needing a ruling and does not state what the ruling is; this file states it.** The unresolved question
+is the **surface-ladder seam threshold**, and the report's own framing of it is what the question is:
+a border that *is* a control boundary is 3:1 under WCAG 1.4.11 (Primer applies exactly this), while a
+decorative hairline is not — Bootstrap ships `-border-subtle` at 1.77 on white, and 1.4.11's own text
+exempts non-required boundaries — so **a single number across both would be wrong**. That threshold is
+**open**, and no ruling in this file closes it. What this file rules is narrower and is stated in
+*Consequences* below.
 
 The app ships four surface-bearing palettes (`.dark`, `.theme-default-light`, `.theme-default-dark`,
 `.theme-dracula-dark`) and they do **not** expose the same number of distinct steps: Dracula has four
@@ -78,8 +94,25 @@ sitting on columns at ~1.16, separation carried entirely by borders.
 - **Dracula is now load-bearing as the reference.** A future change that re-anchors Dracula's
   ladder (as the one-step-down amendment to ADR 0027 already did) re-decides this decision's
   premises, not just its colours.
+- **The seam threshold this decision leans on is OPEN, and the open question is named rather than
+  papered over.** The chosen option's fallback is a border, so "how much separation is a border" is a
+  decision this ADR never made and ADR 0105 did not make. `docs/research/surface-separation-the-fallback-adr-0096-assumed-does-not-exist.md`
+  states it as the open design question the next session must answer, and it is the one question this
+  file leaves genuinely unresolved: a control boundary is 3:1 under WCAG 1.4.11 and Primer applies
+  exactly that, a decorative hairline is not (Bootstrap ships `-border-subtle` at 1.77 on white, and
+  1.4.11 exempts non-required boundaries), so one number across both is wrong. **Anyone closing this
+  question closes it in a new ADR, not by reading this one as having answered it** — and note the
+  report's own limit: nothing was observed in a running app, every figure is declared hexes composited
+  flat, so the recommendation should be verified against a rendered transcript before it is planned.
+- **The four-palette count and the eight-group collapse figures above are DATED PREMISES, not live
+  state, and they are left as written on purpose.** They are falsified by that same research report —
+  the registry now offers 13 readings across 7 Palettes, and the transcript elements the fallback names
+  carry no border at all. **The count is left as written — it is the premise this ADR was argued from**,
+  and ADR 0105's measurement of what changed is the record. Do not "repair" them: a figure that has
+  been argued from is evidence about the decision, and quietly updating it would destroy the record of
+  what was decided and on what.
 
-## Amendment (2026-11-09, issue #173): the border that is "already there" is now a token, and Dracula's is retuned
+## The border that is "already there" is now a token, and Dracula's is retuned (issue #173)
 
 The consequence above — *"if a surface reads flat in default light, the fix is the border that is
 already there, not a palette edit"* — was written when every card and column border resolved
@@ -124,3 +157,4 @@ A `SettingsGroupCard` detail worth keeping: its shell passed `border border-bord
 `ui/card.tsx`'s `border border-card-border`. Those are the **same tailwind-merge group**, so the
 override had to be **deleted**, not replaced — a second border utility in the same group silently
 loses to argument order. A pin that only greps for `border-border` would have passed either way.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
