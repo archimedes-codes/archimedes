@@ -76,7 +76,11 @@ When a change moves code between the two packages, what matters is test
 wrong**. The instruments, the two ways a grep disagrees with them, and how to
 prove a move lost nothing are in
 `docs/agents/test-counts-and-splits.md`. The short form: enumerate with `cargo
-test -- --list`, prove **loss = 0**, and never assert a total.
+test -- --list`, prove **loss = 0**, and never assert a total. The same rule
+governs a filter: `cargo test --lib <filter>` that matches nothing prints
+`0 passed; … filtered out` and still exits 0, so a non-zero pass count in the
+output is the only acceptable evidence — measured in
+`docs/agents/repo-gotchas.md`.
 
 **The Rust compiler is pinned** in the repo-root `rust-toolchain.toml`, so plain
 `cargo …` from the repo root (the workspace) is the pinned one — CI installs
@@ -328,8 +332,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   guard says "broke", not "over" — grepping for the wrong word turns a real exit 1
   into a green you invented). `check-file-size.test.sh` additionally REDS while a
   legitimate `--update` ledger line is staged-but-uncommitted, by design. Prefix
-  `TMPDIR=/real/disk` to the one command, never export it repo-wide. All three
-  details, with the measurement: `docs/agents/repo-gotchas.md`.
+  `TMPDIR=/real/disk` to the one command, never export it repo-wide. The
+  measurement behind each is in `docs/agents/repo-gotchas.md` — the CI-only
+  harness set, the staged-uncommitted-ledger red, and the `TMPDIR` scoping.
 - **ADR numbers collide on disk, and a plan will confidently name one that is
   taken.** `0086` and `0121` are each used by two files — both pre-existing;
   re-measure with the command below rather than trusting this list. **Do not derive the
