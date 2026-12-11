@@ -832,6 +832,20 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
 
+            // The system tray, and its ONLY construction site. HERE means inside
+            // `setup()`: tray-icon's docs require the event loop to be running,
+            // and tauri#11462 reports an icon created asynchronously that "does
+            // not react to mouse at all".
+            //
+            // An `Err` is "no tray", never fatal — `install` logs the reason and
+            // the app runs on. A desktop with no StatusNotifier watcher owns no
+            // tray icon, and that is a normal state, not a failure of startup.
+            if let Err(reason) = commands::tray::install(app) {
+                crate::agent::debuglog::log(&format!(
+                    "tray: not installed ({reason}) — the app is unaffected"
+                ));
+            }
+
             Ok(())
         })
         .build(tauri::generate_context!())

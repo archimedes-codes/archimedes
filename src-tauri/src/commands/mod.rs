@@ -28,6 +28,9 @@ pub mod task_assistant;
 // `s` 0x73 in ASCII, the same reason `chat` sorts before `clipboard` above).
 pub mod task_tags;
 pub mod tasks;
+// The system-tray icon (left-click-restore on all three platforms). Alphabetical:
+// `tasks` (`s`) sorts before `tray` (`r`).
+pub mod tray;
 pub mod update;
 pub mod update_progress;
 pub mod update_release_notes;
