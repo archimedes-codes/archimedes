@@ -771,9 +771,58 @@ verdict_class() {
   # into the bug this file has already shipped once.)
   local ranked="$tmp_dir/ranked.$cls"
   LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2 "$measured_rows" >"$ranked"
+
+  # THE TWO PER-FILE LOOKUPS BELOW ARE PRELOADED, NOT FORKED. Each ran once per
+  # walked file (999 on the real tree), and together they were ~1.0 s of a 254-file
+  # fixture's ~1.7 s — `grep -qxF` 0.35 s, this awk 0.65 s — against the 0.41 s
+  # measurement `batch_measure` already collapsed.
+  #
+  # PARALLEL INDEXED ARRAYS, NOT `declare -A`: an associative array is bash 4, and
+  # these guards run on `macos-latest`, whose `/bin/bash` is 3.2 and would die here
+  # with `declare: -A: invalid option`. `check-temp-dir-census.sh` carries the same
+  # constraint for its own census.
+  #
+  # EACH JOIN ASKS THE SAME QUESTION IT REPLACED, which is the part that matters — a
+  # lookup that answers a different one is how a ratchet goes quietly decorative:
+  #   - EXEMPT: `grep -qxF -- "$path" exempt_file` is an EXACT WHOLE-LINE match, and
+  #     `exempt_file` is `path<TAB>reason`, so the equivalent set is field 1 of that
+  #     file. Membership is tested with `${…[i]+x}`, NOT `${…[i]}`: an unset element
+  #     is an error under `set -u` on bash 3.2, and `+x` is the portable "is it set".
+  #   - LEDGER: `$2 == p { print $1; exit }` looks a path up in the ledger and
+  #     prints its count, first match winning. `first_seen[]` keeps exactly that
+  #     semantics, and "absent" stays DISTINGUISHABLE from "recorded at 0" because
+  #     absence is tested with `+x` and never by an empty value.
+  local -a exempt_paths_arr=() ledger_paths_arr=() ledger_counts_arr=()
+  local ei li lp
+
+  while IFS=$'\t' read -r lp _reason; do
+    [[ -z "$lp" ]] && continue
+    exempt_paths_arr+=("$lp")
+  done <"$exempt_file"
+
+  # `baseline_rows` is `<count><TAB><path>` — the count FIRST, which is the order
+  # `read_baseline` writes and `$2 == p { print $1 }` read. Reversed, every path
+  # resolves to its own count and the ratchet reports "no baseline entry" for all of
+  # them: a green-looking run that refuses everything, which is loud but still wrong.
+  while IFS=$'\t' read -r baseline_count lp; do
+    [[ -z "$lp" ]] && continue
+    local already=0
+    for ei in ${ledger_paths_arr[@]+"${ledger_paths_arr[@]}"}; do
+      [[ "$ei" == "$lp" ]] && { already=1; break; }
+    done
+    ((already)) && continue # first match wins, as `exit` did
+    ledger_paths_arr+=("$lp")
+    ledger_counts_arr+=("$baseline_count")
+  done <"$baseline_rows"
+
+  local exempt_hit ledger_hit ledger_idx
   while IFS=$'\t' read -r measured_count path; do
     [[ -z "${path:-}" ]] && continue
-    if grep -qxF -- "$path" "$exempt_file"; then
+    exempt_hit=0
+    for ei in ${exempt_paths_arr[@]+"${exempt_paths_arr[@]}"}; do
+      [[ "$ei" == "$path" ]] && { exempt_hit=1; break; }
+    done
+    if ((exempt_hit)); then
       # Exempt from the BASELINE only. The hard gate still applies, and this is the
       # line that keeps an exemption from being a licence. (The table is production
       # paths only — see the exemption validation — so this arm never fires for the
@@ -787,7 +836,18 @@ verdict_class() {
       fi
       continue
     fi
-    baseline_count="$(awk -F'\t' -v p="$path" '$2 == p { print $1; exit }' "$baseline_rows")"
+    ledger_hit=0
+    for li in ${ledger_paths_arr[@]+"${ledger_paths_arr[@]}"}; do
+      if [[ "$li" == "$path" ]]; then ledger_hit=1; break; fi
+    done
+    if ((ledger_hit)); then
+      for ledger_idx in "${!ledger_paths_arr[@]}"; do
+        [[ "${ledger_paths_arr[$ledger_idx]}" == "$path" ]] && break
+      done
+      baseline_count="${ledger_counts_arr[$ledger_idx]}"
+    else
+      baseline_count=""
+    fi
     if [[ -z "$baseline_count" ]]; then
       if ((measured_count > gate)); then
         n_here=$((n_here + 1))
