@@ -256,20 +256,30 @@ fn build(app: &App) -> Result<(), String> {
         // badge must go through `set_icon_with_as_template` instead.
         .icon_as_template(true)
         // LEFT CLICK MUST NOT OPEN THE MENU. Without this the left click is
-        // not merely doubled, it is handled differently in kind on the two
-        // platforms that honour the flag:
+        // handled differently in kind on the two platforms that honour the flag —
+        // but note what the flag does NOT decide: the restore happens on BOTH
+        // either way, because the click is delivered either way.
         //
-        //   * macOS CONSUMES the click. With `menu_on_left_click` at its `true`
-        //     default, `on_tray_click` runs the nested `performClick` and NEVER
-        //     calls `TrayIconEvent::send` on that path
-        //     (`tray-icon-0.25.1/src/platform_impl/macos/mod.rs`) — so nothing
-        //     happens at all: no restore, no menu.
+        //   * macOS DELIVERS the click and THEN opens the menu. `mouseDown:` sends
+        //     `Click{Left, Down}` and `mouseUp:` sends `Click{Left, Up}` through
+        //     `send_mouse_event`, which is the ONLY place that calls
+        //     `TrayIconEvent::send` (`tray-icon-0.25.1/src/platform_impl/macos/mod.rs`:
+        //     `send_mouse_event` ~:534-545; `on_tray_click` ~:468-494 holds no
+        //     `send` at all). So `is_restore_click`'s `Left` + `Up` filter DOES
+        //     match there, and restore works even with `menu_on_left_click` at its
+        //     `true` default.
         //   * Windows SENDS the event and THEN opens the menu
-        //     (`platform_impl/windows/mod.rs`: `TrayIconEvent::send(event)`
-        //     precedes the `menu_on_left_click` branch) — so the window is
-        //     restored and a menu pops over it.
+        //     (`platform_impl/windows/mod.rs`: `TrayIconEvent::send(event)` at
+        //     `:499` precedes the `menu_on_left_click` branch at `:501-506`) — so
+        //     the window is restored and a menu pops over it.
         //
-        // `.show_menu_on_left_click(false)` is LOAD-BEARING ON BOTH.
+        // ⚠ So what the flag actually costs is the MENU MODEL, not the click and
+        // not the restore: with it `true`, a macOS left click runs a nested
+        // `performClick` that opens a menu on a NESTED EVENT LOOP — the tray's
+        // event handler does not get the click back until that loop unwinds. On
+        // Windows the same click restores and then pops a second menu the person
+        // did not ask for. `.show_menu_on_left_click(false)` is LOAD-BEARING ON
+        // BOTH for that reason.
         //
         // ⚠ It is a COMPILED-OUT NO-OP ON LINUX: `tray-icon-0.25.1/src/lib.rs`
         // gates the setter on `any(target_os = "macos", target_os = "windows")`
@@ -714,10 +724,14 @@ pub(crate) fn handle_close_requested<R: tauri::Runtime>(
         debuglog::log("tray: no window labelled \"main\" — the close was not intercepted");
         return false;
     };
-    // THE GATE, re-read at CLOSE time rather than cached from boot: a StatusNotifier
-    // watcher can appear after launch (Chromium #580998950, tray-icon #372 — both
-    // recorded in [`tray_host_present`]'s docs), and the same argument that forbids
-    // caching the install-time answer forbids caching this one.
+    // THE GATE. Two halves, and they do NOT behave the same way: the SETTING
+    // (`close_to_tray_setting`) is re-read from settings.json on every close, which
+    // is right — a person who just flipped the switch expects the NEXT close to
+    // obey it. The TRAY-PRESENCE half is `install`'s answer, cached in
+    // `INSTALL_OUTCOME` for the process's lifetime, so `ProbeOutcome::from_install`
+    // here is re-DERIVED, not re-PROBED. A watcher appearing after launch is
+    // therefore still invisible — Chromium #580998950 and tray-icon #372 are that
+    // bug class and this design does NOT fix it; see ADR 0141's Known gaps.
     let outcome = ProbeOutcome::from_install(cfg!(target_os = "linux"), tray_install_outcome());
     match close_action(true, outcome) {
         CloseAction::Hide => {
@@ -765,28 +779,6 @@ pub(crate) fn hide_to_tray<R: tauri::Runtime>(
              still refused so the app is not quit by accident"
         )),
     }
-}
-
-/// Bring the window back from the tray's hide, in the one order that works.
-///
-/// Delegates to [`restore_window`] rather than being a second copy of the sequence,
-/// because `unminimize → show → set_focus` is pinned in one place
-/// (`raise_trace`'s unit tests plus the raise group in
-/// `tests/attention_alert_click.rs`) and tao's Linux `set_focus()` silently no-ops
-/// on a hidden or minimized window, so focus has to go LAST.
-///
-/// ⚠ The show path Task 1 ALREADY ships is [`toggle_window_visibility`]'s
-/// `window.show()` branch (the tray menu's Show/Hide item), and this is NOT
-/// re-wired onto it. Two reasons: the menu's label swap is what makes ONE menu item
-/// serve both directions, so routing the menu through here would desynchronise the
-/// label from the window; and a left click already calls [`restore_window`]
-/// directly. This is the close-to-tray feature's named entry point for the show
-/// direction, held to the same order, and it is deliberately `#[allow(dead_code)]`
-/// rather than deleted — deleting it leaves Task 3 no single place to send a
-/// restore, which is the drift this function exists to prevent.
-#[allow(dead_code)] // wired by Task 3's restore path; see the note above.
-pub(crate) fn restore_to_tray(handle: &AppHandle) {
-    restore_window(handle);
 }
 
 /// The pure decision: does a tray exist to be built?
@@ -1290,8 +1282,11 @@ mod tests {
              `enabled: false`), so a predefined Quit is dead text on Linux"
         );
 
-        // (b) Left-click does NOT open the menu. Without this the left click is
-        //     consumed on macOS and restore-then-menu on Windows.
+        // (b) Left-click does NOT open the menu. The restore is NOT what this
+        //     flag buys — macOS delivers `Click{Left, Up}` through
+        //     `send_mouse_event` either way — what it buys is the doubled menu:
+        //     a nested `performClick` on macOS, a second menu over a restored
+        //     window on Windows.
         let install_body = item_body(&code, "fn build(app: &App)");
 
         assert!(
@@ -1707,15 +1702,6 @@ mod tests {
             handler.contains("close_to_tray_setting("),
             "`handle_close_requested` must read the setting through \
              `close_to_tray_setting`, the one place Close learns whether to hide"
-        );
-        // Show goes through Task 1's restore helper, so the
-        // `unminimize → show → set_focus` order stays in ONE place.
-        let restore_body = item_body(&code, "pub(crate) fn restore_to_tray(");
-        assert!(
-            restore_body.contains("restore_window("),
-            "`restore_to_tray` must delegate to `restore_window` — the \
-             `unminimize → show → set_focus` order is pinned in one place and a \
-             second copy here would drift from it"
         );
     }
 
