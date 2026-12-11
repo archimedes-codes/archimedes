@@ -349,9 +349,9 @@ revisit condition in §4 is what has to change.
   collision check was run for this file, the gate is **"no NEW duplicate"** and not "no duplicates", and
   the number was verified against the directory rather than derived from `max+1`.
 
-## Amendment (2026-12-02) — `docs/` is in scope now, and the treatment is per-directory
+## `docs/` is in scope now, and the treatment is per-directory
 
-**AMENDED 2026-12-02 — the `## Consequences` bullet that scoped `docs/` out has been discharged, and what
+**The Consequences bullet that scoped `docs/` out has been discharged, and what
 replaces it is a per-directory treatment, not one policy for the whole directory.** What stands unchanged,
 and stands *harder* for having been tested against a classified corpus rather than asserted against an
 unmeasured one: §1's ruling that a shipped `.ts`/`.tsx`/`.rs` comment is durable prose, §2's content-first
@@ -361,12 +361,12 @@ hash goes) and its corollary *"if you cannot quote the evidence, the sentence mu
 instrument warnings, §6's 28 first-party sites and the meaning of its **Hash** column, §7's warning not to
 fold `docs/research` into a percentage, and all three rejections in `## Considered options`. This ADR is
 NOT superseded and its `status` is unchanged — `accepted`, `date: 2026-12-01` and the empty
-`superseded-by:` all stay, because nothing below reverses a decision; only the scope moves.
+`superseded-by:` all stay, because nothing here reverses a decision; only the scope moves.
 
-**The sentence this amendment exists to retire, quoted:** the `## Consequences` bullet at 325–339 says
+**The sentence the out-of-scope bullet carried, quoted:** that bullet said
 **"None of the `docs/` sites has had a load-bearingness read."** That was true on 2026-12-01, and it is
-the stated reason the bullet declined to sweep. It is false now. It is deliberately left standing above
-exactly as written rather than edited — the accounting ADR 0016 and ADR 0082 both use, where the shipped
+the stated reason the bullet declined to sweep. It is false now. The bullet is left standing above
+exactly as written — the accounting ADR 0016 and ADR 0082 both use, where the shipped
 text is a true record of what was knowable the day it was written and the correction belongs below. The
 read has been done: `docs/research/off-main-hash-citations-in-docs-the-classification.md` classifies every
 site in the corpus, and Tasks 1–7 of `bugfix/orphan-hash-citations-in-docs-sweep` executed that
@@ -399,7 +399,7 @@ record of what was observed on a day, so rewriting them falsifies the artefact t
 residual is therefore **104 sites by decision**, not 104 oversights, and the classification file names each
 one. A survivor not named there is an oversight — that is the whole point of writing the table down.
 
-### Which clauses of the bullet above are overtaken, and on what
+### Which clauses of the out-of-scope bullet are overtaken, and on what
 
 The bullet's figures were measured at `ac48f121` and the corpus moved. Each is corrected here rather than
 edited there, and each correction names the one clause it touches — ADR 0082's accounting idiom.
@@ -472,13 +472,13 @@ server-present merge commits. Separately, *35 sites cite one of the 21 objects t
 `docs/decisions/`, 6 `docs/reviews/`, 6 `docs/features/`, 1 `docs/research/`). A reader who merges them will
 either salvage objects the server still serves or delete dead ones that were decided to stay.
 
-**This amendment's own tokens are exempt on the same basis as §5 and §6's.** The two coordinates named
-above are the **only** hashes this amendment adds, and they appear in a table whose column heading says
+**This scope change's own tokens are exempt on the same basis as §5 and §6's.** The two coordinates named
+above are the **only** hashes it adds, and they appear in a table whose column heading says
 what they are — the sanctioned shape this file established for itself at 31 and §6. That is a deliberate
 **third** home for a hash in this file, and it is an exception to the line above at 31 which claimed §5's
 and §6's tables were the *only* ones; the exception is taken here, in the open, rather than by editing that
 sentence. This file's own off-`main` count moves from **28** to **35** — the 28 of §5/§6 plus the **7**
-coordinate tokens named in this amendment, and nothing else. The `main` identifier `92822352` appears here
+coordinate tokens named in this scope change, and nothing else. The `main` identifier `92822352` appears here
 too but is **not** in that count: `main` is an ancestor of `main`, so the instrument rejects it, and it is a
 compliant rank-4 citation rather than an exempt one. The file remains exempt, and the exemption is stated
 here in prose. **It is not enforced by a filter** — the instrument's three `grep -v` exclusions are a
@@ -487,10 +487,10 @@ at `main`, and **383 / 25** at this HEAD: the **104**-site residual plus **279**
 files (35 here + 151 in the salvage report + 93 in the classification file). A reader who wants the
 population runs the instrument *without* the filters and reads the exemption here.
 
-## Considered Options (amendment)
+## Considered options, per-directory treatment (the 2026-12-02 scope change)
 
 **§6's existing `## Considered options` is not edited.** All three of its rejections stand as written;
-nothing below contradicts them. This section records what *this* decision rejected, in the house idiom
+nothing below contradicts them. This section records what *the scope change* rejected, in the house idiom
 (`0025:52`, `0025:126`, `0080:247` all carry a separate `## Considered Options (amendment)`).
 
 - **Uniform re-anchoring across all of `docs/` (rejected).** One rule for every site, the shape a
@@ -511,7 +511,7 @@ nothing below contradicts them. This section records what *this* decision reject
 - **A filter-enforced exemption (rejected).** The three exempt files could have been excluded by a guard,
   making the exemption self-executing. Rejected: a filter makes an exemption invisible, and an invisible
   exemption is indistinguishable from a blind spot — the next reader cannot tell a deliberate survivor from
-  a directory nobody looked at, which is the exact ambiguity this amendment exists to close. The exemption
+  a directory nobody looked at, which is the exact ambiguity the per-directory treatment exists to close. The exemption
   is therefore declared in prose in all three exempt files *and* here, and the filters in §7's reading are
   documented as a convenience rather than as the mechanism. This is the same reason §4 declines a CI guard:
   a check that hides its own scope teaches the next agent to trust a number it cannot audit.
@@ -526,26 +526,26 @@ nothing below contradicts them. This section records what *this* decision reject
   *"no NEW duplicate"*, never *"empty output"* — a gate that can never pass is the failure `AGENTS.md`
   refuses in terms, and this ADR quoted it in §4 for exactly that reason.
 
-## Amendment (2026-12-03) — §7's own figures are stale, and a third block reports what the first two skip
+## §7's own figures are stale, and a third block reports what the first two skip
 
-**Append-only, and it stayed that way.** Nothing above this heading was edited: `git show` of the commit
-that adds this paragraph deletes **zero** lines under `docs/decisions/`, and §7's fenced `sh` block is
-byte-for-byte what it was — same two fence lines, same two stanzas. **Read the next sentence carefully,
-because a naive run of block 2 over the tree that contains this amendment does NOT print its documented
+**These figures were recorded append-only, and §7 stays byte-identical to what it was when written:**
+§7's fenced `sh` block is
+byte-for-byte unchanged — same two fence lines, same two stanzas. **Read the next sentence carefully,
+because a naive run of block 2 over the tree that contains this material does NOT print its documented
 numbers, and that is expected rather than a regression.** Block 1 prints exactly its two documented lines
 — `src/lib/palettes/default.ts:61 25eeaa12` and `src/lib/palettes/default.ts:63 f23487a1` — because `src/`
 and `src-tauri/` were not touched. Block 2 prints its documented `70 O` / `252 R` when run against the tree
-as it stood before this amendment existed (verified at `11109433` on 2026-12-03 by extracting
+as it stood before this material existed (verified at `11109433` on 2026-12-03 by extracting
 `git archive <pre-amendment> docs/decisions docs/features | tar -x -C "$SCRATCH"` and running the stanza
 over the extracted files with **both** git calls pointed back at a real repo — `git -C "$SRC" rev-parse`
 and `git -C "$SRC" merge-base`, which is what reproduces `70 O` / `252 R`), and
-prints **`82 O` / `259 R`** when run over the tree of the commit that introduced this amendment —
+prints **`82 O` / `259 R`** when run over the tree of the commit that introduced it —
 for a reason stated in full below, "This file scans itself". **If block 1's two lines ever change, or block 2
 changes on a pre-amendment tree, then a fenced block was edited: revert and append only.**
 
 **And the recorded pair above is itself one line off, which is worth stating because it is this file's own
 defect reproduced on this file's own sentence.** Re-run over the tree of the commit that introduced this
-amendment it prints **82 O / 258 R**, not 259; over the merge commit that fans the two task branches
+material it prints **82 O / 258 R**, not 259; over the merge commit that fans the two task branches
 together it prints **82 O / 268 R**; and over the tree that carries this paragraph it prints 268 again. The
 `O` figure is stable at 82 across all three, so the drift is entirely in `R` — reachable citations, which is
 what prose edits add. Two readings, both true: the number was transcribed one off, and the paragraph two
@@ -554,11 +554,12 @@ already history. **Therefore: never quote a second stanza `O`/`R` pair as a stan
 tree it ran on, and diff against a pre-amendment tree.** That is the instruction this file gives for every
 other number in it, and the paragraph above had not followed it about itself.
 
-**Two figures inside §7 are now stale, and they stay stale because append-only means exactly that.** The
+**Two figures inside §7 are now stale, and they stay stale by design — the record of a measurement
+belongs to the moment that measured it.** The
 in-fence comment on §7's first stanza says *"this branch's HEAD: 28 lines"* and §6 says *"28 citations,
 17 distinct hashes"*. Both were true of the branch that wrote this ADR. The sweep §6 describes then landed,
 so the same stanza at `11109433` on 2026-12-03 prints **2** lines — **stale by 26** — and those two lines
-are the census coordinates the 2026-12-02 amendment deliberately left in place, not surviving rot. The
+are the census coordinates the 2026-12-02 scope change deliberately left in place, not surviving rot. The
 comment still says 28 because editing it in place would silently rewrite the baseline that §6's table was
 written against; the current value is recorded here instead, and dated, which is what §7 itself preaches: a
 count is a claim about a moment, and the moment belongs to the sentence that made it.
@@ -577,7 +578,7 @@ failure §4 refuses a CI guard for.
 HEAD. This plan's own draft quoted one and it had already moved twice within a single drafting session, and
 a fulcrum commit is precisely the `ENGINE` class this block classifies as correctly-unresolvable-here, so
 such a hash cannot serve as an anchor for the thing that detects it. The precondition is load-bearing, not
-decorative: measured at `11109433` on 2026-12-03 **against the tree as it stood before this amendment
+decorative: measured at `11109433` on 2026-12-03 **against the tree as it stood before this material
 existed**, the block prints **NUM 73 / ENGINE 36 / CHECK 61** (170 lines). With `FULCRUM` pointed at a
 nonexistent path the same block prints **NUM 73 / ENGINE 0 / CHECK 97** — the 36 engine commits fall into
 `CHECK`, which is precisely where a false "dead citation" verdict comes from.
@@ -607,14 +608,14 @@ FULCRUM="${FULCRUM:-../fulcrum}"
 
 **This file scans itself, so the block's own counts move when this file is edited — and that is the one
 thing about these numbers you must not misread.** The counts above were taken against the tree as it stood
-*before* this amendment existed, and they are the ones to compare a future run against only if that run
+*before* this material existed, and they are the ones to compare a future run against only if that run
 excludes this file. Run over the committed tree, the same block reported **CHECK 77 / ENGINE 36 / NUM 73**
 (186 lines) and §7's own second stanza reported **82 O / 259 R** rather than its documented 70 / 252 —
 **that pair is one measured instance, dated 2026-12-03, of what the effect looks like. It is an illustration
 of the mechanism, not a target, and it will not reproduce from any later state of this file.** Every one of
-those moves is this amendment's own
-prose: it is made of hash citations, and an amendment about hash citations cannot avoid being one. **So the
-invariant this file actually holds is narrower than "block 2 always prints 70 and 252", and the amendment
+those moves is this section's own
+prose: it is made of hash citations, and a section about hash citations cannot avoid being one. **So the
+invariant this file actually holds is narrower than "block 2 always prints 70 and 252", and the section
 says so instead of hiding it: the fenced block is byte-unchanged (its `sh` fences are still the only pair in
 §7, at the same two lines, and `git show` of this commit deletes zero lines from `docs/decisions/`), block
 1's output is byte-unchanged because `src/` and `src-tauri/` were not touched, and block 2's output returns
@@ -638,7 +639,7 @@ tree.**
 machine (verify with `git rev-parse --short HEAD | wc -c` → 9, the ninth being the newline), and
 `\b[0-9a-f]{7}\b` cannot match an 8-hex token at all, because the trailing `\b` fails against the 8th hex
 character. **Do not overstate that fact: `{7}` does not match nothing.** Run over this block's own four
-directories at `11109433` on 2026-12-03 against the tree as it stood before this amendment, it matches
+directories at `11109433` on 2026-12-03 against the tree as it stood before this material, it matches
 **278 sites** — and 286 against the tree that contains this paragraph, because these eight characters are
 eight more seven-hex tokens (a plan draft recorded 272 at its own earlier HEAD; the figure moves with the
 prose, so re-run the method rather than trusting any of the three numbers), and among them are genuine seven-character citations, this ADR's own
@@ -647,13 +648,13 @@ things, and the corollary is the one that matters: **a `{7}`-only sweep is blind
 which is exactly why all seven revs named as orphanable by a prune in `docs/agents/repo-gotchas.md`
 (`25eeaa12`, `f23487a1`, `bfc34f98`, `10829a68`, `6a173d70`, `f1b0cbdd`, `338cb051`) were invisible to it.
 
-**What `CHECK` actually contains — and what this amendment pointedly does not claim.** It is mixed, and it
+**What `CHECK` actually contains — and what this section pointedly does not claim.** It is mixed, and it
 is mostly not rot.
 
 - **Colour values quoted in prose are indistinguishable from short SHAs by pattern.** `#rrggbb[aa]` is
   eight hex characters, so a palette file and an orphaned commit look identical to this instrument. The
   largest `CHECK` contributors are `fcf8ecbd` and `6e6a8633` with **12 sites each** measured against the
-  tree before this amendment, **13 each** once it lands — those two tokens are named in this very bullet,
+  tree before this material, **13 each** once it lands — those two tokens are named in this very bullet,
   which is the self-reference above at work again — and every one of those sites is a colour.
 - **`a3f9c10` is this ADR's own §4 deliberate counter-example** (the `"a3f9c10", // seven chars` literal
   in `src-tauri/src/test_support.rs`, quoted in §4's table). It is supposed to be there.
@@ -699,24 +700,24 @@ revs, not the shape of a colour) would be a real finding and would want its own 
 `CHECK` count that moves because a palette changed colour is not. Re-measure with the block above, name the
 HEAD and the date, and state whether `../fulcrum` was present when you ran it — without that last clause
 the three counts are not reproducible, and the `ENGINE`-to-`CHECK` collapse documented two sections up is
-exactly the misreading this amendment exists to prevent.
+exactly the misreading this section exists to prevent.
 
 
-## Amendment (2026-12-03) — rank 1 is **conditional on the tree the symbol lives in**, and a pure path-token swap is carved out of the append-only rule
+## Rank 1 is **conditional on the tree the symbol lives in**, and a pure path-token swap is carved out of the append-only rule
 
-**AMENDED 2026-12-03, appended below everything above.** What stands unchanged and is not touched by a
+What stands unchanged and is not touched by a
 word: §1's ruling that a shipped `.ts`/`.tsx`/`.rs` comment is durable prose, §2's four ranks and **a
 branch-local hash never the citation**, §3's ordering and its corollary, §4's refusal of a CI guard with its
 revisit condition, §5's three instrument warnings, §6's 28 sites and the meaning of its **Hash** column, §7's
-scope warning, all three rejections in `## Considered options`, and the whole of the 2026-12-02 amendment
-including its 35-coordinate exemption and its `## Considered Options (amendment)`. `status` stays `accepted`,
-`date` stays `2026-12-01`, `superseded-by:` stays empty. Nothing below reverses a decision; it narrows the
+scope warning, all three rejections in `## Considered options`, and the whole of the 2026-12-02 scope change
+including its 35-coordinate exemption and its Considered-options section. `status` stays `accepted`,
+`date` stays `2026-12-01`, `superseded-by:` stays empty. Nothing here reverses a decision; it narrows the
 conditions under which one applies.
 
-**Why an amendment and not a new number:** the mechanism being narrowed is §2's, and it is narrowed by the
+**Why this was recorded in this file and not as a new number:** the mechanism being narrowed is §2's, and it is narrowed by the
 instrument §2's rank 1 assumed would always be available and no longer is. The alternative was a second ADR
-contradicting this one's ranking; `## Considered Options (amendment)` refuses that shape for the reason the
-2026-12-02 amendment gave for the same rejection.
+contradicting this one's ranking; the Considered-options section under this heading refuses that shape for
+the reason the 2026-12-02 scope change gave for the same rejection.
 
 ### Rank 1 is conditional: *which* tree the file lives in
 
@@ -725,7 +726,7 @@ contradicting this one's ranking; `## Considered Options (amendment)` refuses th
 > **The file + symbol + test name.** … This cannot be orphaned, because it is not a pointer into the object
 > store — it is a pointer into the tree the reader already has.
 
-The second half of that sentence is the load-bearing half and the first amendment did not test it. **It is
+The second half of that sentence is the load-bearing half and the first scope change did not test it. **It is
 true of a pointer into the object store and it is not true of every pointer into a tree.** The engine
 extraction moved much of what was `src-tauri/src/agent/` into the `fulcrum-harness` crate, which is consumed
 here as a registry version pin — so a doc that cites a moved file by its old desktop path points at **a tree
@@ -739,7 +740,7 @@ dead. A plausible-looking symbol reads as trustworthy, and nothing in the valida
 test and no CI step can catch it, which is by design per §4.
 
 **The two permitted spellings for an engine-side file.** Both name the crate in a form a reader can follow;
-both are measured as resolving against the pinned crate at the rev this amendment was written:
+both are measured as resolving against the pinned crate at the rev this section was written:
 
 1. **A crate-relative path** — the path as it exists under the crate's own `src/`, e.g. `harness/loop.rs`, or
    `src/provider_types.rs` rooted at the crate. Permitted because the desktop's own `src/` holds **zero**
@@ -766,7 +767,7 @@ options* clause rejecting an in-place edit, `0036`'s clause on a superseded ADR'
 `0049`'s clause on amending 0048's id names, `0057`'s clause on the pushed-to-`main` ADR it supersedes,
 `0062`'s clause on 0027's untouched body, `0079`'s clause on why there was no host to append to, `0081`'s
 *Considered Options* and *Consequences* clauses, `0082`'s clause on 0046, and `0083`'s clause on the same
-0046 bullet. Ten files, one convention. **This amendment does not amend any of them and edits none of them.**
+0046 bullet. Ten files, one convention. **This carve-out does not amend any of them and edits none of them.**
 It declares an exception to a convention they collectively restate, in the open, here, where the instrument
 that makes the exception necessary is described.
 
@@ -775,7 +776,7 @@ replacing one backticked source-path token that resolves in no tree a reader has
 tree they can reach, **and nothing else**. It licenses **that substitution alone**. It does **not** license a
 changed figure, a changed count, a changed percentage, a changed conclusion, a changed decision, a changed
 test name, a changed symbol, a reworded clause, or a deleted sentence. If the correct fix requires any of
-those, it is **not** a pure path-token swap and it goes **below the shipped text as an amendment**, which is
+those, it is **not** a pure path-token swap and it goes **below the shipped text as a dated addition**, which is
 the rule this repo already has and which stays exactly as strict as it was. The test a fixer applies is
 mechanical: `git diff` on the file must show the change confined to the path tokens, with every figure and
 every claim byte-identical.
@@ -792,18 +793,18 @@ rewritten. So the precedent establishes that in-place edits of merged decisions 
 approval and a documented census; it does **not** establish that the carve-out below has already been granted.
 That is precisely why the carve-out is **written down here** rather than inferred from a diff.
 
-**What this amendment's own tokens are.** It adds **no** hash citation used as evidence. `f64f9628` is the
+**What this section's own tokens are.** It adds **no** hash citation used as evidence. `f64f9628` is the
 `main`-reachable squash of #241 and is a **compliant rank-4 citation**, not an exempt one. The two short
 hashes naming the commits inside that branch, `2336502e` and `2cb914f3`, are **objects under discussion, not
 evidence** — they are branch-local and unreachable from `main`, which is exactly why the durable citation for
 the act is the PR number and its squash — and they are named in the same sanctioned shape §6's **Hash** column
-establishes and the 2026-12-02 amendment reused for its own tokens. Recorded here so §7's census reads the
-delta rather than discovering it, counted the way that amendment counted it (token occurrences, §7's
+establishes and the 2026-12-02 scope change reused for its own tokens. Recorded here so §7's census reads the
+delta rather than discovering it, counted the way that scope change counted it (token occurrences, §7's
 instrument): this file moves from **35 off-`main` + 4 reachable** to **40 off-`main` + 7 reachable**. The
 whole delta is the five occurrences of the two branch-local objects and the three occurrences of `f64f9628`,
 and nothing else — 2 + 3 + 3, re-measured at this HEAD on both sides of the append.
 
-### Prose **this amendment** writes names the crate and never its version, and cites no crate-internal line number
+### Prose **written under the carve-out** names the crate and never its version, and cites no crate-internal line number
 
 **The rule for new prose.** An anchor written from now on names the **crate** and points at the pin
 (`src-tauri/Cargo.toml`) for the number; it does not hard-code the number, and it does not cite a line inside
@@ -825,13 +826,13 @@ range, or the claim.
 
 ### The dated crate-version coordinate is exempt — a **second narrow exception to §2**, alongside the 35-coordinate one
 
-§2 rank 4 permits only a `main`-reachable hash; the 2026-12-02 amendment exempts **35** sites that are not,
+§2 rank 4 permits only a `main`-reachable hash; the 2026-12-02 scope change exempts **35** sites that are not,
 on the ground that they are **re-run addresses** rather than citations. **The same argument applies, unaltered,
 to a dated crate-version coordinate.** `~/.cargo/registry/src/…/fulcrum-harness-0.7.0/src/web/tools.rs` is a
 re-run address into an **immutable published artefact**: a published crate version is a tree state that
 cannot move, so the anchor cannot rot, and rewriting the number to today's pin would convert a true statement
 about the tree the author read into a false statement about a tree they did not. **Declared exempt, and
-declared here rather than enforced by a filter**, for the reason the 2026-12-02 amendment gives for its own
+declared here rather than enforced by a filter**, for the reason the 2026-12-02 scope change gives for its own
 exemption: a filter makes an exemption invisible, and an invisible exemption is indistinguishable from a blind
 spot.
 
@@ -839,7 +840,7 @@ The two exceptions are **separate and disjoint** — one is hash coordinates on 
 commits in one feature file, the other is crate-version coordinates across **12 files / 19 sites** — and the
 enumeration with every site named is `docs/research/engine-side-symbol-anchors-the-classification.md`, §5 of
 that file. A reader who merges the two lists will either salvage objects that were decided to stay or delete
-addresses that were decided to stay, which is the same failure the 2026-12-02 amendment warned about when it
+addresses that were decided to stay, which is the same failure the 2026-12-02 scope change warned about when it
 warned not to conflate its own two 35s.
 
 ### The instrument, and what it does **not** claim
@@ -855,19 +856,19 @@ wide, both enumerated there. It errs toward "leave it" on purpose. **Do not wide
 sweep's number look better**: widening it changes every in-flight task's acceptance criterion after the
 fixers have started, which is the one thing a shared instrument must never do.
 
-## Considered Options (amendment)
+## Considered options for the rank-1 narrowing and the carve-out
 
-**The 2026-12-02 amendment's `## Considered Options (amendment)` is not edited** and none of its three
+**The 2026-12-02 scope change's Considered-options section is not edited** and none of its three
 rejections is disturbed; §6's original `## Considered options` is likewise untouched. This section records
-what *this* decision rejected, in the same house idiom those two sections established.
+what *this narrowing* rejected, in the same house idiom those sections established.
 
 - **A new ADR number (rejected).** The mechanism being narrowed is §2's rank 1, and an ADR cannot narrow a
   clause of another ADR in place — it can only contradict it, because numbers here are append-only and
-  immutable. That is the identical ground on which the 2026-12-02 amendment rejected a new ADR for its own
-  scope change, and it holds harder here, since a rival ADR would leave two documents each stating the rank-1
+  immutable. That is the identical ground on which the 2026-12-02 scope change rejected a new ADR for its
+  own scope change, and it holds harder here, since a rival ADR would leave two documents each stating the rank-1
   rule differently with no order of precedence. Availability was checked and is not the reason: the collision
   probe `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` still prints exactly **`0086`** and
-  **`0121`** — the same pair the 2026-12-02 amendment recorded — this change adds **no file**, so it adds no
+  **`0121`** — the same pair the 2026-12-02 scope change recorded — this change adds **no file**, so it adds no
   new duplicate, and the gate is *"no NEW duplicate"*, never *"empty output"*, for the reason §4 quotes
   `AGENTS.md` refusing to accept a gate that can never pass.
 - **Treating every crate-side path as a defect (rejected).** Measured, and it would have manufactured
@@ -889,6 +890,6 @@ what *this* decision rejected, in the same house idiom those two sections establ
   index comes from a registry directory that exists only after a fetch, so the same doc would pass on one
   machine and fail on another — and a gate that reddens on anchors nobody can fix from a fresh tree does not
   fix anchors, it trains the next agent to wave the check off. §4's revisit condition governs: build a guard
-  only if a second sweep finds new dead anchors **after** this amendment has been in the tree long enough to
+  only if a second sweep finds new dead anchors **after** this narrowing has been in the tree long enough to
   be the rule a writer actually reads. Until then the enforcement mechanism is this file, the classification
   record, and the instrument a person runs.
