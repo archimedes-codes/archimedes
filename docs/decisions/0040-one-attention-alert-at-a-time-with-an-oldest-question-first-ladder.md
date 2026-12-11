@@ -14,14 +14,15 @@ that slot, and this ADR is that decision. It belongs apart from ADR 0038, which
 decides *whether* an armed alert fires; this one decides *which pause gets armed*, and
 they fail independently.
 
-**AMENDED 2026-10-13 — one clause of the cross-Session rank, and nothing else.** This
-ADR ranked subagents LAST in `candidateOrder`. A **Subagent session**'s gate is now
+**One clause of the cross-Session rank moved (amended 2026-10-13), and nothing else.** This
+ADR originally ranked subagents LAST in `candidateOrder`. A **Subagent session**'s gate is now
 keyed to its **parent**: it rides in the parent's `waitingIds` array, and every parent
 named by a live `SubagentEntry` joins `candidateOrder`, so the gate ranks wherever its
 parent ranks (the `candidateOrder` build in the
 `src/hooks/useAttentionAlert.ts` snapshot). The reason is *where the gate
 is answered*, and the whole rule — including the composite `gateId` that makes the
-re-key safe — is spelled out under *Amendment (2026-10-13)* at the end. Everything else
+re-key safe — is spelled out under *A Subagent session's gate rides at its PARENT's rank*
+below. Everything else
 below stands unchanged: question-over-`settled` app-wide, positional rank, oldest-wins
 within a Session, and the announced-pauses-are-a-SET fix. This ADR is NOT superseded.
 
@@ -43,7 +44,8 @@ rather than a timestamp, and the slot changes hands only for a higher-ranked pau
   `candidateOrder` build in `src/hooks/useAttentionAlert.ts`). A **Subagent
   session**'s gate is never its own candidate: it is keyed to its parent and appended
   to the parent's `waitingIds` array, so it ranks AT THE PARENT'S RANK and a child id
-  never enters this list at all (see *Amendment (2026-10-13)*);
+  never enters this list at all (see *A Subagent session's gate rides at its PARENT's
+  rank*);
 - **a `settled` countdown IS displaced** — by a question opening over it, and by a
   later `settled` pulse from a Session ranking ahead;
 - **a pause that was already announced never re-alerts, and no longer mutes what is
@@ -93,17 +95,21 @@ gate opening in a Session that ranks AHEAD of the armed one takes the slot even 
 the question it displaces is older and still unanswered — and that user sees nothing
 until the winner is resolved. That is the accepted price of one alert app-wide, and
 the reason the alert body names the Session rather than the question. The in-app
-affordances carry it: the "Waiting" pill in the session list and the rail's waiting
-count, both cited by ADR 0038, plus — since the 2026-10-13 amendment — the gate's OWN
-card, which a **Subagent session**'s displaced pause now presents where the user is
-already looking (its parent's transcript, or the overlay that covers every other
-parent while the workspace view is mounted) instead of inside the child's sheet.
+affordances carry it: what used to be the "Waiting" pill in the session list and the
+rail's waiting count, both cited by ADR 0038, plus — since the 2026-10-13 pass — the
+gate's OWN card, which a **Subagent session**'s displaced pause now presents where the
+user is already looking (its parent's transcript, or the overlay that covers every
+other parent while the workspace view is mounted) instead of inside the child's sheet.
 
-> **Amended 2026-10-16.** The pill and the rail's dot are now ONE glyph — a `?` in the
-> attention ink, drawn by `SessionStatusMark` in the session row's leading slot, in the
-> collapsed rail, and now in the Space's TAB as well (which had a spinner and no
-> waiting cue at all). One more surface carrying a displaced question, not one less;
-> see ADR 0038's amendment.
+The surface count moved twice after this was written and both moves are folded in here.
+The 2026-10-16 pass unified the pill and the rail's dot into ONE glyph — a `?` in the
+attention ink, drawn by `SessionStatusMark` in the session row's leading slot, in the
+collapsed rail, and in the Space's TAB as well (which had had a spinner and no waiting
+cue at all) — one more surface carrying a displaced question, not one less. ADR 0094
+then deleted the collapsed rail, so **the count is two, not three: the row's `?` and the
+tab's `?`, both drawn by `SessionStatusMark`, plus the gate's own card.** ADR 0038
+carries the matching correction and the two historical `file:line` citations it leaves
+un-renumbered.
 
 **A rapid series of `settled` pulses can still slide the deadline,** since `settled`
 displaces `settled`. Accepted: it needs several Sessions finishing in succession,
@@ -120,7 +126,7 @@ must not mute the pause underneath it`), and the announced-pauses-are-a-set regr
 keeps one slot and no Session vocabulary (ADR 0039), so re-ranking the ladder never
 moves the Supervisor.
 
-## Amendment (2026-10-13) — a Subagent session's gate rides at its PARENT's rank
+## A Subagent session's gate rides at its PARENT's rank
 
 **What changed is the ACROSS-Session clause only, and it changed because of where the
 gate is answered.** A **Subagent session**'s `ask` and **Permission prompt** are answered
@@ -248,7 +254,7 @@ announceable (`announces a child of a parent that lives ONLY in historySessions 
 unannounceable)`), and a child's gate ranks at its PARENT's position (`ranks a child's
 gate at its PARENT's position, not last`).
 
-## Amendment (2026-10-16) — the 30-minute bound no longer resolves a parked child
+## The 30-minute bound no longer resolves a parked child
 
 The bound this decision named as what resolves a **Subagent session** parked on an
 unanswered gate is superseded by ADR 0055: the drive's race became a silence
@@ -258,15 +264,15 @@ now closed from the other side: `finish_subagent` emits
 `interactive-request-close` under the CHILD id for every unanswered gate at
 teardown, and `App.tsx`'s one close listener clears BOTH the interactive and
 the permission store. The ladder itself — question-over-`settled`, positional
-rank, oldest-wins, the child-rides-at-parent's-rank amendment — is unchanged.
+rank, oldest-wins, the child-rides-at-parent's-rank rule — is unchanged.
 
-## Amendment (2026-11-09) — the rail's copy of the cue is gone; the ladder is not
+## The rail's copy of the cue is gone; the ladder is not
 
 ADR 0094 deleted the collapsed **Session list** rail along with both panes' collapsed state.
-The 2026-10-16 amendment above lists three surfaces the unified `?` mark is drawn on — the
+The 2026-10-16 pass lists three surfaces the unified `?` mark is drawn on — the
 session row's leading slot, the collapsed rail, and the **Space**'s tab. It is now two: the row
 and the tab, both drawn by `SessionStatusMark`. The "rail's waiting count" that the passage
-above it leans on is gone with the rail, and ADR 0038 carries the matching amendment.
+above it leans on is gone with the rail, and ADR 0038 carries the matching correction.
 
 **This weakens the mitigation, not the decision.** The consequence being recorded there is that
 a displaced question keeps waiting with no alert behind it, and the argument for accepting that
@@ -279,16 +285,16 @@ The ladder itself is unaffected: question-over-`settled`, positional rank, oldes
 child riding at its parent's rank, and the one-alert-per-pause renderer memory (ADR 0039) all
 stand. Nothing in this decision read the collapsed state of a pane, so nothing here had to move.
 
-## Amendment (2026-12-03) — the constant named above was **renamed**, and re-anchoring its path is what made that visible
+## The constant named above was **renamed**, and re-anchoring its path is what made that visible
 
-**AMENDED 2026-12-03 — one symbol name in the body is stale, and it is corrected here rather than in place.** What stands
+**One symbol name in the body is stale, and it is corrected here rather than in place (2026-12-03).** What stands
 unchanged and is not touched by a word: the one-alert-at-a-time ruling, the oldest-question-first ladder, positional rank
-and oldest-wins, question-over-`settled`, the child-rides-at-its-parent's-rank amendment, the ADR 0039 renderer memory,
-the orphaned-card hole and its closure, and the whole of the three amendments above — including the 2026-10-16 amendment
+and oldest-wins, question-over-`settled`, the child-rides-at-its-parent's-rank rule, the ADR 0039 renderer memory,
+the orphaned-card hole and its closure, and the whole of the three passes above — including the 2026-10-16 one
 that already retired **what the 30-minute bound does**, which is the reason this paragraph is about a *name* and not
 about a decision. `status` is unchanged and this ADR is not superseded.
 
-**The token, quoted:** the 2026-10-13 amendment's **"the 30-minute bound (`DEFAULT_SUBAGENT_SETTLE_TIMEOUT` in …), not a
+**The token, quoted:** the 2026-10-13 pass's **"the 30-minute bound (`DEFAULT_SUBAGENT_SETTLE_TIMEOUT` in …), not a
 close frame"**. Its **path** was dead and has been re-anchored in place, under ADR 0125's 2026-12-03 pure-path-token-swap
 carve-out — the file left for the `fulcrum-harness` crate this repository builds against (the pin is read from
 `src-tauri/Cargo.toml`, never quoted here), where it is `fulcrum:src/worker/manager/mod.rs`. That swap is what surfaced
@@ -300,11 +306,13 @@ renamed by ADR 0055's *"Dead bound — rename the settle timeout, honour the set
 by `settings.json`'s `subagentDeadBoundSecs`, which the pin's own doc comment states. So the number in the sentence is
 still the number in the code and the name is not.
 
-**Why this is an amendment and not a token swap, and what it does NOT reopen.** The carve-out licenses a path token and
+**Why this is a bridging note and not a token swap, and what it does NOT reopen.** The carve-out licenses a path token and
 explicitly not a symbol, so the stale name cannot be edited into place; it is bridged here instead. And the *substance*
-of the 2026-10-13 sentence was already overtaken once, correctly, by the 2026-10-16 amendment above — that amendment
+of the 2026-10-13 sentence was already overtaken once, correctly, by the 2026-10-16 pass above — that pass
 says in terms that this bound "is superseded by ADR 0055: the drive's race became a silence bound, and a child holding a
 gate holds its tool call open — it is an **Active Subagent** and no clock resolves it." Nothing here contradicts that or
 restores the bound. What this paragraph adds is only that the surviving constant is the **Dead** bound under a new name
 and a configurable value, so a reader who follows the re-anchored path looking for `DEFAULT_SUBAGENT_SETTLE_TIMEOUT`
 finds `DEFAULT_SUBAGENT_DEAD_BOUND` and should read it as the rename, not as a different mechanism.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. This ADR is NOT superseded and its `status` is unchanged: one attention alert at a time, oldest question first, question-over-`settled` app-wide, positional rank, oldest-wins within a Session, the child riding at its parent's rank, and the one-alert-per-pause renderer memory.
