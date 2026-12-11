@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-04
+superseded-by:
 ---
 
 # fulcrum-core's boundary: seams over moves, with the desktop owning the disk
