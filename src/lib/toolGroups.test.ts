@@ -132,11 +132,11 @@ describe("groupConsecutiveFileWrites", () => {
     ]);
     expect(units.map((u) => u.kind)).toEqual(["tool-group"]);
     if (units[0].kind === "tool-group") {
-      expect(units[0].messages.map((m) => m.title)).toEqual([
-        "codemode",
-        "bash",
-        "grep",
-      ]);
+      expect(
+        units[0].messages.map((m) =>
+          m.kind === "tool-call" ? m.title : `(${m.kind})`,
+        ),
+      ).toEqual(["codemode", "bash", "grep"]);
     }
   });
 
@@ -171,11 +171,11 @@ describe("groupConsecutiveFileWrites", () => {
       "tool-group",
     ]);
     if (units[3].kind === "tool-group") {
-      expect(units[3].messages.map((m) => m.title)).toEqual([
-        "codemode",
-        "bash",
-        "grep",
-      ]);
+      expect(
+        units[3].messages.map((m) =>
+          m.kind === "tool-call" ? m.title : `(${m.kind})`,
+        ),
+      ).toEqual(["codemode", "bash", "grep"]);
     }
   });
 
