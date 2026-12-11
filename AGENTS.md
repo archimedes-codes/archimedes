@@ -254,14 +254,15 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   fail when `TMPDIR` sits inside a repo — `ignore` 0.4.33's
   `Ignore::add_parents` probes `parent/.git` up the whole chain, and
   `git rev-parse`'s own discovery walks up to a `.git` too; `/tmp` has
-  no `.git` ancestor, so the common case is safe. Measured at HEAD, four
-  filters each `--exact --test-threads=1`: all four **pass** with `TMPDIR`
-  unset, `=/tmp`, or `=` a non-repo directory; the two git-premise ones
-  **FAIL, exit 101** with `TMPDIR` set to the checkout itself. Measurement
-  in `docs/agents/repo-gotchas.md`. (The two `sandbox` tests this bullet
-  used to blame are gone: `src-tauri/src/agent/tools/sandbox.rs` left this
-  tree in `eb8ac18b`, and `scripts/check-temp-dir-census.sh:521-526`
-  still cites it.)
+  no `.git` ancestor, so the common case is safe. Measured at `69d922ea` on
+  2026-12-11, four filters each `--exact --test-threads=1`: all four **pass**
+  with `TMPDIR` unset, `=/tmp`, or `=` a non-repo directory; the two
+  git-premise ones **FAIL, exit 101** with `TMPDIR` set to the checkout
+  itself. Measurement in `docs/agents/repo-gotchas.md`; the four-cell matrix
+  in `docs/features/repo-harness-known-gaps.md` (§4). (The two `sandbox` tests
+  this bullet used to blame are gone:
+  `src-tauri/src/agent/tools/sandbox.rs` left this tree in `eb8ac18b`, and
+  `scripts/check-temp-dir-census.sh:521-526` still cites it.)
 - **A full `pnpm test` can report ~170 failed files and "no tests", and that is
   not a broken suite.** Here `/tmp` is a tmpfs shared with everything else on the
   machine, and vitest creates one jsdom environment per file, each needing temp
@@ -421,14 +422,16 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   integration tests that lint source text by path, and `Path::is_file()` not
   appending `EXE_SUFFIX` where `CreateProcessW` does. All three, with the
   detection commands, are in `docs/agents/repo-gotchas.md`.
-- **A pin that passes on the broken thing is worse than no pin**, and four
+- **A pin that passes on the broken thing is worse than no pin**, and several
   shapes hide it — assert *equality* against a known-good root, scope a
   source-text scan to the function's own body, remember that only a mutation
   that **still compiles** and changes what something **returns** tests
   behaviour, and check that a scan's delimiter is the **subject's own** closing
   brace rather than the next item's — a window a neighbour delimits is set by
   geography, so both its extent and its verdict are owned by something the
-  subject does not control. Worked examples in `docs/agents/repo-gotchas.md`.
+  subject does not control. Worked examples and the shapes themselves are in
+  `docs/agents/repo-gotchas.md` — deliberately not counted here, so the next
+  addition cannot leave a stale number in this sentence.
 - **Do not `git add -f` a file under `docs/roadmap/` — `cp` it into the sibling
   worktree instead.** The directory is gitignored and plan families are working
   memory, but an ignored, untracked file **does not exist in another worktree**,
