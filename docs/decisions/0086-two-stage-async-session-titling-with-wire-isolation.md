@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-10-30
+superseded-by:
 ---
 
 # Two-stage asynchronous session titling with wire isolation
