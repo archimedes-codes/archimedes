@@ -80,7 +80,7 @@ Inside the display table, by `kind`:
 Inside the replay table, by `role`: `tool` 439 MB / 178k rows, `assistant` 141 MB / 147k, `system`
 11 MB, `user` 10 MB.
 
-**The surprise:** `docs/decisions/0008-inline-attachment-persistence.md:21-22` was written specifically
+**The surprise:** docs/decisions/0008-inline-attachment-persistence.md *(its **Consequences** — "total growth scales with usage (bounded per message by the caps)", and the "**Escape hatch:**" bullet beneath it)* was written specifically
 to anticipate this table growing from inline base64 attachments — *"total growth scales with usage
 (bounded per message by the caps)"*, with an *"Escape hatch: if growth ever bites, a one-off data
 migration rewrites rows to `path` references."* Attachments are **0.16% of the display table** (54
@@ -134,13 +134,13 @@ inside `codemode`.
 
 **Documented as intended:**
 
-- **Persisting subagent transcripts at all** — `docs/decisions/0025-sessions-in-worker-processes.md:21`,
+- **Persisting subagent transcripts at all** — docs/decisions/0025-sessions-in-worker-processes.md *(its **Consequences**, "**The throwaway-DB machinery is deleted**" bullet)*,
   verbatim: *"The Supervisor persists ALL transcripts from the event stream, including **subagent
   transcripts as hidden ephemeral session rows** (never archived, hidden from Space lists,
   inspectable in a debug view — previously discarded, which is why a 32-minute subagent's work was
   un-inspectable after the fact)."* A real reversal of discard-on-teardown, pinned by
   `src-tauri/tests/ipc.rs:832` (`a_subagent_transcript_persists_as_a_hidden_ephemeral_row`).
-- **Two tables holding transcript data** — `docs/decisions/0022-native-harness-only.md:11` and `:23`,
+- **Two tables holding transcript data** — docs/decisions/0022-native-harness-only.md *(the "**What goes:**" paragraph, which keeps the `messages` table, and its first **Consequences** bullet)*,
   the latter recorded as a *reviewer-verified correction*: dropping `messages` *"would have destroyed
   every native session's displayable history."* Different keys, different readers, different clearing
   rules. ADR 0048 proves the split is semantically load-bearing — a retraction must agree in *"the
@@ -233,7 +233,7 @@ let app_data_dir = dirs::data_dir().map(|p| p.join("archimedes"))…
 
 So app state (`db.rs` via `lib.rs:163`, crash logs, `settings.json`) lives under `archimedes/`, while
 the identifier dir holds **only what wry/WebKitGTK and the window-state plugin place automatically**.
-`docs/decisions/0021-window-state-plugin.md:20` documents the split and uses the word *"deliberately"*.
+docs/decisions/0021-window-state-plugin.md *(its **Consequences** bullet, "The state file lands in **Tauri's** app data dir … **not** the `archimedes` dir the app deliberately uses via the `dirs` crate")* documents the split and uses the word *"deliberately"*.
 Confirmed against the running process by open file descriptors, not inference: pid 1790154 holds
 `~/.local/share/archimedes/archimedes.db` and its `-journal`, and nothing under `com.archimedes.*`.
 
@@ -764,12 +764,12 @@ explicitly, because "what if someone resumes it?" is the first question this cha
 - `docs/research/whole-window-jank-renderer-saturation.md` §4–§5 — the prior census paragraph (§3 above);
   it eliminated DB size as a *jank* suspect and never asked the retention question. Not superseded:
   different subject.
-- `docs/decisions/0025-sessions-in-worker-processes.md:21` — the subagent-persistence decision this
-  report audits; `:37` — the crash-log precedent.
+- docs/decisions/0025-sessions-in-worker-processes.md — the subagent-persistence decision this
+  report audits *(its **Consequences**, "**The throwaway-DB machinery is deleted**" bullet)*; its "**Nothing was ever deleted.** 862 files / 11 MB accumulated" bullet — the crash-log precedent.
 - `docs/decisions/0016-session-archive-first-delete.md` — why archive reclaims nothing.
-- `docs/decisions/0022-native-harness-only.md:11,23` — the two-table decision.
-- `docs/decisions/0008-inline-attachment-persistence.md:21-22` — the growth concern that did not
-  materialize, and its unused escape hatch.
+- docs/decisions/0022-native-harness-only.md — the two-table decision *(the "**What goes:**" paragraph and its first **Consequences** bullet)*.
+- docs/decisions/0008-inline-attachment-persistence.md — the growth concern that did not
+  materialize, and its unused escape hatch *(its **Consequences**: the growth bullet and the "**Escape hatch:**" bullet)*.
 - `docs/decisions/0118-a-closed-subagent-sessions-transcripts-are-pruned-at-24-hours-and-vacuum-needs-a-measured-freelist.md`
   — the ruling this report's §"Approved design (2026-11-22)" fed. The report stands as the measurement, the ADR is
   the decision; it adds the `VACUUM` measurements §5.1 of `docs/features/transcript-render-perf-known-gaps.md`

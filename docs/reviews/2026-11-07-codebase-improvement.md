@@ -515,7 +515,7 @@ is a feature.
 #### 12. ADR 0086's own number-collision check is false in its own text, and it is the ADR that exists because that bug killed a rename batch
 
 - **Lens:** Inconsistent Patterns (governance)
-- **Files:** `docs/decisions/0086-glossary-names-govern-new-code-and-are-repaired-on-touch-not-by-sweep.md:13-15`
+- **Files:** docs/decisions/0086-glossary-names-govern-new-code-and-are-repaired-on-touch-not-by-sweep.md *(the "## The number 0086 — checked, not assumed" section)*
 - **Severity:** Medium
 - **Confidence:** High
 
