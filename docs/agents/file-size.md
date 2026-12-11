@@ -308,9 +308,13 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    `4cce1441`** (2026-12-08, *feat(scratchpad): the session survives a
    restart*). Measured 2026-12-11; both commits are `main`-reachable
    (`git merge-base --is-ancestor <sha> main` exits 0 for each). At `94af00d1`
-   the row sits in order — entry 15 is `1086 …/db/tests/sessions.rs` and entry
-   17 is `1079 …/batching/tests/mod.rs`, two rows below `1109
-   …/provider_oauth_flow.rs`, so the book is correctly descending. At `4cce1441`
+   the row sits in order — `1109 …/provider_oauth_flow.rs`, then `1086
+   …/db/tests/sessions.rs`, then `1079 …/batching/tests/mod.rs`, so the book is
+   correctly descending. (Named by path, not by entry number: 18c's 1-indexed
+   counter reads that book at `94af00d1` as `1124 fulcrum_seams.rs`, `1109
+   provider_oauth_flow.rs`, `1086 db/tests/sessions.rs`, `1079
+   batching/tests/mod.rs` — `1086` is entry **16**, not 15 — and an index shifts
+   with every row added above it, while a path cannot.) At `4cce1441`
    the same row's figure is edited **in place**, `1079 → 1151`, and 1151
    outruns its neighbours, so it is carried above `1109` and the inversion is
    born. That reading survives a direct check, because an in-place figure edit
@@ -329,7 +333,10 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    leave a single row out of order.
    **Recorded as a known state; this section does not repair it.** There are two
    honest repairs, with different costs: a hand-move
-   of the single row — swap entries 15 and 16 by hand — is the surgical repair;
+   of the single row — carry the `1151 …/batching/tests/mod.rs` row up so the
+   book reads `… 1152, 1151, 1109, 1072 …`, which is exactly where
+   `LC_ALL=C sort -k1,1rn` puts it, the rule item 2 states — is the surgical
+   repair;
    `--update` is the sledgehammer that happens to fix it. Both repairs are
    recorded here with the trade-off, so no one reads a bare `--update` as
    *the* fix: it does re-sort unconditionally, and its post-run test ledger
@@ -344,12 +351,20 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    row, and its gap **#3** records the numeric-comparator refutation behind item
    2 above. If you are repairing this row, that is the file to read and the
    file to update: it carries the re-check command and the expected output while
-   the defect is live. Its gap #2 still names the interrupted-`--update`
-   hypothesis as the probable cause and records the row as not attributed to a
-   commit, so the attribution established here (`4cce1441`) has not yet been
-   written back into it — that file is outside this file's scope, and where the
-   two disagree about the attribution, the measured history in this item is the
-   one to trust.
+   the defect is live. **The two files now agree on the attribution:** the
+   sibling's gap #2 carries the same `4cce1441` and the same reading — an
+   in-place figure edit that outran its neighbour — and no longer calls the row
+   unattributed. That propagation landed in `7855c914` (2026-12-11), *docs
+   (features): point the sibling audit at the right file, fix an inverted
+   witness, propagate the ledger attribution*, two minutes after this section's
+   own attribution was written, and where this file once said the sibling was
+   behind it now says the opposite; a reader who trusts that older sentence will
+   distrust the one file that is now right about this row. What the two still
+   differ on is **wording only**, and the difference is the same one this item
+   already draws: each demotes the interrupted-`--update` hypothesis to *a real
+   hazard, but not what produced THIS row*, and the two agree on the mechanism
+   (item 4) as well as on the attribution above. Neither file is the tie-breaker
+   any more — there is nothing left to break.
 
 ## The in-repo worked example of a good split
 
