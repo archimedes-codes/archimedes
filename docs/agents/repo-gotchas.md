@@ -595,29 +595,34 @@ These are properties of the repo, not of any branch:
   `AGENTS.md`'s two rules underneath: "any test count is compiler-derived or it is wrong", and "a
   command that checks less than you think still exits 0".
 
-- **The size ratchet's ordering trap: the 18c predicate compares figures as STRINGS, the generator's
-  order is numeric, and the guard itself never checks either.** `check-file-size.test.sh`'s case 18c
+- **The size ratchet's ordering trap: the guard itself never checks ordering, so an out-of-order
+  ledger is green to the guard and red only in 18c — and 18c's predicate compares figures NUMERICALLY,
+  which its missing `+0` does not change.** `check-file-size.test.sh`'s case 18c
   asserts the ledger runs largest-first with
 
       awk -F'\t' '!/^#/ && NF == 2 { seen++; if (seen > 1 && $1 > prev) print "entry " seen ": " $1 " > " prev; prev = $1 }' "$real_baseline"
 
-  — `-F'\t'` is set but **`+0` is not**, so `$1 > prev` is a STRING comparison, while the ledger's
-  authoritative order is numeric-descending (`check-file-size.sh`'s `--update` writes it with
-  `LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`, and the generated header says "largest first"). And the
+  — `-F'\t'` is set and **`+0` is not**, yet `$1 > prev` compares **NUMERICALLY**: under POSIX a field
+  that looks like a number keeps numeric value, and GNU Awk 5.4.1 carries that field as a `strnum`,
+  so the missing coercion changes nothing here. The ledger's authoritative order is
+  numeric-descending (`check-file-size.sh`'s `--update` writes it with `LC_ALL=C sort -t"$TABS"
+  -k1,1rn -k2,2`, and the generated header says "largest first"). And the
   guard never checks ordering at all: every `sort` in `check-file-size.sh` ranks freshly-measured
   data, `grep -c '\bprev\b' scripts/check-file-size.sh` → **0** at `69d922ea`, and `read_baseline`
   treats the ledger as a set. An out-of-order hand-edit is therefore **green to the guard** and red
   only in 18c — which CI's `Shell scripts` job runs and `make check` does not. The rule for placing a
   new row: **a `N` row goes where `LC_ALL=C sort -k1,1rn` puts it — after every larger row, before
-  every smaller one — and you never inflate a figure to satisfy string ordering.** Three measured
+  every smaller one — and you never inflate a figure to buy a place in the ordering.** Three measured
   placements, all run at `69d922ea` (2026-12-11) against throwaway copies of the committed ledger
   with 18c's exact predicate: a `736 src-tauri/src/commands/tray.rs` row placed after the `708` row
   printed `entry 20: 736 > 708`; placed directly above the `737` row
   (`src/components/settings/EmailSection.tsx`) it printed `entry 16: 737 > 736` — a larger row
   following a smaller one, the inversion the predicate exists to catch; placed directly below that
   `737` row (between `737` and `735`) it printed nothing, which is the clean placement. The first two
-  are the sort rule's two failure modes and the third is the rule itself. Both readings agree with the sort
-  rule above, which is the placement to use. Two further measured facts from the same pass: a
+  are the sort rule's two failure modes and the third is the rule itself. The rule above is the
+  placement to use, and the predicate enforces it **numerically**: both readings of that sentence
+  agree, because the comparison the predicate makes is the same numeric one `sort -k1,1rn` makes. Two
+  further measured facts from the same pass: a
   **duplicate** row silently LOOSENS the ratchet, because `verdict_class` looks a measured path up by
   exact match and takes the FIRST row — a second, SMALLER row for the same path (say, a second
   `tray.rs` row recorded below the real 909 one) drops that file's effective floor with a green guard,
@@ -642,6 +647,52 @@ These are properties of the repo, not of any branch:
   are LAG rows — those two files now measure 337 and 679 code lines, under
   the 700 production seed, so a fresh `--update` stops recording them. So add rows by hand and leave
   `--update` to a deliberate, whole-tree run.
+- **REFUTATION, measured 2026-12-11 at `69d922ea`: this bullet used to say the 18c predicate compares
+  figures as text, and that was WRONG — it compares them numerically, and **the absence of a `+0`
+  coercion does NOT make an awk field comparison textual** — a digit-only field is a `strnum` and keeps
+  its numeric value (POSIX: a field that looks like a number keeps numeric value). The old claim had
+  one instrument behind it — read the awk, see `-F'\t'`, see no `+0`, conclude
+  `$1 > prev` is text — and no measurement at all. It is refuted
+  three ways, all run on GNU Awk 5.4.1. **(1) The three-way forced comparison** forces a digit-count
+  crossing (`1086` then `909`) each way at once, so the two readings cannot hide behind the same word
+  "fires":
+
+      printf '1086\tx\n909\ty\n' | awk -F'\t' '{if(NR==1){p=$1}else{
+        printf "verbatim       : %s\n",(($1>p)?"FIRES":"silent");
+        printf "forced-string  : %s\n",((($1"")>(p""))?"FIRES":"silent");
+        printf "forced-numeric : %s\n",((($1+0)>(p+0))?"FIRES":"silent");}}'
+      # verbatim       : silent        <- the predicate as written
+      # forced-string  : FIRES         <- what a text reading predicts
+      # forced-numeric : silent        <- agrees with verbatim
+
+  Verbatim lands with the NUMERIC reading and against the text one, so the predicate's behaviour is
+  settled without arguing about the spec. **(2) The `strnum` instrument** names the mechanism instead
+  of inferring it — `(( $1 + 0 ) == $1)` is true exactly when the field carries a numeric value, and
+  it prints `strnum` for both `1086` and `909` (twice, once per line). **(3) The live discriminator in
+  the committed ledger**, which is the re-runnable one: entries 8→9 of
+  `scripts/file-size-baseline.txt` are `1086 src-tauri/src/agent/errors.rs` above `909
+  src-tauri/src/commands/tray.rs`, a genuine digit-count crossing, so run 18c's verbatim awk over the
+  real file and then the same awk with `($1"") > (prev"")` in place of `$1 > prev`:
+
+      # verbatim -> prints NOTHING, because 1086 -> 909 descends numerically
+      # forced-string -> entry 9: 909 > 1086   ("909" > "1086" is true as text)
+
+  Silence from the real predicate is the correct numeric answer and the wrong text answer, so that one
+  adjacency decides it. The predicate is not broken and was never blind — it works: a real inversion
+  still fires, `printf '708\ta.rs\n736\tb.rs\n'` through the same awk prints `entry 2: 736 > 708`, and
+  `bash scripts/check-file-size.test.sh` is green on the committed ledger, both consistent with the
+  numeric reading. Every figure in both books is digit-only today (20 production entries, 18 test
+  entries, none matching anything else), so `strnum` holds for the whole ledger and not merely for the
+  pair above. **The trap is the inference, not the code:** a reader who re-derives this from the awk
+  will see no `+0` and reach the same false conclusion, so the measurement has to be on the page.
+  *Recommendation, not a defect —* the predicate needs no fix: `$1+0 > prev+0` is a no-op on both books
+  today, measured the same day — the verbatim awk prints nothing on the production ledger and
+  `entry 16: 1151 > 1109` on the test ledger, and the `+0` form prints the same two results — so its
+  only value is belt-and-braces against a figure that stops being digit-only. Measured on `1,086` above
+  `909`, the comma form stops satisfying `($1+0)==$1`, so that row falls to a textual comparison and
+  prints a spurious `entry 2: 909 > 1,086`. A ledger written by `sort -k1,1rn` never holds such a
+  figure, so add the coercion only if you also add a guard that rejects non-digit-only figures —
+  otherwise it hardens a shape the generator cannot produce.**
 
 ## ADR numbers collide on disk
 
