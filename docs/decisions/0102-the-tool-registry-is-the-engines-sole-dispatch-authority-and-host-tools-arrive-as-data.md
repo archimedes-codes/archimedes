@@ -80,11 +80,24 @@ message because a bare count cannot say which half vanished.
   `ToolResult::fail`, never a silent park — the daemon path is where a missing answer
   becomes hang-until-turn-cancel.
 - **Deleting `trait TaskStore` deletes the thing that forced the full answer shape.** Six of
-  the seven verbs have an INHERENT `Db` method of the same name with a thinner shape (the
-  inherent `MoveTaskOutcome` has `on_enter` alone — no `toStage`, no `note`). With the trait
+  the seven verbs have an INHERENT `Db` method of the same name with a thinner shape. With the trait
   gone, `db.move_task(…)` binds to the inherent twin and ships a green build whose every
   move is broken. The DTOs move **Client**-side and the mapping is explicit, asserted on
-  shape.
+  shape. The move shape to compare against is **three types in this tree, not two**, and the
+  inherent return is `storage::db::MoveOutcome`, NOT `commands::tasks::MoveTaskOutcome` — a plan
+  that imports either name believing it is the other does not compile, or double-reports the boost:
+
+  | type | owner | fields | derives |
+  |---|---|---|---|
+  | `storage::db::MoveOutcome` (`storage/db/rows.rs`) | storage — the actual return of the inherent `Db::move_task` | `on_enter: String` — **one** field | `Debug, Clone, PartialEq, Eq, Serialize, Deserialize` |
+  | `commands::tasks::MoveTaskOutcome` (`commands/tasks.rs`) | the IPC command layer | `on_enter: String`, `boost_note: Option<String>` — **two** | `Debug, Clone, Serialize` only (wire-out, no `Deserialize`, no `PartialEq`) |
+  | the crate's `seams::MoveOutcome` (deleted by F3) | the engine | `to_stage`, `on_enter: Option`, `note: Option` | `Debug, Clone, PartialEq, Serialize, Deserialize` |
+
+  A plan that believes storage's answer already carries a note **double-reports the boost**, because
+  the boost note is computed one layer UP (`commands/tasks.rs`'s `boost_note`), and storage cannot
+  name `SessionManager` (ADR 0092). The desktop's wire DTO is a fourth name again, `MoveToolOutcome`
+  in `agent/host_tools/`, and `to_stage` is **synthesised from the caller's own argument** while
+  `note` is hard-coded `None`.
 - **`ScriptAccess` replaces `EXCLUDED_FROM_SCRIPT`'s name list**, and this is load-bearing:
   ADR 0092 chose `execute_tool` arms *specifically so codemode could reach the task verbs*.
   Without the field on the entry, moving the specs out of the crate silently deletes a
@@ -117,32 +130,13 @@ message because a bare count cannot say which half vanished.
   for Db`'s body comment carries the same pointer, and
   `docs/research/edit-task-cannot-clear-a-field.md` is the finding behind all of it.
 
-## Amendment (2026-11-25) — as shipped: the D1/D2 boundary, `narrow`, and ONE WRONG TYPE NAME
+## As shipped: the D1/D2 boundary, `narrow`, and what the amendments closed
 
-Appended by issue #183's final desktop commit (D2). Nothing above is rewritten. Three things this
-ADR predicted or mis-stated are recorded here because the migration table that carried them lived in
-`docs/roadmap/tool-separation.md`, which is gitignored and **unrecoverable after a ship** — no
-checkout, no stash, no dangling blob.
+Three things this ADR predicted or mis-stated are recorded here because the migration table that
+carried them lived in `docs/roadmap/tool-separation.md`, which is gitignored and **unrecoverable
+after a ship** — no checkout, no stash, no dangling blob.
 
-**CORRECTION — the Consequence naming `MoveTaskOutcome` names the WRONG TYPE, and the error is
-load-bearing.** The bullet above says "the inherent `MoveTaskOutcome` has `on_enter` alone — no
-`toStage`, no `note`". There are **THREE** move shapes in this tree, not two, and that sentence names
-the middle one by the wrong name:
-
-| type | owner | fields | derives |
-|---|---|---|---|
-| `storage::db::MoveOutcome` (`storage/db/rows.rs`) | storage — the actual return of the inherent `Db::move_task` | `on_enter: String` — **one** field | `Debug, Clone, PartialEq, Eq, Serialize, Deserialize` |
-| `commands::tasks::MoveTaskOutcome` (`commands/tasks.rs`) | the IPC command layer | `on_enter: String`, `boost_note: Option<String>` — **two** | `Debug, Clone, Serialize` only (wire-out, no `Deserialize`, no `PartialEq`) |
-| the crate's `seams::MoveOutcome` (deleted by F3) | the engine | `to_stage`, `on_enter: Option`, `note: Option` | `Debug, Clone, PartialEq, Serialize, Deserialize` |
-
-A plan that imports `MoveTaskOutcome` believing it is storage's return **does not compile**; a plan
-that believes storage's answer already carries a note **double-reports the boost**, because the boost
-note is computed one layer UP (`commands/tasks.rs`'s `boost_note`), and storage cannot name
-`SessionManager` (ADR 0092). The desktop's wire DTO is a fourth name again, `MoveToolOutcome` in
-`agent/host_tools/`, and `to_stage` is **synthesised from the caller's own argument** while `note` is
-hard-coded `None`.
-
-**CORRECTION — the D1/D2 boundary as drawn does not compile, so D1 carried more than the plan
+**The D1/D2 boundary as drawn did not compile, so D1 carried more than the plan
 assigned it.** The plan put the crate-pin bump in D1 and "the read sites and the pins" in D2, but
 `impl TaskStore for Db`, both `From … for TaskStoreError` impls, the crate `seams::{…}` imports, the
 three `ToolCtx { task_store: None }` literals and `fulcrum_seams.rs`'s whole Pin-4 block all stop
@@ -152,18 +146,34 @@ makes for the router arm, simply never applied to the desktop's own copy of the 
 took the desktop-side deletion and the needle rewrite; D2 took the two read sites, the pin's negative
 half, and the docs.
 
-**CORRECTION — `narrow` is a THIRD `tool_specs()` read site and it was NOT fixed; the consequence is
-accepted upstream.** §2.3 names two read sites (`advertised_tool_specs` and `list_tools`). There is a
+**`narrow` is a THIRD `tool_specs()` read site, and it CAN now narrow to a Host verb — ADR 0126
+closed it.** §2.3 named two read sites (`advertised_tool_specs` and `list_tools`). There is a
 third, `harness/launch.rs`'s `narrow` closure, which filters a definition's `tools:` frontmatter
 against `tool_specs()`. Since the seven verbs left that table, a `tools:` list naming ONLY host verbs
 narrows to nothing and ADR 0067's emptied-means-ABSENT rule hands the child the PARENT's set. The
-engine records this as an accepted decision with three reasons in its own `launch.rs`; **fulcrum is
-frozen for this run**, so the desktop's `worker_e2e` pin was re-pointed at the inherited-parent leg
-while still asserting the child's enabled set is exactly `["write_artifact"]`. What is lost is a
-narrowing the frontmatter intended, and `docs/features/permissions-model.md` §(f.2) carries the
-consequence. **A future run that wants host-tool narrowing must feed `narrow` the composed set.**
+engine recorded that as an accepted decision in its own `launch.rs`, the desktop's `worker_e2e` pin
+was re-pointed at the inherited-parent leg while still asserting the child's enabled set is exactly
+`["write_artifact"]`, and the standing instruction was *"A future run that wants host-tool narrowing
+must feed `narrow` the composed set."* **`fulcrum-harness` 0.11.0 executed that instruction
+verbatim**: `narrow`'s membership test is now `tool_specs()` ⊎ `host_tool_names`, so a definition's
+`tools:` list CAN narrow to a Host verb, and the engine's `launch.rs` block that recorded the hole as
+an accepted decision now describes shipped behaviour. ADR 0067's emptied-means-ABSENT rule — the
+typo defence — is **unchanged**: a list of names found in NEITHER table still widens to the parent's
+set. The full record of the widening is **[ADR 0126](0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**;
+`ToolKey` is still not widened (card **#45** open), so the `permission:` half is still gated as
+described under *Consequences*.
 
-**CONFIRMED as designed — the two things this ADR made a hard requirement.** `Outbound::HostToolCall`
+**And the census went from three read sites to four, which ADR 0126 also records.** The three named
+above were §2.3's two plus `narrow`. There was a **fourth** —
+`worker/manager/subagent_flow.rs`'s empty-parent-list expansion — and unlike `narrow` it needed no
+unusual frontmatter to reach: it is the **default configuration**, and since F3 (fulcrum's *"Tasks
+leave the engine surface"* landing, `2026-11-25`) it had been advertising a default child
+**17 engine names and zero Host verbs**. That site, the asymmetry it produced (*the less restrictive
+setting produced the narrower child*), the probe that measured it, and the fact that it had already
+been found and filed by `docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md`
+§(d) are all recorded in ADR 0126, which is the durable record.
+
+**And two things this ADR made a hard requirement shipped as designed.** `Outbound::HostToolCall`
 shipped WITH the origin `session_id` field (the plan's §2.5 code block omits it; without it
 `task_reply_target` has nothing to consume and ADR 0117's 255m55s `get_artifact` hang returns as a
 `HostToolCall` hang), and children DO inherit `host_tools` (`subagent_flow.rs`, read off the parent's
@@ -178,35 +188,9 @@ desktop-side registration would be "a second owner of the advertised tool list" 
 assert the Client is the SOLE owner — scanned at `agent/host_tools/`, the file that actually holds the
 registration, because scanning the old file would have left a green test arguing against this design.
 
-## Amendment (2026-12-01) — the `narrow` paragraph above is SUPERSEDED BY REFERENCE; it is not rewritten
+## The deleted Task-subsystem addresses are **as-deleted**, and one of them was never a full path
 
-Appended by ADR 0126. Nothing above is rewritten, including the 2026-11-25 Amendment in full — its
-**`narrow` paragraph** (*"CORRECTION — `narrow` is a THIRD `tool_specs()` read site and it was NOT
-fixed; the consequence is accepted upstream"*) is superseded **by reference**, and it stays in place
-deliberately, because that paragraph is the **evidence that the direction was already blessed**: its
-closing sentence, *"A future run that wants host-tool narrowing must feed `narrow` the composed set,"*
-is the instruction `fulcrum-harness` 0.11.0 executed verbatim. `narrow`'s membership test is now
-`tool_specs()` ⊎ `host_tool_names`, so a definition's `tools:` list CAN narrow to a Host verb, and the
-engine's `launch.rs` block that recorded the hole as an accepted decision now describes shipped
-behaviour. ADR 0067's emptied-means-ABSENT rule — the typo defence that paragraph leaned on as reason
-2 — is **unchanged**: a list of names found in NEITHER table still widens to the parent's set.
-
-**And this Amendment's own census is now incomplete, which ADR 0126 fixes.** It counted three
-`tool_specs()` read sites (§2.3's two, plus `narrow`). There was a **fourth** —
-`worker/manager/subagent_flow.rs`'s empty-parent-list expansion — and unlike `narrow` it needed no
-unusual frontmatter to reach: it is the **default configuration**, and since F3 (fulcrum's *"Tasks leave
-the engine surface"* landing, `2026-11-25`) it had been
-advertising a default child **17 engine names and zero Host verbs**. That site, the asymmetry it
-produced (*the less restrictive setting produced the narrower child*), the probe that measured it, and
-the fact that it had already been found and filed by
-`docs/research/the-host-tool-seam-takes-data-but-nothing-supplies-it.md` §(d) are all recorded in
-**[ADR 0126](0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)**,
-which is the durable record. `ToolKey` is still not widened (card **#45** open), so the `permission:`
-half of what this ADR's Amendment described is **still true as written**.
-
-## Amendment (2026-12-02) — the deleted Task-subsystem addresses are **as-deleted**, and one of them was never a full path
-
-**AMENDED 2026-12-02, appended below everything above.** What stands unchanged and is not touched by a word:
+What stands unchanged and is not touched by a word:
 the decision this ADR records — the tool registry is the engine's sole dispatch authority, host tools arrive as
 **data** (`HostToolCall`/`HostToolResponse`, carrying no tool vocabulary), and the crate **forgets Tasks exist**;
 the 26-name invariance census written before anything was deleted; `tool_specs()` 26 → 19; the whole 2026-11-25
@@ -271,3 +255,5 @@ measured at, and the command that recovers that version.
 surviving mentions are history comments), its two line counts confirmed exact against the artefact the author
 read, its missing version attribution replaced by a reproducible command, and the bare-basename defect recorded
 instead of papered over. No decision, count, or census in this ADR moved.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

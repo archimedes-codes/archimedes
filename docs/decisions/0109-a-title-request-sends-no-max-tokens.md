@@ -51,9 +51,9 @@ frontend all behave exactly as before. A session that could not be titled for la
 titled; a session whose model is unconfigured still skips without consuming the budget; a route that
 truly cannot produce a title still fails and still counts.
 
-## What this does not decide
+## What this does not decide — and the one gap that has since closed
 
-> **Amended 2026-11-16 by ADR 0110.** The first gap below is **closed** — the naming pass's failure
+> **ADR 0110 closed the first gap.** The naming pass's failure
 > lines are now always-on, in `diagnostics.log`, via a second engine channel added in
 > `archimedes-codes/fulcrum#27` and armed on the desktop at the `fulcrum-harness` 0.3.3 pin. The text
 > below is kept as it was written, because its *reasoning* is what made the gap interesting: the thing
@@ -67,4 +67,6 @@ checkout. The same is true of the app-quit path: `RunEvent::Exit` reaps Workers 
 `close_session`, so a session closed by quitting the app gets no last-chance title nudge. Both are
 recorded here as *known gaps this decision does not close*, not as accepted defects.
 
-Of the two, only the second still stands.
+Of the two gaps recorded above, only the second still stands — the first is closed by ADR 0110.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

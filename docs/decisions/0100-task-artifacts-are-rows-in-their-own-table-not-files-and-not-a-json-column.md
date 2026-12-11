@@ -59,20 +59,31 @@ to either join or lie.
   delete verb at all** (`DELETE FROM tasks` has exactly one site in the tree and it is a test).
   If a task delete is ever added, resolve ADR 0090's amendment item 1 first, and this table's
   orphans with it.
-- **The key is validated in the command layer, never in the schema** — the `require_title` split
-  restated: a shape rule is a wire rule and `storage/db.rs` has no business owning it. Slug grammar
+- **The key grammar and the byte cap are owned by storage, never in the schema.** The split the
+  decision as originally drawn placed in the command layer ("a shape rule is a wire rule") was
+  reversed by the code that shipped in this ADR's own squash commit; the ruling that stands today is
+  the storage ownership recorded in §*The two artifact rules live in storage*, below. Slug grammar
   is `[a-z0-9][a-z0-9-]{0,39}`, chosen to match the Mention token grammar `[a-z0-9-]` that
-  `taskPrompt.ts` already relies on for tag-safety. That is load-bearing and not cosmetic: an
-  artifact's key is interpolated into the `<task>` launch block, so a key carrying `<` or `"` is an
-  injection point on a card a harness tool created.
-- **`markdown` is capped at the command layer, refused and not truncated.** It crosses a JSONL pipe
+  `taskPrompt.ts` already relies on for tag-safety. Its load-bearing reason survives the move,
+  restated at its true extent: `src/lib/taskPrompt.ts` already runs every key through `escapeAttr`,
+  so an ill-formed key is **not** a live injection hole in the `<task>` launch block as it stands —
+  what the grammar protects is the **invariant** that keys are grammar-shaped, and the harm it
+  prevents is the next surface that interpolates a key without escaping inheriting a bug from a row
+  this grammar was supposed to make impossible. That is also why the rule refuses where
+  `require_title` cleans: a mangled key is a different key.
+- **`markdown` is capped at storage, with a redundant command-layer pre-flight, refused and not
+  truncated.** It crosses a JSONL pipe
   (the Worker has no `Db`; the **Supervisor** is the sole SQLite writer — ADR 0025), so an uncapped
   `TEXT` is an uncapped frame. A truncation would be the confident, well-formed lie this repo keeps
   documenting: a spec that silently ends mid-sentence reads as a complete spec.
-- **The seam is ADR 0092's, widened by two methods, so the protocol change happens ONCE.**
-  `trait TaskStore` carries seven methods and the wire gains two variants
-  (`Outbound::TaskRequest` / `Inbound::TaskResponse`) regardless of whether artifacts exist, so
-  adding `get_artifact` / `write_artifact` costs two match arms and not a second protocol change.
+- **The seam carries every verb as one generic host-tool frame pair, so a protocol change happens ONCE.**
+  The original delivery widened `trait TaskStore` by two methods with a `TaskRequest` /
+  `TaskResponse` wire pair; there is no `trait TaskStore` and no `TaskRequest` / `TaskResponse` pair
+  any more — ADR 0102's F3 deleted both from `fulcrum-harness` (published **0.8.0**). The reasoning
+  that made artifacts and the five board verbs ONE delivery is unaffected and is now stronger: they
+  cross as one generic `Outbound::HostToolCall` / `Inbound::HostToolResponse` pair carrying no tool
+  vocabulary, and adding a verb costs a spec and an executor in `agent/host_tools/` and no protocol
+  change at all.
   This is the reason artifacts and the five board verbs are one delivery and not two.
 - **ADR 0099's final Consequence is superseded in fact, if not in text.** It states "The board
   still has no model-facing tools … none of this touches `fulcrum-harness`: no crate seam, no
@@ -81,12 +92,10 @@ to either join or lie.
   and it remains true *of that change*; the board's model-facing tools are this one's to add, and
   `docs/features/task-board-known-gaps.md` §2 is the file that must be updated when they land.
 
+## The two artifact rules live in storage, and the `require_title` split argues the same way
 
-## Amendment (2026-11-16) — both artifact rules moved to storage, and the `require_title` split does not argue the other way
-
-**The body above is left as written, because it records the decision as it was made. Two of its
-Consequences bullets name the command layer as the owner of two rules, and the code that shipped in
-this ADR's own squash commit moved both rules to storage.**
+The Consequences above name the command layer as the owner of two rules; the code that shipped in
+this ADR's own squash commit moved both rules to storage, and the shipped shape is the decision.
 
 **1. The key grammar and the byte cap are owned by storage, not the command layer.**
 `Db::MAX_ARTIFACT_MARKDOWN_BYTES` and `Db::artifact_key_is_well_formed` in
@@ -147,33 +156,29 @@ is the next surface that interpolates a key without escaping inheriting a bug fr
 was supposed to make impossible. That is also why the rule refuses where `require_title` cleans: a
 mangled key is a different key.
 
-## Amendment (2026-11-25) — NOT superseded; the seam this file leans on was replaced by [ADR 0102](0102-the-tool-registry-is-the-engines-sole-dispatch-authority-and-host-tools-arrive-as-data.md)
+## The seam this file leans on was replaced by ADR 0102 — and this ADR is NOT superseded by it
 
 `superseded-by:` stays EMPTY here, and that is the finding rather than an omission. ADR 0102 /
 issue #183 changed nothing this ADR decides: a **Task artifact** is still a row in
 `task_artifacts(task_id, key, markdown, created_at, updated_at)`, the markdown still lives IN the
 database, the key is still a free-form grammar-shaped slug validated at storage, and the two artifact
-verbs still exist. What moved is the DOOR they are reached through, so three cross-references above
-are now stale and are corrected here rather than by editing them in place.
+verbs still exist. What moved is the DOOR they are reached through, and three facts this file's
+original text stated are restated here as the tree now stands:
 
-- **"The seam is ADR 0092's, widened by two methods … `trait TaskStore` carries seven methods and the
-  wire gains two variants (`Outbound::TaskRequest` / `Inbound::TaskResponse`)."** There is no
-  `trait TaskStore` and no `TaskRequest` / `TaskResponse` pair any more — ADR 0102's F3 deleted both
-  from `fulcrum-harness` (published **0.8.0**). The reasoning that made artifacts and the five board
-  verbs ONE delivery is unaffected: they still cross as one generic
-  `Outbound::HostToolCall` / `Inbound::HostToolResponse` pair, and adding a verb now costs a spec and
-  an executor in `agent/host_tools/` and no protocol change at all — which is a stronger version of
-  the same point.
-- **"D2's `impl TaskStore for Db` is the second door."** The second door is now
+- The door the artifact verbs answer through is
   `agent/host_tools/exec/board.rs`, which calls the INHERENT `Db::write_artifact` / `Db::get_artifact`
   directly. **The storage backstop this ADR mandates is therefore more load-bearing than before, not
   less**: with the trait gone, nothing at the type level stops the new door from skipping a rule, so
   `MAX_ARTIFACT_MARKDOWN_BYTES` and `artifact_key_is_well_formed` running BEFORE the lock is the only
-  thing that holds on both doors. Its pin moved with the door, to
+  thing that holds on both doors. Its pin is
   `agent/host_tools/tests/verbs.rs`'s
   `an_illegal_artifact_key_and_an_oversized_markdown_are_refused_and_write_nothing`.
-- **`tool_specs()` "returns a static `Vec` and cannot carry an enum".** Still true of the engine's
+- `tool_specs()` still "returns a static `Vec` and cannot carry an enum" — true of the engine's
   table, which is now 19 names; the seven board/artifact specs — including both artifact verbs — are
-  this repo's own `agent/host_tools/specs.rs`. The constraint this bullet was making (a key or a slug
-  is validated at the executor/storage boundary, never as a JSON-Schema enum) is unchanged, and
-  `specs.rs` still spells the key as a free-form `string` for exactly that reason.
+  this repo's own `agent/host_tools/specs.rs`. The constraint is unchanged, and `specs.rs` still
+  spells the key as a free-form `string` for exactly that reason.
+- The `require_title` split restated in the original Consequences (a shape rule is a wire rule, owned
+  by the command layer) was falsified by the same shipped commit that moved the artifact rules; §*The
+  two artifact rules live in storage* above records what replaced it.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

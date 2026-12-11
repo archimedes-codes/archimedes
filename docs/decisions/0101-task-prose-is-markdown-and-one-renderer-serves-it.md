@@ -41,8 +41,9 @@ to a space, so a body typed as two short lines in the textarea becomes one wrapp
 
 ## Consequences
 
-- **`body` is markdown on trust, with nothing enforcing it.** `title` goes through `clean_title`
-  (whitespace collapsed, capped at 80, one matching quote pair stripped); `body` is stored verbatim
+- **`body` is markdown on trust, with nothing enforcing it.** `title` goes through
+  `clean_title` (whitespace collapsed, one matching quote pair stripped; the session namer also caps
+  at 80, a **Task** card does NOT — see §A Task title is NOT capped at 80); `body` is stored verbatim
   and now carries a format rule no layer checks. Do not add validation for it — the point of a
   free-form body is that a **Session** can write anything into it — but do not describe the field as
   "a short blurb" in new prose either. It is a document that is usually short.
@@ -62,15 +63,13 @@ to a space, so a body typed as two short lines in the textarea becomes one wrapp
   becomes a link it replaces the row rather than joining it.
 
 
-## Amendment (2026-11-16) — a Task title is NOT capped at 80
+## A Task title is NOT capped at 80
 
-**The body above is left as written, because it records the decision as it was made. The first
-Consequences bullet's parenthetical is false of the task path, and a reader who trusts it will look
-for a cut that does not exist.**
+A **Task** title is not a capped title. What applies, and why.
 
-**1. `require_title` passes `max_chars: None`.** The parenthetical — "`title` goes through
-`clean_title` (whitespace collapsed, capped at 80, one matching quote pair stripped)" — describes the
-session namer, not a card. The call is `crate::text::clean_title(raw, None)` — `crate::text`, the
+**1. `require_title` passes `max_chars: None`.** Any account of `title` as going through
+`clean_title` "capped at 80" describes the session namer, not a card. The call is
+`crate::text::clean_title(raw, None)` — `crate::text`, the
 crate-root leaf module the cleaner was hoisted to so `storage/db.rs` could name it without the
 forbidden `storage → agent` edge — so a **Task** title keeps the shared cleaning chain (whitespace
 runs collapse, one matching quote layer strips) and loses the cut. The 80-character bound is
@@ -97,8 +96,10 @@ long title end to end through storage and pins that lifting the cut did not quie
 that are still shared. `a_long_task_title_is_kept_whole_and_never_cut_at_the_session_namer_cap` keeps
 the name and narrows to the refusal half, which is all the command layer can still observe.
 
-**2. The bullet is only false of tasks.** The **session** path still passes
+**2. The uncapped rule is only about tasks.** The **session** path still passes
 `Some(TITLE_MAX_CHARS)` and its titles are still capped at 80, so the parenthetical remains true
 there. The cap lives at the call site precisely so that lifting it for tasks could never lift it for
 session titles; nothing else in this ADR moves, and `body` is still markdown on trust with nothing
 enforcing it.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

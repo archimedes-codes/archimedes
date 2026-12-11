@@ -284,25 +284,29 @@ through an edge a person dragging the same card would be refused. It also refuse
 `finishLink` handles both, because the guard trip is a **return**, not a throw: a `try`/`catch` alone
 would call a refusal a success.
 
-## 7. The canvas is **read-only**, the **Stage editor** dialog is the sole owner of the Stage fields, and the two next-step functions stay **two**
+## 7. The canvas is an **editor**, `NodeSettingsPanel` is the sole owner of the Stage fields, and the two next-step functions stay **two**
 
-> **Superseded PARTIALLY by ADR 0120 (2026-11-25) — read that before acting on this section.** Two of
-> this section's three clauses no longer describe the tree, and one stands untouched. **Falls:** that the
-> canvas is read-only, and that the **Stage editor** dialog is the sole owner of the per-column fields —
+> **Scope note, preserved verbatim in substance: ADR 0120 (2026-11-25) superseded THIS section PARTIALLY —
+> its §7 is the authoritative statement of the replacement, and this section states the current ruling.**
+> Two of the three clauses this section originally carried no longer describe the tree. **Fell:** that
+> the canvas is read-only, and that the **Stage editor** dialog is the sole owner of the per-column fields —
 > the canvas is now an **editor** (drag-to-connect, drag-to-position, **Tidy up**), the dialog is
-> **deleted**, and `NodeSettingsPanel` is the sole owner. The premise that made this ruling right is what
-> died: a read-only surface is defensible *while a dialog owns the fields*, and once the dialog goes the
-> panel is not a second owner, it is the only one. `stages.position_x` / `position_y` also landed, so the
-> "no column to live in" half of the position argument below is simply false now. **Stands, unchanged and
+> **deleted**, and `NodeSettingsPanel` is the sole owner (ADR 0120 §3–§5). The premise that made the
+> original ruling right is what died: a read-only surface is defensible *while a dialog owns the fields*, and
+> once the dialog goes the panel is not a second owner, it is the only one. `stages.position_x` /
+> `position_y` also landed, so the
+> "no column to live in" half of the position argument is simply false. **Stands, unchanged and
 > not to be re-opened:** the whole next-step half — `nextStepSlugs` and `nextStepOf` stay **two**
-> functions and their disagreement stays **preserved, not unified** — and the *principle* this section
-> argues, **one owner per fact**, which is what deleting the dialog honours rather than abandons. The
+> functions and their disagreement stays **preserved, not unified** — and the *principle* the section
+> argues, **one owner per fact**, which is what deleting the dialog honours rather than abandons. **Only
+> §7 of this ADR falls**; §1–§6 and §8+ bind as written, which is why this file's front-matter
+> `superseded-by:` line stays exactly as it was written — it is an overclaim, and ADR 0120 §7 records
+> that the scope is governed by this note and the replacement in ADR 0120, not by that line. The
 > field-by-field arithmetic below is kept deliberately: it is the measured evidence that the reasoning was
-> sound when its premises were true, which is the durable lesson here. Scope is governed by that note in
-> ADR 0120 §7, not by the front-matter line alone.
+> sound when its premises were true, which is the durable lesson here.
 
 The plan specified a side panel editing label / Skill / extra prompt / Auto / destinations / order —
-**six fields, and the sentence this section used to carry ("all eight already existed in `StageEditor`")
+**six fields, and the sentence this section originally carried ("all eight already existed in `StageEditor`")
 was wrong twice over: the plan's list holds six, not eight, and two of the six did not exist before this
 branch.** The honest arithmetic, field by field: of the six the plan named, **four already existed** —
 label, Skill, destinations and order — and **`auto` and the extra prompt are this branch's own two
@@ -323,12 +327,15 @@ dialog's **footer** holds `stages/AddStageField`, `stages/StrictWorkflowToggle` 
 **The ruling is unaffected by the arithmetic** — one owner per field is the whole reason, and it holds
 at six fields exactly as it would at eight.
 
-One owner per fact won: `WorkflowsCanvas` mounts that same dialog from its
-own flag on a node click and adds no form, and `nodesConnectable={false}` (with `deleteKeyCode={null}`
-and `edgesFocusable={false}`) makes the read-only decision mechanical rather than a convention. A second
-editor would be a second owner of every one of those fields, and a drag-to-connect would be a third
+One owner per fact is the reason the fields have exactly one owner — and, per the scope note at the
+top of this section, the owner is now `NodeSettingsPanel`, not the deleted dialog:
+`WorkflowsCanvas` mounted the same dialog from its
+own flag on a node click and added no form, and `nodesConnectable={false}` (with `deleteKeyCode={null}`
+and `edgesFocusable={false}`) made that read-only decision mechanical rather than a convention. A second
+editor would have been a second owner of every one of those fields, and a drag-to-connect a third
 write path for edges the destination editor already owns — plus a keyboard route for a drag, which this
-repo does not have. What the canvas owns instead is what a kanban structurally cannot show: which columns are
+repo did not have; all three premises are what ADR 0120 §1 records as the reversal. What the canvas
+owns instead is what a kanban structurally cannot show: which columns are
 automatic, where the edges actually go, and **where a chain dead-ends** — on a board, a column with no
 destination looks exactly like a column with one.
 
@@ -423,7 +430,9 @@ was**, and `pnpm-lock.yaml` carries no n8n package. The only place the tree name
 - **A canvas side panel editing the Stage fields the plan listed** (the plan) — rejected: every field
   in that list would then have two owners, and `StageEditor` already owned four of the six before this
   branch added the other two (§7 has the measured count, the two additions, and the arithmetic the
-  sentence this bullet replaces got wrong).
+  sentence this bullet replaced got wrong). ADR 0120 later deleted the dialog and gave the fields to
+  `NodeSettingsPanel` — still one owner per fact, the principle this rejection argues for (§7's scope
+  note).
 - **One next-step function, picking the modal's verdict or the pill's** — rejected: either choice
   deletes a working affordance or adds a control whose click does nothing, and the disagreement is the
   two surfaces' own.
@@ -521,16 +530,17 @@ was**, and `pnpm-lock.yaml` carries no n8n package. The only place the tree name
   the tree. It repairs a run's *state*; §9c is about a row's *existence*.
 - **The fallbacks are a shipped default, not an unlimited sentinel, and they are not a measurement.**
   20 steps and $10.00 are argued in `db/auto_guards.rs` (the doc comment on each constant, which
-  names the shipped board's five columns) from `DEFAULT_STAGES` — which lives in `db/stages.rs` —
+  names the shipped board's columns) from `DEFAULT_STAGES` — which lives in `db/stages.rs` —
   and from what a legitimate multi-hop chain costs.
-  **Amended by ADR 0124, 2026-12-01: the shipped board has SIX columns now,** the sixth being the
-  seeded **Archive stage**. The bound's argument is UNAFFECTED, for a reason a re-reader should not
+  The bound's argument is UNAFFECTED, for a reason a re-reader should not
   have to rediscover: the Archive is never `auto`, is not a working column, and a chain that arrives
   there ENDS — Rust answers `starts_nothing` and `chainEndsHere` is already true — so it adds no hop
   and no spend to the worst legitimate chain the constant was sized against. 20 steps sized against a
-  five-hop working board is still 20 against a five-hop working board plus one terminal column. The
-  comment's phrase is what ages, not the number. Both figures remain **not** derived from
+  five-hop working board is still 20 against a five-hop working board plus one terminal column. What
+  ages is the shipped board's roster, not the number. Both figures remain **not** derived from
   observed traffic on this deployment. ADR 0116 is the cautionary precedent for a bound sized from the
   wrong distribution and justified by an upstream band nobody verified — do not re-justify these two
   numbers that way, and if they are ever re-sized, size them from `workflow_runs` rows, which is the
   table this branch added so that a chain is finally countable.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
