@@ -491,6 +491,22 @@ pub fn run() {
         })
         .build();
     let app = tauri::Builder::default()
+        // Single-instance FIRST, and the order is load-bearing rather than
+        // stylistic. A plugin's `setup` hook runs during `Builder::build`, before
+        // the event loop AND before this app's own `.setup()` closure — so a
+        // plugin placed after dialog/opener/window-state/notification/updater
+        // would exit-on-second-instance AFTER all of those had already run. The
+        // callback is the "a human opened it" signal; the plugin hands it the
+        // second instance's argv and cwd, and the second instance never reaches
+        // `Builder::run`.
+        //
+        // ⚠ `args` is an OWNED `Vec<String>` (the bound is
+        // `FnMut(&AppHandle<R>, Vec<String>, String)`), so the slice is spelled
+        // `&args[..]`. The closure captures nothing, which is what satisfies the
+        // bound's `+ Send + Sync + 'static`.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            commands::autostart_launch::reveal_on_second_launch(app, &args[..]);
+        }))
         .plugin(navigation_guard)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -524,6 +540,20 @@ pub fn run() {
         // with the same `cfg` — `generate_handler!` takes no per-entry `cfg`, so it
         // would be a second handler list, not an attribute.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Launch at login (card #106). BUILDER, not `init()`, because the argv
+        // marker is baked at build time: `.arg(..)` feeds `Builder::arg` →
+        // `setup` → `set_args`, and NOTHING is written to the OS until `enable()`
+        // runs — which is what makes the default-OFF constraint cheap.
+        // `MacosLauncher` has exactly two variants (`LaunchAgent` `#[default]`,
+        // `AppleScript`) and neither is `SMAppService`, so macOS gets a
+        // `~/Library/LaunchAgents` plist with no app identity — the entry carries
+        // no app identity and never appears under "Open at Login". Recorded in
+        // `docs/features/autostart-into-tray-known-gaps.md`.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(crate::commands::autostart_launch::LAUNCH_MARKER)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::sessions::start_session,
@@ -845,6 +875,20 @@ pub fn run() {
                     "tray: not installed ({reason}) — the app is unaffected"
                 ));
             }
+
+            // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was
+            // baked into the OS entry with at build time, and hides ONLY on the
+            // four-way conjunction in `should_hide_at_login` — every failure shows
+            // the window, because a feature that cannot be trusted to show is worse
+            // than one that does nothing. AFTER the tray block above on purpose: the
+            // hide reads the tray's cached install answer, and a hide decided before
+            // `install` ran would be reading a `None`.
+            //
+            // ⚠ `app.handle()`, NOT `app`: the `.setup()` closure binds
+            // `&mut App<R>`, and `App<R>` / `AppHandle<R>` have no `Deref` between
+            // them. `commands::tray::install(app)` on the line above looks identical
+            // and works only because ITS parameter is `&App`.
+            commands::autostart_launch::apply_login_launch(app.handle());
 
             Ok(())
         })

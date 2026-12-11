@@ -590,7 +590,7 @@ pub(crate) fn tray_declined() -> InstallOutcome {
 }
 
 /// What [`install`] decided about this process's tray icon, if it ran at all.
-fn tray_install_outcome() -> Option<InstallOutcome> {
+pub(crate) fn tray_install_outcome() -> Option<InstallOutcome> {
     INSTALL_OUTCOME.with(|cell| cell.borrow().clone())
 }
 

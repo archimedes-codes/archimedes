@@ -1,5 +1,11 @@
+// The launch-at-login decisions (card #106): the argv marker, the pure
+// hide/reveal predicates and the three `AppHandle`-taking functions that act on
+// their answers. Alphabetical, below `attention`: the two names share `a`, and
+// index 1 decides — `u` (0x75) is above `t` (0x74), so `autostart_launch` sorts
+// AFTER `attention`. Same reasoning the `chat`/`clipboard` comment below applies.
 pub mod agents;
 pub mod attention;
+pub mod autostart_launch;
 // The Chat Client Mode's three session commands (ADR 0135). Alphabetical: `chat`
 // sorts before `clipboard` (`h` < `l`).
 pub mod chat;

@@ -240,6 +240,23 @@ fulcrum-harness = "0.12.6"
 # hard dep of `tray-icon`, not an optional one — so this is one lockfile line and
 # nothing else.
 tauri = { version = "2", features = ["tray-icon"] }
+# Launch at login, and the single-instance lock behind "a human opened it" (card #106).
+#
+# PINNED EXACTLY, and honestly: that is STRICTER than this manifest's prevailing form, not the
+# repo's own rule. Four plugins above already carry a bare caret (`-dialog`, `-opener`,
+# `-window-state`, `-notification`), so `tauri-plugin-updater = "2.14.0"` is the outlier here —
+# the exact pin is still the right choice for the one reason that matters: `@tauri-apps/cli` is
+# pinned to the exact `tauri` version in `Cargo.lock` (2.12.2), so a resolution that floats
+# `tauri` off 2.12.2 skews the CLI against the bundled engine. UNVERIFIED: nothing enforces that
+# agreement — it lives in AGENTS.md prose and in a manifest comment alone — and an unpoliced
+# caret is precisely the thing not worth adding a fifth of.
+#
+# `tauri-plugin-single-instance`'s `semver` and `deep-link` features are deliberately NOT
+# enabled: `deep-link` would pull `tauri-plugin-deep-link` (a new dependency tree and a
+# capability surface this app does not have), and `semver` is a versioned-socket ABI nobody
+# needs here. Both crates declare `tauri = "2.12"`, so neither can move the pin above.
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-window-state = "2"
