@@ -129,7 +129,8 @@ mechanism produced THIS row, and it is not that one.
 
 **Accepted, not fixed.** Repairing it needs a hand-move or `--update`, and `--update` rewrites
 **both** ledgers — measured on an isolated copy at `69d922ea`: the production book loses two rows
-(`agent/provider_auth/refresh.rs`, `App.tsx`) and shifts five figures, while the test book
+(`agent/provider_auth/refresh.rs`, `App.tsx`) and re-measures **three figures** — `config.rs`
+**1301→1281**, `MessageList.tsx` **771→756**, `tray.rs` **909→905** — while the test book
 re-measures **five named figures** and `skills.test.ts` and `provider_oauth_flow.rs` move position —
 and that run's own summary counted the movement as a **sixth** test figure even though its per-row
 list substantiates only the five, the discrepancy being recorded rather than papered over. Both
