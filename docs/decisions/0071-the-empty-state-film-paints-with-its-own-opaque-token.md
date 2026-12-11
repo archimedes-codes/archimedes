@@ -6,7 +6,7 @@ superseded-by:
 
 # The empty-state film paints with its own opaque token, because the muted text tokens carry alpha
 
-The **Transcript**'s **empty-state film** draws tens of thousands of glyphs per frame whose *brightness is the data* — luminance picks both the glyph and its intensity. The obvious colour is `--color-foreground-subtlest`, which is what the caption it replaced used. We decided against it: that token resolves to `oklab(0.278 -0.0067 -0.0288 / 0.4)` (measured), and a glyph that is already dimmed by its own luminance band and then again by a 40% alpha lands near invisible over `--color-chat`. The film gets its **own** token, deliberately **opaque**, so the bands are the only dimming mechanism. Following ADR 0062, it is palette-owned: the four non-Dracula layers alias to an existing reading so the default palette renders byte-identically, and `.theme-dracula-dark` gets its own hex.
+The **Transcript**'s **empty-state film** draws tens of thousands of glyphs per frame whose *brightness is the data* — luminance picks both the glyph and its intensity. The obvious colour is `--color-foreground-subtlest`, which is what the caption it replaced used. We decided against it: that token resolves to `oklab(0.278 -0.0067 -0.0288 / 0.4)` (measured), and a glyph that is already dimmed by its own luminance band and then again by a 40% alpha lands near invisible over `--color-chat`. The film gets its **own** token, deliberately **opaque**, so the bands are the only dimming mechanism. Following ADR 0062, it is palette-owned: `.theme-dracula-dark` gets its own hex, and the Default palette's two readings alias to an existing reading so a fresh install renders byte-identically. **"The four non-Dracula layers alias" was true on the day it was written and is now INVERTED rather than merely outnumbered** — of the 13 Palette readings the registry offers, **11 state their own hex** and only the Default palette's two readings alias. See *The generalisation in this decision did not survive*.
 
 ## The two-mechanisms trap
 
@@ -24,9 +24,9 @@ The **Transcript**'s **empty-state film** draws tens of thousands of glyphs per 
 - The token joins the `themeTokens.test.ts` per-layer table so a palette that omits it fails by name instead of silently inheriting grey — the `--color-row-icon` / `--color-row-verb` gate, in the same shape.
 - The film composites onto the pane rather than over a filled rectangle: dark cells emit **no** draw call and the 2D canvas keeps its alpha channel, so `--color-chat` shows through. That is why the film needs no letterbox bars and no scrim, and why the demo's `alpha: false` context and its full-canvas black `fillRect` are both deleted in the port.
 
-## Amendment (2026-11-12, the more-palettes plan): "the four non-Dracula layers" is now twelve, and the alias is no longer the rule
+## The generalisation in this decision did not survive
 
-The text above says the token aliases in "the four non-Dracula layers" and that Dracula alone carries its own hex. That was true on the day it was written and is now **inverted rather than merely outnumbered**: of the 13 Palette readings the registry offers, **11 state their own hex** and only the Default palette's two readings alias. Measured, per block:
+Measured, per block, of the 13 Palette readings the registry offers **11 state their own hex** and only the Default palette's two readings alias:
 
 | Reading | `--color-film-glyph` |
 |---|---|
@@ -45,4 +45,4 @@ Two consequences worth carrying forward:
 
 - **"Byte-identically" now scopes to the Default palette alone**, which is still the property that matters for a fresh install. It is not a property of "the other palettes" as a class, and a future Palette must not read this ADR as licence to alias.
 - **The per-layer table is registry-derived**, so the count above is a measurement rather than a list someone maintains. `themeTokens.test.ts` builds `ALL_LAYERS` from `themeClassNames()`; the version of this file that said "four" was describing an array of five hand-written names, which is the same defect the more-palettes plan closed — a shared table that silently excludes the newest thing.
-
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.
