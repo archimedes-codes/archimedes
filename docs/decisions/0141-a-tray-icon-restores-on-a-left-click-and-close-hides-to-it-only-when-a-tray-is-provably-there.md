@@ -1,0 +1,584 @@
+---
+status: accepted
+date: 2026-12-11
+superseded-by:
+---
+
+# A tray icon whose left click restores on all three platforms, a Close-to-tray switch that is default-OFF and fail-closed, and a Linux presence table read from source rather than from a session
+
+There was no tray in this app, in any form. There is now one: `commands::tray::install(app)` is its
+**only** construction site, called from `lib.rs`'s `.setup()` — never before `Builder::run`, because
+`tray-icon`'s docs require the event loop to be running and tauri#11462 reports an icon created
+asynchronously that "does not react to mouse at all". A **left click restores the main window** on
+macOS, Windows and Linux; the menu opens on **right**-click on macOS and Windows and is unreachable
+by click on Linux; Close quits **unless** the user has turned on a new `Settings → General` switch
+**and** a tray is provably present, in which case Close hides.
+
+Four things this ADR records, each for a reason a reader would otherwise have to re-derive: the
+**interaction model and why the left click is worth its platform forks** (§*The interaction model*);
+the **default-OFF and fail-closed Close gate**, including a documented **deviation from Microsoft's
+own Notification Area guidance** and an answer to the strongest argument against the feature
+(§*Close-to-tray*); **what it does to three existing decisions** — ADR 0021's no-invisible-app
+guarantee becomes first-run-only, ADR 0038's exemption is silent about a hidden window, and ADR 0056's
+"no tray" premise is now false (§*Interactions*); and the **gaps, stated rather than discovered**
+(§*Known gaps*), which include the two that look like bugs and are not.
+
+Every platform claim below is **source-read against the pinned crates**, not observed at runtime:
+this repo's checks contain no macOS host and no tray daemon. §*Verification* says what is measured,
+what is inferred, and what nobody has driven.
+
+## The interaction model, and why the left click is worth its platform forks
+
+**The decision: left-click restores, on all three platforms.** The owner asked for click-to-restore
+and it is measured as cheap now — a direct `tray-icon` edge with `features = ["ksni"]` buys a click
+event on Linux, which the AppIndicator backend cannot. The alternatives considered were menu-only
+(rejected: it makes every restore a two-step and it is what Seelen-UI's removal argument describes —
+see §*Close-to-tray*) and the libappindicator route (rejected upstream: the FFI table that
+`tray-icon`'s GTK backend loads contains **no `activate` symbol**, `grep -c activate` over the safe
+crate returns 0, so there is nothing for a left click to land on, and
+`libayatana-appindicator` — the library that later added it — is marked OBSOLETE in favour of
+`libayatana-appindicator-glib`). The honest framing is "not reachable through **libappindicator**,
+and that route is deprecated upstream", never "Linux can't do it": the SNI spec has had `Activate`
+since the protocol's first published revision and KDE Plasma and Waybar send it.
+
+**The menu's click model is `.show_menu_on_left_click(false)`, and the flag is load-bearing on both
+platforms that read it.** This is the fact most likely to be written down wrong, because the
+*default* (`true`) is not what the build does — "menu on every click" describes `tray-icon`, not this
+app. Measured at `tray-icon-0.25.1`, the two platforms differ in **kind**, not degree:
+
+| | With the flag at its `true` default | Why |
+|---|---|---|
+| **macOS** | the left click **does nothing at all** — no restore, no menu | `on_tray_click` runs the nested `ns_button.performClick` on the `menu_on_left_click` branch and **never calls `TrayIconEvent::send` on that path** (`platform_impl/macos/mod.rs`). The click is **consumed**. |
+| **Windows** | the window is restored **and a menu pops over it** | `TrayIconEvent::send(event)` **precedes** the `menu_on_left_click` branch (`platform_impl/windows/mod.rs`), so the event is delivered first and the menu is then shown. |
+
+So the same one-line flag fixes two different defects, and neither defect is "the menu is doubled".
+`.show_menu_on_left_click(false)` is therefore **not** cosmetic: on macOS it is the difference between
+a dead icon and a working one, and on Windows between a menu and a menu-over-a-window.
+
+**It is a compiled-out no-op on Linux**, and that is worth stating so nobody deletes it: the setter is
+gated on `any(target_os = "macos", target_os = "windows")` and discards its argument elsewhere
+(`tray-icon-0.25.1/src/lib.rs`, `set_show_menu_on_left_click` — documented "**Linux:** Unsupported").
+On Linux ksni's click path is separate from its menu anyway, so there is nothing to suppress. **Do not
+"clean it up" as dead code and do not rely on it there.**
+
+**With the flag off, the menu opens on right-click on macOS and Windows.** `menu_on_right_click` is
+left at its default, and that default is `true` — `TrayIconAttributes::default()` in
+`tray-icon-0.25.1/src/lib.rs` sets `menu_on_left_click: true` and `menu_on_right_click: true`, and
+this builder overrides only the left one. (That it is honoured is a property of the two platforms, not
+a pin in this app: nothing in `tray.rs` calls `with_menu_on_right_click` or
+`set_show_menu_on_right_click`, and the module's source-text pin checks the left flag, the template
+flag and the plain-item Quit only.)
+
+**The result, per platform:** left-click restores on all three; the menu is right-click on macOS and
+Windows; **on Linux the menu is unreachable by mouse click** — it is openable through the desktop
+environment's own affordance (a keyboard-invoked item activation on GTK panels) and through nothing
+else. That is a real limitation of the shipped shape, it is a consequence of `ksni` delivering click
+and menu on separate paths, and it is recorded rather than smoothed over.
+
+Two traps in the same code, both of which a next reader should not have to rediscover:
+
+- **The Windows left-click `Up` filter is not optional.** A left click fires **both** `Down` and `Up`,
+  and acting on `Down` flickers the window (tauri#8869). `is_restore_click` therefore matches
+  `Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }` and nothing else —
+  right and middle buttons, `Enter`/`Move`/`Leave` and Windows' `DoubleClick` are all ignored, because
+  the left-click-up *is* the whole interaction this tray has.
+- **Quit is a plain `MenuItem::with_id`, never a `PredefinedMenuItem`.** ksni renders predefined items
+  **permanently disabled**, so a predefined Quit is dead grey text on Linux. Re-anchored by content
+  rather than by the line reference a plan carried: the fact lives at
+  **`ksni-0.3.8/src/service.rs`**, in the comment that reads *"both major SNI watcher implementations
+  hardcode `IsStatusNotifierHostRegistered = true` and never meaningfully call
+  `RegisterStatusNotifierHost`, so `WontShow` cannot occur in practice"* — and the `enabled: false`
+  the plan meant is ksni's own `StandardItem` in `ksni-0.3.8/src/menu/mod.rs`. The plan cited
+  `ksni/menu.rs:76-84`; that file does not exist at this pin. **The fact held; the citation did not.**
+  A pin that makes the `///`-style line reference rot is exactly what ADR 0125 warns about, so the
+  module's comment names the file and quotes the sentence instead of the line number.
+
+**The menu exists at all because Linux needs it, not because the interaction is menu-shaped.**
+`tauri-2.12.2/src/tray/mod.rs` documents "Sometimes the icon won't be visible unless a menu is set"
+on the builder, so the two items — a Show/Hide whose label is swapped at runtime, and Quit — are the
+price of an icon that appears on Linux.
+
+## The tray asset: a corrected `magick` command, and a decode that nearly shipped a white square
+
+The icon is a **white glyph on transparency**, 36×36, generated from the bundle master
+`src-tauri/icons/icon.png`. **The command a plan carried for this was defective and is not repeated
+here**: it produced `colors=1 unique=1 alpha_mean=1` — a **solid opaque square with no glyph** —
+because the master is a white-on-dark badge and `-negate` plus `-channel A -evaluate set 100%` fight
+each other. A tray icon reads **alpha**, so forcing every pixel's alpha to 100 % destroys the only
+channel that carries the mark. What shipped, and what the source comment records:
+
+```text
+magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
+       -bordercolor none -border 6 -resize 36x36 \
+       -channel RGB -fill white -colorize 100 PNG32:src-tauri/icons/tray-icon.png
+```
+
+Measured at this HEAD, `magick identify` on `src-tauri/icons/tray-icon.png` → **`36x36`,
+`colors=143`, `alpha_mean=0.119284`, `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`**. Two
+coverage numbers answer different questions and only one is ~12 %: the **mean alpha** over the canvas
+is `0.119284` (what `magick` reports, and what a tray that scales the mask reads) while the fraction
+of pixels with **any** alpha is `0.221` — the edge is anti-aliased, and a partly-inked pixel still
+counts. `tray.rs`'s
+`the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency` pins both through the decode path
+the builder actually uses.
+
+The asset is **not** `bundle.icon` and is deliberately not derived from `32x32.png`: that resolution
+is a full-bleed zero-padded badge (measured `Colors: 164`, `Alpha: mean 200.5`) illegible at the
+**18 px** height macOS forces (`tray-icon-0.25.1/src/platform_impl/macos/mod.rs`, `icon_height`), and
+registering it in `bundle.icon` would emit a spurious hicolor grid entry on Linux and turn this into a
+bundle-surface change.
+
+**`.icon_as_template(true)` is set, and a research report's claim that it is unreachable from Rust is
+wrong at this pin.** The chain is
+`TrayIconBuilder::icon_as_template` (`tauri-2.12.2/src/tray/mod.rs`) →
+`tray_icon::TrayIconBuilder::with_icon_as_template` → `attrs.icon_is_template`
+(`tray-icon-0.25.1/src/platform_impl/macos/mod.rs`, default `false`) → `nsimage.setTemplate(..)`.
+macOS inverts the alpha mask against the menu bar's light/dark mode; **Linux and Windows ignore the
+flag**, which is why the call stays un-gated rather than becoming a `cfg`'d builder. A plan that forked
+on this (fixed black glyph vs. regenerate as an alpha-only mask) was facing a **false fork**: a fixed
+black glyph is illegible on a dark macOS menu bar, and the "regenerate" branch is a no-op because the
+corrected command above already produces exactly that shape. **One answer shipped.**
+
+⚠ **The narrow true statement, which is what any later badge work must be written against:**
+`TrayIcon::set_icon` **at runtime** hardcodes `icon_is_template = false`
+(`platform_impl/macos/mod.rs`, `set_icon` →
+`set_icon_for_ns_status_item_button(.., false, ..)`, re-read at this HEAD), so any *later* `set_icon`
+call **silently destroys macOS template rendering**. A badge must go through
+`set_icon_with_as_template`. The builder is not the trap; the runtime setter is.
+
+## The Linux probe: name presence, because the protocol's own answer is a lie
+
+A tray is built on Linux **only if something owns `org.kde.StatusNotifierWatcher` on the SESSION
+bus** — `NameHasOwner` through `zbus`, read at install time, inside a
+`#[cfg(target_os = "linux")]` pair (the constant is gated too: ungated it is `dead_code` on
+Windows, and `zbus` is a Linux-target dependency so an ungated *call* is `E0433` elsewhere).
+
+**`IsStatusNotifierHostRegistered` is never called, and that is the reason the probe exists.** KDE
+Plasma and GNOME's AppIndicator extension both hardcode it `true` — the comment quoted above, at
+`ksni-0.3.8/src/service.rs`, says so and links both implementations. It answers "yes" on exactly the
+desktops where it is wrong. Name presence is the honest question, and it is the same question ksni
+itself asks of `NameOwnerChanged`.
+
+**The decision is fail-closed in all four input shapes**, and the platform enters as *data* rather
+than as a `cfg`'d `match` — the shape `commands::key_focus::key_focus_grab_needed(cfg!(windows), ..)`
+already uses, for the same `E0433` reason:
+
+| `cfg_linux` | probe | answer | why |
+|---|---|---|---|
+| `false` | anything | no tray | no D-Bus session bus to ask |
+| `true` | `Some(Ok(()))` | tray | a watcher owns its bus name |
+| `true` | `Some(Err(_))` | **no tray** | **fail closed**: an unknown host is no host |
+| `true` | `None` | no tray | no probe ran (the non-Linux sibling) |
+
+The cost of guessing wrong is asymmetric and that is why the direction is chosen rather than
+inherited: a tray that should not have been built is a broken icon, while a tray that should have
+been built is a missing feature the user can work around by opening the window. Both shipped
+directions exist in the wild (Atomic-Chat probes at close time and exits on any failure; cinny uses
+`unwrap_or(false)`; jellyfin-mpv-shim fails **open** on a read error), so this is a judgement and is
+recorded as one.
+
+**The probe is re-read at CLOSE time and never cached at boot**, because a watcher can appear *after*
+launch — Chromium #580998950 ("apps started at login have no tray icon") and tray-icon #372 are both
+that bug, and #372 was fixed for ksni. Caching the install-time answer would reintroduce it.
+
+### Linux presence, per desktop — **source-read, not runtime-observed**
+
+⚠ **No Linux desktop session was driven during this work.** This table is read from
+`tray-icon-0.25.1`, `ksni-0.3.8`, `libappindicator-sys-0.9.0` and the SNI/watcher sources, plus the
+shipped-app reports recorded in `docs/research/tray-presence-feasibility.md`. It is documentation of
+what the code does on each desktop, not a transcript of what was seen. A reader who drives one of
+these and finds a difference should correct this table, not the code.
+
+| Desktop | What happens | Why |
+|---|---|---|
+| **Stock GNOME** (Wayland or X11; Fedora, Debian) | **Nothing. No icon, no error, no log line.** | No SNI host exists — GNOME dropped the legacy tray in 3.26 — so the probe says "absent" and `install` declines **before** building. `tray-icon`'s error enum has four variants (`OsError`, `PngEncodingError`, `NotMainThread`, `Ksni`) and **none of them can express "no host"**, so there is nothing to surface even if we wanted to. |
+| **Ubuntu GNOME** | Nothing **until `gnome-shell-extension-appindicator` is installed AND the user logs out and back in.** Wayland does not honour Alt+F2 `r`. | The extension supplies the watcher; `libayatana-appindicator3-1` ships on Ubuntu by default, so the *library* is not the blocker there — the host is. |
+| **KDE Plasma** | Icon appears. | Plasma runs an SNI watcher. One caveat: Plasma 6/Wayland has an open registration bug (tray-icon#336, reported against 0.21.3 — **unverified at 0.25.1**). |
+| **XFCE** | Icon appears. | `xfce4-panel`'s systray plugin is an SNI host; a known parsing regression exists in 4.20+. |
+| **i3bar / dwm / wlroots / bare Xvfb** | **Silently invisible.** | XEmbed-only panels, or no host at all. |
+
+**"Silently invisible" is a normal state, not a failure**, and `install` is written that way: an
+`Err` is "no tray", logged and swallowed by `lib.rs`, never fatal — a desktop with no watcher owns no
+tray icon and the app must still run and still be reachable by its window. The construction is also
+wrapped in `catch_unwind`, because `libappindicator-sys` resolves its `.so` through `libloading` at
+**runtime** (it ships no `build.rs`) and panics inside a `Lazy` initialiser when neither ayatana nor
+the legacy library is present — **exit 101, not a graceful degradation**. Selecting `ksni` on Linux
+means that branch does not fire, but the wrap stays: tauri's OWN `tray-icon` edge still enables
+`libappindicator`, so the crate is LINKED either way.
+
+⚠ **Every `tray:` log line is opt-in, so "no log line" is only literally true with the debug log
+off.** `debuglog::log` is a no-op unless `ARCHIMEDES_DEBUG=1` (`debuglog::init_from_env`, called from
+`lib.rs`; `=1` enables, anything else disables), and the log lands in the platform data dir joined
+with `archimedes`. So on a stock GNOME desktop the default install produces **nothing at all** — no
+icon, no error, no line — while a supporter who sets `ARCHIMEDES_DEBUG=1` gets exactly one line:
+*"tray: no StatusNotifier host owns its bus name on the session bus — no tray icon (the app is
+unaffected)"*. **That is the diagnostic for this whole feature**: if the icon is missing, that line
+is either absent (the probe never ran, so the tray was never attempted) or present (the desktop has no
+host and nothing is broken).
+
+## Close-to-tray: default-OFF, fail-closed, and a documented deviation
+
+**Hide is reachable by exactly ONE pair of inputs.** `commands::tray::close_action` is pure — no
+`App`, no window, no bus, no settings file — so the whole contract is unit-tested:
+
+| `close_to_tray` setting | tray | action | why |
+|---|---|---|---|
+| `false` | anything | **Quit** | the DEFAULT: today's behaviour, unchanged |
+| `true` | `Absent` | **Quit** | hiding would strand the user with no way back |
+| `true` | `Failed(reason)` | **Quit** | **FAIL CLOSED** — "the probe refused" is not "there is a tray" |
+| `true` | `Present` | **Hide** | the one pair that hides |
+
+The shape is deliberate: the other three pairs are what the app does today, so **a bug in any of them
+ships the status quo rather than a broken app**. The cost of guessing wrong toward `Hide` is a user
+with no window and no tray icon; the cost of guessing wrong toward `Quit` is a window that closed.
+`ProbeOutcome` is a three-way enum rather than a `bool` precisely so the fail-closed arm stays
+distinguishable from "there is none" and stays testable; `ProbeOutcome::from_install` folds, and folds
+conservatively — `None` (install never ran) is `Failed`, not `Absent`, because "we never asked" must
+not masquerade as "we know there is none".
+
+**The setting ships OFF**, as `closeToTray: false` / `pub close_to_tray: bool` with
+`#[serde(default)]`, LAST in both the Rust `Settings` struct and the TS `AppSettings` interface (key
+order is contractual between those two files), with a Switch in **Settings → General's main card** —
+the setting is cross-platform, so it is not in the Linux-only card. A serde `default` is consulted
+**only for a MISSING key**, so it can never override a stored `true`: the default governs exactly one
+population, people who never touched the switch. The pin
+`close_to_tray_ships_off_so_a_pre_feature_file_keeps_quitting_on_close` carries all three claims —
+`Settings::default()` is false, a `settings.json` without the key reads as false, and a stored `true`
+survives a round trip and beats the default.
+
+**The read is fresh at every close, and its failure mode is the default.** `close_to_tray_setting`
+calls `crate::config::load_settings(&config_dir).close_to_tray` through the managed
+`Arc<SessionManager>`'s config dir — the same path `commands::settings::get_settings` takes, so the
+switch and the read cannot disagree about which file is authoritative. There is no boot cache: a
+person who just flipped the switch expects the **next** close to obey it. And `load_settings` never
+returns `Result` — a missing file is written with `Settings::default()` and a malformed one degrades
+to defaults rather than failing the load — so **an unreadable settings file can never switch the
+behaviour ON**. That is the same fail-closed direction as the probe, arriving from the other side.
+
+**Two mechanics that are load-bearing and easy to get backwards:**
+
+- **`prevent_close()` must precede `hide()`.** `on_close_requested`
+  (`tauri-runtime-wry-2.12.1/src/lib.rs`) signals the `CloseRequestApi` channel and then, **unless it
+  received `true`**, drops the window out of the store — so a hide issued after the close is allowed
+  through races a window that is already leaving. The channel carries a **single `bool` with no way to
+  distinguish two refusals**, so a second `prevent_close` would be silent rather than loud.
+- **There is no competing auto-prevent.** tauri refuses a close only when the JS side registered a
+  `tauri://window-close-requested` listener (`tauri-2.12.2/src/manager/window.rs`,
+  `has_js_listener(WINDOW_CLOSE_REQUESTED_EVENT)`), and neither `src-tauri/src` nor `src/` contains
+  that string — re-verified at this HEAD by grep, the only hit being the comment in `tray.rs` that
+  explains it.
+
+And **the hide path emits no `RunEvent::Exit`, which is the point**: ADR 0021's plugin saves geometry
+only on that event, so a hide that looked like a quit would commit the hidden window's geometry over
+the real one AND run the quit flush, the Worker reap and the mail shutdown against a live process that
+is still taking prompts. `quit_app` from the tray is the opposite case — `app.exit(0)`, the only shape
+that runs the full teardown in order. The three alternatives are each a documented data-loss path:
+`window.close()` re-enters the hide handler (so the app would never quit at all), `destroy()` bypasses
+`CloseRequested` **and** only quits when the window store empties (unreliable here — the app spawns
+`web-fetch-render-*` windows), and `std::process::exit` skips `RunEvent::Exit` entirely, losing the
+flush, the reap, the geometry save and the tray cleanup.
+
+### The deviation from Microsoft's guidance, recorded rather than hidden
+
+Microsoft's own Notification Area guidance says minimise-to-tray **"is no longer recommended"**, that
+doing so must be **"optional and users must opt in"**, and — decisively — *"Use the Minimize button
+on the application's title bar, not the Close button."* **Close-to-tray is a documented deviation from
+those guidelines, not an implementation of them.** The setting satisfies the opt-in half completely
+(default-OFF, a Switch, remembered). It does **not** satisfy the button half, and the deviation is
+recorded here rather than quietly absorbed, because a user *will* notice the button: the Spotify
+feedback mega-thread contains someone "perfectly happy with minimise to tray" who objected that
+Spotify did it "by clicking the x rather than the minimise icon". The mitigation is that the window's
+own **Minimize** button is untouched and remains the way to minimise without hiding; Close is a
+separate, opt-in behaviour.
+
+### The strongest argument against the feature, and the answer
+
+Seelen-UI **removed its tray outright** on 2025-10-01 (issue #1037): *"In most cases, tray icons just
+open the main application — the same functionality you get from launching from Start Menu or
+Taskbar."* That is the same test Microsoft applies ("Is the icon primarily to launch a program? … the
+notification area isn't intended for quick program or command access"), and **if Archimedes' tray were
+mostly a Show button, this would be the argument that ends the feature.**
+
+**The answer is that this tray is not a launcher.** The window already has a Dock entry on macOS and a
+taskbar presence on Windows; nobody needs a tray icon to reach an app that is visible. The tray's job
+is the **restore path for a window that has been hidden and is not otherwise reachable** — the case
+Seelen-UI's sentence does not describe, because an app that never hides never needs this. The left
+click is the restore path, not an app-launch gesture, and the icon's second item (Quit) exists because
+a hidden app otherwise has no in-app way to end its own process.
+
+## Interactions with three existing decisions
+
+### ADR 0021 — the guarantee becomes **first-run-only**
+
+Quoting the sentence being narrowed, verbatim, before anything else is said about it
+(`docs/decisions/0021-window-state-plugin.md:13`, inside *Considered Options*, option A):
+
+> "Verified from the plugin source that a `visible: false` window is reliably shown on first run (no
+> saved state), so there is no "invisible app" risk."
+
+**Every word of that is still true, and it is now false as a description of the app.** It was already
+scoped — "on first run (no saved state)" — but it was read, and reasonably read, as the app's answer
+to "can this app come up with no window?". After a hide-to-tray, it cannot. The scope of the claim is
+unchanged; what changed is that the app can now CREATE the state the claim never contemplated.
+
+**Geometry survives; visibility does not.**
+
+- **Size, position and maximized survive a hide → quit → relaunch.** A hidden window reports its
+  *real* last geometry on all three platforms: macOS `orderOut:` leaves the `NSView` frame intact;
+  Windows `GetClientRect`/`GetWindowRect` are valid on a hidden HWND and `IsIconic` is false. **The
+  Linux half is inference from source, not measurement**: tao caches geometry in atomics written only
+  by `connect_configure_event`, which `hide()` does not generate.
+- **The app then relaunches HIDDEN.** `StateFlags::all()` includes `VISIBLE`
+  (`tauri-plugin-window-state-2.4.0/src/lib.rs:56`, re-read at this HEAD), this app registers the
+  plugin with default flags (`.with_filter(should_track_label)` only, at `lib.rs`'s `.plugin(..)`
+  chain — `visible: false` in `tauri.conf.json` stays, and ADR 0021 relies on the plugin to reveal
+  it), `should_show = state.visible` (`:227`), and `show()` is gated on it (`:262`). A saved
+  `visible: false` therefore comes back hidden.
+- **Flag surgery is the wrong fix and must not be attempted.** Dropping `VISIBLE` from the flags would
+  make the plugin **never** `show()` on restore — and the config ships `"visible": false`, so
+  "always visible on relaunch" needs an app-side show, not a smaller flag set. `tray.rs`'s
+  `hide_to_tray` comment says this in place, so the next reader does not "fix" the interaction by
+  narrowing the flags.
+
+**ADR 0021's version numbers are not restated here and must not be copied forward.** It is written
+against tauri **2.11.5** and escalates to plugin **2.5.0**; this tree ships tauri **2.12.2** and
+`tauri-plugin-window-state` **2.4.0** (both read from `Cargo.lock` at this HEAD). The interaction
+above was verified against **2.4.0's** source, not 2.5.0's.
+
+### ADR 0038 — the exemption, in visibility terms, and a hidden window still alerts
+
+ADR 0038's attention gate reads `is_focused()` and suppresses an alert whose delay elapses while the
+window is focused. Two sentences close what it never says:
+
+- **A tray click is neither attention nor exempt.** ADR 0038's exemption is scoped to the window
+  controls' DOM container, and the attention listener is window-level capture-phase
+  `pointerdown`/`keydown`/`wheel`. **A tray click produces no DOM event at all**, so it never reaches
+  that listener: it cannot disarm a pending alert and it cannot count as attention. It is outside the
+  exemption's subject matter rather than inside it, and that is correct — the exemption exists to stop
+  a click on the app's own chrome from reading as "the user came back" when the pointer is in fact
+  somewhere else.
+- **A hidden window reports not-focused on every platform**, because the probe is `is_focused()` and
+  nothing else. **So attention alerts still fire while the window is hidden** — which is intended
+  (`lib.rs`'s comment on the gate: a hidden window is this feature's whole customer), and it is worth
+  writing down because it is the one behaviour of a hidden app that a reader would otherwise expect
+  to be broken.
+
+### ADR 0056 — the "no tray" premise, amended
+
+`docs/decisions/0056-the-webview-grabs-its-own-key-focus-on-every-focus-in.md:27` states the honest
+safety statement for the key-focus re-assert arm as: the re-assert "moves focus between **widgets of
+the same GTK window**, and this app has exactly one (`decorations: false`, no native menu bar, **no
+tray**)." **A tray with a menu is precisely what that sentence names as the breaking change**, so the
+clause is false and an amendment is owed. It is appended to that file as an `## Amendment` section
+rather than edited here, per ADR 0140's Consequences (outside the fold, *"amendments remain the only
+sanctioned instrument for changing a merged body"*) and in the form `0113`'s two amendments already
+use. **The amendment is recorded in that file; this ADR does not restate it**, so there is one copy of
+the correction.
+
+What the amendment says, in one line: **the premise is re-stated, not deleted** — the tray menu is a
+focusable surface *outside* the GTK window, the re-assert arm is *window-scoped* (`KeyFocusTrigger`
+has exactly two variants, `Ready` and `WindowFocused(bool, label)`, so no tray event can reach it),
+and the residual risk is a **hide-then-restore** path that never produces a `Focused(true)` event.
+
+## The deviations, the corrections, and the instrument findings
+
+These are recorded because each one is a place where the plan was wrong or incomplete, and the next
+reader will meet the same shape.
+
+1. **`default-features = false` on the direct `tray-icon` edge was necessary and the plan did not
+   predict it.** `features = ["ksni"]` alone pulls `tray-icon`'s `default` =
+   `["muda-libxdo", "libappindicator"]` → `muda/libxdo` → **`libxdo` 0.6**, whose `build.rs` is a bare
+   `cargo:rustc-link-lib=xdo`. This host has no `libxdo`: the test binary died at LINK with
+   `rust-lld: error: unable to find library -lxdo`. The fix matches how tauri itself declares the
+   dependency (`tauri-2.12.2/Cargo.toml`: `default-features = false` +
+   `features = ["serde", "libappindicator"]`). **Consequence: `libxdo`/`libxdo-sys` never arrived** —
+   the plan predicted seven new packages and `Cargo.lock` gained **five** (`ksni 0.3.8`, `pastey
+   0.2.3`, `task-local 0.1.1`, `arc-swap 1.9.5`, `crossbeam-queue 0.3.14`), with zero version changes
+   and zero removals.
+
+2. **`image-png` on the `tauri` feature line is not cosmetic.** `Image::from_bytes` is feature-gated,
+   and the fallback (`png` 0.18) **mis-decodes this asset's alpha**: `Reader::next_frame` returns alpha
+   255 for every pixel, with `Transformations::IDENTITY` *and* with `normalize_to_color8()` — mean
+   alpha **1.0000** against `magick`'s **0.119284**. **That would have shipped the blank white square
+   this ADR's asset section exists to prevent.** The shipped path is
+   `image::load_from_memory(..).to_rgba8()`, which preserves the mask (measured, and pinned by
+   `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency`); the app **already** depends on
+   `image = { version = "0.25", features = ["png"] }` directly, so the feature unifies with an existing
+   edge and adds **no package** to the lock. ⚠ **This is a live hazard for `tauri-codegen`**, which
+   uses `png` for the bundle icons — the mis-decode is not exotic, it is simply not this file's shape,
+   and anyone who adds an alpha-bearing icon should measure rather than assume.
+
+3. **The direct `tray-icon` edge is NOT needed for the re-exports the plan claimed.** The plan said
+   tauri re-exports `TrayIconEvent`/`MouseButton`/`MouseButtonState`; it does not — tauri
+   **re-declares** them in `tauri-2.12.2/src/tray/mod.rs` and re-exports only `TrayIconId`, so the
+   filter would compile against tauri's copies either way. The edge's real value is (a) version-locking
+   this manifest to the tray engine tauri drives, so a tauri bump that changes an enum shape reddens
+   **here** rather than mismatching silently at runtime, and (b) giving `ksni` a manifest home.
+   `src-tauri/Cargo.toml`'s comment already says this; **this ADR agrees with the manifest rather than
+   restating the plan.**
+
+4. **The required-key ratchet needed a THIRD grep spelling, and its enumerated list was both
+   over- and under-inclusive.** The plan named **ten** `TS2739` sites; `pnpm build` reported **nine**.
+   The plan's two greps (`": AppSettings = {"` and `"): AppSettings =>"`) **miss
+   `src/lib/settings.test.ts` entirely**, because that fixture is
+   `function settingsFixture(overrides: Partial<AppSettings> = {}): AppSettings {` — a *block* body
+   matching neither spelling. A third spelling is needed: **`grep -rn "AppSettings =" src/`**.
+   Conversely `WebSearchSection.test.tsx:229` and `OnboardingFlow.test.tsx:217` were *listed* and never
+   reddened. **`pnpm build` is the authority; the enumerated list is not.** Recorded so the next
+   field-adder does not trust a list.
+
+5. **A documented figure nobody re-measures drifts silently — and this repo already had the proof.**
+   `settings_types.rs`'s `//!` contract block claimed "28 fields, 27 serialized, 26 required" while the
+   struct actually held **30** fields. Task 3 re-measured and rewrote it as **31 / 30 / 28**, and added
+   the **measurement procedure** (field count = `pub ` lines between the `Settings` braces; serialized
+   = that minus `skip_serializing`; required = the interface's keys minus its `?`-marked ones) so the
+   next reader recomputes instead of incrementing. The tray facts in this ADR are subject to the same
+   rule: the crate versions above were read from `Cargo.lock` at this HEAD, the asset figures from
+   `magick identify` on the committed file, and the platform behaviours from the vendored sources at
+   the paths named — **re-run the instrument, do not inherit the sentence.**
+
+6. **`TMPDIR` export reddens four UNRELATED Rust tests, deterministically** — and that is the
+   mechanism behind `AGENTS.md`'s "export `TMPDIR` for the frontend command only". The four
+   "no ancestor repository" tests (`commands::files::tests::completion::completion_dir_treats_a_gitignore_as_inert_without_an_ancestor_repository`,
+   two in `space_walk`, and `commands::git::tests::non_git_directory_returns_none`) **pass with
+   `TMPDIR` unset and fail deterministically with it set anywhere**, including a fresh directory on
+   the same disk. Cause: the `ignore` crate's `require_git` walk consults a parent chain that can
+   resolve outside `/tmp`. Verified by running
+   `cargo test --lib non_git_directory_returns_none` with `TMPDIR` set → FAILED, exit 101. **A known
+   gap, not a code change**: it is a test-environment trap, and it is recorded here because a tray
+   branch is where someone will first hit it and misattribute it.
+
+## Known gaps, stated not hidden
+
+Each of these is a decision to leave something, with the reason. None is an oversight.
+
+- **`RunEvent::Reopen` is unhandled, so the macOS Dock door is dead for a hidden app.** Dock-click on
+  a hidden app emits `RunEvent::Reopen`; `grep -rn 'RunEvent::Reopen' src-tauri/src` returns **zero**
+  (re-verified at this HEAD). A user who hides to tray on macOS and then clicks the Dock icon gets
+  nothing. **The tray icon is therefore the ONLY way back on macOS once the window is hidden** — which
+  raises the stakes of the "stock GNOME / no host" row above rather than lowering them, and it is the
+  first thing to build if this feature ever gets real usage. A product decision is owed, not a patch.
+- **Linux tray invisibility on stock GNOME is real and is NOT a bug in this app.** No SNI host exists
+  there, and `tray-icon`'s error enum cannot express "no host", so there is nothing to log and nothing
+  to show. Do not file it, and do not "fix" it by probing harder.
+- **The transparent-frameless hide/show flash is unmeasured on all three platforms.** Nothing in this
+  work drove a compositor. A frameless, undecorated window hiding and re-showing may or may not flash
+  on any given platform; the claim is untested in **both** directions and is recorded as untested.
+- **The `tray-icon` `set_icon` template trap.** `TrayIcon::set_icon` hardcodes
+  `icon_is_template = false` at runtime, so any future badge work that uses it will silently destroy
+  macOS template rendering. Use `set_icon_with_as_template`. (§*The tray asset*.)
+- **The macOS/Windows left-click asymmetry.** With `menu_on_left_click` at its default, macOS
+  **consumes** the left click and Windows sends-then-menus. `.show_menu_on_left_click(false)` is
+  load-bearing on both and is a compiled-out no-op on Linux. **Not a bug** — the flag is the fix — but
+  a reader who removes it as redundant will break macOS and Windows in two different ways.
+  (§*The interaction model*.)
+- **The Linux middle click is a deliberate no-op.** The ksni backend maps `secondary_activate` to
+  `Click { button: MouseButton::Middle, .. }` (`tray-icon-0.25.1/src/platform_impl/ksni/mod.rs`,
+  `emit_click`); `is_restore_click`'s `MouseButton::Left` filter ignores it, on purpose. A middle
+  click does nothing and should not be reported as broken.
+- **`restore_to_tray` is dead code, by choice.** It is `#[allow(dead_code)]`, and an unexplained
+  attribute reads as an oversight, so here is the reason: the plan's "hide/show pair" collides with the
+  show path Task 1 already ships (`toggle_window_visibility`'s `window.show()` branch, which the tray
+  menu's Show/Hide item drives). Routing the menu through `restore_to_tray` would desynchronise that
+  item's label from the window for zero benefit, because the tray's left click already restores via
+  `restore_window`. So it is the close-to-tray feature's named entry point for the show direction,
+  held to the same `unminimize → show → set_focus` order, and deliberately not wired.
+- **No runtime verification of any of it.** No macOS host and no tray daemon exist in this repo's
+  checks. Whether the icon appears, and **whether a left click restores a MINIMIZED window on Linux**,
+  are unverified. The minimized-window caveat is inherited from `raise_attention_window`: on Linux
+  `set_minimized` only **enqueues** onto the window's event queue while `set_focus` reads the
+  `minimized` atomic synchronously, so for a minimized window the restore may log three successes and
+  leave the window minimized. The reachable case after a tray click is a hidden or unfocused window,
+  where the order does its job.
+- **No test asserts the app hides, and there cannot be one that means anything.** There is no tray
+  daemon in this repo's checks, so such a test would assert something nobody can observe. What IS
+  tested is the decision table (`close_hides_only_when_the_setting_is_on_and_a_tray_is_provably_there`),
+  the fail-closed install shapes, the left-click-`Up` filter, the plain-item Quit and
+  `show_menu_on_left_click(false)` builder pins, the seam's completed contract, the absence of a
+  `RunEvent::Exit` on the hide path, the field's defaulting, and the asset's decoded alpha. **A green
+  suite here is not evidence the tray appears.**
+- **Autostart (launch at login, window hidden) is a separate, later change and is NOT decided here.**
+  It is the only part of the tray picture with an irreversible OS side effect, it has no first-party
+  hidden-at-launch mechanism in tauri 2.12.2, and it inherits an argv-forwarding hazard through both
+  existing relaunch paths. Its interaction with the `VISIBLE` flag above is exactly the case that
+  makes "app-side show" the likely shape. Nothing in this branch may be read as having settled it.
+
+## Considered options
+
+- **Menu-only, no left-click restore (rejected).** Cheapest, and it is what the libappindicator
+  backend would have forced. Rejected because the owner asked for click-to-restore and `ksni` makes it
+  cheap — and because a tray whose only affordance is "open the main application" is precisely the
+  thing Seelen-UI removed.
+- **Fail-open on the probe (rejected).** A tray built on speculation is a broken icon on a desktop
+  with no host; the shipped apps that fail open are also the ones carrying lockout bug reports. The
+  asymmetry (§*The Linux probe*) decides it.
+- **Default-ON close-to-tray (rejected).** Microsoft's guidance requires opt-in, and a default-ON hide
+  is the failure mode with no recovery: a user who closes the window on stock GNOME gets a window
+  that is gone and no icon to bring it back. Default-OFF means the feature cannot hurt a default
+  install at all.
+- **`window_state` flag surgery instead of an app-side show (rejected).** Dropping `VISIBLE` from the
+  plugin's flags would stop the plugin ever showing the window on restore, which breaks ADR 0021's
+  actual job. The gap is real and is left open with the reason (§*ADR 0021*).
+- **A fixed black tray glyph instead of a template (rejected).** Illegible on a dark macOS menu bar.
+  The alpha-mask + `icon_as_template(true)` shape is the one answer, and the plan's two-branch fork
+  on it was a false fork (§*The tray asset*).
+
+## Consequences
+
+- **A default install is byte-for-byte today's behaviour.** `closeToTray: false` means Close quits;
+  the tray adds an icon and a click-to-restore, and nothing else. That is what makes the change
+  shippable without a migration.
+- **`docs/decisions/0056-…md` gains an `## Amendment` section and its line 27 is untouched.** The
+  amendment is the sanctioned instrument for changing a merged body (ADR 0140's Consequences keeps the
+  append-only habit in force outside the fold), and one copy of the correction lives in that file
+  rather than being restated here.
+- **ADR 0021's guarantee is narrowed to first-run-only and ADR 0038's silence about visibility is
+  filled — by this ADR, not by editing either file.** A reader debugging "the app came up with no
+  window" should read §*ADR 0021* first.
+- **The next field-adder inherits three instruments, not one list:** `pnpm build` for the required-key
+  ratchet (with the third grep spelling), `magick identify` for any new icon asset, and a re-measured
+  count rather than an incremented one for the settings contract block.
+- **The Linux presence table is a claim about source, and it is wrong-able.** If someone drives KDE,
+  XFCE, GNOME-with-the-extension or a wlroots session, the correction belongs in that table with what
+  they observed.
+- **Rollback is one revert of the three commits** (`tray.rs` + the icon + the manifest edges, the
+  `CloseRequested` arm, the setting + switch), and after it the app has no tray and Close quits, which
+  is the pre-existing behaviour. No user data is written by any of them: the only persisted change is
+  an optional `settings.json` key that a pre-feature file does not have and that reads as `false`.
+
+**What ships, named so a reader can find it rather than grep for it.** The three commits are
+`f6efbd4b` (the icon, `commands/tray.rs`, the manifest edges — **evidence for a claim, not the
+citation**: ADR 0125 forbids a branch-local hash as the anchor, so every fact above is anchored by
+file + symbol + test name instead), `930d7e82` (the `CloseRequested` arm, `close_action`,
+`ProbeOutcome`), and `a2cc1dfd` (the setting, the Switch, and the completed read). The durable
+instruments are: `commands::tray` (`install`, `build`, `build_menu_for`, `is_restore_click`,
+`restore_window`, `toggle_window_visibility`, `set_toggle_label`, `quit_app`, `tray_host_present`,
+`tray_present`, `close_action`, `ProbeOutcome`, `close_to_tray_setting`, `handle_close_requested`,
+`hide_to_tray`, `restore_to_tray`, `tray_icon_image`), `run_event_callback`'s `CloseRequested` arm in
+`lib.rs`, `Settings::close_to_tray` and `AppSettings.closeToTray`, the General-section row labelled
+"Hide to tray instead of quitting", and the ten unit tests in `commands/tray.rs`'s `mod tests` plus
+`config/settings_types.rs`'s `close_to_tray_ships_off_so_a_pre_feature_file_keeps_quitting_on_close`
+and `src/test/fixtures.test.ts`'s `toHaveLength(28)`.
+
+## Verification
+
+What was actually measured, so a reader can tell measurement from inference:
+
+- **Re-run at this HEAD:** `magick identify -format '%wx%h colors=%k alpha_mean=%[fx:mean.a]
+  corner=%[pixel:p{0,0}] centre=%[pixel:p{18,18}]' src-tauri/icons/tray-icon.png` → `36x36`,
+  `colors=143`, `alpha_mean=0.119284`, `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`.
+- **Re-read at this HEAD, in the vendored crate sources:** `tray-icon-0.25.1`
+  (`platform_impl/macos/mod.rs` — `set_icon`'s hardcoded `false` **and** `on_tray_click`'s
+  menu-branch-with-no-`send`; `platform_impl/windows/mod.rs` — `TrayIconEvent::send` before the menu
+  branch; `platform_impl/ksni/mod.rs` — `secondary_activate` → `MouseButton::Middle`; `src/lib.rs` —
+  the Linux-unsupported setter), `ksni-0.3.8/src/service.rs` (the hardcoded-registration comment),
+  `tauri-plugin-window-state-2.4.0/src/lib.rs` (`StateFlags::VISIBLE`, `should_show`, the gated
+  `show()`), and `Cargo.lock` (tauri 2.12.2, `tauri-plugin-window-state` 2.4.0, the five added
+  packages, no `libxdo`, no new `image`).
+- **Inference, labelled as such wherever it appears:** the Linux geometry-survives-a-hide claim (tao
+  caches geometry in atomics written by `connect_configure_event`, which `hide()` does not generate);
+  the whole Linux presence table (no session was driven); the `catch_unwind` rationale (the
+  `libappindicator-sys` panic path was read, not triggered).
+- **Not measured, and not claimable:** anything observed at runtime on macOS, Windows or a Linux
+  desktop. **No tray daemon and no macOS host exist in this repository's checks**, and the checks that
+  do run are type-checks plus the pure decision functions named in §*Known gaps*.
