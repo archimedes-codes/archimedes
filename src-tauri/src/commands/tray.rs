@@ -178,7 +178,21 @@ const QUIT_ID: &str = "archimedes-tray-quit";
 pub fn install(app: &App) -> Result<(), String> {
     // THE GATE. Read at INSTALL time, never cached at boot: see
     // [`tray_host_present`] for why the answer is allowed to change under us.
-    let host_present = tray_host_present(cfg!(target_os = "linux"), status_notifier_host_probe());
+    //
+    // ⚠ THE GATE IS LINUX-ONLY, AND THAT IS THE WHOLE OF IT. `cfg!(target_os =
+    // "linux")` is DATA fed to a decision function whose `(false, _)` arm is
+    // `false` BY DESIGN — on macOS and Windows there is no D-Bus session bus, so
+    // the probe sibling returns `None` and the function cannot believe a probe
+    // answer there. Left un-gated, that made `install` return BEFORE `build(app)`
+    // on EVERY macOS and Windows launch: no icon, no restore click, no Quit item,
+    // on the two platforms that HAVE a tray and need no probe for one. "Does
+    // anything own the watcher's bus name" is a LINUX question; on the other two
+    // the platform owns the tray, so there is nothing to gate on.
+    let host_present = if cfg!(target_os = "linux") {
+        tray_host_present(true, status_notifier_host_probe())
+    } else {
+        true
+    };
     if !host_present {
         // Not an error to the caller: a desktop with no watcher owns no tray
         // icon, and the app must still run and still be reachable by its window.
@@ -188,8 +202,11 @@ pub fn install(app: &App) -> Result<(), String> {
         );
         // Recorded for the close gate (see [`tray_install_outcome`]): the install
         // did not FAIL, it declined — there is no icon to restore from, so a
-        // close-to-tray hide must not be offered.
-        INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(Ok(())));
+        // close-to-tray hide must not be offered. `InstallOutcome::Declined`, NOT
+        // the same record a built icon writes: the two used to be the same
+        // `Ok(())`, and that is how a watcher-less desktop came to hide a window
+        // with no icon to bring it back.
+        INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(tray_declined()));
         return Ok(());
     }
 
@@ -204,9 +221,13 @@ pub fn install(app: &App) -> Result<(), String> {
     // the resource table, and this is the process's own answer about what it put
     // there. See [`tray_install_outcome`].
     match &installed {
-        Ok(result) => INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(result.clone())),
+        Ok(Ok(())) => INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Built)),
+        Ok(Err(reason)) => {
+            INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Failed(reason.clone())))
+        }
         Err(_) => INSTALL_OUTCOME.with(|cell| {
-            *cell.borrow_mut() = Some(Err("the tray construction panicked".to_string()))
+            *cell.borrow_mut() =
+                Some(InstallOutcome::Failed("the tray construction panicked".to_string()))
         }),
     }
     match installed {
@@ -401,6 +422,12 @@ fn restore_window(app: &AppHandle) {
         Ok(()) => {}
         Err(e) => debuglog::log(&format!("tray: the window could not be raised ({e})")),
     }
+    // THE LABEL FOLLOWS THE WINDOW, ON THIS PATH TOO — and OUTSIDE the `match`, so
+    // a REFUSED raise still labels rather than leaving the item claiming "Show
+    // window" over a window that is up. `raise_attention_window` ends in `show`, so
+    // whatever it managed to do, the state the next click will find is "visible".
+    // See `every_path_that_moves_the_window_moves_the_label_with_it`.
+    set_toggle_label(app, true);
 }
 
 /// Show or hide the main window, and keep the menu's label in step.
@@ -456,12 +483,24 @@ fn toggle_window_visibility(app: &AppHandle) {
 ///
 /// A refusal is logged and swallowed: the toggle already happened, and a label
 /// that did not update is cosmetic.
-fn set_toggle_label(app: &AppHandle, visible: bool) {
-    let label = if visible {
+/// The label for the state the NEXT click will find, as PURE DATA.
+///
+/// Split out of [`set_toggle_label`] so the pairing is testable with no `App`, no
+/// tray and no menu — the same data-passing shape [`tray_host_present`] and
+/// [`close_action`] use. `visible: true` means the window is up, so the item must
+/// offer to hide it; the label that says otherwise INVERTS the action, which is
+/// the bug `every_path_that_moves_the_window_moves_the_label_with_it` exists to
+/// keep out.
+fn toggle_label_for(visible: bool) -> &'static str {
+    if visible {
         "Hide window"
     } else {
         "Show window"
-    };
+    }
+}
+
+fn set_toggle_label(app: &AppHandle, visible: bool) {
+    let label = toggle_label_for(visible);
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -519,12 +558,39 @@ fn quit_app(app: &AppHandle) {
 // a `String` reason (measured — `Cell` gave E0599 here). `Cell::take` would also
 // work but would leave the reader unable to ask twice.
 thread_local! {
-    static INSTALL_OUTCOME: std::cell::RefCell<Option<Result<(), String>>> =
+    static INSTALL_OUTCOME: std::cell::RefCell<Option<InstallOutcome>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// What [`install`] recorded, in the three states the close gate has to tell
+/// apart.
+///
+/// A named `enum` rather than a third `Result` variant, and the reason is the bug
+/// it exists to close: `Result<(), String>` cannot express "succeeded by building
+/// nothing", so the declined path wrote the SAME `Ok(())` a built icon wrote and
+/// [`tray_present`] read either one as a tray. A variant cannot be confused with
+/// the success sitting beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallOutcome {
+    /// The watcher gate declined: no icon was built, and there is no watcher for
+    /// one to live in. **Linux only** — `install` gates on
+    /// `cfg!(target_os = "linux")`, so macOS and Windows can never produce it.
+    Declined,
+    /// An icon was built and registered.
+    Built,
+    /// An icon was NOT built and something went wrong trying. The reason reaches
+    /// the log.
+    Failed(String),
+}
+
+/// [`install`]'s record of a DECLINED install — one constructor, so the declined
+/// path and [`ProbeOutcome::from_install`]'s fold cannot drift apart.
+pub(crate) fn tray_declined() -> InstallOutcome {
+    InstallOutcome::Declined
+}
+
 /// What [`install`] decided about this process's tray icon, if it ran at all.
-fn tray_install_outcome() -> Option<Result<(), String>> {
+fn tray_install_outcome() -> Option<InstallOutcome> {
     INSTALL_OUTCOME.with(|cell| cell.borrow().clone())
 }
 
@@ -553,21 +619,34 @@ pub(crate) enum CloseAction {
 /// reading, because `install` returns `Ok(())` when there is no watcher and its
 /// `Err` alone therefore cannot answer this question on Linux.
 ///
-/// Note also that `install`'s no-watcher branch records `Ok(())`, not a refusal —
-/// it is a success with nothing to show. So on Linux a declined install is caught
-/// by the probe arm below, and an install that FAILED is caught by the `Err`.
+/// Note also that `install`'s no-watcher branch records [`InstallOutcome::
+/// Declined`] and NOT [`InstallOutcome::Built`] — a success with nothing to show
+/// is a DIFFERENT sentence from an icon that exists, and the whole point of the
+/// record being an `enum` is that the two cannot be confused. A declined install
+/// is `false` here on every platform, and an install that FAILED is `false` too.
 /// Neither can hide.
-pub(crate) fn tray_present(cfg_linux: bool, install_result: Option<Result<(), String>>) -> bool {
+pub(crate) fn tray_present(cfg_linux: bool, install_result: Option<InstallOutcome>) -> bool {
     match (cfg_linux, install_result) {
-        // macOS/Windows: the platform owns the tray, so the lookup succeeding IS
+        // macOS/Windows: the platform owns the tray, so a build that succeeded IS
         // the presence. No `None` arm conflates "no install" with "no tray".
-        (false, Some(Ok(()))) => true,
+        //
+        // [`InstallOutcome::Declined`] is UNREACHABLE on these two platforms —
+        // `install` gates the watcher probe on `cfg!(target_os = "linux")`, so the
+        // declined branch cannot run there — and this arm does NOT special-case it
+        // for that reason. `cfg_linux` is DATA rather than a `#[cfg]` precisely so
+        // this table stays testable on a host that is not Linux, and a `false`
+        // platform answering "present" for a record it can never produce would put
+        // an unreachable `true` behind a reachable signature. `false` is the
+        // fail-closed reading, and
+        // `a_declined_install_is_an_absence_and_not_a_tray_to_hide_into` pins that
+        // the Linux arm DOES distinguish them.
+        (false, Some(InstallOutcome::Built)) => true,
         (false, _) => false,
         // Linux: only a build that got past the watcher probe can have produced an
         // icon. `None` (no probe ran) is `false` for the same reason it is in
-        // [`tray_host_present`], and the probe's own failure is already folded into
-        // the `Err` `install` records.
-        (true, Some(Ok(()))) => true,
+        // [`tray_host_present`], a `Declined` record is a measured "no watcher",
+        // and the probe's own failure is already folded into the `Failed` reason.
+        (true, Some(InstallOutcome::Built)) => true,
         (true, _) => false,
     }
 }
@@ -631,12 +710,24 @@ impl ProbeOutcome {
     /// question must fail closed, and treating "we never asked" as "we know
     /// there is none" would hide the difference between the two in a log a
     /// supporter reads.
-    fn from_install(cfg_linux: bool, install_result: Option<Result<(), String>>) -> ProbeOutcome {
+    fn from_install(cfg_linux: bool, install_result: Option<InstallOutcome>) -> ProbeOutcome {
         match install_result {
-            Some(Ok(())) if tray_present(cfg_linux, Some(Ok(()))) => ProbeOutcome::Present,
-            // `install` ran and refused, or ran and recorded a probe failure.
-            Some(Err(reason)) => ProbeOutcome::Failed(reason),
-            Some(Ok(())) => ProbeOutcome::Absent,
+            Some(InstallOutcome::Built) => {
+                // Belt AND braces: `tray_present` asks the same question directly,
+                // so a fold that ever disagreed with it would be a contradiction
+                // inside one module rather than a subtle policy.
+                if tray_present(cfg_linux, Some(InstallOutcome::Built)) {
+                    ProbeOutcome::Present
+                } else {
+                    ProbeOutcome::Absent
+                }
+            }
+            // `install` declined: it asked, measured no watcher, and built
+            // nothing. A MEASURED absence, so `Absent` and not `Failed` — the
+            // `Failed` arm is for a question that could not be ANSWERED.
+            Some(InstallOutcome::Declined) => ProbeOutcome::Absent,
+            // `install` ran and refused.
+            Some(InstallOutcome::Failed(reason)) => ProbeOutcome::Failed(reason),
             None => ProbeOutcome::Failed("the tray was never installed".to_string()),
         }
     }
@@ -764,6 +855,7 @@ pub(crate) fn handle_close_requested<R: tauri::Runtime>(
 /// prompts. The `StateFlags::all()`/`VISIBLE` interaction this leaves in place is
 /// ADR 0141's subject, not this task's — do not "fix" it by dropping a flag, which
 /// would make the plugin never `show()` on restore.
+///
 pub(crate) fn hide_to_tray<R: tauri::Runtime>(
     api: &tauri::CloseRequestApi,
     window: &tauri::WebviewWindow<R>,
@@ -1426,7 +1518,7 @@ mod tests {
             CloseAction::Quit
         );
         // `install` refused: the reason it carried becomes the `Failed` reason.
-        let refused = Err("the tray icon could not be built".to_string());
+        let refused = InstallOutcome::Failed("the tray icon could not be built".to_string());
         assert_eq!(
             ProbeOutcome::from_install(true, Some(refused.clone())),
             ProbeOutcome::Failed("the tray icon could not be built".to_string())
@@ -1436,21 +1528,262 @@ mod tests {
             CloseAction::Quit
         );
         // A build that got past the watcher probe IS a tray, on both platforms.
-        let built = Ok(());
         assert_eq!(
-            ProbeOutcome::from_install(true, Some(built)),
+            ProbeOutcome::from_install(true, Some(InstallOutcome::Built)),
             ProbeOutcome::Present
         );
         assert_eq!(
-            ProbeOutcome::from_install(false, Some(Ok(()))),
+            ProbeOutcome::from_install(false, Some(InstallOutcome::Built)),
             ProbeOutcome::Present,
             "macOS/Windows: the managed lookup succeeding IS the tray being there"
         );
         assert_eq!(
-            close_action(true, ProbeOutcome::from_install(true, Some(Ok(())))),
+            close_action(
+                true,
+                ProbeOutcome::from_install(true, Some(InstallOutcome::Built))
+            ),
             CloseAction::Hide,
             "the one pair that hides, reached through the folding rather than a \
              hand-written `Present`"
+        );
+    }
+
+    /// The DECLINED install — the one `install` path that returns `Ok(())` without
+    /// building anything — must read as `Absent`, never as `Present`.
+    ///
+    /// THE BUG THIS IS WRITTEN AGAINST, and the reason the record is an explicit
+    /// `InstallOutcome` rather than another `Result` variant: `install` recorded
+    /// `Ok(())` on BOTH the "no watcher, declined" path and the "icon built" path,
+    /// so `Some(Ok(()))` alone could not answer "is there an icon for the user to
+    /// click". `tray_present` said `true` for either, which meant a Linux desktop
+    /// with no StatusNotifier watcher AND `closeToTray: true` reached
+    /// `CloseAction::Hide` — a window that hid itself with no icon to bring it
+    /// back, the one outcome this module's fail-closed table exists to prevent.
+    ///
+    /// The mutation that reddens it: fold `InstallOutcome::Declined` into the same
+    /// record shape a built icon uses, or drop the declined arm out of
+    /// [`ProbeOutcome::from_install`]. Both leave `close_action`'s table untouched,
+    /// which is the point: the table was right, the folding above it was not.
+    #[test]
+    fn a_declined_install_is_an_absence_and_not_a_tray_to_hide_into() {
+        // (a) THE DECLINED RECORD IS AN ABSENCE ON LINUX — the path that shipped
+        //     the bug. Setting ON, no watcher, so `install` declined; Close quits.
+        let declined = tray_declined();
+        assert!(
+            !tray_present(true, Some(declined.clone())),
+            "a declined install must not read as a tray being present on Linux"
+        );
+        assert_eq!(
+            ProbeOutcome::from_install(true, Some(declined.clone())),
+            ProbeOutcome::Absent,
+            "a declined install is a measured absence, not an unanswerable question"
+        );
+        assert_eq!(
+            close_action(true, ProbeOutcome::from_install(true, Some(declined))),
+            CloseAction::Quit,
+            "THE BUG'S END TO END: setting on, no watcher, Close must not hide"
+        );
+        // (b) THE PLATFORM ASYMMETRY IS STILL TRUE. On macOS/Windows the watcher
+        //     gate never runs, so `install` cannot take the declined branch at all
+        //     and a successful install IS the icon.
+        assert!(
+            tray_present(false, Some(InstallOutcome::Built)),
+            "macOS/Windows: a successful install is still the platform's tray"
+        );
+        assert_eq!(
+            ProbeOutcome::from_install(false, Some(InstallOutcome::Built)),
+            ProbeOutcome::Present
+        );
+        // (c) A DECLINED RECORD IS NOT A REFUSAL EITHER. `Failed` would log a
+        //     reason this desktop never produced — "no watcher" is a measured `no`,
+        //     and `Absent` is the arm that says so.
+        assert_ne!(
+            ProbeOutcome::from_install(true, Some(tray_declined())),
+            ProbeOutcome::Failed("the tray was never installed".to_string()),
+            "a declined install is a measured absence, not the unanswered question"
+        );
+    }
+
+    /// THE WATCHER GATE MUST NOT RUN ON macOS OR WINDOWS, pinned against this
+    /// file's own text — because the failure is silent and no test can reach it.
+    ///
+    /// On those two platforms `cfg!(target_os = "linux")` is `false`, the probe
+    /// sibling returns `None` (there is no D-Bus session bus), and
+    /// [`tray_host_present`]'s `(false, _)` arm is `false` BY DESIGN — so an
+    /// UNGATED gate returned before `build(app)` on every macOS and Windows launch:
+    /// no icon, no restore click, no Quit item, on the two platforms that HAVE a
+    /// tray and need no probe for one.
+    ///
+    /// ⚠ WHY A SOURCE PIN AND NOT A TEST. `install` takes an `&App`, and a second
+    /// `generate_context!()` is a LINK error against `embed_plist`'s
+    /// `#[no_mangle] static _EMBED_INFO_PLIST` (the module docs record it), so
+    /// there is no `App` to call it with on any host — the same limit that keeps
+    /// "no panic on the failure paths" a reading rather than a test. The DECISION
+    /// function underneath IS tested
+    /// (`tray_host_present_is_fail_closed_over_all_four_shapes`); what is pinned
+    /// here is that the gate is SCOPED to Linux, which is the half a test cannot
+    /// reach.
+    ///
+    /// The mutation that reddens it: dropping the `if cfg!(target_os = "linux")`
+    /// and handing `cfg!(target_os = "linux")` to `tray_host_present` again — the
+    /// shipped shape.
+    #[test]
+    fn the_watcher_gate_is_scoped_to_linux_and_cannot_skip_a_macos_or_windows_tray() {
+        let source = include_str!("tray.rs");
+        let code = strip_comments(source);
+        let install = item_body(&code, "pub fn install(app: &App)");
+        assert!(
+            !install.is_empty(),
+            "the pin found no `pub fn install(app: &App)` — an empty slice would \
+             make every assertion in this test vacuous"
+        );
+
+        // (a) THE GATE IS CONDITIONAL, and keyed on the platform.
+        assert!(
+            install.contains("if cfg!(target_os = \"linux\")"),
+            "`install`'s watcher gate must be gated on `cfg!(target_os = \"linux\")` \
+             — ungated, `tray_host_present` answers `false` on macOS and Windows \
+             (their probe sibling returns `None`) and `install` returns before \
+             `build(app)`, so neither platform ever gets an icon"
+        );
+
+        // (b) THE UNGATED CALL IS GONE. `tray_host_present` may still be called —
+        //     it is the right decision function — but never with the platform as a
+        //     bare `cfg!` argument, which is the shape that made the other two
+        //     platforms decline.
+        assert!(
+            !install.contains("tray_host_present(cfg!(target_os"),
+            "`install` must not hand `cfg!(target_os = \"linux\")` to \
+             `tray_host_present` as the platform: on macOS and Windows that is \
+             `false`, and the `(false, _)` arm is `false` by design, so the gate \
+             would decline on the two platforms with a tray"
+        );
+
+        // (c) AND THE DECLINE IS STILL REACHABLE ON LINUX, which is the other half
+        //     of the same bug: scoping the gate must not delete it.
+        let decline_at = install
+            .find("tray_declined()")
+            .expect("the Linux decline branch must still record `tray_declined()`");
+        let build_at = install
+            .find("build(app)")
+            .expect("`install` must still call `build(app)` for the tray itself");
+        assert!(
+            decline_at < build_at,
+            "the decline must return before the build, got decline at {decline_at} \
+             and build at {build_at}"
+        );
+
+        // (d) THE DECISION FUNCTION UNDERNEATH STILL FAILS CLOSED. (a)–(c) pin only
+        //     the WIRING; scoping the gate must not have quietly turned
+        //     `tray_host_present` into a `true`.
+        assert!(
+            tray_host_present(true, Some(Ok(()))),
+            "Linux with a watcher must still pass the gate"
+        );
+        assert!(
+            !tray_host_present(true, Some(Err("session bus refused".into()))),
+            "Linux with a refused probe must still fail closed"
+        );
+        assert!(
+            !tray_host_present(false, Some(Ok(()))),
+            "a non-Linux build must still not be able to claim a probe answer"
+        );
+    }
+
+    /// THE MENU LABEL MUST FOLLOW THE WINDOW ON EVERY PATH THAT MOVES IT, not only
+    /// on the Show/Hide item.
+    ///
+    /// THE BUG THIS IS WRITTEN AGAINST: `restore_window` — a left click on the icon
+    /// — changed the window's visibility and never wrote the label, so the item
+    /// kept saying "Show window" over a window that was already up. Selecting it
+    /// then HID the window: the label did not merely go stale, it INVERTED the
+    /// action.
+    ///
+    /// ⚠ WHAT THIS PROVES AND WHAT IT DOES NOT, before anyone reads more into it
+    /// than it carries. There is no `App` and no tray in this repository's checks,
+    /// so no test here can observe a label a user reads. The PURE half
+    /// ([`toggle_label_for`]) is tested for real, on every host. The wiring is
+    /// pinned against this file's own text — the instrument
+    /// `the_close_to_tray_seam_pins_its_completed_contract` uses — because a
+    /// comment is not a gate.
+    ///
+    /// ⚠ AND THE CLOSE PATH IS NOT IN THIS TEST, on a measured reason rather than
+    /// an omission. `handle_close_requested` is generic over the runtime because
+    /// tauri's `CloseRequestApi` is NOT generic, while the tray's menu is
+    /// `Wry`-shaped all the way down, so no handle can cross into the label
+    /// writer from there. That is recorded at [`hide_to_tray`]; the close path's
+    /// label is a KNOWN GAP, not a pin that quietly dropped it.
+    #[test]
+    fn every_path_that_moves_the_window_moves_the_label_with_it() {
+        // THE PURE HALF, first and for real: one function decides the label, and it
+        // decides it from the state the NEXT click will find.
+        assert_eq!(toggle_label_for(true), "Hide window");
+        assert_eq!(toggle_label_for(false), "Show window");
+
+        let source = include_str!("tray.rs");
+        let code = strip_comments(source);
+
+        // (a) A LEFT CLICK RESTORES AND THEN LABELS. The order matters in the other
+        //     direction too: the label is written AFTER the raise and OUTSIDE its
+        //     `match`, so a REFUSED raise still labels rather than leaving the item
+        //     claiming "Show window" over a window that is up.
+        let restore = item_body(&code, "fn restore_window(app: &AppHandle)");
+        assert!(
+            !restore.is_empty(),
+            "the pin found no `fn restore_window(app: &AppHandle)` — an empty slice \
+             would make every assertion in this test vacuous"
+        );
+        let raise_at = restore
+            .find("raise_attention_window")
+            .expect("`restore_window` must still raise through `raise_attention_window`");
+        let label_at = restore
+            .find("set_toggle_label(app, true)")
+            .expect(
+                "`restore_window` must label the item after restoring it — a click \
+                 that leaves the label reading \"Show window\" over a visible \
+                 window makes the NEXT click hide it",
+            );
+        assert!(
+            raise_at < label_at,
+            "the label must be written after the raise, got raise at {raise_at} and \
+             label at {label_at}"
+        );
+
+        // (b) ONE FUNCTION WRITES IT, and it is called from each path in this file
+        //     that moves the window: the menu toggle and the left-click restore.
+        //     Counted in CALL SHAPE, with the definition excluded — a definition is
+        //     not a call.
+        // ⚠ SCOPED TO THE PRODUCTION HALF. `item_body`'s slice for the LAST
+        // top-level item runs to END OF FILE, and a line count over the whole file
+        // reads this test module's own prose too — measured at 7, where the two
+        // real calls are 2. Splitting at `mod tests` is what makes the count mean
+        // what it says.
+        let production = code
+            .split("mod tests")
+            .next()
+            .expect("`mod tests` must exist for the production-half slice");
+        let calls = production
+            .lines()
+            .filter(|line| {
+                line.contains("set_toggle_label(")
+                    && !line.trim_start().starts_with("fn set_toggle_label(")
+            })
+            .count();
+        assert_eq!(
+            calls, 2,
+            "expected TWO `set_toggle_label(..)` CALLS in this file — the menu \
+             toggle and the left-click restore; got {calls}. A missing one is a \
+             stale label, and a stale label inverts the item's action."
+        );
+
+        // (c) AND THE LABEL REACHES THE ITEM. `set_toggle_label` must still look the
+        //     tray up by id and hand it a rebuilt menu — tauri exposes `set_menu`
+        //     and no getter, so there is no other route to the item.
+        let setter = item_body(&code, "fn set_toggle_label(app: &AppHandle");
+        assert!(
+            setter.contains("tray_by_id(TRAY_ID)") && setter.contains("set_menu(Some(menu))"),
+            "`set_toggle_label` must rebuild the menu and re-assign it through \
+             `tray_by_id(TRAY_ID)` + `set_menu`"
         );
     }
 
@@ -1473,19 +1806,35 @@ mod tests {
         // `assert!` and NOT `assert_eq!(.., true)` — `clippy::bool_assert_comparison`
         // rejects the latter under CI's `-D warnings` (measured: six of them here).
         // The other two platforms: `install` succeeded means the tray is there.
-        assert!(tray_present(false, Some(Ok(()))));
+        assert!(tray_present(false, Some(InstallOutcome::Built)));
         // `install` refused → there is no icon, whatever the platform.
         assert!(
-            !tray_present(false, Some(Err("the icon could not be built".into()))),
+            !
+                tray_present(
+                    false,
+                    Some(InstallOutcome::Failed("the icon could not be built".into()))
+                ),
             "a refused install means no icon exists"
         );
         // Linux, the watcher owns its bus name.
-        assert!(tray_present(true, Some(Ok(()))));
+        assert!(tray_present(true, Some(InstallOutcome::Built)));
+        // Linux, THE WATCHER GATE DECLINED — a measured absence, and the arm that
+        // closed the hide-without-an-icon hole.
+        assert!(
+            !tray_present(true, Some(tray_declined())),
+            "a declined install must not be read as a tray being present"
+        );
         // Linux, the PROBE failed. Note this is a different failure from the line
         // above and the answer is the same for a different reason: `install`'s own
         // gate failed closed and built nothing.
         assert!(
-            !tray_present(true, Some(Err("the StatusNotifier probe failed".into()))),
+            !
+                tray_present(
+                    true,
+                    Some(InstallOutcome::Failed(
+                        "the StatusNotifier probe failed".into()
+                    ))
+                ),
             "a failed probe must not be read as a tray being present"
         );
         // No `install` result recorded at all: nothing says a tray exists.
