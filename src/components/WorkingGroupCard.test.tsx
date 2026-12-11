@@ -649,4 +649,92 @@ describe("WorkingGroupCard", () => {
       vi.useRealTimers();
     }
   });
+
+  // ── a GROUPED codemode member keeps its nested-call card ────────────────
+  //
+  // `codemode` now joins a Working group (`toolGroups.ts`'s `UNGROUPED_TOOLS`
+  // no longer names it), and this group card renders its members as plain
+  // `ToolCallCard`s — which is the WRONG card for a codemode row: the nested
+  // calls a script made live in `rawOutput.details.calls`, and only
+  // `CodemodeCard` reads that key. Without the dispatch below, grouping a
+  // codemode call silently dropped exactly the detail that makes routing MCP
+  // through a script worth doing (which MCP tools it called).
+  describe("a codemode member", () => {
+    const nestedCall = {
+      toolCallId: "t4/c0",
+      toolName: "mcp",
+      args: { server: "forevermcp", tool: "list_auction_houses" },
+      status: "ok",
+      text: "houses returned",
+      isError: false,
+      details: {},
+    };
+    /** The parent's serialized `ToolResult` — `details.calls` is the ONE key
+     *  `CodemodeCard` reads (`docs/features/codemode-transcript-contract.md`). */
+    const codemodeTool = (id: string, at: number): ToolCallMessage => ({
+      kind: "tool-call",
+      id,
+      title: "codemode",
+      status: "completed",
+      at,
+      rawInput: { code: "await tools.mcp({...})" },
+      rawOutput: { details: { calls: [nestedCall] } },
+    });
+
+    it("renders CodemodeCard (nested rows) rather than a plain ToolCallCard", () => {
+      stubMatchMedia();
+      const { container } = render(
+        <WorkingGroupCard
+          messages={[
+            tool("t3", "bash", 3, "completed", { command: "git status" }),
+            codemodeTool("t4", 4),
+          ]}
+        />,
+      );
+      // Open the group so its members render at all. The summary button is named
+      // by the SETTLED verb — every member here is `completed`, so it reads
+      // "Worked" (the `anyPending ? "Working" : "Worked"` rule) — and naming it
+      // is also what keeps this from clicking some other button in the tree.
+      fireEvent.click(screen.getByRole("button", { name: /Worked/ }));
+      // THE CARD RENDERED, while still COLLAPSED: `codemode-header-tools` is the
+      // chip strip `CodemodeCard` draws in its own header, so it exists with no
+      // expansion and names the nested calls. (`codemode-script-header` is inside
+      // the EXPANDED body and would have needed a second click — asserting on it
+      // here was a first draft's mistake, and it is also why this test cannot
+      // simply query the row testids up front.)
+      const chips = container.querySelector('[data-testid="codemode-header-tools"]');
+      expect(
+        chips,
+        "a grouped codemode member must render CodemodeCard, not a plain ToolCallCard",
+      ).not.toBeNull();
+      // The chip names the nested MCP call — the detail that grouping must not
+      // lose, and the reason this branch exists at all.
+      expect(chips?.textContent).toContain("mcp");
+      // And the rows themselves are behind the card's own collapse (the
+      // no-auto-open rule), so they enter the DOM only once it is opened.
+      expect(screen.queryByTestId("codemode-call-row")).toBeNull();
+      fireEvent.click(chips as HTMLElement);
+      fireEvent.click(screen.getByTestId("codemode-script-header"));
+      expect(
+        screen.getAllByTestId("codemode-call-row").length,
+        "the nested MCP call must still be reachable inside the group",
+      ).toBe(1);
+    });
+
+    it("a non-codemode member still renders the plain ToolCallCard", () => {
+      stubMatchMedia();
+      render(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "read", 2, "completed", { path: "/a/b.ts" }),
+          ]}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Worked/ }));
+      // The control: no codemode card anywhere in a group with no codemode row.
+      expect(screen.queryByTestId("codemode-call-row")).toBeNull();
+      expect(screen.queryByTestId("codemode-script-header")).toBeNull();
+    });
+  });
 });

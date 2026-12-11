@@ -14,6 +14,7 @@ import {
 } from "./Reasoning";
 import { TRANSCRIPT_ROW } from "./lib/transcriptRow";
 import { cn } from "./lib/utils";
+import CodemodeCard from "./CodemodeCard";
 import ToolCallCard from "./ToolCallCard";
 
 const SHELL_TOOLS = new Set(["bash", "powershell", "sudo_exec"]);
@@ -187,8 +188,14 @@ function summarizeLatestStep(msg: ToolCallMessage): {
  *   the list.
  * - Once all members settle: shows `Worked · N steps` (hiding the inline tool
  *   line, matching `Thought · N seconds`).
- * - Expanded: renders every member `ToolCallCard` indented under a left border
- *   (identical container rhythm to `ChangesGroupCard`).
+ * - Expanded: renders every member indented under a left border (identical
+ *   container rhythm to `ChangesGroupCard`) — a `Reasoning` block for an
+ *   `agent-thought`, `CodemodeCard` for a `codemode` row, and `ToolCallCard` for
+ *   everything else. The `codemode` branch is not cosmetic: its payload is the
+ *   list of calls the script made (`rawOutput.details.calls`, the ONE key per
+ *   `docs/features/codemode-transcript-contract.md`), and only `CodemodeCard`
+ *   reads it, so the plain path would have dropped the nested rows the moment a
+ *   codemode call joined a group.
  */
 export default function WorkingGroupCard({
   messages,
@@ -430,6 +437,24 @@ export default function WorkingGroupCard({
                 <ReasoningTrigger streamingText={m.text} />
                 <ReasoningContent>{m.text}</ReasoningContent>
               </Reasoning>
+            ) : m.title === "codemode" ? (
+              // THE NESTED-CALL CARD, and the reason this branch exists: a
+              // codemode row's payload is the list of calls its SCRIPT made
+              // (`rawOutput.details.calls` — the ONE key, per
+              // `docs/features/codemode-transcript-contract.md`), and only
+              // `CodemodeCard` reads it. Rendering this member as a plain
+              // `ToolCallCard` dropped that list, which is precisely the detail
+              // that makes routing MCP through a script worth doing: which MCP
+              // tools the script called. `MessageBubble` dispatches on the same
+              // title, so the two paths agree by construction.
+              <CodemodeCard
+                key={m.id ?? i}
+                title={m.title}
+                status={m.status}
+                rawInput={m.rawInput}
+                rawOutput={m.rawOutput}
+                isStreaming={isStreaming && i === messages.length - 1}
+              />
             ) : (
               <ToolCallCard
                 key={m.id ?? i}

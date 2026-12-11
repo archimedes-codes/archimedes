@@ -112,21 +112,94 @@ describe("groupConsecutiveFileWrites", () => {
     ]);
   });
 
-  it("special tools (subagent, codemode, ask) stay single and break tool-group runs", () => {
+  it("codemode joins a Working group — it has neither exemption subagent nor ask has", () => {
+    // `subagent` is excluded because it owns a transcript view (`SubagentTranscript`
+    // passes `flat`, the ONE place that opts out of collapsing) — collapsing it in
+    // the main chat would hide the only place its tool calls are visible.
+    // `ask` is excluded because it blocks on a human and renders
+    // `AskQuestionCard`, so it must stay addressable.
+    //
+    // Codemode has NEITHER property: it is a plain tool call whose output is the
+    // payload, and the transcript already gives it `isStreaming` while it runs.
+    // Grouping it is what makes an MCP-heavy turn legible — a script that searches
+    // a server, inspects a schema and calls several tools is ONE step, and the
+    // point of reaching for it is that it collapses into a single `Working` row
+    // instead of a wall of identical `mcp` rows.
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "codemode", 1),
+      tool("t2", "bash", 2),
+      tool("t3", "grep", 3),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual(["tool-group"]);
+    if (units[0].kind === "tool-group") {
+      expect(
+        units[0].messages.map((m) =>
+          m.kind === "tool-call" ? m.title : `(${m.kind})`,
+        ),
+      ).toEqual(["codemode", "bash", "grep"]);
+    }
+  });
+
+  it("a lone codemode is still a single unit (the >=2 rule is unchanged)", () => {
+    // Grouping must not make a ONE-call script collapse: the rule is ≥2 tool
+    // calls per run, and a single codemode has nothing to fold with.
+    const units = groupConsecutiveFileWrites([tool("t1", "codemode", 1)]);
+    expect(units.map((u) => u.kind)).toEqual(["single"]);
+  });
+
+  it("subagent and ask STILL break a run — only codemode moved", () => {
+    // The exemption the other two have is untouched: each still ends a run, so a
+    // group never swallows the row that follows it. Two ordinary tools BEFORE the
+    // exempt one, so the leading run clears the ≥2 threshold on its own — a single
+    // `bash` before an exempt tool would leave nothing to fold and say nothing
+    // about the break.
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "bash", 1),
+      tool("t2", "grep", 2),
+      tool("t3", "subagent", 3),
+      tool("t4", "ask", 4),
+      tool("t5", "codemode", 5),
+      tool("t6", "bash", 6),
+      tool("t7", "grep", 7),
+    ]);
+    // `bash + grep` folds; `subagent` and `ask` each stay single AND end the run
+    // after them; `codemode` now JOINS the trailing run with `bash` + `grep`.
+    expect(units.map((u) => u.kind)).toEqual([
+      "tool-group",
+      "single",
+      "single",
+      "tool-group",
+    ]);
+    if (units[3].kind === "tool-group") {
+      expect(
+        units[3].messages.map((m) =>
+          m.kind === "tool-call" ? m.title : `(${m.kind})`,
+        ),
+      ).toEqual(["codemode", "bash", "grep"]);
+    }
+  });
+
+  it("subagent and ask stay single and break tool-group runs", () => {
+    // Renamed and re-shaped when `codemode` left `UNGROUPED_TOOLS`. The ORIGINAL
+    // fixture (`bash, read, subagent, codemode, ask, grep`) still passed after the
+    // move, but only by accident: `ask` sits immediately after `codemode`, so it
+    // ended the run whichever exemption `codemode` had. A test that passes for a
+    // reason nobody intended is not testing the rule it names — so this one puts
+    // `codemode` where its behaviour is actually observable, adjacent to ordinary
+    // tools and with no exempt row behind it.
     const units = groupConsecutiveFileWrites([
       tool("t1", "bash", 1),
       tool("t2", "read", 2),
       tool("t3", "subagent", 3),
-      tool("t4", "codemode", 4),
-      tool("t5", "ask", 5),
-      tool("t6", "grep", 6),
+      tool("t4", "ask", 4),
+      tool("t5", "grep", 5),
+      tool("t6", "bash", 6),
     ]);
     expect(units.map((u) => u.kind)).toEqual([
       "tool-group",
       "single",
       "single",
-      "single",
-      "single",
+      "tool-group",
     ]);
   });
 
