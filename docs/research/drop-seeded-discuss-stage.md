@@ -174,7 +174,7 @@ Runtime facts that make leaving legacy columns acceptable: dragging into one is 
 | `src/store/taskLaunch.test.ts:64,170-235,391-405` | Catalog is injected; `listSkills` count 0 → those 13 tests cannot break | Primary |
 | `src/lib/taskPrompt.test.ts:30-55,274,308` | The false seed-fact comment; assertions on plain string literals | Primary |
 | `npx vitest list` on the three TS files | Runtime test names (9 / 13 / 1) | Compiler-equivalent instrument for TS |
-| `docs/decisions/0031:1-5`, `0032:11`, `0020:11`, `0036:38-40`, `0022:27` | The real supersede vs amend convention | Primary |
+| `docs/decisions/0031:1-5`, `0032:11`, `0020:11`, ADR 0036 (its fold footnote, which records the two corrections and why `superseded-by:` stayed EMPTY), `0022:27` | The real supersede vs amend convention | Primary |
 | `docs/decisions/0098` Consequences | 0098's gap and the falsified "ages out" claim | Primary |
 | `~/.agents/skills/research/SKILL.md` "Which path?" + commit `38341e7` | Path A/B are chosen on what's missing; "A first, then B" refutes repointing | Primary (external) |
 | `git ls-files` / `git diff` / `uniq -d` on `docs/` | 0104 free; 0086 sole collision; roadmap files untracked | Primary |
