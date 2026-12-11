@@ -222,12 +222,12 @@ pub fn install(app: &App) -> Result<(), String> {
     // there. See [`tray_install_outcome`].
     match &installed {
         Ok(Ok(())) => INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Built)),
-        Ok(Err(reason)) => {
-            INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Failed(reason.clone())))
-        }
+        Ok(Err(reason)) => INSTALL_OUTCOME
+            .with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Failed(reason.clone()))),
         Err(_) => INSTALL_OUTCOME.with(|cell| {
-            *cell.borrow_mut() =
-                Some(InstallOutcome::Failed("the tray construction panicked".to_string()))
+            *cell.borrow_mut() = Some(InstallOutcome::Failed(
+                "the tray construction panicked".to_string(),
+            ))
         }),
     }
     match installed {
@@ -1736,13 +1736,11 @@ mod tests {
         let raise_at = restore
             .find("raise_attention_window")
             .expect("`restore_window` must still raise through `raise_attention_window`");
-        let label_at = restore
-            .find("set_toggle_label(app, true)")
-            .expect(
-                "`restore_window` must label the item after restoring it — a click \
+        let label_at = restore.find("set_toggle_label(app, true)").expect(
+            "`restore_window` must label the item after restoring it — a click \
                  that leaves the label reading \"Show window\" over a visible \
                  window makes the NEXT click hide it",
-            );
+        );
         assert!(
             raise_at < label_at,
             "the label must be written after the raise, got raise at {raise_at} and \
@@ -1809,11 +1807,10 @@ mod tests {
         assert!(tray_present(false, Some(InstallOutcome::Built)));
         // `install` refused → there is no icon, whatever the platform.
         assert!(
-            !
-                tray_present(
-                    false,
-                    Some(InstallOutcome::Failed("the icon could not be built".into()))
-                ),
+            !tray_present(
+                false,
+                Some(InstallOutcome::Failed("the icon could not be built".into()))
+            ),
             "a refused install means no icon exists"
         );
         // Linux, the watcher owns its bus name.
@@ -1828,13 +1825,12 @@ mod tests {
         // above and the answer is the same for a different reason: `install`'s own
         // gate failed closed and built nothing.
         assert!(
-            !
-                tray_present(
-                    true,
-                    Some(InstallOutcome::Failed(
-                        "the StatusNotifier probe failed".into()
-                    ))
-                ),
+            !tray_present(
+                true,
+                Some(InstallOutcome::Failed(
+                    "the StatusNotifier probe failed".into()
+                ))
+            ),
             "a failed probe must not be read as a tray being present"
         );
         // No `install` result recorded at all: nothing says a tray exists.
