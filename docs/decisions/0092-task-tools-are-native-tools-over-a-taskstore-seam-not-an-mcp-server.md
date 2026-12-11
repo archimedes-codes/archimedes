@@ -113,17 +113,19 @@ placement 1.
 
 ADR 0102 / issue #183 landed and reversed some of this ADR's rulings while keeping others.
 The `superseded-by:` field above names the whole ADR because the front matter has no partial form;
-**this section is the partial in words**, and it is the tally a reader should carry:
+**this section is the partial in words**, and it is the tally a reader should carry. Three rulings
+below are **superseded** and three are **NOT superseded**; the tally is stated exactly once here, so
+read it in this order rather than assembling it from layers:
 
-**Superseded (1) — "they are `execute_tool` arms", and the `trait TaskStore` seam itself.** The seven
+**(1) Superseded — "they are `execute_tool` arms", and the `trait TaskStore` seam itself.** The seven
 verbs are no longer `execute_tool` arms and no `trait TaskStore` exists: ADR 0102's F3 deleted the
 trait, `TaskCall`, `TaskCaller`, `TaskStoreError`, `ToolCtx::task_store`, the seven `tool_specs()`
-entries and `Outbound::TaskRequest` / `Inbound::TaskResponse` from `fulcrum-harness`. The seven specs
-and executors now live in this repo, in `agent/host_tools/`, and reach the model as DATA on
-`StartEnv.host_tools`; the engine composes them into its **Tool registry** and frames each call over
-the vocabulary-free `Outbound::HostToolCall` / `Inbound::HostToolResponse` pair.
+entries and `Outbound::TaskRequest` / `Inbound::TaskResponse` from `fulcrum-harness`, published as
+**0.8.0**. The seven specs and executors now live in this repo, in `agent/host_tools/`, and reach the
+model as DATA on `StartEnv.host_tools`; the engine composes them into its **Tool registry** and frames each
+call over the vocabulary-free `Outbound::HostToolCall` / `Inbound::HostToolResponse` pair.
 
-**Superseded (2) — the E.6 rejection in *Considered options*.** This ADR rejected "land the E.6
+**(2) Superseded — the E.6 rejection in *Considered options*.** This ADR rejected "land the E.6
 executor-trait inversion first" on the grounds that both `execute_tool` call sites sat in the same
 crate, so a trait there bought nothing. That reasoning was sound for the premise it weighed and ADR
 0102 says so explicitly. The premise has since changed — engine optionality, i.e. the possibility
@@ -134,32 +136,24 @@ against a body that does file I/O or a network round trip) is accepted there. **
 rejected-option bullet with that amendment attached rather than as a live refusal** — and it is
 attached to that bullet above, so a reader meeting the bullet meets the amendment with it.
 
-**Superseded (3) — "the crate owns the advertised list".** Several places here treat `tool_specs()` as
+**(3) Superseded — "the crate owns the advertised list".** Several places here treat `tool_specs()` as
 the single owner of what the model is told. `tool_specs()` is now the ENGINE's 19-name table and the
 desktop contributes the other seven; the advertised set is the composition, and `CONTEXT.md`'s
 **Tool registry**, **Engine tool** and **Host tool** entries carry the vocabulary.
 
-**Superseded — "they are `execute_tool` arms", and the `trait TaskStore` seam itself.** The seven
-verbs are no longer `execute_tool` arms and no `trait TaskStore` exists: ADR 0102's F3 deleted the
-trait, `TaskCall`, `TaskCaller`, `TaskStoreError`, `ToolCtx::task_store`, the seven `tool_specs()`
-entries and `Outbound::TaskRequest` / `Inbound::TaskResponse` from `fulcrum-harness`, published as
-**0.8.0**. The seven specs and executors now live in this repo, in `agent/host_tools/`, and reach the
-model as DATA on `StartEnv.host_tools`; the engine composes them into its **Tool registry** and frames
-each call over the vocabulary-free `Outbound::HostToolCall` / `Inbound::HostToolResponse` pair.
-
-**NOT superseded (1) — the MCP-server rejection.** The per-Space configuration argument and the
+**(4) NOT superseded — the MCP-server rejection.** The per-Space configuration argument and the
 second-child-process cost stand untouched. A **Host tool** is not an MCP tool and `CONTEXT.md`'s
 Host-tool `_Avoid_` list forbids the conflation. This is the load-bearing half of the file: the
 ruling this ADR exists for is the one ADR 0102 did not touch.
 
-**NOT superseded (2) — `impl TaskStore for Db` ran Supervisor-side because the Worker has no `Db`, and the
+**(5) NOT superseded — `impl TaskStore for Db` ran Supervisor-side because the Worker has no `Db`, and the
 model's board answers must be computed by the Supervisor.** That is the whole reason ADR 0102 could
 move the verbs at all: they were already half-client. The ruling survives in its substance and only
 its mechanism changed — the Supervisor still computes every board answer (ADR 0025's sole-writer rule
 is untouched), it simply receives a generic frame naming a tool instead of a task-shaped one, and it
 answers in the desktop's own `HostToolError` `Display` sentence rather than in a crate error family.
 
-**NOT superseded (3) — "codemode must be able to reach them".** This is the ruling the partial-supersession section above
+**(6) NOT superseded — "codemode must be able to reach them".** This is the ruling the partial-supersession section above
 was most likely to break by accident, and it is the reason ADR 0102 §2.4 added `ScriptAccess` rather
 than letting the name list die with `EXCLUDED_FROM_SCRIPT`: the seven entries carry
 `ScriptAccess::Allowed` and the codemode bridge resolves nested calls through the registry, so
