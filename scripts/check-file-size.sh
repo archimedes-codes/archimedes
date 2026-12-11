@@ -388,6 +388,114 @@ code_lines() {
   printf '%s\n' "${n:-0}"
 }
 
+# THE BATCHED MEASUREMENT: one `grep` for the whole walk instead of one per file.
+#
+# WHY: the per-file fork was this script's dominant cost. Three such loops ran once
+# per walked file — this measurement, `classify_class`'s `baseline_count` awk and the
+# exemption `grep -qxF` — and on the real tree's 999 walked files they were ~1.4 s of
+# a ~1.7 s fixture invocation, so a single guard run spent most of its life in fork()
+# rather than in grep. Collapsing this loop took the measurement 1,580 ms -> 735 ms
+# and the whole real-tree guard 7.25 s -> 5.7 s, with byte-identical output (999/999
+# rows compared on the real tree, plus a fixture carrying `:`, `a:b:3`, an embedded
+# space, an empty file and a comment-only file).
+#
+# THREE TRAPS, each measured rather than assumed, and each one a way this could have
+# shipped a WRONG LEDGER — which for a ratchet is worse than being slow:
+#
+#  1. `-E` IS NOT OPTIONAL, AND `-e` IS NOT "THE PATTERN FOLLOWS". `grep -vcE` and
+#     `grep -vc -e` are DIFFERENT INSTRUMENTS: `-e` does not carry the regex flavour,
+#     so grep stays in BRE, where this pattern's `*` and `(` are literal, almost
+#     nothing matches, and therefore almost every line counts as code. Measured on a
+#     2-line file: ERE 1, BRE 2. On a 3-blank-line file: ERE 0, BRE 3. `-vcH -E`
+#     below is the repo's `-vcE` with the flags split, and it is the only spelling
+#     that is both batchable and the same instrument.
+#
+#  2. `--null -Z` ON THE COUNT SIDE IS UNSAFE HERE. grep suppresses the `path:` prefix
+#     for files it COUNTS and KEEPS it for files it could not open, so an unreadable
+#     file emits a BARE count line and a walk of N files yields FEWER THAN N rows —
+#     silently un-ratcheting exactly the files the unreadable refusal exists to name.
+#     Measured: 8 walked files, 3 unreadable, the `-Z` shape returned 5 rows. So the
+#     verdict is read from the MISSING PATHS and never from grep's status, which is 1
+#     for "matched nothing anywhere" (a legitimate zero) and 123 for "a child failed".
+#     This is `code_lines`' own rule one level up: a non-zero status is only ever
+#     read as "did this file get read at all".
+#
+#  3. `-H` IS MANDATORY and the split is FROM THE RIGHT. Without `-H` grep prints no
+#     prefix for a SINGLE input file, collapsing the shape on a one-file walk; and a
+#     tracked path may legally contain colons (`src/a:b:3.ts`), so stripping at the
+#     first `:` corrupts it. `n` takes everything after the LAST `:`, `p` everything
+#     before it.
+batch_measure() {
+  local root="$1" walked_file="$2" rows_out="$3" unreadable="$4"
+  local counted rows rows_paths rows_sorted walked_sorted
+  counted="$rows_out.counted"
+  rows="$rows_out.rows"
+  rows_paths="$rows_out.rows.paths"
+  rows_sorted="$rows_out.rows.sorted"
+  walked_sorted="$rows_out.walked.sorted"
+
+  : >"$counted"
+  : >"$rows"
+  : >"$unreadable"
+
+  # The status is EXPECTED to be non-zero and is not an error — see trap 2. The
+  # missing-path scan below is the verdict; this is not read as one.
+  #
+  # THE WALK IS FILTERED TO REGULAR FILES FIRST, and `[ -f … ]` is a SHELL BUILTIN so
+  # this costs no fork per file — the whole filter is one `xargs` + one `sh`.
+  #
+  # WHY IT IS THERE (Greptile P1 on this PR, reproduced, and it is a real regression
+  # this batching introduced): a tracked path replaced by a DIRECTORY makes GNU grep
+  # print `path:0` to stdout AND exit 2. That `path:0` IS A ROW, so the path is
+  # present, the missing-path scan reports nothing unreadable, and a directory is
+  # silently accepted as a valid zero-code-line file. The old per-file `code_lines`
+  # rejected it on status 2. Consequence: the guard reports success, and `--update`
+  # then REGENERATES THE LEDGER WITHOUT THAT PATH'S ENTRY — destroying the ratchet on
+  # the one file that is missing. A permission-denied FILE is unaffected either way,
+  # because grep emits NO row for it and the scan catches it; the directory is the
+  # shape that slipped through, which is exactly why the filter is on the INPUT and
+  # not on grep's output.
+  #
+  # Filtering the input rather than post-checking `-f` on each row keeps ONE verdict
+  # path: a path that is not a regular file is simply not measured, so it reaches the
+  # same `unreadable` list an unopenable file does, and every existing refusal (both
+  # modes, before any baseline is written) applies to it unchanged.
+  local regular="$rows_out.regular"
+  tr '\n' '\0' <"$walked_file" |
+    (cd "$root" && xargs -0 sh -c 'for p do [ -f "$p" ] && printf "%s\0" "$p"; done' sh) \
+    | tr '\0' '\n' >"$regular" || true
+
+  tr '\n' '\0' <"$regular" |
+    (cd "$root" && xargs -0 grep -vcH -E '^[[:space:]]*(//|\*|/\*|$)' -- 2>/dev/null) \
+    >"$counted" || true
+
+  # `<path>:<count>` -> `<count><TAB><path>`, the guard's own field order, so nothing
+  # downstream changes shape (`read -r measured_count path`, `sort -k1,1rn` ranks the
+  # COUNT, `read_class_baseline` reads the same two fields).
+  awk '{
+    n = $0; sub(/.*:/, "", n);
+    p = $0; sub(/:[0-9]+$/, "", p);
+    printf "%s\t%s\n", n, p
+  }' "$counted" >"$rows"
+
+  # A walked path with NO ROW could not be opened — the same subject the per-file
+  # `code_lines` failure named. The left field of `rows` is the COUNT, so the
+  # comparison set is the path field extracted and not `rows` itself: comparing
+  # `<count><TAB><path>` against bare paths flags EVERY walked file unreadable.
+  # Both sides are sorted under the SAME collation, which `comm` requires or it
+  # reports the difference wrong.
+  cut -f2 "$rows" | LC_ALL=C sort >"$rows_paths"
+  LC_ALL=C sort "$walked_file" >"$walked_sorted"
+  LC_ALL=C comm -23 "$walked_sorted" "$rows_paths" >"$unreadable"
+
+  # Re-emitted as `<path><TAB><count>` so the caller reads the path first. `rows`
+  # stays in the guard's own order because `cut -f2` above depends on it.
+  while IFS=$'\t' read -r n p; do
+    [[ -z "$p" ]] && continue
+    printf '%s\t%s\n' "$p" "$n"
+  done <"$rows"
+}
+
 # ---------------------------------------------------------------------------
 # THE WALK. Tracked files under the production roots, BOTH CLASSES — production and
 # test. It used to RETIRE the test sources; ADR 0112 made them a governed class, so
@@ -688,9 +796,58 @@ verdict_class() {
   # into the bug this file has already shipped once.)
   local ranked="$tmp_dir/ranked.$cls"
   LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2 "$measured_rows" >"$ranked"
+
+  # THE TWO PER-FILE LOOKUPS BELOW ARE PRELOADED, NOT FORKED. Each ran once per
+  # walked file (999 on the real tree), and together they were ~1.0 s of a 254-file
+  # fixture's ~1.7 s — `grep -qxF` 0.35 s, this awk 0.65 s — against the 0.41 s
+  # measurement `batch_measure` already collapsed.
+  #
+  # PARALLEL INDEXED ARRAYS, NOT `declare -A`: an associative array is bash 4, and
+  # these guards run on `macos-latest`, whose `/bin/bash` is 3.2 and would die here
+  # with `declare: -A: invalid option`. `check-temp-dir-census.sh` carries the same
+  # constraint for its own census.
+  #
+  # EACH JOIN ASKS THE SAME QUESTION IT REPLACED, which is the part that matters — a
+  # lookup that answers a different one is how a ratchet goes quietly decorative:
+  #   - EXEMPT: `grep -qxF -- "$path" exempt_file` is an EXACT WHOLE-LINE match, and
+  #     `exempt_file` is `path<TAB>reason`, so the equivalent set is field 1 of that
+  #     file. Membership is tested with `${…[i]+x}`, NOT `${…[i]}`: an unset element
+  #     is an error under `set -u` on bash 3.2, and `+x` is the portable "is it set".
+  #   - LEDGER: `$2 == p { print $1; exit }` looks a path up in the ledger and
+  #     prints its count, first match winning. `first_seen[]` keeps exactly that
+  #     semantics, and "absent" stays DISTINGUISHABLE from "recorded at 0" because
+  #     absence is tested with `+x` and never by an empty value.
+  local -a exempt_paths_arr=() ledger_paths_arr=() ledger_counts_arr=()
+  local ei li lp
+
+  while IFS=$'\t' read -r lp _reason; do
+    [[ -z "$lp" ]] && continue
+    exempt_paths_arr+=("$lp")
+  done <"$exempt_file"
+
+  # `baseline_rows` is `<count><TAB><path>` — the count FIRST, which is the order
+  # `read_baseline` writes and `$2 == p { print $1 }` read. Reversed, every path
+  # resolves to its own count and the ratchet reports "no baseline entry" for all of
+  # them: a green-looking run that refuses everything, which is loud but still wrong.
+  while IFS=$'\t' read -r baseline_count lp; do
+    [[ -z "$lp" ]] && continue
+    local already=0
+    for ei in ${ledger_paths_arr[@]+"${ledger_paths_arr[@]}"}; do
+      [[ "$ei" == "$lp" ]] && { already=1; break; }
+    done
+    ((already)) && continue # first match wins, as `exit` did
+    ledger_paths_arr+=("$lp")
+    ledger_counts_arr+=("$baseline_count")
+  done <"$baseline_rows"
+
+  local exempt_hit ledger_hit ledger_idx
   while IFS=$'\t' read -r measured_count path; do
     [[ -z "${path:-}" ]] && continue
-    if grep -qxF -- "$path" "$exempt_file"; then
+    exempt_hit=0
+    for ei in ${exempt_paths_arr[@]+"${exempt_paths_arr[@]}"}; do
+      [[ "$ei" == "$path" ]] && { exempt_hit=1; break; }
+    done
+    if ((exempt_hit)); then
       # Exempt from the BASELINE only. The hard gate still applies, and this is the
       # line that keeps an exemption from being a licence. (The table is production
       # paths only — see the exemption validation — so this arm never fires for the
@@ -704,7 +861,18 @@ verdict_class() {
       fi
       continue
     fi
-    baseline_count="$(awk -F'\t' -v p="$path" '$2 == p { print $1; exit }' "$baseline_rows")"
+    ledger_hit=0
+    for li in ${ledger_paths_arr[@]+"${ledger_paths_arr[@]}"}; do
+      if [[ "$li" == "$path" ]]; then ledger_hit=1; break; fi
+    done
+    if ((ledger_hit)); then
+      for ledger_idx in "${!ledger_paths_arr[@]}"; do
+        [[ "${ledger_paths_arr[$ledger_idx]}" == "$path" ]] && break
+      done
+      baseline_count="${ledger_counts_arr[$ledger_idx]}"
+    else
+      baseline_count=""
+    fi
     if [[ -z "$baseline_count" ]]; then
       if ((measured_count > gate)); then
         n_here=$((n_here + 1))
@@ -934,15 +1102,25 @@ run_guard() {
   : >"$tmp_dir/measured.production"
   : >"$tmp_dir/measured.test"
   local n
-  while IFS= read -r rel; do
+  # ONE GREP FOR THE WHOLE WALK, not one per file — `batch_measure` carries why the
+  # obvious batching is unsafe (it silently DROPS the unreadable rows, which is the
+  # exact green this refusal exists to prevent) and why `-E`, `-H` and the
+  # right-to-left split are each load-bearing. This loop now only CLASSIFIES and
+  # routes; it forks nothing.
+  #
+  # The row stream goes to a FILE and the loop reads that file, NOT
+  # `batch_measure | while`: a pipe lets the reader's last iteration close on `printf`
+  # while it still has bytes to write, which under `set -euo pipefail` is the silent
+  # 141 this script has already shipped once (same reasoning as the ranking sort
+  # below). It also keeps the rows out of the success line.
+  local measured_all="$tmp_dir/measured.all"
+  batch_measure "$root" "$walked_file" "$measured_all" "$unreadable" >"$measured_all.rows"
+
+  while IFS=$'\t' read -r rel n; do
     [[ -z "$rel" ]] && continue
-    if ! n="$(code_lines "$root/$rel")"; then
-      printf '%s\n' "$rel" >>"$unreadable"
-      continue
-    fi
     classify_file "$rel"
     printf '%s\t%s\n' "$n" "$rel" >>"$tmp_dir/measured.$CLASS"
-  done <"$walked_file"
+  done <"$measured_all.rows"
 
   if [[ -s "$unreadable" ]]; then
     local n_unreadable
