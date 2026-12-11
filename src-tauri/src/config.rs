@@ -1443,6 +1443,12 @@ mod tests {
             // and `chat_enabled_round_trips_in_camel_case` in
             // `config/settings_types.rs` are the defaulting / camelCase pins.
             close_to_tray: true,
+            // Same rule again — `true`, NOT the `false` default — and the wire key
+            // (`startAtLogin`) is pinned in the BYTES by
+            // `start_at_login_ships_off_so_a_pre_feature_file_launches_normally`'s
+            // clause (e) rather than in the key list below, which does not name
+            // every serialized key and has never named `closeToTray` either.
+            start_at_login: true,
         };
         let json = serde_json::to_string(&settings).unwrap();
         for key in [

@@ -107,6 +107,9 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
   // a new REQUIRED key — the hand-enumerated set has to carry it. `false` is the
   // shipped default (see `src/lib/tauri/types.ts`'s `closeToTray`).
   closeToTray: false,
+  // Same rule, same reason — and `startAtLogin` is the field the warning now
+  // exists for, because it is the one that arrived after `closeToTray`.
+  startAtLogin: false,
   ...over,
 });
 
