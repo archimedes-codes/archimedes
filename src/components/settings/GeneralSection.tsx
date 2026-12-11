@@ -239,6 +239,31 @@ export default function GeneralSection({
           </div>
         }
       />
+      {/* Hide-to-tray (D5). THE `onCheckedChange` IS THE SAVE PATH — this row
+          writes nothing else, and without it the switch would render and do
+          nothing, which is the one failure this feature can have silently. The
+          copy says plainly what turning it on does and where the way back is,
+          because a Close button that stops quitting is the kind of change a
+          person must be able to undo from memory.
+          PLACED IN THE MAIN CARD, NOT the `platform === "linux"` card below: the
+          setting is cross-platform (Windows and macOS have a tray and a close
+          button too), and the Linux-only card is for env-var compatibility knobs
+          that genuinely do not exist elsewhere.
+          THE ROW IS NOT THE CARD'S LAST CHILD ANY MORE — see the `SettingsDataRow`
+          note above about `first:border-t-0`; this row carries its own `border-t`
+          from `SettingsRow`, so inserting it before that row leaves every
+          sibling's rule intact. */}
+      <SettingsRow
+        label="Hide to tray instead of quitting"
+        description="When this is on, closing the window hides it to the system tray instead of quitting, and the tray's menu is the way back — click the icon to show the window, or use its Quit item to close the app for real. Off by default: on some desktops there is no tray, and a hidden window with no icon to bring it back would be worse than quitting."
+        control={
+          <Switch
+            checked={settings.closeToTray}
+            aria-label="Hide to tray instead of quitting"
+            onCheckedChange={(checked) => onSave({ closeToTray: checked })}
+          />
+        }
+      />
       {/* The enabled-tools list (the tool filter — `[]` = all tools: "none
           checked" is a valid, meaningful state, it means all).
           AS OF ADR 0102 / issue #183 D2 this list is the COMPOSED set: the

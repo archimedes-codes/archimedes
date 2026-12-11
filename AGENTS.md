@@ -457,6 +457,7 @@ not legal there is ignored, not guessed.
 ```
 tracker-mirror: skip
 after-tasks: review-loop
+approval: auto-approve
 ```
 
 Recorded 2026-12-09 from the `tool-call-duration` run (card #97): "review first then pr" — run
@@ -469,3 +470,18 @@ Acting on any of this costs one line naming it; a conversation instruction outra
 `tracker-mirror: skip` was recorded on first use from the image-marker research run: research
 reports and designs stay on the Task card and in `docs/research/` — nothing is mirrored to a GitHub
 issue.
+
+`approval: auto-approve` was recorded on first use from the ADR-archive fold plan run (card #103,
+2026-12-11). **What it does:** `specify`'s HARD BREAK and `research`'s Phase 4 stop stop *asking* —
+the plan is attached to the card, the Session is claimed, and the run reports in one line.
+**What it does not do:** it never routes a session into implementing. The gate's second half — "only
+load `implement` on explicit user confirmation" — is about *this session starting to build*, and
+nothing pre-answers it. A run holding this key still ends at "the plan is on the card"; the board's
+launch is what starts the work, in a fresh Session. That half stays a question or a board click, by
+design, because it is the one fork whose wrong answer burns a whole session's context on a plan
+nobody read.
+
+⚠ **This key is genuinely risky and it is recorded here deliberately, not by default.** It
+pre-answers the two gates whose entire job is a human looking at the output before it moves. `finish`
+Step 2's pending-human-reviewers fork is **excluded** from it and must be opted into by its own
+explicit key (`pending-reviewers: wait` / `merge-anyway`).

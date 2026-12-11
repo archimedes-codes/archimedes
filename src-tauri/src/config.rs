@@ -1437,6 +1437,12 @@ mod tests {
             chat: ChatSettings::default(),
             mode_order: None,
             linux: LinuxSettings::default(),
+            // `true`, NOT the `false` default, for the reason spelled out on
+            // `chat_enabled` above: a field seeded with its own default proves
+            // nothing about being serialized. `close_to_tray_ships_off_so_a_pre_feature_file_keeps_quitting_on_close`
+            // and `chat_enabled_round_trips_in_camel_case` in
+            // `config/settings_types.rs` are the defaulting / camelCase pins.
+            close_to_tray: true,
         };
         let json = serde_json::to_string(&settings).unwrap();
         for key in [

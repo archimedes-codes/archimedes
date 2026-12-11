@@ -13,12 +13,24 @@
 //!
 //! THE CONTRACT THIS FILE MUST NOT MOVE. The field set, the field ORDER and every serde
 //! attribute are what `src/lib/tauri/types.ts`'s `AppSettings` and the `settings.json` on
-//! existing users' disks are written against: 28 fields, 27 serialized camelCase keys
-//! (`subagent_models` is `skip_serializing`), 26 of them REQUIRED by `AppSettings`
-//! (`subagentDeadBoundSecs` is serialized but read in Rust only, at `lib.rs:173`, and has
-//! no TS counterpart). `config.rs`'s `settings_round_trip_with_the_new_fields` pins the
-//! serialized key set; `tests/fulcrum_seams.rs` pins the values that cross the IPC
-//! boundary. Change these WITH the wire, never ahead of it.
+//! existing users' disks are written against: 31 fields, 30 serialized camelCase keys
+//! (`subagent_models` is `skip_serializing` — the only one), 28 of them REQUIRED by
+//! `AppSettings` (`subagentDeadBoundSecs` is serialized but read in Rust only, at
+//! `lib.rs:173`, and has no TS counterpart; `linux` is the interface's ONE optional key,
+//! and `closeToTray` is its last REQUIRED key). `config.rs`'s
+//! `settings_round_trip_with_the_new_fields` pins the serialized key set;
+//! `tests/fulcrum_seams.rs` pins the values that cross the IPC boundary. Change these
+//! WITH the wire, never ahead of it.
+//!
+//! ⚠ THESE THREE FIGURES WERE RE-MEASURED, NOT INCREMENTED — 28/27/26 is what this block
+//! claimed before, and the struct had already grown past it without the header moving
+//! (a stale contract block is the silent drift this repo's ADR-archive work exists to
+//! prevent, and a figure nobody re-measures is a figure that stops being a contract).
+//! Measure them from the struct and the interface, never from the sentence above: the
+//! field count is the number of `pub ` lines between the `Settings` braces, the
+//! serialized count subtracts the `skip_serializing` attributes, and the required count is
+//! the interface's keys minus its `?`-marked ones. `src/test/fixtures.test.ts`'s
+//! `toHaveLength` is the frontend's own copy of the third figure.
 //!
 //! STILL NOT FREE — do not over-claim this file. A new `WebSettings` field still costs a
 //! crate MINOR: `WebSettings` is a WIRE type (`worker_types.rs:168`, `:415`), not a
@@ -556,10 +568,41 @@ pub struct Settings {
     /// `None` preserves pre-feature `primaryMode`-first ordering.
     #[serde(default)]
     pub mode_order: Option<Vec<String>>,
-    /// Linux-only compatibility env vars (see [`LinuxSettings`]). LAST, matching
-    /// `AppSettings.linux` in `src/lib/tauri/types.ts`.
+    /// Linux-only compatibility env vars (see [`LinuxSettings`]).
     #[serde(default)]
     pub linux: LinuxSettings,
+    /// Whether pressing the window's Close button HIDES the app to the system tray
+    /// instead of quitting it. **Opt-in: `false` by default.**
+    ///
+    /// WHY THE DEFAULT IS `false`, and why the answer to "should this be `true`?" is
+    /// no even once a tray ships. This changes an interaction every user already
+    /// has — the Close button — so the guideline the platform publishers write is
+    /// the deciding authority, and Microsoft's Notification Area guidance is
+    /// explicit: minimise-to-tray "is no longer recommended", it must be "optional
+    /// and users must opt in", and apps should use the Minimize button rather than
+    /// Close. D5 inherits all three clauses. A `true` default would make an upgrade
+    /// silently repurpose a button that means "quit this window" in every other app
+    /// on the desktop, on the strength of a checkbox nobody ticked — and the
+    /// fail-closed probe behind it (`commands::tray`'s StatusNotifier table) means a
+    /// desktop without a watcher would still quit, so the default would be a
+    /// behaviour that differs per machine for no user-visible reason.
+    ///
+    /// **A serde `default` is consulted ONLY for a MISSING key, so it can never
+    /// override a stored `true`.** That is what makes `false` here safe forever
+    /// rather than merely safe until someone ships a tray: a person who turns the
+    /// switch on has `"closeToTray": true` WRITTEN into `settings.json`, the key is
+    /// emitted unconditionally (no `skip_serializing_if`, pinned by
+    /// `config.rs`'s exhaustive round-trip literal), and every later load reads the
+    /// stored value and never reaches this default. The default governs exactly one
+    /// population — people who never touched the switch — which is the same argument
+    /// `mail_mode_enabled`'s `false` and `chat_enabled`'s `true` both make from
+    /// opposite ends.
+    ///
+    /// LAST in the struct so the field order matches `AppSettings`, whose LAST key
+    /// is `closeToTray`: that file's header makes the order contractual between the
+    /// two, and `chat_enabled`'s doc records what happens when the two drift.
+    #[serde(default)]
+    pub close_to_tray: bool,
 }
 
 impl Settings {
@@ -626,6 +669,11 @@ impl Default for Settings {
             chat: ChatSettings::default(),
             mode_order: None,
             linux: LinuxSettings::default(),
+            // OFF, like `mail_mode_enabled` above and for a related reason: it
+            // changes an interaction people already have, so it is opted into
+            // rather than acquired on upgrade. See the field's doc comment for the
+            // Notification Area guidance D5 inherits.
+            close_to_tray: false,
         }
     }
 }
@@ -760,6 +808,62 @@ mod tests {
             Settings::default().mail_mode_enabled,
             "if this ever fails the stored `true` stopped beating the default"
         );
+    }
+
+    /// The sibling of `chat_enabled_ships_on_…` above, for the field whose default
+    /// is the OPPOSITE again: close-to-tray is **opt-in**, and the reason is a
+    /// platform guideline rather than this app's taste. Microsoft's Notification
+    /// Area guidance says minimise-to-tray "is no longer recommended", must be
+    /// "optional and users must opt in", and directs apps to use the Minimize
+    /// button rather than Close. D5 inherits all three: the switch ships OFF, so
+    /// Close keeps quitting until a person asks otherwise.
+    ///
+    /// The three claims here are the acceptance criteria, and the third is the one
+    /// the field's doc comment leans on: a serde `default` is consulted only for a
+    /// MISSING key, so it can never override a stored `true`.
+    #[test]
+    fn close_to_tray_ships_off_so_a_pre_feature_file_keeps_quitting_on_close() {
+        // (a) The shipped default: OFF. A fresh install's Close is a quit.
+        assert!(!Settings::default().close_to_tray);
+        // (b) THE PRE-FEATURE FILE CASE, which is what the default exists for: a
+        //     `settings.json` written before this key existed has no `closeToTray`
+        //     key at all, and it must read as OFF rather than failing to parse or
+        //     silently turning the behaviour on under a file nobody edited.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(!file.close_to_tray);
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!empty.close_to_tray);
+        // (c) An explicit ON is honoured — and, critically, WINS over the `false`
+        //     default. The switch is a choice, not a constant, and the stored value
+        //     has to beat the default or the feature is unreachable for everyone.
+        let on: Settings = serde_json::from_str(r#"{ "closeToTray": true }"#).unwrap();
+        assert!(on.close_to_tray);
+        assert_ne!(
+            on.close_to_tray,
+            Settings::default().close_to_tray,
+            "a stored `true` must beat the `false` default — that is the whole claim \
+             the doc comment makes about serde defaults"
+        );
+        // (d) An explicit OFF round-trips too, so the switch is reversible.
+        let off: Settings = serde_json::from_str(r#"{ "closeToTray": false }"#).unwrap();
+        assert!(!off.close_to_tray);
+        // (e) The WIRE KEY is `closeToTray` (`#[serde(rename_all = "camelCase")]`)
+        //     and it carries NO `skip_serializing_if`, so the opt-in is WRITTEN to
+        //     disk exactly like `mailModeEnabled` is — asserted against the bytes,
+        //     because "equal after an in-memory round trip" would also pass under
+        //     a `skip_serializing_if` and prove nothing about `settings.json`.
+        let opted_in = Settings {
+            close_to_tray: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&opted_in).unwrap();
+        assert!(
+            json.contains("\"closeToTray\":true"),
+            "the opt-in must reach the file, not just the in-memory document: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, opted_in);
+        assert!(back.close_to_tray);
     }
 
     #[test]

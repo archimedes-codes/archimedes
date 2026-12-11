@@ -164,6 +164,64 @@ describe("GeneralSection — the Alert sound select (ADR 0133)", () => {
   });
 });
 
+describe("GeneralSection — the hide-to-tray switch (D5)", () => {
+  it("renders from the stored value, OFF on a default document", () => {
+    // The shipped default, from `makeSettings`: close-to-tray is opt-in, so a
+    // fresh install's switch is off and Close quits. A `Switch` whose `checked`
+    // were `undefined` could not tell you which way it is, which is why the key
+    // is REQUIRED on `AppSettings` rather than `closeToTray?`.
+    renderSection();
+    const control = screen.getByRole("switch", {
+      name: "Hide to tray instead of quitting",
+    });
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    // And the ON state renders ON, so the control is reading the document rather
+    // than sitting on a constant.
+    cleanup();
+    renderSection({ closeToTray: true });
+    expect(
+      screen
+        .getByRole("switch", { name: "Hide to tray instead of quitting" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("saves closeToTray — and ONLY closeToTray — when flipped", () => {
+    // THE WIRING, which is the part that is easy to omit and fatal to the feature:
+    // `onCheckedChange` IS the save path (`SettingsPage` passes `update` from
+    // `useSettingsDocument`, which writes the whole document back). A row with no
+    // handler would render, move and persist nothing.
+    const onSave = renderSection({ closeToTray: false });
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Hide to tray instead of quitting" }),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ closeToTray: true });
+
+    cleanup();
+    const offSaver = renderSection({ closeToTray: true });
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Hide to tray instead of quitting" }),
+    );
+    expect(offSaver).toHaveBeenCalledTimes(1);
+    expect(offSaver).toHaveBeenCalledWith({ closeToTray: false });
+  });
+
+  it("says what turning it on does and where the way back is", () => {
+    // The copy is the interface: turning off "quit on Close" is a change to an
+    // interaction every user already has, so the row has to name the consequence
+    // (hidden, not quit) and the recovery (the tray's menu) in the row itself.
+    renderSection();
+    const row = screen
+      .getByRole("switch", { name: "Hide to tray instead of quitting" })
+      .closest(".border-t");
+    expect(row).toBeTruthy();
+    const text = row!.textContent ?? "";
+    expect(text).toContain("hides it to the system tray");
+    expect(text).toContain("tray's menu");
+  });
+});
+
 describe("GeneralSection — the settings-absent case", () => {
   it("renders nothing while the document is still loading", () => {
     // `settings === null` is the loading state; the section must not render

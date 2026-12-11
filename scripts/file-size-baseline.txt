@@ -12,6 +12,7 @@
 1168	src-tauri/src/commands/agents.rs
 1128	src-tauri/src/agent/session/router.rs
 1086	src-tauri/src/agent/errors.rs
+909	src-tauri/src/commands/tray.rs
 866	src-tauri/src/agent/provider_auth/refresh.rs
 797	src-tauri/src/commands/skill_remotes.rs
 771	src/components/chat/MessageList.tsx
@@ -21,4 +22,5 @@
 735	src-tauri/src/commands/tasks.rs
 724	src-tauri/src/agent/session/chat_session.rs
 711	src/App.tsx
+708	src-tauri/src/lib.rs
 704	src/store/mail.ts

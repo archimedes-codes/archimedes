@@ -83,6 +83,7 @@ function settingsFixture(overrides: Partial<AppSettings> = {}): AppSettings {
     chatEnabled: true,
     chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
     modeOrder: null,
+    closeToTray: false,
     ...overrides,
   };
 }
@@ -190,6 +191,7 @@ describe("loadAndApplySettings", () => {
       chatEnabled: true,
       chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
       modeOrder: null,
+      closeToTray: false,
     });
     stubMatchMedia(true); // OS is dark → "system" resolves to default-dark
     const settings = await loadAndApplySettings();

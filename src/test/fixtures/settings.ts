@@ -135,4 +135,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" },
   },
   modeOrder: null,
+  // OFF, matching the backend's plain `#[serde(default)]` on
+  // `Settings::close_to_tray`: hide-on-close changes an interaction every user
+  // already has, so it ships opted-out (Microsoft's Notification Area guidance
+  // says minimise-to-tray is "no longer recommended" and must be opt-in). A test
+  // that needs the HIDE path reachable must say `closeToTray: true` explicitly.
+  closeToTray: false,
 };
