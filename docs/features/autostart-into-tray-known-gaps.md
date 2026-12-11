@@ -2,7 +2,7 @@
 status: live
 last-verified: 2026-12-13
 verified-by: >-
-  Written against THIS tree on the card #106 branch, from the code as it stands rather than
+  Written against THIS tree on the card (#106) branch, from the code as it stands rather than
   copied from the plan. Every platform claim below was read out of the vendored sources in
   `~/.cargo/registry/src/` at the exact versions this app resolves — `auto-launch` 0.6.1 reached
   through `tauri-plugin-autostart` 2.7.0, and `tauri-plugin-single-instance` 2.5.5 and
