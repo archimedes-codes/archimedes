@@ -92,13 +92,13 @@ census is right again.
 src-tauri/src/storage/batching/tests/mod.rs`, sitting *below* entry 15, `1109
 src-tauri/tests/provider_oauth_flow.rs`. The ledger's own header says "largest first", and
 `scripts/check-file-size.sh` writes it numerically descending
-(`LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`, `check-file-size.sh:556`). Measured directly at
+(`LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`, `check-file-size.sh:664`). Measured directly at
 `69d922ea` (2026-12-11): rows 14-17 read `1152`, `1109`, `1151`, `1072` — the two middle figures
 are swapped.
 
 **Why nothing catches it.** 18c's ordering predicate
 (`scripts/check-file-size.test.sh`, "the ledger's recorded figures run largest-first") runs only
-against the **production** ledger — `real_baseline` is bound at `check-file-size.test.sh:1118` to
+against the **production** ledger — `real_baseline` is bound at `check-file-size.test.sh:1171` to
 `scripts/file-size-baseline.txt`; the test ledger is held as a path string but gets no sortedness
 assertion. Every `sort` in `check-file-size.sh` ranks freshly-measured data, and `read_baseline`
 treats the ledger as a set — so a hand-edited or half-updated out-of-order ledger produces a

@@ -185,21 +185,21 @@ for the test book (item 1) — just not where a reader would look. The
 authoritative spelling is
 `LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`: figure numeric-descending, ties broken
 by path, and it is what `--update` writes every ledger with
-(`update_class_ledger`, `scripts/check-file-size.sh:556`; a second ranking of
-freshly-measured data at `:690` uses the same shape). Five things follow from it.
+(`update_class_ledger`, `scripts/check-file-size.sh:664`; a second and a third
+ranking of freshly-measured data at `:798` and `:968` use the same shape). Five things follow from it.
 
 1. **The order is numeric-descending, and the guard never checks it — only one
    harness does, and only for one book.** Every `sort` in `check-file-size.sh`
-   ranks *freshly-measured* data (`:417` sorts the walk, `:556` and `:690` rank
-   measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
+   ranks *freshly-measured* data (`:525` sorts the walk, `:664` and `:798` and
+   `:968` rank measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
    at `69d922ea` — the script has no ordering variable at all — and
-   `read_baseline` (`:459`) parses the ledger as a set — malformed lines refused —
+   `read_baseline` (`:567`) parses the ledger as a set — malformed lines refused —
 and never compares a row to the one above it. A hand-spliced or out-of-order ledger gets a perfectly green guard.
    The only sortedness assertion in `scripts/` is 18c claim 1 in
-   `scripts/check-file-size.test.sh:1227-1228` — "the ledger's recorded figures
-   run largest-first" — and it reads `real_baseline`, bound at `:1118` to
+   `scripts/check-file-size.test.sh:1280-1281` — "the ledger's recorded figures
+   run largest-first" — and it reads `real_baseline`, bound at `:1171` to
    `scripts/file-size-baseline.txt`, **the production book only**. The test
-   ledger's path is spelled once at `:1121` and no sortedness assertion reads
+   ledger's path is spelled once at `:1174` and no sortedness assertion reads
    it, so an out-of-order **test** ledger is invisible to both instruments.
 2. **The predicate compares figures NUMERICALLY — its missing `+0` does not
    change that, and the live defect is not the comparator at all.** The
@@ -246,8 +246,9 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    the `737` row at all — and the only clean placement is the third.
 3. **A duplicate row loosens the ratchet, and no instrument catches it.**
    `verdict_class` looks a measured path up by exact match and takes the
-   **first** matching row (`awk -F'\t' -v p="$path" '$2 == p { print $1; exit }'
-   "$baseline_rows"`, in `verdict_class` at `:707`), so a second, smaller row
+   **first** matching row (the pre-build keeps the first — `((already)) &&
+   continue`, `:838` — and the lookup breaks on the first hit, `:869-872`),
+   so a second, smaller row
    for a path already in the ledger silently drops that file's effective floor:
    a planted second `736` row above the existing `909` row for
    `commands/tray.rs` would drop the floor from 909 to 736 — with a green
@@ -256,8 +257,8 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    for every path you touch.
 4. **`--update` is a full regeneration, not an in-place edit — do not run it as
    a reflex.** It rebuilds **both** ledgers from the freshly measured
-   `measured.<cls>` files (`update_class_ledger`, `:532`; the write side at
-   `:556`, the two calls at `:1010-1020`): it **drops** any row whose file fell
+   `measured.<cls>` files (`update_class_ledger`, `:640`; the write side at
+   `:664`, the two calls at `:1196-1197`): it **drops** any row whose file fell
    below the class's seed, left the tree, or is exempt, and it **re-sorts
    unconditionally**, so a hand-splice repair shows up in the diff as pure
    ordering noise. Measured on an isolated copy of the tracked tree at
@@ -365,6 +366,10 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
    hazard, but not what produced THIS row*, and the two agree on the mechanism
    (item 4) as well as on the attribution above. Neither file is the tie-breaker
    any more — there is nothing left to break.
+
+   The line numbers in this section moved with `8f46231e` (#274), which rewrote
+   both size scripts after this file was written; the durable rule is to re-anchor
+   a citation on the code's own text, not the line.
 
 ## The in-repo worked example of a good split
 
@@ -562,7 +567,7 @@ shape it wants — `## What refutes this` occurs four times (`0079:72`, `0080:18
    this file is the proof. `git show bd3650dc -- scripts/file-size-baseline.txt`
    contains `+721⇥src-tauri/src/commands/tasks.rs`, a first ledger entry, and
    nobody acted on it. (Read that precisely, because the easy wrong lesson is "the tool did it behind my back":
-   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:1010-1020`) and a plain check
+   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:694-713`) and a plain check
    leaves it byte-identical, so that `+721` line is a deliberate run's output that was committed unread — the
    visibility was there, the decision was not.) So the asymmetry to design around is real: a **rise** past
    an existing entry reddens CI and does bite; a **first** entry is only a diff
