@@ -28,7 +28,7 @@ Measured at this HEAD, not copied from any draft:
   `grep -lE 'append-only|never edit a merged' docs/decisions/*.md` also gives **24** — the difference set
   is empty, so 24 is the honest population and no figure like "34 files, 9 without the token" is defensible.
   Three figures circulate for this population — **24** measured here, **22** in `AGENTS.md`'s merged
-  section, and `0125`'s **ten**-file enumeration (`0125-…:769`, "Ten files, one convention") — and they
+  section, and `0125`'s **ten**-file enumeration (`0125-…`, "Ten files, one convention") — and they
   are different instruments over different populations. This ADR quotes the measured 24 with its command
   and does not average the three.
 - **Outside the directory**, the token survives in research prose that already treats the convention as
@@ -85,12 +85,12 @@ this ADR does not claim it is: **no commit in this repo's history has ever rewri
 body.** The fold is a first, and it is being declared here rather than performed quietly.
 
 Nor can it ride `0125`'s carve-out. `0125`'s 2026-12-03 amendment
-(`0125-…:773-781`) permits exactly one in-place edit — a pure path-token swap — and lists what it excludes:
+(`0125`'s 2026-12-03 amendment, below its "Ten files, one convention" bullet) permits exactly one in-place edit — a pure path-token swap — and lists what it excludes:
 *"It licenses **that substitution alone**. It does **not** license a changed figure, a changed count, a
 changed percentage, a changed conclusion, a changed decision, a changed test name, a changed symbol, a
 reworded clause, or a deleted sentence."* A fold does all of those. So the fold gets its own,
-separately-named carve-out — this file — and `0125:769` already forecloses appending it there: *"**This
-amendment does not amend any of them and edits none of them.**"* The shape follows `0034`'s (lines 13-15):
+separately-named carve-out — this file — and the same `0125` bullet already forecloses appending it there: *"**This
+amendment does not amend any of them and edits none of them.**"* The shape follows `0034`'s:
 a numbered, exact list of what changes, then the exact-survival declaration in the 0034 idiom.
 
 ## 5. The five classes that must survive the fold
@@ -98,27 +98,40 @@ a numbered, exact list of what changes, then the exact-survival declaration in t
 This is the fold's checklist and the Consequences of this ADR at once. Each class is named with the file
 that carries it, and the load-bearing quote was re-verified in the file itself.
 
-1. **Present-tense falsification claims.** `0052:27` (verified at line 27): *"**That is false on Windows
-   and Linux, and it has been false since this ADR was written.**"* That is stronger than "later
-   corrected" — it indicts the ADR's own verification at authoring time. `0016:40` carries a near-twin:
+1. **Present-tense falsification claims.** ADR 0052 (*"That is false on Windows
+   and Linux, and it has been false since this ADR was written."* — in the paragraph under
+   *Completeness is asked of the RELEASE, never of the manifest this ADR's writer produced*). That is stronger than "later
+   corrected" — it indicts the ADR's own verification at authoring time. ADR 0016 carries a near-twin, under its
+   **Consequences** heading:
    *"… no longer holds, and has been false since `874a7b7` (2026-10-03)"*. A fold that softens these into
    historical notes launders a self-indictment into a non-event.
-2. **`## Honest limits` enumerations whose count is the claim.** `0082:148` states *"six, stated as
-   shipped"*; its three 2026-10-27 amendments (verified at lines 243, 259, 275) closed limits 4, 1 and 2
+2. **`## Honest limits` enumerations whose count is the claim.** ADR 0082's `## Honest limits` section states
+   *"six, stated as
+   shipped"*; its three 2026-10-27 amendments (the sections headed *"The ledger arithmetic WAS reconciled by the
+   operator: limit 4 is discharged, and the other six are not"*, *"Limit 1 is closed by #105; the accumulator moved
+   seam, and the decision stands"* and *"Limit 2 is closed by #106: the summariser's own call is costed, and F2 and
+   F3 are closed"*) closed limits 4, 1 and 2
    **and opened a seventh** ("treat this as limit 7"), so the heading's count is false at three separate
    points and the file says so three times. A fold keeping "six" is false; a fold keeping only the latest
    count destroys which-limit-was-which. The numbering has to survive with the corrections attached.
-3. **Partially-superseded `## Considered Options` whose rejected bullet is a live input.** `0092:56-59`
-   rejects the E.6 executor-trait inversion; its 2026-11-25 amendment (heading at line 138) says *"**Read
-   the rejected-option bullet with that amendment attached rather than as a live refusal**"*
-   (`0092:159-160`, verified). The rejection is an input to a re-opened decision, not a dead end; folding
+3. **Partially-superseded `## Considered Options` whose rejected bullet is a live input.** ADR 0092's
+   `## Considered options`
+   rejects the E.6 executor-trait inversion (*"Land the E.6 executor-trait inversion first"*); its 2026-11-25
+   amendment — the section headed *Partially superseded by ADR 0102 — three rulings die, three survive verbatim*,
+   whose ruling **(2)** is headed *"Superseded — the E.6 rejection in Considered options"* — says
+   *"**Read
+   the rejected-option bullet with that amendment attached rather than as a live refusal**"*. The rejection is an
+   input to a re-opened decision, not a dead end; folding
    the bullet away as history would erase the refusal a live decision is priced against.
-4. **Deletion-record comments in source.** ADR 0102:224 (verified): *"These addresses do not exist because
+4. **Deletion-record comments in source.** ADR 0102, in the section headed *The deleted Task-subsystem addresses
+   are **as-deleted**, and one of them was never a full path*: *"These addresses do not exist because
    this ADR deleted them, and that is the claim working, not rotting."* This class is touched without
    appearing to, because it lives in source comments that cite the ADR — a fold that changes what the ADR
    says can invalidate a source comment that was accurate when written.
-5. **Withdrawn citations.** `0113` withdraws its own twice (verified at `:139`, *"that citation is
-   **withdrawn**"*, and `:168`, *"that citation was wrong … and is withdrawn"*); `0092:219-222` withdraws a
+5. **Withdrawn citations.** `0113` withdraws its own twice (*"that citation is
+   **withdrawn**"*, and *"that citation was wrong … and is withdrawn"*); ADR 0092, under the section headed *The
+   forward-looking citation the seams-module sentence granted is WITHDRAWN: the destination was real at `0.1.0` and
+   is not the pin*, withdraws a
    forward-looking one (*"The forward-looking citation this sentence granted is withdrawn"*). Dropping the
    withdrawal **re-arms the misuse it was written to stop** — a withdrawn citation reads as live unless
    the withdrawal survives the fold.
@@ -131,7 +144,7 @@ that carries it, and the load-bearing quote was re-verified in the file itself.
   `docs/research/docs-hygiene-consolidation-seven-cards-re-measured-at-head.md:475-479` (*"…is already
   properly handled by a dated amendment at `:178-190` that prints its own command — **do not touch it**"*).
   A file with a live sibling edit in flight is exempt for that reason too; do not fold it in this pass.
-- **`superseded-by:` is prose, not a path.** `0098:4` carries a glued annotation —
+- **`superseded-by:` is prose, not a path.** ADR 0098's front-matter `superseded-by:` field carries a glued annotation —
   `superseded-by: 0107-….md (PARTIAL — …)` — and the parenthetical is load-bearing: it says the pointer is
   partial and the file's core decision STANDS. No generator may split that field at the parenthesis; the
   field is free text, and splitting it is a separate card's fix, not this fold's.

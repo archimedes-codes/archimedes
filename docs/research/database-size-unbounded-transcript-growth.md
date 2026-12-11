@@ -146,7 +146,8 @@ inside `codemode`.
   rules. ADR 0048 proves the split is semantically load-bearing — a retraction must agree in *"the
   harness accumulator, the persisted display row, and the live store"*, and the provider transcript is
   deliberately **not** one of the three.
-- **Archive as a pure visibility flag** — ADR 0016:9/17/21/22, `CONTEXT.md:105` (*"a view property —
+- **Archive as a pure visibility flag** — ADR 0016 (its *Consequences*: the `sessions` table
+  "gains an `archived` flag (one-time `ALTER TABLE` migration, same pattern as `spaces.trusted`)"), `CONTEXT.md:105` (*"a view property —
   the flag and nothing else"*), `db.rs:1694-1700` is one `UPDATE` on one integer column. **Archiving
   all 2,153 candidates reclaims exactly 0 bytes.**
 - **Unbounded `messages` growth in principle** — ADR 0008:21, scoped entirely to image attachments.

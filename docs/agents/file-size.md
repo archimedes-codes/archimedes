@@ -349,8 +349,8 @@ file name containing the token. It is recorded here as dated history with its ba
 as a present-tense guarantee. What size governance has instead runs the other way:
 a ledger entry is *"grandfathered, may not grow"* (`## The gate moved to 800 —
 and what that cost`) and is never revisited. The repo already knows the section
-shape it wants — `## What refutes this` occurs four times (`0079:72`, `0080:188`,
-`0081:207`, `0082:166`) — it had simply never applied it to a decline.
+shape it wants — `## What refutes this` occurs four times (once in each of
+`0079`, `0080`, `0081` and `0082`) — it had simply never applied it to a decline.
 
 1. **The trigger is the diff you already get, and the obligation is a review convention,
    not a check.** If `bash scripts/check-file-size.sh --update` shows

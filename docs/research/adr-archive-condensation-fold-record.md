@@ -473,6 +473,13 @@ these happens:
   record certifies closed. Re-run:
   `git grep -nE 'docs/decisions/[0-9]{4}[A-Za-z0-9._-]*\.md:[0-9]' -- . ':!docs/decisions/'` —
   any output is the anchor class reopening.
+- **⚠ The instrument above cannot see the short-form anchor class.** It requires the
+  `docs/decisions/NNNN-….md:LINE` path spelling; a bare `NNNN:LINE` anchor — `0081:207`, not
+  `docs/decisions/0081-….md:207` — matches it never. That second class exists in the tree
+  (`git grep -noE '\b0[0-9]{3}:[0-9]+' -- docs/ ':!docs/decisions/'` gives ~62 hits, most of them
+  still resolving) and the fold invalidated members of it: the empty instrument result in §4 closes
+  the full-path class **only**. A future fold must not read "the anchor class is closed" from that
+  command; check the short form with a second instrument.
 - **The base itself moving.** All diffs here are `591d4481..09e05394`; if the branch is rebased
   or `591d4481` ceases to be the recorded pre-fold base, every diff figure must be re-run.
 
