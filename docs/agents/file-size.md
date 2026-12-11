@@ -176,6 +176,125 @@ Two deliberate asymmetries, both recorded in the script's own comments:
   dropped in `92822352`. Under the 800 gate, `refresh.rs` is the only one of those five
   that crosses, and it stands on its ledger entry rather than an exemption.
 
+## The ledger is ordered — and only one harness ever sees it
+
+Both ledger headers say "largest first" (`file-size-baseline.txt:3`,
+`file-size-baseline-test.txt:3`), and the order is real and enforced — just not
+where a reader would look. The authoritative spelling is
+`LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`: figure numeric-descending, ties broken
+by path, and it is what `--update` writes every ledger with
+(`update_class_ledger`, `scripts/check-file-size.sh:556`; a second ranking of
+freshly-measured data at `:690` uses the same shape). Five things follow from it.
+
+1. **The order is numeric-descending, and the guard never checks it — only one
+   harness does, and only for one book.** Every `sort` in `check-file-size.sh`
+   ranks *freshly-measured* data (`:417` sorts the walk, `:556` and `:690` rank
+   measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
+   at `69d922ea` — the script has no ordering variable at all — and
+   `read_baseline` (`:459`) parses the ledger as a set — malformed lines refused —
+and never compares a row to the one above it. A hand-spliced or out-of-order ledger gets a perfectly green guard.
+   The only sortedness assertion in `scripts/` is 18c claim 1 in
+   `scripts/check-file-size.test.sh:1227-1228` — "the ledger's recorded figures
+   run largest-first" — and it reads `real_baseline`, bound at `:1118` to
+   `scripts/file-size-baseline.txt`, **the production book only**. The test
+   ledger's path is spelled once at `:1121` and no sortedness assertion reads
+   it, so an out-of-order **test** ledger is invisible to both instruments.
+2. **The predicate compares figures as strings — and that is not the live
+   defect.** The assertion's awk runs `-F'\t'` with **no `+0`**, so `$1 > prev`
+   is a string comparison. Say what that does not mean: today every figure in
+   both books is 3–4 digits, so string and numeric order coincide; the
+   divergence needs a figure of 10000+ against a 4-digit neighbour, unreachable
+   in this tree. The live defect is that a contributor does not know where a row
+   goes. **The rule:** a `N` row goes where `LC_ALL=C sort -k1,1rn` would put
+   it — after every row larger than it, before every row smaller. Measured
+   2026-12-11 at `69d922ea`, the exact awk 18c runs against throwaway copies of
+   the real ledger with `736 src-tauri/src/commands/tray.rs` spliced in three
+   ways (each output below is the predicate's literal stdout):
+
+   | placement | resulting sequence | predicate output |
+   |---|---|---|
+   | after the `708` row | `… 711, 708, **736**, 704` | `entry 20: 736 > 708` |
+   | directly **above** the `737 src/components/settings/EmailSection.tsx` row | `… 743, **736**, 737, 735 …` | `entry 16: 737 > 736` |
+   | directly **below** it (between `737` and `735`) | `… 743, 737, **736**, 735 …` | *(no output)* |
+
+   Both failing rows are red for the ordering rule — the second fails because
+   the ledger's own sequence is `743, 737, 735`, so a `736` cannot sit above
+   the `737` row at all — and the only clean placement is the third.
+3. **A duplicate row loosens the ratchet, and no instrument catches it.**
+   `verdict_class` looks a measured path up by exact match and takes the
+   **first** matching row (`awk -F'\t' -v p="$path" '$2 == p { print $1; exit }'
+   "$baseline_rows"`, in `verdict_class` at `:707`), so a second, smaller row
+   for a path already in the ledger silently drops that file's effective floor:
+   a planted second `736` row above the existing `909` row for
+   `commands/tray.rs` would drop the floor from 909 to 736 — with a green
+   guard, weaker ratchet. Instrument:
+   `grep -c $'\t<your/path>$' scripts/file-size-baseline.txt` must print `1`
+   for every path you touch.
+4. **`--update` is a full regeneration, not an in-place edit — do not run it as
+   a reflex.** It rebuilds **both** ledgers from the freshly measured
+   `measured.<cls>` files (`update_class_ledger`, `:532`; the write side at
+   `:556`, the two calls at `:1010-1020`): it **drops** any row whose file fell
+   below the class's seed, left the tree, or is exempt, and it **re-sorts
+   unconditionally**, so a hand-splice repair shows up in the diff as pure
+   ordering noise. Measured on an isolated copy of the tracked tree at
+   `69d922ea` — a full `git init` copy, the grounding researcher's run;
+   2026-12-11, and not re-run here, because re-running it is the one mutation
+   this section exists to warn against — it exits 0 and rewrites both ledgers:
+   production re-measures `config.rs` **1301→1281**, `MessageList.tsx`
+   **771→756**, `tray.rs` **909→905**, and **drops `agent/provider_auth/refresh.rs`
+   (866) and `App.tsx` (711) entirely**; the test ledger re-measures **five**
+   figures — `sessions.test.ts` **5543→5537**, `SettingsPage.test.tsx`
+   **2089→2030**, `ChatStream.test.tsx` **1760→1730**, `SidePane.test.tsx`
+   **1051→1042**, `ChatStreamDirectoryCompletion.test.tsx` **1241→1225** — with
+   `skills.test.ts` and `provider_oauth_flow.rs` moving position. (The run's
+   summary counted that movement as a **sixth** test figure; its per-row list
+   only substantiates the five re-measured figures named here, so the
+   discrepancy is recorded, not papered over.) **The rule:
+   add or move a row by hand**; let `--update` be a separate, deliberate commit
+   if it is ever run. Two cautions that cost real time during planning:
+   - **The root argument does not sandbox it.** `check-file-size.sh --update
+     <root>` writes the ledgers **under `<root>`**, so copying only the script
+     and passing the real repo as the root rewrites the real repo. To measure it
+     safely, copy the **whole tracked tree** into a temp dir and `git init`
+     there — the guard refuses a non-checkout root (the `git rev-parse`
+     refusal at `:845-846`, with the production-root check at `:848-849`),
+     so a bare file copy will not run at all.
+   - **An interrupted `--update` leaves the two ledgers in different states**,
+     which is the probable origin of the out-of-order test row in item 5.
+   One safety property does hold: `--update` refuses to regenerate from a tree
+   it could not read (the unreadable-file walk refusal at `:923-962`, its
+   `--update`-specific message "the baselines were NOT rewritten" at `:956`),
+   because doing so would drop files from the ratchet. And this section
+   **supersedes** the earlier "byte-for-byte no-op" claim in
+   `docs/research/docs-hygiene-consolidation-seven-cards-re-measured-at-head.md`
+   (`:429-433`, measured 2026-12-02 at `f343d98a`): the tree has moved since,
+   and a reader who trusts the older doc will run `--update` reflexively and
+   bury their one real change.
+5. **A known-stale row sits in the test ledger today.** Entry 16
+   (`1151 src-tauri/src/storage/batching/tests/mod.rs`) sits below entry 15
+   (`1109 src-tauri/tests/provider_oauth_flow.rs`); 18c's predicate prints
+   `entry 16: 1151 > 1109` against that book — that is the predicate's literal
+   output, with no prefix — while printing nothing against the production
+   ledger, and no assertion checks the test book. **`sort -k1,1rn -k2,2` is not
+   the cause**: measured in isolation on 2026-12-11, feeding that set's five
+   figures through the authoritative sort emits them correctly descending
+   (`1152, 1151, 1109, 1072, 1051`). Which commit left it there is
+   **unattributed — not established from history**. The **mechanism** is
+   measured, though, and must not be collapsed into the attribution: `--update`
+   is the one thing in the repo that re-sorts, and an interrupted run that wrote
+   the production book and died before the test book produces exactly this swap
+   — the reproduction is the evidence, the history is silent.
+   **Recorded as a known state; this section does not repair it.** There are two
+   honest repairs, with different costs: a hand-move
+   of the single row — swap entries 15 and 16 by hand — is the surgical repair;
+   `--update` is the sledgehammer that happens to fix it. Both repairs are
+   recorded here with the trade-off, so no one reads a bare `--update` as
+   *the* fix: it does re-sort unconditionally, and its post-run test ledger
+   passes the predicate with empty output (item 4's measurement — same
+   isolated-copy provenance, not re-run here), at the cost of re-measuring
+   every row in both books: the five test figures above and two dropped
+   production rows.
+
 ## The in-repo worked example of a good split
 
 `src-tauri/src/storage/db/` — one file into a directory, shipped as **PR #215**.
@@ -274,7 +393,11 @@ the kind that come back:**
    gate into `file-size-baseline.txt`'s header but only rewrites the file when the
    *entries* change, so a gate-only change leaves a header naming the old gate.
    The tracked header now reads 800; a `--update` that changes only the header is
-   a no-op on disk, so this is a manual step.
+   a no-op on disk, so this is a manual step. A reader who came here because a
+   generated file "lies" should also read
+   `## The ledger is ordered — and only one harness ever sees it`: `--update`
+   rewrites whole ledgers, not entries, and the ordering rules for editing a
+   ledger by hand live there.
 
 **Teeth were proven, not assumed** (AGENTS.md: a pin that passes on the broken
 thing is worse than no pin). Re-measured 2026-12-03 at `11109433` in a throwaway
