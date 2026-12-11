@@ -440,7 +440,32 @@ batch_measure() {
 
   # The status is EXPECTED to be non-zero and is not an error — see trap 2. The
   # missing-path scan below is the verdict; this is not read as one.
+  #
+  # THE WALK IS FILTERED TO REGULAR FILES FIRST, and `[ -f … ]` is a SHELL BUILTIN so
+  # this costs no fork per file — the whole filter is one `xargs` + one `sh`.
+  #
+  # WHY IT IS THERE (Greptile P1 on this PR, reproduced, and it is a real regression
+  # this batching introduced): a tracked path replaced by a DIRECTORY makes GNU grep
+  # print `path:0` to stdout AND exit 2. That `path:0` IS A ROW, so the path is
+  # present, the missing-path scan reports nothing unreadable, and a directory is
+  # silently accepted as a valid zero-code-line file. The old per-file `code_lines`
+  # rejected it on status 2. Consequence: the guard reports success, and `--update`
+  # then REGENERATES THE LEDGER WITHOUT THAT PATH'S ENTRY — destroying the ratchet on
+  # the one file that is missing. A permission-denied FILE is unaffected either way,
+  # because grep emits NO row for it and the scan catches it; the directory is the
+  # shape that slipped through, which is exactly why the filter is on the INPUT and
+  # not on grep's output.
+  #
+  # Filtering the input rather than post-checking `-f` on each row keeps ONE verdict
+  # path: a path that is not a regular file is simply not measured, so it reaches the
+  # same `unreadable` list an unopenable file does, and every existing refusal (both
+  # modes, before any baseline is written) applies to it unchanged.
+  local regular="$rows_out.regular"
   tr '\n' '\0' <"$walked_file" |
+    (cd "$root" && xargs -0 sh -c 'for p do [ -f "$p" ] && printf "%s\0" "$p"; done' sh) \
+    | tr '\0' '\n' >"$regular" || true
+
+  tr '\n' '\0' <"$regular" |
     (cd "$root" && xargs -0 grep -vcH -E '^[[:space:]]*(//|\*|/\*|$)' -- 2>/dev/null) \
     >"$counted" || true
 

@@ -494,6 +494,59 @@ run_check "$root"
 assert_eq "a tracked EMPTY file measures 0 and stays green (exit 1 from grep is a measurement)" "0" "$status"
 assert_contains "and the run still prints the positive line" "file sizes within baseline" "$output"
 
+# 8g. A TRACKED PATH THAT IS NOW A DIRECTORY IS REFUSED, NOT MEASURED AS ZERO.
+#
+# WHY THIS HAS ITS OWN CASE AND NOT A LINE IN 8e: the two shapes fail DIFFERENTLY, and
+# 8e cannot see this one. An unopenable FILE produces NO row from grep, so the
+# batched measurement's missing-path scan catches it. A DIRECTORY makes GNU grep print
+# `path:0` on stdout AND exit 2 — that `path:0` IS A ROW, so the path is present, the
+# scan reports nothing unreadable, and the directory is accepted as a valid
+# zero-code-line file. Measured on this repo's batching before the fix: exit 0,
+# "file sizes within baseline: 255 production file(s) walked" — a silent green.
+#
+# THE CONSEQUENCE IS NOT ONLY A FALSE GREEN. `--update` regenerates each ledger from
+# the measurement, so a path measured as 0 is simply ABSENT from the rewritten ledger:
+# the run destroys the ratchet entry on the one file that went missing, and the next
+# real measurement of it is ungoverned. That is the failure this guard exists to
+# prevent, arriving through the optimisation that was meant to make it faster.
+#
+# The fix filters the WALK to regular files (`[ -f ]`, a shell builtin, so still no
+# per-file fork) rather than post-checking each row, so a directory reaches the SAME
+# `unreadable` list an unopenable file does and every existing refusal applies to it
+# unchanged — in both modes, before any baseline is written.
+fixture directory_where_file_was
+emit_code 800 'const p' >"$root/src-tauri/src/ghost.rs" # 800 code lines: seeded
+git -C "$root" add -A
+run_check "$root" --update
+assert_eq "the directory fixture seeds (--update exits 0)" "0" "$status"
+assert_eq "and the ghost is recorded at its real figure" "800" \
+  "$(baseline_count "$root/scripts/file-size-baseline.txt" 'src-tauri/src/ghost.rs')"
+
+# THE PREMISE, so the red below is provably the directory and not the fixture: while
+# the path is a readable file, growing it past its entry is a red that names it.
+emit_code 850 'const p' >"$root/src-tauri/src/ghost.rs"
+git -C "$root" add -A
+run_check "$root"
+assert_eq "a readable file at that path is red while it is a FILE (the premise)" "1" "$status"
+assert_contains "and that red names the file" "src-tauri/src/ghost.rs" "$output"
+
+# THE BROKEN STATE: still tracked (the walk reads the INDEX), no longer a regular
+# file. Deliberately NOT staged — staging the removal would take it out of the walk.
+rm "$root/src-tauri/src/ghost.rs"
+mkdir "$root/src-tauri/src/ghost.rs"
+run_check "$root"
+assert_eq "a tracked path that is now a DIRECTORY exits 1, not 0" "1" "$status"
+assert_contains "and the refusal names the path" "src-tauri/src/ghost.rs" "$output"
+assert_not_contains "and a directory is never reported as green" "file sizes within baseline" "$output"
+assert_not_contains "and a directory is never counted as a 0-code-line file" ": 0 code lines" "$output"
+
+# THE DURABLE HALF: `--update` must not regenerate a ledger from a path it could not
+# measure — that is what would drop the entry and un-ratchet the file for good.
+run_check "$root" --update
+assert_eq "and --update refuses rather than dropping the entry" "1" "$status"
+assert_eq "and the ledger entry survives, at its recorded figure" "800" \
+  "$(baseline_count "$root/scripts/file-size-baseline.txt" 'src-tauri/src/ghost.rs')"
+
 # 9. A MALFORMED BASELINE LINE is refused. A parser that skips what it cannot
 #    read silently un-ratchets every file after it.
 fixture malformed_baseline
