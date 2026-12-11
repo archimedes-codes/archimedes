@@ -21,4 +21,5 @@
 735	src-tauri/src/commands/tasks.rs
 724	src-tauri/src/agent/session/chat_session.rs
 711	src/App.tsx
+708	src-tauri/src/lib.rs
 704	src/store/mail.ts
