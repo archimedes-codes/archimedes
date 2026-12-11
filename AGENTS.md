@@ -78,9 +78,10 @@ prove a move lost nothing are in
 `docs/agents/test-counts-and-splits.md`. The short form: enumerate with `cargo
 test -- --list`, prove **loss = 0**, and never assert a total. The same rule
 governs a filter: `cargo test --lib <filter>` that matches nothing prints
-`0 passed; … filtered out` and still exits 0, so a non-zero pass count in the
-output is the only acceptable evidence — measured in
-`docs/agents/repo-gotchas.md`.
+`0 passed; … filtered out` and still exits 0, so the evidence is **both** a zero
+exit **and** a non-zero pass count — the count alone would accept `5 passed; 1
+failed` at exit 1, and the exit code alone accepts the zero-match run — measured
+in `docs/agents/repo-gotchas.md`.
 
 **The Rust compiler is pinned** in the repo-root `rust-toolchain.toml`, so plain
 `cargo …` from the repo root (the workspace) is the pinned one — CI installs

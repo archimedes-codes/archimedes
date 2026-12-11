@@ -284,6 +284,18 @@ and never compares a row to the one above it. A hand-spliced or out-of-order led
      there — the guard refuses a non-checkout root (the `git rev-parse`
      refusal at `:845-846`, with the production-root check at `:848-849`),
      so a bare file copy will not run at all.
+   - **A copy plus `git init` is NOT enough — the files must be STAGED.** `git init`
+     makes the copy a checkout, so the root check passes, but `walk_tracked_files`
+     reads `git -C "$root" ls-files` (`:516`) and a fresh repo has **no tracked
+     files**. Measured on a throwaway copy holding one 750-line `.rs`: unstaged,
+     the guard exits **1** with `the walk is BLIND: 0 production file(s) walked`;
+     after `git add -A`, `1 production file(s) walked`. So the failure is LOUD,
+     not silent — the guard refuses rather than measuring nothing, which is the
+     right shape for a ratchet — but the recipe without the staging step cannot
+     produce a measurement at all. Stage the copied sources (`git add -A`) first.
+     Note the floor is 250 walked files and is measured over BOTH classes, so a
+     small copy clears it only by being large enough; the guard's own message says
+     a walk that lost ONE class entirely is a known limit it does not catch.
    - **An interrupted `--update` leaves the two ledgers in different states** —
      the general hazard, not this row's history: item 5 attributes the
      out-of-order test row from the commits, and an interrupted run re-sorts

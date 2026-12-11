@@ -592,7 +592,11 @@ These are properties of the repo, not of any branch:
   opposite shape: a filter that matches something prints `running 1 test` and `1 passed; … 1444
   filtered out`. So under `set -e` a typo'd filter is invisible — the command "succeeds", and a
   dispatched child reading only the exit code takes the run as evidence its test passed when it
-  selected nothing. **The rule is a non-zero pass count in the output, never the exit code** —
+  selected nothing. **The rule is BOTH: a zero exit AND a non-zero pass count** — neither alone is
+  enough, and the two halves fail in opposite directions. A non-zero pass count on its own would
+  accept a run that prints `5 passed; 1 failed` and exits **1**: something was selected and ran, so
+  the count looks healthy while the run failed. The exit code on its own is the trap this bullet
+  exists for — a filter that matches nothing exits **0** having selected nothing. Require both.
   `AGENTS.md`'s two rules underneath: "any test count is compiler-derived or it is wrong", and "a
   command that checks less than you think still exits 0".
 
