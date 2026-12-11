@@ -10,8 +10,10 @@ There was no tray in this app, in any form. There is now one: `commands::tray::i
 **only** construction site, called from `lib.rs`'s `.setup()` — never before `Builder::run`, because
 `tray-icon`'s docs require the event loop to be running and tauri#11462 reports an icon created
 asynchronously that "does not react to mouse at all". A **left click restores the main window** on
-macOS, Windows and Linux; the menu opens on **right**-click on macOS and Windows and is unreachable
-by click on Linux; Close quits **unless** the user has turned on a new `Settings → General` switch
+macOS, Windows and Linux; on macOS and Windows the menu also opens on **left**-click unless
+`.show_menu_on_left_click(false)` holds it back, so that call is what leaves **right**-click as the
+menu's only trigger there, while on Linux the menu is unreachable by click at all; Close quits
+**unless** the user has turned on a new `Settings → General` switch
 **and** a tray is provably present, in which case Close hides.
 
 Four things this ADR records, each for a reason a reader would otherwise have to re-derive: the
@@ -44,22 +46,42 @@ since the protocol's first published revision and KDE Plasma and Waybar send it.
 **The menu's click model is `.show_menu_on_left_click(false)`, and the flag is load-bearing on both
 platforms that read it.** This is the fact most likely to be written down wrong, because the
 *default* (`true`) is not what the build does — "menu on every click" describes `tray-icon`, not this
-app. Measured at `tray-icon-0.25.1`, the two platforms differ in **kind**, not degree:
+app. Measured at `tray-icon-0.25.1`, the two platforms reach the **same** user-visible outcome by
+**different** routes — and reading the difference as a difference in outcome is exactly how the macOS
+row below got written wrong the first time:
 
 | | With the flag at its `true` default | Why |
 |---|---|---|
-| **macOS** | the left click **does nothing at all** — no restore, no menu | `on_tray_click` runs the nested `ns_button.performClick` on the `menu_on_left_click` branch and **never calls `TrayIconEvent::send` on that path** (`platform_impl/macos/mod.rs`). The click is **consumed**. |
+| **macOS** | the window is restored **and a menu pops over it** | `mouseDown:` sends `Click { Left, Down }` and **then** calls `on_tray_click`, which runs the nested `ns_button.performClick` on the `menu_on_left_click` branch (`platform_impl/macos/mod.rs`, ~:319-330). `mouseUp:` (~:332-346) sends `Click { Left, Up }` — and `send_mouse_event` turns that into `TrayIconEvent::Click { button_state: Up, .. }` (~:534-545). `on_tray_click` (~:468-494) contains **no** `send`; the only one is in `send_mouse_event`. So `is_restore_click`'s `Left`+`Up` filter matches: **restore happens either way**, and what the flag costs is the MENU model — the nested `performClick` — not the click. |
 | **Windows** | the window is restored **and a menu pops over it** | `TrayIconEvent::send(event)` **precedes** the `menu_on_left_click` branch (`platform_impl/windows/mod.rs`), so the event is delivered first and the menu is then shown. |
 
-So the same one-line flag fixes two different defects, and neither defect is "the menu is doubled".
-`.show_menu_on_left_click(false)` is therefore **not** cosmetic: on macOS it is the difference between
-a dead icon and a working one, and on Windows between a menu and a menu-over-a-window.
+⚠ **The macOS row was written down wrong, and in the one direction that is dangerous — it retracted a
+capability that works.** An earlier version of this table, and the orchestration note the implementer
+was handed, claimed the macOS left click reached neither the app nor a menu. Neither half is true: the
+`Up` half of the click reaches this app, `is_restore_click` matches it, and **restore works on macOS
+with the flag at its `true` default too.** The word that got written down for this — that the click was
+swallowed before any `send` — belongs to `on_tray_click`'s body alone, which genuinely holds no `send`;
+`send_mouse_event`, a different function, holds the only one and `mouseUp:` calls it. Nothing here
+depends on the flag for the restore; it depends on it for the menu. A future "cleanup" that dropped
+`.show_menu_on_left_click(false)` would therefore not break the restore on any platform — it would
+restore the doubled menu, on both. That is a smaller loss than the one this row originally claimed, and
+the row is corrected rather than defended.
 
-**It is a compiled-out no-op on Linux**, and that is worth stating so nobody deletes it: the setter is
-gated on `any(target_os = "macos", target_os = "windows")` and discards its argument elsewhere
-(`tray-icon-0.25.1/src/lib.rs`, `set_show_menu_on_left_click` — documented "**Linux:** Unsupported").
-On Linux ksni's click path is separate from its menu anyway, so there is nothing to suppress. **Do not
-"clean it up" as dead code and do not rely on it there.**
+So the same one-line flag fixes two different defects, and neither defect is "the menu is doubled".
+`.show_menu_on_left_click(false)` is therefore **not** cosmetic: on macOS and on Windows it is the
+difference between a menu that opens on every click and one that waits for the right button — with the
+restore intact on both platforms in either state.
+
+**On Linux the flag does nothing, and the reason differs between the two entry points — worth stating
+precisely so nobody deletes the call.** The **runtime setter** `set_show_menu_on_left_click` is gated on
+`any(target_os = "macos", target_os = "windows")` and discards its argument elsewhere
+(`tray-icon-0.25.1/src/lib.rs:527-531` — documented "**Linux:** Unsupported"), so there is genuinely no
+compiled code on Linux that could act on it. The **builder** method is not gated: `with_menu_on_left_click`
+(`lib.rs:353`) forwards to the same attribute and stores `menu_on_left_click` unconditionally. The
+attribute is therefore *present* on Linux and simply **never read** there. Same observable result — a
+no-op — by two different mechanisms, and only one of them is `cfg`. On Linux ksni's click path is
+separate from its menu anyway, so there is nothing to suppress. **Do not "clean it up" as dead code and
+do not rely on it there.**
 
 **With the flag off, the menu opens on right-click on macOS and Windows.** `menu_on_right_click` is
 left at its default, and that default is `true` — `TrayIconAttributes::default()` in
@@ -98,7 +120,7 @@ Two traps in the same code, both of which a next reader should not have to redis
 on the builder, so the two items — a Show/Hide whose label is swapped at runtime, and Quit — are the
 price of an icon that appears on Linux.
 
-## The tray asset: a corrected `magick` command, and a decode that nearly shipped a white square
+## The tray asset: a corrected `magick` command, and a white square the plan nearly shipped
 
 The icon is a **white glyph on transparency**, 36×36, generated from the bundle master
 `src-tauri/icons/icon.png`. **The command a plan carried for this was defective and is not repeated
@@ -117,8 +139,10 @@ Measured at this HEAD, `magick identify` on `src-tauri/icons/tray-icon.png` → 
 `colors=143`, `alpha_mean=0.119284`, `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`**. Two
 coverage numbers answer different questions and only one is ~12 %: the **mean alpha** over the canvas
 is `0.119284` (what `magick` reports, and what a tray that scales the mask reads) while the fraction
-of pixels with **any** alpha is `0.221` — the edge is anti-aliased, and a partly-inked pixel still
-counts. `tray.rs`'s
+of pixels with **any** alpha is `0.2207` — the edge is anti-aliased, and a partly-inked pixel still
+counts. (Re-measured at the review HEAD with `magick src-tauri/icons/tray-icon.png -alpha extract
+-threshold 0 -format '%[fx:mean]' info:`; an earlier draft rounded it to `0.221`, and the first
+fully-opaque pixel on any row is `x=17`.) `tray.rs`'s
 `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency` pins both through the decode path
 the builder actually uses.
 
@@ -170,6 +194,25 @@ already uses, for the same `E0433` reason:
 | `true` | `Some(Err(_))` | **no tray** | **fail closed**: an unknown host is no host |
 | `true` | `None` | no tray | no probe ran (the non-Linux sibling) |
 
+⚠ `Some(Err(_))` deliberately carries **two different facts** and the table does not separate them,
+because the answer is the same for both: the bus refused to answer (**unknown**), or `NameHasOwner`
+answered `false` (**measured absence** — a desktop with no watcher). The fold is the pure
+`host_answer_to_outcome(owned: bool) -> Result<(), String>`, which turns `false` into `Err` rather than
+adding a fifth shape; the reason string keeps the two apart for whoever reads the log, and the decision
+does not need to.
+
+That fold is not decoration, it is the second half of a 🔴 fix. `zbus`'s signature is
+`fn name_has_owner(&self, name: BusName<'_>) -> Result<bool>`, and **an unowned name answers `Ok(false)`
+and never errors** — so an earlier revision that ended the probe with `.map(|_| ())` threw the answer
+away, and `Ok(())` came to mean "the D-Bus call worked" rather than "a watcher owns the name". The
+consequence was that the probe reported **host present on every desktop with a session bus at all**,
+including the stock-GNOME row below whose whole point is that the host is absent. With the `bool` bound
+and handed to a named function the discarded-answer shape no longer type-checks: `.map(|_| ())` in that
+chain is now `E0308: expected bool, found ()`. **The shipped bug was a silent wrong answer; the same
+edit today is a compile error.** Note what this did and did not change: **this table is unchanged** —
+only the values that arrive at it are, which is why the user-visible rows below never looked wrong even
+while the mechanism was.
+
 The cost of guessing wrong is asymmetric and that is why the direction is chosen rather than
 inherited: a tray that should not have been built is a broken icon, while a tray that should have
 been built is a missing feature the user can work around by opening the window. Both shipped
@@ -177,9 +220,30 @@ directions exist in the wild (Atomic-Chat probes at close time and exits on any 
 `unwrap_or(false)`; jellyfin-mpv-shim fails **open** on a read error), so this is a judgement and is
 recorded as one.
 
-**The probe is re-read at CLOSE time and never cached at boot**, because a watcher can appear *after*
-launch — Chromium #580998950 ("apps started at login have no tray icon") and tray-icon #372 are both
-that bug, and #372 was fixed for ksni. Caching the install-time answer would reintroduce it.
+⚠ **What is re-read at CLOSE time, and what is not — the two halves of the gate do NOT behave the
+same way, and an earlier version of this paragraph conflated them.**
+
+**The SETTING is re-read at every close.** `handle_close_requested` calls `close_to_tray_setting`,
+which calls `crate::config::load_settings(..).close_to_tray` against the live `settings.json`. There is
+no boot cache on that side and there must not be: a person who just flipped the switch expects the
+**next** close to obey it. That half of the sentence is true, and it is the half worth the care.
+
+**The TRAY-PRESENCE answer is `install`'s, and it is cached for the process's lifetime.**
+`status_notifier_host_probe()` has exactly ONE call site — inside `install`, at
+`tray_host_present(cfg!(target_os = "linux"), status_notifier_host_probe())`. What close reads is
+`tray_install_outcome()`, a `thread_local` `INSTALL_OUTCOME` that `install` wrote once at boot and
+nothing rewrites. `ProbeOutcome::from_install(cfg!(target_os = "linux"), tray_install_outcome())` is
+therefore re-*derived* at close time, not re-*probed*: the fold re-runs, the D-Bus question is not
+asked twice.
+
+**The consequence is a known gap, not a solved problem.** A watcher that appears *after* launch is
+still invisible: on a host-less desktop the tray was never built, so there is no icon to appear, and
+the memo still holds boot's `Err` at the only moment that can act on it. The bug class this ADR cites
+as the reason not to cache — Chromium #580998950 ("apps started at login have no tray icon") and
+tray-icon #372, both fixed for ksni — is **not** addressed by this design. It is recorded in
+§*Known gaps* rather than smoothed over. **Re-probing on a later trigger is the right eventual fix and
+is deliberately deferred**: it pairs with autostart, because both are about state that changes after
+launch, and neither is decided on this branch.
 
 ### Linux presence, per desktop — **source-read, not runtime-observed**
 
@@ -193,9 +257,22 @@ these and finds a difference should correct this table, not the code.
 |---|---|---|
 | **Stock GNOME** (Wayland or X11; Fedora, Debian) | **Nothing. No icon, no error, no log line.** | No SNI host exists — GNOME dropped the legacy tray in 3.26 — so the probe says "absent" and `install` declines **before** building. `tray-icon`'s error enum has four variants (`OsError`, `PngEncodingError`, `NotMainThread`, `Ksni`) and **none of them can express "no host"**, so there is nothing to surface even if we wanted to. |
 | **Ubuntu GNOME** | Nothing **until `gnome-shell-extension-appindicator` is installed AND the user logs out and back in.** Wayland does not honour Alt+F2 `r`. | The extension supplies the watcher; `libayatana-appindicator3-1` ships on Ubuntu by default, so the *library* is not the blocker there — the host is. |
-| **KDE Plasma** | Icon appears. | Plasma runs an SNI watcher. One caveat: Plasma 6/Wayland has an open registration bug (tray-icon#336, reported against 0.21.3 — **unverified at 0.25.1**). |
-| **XFCE** | Icon appears. | `xfce4-panel`'s systray plugin is an SNI host; a known parsing regression exists in 4.20+. |
+| **KDE Plasma** | Icon appears **(inferred: Plasma runs an SNI watcher and owns its bus name; not observed here)**. | Plasma runs an SNI watcher. One caveat: Plasma 6/Wayland has an open registration bug (tray-icon#336, reported against 0.21.3 — **unverified at 0.25.1**). |
+| **XFCE** | Icon appears **(inferred: `xfce4-panel`'s systray plugin is an SNI watcher; not observed here)**. | `xfce4-panel`'s systray plugin is an SNI host; a known parsing regression exists in 4.20+. |
 | **i3bar / dwm / wlroots / bare Xvfb** | **Silently invisible.** | XEmbed-only panels, or no host at all. |
+
+⚠ **The stock-GNOME mechanism above was FALSE for a while, and is true again — read this before you
+trust or "correct" that cell.** While the probe ended in `.map(|_| ())`, `name_has_owner`'s `bool`
+answer was **discarded**: a missing name answers `Ok(false)` and never errors, so `Ok(())` meant "the
+D-Bus call worked" and the probe said **present** on *every* desktop with a session bus. GNOME's cell
+therefore described behaviour the code did not have — `install` attempted the build and the decline
+came later, from ksni's registration failure, with an error on the way. The fix folds measured absence
+into the `Err` arm through the pure `host_answer_to_outcome(owned: bool) -> Result<(), String>`, so
+`Some(Err(_))` now carries "refused" **and** "measured absent" and the cell's "declines **before**
+building" is what actually happens. [`tray_host_present`]'s four-shape table is unchanged; only what
+reaches it changed. **The user-visible column ("Nothing. No icon, no error, no log line.") was right
+the whole time**, which is why the wrong mechanism survived review — and it is the reason this note
+exists rather than a silent edit.
 
 **"Silently invisible" is a normal state, not a failure**, and `install` is written that way: an
 `Err` is "no tray", logged and swallowed by `lib.rs`, never fatal — a desktop with no watcher owns no
@@ -396,17 +473,48 @@ reader will meet the same shape.
    0.2.3`, `task-local 0.1.1`, `arc-swap 1.9.5`, `crossbeam-queue 0.3.14`), with zero version changes
    and zero removals.
 
-2. **`image-png` on the `tauri` feature line is not cosmetic.** `Image::from_bytes` is feature-gated,
-   and the fallback (`png` 0.18) **mis-decodes this asset's alpha**: `Reader::next_frame` returns alpha
-   255 for every pixel, with `Transformations::IDENTITY` *and* with `normalize_to_color8()` — mean
-   alpha **1.0000** against `magick`'s **0.119284**. **That would have shipped the blank white square
-   this ADR's asset section exists to prevent.** The shipped path is
-   `image::load_from_memory(..).to_rgba8()`, which preserves the mask (measured, and pinned by
-   `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency`); the app **already** depends on
-   `image = { version = "0.25", features = ["png"] }` directly, so the feature unifies with an existing
-   edge and adds **no package** to the lock. ⚠ **This is a live hazard for `tauri-codegen`**, which
-   uses `png` for the bundle icons — the mis-decode is not exotic, it is simply not this file's shape,
-   and anyone who adds an alpha-bearing icon should measure rather than assume.
+2. **The `image-png` feature on the `tauri` line bought nothing, and the reason it was kept for a while
+   is a measurement that could not be reproduced.** The original note said `Image::from_bytes` is
+   feature-gated and that the fallback (`png` 0.18) mis-decodes this asset's alpha, so the feature was
+   load-bearing. **Both halves no longer hold.**
+
+   - **What the code actually does.** The decode is
+     `image::load_from_memory(..).to_rgba8()` against the app's OWN
+     `image = { version = "0.25", features = ["png"] }` edge. `tauri::image::Image::from_bytes` — the
+     gated function the justification was about — is never called; `grep -n "Image::from_bytes"` over
+     `commands/tray.rs` returns one hit, in a comment explaining why the module does NOT use it.
+     `new_owned`, `rgba()`, `width()` and `height()`, the four the module uses, are ungated
+     (`tauri-2.12.2/src/image/mod.rs:215`). So the feature was inert on the shipped path, and it has
+     since been **DROPPED** from `src-tauri/Cargo.toml`: `tauri = { version = "2", features =
+     ["tray-icon"] }`. The measured cost of dropping it is `cargo check --all-targets` green, all 735
+     packages still in the lock, the `image` PACKAGE unchanged (still reachable through
+     `tray-icon` → `tauri`), and one lockfile line lost — `"image",` off tauri's own dependency list,
+     because tauri's `[dependencies.image]` is `optional = true` and this feature is what made that
+     edge non-optional.
+   - **The alpha figure in the original note is ATTRIBUTED, not measured by review.** ⚠ It was
+     labelled `measured` here and it should not have been. It is reported as: **the implementing
+     session of the tray work, 2026-12-11, at this same HEAD** — an agent run on this branch, whose
+     output is the only record, with no artefact committed and no command line preserved that a later
+     reader could re-execute.
+     A subsequent review **checked the mechanism in `png`'s source and did not corroborate it**: under
+     `Transformations::IDENTITY` — the default — for an RGBA source it should have decoded correctly,
+     `output_color_type()` returning the source colour type verbatim and `normalize_to_color8()`'s
+     `EXPAND` adding alpha only for non-RGBA sources. Compiling `png` to test it exceeded that
+     reviewer's budget, so the discrepancy is **unresolved**, and the claim is downgraded to attributed
+     rather than repeated as fact or deleted as disproved. Anyone who can still reproduce it should say
+     which of the two is wrong; until then no load-bearing decision may rest on it.
+   - **The three figures that WERE reproduced, and are solid:** the shipped asset's mean alpha
+     **`0.119284`**, the fraction of pixels carrying **any** alpha **`0.2207`**, and the first
+     fully-opaque pixel at **`x=17`**. Re-run them yourself —
+     `magick identify -format '%wx%h colors=%k alpha_mean=%[fx:mean.a]' src-tauri/icons/tray-icon.png`
+     for the first, `magick src-tauri/icons/tray-icon.png -alpha extract -threshold 0 -format
+     '%[fx:mean]' info:` for the second. They are what `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency`
+     pins, and they are the reason the corrected `magick` command in §*The tray asset* is the one it is.
+   - ⚠ **The `tauri-codegen` warning is downgraded with the rest of it.** It was carried by the same
+     mis-decode claim: if that claim is wrong, the "live hazard" statement is wrong too. The residual
+     advice stands on its own and needs no measurement — anyone who adds an alpha-bearing icon should
+     `magick identify` the output rather than assume the decoder preserved the mask — but the specific
+     "this crate mis-decodes alpha" sentence does not survive review.
 
 3. **The direct `tray-icon` edge is NOT needed for the re-exports the plan claimed.** The plan said
    tauri re-exports `TrayIconEvent`/`MouseButton`/`MouseButtonState`; it does not — tauri
@@ -452,6 +560,17 @@ reader will meet the same shape.
 
 Each of these is a decision to leave something, with the reason. None is an oversight.
 
+- **A watcher appearing AFTER launch is not detected, and the ADR used to claim otherwise.** The
+  tray's presence answer is written once, by `install`, into the `INSTALL_OUTCOME` thread-local;
+  `status_notifier_host_probe()` has a single call site and it is inside `install`. So a desktop where
+  the SNI host starts *after* the app — a panel that loads late, a session where the watcher's D-Bus
+  name is claimed by something that starts slower than `.setup()` — gets no tray for the whole life of
+  that process, and the close gate keeps reading the boot answer. **This is exactly the bug class this
+  ADR cites against caching** (Chromium #580998950, tray-icon #372), and the design does not fix it;
+  the sentence that said it did has been corrected (§*The Linux probe*). The fix is a re-probe on a
+  later trigger — a tray-icon menu open, a `NameOwnerChanged` subscription, or a retry on first close.
+  **Deferred, not forgotten**: it pairs with autostart below, because both are about state that changes
+  after launch, and doing them separately would build the same invalidation path twice.
 - **`RunEvent::Reopen` is unhandled, so the macOS Dock door is dead for a hidden app.** Dock-click on
   a hidden app emits `RunEvent::Reopen`; `grep -rn 'RunEvent::Reopen' src-tauri/src` returns **zero**
   (re-verified at this HEAD). A user who hides to tray on macOS and then clicks the Dock icon gets
@@ -467,11 +586,15 @@ Each of these is a decision to leave something, with the reason. None is an over
 - **The `tray-icon` `set_icon` template trap.** `TrayIcon::set_icon` hardcodes
   `icon_is_template = false` at runtime, so any future badge work that uses it will silently destroy
   macOS template rendering. Use `set_icon_with_as_template`. (§*The tray asset*.)
-- **The macOS/Windows left-click asymmetry.** With `menu_on_left_click` at its default, macOS
-  **consumes** the left click and Windows sends-then-menus. `.show_menu_on_left_click(false)` is
-  load-bearing on both and is a compiled-out no-op on Linux. **Not a bug** — the flag is the fix — but
-  a reader who removes it as redundant will break macOS and Windows in two different ways.
-  (§*The interaction model*.)
+- **The macOS/Windows left-click asymmetry is a MENU asymmetry, not a restore asymmetry.** With
+  `menu_on_left_click` at its default, BOTH platforms deliver the click to this app and BOTH then open
+  a menu over the restored window; the difference is only which side of the menu the send sits on
+  (Windows sends then menus in one pass, macOS sends the `Up` from `mouseUp:` and separately runs
+  `performClick`). `.show_menu_on_left_click(false)` is honoured on both and is inert on Linux (§*The
+  interaction model* for why the two entry points differ). **Not a bug** — the flag is what keeps the
+  menu on right-click — but a reader who removes it as redundant will get a menu on every click on two
+  platforms. ⚠ The restore is NOT at stake in either state; an earlier version of this bullet claimed
+  macOS "consumes" the click, and that was wrong.
 - **The Linux middle click is a deliberate no-op.** The ksni backend maps `secondary_activate` to
   `Click { button: MouseButton::Middle, .. }` (`tray-icon-0.25.1/src/platform_impl/ksni/mod.rs`,
   `emit_click`); `is_restore_click`'s `MouseButton::Left` filter ignores it, on purpose. A middle
@@ -540,7 +663,15 @@ Each of these is a decision to leave something, with the reason. None is an over
   count rather than an incremented one for the settings contract block.
 - **The Linux presence table is a claim about source, and it is wrong-able.** If someone drives KDE,
   XFCE, GNOME-with-the-extension or a wlroots session, the correction belongs in that table with what
-  they observed.
+  they observed. It has already needed one correction from inside this branch — the stock-GNOME
+  mechanism was stated in the present tense while the probe underneath it was discarding its answer
+  (§*The Linux presence, per desktop*) — so treat a mechanism sentence in that table as provisional
+  until someone drives the desktop.
+- **A review finding that could not be reproduced is downgraded, not deleted.** One figure in this ADR
+  carried a `measured` label a second reader could not corroborate; it is now `attributed`, with who
+  measured it, when, and what the mechanism check found instead (§*The deviations*, item 2;
+  §*Verification*). The alternative — striking it because nobody can re-run it — would have destroyed
+  the only record that the discrepancy exists.
 - **Rollback is one revert of the three commits** (`tray.rs` + the icon + the manifest edges, the
   `CloseRequested` arm, the setting + switch), and after it the app has no tray and Close quits, which
   is the pre-existing behaviour. No user data is written by any of them: the only persisted change is
@@ -566,19 +697,31 @@ What was actually measured, so a reader can tell measurement from inference:
 
 - **Re-run at this HEAD:** `magick identify -format '%wx%h colors=%k alpha_mean=%[fx:mean.a]
   corner=%[pixel:p{0,0}] centre=%[pixel:p{18,18}]' src-tauri/icons/tray-icon.png` → `36x36`,
-  `colors=143`, `alpha_mean=0.119284`, `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`.
+  `colors=143`, `alpha_mean=0.119284`, `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`;
+  `magick src-tauri/icons/tray-icon.png -alpha extract -threshold 0 -format '%[fx:mean]' info:` →
+  `0.220679` (the any-alpha fraction, `0.2207`), and the first fully-opaque pixel at `x=17`.
 - **Re-read at this HEAD, in the vendored crate sources:** `tray-icon-0.25.1`
-  (`platform_impl/macos/mod.rs` — `set_icon`'s hardcoded `false` **and** `on_tray_click`'s
-  menu-branch-with-no-`send`; `platform_impl/windows/mod.rs` — `TrayIconEvent::send` before the menu
-  branch; `platform_impl/ksni/mod.rs` — `secondary_activate` → `MouseButton::Middle`; `src/lib.rs` —
-  the Linux-unsupported setter), `ksni-0.3.8/src/service.rs` (the hardcoded-registration comment),
+  (`platform_impl/macos/mod.rs` — `set_icon`'s hardcoded `false`, **and** the click chain: `mouseDown:`
+  ~:319-330 → `on_tray_click` ~:468-494 (no `send` inside it) with `send_mouse_event` ~:520-562 holding
+  the only `TrayIconEvent::send` and mapping `MouseClickEvent.state` straight into
+  `button_state`; `mouseUp:` ~:332-346 sending `Left`+`Up`; `platform_impl/windows/mod.rs` —
+  `TrayIconEvent::send` at :499 before the menu branch at :501-506; `platform_impl/ksni/mod.rs` —
+  `secondary_activate` → `MouseButton::Middle`; `src/lib.rs` — the gated runtime setter :527-531 and
+  the ungated builder method :353), `ksni-0.3.8/src/service.rs` (the hardcoded-registration comment),
   `tauri-plugin-window-state-2.4.0/src/lib.rs` (`StateFlags::VISIBLE`, `should_show`, the gated
   `show()`), and `Cargo.lock` (tauri 2.12.2, `tauri-plugin-window-state` 2.4.0, the five added
   packages, no `libxdo`, no new `image`).
 - **Inference, labelled as such wherever it appears:** the Linux geometry-survives-a-hide claim (tao
   caches geometry in atomics written by `connect_configure_event`, which `hide()` does not generate);
   the whole Linux presence table (no session was driven); the `catch_unwind` rationale (the
-  `libappindicator-sys` panic path was read, not triggered).
+  `libappindicator-sys` panic path was read, not triggered); and the macOS/Windows click chains, which
+  are read out of the vendored sources with symbols and line ranges rather than driven.
+- **Attributed, and NOT corroborated by a second reader — do not treat as measured:** the `png` 0.18
+  alpha mis-decode figure (mean alpha `1.0000`). It is reported by the implementing session of the
+  tray work, 2026-12-11, at this HEAD; a later review read `png`'s source and found the mechanism
+  should not fire for an RGBA source under the default `Transformations::IDENTITY`, and did not compile
+  `png` to settle it. The claim is downgraded rather than deleted because the discrepancy is unresolved
+  (§*The deviations*, item 2). **A `measured` label on it was an overstatement and has been removed.**
 - **Not measured, and not claimable:** anything observed at runtime on macOS, Windows or a Linux
   desktop. **No tray daemon and no macOS host exist in this repository's checks**, and the checks that
   do run are type-checks plus the pure decision functions named in §*Known gaps*.
