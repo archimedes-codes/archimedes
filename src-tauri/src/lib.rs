@@ -989,6 +989,36 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
             return;
         }
     }
+    // The macOS Dock door. ADR 0141's Known gaps recorded this as unhandled and left the tray as
+    // the ONLY way back once the window is hidden; the product decision is now made and the door
+    // is open. `Reopen` is `#[cfg(target_os = "macos")]` at tauri 2.12.2
+    // (`tauri-2.12.2/src/app.rs`), so the arm is gated to match — on Windows and Linux the
+    // variant does not exist and this code is not compiled.
+    //
+    // ⚠ `&event`, NEVER by value: the `Exit` arm below is `if let tauri::RunEvent::Exit = event`,
+    // which MOVES. A by-value arm here partially moves `event` and reddens that line with E0382
+    // (ADR 0056 and ADR 0057 both record it, and the `CloseRequested` arm above cites them).
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen {
+        has_visible_windows,
+    } = &event
+    {
+        if !*has_visible_windows {
+            // Same reveal path the tray's left click uses, so the two doors cannot disagree
+            // about what "show the window" means.
+            //
+            // NOT routed through `commands::tray::restore_window`: that helper is private, and
+            // reaching it would mean widening visibility into a module whose source text is
+            // pinned by `include_str!("tray.rs")`, plus a THIRD `set_toggle_label` call in a
+            // file whose own pin counts exactly two. The accepted consequence is a stale tray
+            // label after a Dock reveal — recorded in ADR 0141's Amendment, not "fixed" here.
+            //
+            // NOT `grab_webview_key_focus`: tauri's macOS `Webview::focus()` runs
+            // `self.webview.window().unwrap()` before `makeFirstResponder`, so a webview ever
+            // detached from its window makes that a PANIC inside the event-loop callback.
+            let _ = crate::commands::window_state::raise_attention_window(handle.clone());
+        }
+    }
     if let tauri::RunEvent::Exit = event {
         // (#155, Task 3) THE QUIT FLUSH — the one flush point that makes
         // buffered persistence durable across a quit, because `Drop` cannot:
@@ -1500,5 +1530,164 @@ mod tests {
             .build()
             .expect("main window should build");
         super::sync_main_window_title(&app);
+    }
+
+    // ── The macOS Dock door (`RunEvent::Reopen`) ────────────────────────────
+    //
+    // ADR 0141's Known gaps recorded this arm as unhandled and left the tray as
+    // the ONLY way back on macOS once the window was hidden. The gap is closed,
+    // and a source pin is the only shape a check of it can take, for two
+    // reasons this file already carries: `tauri::RunEvent::Reopen` is
+    // `#[cfg(target_os = "macos")]` at tauri 2.12.2, so the variant does not
+    // exist in a Linux or Windows test binary and cannot be constructed here at
+    // all; and a real `App` cannot be built in this binary (a second
+    // `generate_context!()` duplicates `embed_plist`'s `_EMBED_INFO_PLIST`, a
+    // link error on macOS). So the assertions below are TEXTUAL, the same trade
+    // `window_state_plugin_is_registered_with_the_render_webview_filter` above
+    // makes. Nothing here is evidence about macOS Dock behaviour, which no check
+    // in this repository can reach.
+    //
+    // ⚠ EVERY needle below is matched against `code`, the PRODUCTION HALF with
+    //   comments stripped — never against `src` whole. A whole-file match would
+    //   let this test satisfy its own assertions: the needles are written as
+    //   string literals INSIDE this function, so `src.contains(needle)` is true
+    //   by the time the assert runs, whether or not the arm exists. That is the
+    //   self-referential pin ADR 0141 records the `restore_to_tray` helper
+    //   having ("`contains(\"restore_window(\")` matched the assert's own
+    //   literal, leaving a test green while asserting nothing"), and it is what
+    //   a mutation run of this very test caught: deleting the arm kept every
+    //   assertion green. `code` cannot contain this test's own text — it stops
+    //   at the `mod tests {` declaration and drops every `//` line.
+    //
+    // ⚠ The test is `#[cfg(target_os = "macos")]` because the ARM is: a pin that
+    //   compiled everywhere would pass on platforms where the thing it pins does
+    //   not exist. Consequence, stated rather than hidden: on this repo's Linux
+    //   CI the test does not run, so its GREEN is proven by a harness that runs
+    //   the same body against this same file with the cfg lifted, not by `cargo
+    //   test` on Linux.
+
+    /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
+    /// `&event` rather than moving `event`, sits between the `CloseRequested`
+    /// and `Exit` blocks, and calls neither `grab_webview_key_focus` nor
+    /// `set_toggle_label`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn run_event_callback_handles_reopen_and_does_not_move_the_exit_arm() {
+        // Cargo runs the test binary with cwd at the crate root (`src-tauri/`),
+        // so a repo-relative path would miss; anchor on the manifest dir.
+        let src = std::fs::read_to_string(format!("{}/src/lib.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("lib.rs readable");
+
+        // THE PRODUCTION HALF, comments stripped. Three steps, each of which is
+        // load-bearing (see the banner above and the notes inline).
+        let code: String = src
+            .lines()
+            // (a) Drop whole-line `//` comments. `lib.rs`'s prose mentions every
+            //     anchor this test looks for, so an unstripped scan matches
+            //     commentary instead of code — and, being the banner of THIS
+            //     test, matches the wrong end of the file first.
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            // (b) Stop at the test module. The needle is the DECLARATION
+            //     `mod tests {`, not the bare token: the bare token also occurs
+            //     in a doc comment above this function, and splitting on it
+            //     cuts the half away from the `CloseRequested` arm.
+            .split("mod tests {")
+            .next()
+            .expect("lib.rs must declare an inline `mod tests {` to split the production half")
+            // (c) Collapse whitespace, because rustfmt splits the
+            //     `CloseRequested` pattern across lines (`event:` on its own),
+            //     so a pattern as-written never matches.
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        // 1. THE ARM EXISTS, anchored on the fully qualified variant so a bare
+        //    `Reopen` matching some other crate's type cannot satisfy it.
+        assert!(
+            code.contains("if let tauri::RunEvent::Reopen"),
+            "`run_event_callback` must handle `RunEvent::Reopen`, or the macOS \
+             Dock icon is dead for a hidden app and the tray is the only way back"
+        );
+
+        // 2. IT BINDS BY REFERENCE. This is a COMPILE rule, not style: the
+        //    `Exit` arm below is `if let tauri::RunEvent::Exit = event`, which
+        //    MOVES, so a by-value arm here partially moves `event` and reddens
+        //    that line with E0382.
+        //
+        //    ⚠ Matched STRUCTURALLY, not as one literal. rustfmt reflows the
+        //    pattern to `Reopen { has_visible_windows, } = &event` — note the
+        //    TRAILING COMMA it inserts — so a literal written the way a human
+        //    would write it reddens on correct, formatted code. (That is what
+        //    happened here on the first run of this test against a formatted
+        //    tree.) The two facts that matter are therefore checked apart: the
+        //    binding is present, and it is preceded by `&`.
+        assert!(
+            code.contains("RunEvent::Reopen { has_visible_windows, } = &event"),
+            "the `Reopen` arm must bind `&event`, never `event`: a by-value bind \
+             partially moves the value and breaks the `Exit` arm with E0382. \
+             (The trailing comma is rustfmt's; it is part of the formatted form.)"
+        );
+
+        // 3. IT REVEALS THROUGH THE SAME PATH THE TRAY'S LEFT CLICK USES, so the
+        //    two doors cannot disagree about what "show the window" means. The
+        //    qualified path is asserted rather than the bare name, because a
+        //    private `commands::tray` helper of the same intent would satisfy a
+        //    bare-name check, and widening that helper's visibility is exactly
+        //    what this change must not do.
+        assert!(
+            code.contains("crate::commands::window_state::raise_attention_window"),
+            "the `Reopen` arm must reveal through \
+             `crate::commands::window_state::raise_attention_window`, the same \
+             path the tray's left click uses"
+        );
+
+        // 4. THE PLACEMENT: after the `CloseRequested` block and before the
+        //    `Exit` block.
+        let close_requested = code
+            .find("CloseRequested")
+            .expect("the `CloseRequested` arm must exist");
+        let reopen = code
+            .find("if let tauri::RunEvent::Reopen")
+            .expect("the `Reopen` arm must exist");
+        let exit_at = code
+            .find("if let tauri::RunEvent::Exit = event")
+            .expect("the `Exit` arm must still move `event` by value");
+        assert!(
+            close_requested < reopen && reopen < exit_at,
+            "the `Reopen` arm belongs after the `CloseRequested` block and before \
+             the `Exit` block; got close at {close_requested}, reopen at {reopen}, \
+             exit at {exit_at}"
+        );
+
+        // 5. THE ARM CALLS NEITHER FORBIDDEN HELPER, scoped to the arm's own
+        //    slice — the slice asserted in 4, so the bounds are the ones just
+        //    proven. The scoping is not a convenience: `lib.rs` calls
+        //    `grab_webview_key_focus(handle)` already, in the key-focus trigger
+        //    arm that predates this change, so a file-wide ban on that call
+        //    reddens on correct code.
+        //
+        //    WHY neither is wanted HERE. The grab is a panic path on macOS —
+        //    tauri's `Webview::focus()` runs `self.webview.window().unwrap()`
+        //    before `makeFirstResponder`, so a webview ever detached from its
+        //    window makes it a PANIC inside the event-loop callback. The relabel
+        //    is the tray's two-call pin: routing this arm through
+        //    `commands::tray::restore_window` would add a THIRD `set_toggle_label`
+        //    call and redden
+        //    `every_path_that_moves_the_window_moves_the_label_with_it`. The
+        //    ACCEPTED consequence is a stale tray label after a Dock reveal.
+        let reopen_block = &code[reopen..exit_at];
+        assert!(
+            !reopen_block.contains("grab_webview_key_focus"),
+            "the `Reopen` arm must not grab key focus: the macOS `Webview::focus()` \
+             unwrap makes it a panic path inside the event-loop callback"
+        );
+        assert!(
+            !reopen_block.contains("set_toggle_label"),
+            "the `Reopen` arm must not relabel the tray menu: the tray's own pin \
+             counts exactly two `set_toggle_label` calls in `commands/tray.rs`, \
+             and a third would redden it"
+        );
     }
 }
