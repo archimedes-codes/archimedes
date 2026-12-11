@@ -690,10 +690,14 @@ These are properties of the repo, not of any branch:
   today, measured the same day — the verbatim awk prints nothing on the production ledger and
   `entry 16: 1151 > 1109` on the test ledger, and the `+0` form prints the same two results — so its
   only value is belt-and-braces against a figure that stops being digit-only. Measured on `1,086` above
-  `909`, the comma form stops satisfying `($1+0)==$1`, so that row falls to a textual comparison and
-  prints a spurious `entry 2: 909 > 1,086`. A ledger written by `sort -k1,1rn` never holds such a
-  figure, so add the coercion only if you also add a guard that rejects non-digit-only figures —
-  otherwise it hardens a shape the generator cannot produce.**
+  `909`, the comma form stops satisfying `($1+0)==$1` — `"1,086"+0` is `1` — so it is no longer a
+  `strnum` and the comparison degrades out of the numeric path to the POSIX strnum-versus-non-strnum
+  fallback rather than staying numeric. That fallback happens to print a spurious `entry 2: 909 >
+  1,086`, and the forced-numeric form prints it too, but neither result is a text comparison: the
+  degradation agrees with what a string reading would say for a reason unrelated to the strnum rule.
+  A ledger written by `sort -k1,1rn` never holds such a figure, so add the coercion only if you also
+  add a guard that rejects non-digit-only figures — otherwise it hardens a shape the generator cannot
+  produce.**
 
 ## ADR numbers collide on disk
 
