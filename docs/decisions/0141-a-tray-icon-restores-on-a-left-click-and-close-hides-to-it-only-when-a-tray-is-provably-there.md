@@ -1301,3 +1301,155 @@ the round-2 amendment's §2, the section of this one, or a `§2` of
 `docs/features/macos-cfg-known-gaps.md`. Every bare `§N` written before this amendment is left
 exactly as it stands — this file is append-only, and renumbering an existing reference would be an
 edit dressed as a clarification.
+
+## Amendment (2026-12-12, review round 4) — the split that does not close, and a stamp that called itself a fixed point
+
+Two findings, both of them arithmetic rather than intent. Nothing above is edited. Every figure in
+this amendment was run by hand at `abd6dc59`, before this amendment's own text existed; the
+commands are printed beside their figures, per the rule §4 of the round-2 amendment adopted and
+the round-3 amendment's §1 both rely on.
+
+### 1. The raw split does not close: 21 = 15 + 5 + 1, and the subtraction is 1 + 1, not 3 + 2
+
+Retracted verbatim, from §1 of the round-3 amendment above, unmodified:
+
+> splitting by form into **15** `#[cfg_attr(…, allow(dead_code))]` lines and **5** `#[cfg(…)]`
+> lines, of which **3 + 2** are this file's own doc comment and so fall out of the filtered
+> figure: **14** attributes and **4** sites.
+
+Three things are wrong with it, and they are three different errors.
+
+**The split does not close.** 15 + 5 = 20 against a raw figure of 21. One line is missing from the
+enumeration. It is `src-tauri/src/commands/window_state.rs:168`, which quotes the `grep` command
+itself; it carries the pattern and is neither a `#[cfg_attr(…)]` attribute nor a `#[cfg(…)]` site.
+
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | wc -l                                  -> 21
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep -c 'cfg_attr'                       -> 15
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep -v 'cfg_attr' | grep -c '#\[cfg('   -> 5
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep -v 'cfg_attr' | grep -vc '#\[cfg('  -> 1
+
+21 − 15 − 5 = **1**. That residual is the line, and it is the whole of it.
+
+**The subtraction is 1 + 1, not 3 + 2.** The retracted sentence reaches 14 from 15 and 4 from 5, so
+it subtracts 1 on each side; "3 + 2" sums to 5, and no subtraction in the sentence equals 5. What
+is actually dropped is the three comment lines `window_state.rs` carries — but they are not all
+attribute lines, and only the ones that are can be subtracted from a form count:
+
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep -E ':[0-9]+:[[:space:]]*(//|///|\*)' | wc -l   -> 3
+
+Of those **3** comment lines, exactly **1** carries `#[cfg_attr(` and exactly **1** carries
+`#[cfg(`; the third carries the command and is the residual above.
+
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep 'cfg_attr' \
+      | grep -cE ':[0-9]+:[[:space:]]*(//|///|\*)'                                                                  -> 1
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep -v 'cfg_attr' | grep '#\[cfg(' \
+      | grep -cE ':[0-9]+:[[:space:]]*(//|///|\*)'                                                                  -> 1
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | grep -v 'cfg_attr' | grep -v '#\[cfg(' \
+      | grep -cE ':[0-9]+:[[:space:]]*(//|///|\*)'                                                                  -> 1
+
+1 + 1 + 1 = **3**, which closes.
+
+**Corrected**, and stamped with the commit as well as the date. At `abd6dc59` the
+`not(target_os = "linux")` family is **21 lines raw = 15 `#[cfg_attr(…, allow(dead_code))]` + 5
+`#[cfg(…)]` + 1 line carrying the command itself (neither form)** — 15 + 5 + 1 = 21, closing. The
+filtered figure is **18** — `grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs |
+grep -vE ':[0-9]+:[[:space:]]*(//|///|\*)' | wc -l` prints **18** — reached by dropping this
+file's **3** comment lines, of which **1 + 1 = 2** are attribute lines and the third carries the
+command; so **14** attributes and **4** sites, 14 + 4 = **18**, closing. Per file, comment lines
+excluded, `attention/sound.rs` **10**, `commands/update.rs` **4**, `commands/key_focus.rs` **2**,
+`commands/tray.rs` **1**, `commands/settings.rs` **1** — 10 + 4 + 2 + 1 + 1 = 18, closing — by:
+
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs \
+      | grep -vE ':[0-9]+:[[:space:]]*(//|///|\*)' | cut -d: -f1 | sort | uniq -c
+
+**The filtered figures were never wrong.** 18, 14, 4, 10, 4, 2, 1, 1 all hold; the per-file
+enumeration closes; §4 of the round-2 amendment's 18 and its 14 + 4 = 18 split were right, and
+round 3's retraction of that split — calling it one of the parts that "did not hold" — was itself
+mistaken and is retracted here. The error is confined to the raw split and to the subtraction
+narrated beside it.
+
+The rule violation is separable from the arithmetic error and is the more interesting half: **the
+retracted section gave no command for 15, 5, 3 + 2, 14 or 4 at all.** It gave two commands, both
+producing raw-21 and filtered-18, and then wrote five further figures with nothing beside them.
+That is §4's rule of the round-2 amendment breached three paragraphs after §4 of the round-3
+amendment adopted it, in the same amendment that quotes the rule approvingly. §4's rule says the
+figure is whatever the command prints; a figure with no command beside it has no such constraint on
+it, which is exactly how 3 + 2 got written next to a split that summed to 20. Both faults have the
+same root: the split was checked at the level of whether the sentences *meant* 14 and 4, rather
+than at the level of whether the numbers added.
+
+### 2. `scripts/check-lib-size.sh` called its `wc -l` stamp "a fixed point of the process"
+
+The header's size paragraph — quoted verbatim, unmodified, from `abd6dc59` — ended:
+
+> This one is set to the
+> count AFTER the stamp — a fixed point of the process, not a snapshot of it.
+
+The paragraph's own preceding sentence had already proved the claim false:
+
+> the act of stamping is itself an edit, so a figure true of the file
+> before the stamp is false of the file the stamp lands in.
+
+Both sentences cannot hold. If stamping is an edit, and a figure true before the stamp is false of
+the file the stamp lands in, then there is no count that is a fixed point *of the process* — every
+further edit falsifies it. "A fixed point of the process" is a fixed point of *this one edit*: the
+edit that chose 478 was byte-neutral, so it left the file at 478.
+
+The measurement, at `abd6dc59`:
+
+    grep -vcE '^[[:space:]]*(#|$)' scripts/check-lib-size.sh   -> 175   (non-blank, non-comment: the load-bearing figure)
+    wc -l scripts/check-lib-size.sh                            -> 478   (comment-inclusive, the stamp)
+
+Adding one comment line moves the second and not the first:
+
+    printf '# probe line\n' >> scripts/check-lib-size.sh
+    wc -l scripts/check-lib-size.sh                            -> 479   (moved)
+    grep -vcE '^[[:space:]]*(#|$)' scripts/check-lib-size.sh   -> 175   (held)
+
+`wc -l` counts comment lines, so every edit to a comment in this file moves it. There is no terminal
+state for a comment-inclusive self-reference: the process has no fixed point.
+
+**What is true, and what the paragraph now says.** The stamp is kept rather than deleted — a
+figure known-false is worse than a true one, and the load-bearing figure is genuinely stable, so
+naming that instability as a defect of the stamp would throw away the one sound figure it carries.
+The claim is corrected instead: **a self-referential figure can never be commit-addressable,
+because the commit that records the figure changes the file it measures.** That paradox is exactly
+why the comment-exclusive figure is the only sound one to stamp — a comment edit cannot move it, so
+`175` is exact at `abd6dc59` and stayed exact under every comment-only edit made while writing this
+amendment — and why the comment-inclusive one is sound only as a *dated observation*, true of the
+file as it stood at `abd6dc59` and nothing more. The paragraph also names the commit the figure was
+read AT, which §1 of the round-3 amendment above argues a stamp must do and which the script's own
+stamp did not do.
+
+The stamp paragraph in `scripts/check-lib-size.sh` is rewritten accordingly. **Comments only** —
+`grep -vcE '^[[:space:]]*(#|$)'` on it printed 175 before the rewrite and 175 after, and stripping
+comments and blanks from both trees gives a byte-identical body, so no executable line changes and
+the guard's behaviour is untouched.
+
+### 3. What this round did not touch
+
+`src-tauri/src/lib.rs` is not edited, and `window_state.rs` is not edited. `lib.rs` measured
+**795** code lines at `abd6dc59` and **795** after, by
+`grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/lib.rs`, and needs no edit: neither finding
+touches it.
+
+Two disagreements with the review, recorded rather than smoothed over.
+
+**The first is that the retracted stamp was not false on arrival.** The review reports that the
+comment-exclusive figure "holds at 175" against a stamp of 478, implying the comment-inclusive
+figure was already wrong. It was not. **478 was a true fixed point at `abd6dc59`** — the round-3
+edit that re-stamped it was line-neutral, so the count it stamped is the count it left — and
+re-running `wc -l` on the committed tree prints exactly 478. The paradox is not that the stamp
+arrives false; it is that nothing can keep it true. 479 appears on the first comment edit after the
+stamp, which is what the experiment above shows. The retraction stands, but on the ground the
+review's own quoted sentence gives: a fixed point of *this one edit*, mislabelled a fixed point of
+*the process*.
+
+**The second is about the corrected `wc -l` figure itself.** Rewriting that paragraph is a comment
+edit, so it moved the very figure it stamps: the stamp read **478**, the rewrite took the file to
+**487**, and re-stamping to 487 in turn took it to **488**. The stamp in the file is therefore
+**488**, re-stamped last by a line-neutral substitution so that the figure and the file agree, and
+the file's `wc -l` prints 488 against a stamp of 488. Nothing about that sequence is a mistake to
+be apologised for — it is the paradox doing exactly what §2 above says it does, and it is the third
+time on this card that a figure moved because the edit correcting it was itself an edit. The
+comment-exclusive figure is the one that never moved, which is the whole argument for stamping it.

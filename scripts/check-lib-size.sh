@@ -21,31 +21,41 @@
 # CONCEPT in that script and would drag that harness along with it; this one has
 # no ledger to preserve and no walk to defend.
 #
-# THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 at review round 3's working tree
-# (`8e423d8a` plus the round-3 edits).
-# It used to describe itself as "a ~80-line script", which was false by a factor of
-# five and had been false since the day the guard grew its refusal paths — a guard
-# that misreports its own size is the exact claim this branch exists to remove, so
-# the figure is stamped with the command that produced it and the date it was read:
+# THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 on review round 4's tree, the commit
+# the figures below are read AT being the one this stamp lands in. It used to describe
+# itself as "a ~80-line script", which was false by a factor of five and had been
+# false since the day the guard grew its refusal paths — a guard that misreports its
+# own size is the exact claim this branch exists to remove, so the figure is stamped
+# with the command that produced it and the date it was read:
 #
 #     grep -vcE '^[[:space:]]*(#|$)' scripts/check-lib-size.sh    -> 175 non-blank, non-comment
-#     wc -l scripts/check-lib-size.sh                             -> 478 lines total
+#     wc -l scripts/check-lib-size.sh                             -> 488 lines total
 #
 # The FIRST is the load-bearing figure and the one to re-run: it counts the lines
 # that do something. It is STABLE under edits to this very paragraph, because every
 # line added here is a comment line and the instrument drops comment lines — which
 # is why the load-bearing figure is the one that can be stamped at all. `wc -l` is
 # printed next to it only so a reader can see the file's whole footprint, and it is
-# self-referential by construction: it moves when this stamp moves. It moved here
-# (450 at round 2), and is re-stamped in the same edit. Re-stamping once is not
-# enough: the act of stamping is itself an edit, so a figure true of the file
-# before the stamp is false of the file the stamp lands in. This one is set to the
-# count AFTER the stamp — a fixed point of the process, not a snapshot of it. The
-# load-bearing figure needs none of that: it is exact precisely because it cannot
-# drift this way. NEITHER is the
-# ratchet's own `code_lines` regex, which drops `//`, `*` and `/*` and so does not
-# recognise a shell comment at all — that is why `check-lib-size.sh` guards `lib.rs`
-# and not itself.
+# self-referential by construction: it moves when this stamp moves.
+#
+# A self-referential figure can NEVER be commit-addressable, because the commit that
+# records the figure changes the file it measures. That paradox is not a defect of
+# this stamp to be engineered away — no comment-inclusive count has a terminal
+# state, since every comment edit here moves it — so `wc -l` is stamped as a DATED
+# OBSERVATION and nothing stronger. It was 450 at round 2 and 478 at `abd6dc59`;
+# both were true of the file the stamp landed in, because the stamping edit was
+# chosen to land on its own figure. Then the next comment edit moved it again, and
+# the figure above had to be re-stamped to land on itself once more. There is no
+# fixed point of the process; there is only a fixed point of the one edit that set
+# it, and it decays on first use. Adding a single comment line here moves `wc -l` by
+# one while `grep -vcE '^[[:space:]]*(#|$)'` does not move at all.
+#
+# The load-bearing figure needs none of that: 175 is exact here and stays exact under
+# every comment-only edit, which is precisely why it is the only sound one to stamp.
+#
+# NEITHER figure is the ratchet's own `code_lines` regex, which drops `//`, `*` and
+# `/*` and so does not recognise a shell comment at all — that is why
+# `check-lib-size.sh` guards `lib.rs` and not itself.
 #
 # THE TWO GATES, AND WHICH ONE BINDS `lib.rs` — do not confuse them:
 #
