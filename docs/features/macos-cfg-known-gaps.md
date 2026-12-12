@@ -466,6 +466,16 @@ predicted:
    standing answer (`after-tasks: review-loop`) reserves to a human and which Task 6 names as the
    first real test of this check. Whoever merges PR #278 records the outcome here.
 
+   **RECORDED 2026-12-12 — PR #278 merged, and it answers the question by NOT testing it.** The merge
+   was `gh pr merge 278 --squash --delete-branch`, which merges server-side through GitHub's own
+   merge queue and produces `664127f8` on `main`. That path exercised the required check as a
+   **merge gate** — and §7.4 item 2 already measured it blocking a PR whose required context never
+   ran (`mergeStateStatus=BLOCKED`), so the gate is confirmed working. It says nothing about a
+   **direct `git push` to `main`**, because that is a different transport: no merge commit is created
+   client-side, so there is no server-side merge to gate. **The question therefore stays open**, and
+   it stays open honestly rather than by omission: answering it means pushing to `main`, which is a
+   human act this run was not asked to perform. Whoever does that first, records it here.
+
 ### 7.5 Rollback
 
 `/tmp` is a tmpfs and will not survive a reboot, so the committed copy is the one that works. The
