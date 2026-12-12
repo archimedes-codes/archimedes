@@ -141,4 +141,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // says minimise-to-tray is "no longer recommended" and must be opt-in). A test
   // that needs the HIDE path reachable must say `closeToTray: true` explicitly.
   closeToTray: false,
+  // OFF, matching the backend's plain `#[serde(default)]` on
+  // `Settings::start_at_login`: registering itself at login writes an OS entry that
+  // outlives the app, so it ships opted-out on both sides and a pre-key
+  // `settings.json` launches normally. A test that needs the login entry PRESENT
+  // must say `startAtLogin: true` explicitly.
+  startAtLogin: false,
 };

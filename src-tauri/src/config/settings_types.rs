@@ -13,17 +13,20 @@
 //!
 //! THE CONTRACT THIS FILE MUST NOT MOVE. The field set, the field ORDER and every serde
 //! attribute are what `src/lib/tauri/types.ts`'s `AppSettings` and the `settings.json` on
-//! existing users' disks are written against: 31 fields, 30 serialized camelCase keys
-//! (`subagent_models` is `skip_serializing` — the only one), 28 of them REQUIRED by
-//! `AppSettings` (`subagentDeadBoundSecs` is serialized but read in Rust only, at
-//! `lib.rs:173`, and has no TS counterpart; `linux` is the interface's ONE optional key,
-//! and `closeToTray` is its last REQUIRED key). `config.rs`'s
+//! existing users' disks are written against: 32 fields, 31 serialized camelCase keys
+//! (`subagent_models` is `skip_serializing` — the only one), 29 of them REQUIRED by
+//! `AppSettings` (`subagentDeadBoundSecs` is serialized but read in Rust only — the
+//! `with_dead_bound_secs(...)` call in `lib.rs`'s `init_dir_deps_with_mail` is what gives
+//! the field its meaning, the one place that loads the document and hands the value to the
+//! SessionManager builder — and it has no TS counterpart; `linux` is the interface's ONE
+//! optional key, and `startAtLogin` is its last REQUIRED key). `config.rs`'s
 //! `settings_round_trip_with_the_new_fields` pins the serialized key set;
 //! `tests/fulcrum_seams.rs` pins the values that cross the IPC boundary. Change these
 //! WITH the wire, never ahead of it.
 //!
 //! ⚠ THESE THREE FIGURES WERE RE-MEASURED, NOT INCREMENTED — 28/27/26 is what this block
-//! claimed before, and the struct had already grown past it without the header moving
+//! claimed before the 31/30/28 rewrite, and the struct had already grown past it without the
+//! header moving
 //! (a stale contract block is the silent drift this repo's ADR-archive work exists to
 //! prevent, and a figure nobody re-measures is a figure that stops being a contract).
 //! Measure them from the struct and the interface, never from the sentence above: the
@@ -603,6 +606,46 @@ pub struct Settings {
     /// two, and `chat_enabled`'s doc records what happens when the two drift.
     #[serde(default)]
     pub close_to_tray: bool,
+    /// Whether the app registers itself to launch at login, and — on macOS and
+    /// Windows — comes up in the system tray instead of on screen (Settings →
+    /// General). **Opt-in: `false` by default.**
+    ///
+    /// WHY THE DEFAULT IS `false`, in the strongest form this struct has: turning
+    /// it on writes an entry into the user's LOGIN ITEMS — a LaunchAgent plist under
+    /// `~/Library/LaunchAgents` on macOS, a Run key under HKCU on Windows, an
+    /// autostart desktop entry on Linux — and that entry **outlives the app**. Every
+    /// other setting here is a fact ABOUT this document; this one is a fact about the
+    /// desktop that survives uninstalling Archimedes. So a `true` default would
+    /// register the app at login on a machine where nobody asked for it, and it
+    /// would do it with a side effect no in-app control removes: this repo has NO
+    /// uninstall path, so nothing in the app can clean up the entry after the fact.
+    /// Turning it off DOES remove the entry (`disable()` is the whole removal
+    /// story), which is why the switch has to be a switch and not a constant — but a
+    /// default-ON value would mean most people never learn that, having never turned
+    /// anything on.
+    ///
+    /// Corollary worth stating because it is the shape of this app's FIRST
+    /// irreversible OS side effect: every setting here rolls back cleanly, because
+    /// the only persisted change is a key in `settings.json` this app owns. This one
+    /// does not. Reverting the switch leaves the entry behind on macOS and Linux and
+    /// on every non-HKCU Windows install mode, so the default-OFF posture is what
+    /// makes that a consequence of an explicit choice rather than of an upgrade.
+    ///
+    /// **A serde `default` is consulted ONLY for a MISSING key, so it can never
+    /// override a stored `true`.** A person who turns it on has `"startAtLogin":
+    /// true` WRITTEN into `settings.json`, the key is emitted unconditionally (no
+    /// `skip_serializing_if`, and pinned in the bytes by
+    /// `start_at_login_ships_off_so_a_pre_feature_file_launches_normally`'s clause
+    /// (e)), and every later load reads the stored value and never reaches this
+    /// default. No future release can unregister the app for someone who opted in.
+    ///
+    /// LAST in the struct so the field order matches `AppSettings`, whose LAST key
+    /// will be `startAtLogin`: that file's header makes the order contractual
+    /// between the two, and `chat_enabled`'s doc records what happens when the two
+    /// drift. `#[serde(default)]` means a pre-feature file — no `startAtLogin` key at
+    /// all — parses to OFF, so an upgrade registers nothing by itself.
+    #[serde(default)]
+    pub start_at_login: bool,
 }
 
 impl Settings {
@@ -674,6 +717,10 @@ impl Default for Settings {
             // rather than acquired on upgrade. See the field's doc comment for the
             // Notification Area guidance D5 inherits.
             close_to_tray: false,
+            // OFF, and harder than either one above: this is the only field here
+            // whose `true` value writes an artefact OUTSIDE the app's own data —
+            // an OS login entry that survives this app. See the field's doc comment.
+            start_at_login: false,
         }
     }
 }
@@ -864,6 +911,66 @@ mod tests {
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, opted_in);
         assert!(back.close_to_tray);
+    }
+
+    /// The sibling of `close_to_tray_ships_off_…` above, for the field whose
+    /// default is `false` for the ONE reason nothing else in this struct has:
+    /// turning it on writes an entry into the user's LOGIN ITEMS that outlives the
+    /// app and is not this app's to remove. That makes it a consent switch in the
+    /// `mail_mode_enabled` sense, and it makes turning it off a weaker story than it
+    /// looks: `disable()` deletes the entry, it does not take back the artefact.
+    ///
+    /// Five labelled clauses, (a)–(e) below; (e) is the load-bearing one, and the
+    /// reason it asserts against `serde_json::to_string`'s BYTES rather than an
+    /// in-memory round trip is stated there.
+    #[test]
+    fn start_at_login_ships_off_so_a_pre_feature_file_launches_normally() {
+        // (a) The shipped default: OFF. A fresh install launches exactly once,
+        //     by a person, and nothing registers it at login.
+        assert!(!Settings::default().start_at_login);
+        // (b) THE PRE-FEATURE FILE CASE, which is what the default exists for: a
+        //     `settings.json` written before this key existed carries no
+        //     `startAtLogin` key at all, and it must read as OFF rather than
+        //     failing to parse or silently registering itself at login under a
+        //     file nobody edited.
+        let file: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert!(!file.start_at_login);
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!empty.start_at_login);
+        // (c) An explicit ON is honoured — and, critically, WINS over the `false`
+        //     default. This is the clause the field's doc comment leans on: a serde
+        //     default is consulted only for a MISSING key, so the stored `true` is
+        //     never overridden and no upgrade can unregister the app for someone who
+        //     asked for it.
+        let on: Settings = serde_json::from_str(r#"{ "startAtLogin": true }"#).unwrap();
+        assert!(on.start_at_login);
+        assert_ne!(
+            on.start_at_login,
+            Settings::default().start_at_login,
+            "a stored `true` must beat the `false` default — that is the whole claim \
+             the doc comment makes about serde defaults"
+        );
+        // (d) An explicit OFF round-trips too, so the switch is reversible and
+        //     turning it off is a stored decision rather than a missing key.
+        let off: Settings = serde_json::from_str(r#"{ "startAtLogin": false }"#).unwrap();
+        assert!(!off.start_at_login);
+        // (e) The WIRE KEY is `startAtLogin` (`#[serde(rename_all = "camelCase")]`)
+        //     and it carries NO `skip_serializing_if`, so the opt-in is WRITTEN to
+        //     disk exactly like `closeToTray` is — asserted against the bytes,
+        //     because "equal after an in-memory round trip" would also pass under a
+        //     `skip_serializing_if` and prove nothing about `settings.json`.
+        let opted_in = Settings {
+            start_at_login: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&opted_in).unwrap();
+        assert!(
+            json.contains("\"startAtLogin\":true"),
+            "the opt-in must reach the file, not just the in-memory document: {json}"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, opted_in);
+        assert!(back.start_at_login);
     }
 
     #[test]

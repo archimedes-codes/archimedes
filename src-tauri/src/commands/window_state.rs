@@ -178,8 +178,12 @@ pub fn raise_trace(
 /// `tests/attention_alert_click.rs`); whether the window actually surfaces on
 /// Windows or under Wayland is TYPE-CHECKED and nothing more — no wine, no macOS
 /// host, no compositor in this repository's checks.
-#[tauri::command]
-pub fn raise_attention_window(app: tauri::AppHandle) -> Result<(), String> {
+///
+/// GENERIC IN `R`, unlike the command of the same name below — see that
+/// function for why the two are separate items and which callers may use which.
+pub(crate) fn raise_attention_window_inner<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(), String> {
     use tauri::Manager;
 
     // The `get_window_state` precedent in this file resolves the window by label
@@ -206,6 +210,38 @@ pub fn raise_attention_window(app: tauri::AppHandle) -> Result<(), String> {
     // Best-effort: the click already happened, so there is nothing the renderer
     // could do with a refusal. Every outcome is in the log.
     Ok(())
+}
+
+/// Raise the main window to the foreground — the click route of an Attention
+/// alert (the renderer calls this when a click's token still names a live
+/// Session, ADR 0103).
+///
+/// THE IPC SURFACE, and it stays CONCRETE: a `#[tauri::command]` cannot be
+/// generic (the macro generates a concrete handler and the IPC layer needs a
+/// concrete type), so the body lives in [`raise_attention_window_inner`] and this
+/// is a thin wrapper over it. `generate_handler!`'s entry, the wire shape and
+/// every JS caller (`src/lib/tauri/commands/window.ts`) are therefore UNCHANGED.
+///
+/// THE ORDER IS THE ONE [`raise_trace`] documents: `unminimize()` → `show()` →
+/// `set_focus()`, focus LAST because tao's Linux `set_focus()` silently no-ops on
+/// a minimized or hidden window. A refusal of one step does NOT stop the next.
+///
+/// Best-effort by contract: the wire shape is `Ok(())` and there is no refusal to
+/// surface to a user who has already clicked — including the no-window path. The
+/// log is where the failure lands, not the IPC error channel.
+///
+/// ⚠ IN-RUST CALLERS OUTSIDE `tray.rs` AND `autostart_launch.rs` MUST USE
+/// [`raise_attention_window_inner`], NOT THIS. Those two are pinned to the
+/// concrete `AppHandle` by something that is not this function — `tray.rs` by
+/// its `include_str!` source-text pins and its concrete `restore_window`, and
+/// `autostart_launch.rs` because its single-instance callback's `R` is bound to
+/// `Wry` by the concrete argument this function takes — while `run_event_callback`
+/// in `lib.rs` is generic in `R: Runtime` and cannot pass an `AppHandle<R>` to a
+/// concrete parameter. Splitting the two is what lets all of them compile
+/// without touching a pinned file.
+#[tauri::command]
+pub fn raise_attention_window(app: tauri::AppHandle) -> Result<(), String> {
+    raise_attention_window_inner(&app)
 }
 
 /// Returns the current window frame state (tiled, maximized, fullscreen, native).

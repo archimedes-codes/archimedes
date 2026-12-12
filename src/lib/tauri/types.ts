@@ -1798,6 +1798,29 @@ export interface AppSettings {
    * LAST field — the order is contractual between the two files.
    */
   closeToTray: boolean;
+  /**
+   * Whether the app registers itself to launch at login and — on macOS and Windows —
+   * comes up in the system tray instead of on screen (Settings → General). Mirror of
+   * Rust `Settings::start_at_login`.
+   *
+   * `false` by default on BOTH sides: enabling writes an entry into the user's login
+   * items — a LaunchAgent plist on macOS, a Run key on Windows, an autostart desktop
+   * entry on Linux — and that entry outlives the app, which no other setting here
+   * does. It is also the first change whose rollback leaves an artefact on the user's
+   * disk that this app can no longer see, and there is no uninstall path to clean it.
+   * A serde default is consulted only for a MISSING key, so it can never override a
+   * stored `true`: no upgrade can unregister someone who opted in.
+   *
+   * REQUIRED, not optional like `linux?`, for the reason `closeToTray`'s doc gives:
+   * this one is read by a `Switch` whose `checked` cannot be `undefined`. The backend
+   * always emits the key (`#[serde(default)]`, no `skip_serializing_if`), so
+   * `makeSettings` and every literal fed by it carry it.
+   *
+   * LAST key, matching the Rust struct's LAST field — the order is contractual
+   * between the two files, and `closeToTray` above records what happens when they
+   * drift.
+   */
+  startAtLogin: boolean;
 }
 
 /** Mirror of Rust `LinuxSettings`. Strings are read verbatim by the backend;

@@ -89,7 +89,7 @@ const baseSettings: AppSettings = {
   // reason recorded at the first `chatEnabled`: this file sits AT the test
   // ledger's recorded figure, so a comment is free and a new value line is a
   // refused rise.
-  chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null, closeToTray: false,
+  chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null, closeToTray: false, startAtLogin: false,
 };
 
 vi.mock("@/lib/version", () => ({
@@ -160,7 +160,7 @@ vi.mock("../../lib/tauri", async () => {
       // `chatEnabled` shares the line below instead of taking its own: this file
       // sits at the size ratchet's recorded figure and that instrument counts
       // CODE lines, so a comment is free and a new value line is a refused rise.
-      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null, closeToTray: false,
+      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null, closeToTray: false, startAtLogin: false,
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the existing tests keep their meaning (the

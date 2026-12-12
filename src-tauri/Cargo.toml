@@ -240,6 +240,26 @@ fulcrum-harness = "0.12.8"
 # hard dep of `tray-icon`, not an optional one — so this is one lockfile line and
 # nothing else.
 tauri = { version = "2", features = ["tray-icon"] }
+# Launch at login, and the single-instance lock behind "a human opened it" (card #106).
+#
+# PINNED EXACTLY with the `=` prefix — and the prefix is load-bearing, not decoration: a bare
+# `"2.7.0"` is a CARET (`^2.7.0`) in Cargo and floats to any `2.x`, so the earlier "pinned
+# exactly" claim on these two lines was false without it. The exact pin is STRICTER than this
+# manifest's prevailing form, deliberately: four plugins below carry a bare caret (`-dialog`,
+# `-opener`, `-window-state`, `-notification`), and even `tauri-plugin-updater = "2.14.0"` is a
+# caret, not an exact pin — an unpoliced caret is precisely the thing not worth adding a fifth of.
+#
+# SCOPE, stated because the reasoning does not extend further: `=` pins THESE TWO PLUGINS, not
+# `tauri` itself. `tauri = { version = "2" }` above is still a caret, so a future resolution can
+# float tauri off the 2.12.2 that `@tauri-apps/cli` is pinned to — pinning the plugins does not
+# close that skew, it just keeps these two from being the surface that moves.
+#
+# `tauri-plugin-single-instance`'s `semver` and `deep-link` features are deliberately NOT
+# enabled: `deep-link` would pull `tauri-plugin-deep-link` (a new dependency tree and a
+# capability surface this app does not have), and `semver` is a versioned-socket ABI nobody
+# needs here. Both crates declare `tauri = "2.12"`, so neither can move the pin above.
+tauri-plugin-autostart = "=2.7.0"
+tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-window-state = "2"

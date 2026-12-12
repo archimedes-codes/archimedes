@@ -491,6 +491,22 @@ pub fn run() {
         })
         .build();
     let app = tauri::Builder::default()
+        // Single-instance FIRST, and the order is load-bearing rather than
+        // stylistic. A plugin's `setup` hook runs during `Builder::build`, before
+        // the event loop AND before this app's own `.setup()` closure — so a
+        // plugin placed after dialog/opener/window-state/notification/updater
+        // would exit-on-second-instance AFTER all of those had already run. The
+        // callback is the "a human opened it" signal; the plugin hands it the
+        // second instance's argv and cwd, and the second instance never reaches
+        // `Builder::run`.
+        //
+        // ⚠ `args` is an OWNED `Vec<String>` (the bound is
+        // `FnMut(&AppHandle<R>, Vec<String>, String)`), so the slice is spelled
+        // `&args[..]`. The closure captures nothing, which is what satisfies the
+        // bound's `+ Send + Sync + 'static`.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            commands::autostart_launch::reveal_on_second_launch(app, &args[..]);
+        }))
         .plugin(navigation_guard)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -524,6 +540,20 @@ pub fn run() {
         // with the same `cfg` — `generate_handler!` takes no per-entry `cfg`, so it
         // would be a second handler list, not an attribute.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Launch at login (card #106). BUILDER, not `init()`, because the argv
+        // marker is baked at build time: `.arg(..)` feeds `Builder::arg` →
+        // `setup` → `set_args`, and NOTHING is written to the OS until `enable()`
+        // runs — which is what makes the default-OFF constraint cheap.
+        // `MacosLauncher` has exactly two variants (`LaunchAgent` `#[default]`,
+        // `AppleScript`) and neither is `SMAppService`, so macOS gets a
+        // `~/Library/LaunchAgents` plist with no app identity — the entry carries
+        // no app identity and never appears under "Open at Login". Recorded in
+        // `docs/features/autostart-into-tray-known-gaps.md`.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(crate::commands::autostart_launch::LAUNCH_MARKER)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::sessions::start_session,
@@ -846,6 +876,20 @@ pub fn run() {
                 ));
             }
 
+            // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was
+            // baked into the OS entry with at build time, and hides ONLY on the
+            // four-way conjunction in `should_hide_at_login` — every failure shows
+            // the window, because a feature that cannot be trusted to show is worse
+            // than one that does nothing. AFTER the tray block above on purpose: the
+            // hide reads the tray's cached install answer, and a hide decided before
+            // `install` ran would be reading a `None`.
+            //
+            // ⚠ `app.handle()`, NOT `app`: the `.setup()` closure binds
+            // `&mut App<R>`, and `App<R>` / `AppHandle<R>` have no `Deref` between
+            // them. `commands::tray::install(app)` on the line above looks identical
+            // and works only because ITS parameter is `&App`.
+            commands::autostart_launch::apply_login_launch(app.handle());
+
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -987,6 +1031,44 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
             // Refused and hidden — the window is still alive and the app is still
             // running. Nothing else here has anything to do.
             return;
+        }
+    }
+    // The macOS Dock door. ADR 0141's Known gaps recorded this as unhandled and left the tray as
+    // the ONLY way back once the window is hidden; the product decision is now made and the door
+    // is open. `Reopen` is `#[cfg(target_os = "macos")]` at tauri 2.12.2
+    // (`tauri-2.12.2/src/app.rs`), so the arm is gated to match — on Windows and Linux the
+    // variant does not exist and this code is not compiled.
+    //
+    // ⚠ `&event`, NEVER by value: the `Exit` arm below is `if let tauri::RunEvent::Exit = event`,
+    // which MOVES. A by-value arm here partially moves `event` and reddens that line with E0382
+    // (ADR 0056 and ADR 0057 both record it, and the `CloseRequested` arm above cites them).
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen {
+        has_visible_windows,
+        ..
+    } = &event
+    {
+        if !*has_visible_windows {
+            // Same reveal path the tray's left click uses, so the two doors cannot disagree
+            // about what "show the window" means.
+            //
+            // NOT routed through `commands::tray::restore_window`: that helper is private, and
+            // reaching it would mean widening visibility into a module whose source text is
+            // pinned by `include_str!("tray.rs")`, plus a THIRD `set_toggle_label` call in a
+            // file whose own pin counts exactly two. The accepted consequence is a stale tray
+            // label after a Dock reveal — recorded in ADR 0141's Amendment, not "fixed" here.
+            //
+            // NOT `grab_webview_key_focus`: tauri's macOS `Webview::focus()` runs
+            // `self.webview.window().unwrap()` before `makeFirstResponder`, so a webview ever
+            // detached from its window makes that a PANIC inside the event-loop callback.
+            //
+            // THE `_inner` FORM, NOT THE COMMAND: this callback is generic in `R:
+            // tauri::Runtime`, so it holds an `AppHandle<R>` and cannot pass one to
+            // the CONCRETE `AppHandle<Wry>` the `#[tauri::command]` wrapper takes.
+            // `_inner` is generic for exactly this; the command stays concrete
+            // because a `#[tauri::command]` CANNOT be generic, and the split leaves
+            // the IPC surface unchanged.
+            let _ = crate::commands::window_state::raise_attention_window_inner(handle);
         }
     }
     if let tauri::RunEvent::Exit = event {
@@ -1500,5 +1582,199 @@ mod tests {
             .build()
             .expect("main window should build");
         super::sync_main_window_title(&app);
+    }
+
+    // ── The macOS Dock door (`RunEvent::Reopen`) ────────────────────────────
+    //
+    // ADR 0141's Known gaps recorded this arm as unhandled and left the tray as
+    // the ONLY way back on macOS once the window was hidden. The gap is closed,
+    // and a source pin is the only shape a check of it can take: the variant is
+    // macOS-only at tauri 2.12.2 so it cannot be constructed in a Linux or
+    // Windows test binary, and a real `App` cannot be built here at all (a
+    // second `generate_context!()` duplicates `embed_plist`'s
+    // `_EMBED_INFO_PLIST`, a link error on macOS). So the assertions are TEXTUAL,
+    // the trade `window_state_plugin_is_registered_with_the_render_webview_filter`
+    // above makes — and nothing here is evidence about macOS Dock behaviour.
+    //
+    // ⚠ EVERY needle is matched against `code`, the PRODUCTION HALF with comments
+    //   stripped — never `src` whole: the needles are string literals INSIDE this
+    //   function, so a whole-file match is true by the time the assert runs.
+    //   That self-referential pin is what ADR 0141 records `restore_to_tray`
+    //   having, and a mutation run of THIS test caught it — deleting the arm
+    //   kept every assertion green. `code` stops at the `mod tests {`
+    //   declaration and drops every `//` line, so it cannot hold this text.
+    //
+    // ⚠ The test is `#[cfg(target_os = "macos")]` because the ARM is: a pin
+    //   compiled everywhere would pass where the thing it pins does not exist.
+    //   Stated rather than hidden: on Linux CI it does not run, so the arm is
+    //   UNPINNED there. NO harness in this repository lifts that cfg (nothing in
+    //   `scripts/` does), so the cfg-lifted run this body saw in development is
+    //   not reproducible from the tree and is not a standing check on anything.
+
+    /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
+    /// `&event` rather than moving `event`, sits between the `CloseRequested`
+    /// and `Exit` blocks, and calls neither `grab_webview_key_focus` nor
+    /// `set_toggle_label`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn run_event_callback_handles_reopen_and_does_not_move_the_exit_arm() {
+        // Cargo runs the test binary with cwd at the crate root (`src-tauri/`),
+        // so a repo-relative path would miss; anchor on the manifest dir.
+        let src = std::fs::read_to_string(format!("{}/src/lib.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("lib.rs readable");
+
+        // THE PRODUCTION HALF, comments stripped. Two steps, each of which is
+        // load-bearing (see the banner above and the notes inline). Whitespace is
+        // NOT collapsed here: `despace` strips it per comparison, on BOTH sides, so
+        // assertion 2 can survive a formatter change without assertion 4 having to
+        // depend on how the `CloseRequested` and `Exit` patterns happen to be
+        // laid out.
+        // `.to_string()` because the chain ends in a `String` for `despace(&code)`.
+        let code: String = src
+            .lines()
+            // (a) Drop whole-line `//` comments. `lib.rs`'s prose mentions every
+            //     anchor this test looks for, so an unstripped scan matches
+            //     commentary instead of code — and, being the banner of THIS
+            //     test, matches the wrong end of the file first.
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            // (b) Stop at the test module. The needle is the DECLARATION
+            //     `mod tests {`, not the bare token: the bare token also occurs
+            //     in a doc comment above this function, and splitting on it
+            //     cuts the half away from the `CloseRequested` arm.
+            .split("mod tests {")
+            .next()
+            .expect("lib.rs must declare an inline `mod tests {` to split the production half")
+            .to_string();
+
+        // 1. THE ARM EXISTS, anchored on the fully qualified variant so a bare
+        //    `Reopen` matching some other crate's type cannot satisfy it.
+        assert!(
+            code.contains("if let tauri::RunEvent::Reopen"),
+            "`run_event_callback` must handle `RunEvent::Reopen`, or the macOS \
+             Dock icon is dead for a hidden app and the tray is the only way back"
+        );
+
+        // 2. IT BINDS BY REFERENCE. This is a COMPILE rule, not style: the
+        //    `Exit` arm below is `if let tauri::RunEvent::Exit = event`, which
+        //    MOVES, so a by-value arm here partially moves `event` and reddens
+        //    that line with E0382.
+        //
+        //    ⚠ Matched STRUCTURALLY and FORMATTER-INSENSITIVELY, not as one
+        //    literal. rustfmt reflows the pattern to `Reopen { has_visible_windows, .. } = &event`
+        //    — note the TRAILING COMMA it inserts — so a literal written the way a human
+        //    would write it reddens on correct, formatted code. (That is what
+        //    happened here on the first run of this test against a formatted
+        //    tree.) `despace` reduces BOTH sides to their characters in order,
+        //    dropping only whitespace and commas, so what is matched is
+        //    `RunEvent::Reopen{has_visible_windows,..}=&event` — a future rustfmt
+        //    change or config drift cannot redden a CORRECT arm, which matters
+        //    most here precisely because nothing on Linux CI runs this test and
+        //    would never notice. Two weaker fixes were measured and rejected:
+        //    collapsing whitespace RUNS to a single space leaves rustfmt's
+        //    inserted comma significant, and stripping whitespace while keeping
+        //    commas leaves the needle reddening the code rustfmt produces TODAY.
+        //
+        //    ⚠ THE `..` IS NOW PART OF THE MATCH, and that is not slack: E0638
+        //    REQUIRES it (the variant is `#[non_exhaustive]`), rustfmt keeps it,
+        //    and `despace` drops neither dots nor the whitespace around it. So
+        //    the needle reddens on an arm written without it — belt-and-braces,
+        //    since a correct arm cannot drop it and a wrong one does not compile.
+        //
+        //    ⚠ WHAT THE LOOSENING BUYS AND WHAT IT COSTS. It drops whitespace and
+        //    commas and NOTHING else: every other character is still matched, in
+        //    order. So it still catches the arm being deleted, and it still
+        //    catches the arm binding `event` BY VALUE instead of `&event` — the
+        //    E0382 regression this assertion exists for — because `}=&event`
+        //    carries the `&` that `}=event` does not, and dropping whitespace and
+        //    commas cannot conjure one. What it gives up is exactness of
+        //    rendering, the one thing worth giving up.
+        //    ⚠ BORROWED ON BOTH SIDES (`String` is not a `Pattern` — E0277), and
+        //    the needle now carries the `..` E0638 forces into the pattern.
+        assert!(
+            despace(&code).contains(&despace("RunEvent::Reopen{has_visible_windows,..}=&event")),
+            "the `Reopen` arm must bind `&event`, never `event`: a by-value bind \
+             partially moves the value and breaks the `Exit` arm with E0382. \
+             Whitespace is stripped on BOTH sides, so rustfmt's line breaks and \
+             the comma it inserts are not part of the match; every other \
+             character is, in order."
+        );
+
+        // 3. IT REVEALS THROUGH THE SAME PATH THE TRAY'S LEFT CLICK USES, so the
+        //    two doors cannot disagree about what "show the window" means. The
+        //    qualified path is asserted rather than the bare name, because a
+        //    private `commands::tray` helper of the same intent would satisfy a
+        //    bare-name check, and widening that helper's visibility is exactly
+        //    what this change must not do.
+        assert!(
+            code.contains("crate::commands::window_state::raise_attention_window"),
+            "the `Reopen` arm must reveal through \
+             `crate::commands::window_state::raise_attention_window`, the same \
+             path the tray's left click uses"
+        );
+
+        // 4. THE PLACEMENT: after the `CloseRequested` block and before the
+        //    `Exit` block.
+        let close_requested = code
+            .find("CloseRequested")
+            .expect("the `CloseRequested` arm must exist");
+        let reopen = code
+            .find("if let tauri::RunEvent::Reopen")
+            .expect("the `Reopen` arm must exist");
+        let exit_at = code
+            .find("if let tauri::RunEvent::Exit = event")
+            .expect("the `Exit` arm must still move `event` by value");
+        assert!(
+            close_requested < reopen && reopen < exit_at,
+            "the `Reopen` arm belongs after the `CloseRequested` block and before \
+             the `Exit` block; got close at {close_requested}, reopen at {reopen}, \
+             exit at {exit_at}"
+        );
+
+        // 5. THE ARM CALLS NEITHER FORBIDDEN HELPER, scoped to the arm's own
+        //    slice — the slice asserted in 4, so the bounds are the ones just
+        //    proven. The scoping is not a convenience: `lib.rs` calls
+        //    `grab_webview_key_focus(handle)` already, in the key-focus trigger
+        //    arm that predates this change, so a file-wide ban on that call
+        //    reddens on correct code.
+        //
+        //    WHY neither is wanted HERE. The grab is a panic path on macOS —
+        //    tauri's `Webview::focus()` runs `self.webview.window().unwrap()`
+        //    before `makeFirstResponder`, so a webview ever detached from its
+        //    window makes it a PANIC inside the event-loop callback. The relabel
+        //    is the tray's two-call pin: routing this arm through
+        //    `commands::tray::restore_window` would add a THIRD `set_toggle_label`
+        //    call and redden
+        //    `every_path_that_moves_the_window_moves_the_label_with_it`. The
+        //    ACCEPTED consequence is a stale tray label after a Dock reveal.
+        let reopen_block = &code[reopen..exit_at];
+        assert!(
+            !reopen_block.contains("grab_webview_key_focus"),
+            "the `Reopen` arm must not grab key focus: the macOS `Webview::focus()` \
+             unwrap makes it a panic path inside the event-loop callback"
+        );
+        assert!(
+            !reopen_block.contains("set_toggle_label"),
+            "the `Reopen` arm must not relabel the tray menu: the tray's own pin \
+             counts exactly two `set_toggle_label` calls in `commands/tray.rs`, \
+             and a third would redden it"
+        );
+    }
+
+    /// Reduce both sides of a comparison to their characters in order, dropping
+    /// only the two things rustfmt decides: whitespace and the commas it inserts
+    /// into a pattern. Everything else — the braces, the field name, the `&`, the
+    /// order — is still matched exactly, so it cannot hide a missing `&` or a
+    /// missing arm.
+    ///
+    /// ⚠ `cfg`-gated WITH its only caller: the test above is macOS-only, so on
+    /// Linux this helper has no caller and an ungated definition is `dead_code`
+    /// — one warning under a gate that requires zero. Lift both cfgs together.
+    #[cfg(target_os = "macos")]
+    fn despace(s: &str) -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != ',')
+            .collect()
     }
 }

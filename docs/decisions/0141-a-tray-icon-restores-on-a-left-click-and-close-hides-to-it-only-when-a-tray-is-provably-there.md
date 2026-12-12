@@ -728,3 +728,91 @@ What was actually measured, so a reader can tell measurement from inference:
 - **Not measured, and not claimable:** anything observed at runtime on macOS, Windows or a Linux
   desktop. **No tray daemon and no macOS host exist in this repository's checks**, and the checks that
   do run are type-checks plus the pure decision functions named in §*Known gaps*.
+
+## Amendment (2026-12-12) — the `RunEvent::Reopen` Known gap is closed, on macOS only
+
+The bullet this amends, quoted verbatim **before** the correction so the claim survives even if the
+object moves (§*Known gaps, stated not hidden*):
+
+> - **`RunEvent::Reopen` is unhandled, so the macOS Dock door is dead for a hidden app.** Dock-click on
+>   a hidden app emits `RunEvent::Reopen`; `grep -rn 'RunEvent::Reopen' src-tauri/src` returns **zero**
+>   (re-verified at this HEAD). A user who hides to tray on macOS and then clicks the Dock icon gets
+>   nothing. **The tray icon is therefore the ONLY way back on macOS once the window is hidden** — which
+>   raises the stakes of the "stock GNOME / no host" row above rather than lowering them, and it is the
+>   first thing to build if this feature ever gets real usage. A product decision is owed, not a patch.
+
+⚠ Read "this HEAD" in the quoted bullet as **the tree ADR 0141 was written in**, not the amended one:
+the quote above is verbatim and so still says `grep -rn 'RunEvent::Reopen' src-tauri/src` returns
+**zero**, and that was true of its own tree. At the amended tree the same grep returns **hits** —
+`run_event_callback` in `src-tauri/src/lib.rs` now matches, because this very feature added the arm
+below — so a reader who takes the quoted "zero" for the current state will draw exactly the wrong
+conclusion from it. The bullet's zero is a fact about the past, not a claim about here.
+
+**The decision that was owed is now made, and the bullet is closed.** `run_event_callback` in
+`src-tauri/src/lib.rs` handles the event: a new `if let` arm reveals the window when
+`has_visible_windows` is false, through
+`crate::commands::window_state::raise_attention_window` — the same reveal the tray's left click uses,
+so the two doors cannot disagree about what "show the window" means.
+`run_event_callback_handles_reopen_and_does_not_move_the_exit_arm` pins the arm's existence, its
+`&event` binding, its reveal path, its placement between the `CloseRequested` and `Exit` blocks, and
+the absence of the two forbidden helpers.
+
+### Closed on macOS only, and why that is the whole of the fix
+
+`RunEvent::Reopen` carries `#[cfg(target_os = "macos")]` at tauri 2.12.2 (`tauri-2.12.2/src/app.rs`),
+so the arm is gated to match and **the variant does not exist on Windows or Linux** — there is no code
+there to gate off. This is a platform claim rather than a scope concession, and it has two
+consequences, stated rather than implied:
+
+- **The Linux "only way back" row is UNCHANGED, and its stakes FALL rather than rise.** Linux has no
+  `Reopen` analogue, so nothing here touches that row; and because the chosen hidden-launch scope is
+  macOS/Windows-only, Linux never hides in the first place. A row whose stakes were raised by "the tray
+  is the ONLY way back" describes a state Linux will not be in — the bullet's stakes-raising clause was
+  about the macOS gap, and on Linux it was always inert.
+- **Nothing here is evidence about macOS behaviour.** There is no macOS host and no tray daemon in this
+  repo's checks. What is verified is that the arm compiles, is `cfg`-gated off Windows
+  (`cargo check --target x86_64-pc-windows-gnu --all-targets`), and that the pin's source assertions
+  hold. The Dock behaviour itself is unobserved and is recorded as such.
+
+### The stale tray label is an accepted consequence, not an oversight
+
+After a Dock reveal the tray menu item can still read "Show window" over a window that is up. This is
+**deliberate**, and the reason is a pin rather than a preference:
+
+- The reveal does **not** route through `commands::tray::restore_window`. That helper is private, has
+  no callers outside `tray.rs`, and reaching it would mean widening visibility into a module whose
+  source text is pinned by six `include_str!("tray.rs")` tests. It would also relabel the item, and
+  `every_path_that_moves_the_window_moves_the_label_with_it` counts `set_toggle_label` calls in that
+  file's production half at **exactly two** — the menu toggle and the left-click restore. A third call
+  would redden the pin that exists precisely to keep the label in step with the window.
+- Calling `raise_attention_window` directly leaves that count at two and leaves the label untouched.
+  The label is therefore stale after a Dock reveal until the next tray click rewrites it. **The label
+  swap is cosmetic and the reveal is not**, so the trade is a stale string against a dead Dock icon. A
+  future change that wants both must widen that pin's contract deliberately, not incidentally.
+
+### Why this arm does not re-open the key-focus question
+
+The arm does **not** call `grab_webview_key_focus`, and the pin forbids it. The live macOS hazard is
+carried by **ADR 0057** and **ADR 0061** — not by ADR 0056: 0056 is superseded twice, by 0057 and then
+by 0061, and §*ADR 0056 — the "no tray" premise, amended* above is correct only as far as it goes.
+Tauri's macOS `Webview::focus()` runs `self.webview.window().unwrap()` before `makeFirstResponder`, so
+a webview ever detached from its window turns a grab inside this event-loop callback into a **panic**.
+This arm is a restore without a preceding hide, so it creates no hide-then-restore
+map-without-a-focus-widget path; that residual risk stays where ADR 0056's own amendment put it, beside
+`commands::tray::restore_window`, and is not restated here as settled.
+
+### Instrument
+
+Amendments remain the only sanctioned instrument for changing a merged body; **this ADR carries that
+rule and credits ADR 0140 for it.** ⚠ ADR 0140's file is **on `main`** — it landed with the ADR-archive condensation, PR #272, as
+`0140-the-adr-archive-is-condensed-in-place-and-slug-preserved-replacing-the-append-only-convention.md`
+— so cite this file for the rule and 0140 for the credit. The credit is still correct even though that
+file superficially reads as a contradiction, because its supersession is scoped: ADR 0140 retires the
+append-only convention **for the files its fold touched, and only for that pass** — its own
+*Consequences* section says *"outside this pass, the rule stands, `0125`'s carve-out is unchanged, and
+amendments remain the only sanctioned instrument for changing a merged body."* **ADR 0141 is not one of
+the files that fold touched**: main's copy of this file is **58546** bytes, the pre-amendment body with
+no amendment stack folded in, and neither the condensation commit nor that file's text names `0141`
+anywhere. ADR 0140 is therefore no licence to rewrite ADR 0141's body in place. This is the form `0113`'s
+and `0056`'s existing amendments already use, and
+the body above is unmodified by it.
