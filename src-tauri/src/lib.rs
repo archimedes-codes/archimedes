@@ -1606,9 +1606,12 @@ mod tests {
     // ⚠ The test is `#[cfg(target_os = "macos")]` because the ARM is: a pin that
     //   compiled everywhere would pass on platforms where the thing it pins does
     //   not exist. Consequence, stated rather than hidden: on this repo's Linux
-    //   CI the test does not run, so its GREEN is proven by a harness that runs
-    //   the same body against this same file with the cfg lifted, not by `cargo
-    //   test` on Linux.
+    //   CI the test does not run, so the arm is UNPINNED there and `cargo test`
+    //   on Linux neither runs nor proves it. The same body WAS run against this
+    //   same file with the cfg lifted during development — but NO such harness is
+    //   committed to this repository (nothing in `scripts/` or anywhere else
+    //   tracked lifts the cfg), so that run is not reproducible from the tree and
+    //   is not a standing check on anything.
 
     /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
     /// `&event` rather than moving `event`, sits between the `CloseRequested`
