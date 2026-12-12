@@ -53,34 +53,10 @@ The consequence is stronger than "the code no longer does that": the code **cann
 
 - **The `Side pane`'s data gates are now the only gates.** Sections still come and go with their data (the **Checklist** disappears when nothing is open, the session title stays); what is gone is the option of the *frame* being absent. "The surface never disappears on its own" — ADR 0042's accepted price — is now free, because the surface never disappears at all.
 - **The Session list renders in all three views** (workspace, Settings, Task board), hoisted out of `App.tsx`'s content-row view ternary. That is what makes the 528px arithmetic above possible, and it is what makes the pane's own commands (`Skills` / `Agents` / `Tasks`, and the `+`) reachable while a page is in front of the center column — they are `fixed` Radix portals mounted inside the pane, so hoisting them out of the ternary is the point, not a leak.
-- **Clicking a Session row while Settings is open switches the Session and leaves Settings open.** `SpacesList` gained no `view` awareness. That is a decision (spec D8) and not an oversight: the pane is a peer of the content column, not something the content column can hide.
+- **~~Clicking a Session row while Settings is open switches the Session and leaves Settings open.~~ D8 IS REVERSED BY ADR 0095 — a row click now switches the Session AND returns to the workspace.** The original D8 decision (`SpacesList` gained no `view` awareness) was a decision and not an oversight, and its reasoning was sound when taken: the pane is a peer of the content column, not something the content column can hide. **What survives of D8 intact is that premise** — the pane is still a peer the content column cannot hide, it is still mounted in all three views, and its commands are still reachable while a page is in front of the center column. The change is that peerhood turned out to imply **switcherhood**, and a switcher cannot be neutral about where you are. ADR 0095 made the command strip the app's view switcher (the Settings door moved into it from the chrome bar, and both `Back` buttons were deleted), so the strip now *states* which view is up via `aria-pressed`; once a surface states the current view, clicking something inside it is an assertion about the view, and a row click reading "show me this Session" while the pressed door still says **Settings** is a contradiction on the same screen. So the row click means "show me this Session" **including its view** — the workspace — and the door that opens Settings is also the door that closes it. `App.test.tsx`'s D8 case was **inverted rather than deleted**, so the new behaviour carries the coverage the old one had.
 - **`ADR 0093`'s deliberately-stale `docs/features/subagent-sessions.md` is repaired by this change**, not by a sweep — the three bullets naming `TodoRail` and the auto-open rule are exactly the "next visit to that file" repair 0093 deferred, and this change is that visit.
 - **`CONTEXT.md` gains a term for the left pane** (**Session list**). Its absence is how the drift happened: with no entry, "sidebar", "left bar" and "the Space/Session list" all shipped. Under ADR 0086's rule the `_Avoid_` lists are binding, so the new entry is the conformance instrument, not documentation.
 - **A third generation of collapse control will look obvious, and should read this first.** The pressure to add it returns the moment someone wants more room for the transcript, and the obvious move is "just a button". That button needs the flag, the persistence module, the both-states render rule, the reserved-gap classes, and a ruling on auto-collapse — i.e. this whole file re-opened.
-
-> **Amended 2026-11-09 (D8 is reversed by ADR 0095).** The bullet above that reads "Clicking a
-> Session row while Settings is open switches the Session and leaves Settings open" is **no longer
-> true**: a row click now switches the Session AND returns to the workspace. The original text
-> stands because this file is the record of what was decided when, and because its reasoning was
-> sound at the time — it is worth stating why it stopped applying rather than quietly replacing it.
->
-> D8 rested on the pane being **a peer of the content column**: two things that coexist, neither
-> able to hide the other, so showing a Session row and showing a Settings page were independent
-> facts and a row click had no business touching the second. ADR 0095 changed the pane's role
-> without changing its permanence — the command strip became the app's **view switcher** (the
-> Settings door moved into it from the chrome bar, and both `Back` buttons were deleted), so the
-> strip now *states* which view is up via `aria-pressed`. Once a surface states the current view,
-> clicking something inside it is an assertion about the view, and a row click reading "show me
-> this Session" while the pressed door still says **Settings** is a contradiction on the same
-> screen. So the row click means "show me this Session" **including its view** — the workspace —
-> and the door that opens Settings is also the door that closes it.
->
-> What survives of D8 intact is its premise, which is why this reads as an amendment and not a
-> refutation: the pane is still a peer the content column cannot hide, it is still mounted in all
-> three views, and its commands are still reachable while a page is in front of the center column.
-> The change is that peerhood turned out to imply switcherhood, and a switcher cannot be neutral
-> about where you are. `App.test.tsx`'s D8 case was **inverted rather than deleted**, so the new
-> behaviour carries the coverage the old one had.
 
 ## Citing the code
 
@@ -96,3 +72,4 @@ shipped as `src/components/TodoRail.tsx`, the auto-open `useEffect` in `SidePane
 `git ls-files` / `git log --diff-filter=D` fact on `main`, not a pointer into the object store.
 
 **Those four branch commits would not have been a durable citation even if they were named.** The repo squash-merges, so each becomes unreachable the moment the branch is deleted (`AGENTS.md`'s squash-orphan bullet measures 17 such hashes already stranded in `docs/`), and at authoring time the branch was unmerged and `gh` was unauthenticated in this environment, so no PR number could be read rather than merely inconvenient. **The durable handle is the squash commit that landed this branch, named above**, and where a hash would otherwise be load-bearing evidence, the text is quoted verbatim above instead — the deleted components' names, the two `localStorage` keys, the reserved `bottom-9` / `pb-10` classes and the 528px arithmetic all stand on their own without a reachable object, which is what `AGENTS.md` prescribes for exactly this case.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

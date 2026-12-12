@@ -47,22 +47,41 @@ that opens in a background Session — or in a **Subagent session** — is dropp
 expiry exactly the same, and that user has demonstrably NOT seen it: `ChatStream`
 renders gates for the active Session only (`src/components/ChatStream.tsx:103-112`
 selects `prompts` and `requests` by `activeSessionId`). It is survivable through the
-in-app affordance rather than through the alert: a waiting Session is marked in the
-sidebar list with its "Waiting" pill (`src/components/SpacesList.tsx:552-559`), and
-the collapsed rail marks it with the warning-fill dot and carries a waiting count in
-its accessible name (`src/components/SessionRail.tsx:102-107` and `:180-191`). Closing
-the gap itself would need a per-Session notion of "seen", which the app does not
-have; this paragraph exists to keep the decision above from being read as narrower
-than it is.
+in-app affordance rather than through the alert. Closing the gap itself would need a
+per-Session notion of "seen", which the app does not have; this paragraph exists to
+keep the decision above from being read as narrower than it is.
 
-> **Amended 2026-10-16 (the `?` mark).** The two affordances named above are now ONE
-> glyph: `SessionStatusMark` (`src/components/SessionStatusMark.tsx`) draws a `?` in
-> the attention ink in the session row's leading slot — the slot the spinner occupies
-> — and the same glyph in the rail and in the Space's tab. The row's text "Waiting"
-> pill is gone (it hid the row's relative time while a Session waited, and it was the
-> rail's dot restated in a second shape). The argument in this paragraph is unchanged:
-> the cue still exists in the open list, the collapsed rail, AND the tab bar, and the
-> rail's accessible name still carries the waiting count.
+**The cue is ONE glyph on TWO surfaces: the session row's leading slot and the Space's
+tab, both drawn by `SessionStatusMark` (`src/components/SessionStatusMark.tsx`).** The
+glyph is a `?` in the attention ink, drawn in the row's leading slot — the slot the
+spinner occupies — and in the tab. Two amendments moved that count and the argument in
+this paragraph is unchanged by either. The 2026-10-16 `?` mark unified the row's text
+"Waiting" pill — which had hidden the row's relative time while a Session waited, and
+was the rail's warning-fill dot restated in a second shape — and the rail's dot into
+that one glyph, drawing it in the rail and in the Space's tab as well: one more surface
+carrying a displaced question, not one less, with the rail's accessible name carrying
+the waiting count. Then ADR 0094 (2026-11-09) made both flanking panes permanent and
+deleted the collapsed **Session list** rail with it, so **the count is now TWO where
+this paragraph once named three**: the open session list, the collapsed rail, AND the
+tab bar became the row's leading slot and the tab. The rail's waiting count in an
+accessible name went with the rail.
+
+**The argument is unchanged, and it gets slightly worse rather than better.** A gate
+that opens while the window is focused elsewhere is dropped at expiry even though that
+user has demonstrably not seen it, and the in-app affordance is what makes that
+survivable. One of the three surfaces carrying that affordance has been removed, so
+the surviving two carry more weight than they did — the row's `?` and the tab's `?`,
+both of which stay. Whether two is enough is a question about the alert's scope, not
+about this decision, and ADR 0040's ladder is untouched by it.
+
+**Two `file:line` citations this paragraph originally carried are now historical, and
+are left un-renumbered rather than repaired.** `src/components/SessionRail.tsx`
+**no longer exists**, so neither of its two cited ranges (`:102-107` and `:180-191`)
+resolves to anything; and the `src/components/SpacesList.tsx` range cited for the
+"Waiting" pill (`:552-559`) no longer holds that pill, which the 2026-10-16 pass had
+already retired. The cue's *content* is cited here by name (`SessionStatusMark`, the
+row's leading slot, the tab) rather than by a new line number, because line numbers
+are exactly what this repo's docs keep losing.
 
 **One alert per pause is per renderer session, not per pause** (and which pause owns
 the single countdown when several are owed at once is ADR 0040). The record of which
@@ -167,37 +186,9 @@ Windows toast is mislabelled by design and only an installed-bundle run closes t
 platform row (the plugin documents this; it has never been exercised here, or
 anywhere).
 
-## Amendment (2026-11-09) — one of the three surfaces that carried the cue is gone
+## The exemption's scope, written down (added 2026-11-09) — and one of its neighbours moved
 
-ADR 0094 made both flanking panes permanent and deleted the collapsed **Session list** rail
-with it. Two consequences for this decision, and neither changes its argument:
-
-- **The rail and its warning-fill dot are gone.** The paragraph above that lists where the
-  in-app cue lives named three surfaces — the open session list, the collapsed rail, AND the
-  tab bar — and the 2026-10-16 amendment restated that count after the `?` mark unified the
-  pill and the dot. It is now TWO surfaces: the session row's leading slot and the **Space**'s
-  tab, both drawn by `SessionStatusMark`. The rail's waiting count in an accessible name went
-  with the rail.
-- **Two file:line citations in that paragraph are now historical.**
-  `src/components/SessionRail.tsx` **no longer exists**, so neither of its two cited ranges
-  (`:102-107` and `:180-191`) resolves to anything; and the `src/components/SpacesList.tsx`
-  range cited for the "Waiting" pill no longer holds that pill, which the 2026-10-16 amendment
-  above had already retired. Both are left in place rather than renumbered — this file is the
-  record of what was true when the decision was taken, and the cue's *content* is cited here by
-  name (`SessionStatusMark`, the row's leading slot, the tab) rather than by a new line number,
-  because line numbers are exactly what this repo's docs keep losing.
-
-**The argument is unchanged, and it gets slightly worse rather than better.** The paragraph
-exists to stop this decision being read as narrower than it is: a gate that opens while the
-window is focused elsewhere is dropped at expiry even though that user has demonstrably not seen
-it, and the in-app affordance is what makes that survivable. One of the three surfaces carrying
-that affordance has been removed, so the surviving two carry more weight than they did — the
-row's `?` and the tab's `?`, both of which stay. Whether two is enough is a question about the
-alert's scope, not about this amendment, and ADR 0040's ladder is untouched by it.
-
-## Amendment (2026-11-09) — the exemption's scope is written down, and one of its neighbours moved
-
-This note is **additive**: nothing below is a correction, because the exemption it records was
+This note is **additive**: nothing here is a correction, because the exemption it records was
 never stated in this ADR's body. The focus rule above says an alert is dropped while the window is
 focused and says nothing about which *clicks* count as attention; that half of the contract lives
 in code and in a test, not here — `src/hooks/useAttentionAlert.ts`'s
@@ -225,3 +216,5 @@ cited from three different places and had no home.
 - **No behaviour changed.** No click that used to count stopped counting, and none that used to be
   exempt started counting. The one thing that could have drifted is a relocated control landing
   inside the container by accident, and it did not.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. The decision is unchanged by every amendment above: an Attention alert whose delay elapses while the window is focused is dropped silently and never retried, and the exempted surface is the window controls and only the window controls.

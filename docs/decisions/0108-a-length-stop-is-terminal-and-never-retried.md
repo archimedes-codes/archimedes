@@ -150,10 +150,10 @@ incompatibility with a frame whose only effect on it is to be skipped.
   protecting them, and the fuse is owed. Until someone publishes both halves of that comparison, this
   stands.
 
-## Amendment (2026-11-15) — the three seams this plan held that the decision text did not, and one claim that was wrong
+**The three seams this plan held that the decision text did not, and one claim that was wrong**
 
-Folded out of the deleted plan (`docs/roadmap/silent-turn-settle.md`, gitignored, the only copy) at ship.
-Four facts lived only there. All four are re-runnable as written.
+Four facts lived only in the deleted plan
+(`docs/roadmap/silent-turn-settle.md`, gitignored, the only copy). All four are re-runnable as written.
 
 **`Cancelled` > `MaxTokens` > `EndTurn` in `resolve_turn`.** A user who pressed Stop on a turn whose
 reply was *also* cut off cancelled it — the more specific fact about what happened. The precedence is the
@@ -202,14 +202,12 @@ across additive frames, and the crate has already shipped new variants without b
 (`task-request` / `task-response`) — so a run that adds a variant and finds that test green has found the
 expected state, not a test that failed to notice its new frame.
 
-## Amendment (2026-11-15) — the codex evidence does not support this decision's stated reason, and the Falsifier is live
-
-Folded out of `docs/research/max-tokens-is-never-sized-and-the-live-cut-is-reasoning-not-the-tool-call.md`
-(task `tsk_206ed63f-04d5-47ff-8bb4-c9b9363d8899`). **This amendment corrects the evidence, not the
-decision.** Terminal-and-never-retry still stands, and the reasons it stands are now the cost argument and
+**The codex evidence does not support this decision's stated reason, and the Falsifier is live.**
+This section corrects the evidence, not the
+decision. Terminal-and-never-retry still stands, and the reasons it stands are now the cost argument and
 the doom-loop argument rather than the duplicate-side-effect argument. Three facts, each re-runnable.
 
-**1. The quoted sentence is not a maintainer's, and it is not codex's policy reasoning.** openai/codex
+The quoted sentence is not a maintainer's, and it is not codex's policy reasoning. openai/codex
 #38831 is authored by `starriet9` with `author_association: NONE` — a reporter, not the project. The
 sentence is a line in that reporter's issue body. It appears **nowhere in codex's source**: a `git grep
 "blindly replaying"` over a full clone at `b1573f1` returns nothing, and the only `blindly` in any `.rs`
@@ -221,10 +219,11 @@ independently re-runnable unauthenticated:
 `starriet9` / `NONE`.) The
 *classification* is real and shipped — `ResponseIncomplete` is in the `RetryPolicy::Never` arm of codex's
 error enum — so the decision's external corroboration survives; only its most-quoted sentence was
-misattributed. An earlier draft of this ADR credited *"the maintainer who faced the same question"*.
+misattributed. **An earlier draft of this ADR credited the quote to *"the maintainer who faced the same question"*;
+that credit was wrong and is withdrawn.**
 
-**2. Codex's reason is valid for codex and void on our route, because the two harnesses are opposite
-shapes.** Codex **stream-and-executes**: each `output_item.done` yields a tool future that is
+Codex's reason is valid for codex and void on our route, because the two harnesses are opposite
+shapes. Codex **stream-and-executes**: each `output_item.done` yields a tool future that is
 `tokio::spawn`ed immediately unless `defer_tool_dispatch` is set, and that flag is set only for a
 synchronous post-hook mode. So in codex's default path a call that completed mid-stream has already run by
 the time `response.incomplete` arrives, and replaying the response really can fire twice.
@@ -257,7 +256,7 @@ at full rate), and a length-keyed retry fires **only on the honest subset** — 
 `map_finish_reason`'s catch-all, a silent clean stop. **Reopen the retry question here only if the
 Falsifier below comes back against terminality — not because the codex argument fell away.**
 
-**3. The Falsifier is runnable today, and the research report's first draft said it was not.** The strand
+The Falsifier is runnable today, and the research report's first draft said it was not. The strand
 half of the measurement needs `{stamp}:truncate:N` rows to be persisted, and they are: `turn_truncated`
 goes through `EmitPipeline::run`, which sends **every** `RpcEvent` through `normalize` →
 `compute_display_rows` → `Store::persist_display`; the notice is an ordinary `agent_message_chunk`, so it
@@ -275,9 +274,7 @@ equal to `completion_tokens`, no visible characters, `finish_reason: "stop"`). T
 this decision's gate, invisible to the Falsifier's query, and unaffected by any cap sizing. It is not a
 counter-example to terminality; it is a different defect, and it is where the remaining user pain is.
 
-## Amendment (2026-11-20) — one of the two producers of `Capped` is gone (ADR 0116)
-
-One of the two producers of `TurnDisposition::Capped` / `RpcEvent::turn_capped` — the engine's
+**One of the two producers of `Capped` is gone (ADR 0116).** One of the two producers of `TurnDisposition::Capped` / `RpcEvent::turn_capped` — the engine's
 per-prompt ceiling on model rounds — was deleted in `fulcrum-harness` 0.5.1 (ADR 0116). **This ADR's
 decision is unchanged**, and so are the frame, the disposition and every mapping recorded above: a
 `Length` stop is still terminal and never retried, and `Capped` still resolves as
@@ -286,3 +283,5 @@ against: the identical-refusal run (`MAX_IDENTICAL_REFUSAL_RUNS = 3`) is now the
 `turn_capped`, so the turn loop this decision's machinery runs inside has one bound, not two.
 See ADR 0116.
 Re-run: `grep -c 'self.emit(RpcEvent::turn_capped)' <fulcrum-harness>/src/harness/loop.rs` → 1.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

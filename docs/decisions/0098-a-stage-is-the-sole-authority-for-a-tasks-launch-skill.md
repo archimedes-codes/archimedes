@@ -64,22 +64,37 @@ skill catalog and `expandMentions`, none of which the storage layer is allowed t
   the published crate), so there is no crate-side seam to widen, no two-package move, and no
   orphan-rule exposure. Desktop-only: SQLite, one IPC command family, and the renderer.
 
-## Amendment (2026-11-27) — what ADR 0107 did and did not supersede
+## What ADR 0107 did and did not supersede — the scope is PARTIAL, and this section governs it
 
-**AMENDED 2026-11-27 — the front-matter pointer, not the decision.** 0098 is **NOT superseded as a
-whole** and its `status` is unchanged. ADR 0107's own body says so in its own words — *"**Supersedes
-ADR 0098 PARTIALLY.**"* — and then names, one by one, what falls and what stands. Only the
-**"`discuss` needs a Stage to own it"** Consequence (the six-entry `DEFAULT_STAGES`) and the
-**two-Skill backfill** (the `'discuss'` `UPDATE` and the `discuss` row-insert) fell. What stands,
-unchanged and load-bearing: the **Stage** row is the ONE authority for a launch **Skill**; the
-`TASK_LAUNCH_MODES` / `skillOfMode` / `stageOfMode` constant map stays **deleted**; `on_enter_skill`
-stays a second column beside `on_enter`, orthogonal to it; and the inert-`fresh` Consequence stands.
+**This is the front-matter pointer's scope, not a change to the decision.** 0098 is **NOT superseded as
+a whole** and its `status` is unchanged. ADR 0107's own body says so in its own words — *"**Supersedes
+ADR 0098 PARTIALLY.**"* — and then names, one by one, what falls and what stands.
 
-**Why the line was filled rather than left empty.** This repo carries two readings of the same
+**Exactly two things fall:**
+
+- the **"`discuss` needs a Stage to own it"** Consequence — i.e. the sixth entry in `DEFAULT_STAGES`;
+- and the **two-Skill backfill** — the `'discuss'` `UPDATE` and the `discuss` row-insert.
+
+**Everything else stands, unchanged and load-bearing:**
+
+- the **Stage** row is the ONE authority for a launch **Skill**;
+- the `TASK_LAUNCH_MODES` / `skillOfMode` / `stageOfMode` constant map stays **deleted**;
+- `on_enter_skill` stays a second column beside `on_enter`, orthogonal to it — and that core decision
+  is **live, measured at this HEAD**: `grep -rn "on_enter_skill" src/` hits `src/lib/taskPrompt.ts`,
+  `src/store/taskLaunch.ts`, `src/store/workflowChain.ts`, `src/components/NewTaskDialog.tsx` and the
+  test files beside them, so the field is in use and is not retired;
+- and the inert-`fresh` Consequence stands.
+
+**Why the pointer line is filled rather than left empty.** This repo carries two readings of the same
 pattern — ADR 0030 leaves `superseded-by:` empty for a narrowing, ADR 0120 §7 records 0098 as the
 instance where the line was filled anyway, and calls it *"the one ambiguity in the house pattern."*
 The line stays filled so a tool reading only front matter does not read the two dead Consequences as
-live policy; **the scope is governed by this note, not by the pointer.** ADR 0120 §7 does the same
+live policy; **the scope is governed by this section, not by the pointer.** **The `superseded-by:`
+field itself is deliberately left glued and annotated — `(PARTIAL — …)` and all — and it is NOT to be
+split at the parenthesis.** That is a decision on card #103, not an oversight: ADR 0140 §6 rules that
+`superseded-by:` is prose and not a path, that the parenthetical is load-bearing (it says the pointer
+is partial and the file's core decision STANDS), and that no generator may split that field —
+splitting it is a separate card's fix. ADR 0120 §7 does the same
 thing to 0119 and says so in the same words — *"The scope is governed by the inline note, not by the
 front-matter line."*
 
@@ -93,4 +108,5 @@ is quoted here because a column added in the middle moves every index after it).
 the bare pointer to mean 0098 is dead would be reading `on_enter_skill` as retired while the canvas
 still edits it (`NodeSettingsBody.tsx`) and the node still renders it (`WorkflowNodes.tsx`). That is
 the reading this
-amendment exists to close.
+section exists to close.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

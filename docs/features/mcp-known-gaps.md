@@ -134,7 +134,7 @@ version is immutable, so those line numbers cannot drift.
   (`harness/launch.rs:425`), so the name stays in the child's advertised set.
   ADR 0030 already says it: "`sudo_exec` and the MCP tools sit outside the policy
   … `Shell = Sandboxed` confines `bash` and nothing else."
-  (`docs/decisions/0030-file-access-policy.md:46`).
+  (`docs/decisions/0030-file-access-policy.md` — its **Consequences** bullet, "The sandbox's promise is \"confined to your project\" plus the paths a usable shell needs, and never \"isolated\"").
 - **No `enabled_tools` value can mean "not this server" or "not this tool".**
   `enabled_tools` is a name filter over `advertised_tool_specs`
   (`harness/loop.rs:2208-2211`) — and since ADR 0127 it has a SECOND read site,

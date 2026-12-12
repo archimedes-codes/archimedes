@@ -144,23 +144,20 @@ registration card.
 
 ## Consequences
 
-- **Any future declarative registration inherits two crate-side blind spots.** Cards **#45** (`ToolKey`
+- **Any future declarative registration inherits one open crate-side blind spot.** Cards **#45**
+  (`ToolKey`
   names none of the host verbs, so a `permission:` block naming one is parsed, announced as
-  `UnrecognizedToolKey`, and **inert at the gate**) and **#46** (`narrow` filters a definition's `tools:`
-  against the engine's specs, so it cannot narrow to host tools at all). Both are ≥0.9.0 engine work, so
-  "registered" must not be sold as "permissionable" until they close.
-  **Amended by ADR 0126, 2026-12-01: this bullet is HALF RESOLVED, and the half that closed is #46.**
-  `fulcrum-harness` 0.11.0 (fulcrum PR #44, tag `v0.11.0`; consumed desktop-side in #232) widened
-  `narrow`'s membership test to `tool_specs()` ⊎ `host_tool_names` — the composed set ADR 0102's
-  2026-11-25 Amendment asked for by name — so a definition's `tools:` list **can** now narrow to a Host
-  verb, and the clause above (*"it cannot narrow to host tools at all"*) is superseded **by reference**,
-  not rewritten, because `docs/decisions/` is append-only and this ADR is on `main`.
+  `UnrecognizedToolKey`, and **inert at the gate** — open) and **#46** (`narrow` filtering a definition's
+  `tools:` against the engine's specs, which could not narrow to host tools at all — CLOSED).
+  **#46 closed in `fulcrum-harness` 0.11.0** (fulcrum PR #44, tag `v0.11.0`; consumed desktop-side in
+  #232), which widened `narrow`'s membership test to `tool_specs()` ⊎ `host_tool_names` — the composed
+  set ADR 0102 asked for by name — so a definition's `tools:` list **can** now narrow to a Host verb.
   [ADR 0126](0126-the-resolver-is-fed-the-composed-tool-surface-a-definition-can-narrow-to-a-host-tool.md)
-  is the durable record; it also closes a **fourth** `tool_specs()` read site nobody had named as broken
-  on the default configuration, and credits the research report that measured it first. **"Until they
-  close" is therefore now singular: #46 is CLOSED, #45 is not.** The `ToolKey` half above stands in full —
+  is the durable record; it also closed a **fourth** `tool_specs()` read site nobody had named as broken
+  on the default configuration, and credits the research report that measured it first.
+  The `ToolKey` half stands in full —
   a `permission:` block naming a Host verb is still parsed, announced as `UnrecognizedToolKey`, and inert
-  at the gate — so the bullet's selling rule survives narrowed rather than deleted: "registered" must
+  at the gate — so the selling rule survives narrowed rather than deleted: "registered" must
   still **not** be sold as "permissionable", because narrow-only is a *capability* control, not a
   *consent* control, and the consent question was the one this ADR declined.
 - **`docs/research/keenable-as-a-search-provider.md` is stale on this point.** Its claim that "the sanctioned
@@ -179,31 +176,34 @@ registration card.
 - **The falsifier: a Space-supplied or hand-authored `host_tools` list makes declined work required.**
   `host_entries` refuses — by dropping and logging — any spec whose name `tool_specs()` already carries, and
   that refusal is **provably unreachable today**, because the Client's specs are disjoint from the engine's
-  advertised set by construction: **eight** host specs at this HEAD (`list_board get_task create_task
-  edit_task move_task get_artifact write_artifact mark_done` — the seven of 0102 plus `mark_done` from
-  `d4b4995b`; the plan that produced this ADR counted seven, and **the count is not the argument, the
+  advertised set by construction: **nine** host specs at this HEAD (`list_board get_task create_task
+  edit_task move_task get_artifact write_artifact mark_done` plus ADR 0121's Search provider — the plan
+  that produced this ADR counted seven, and **the count is not the argument, the
   invariant is**) against 19 engine built-ins, asserted by
-  `the_eight_host_specs_are_disjoint_from_the_engine_advertised_set` in
-  `src-tauri/src/agent/host_tools/tests/surface.rs`. The moment a list can come from a **Space** or from a
+  `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` in
+  `src-tauri/src/agent/host_tools/tests/surface.rs`. (The pin was named
+  `the_eight_host_specs_are_disjoint_from_the_engine_advertised_set` before the ninth spec landed and was
+  renamed with it.) The moment a list can come from a **Space** or from a
   hand-authored file, a colliding name becomes constructible, the drop becomes reachable, and the
   **dropped-tool visibility surface this run deliberately declined becomes required work** — because the
   drop currently lands only in `eprintln!` + `diagnostics::record`, and no command in the IPC surface (80
-  `generate_handler!` entries at this HEAD) returns or reveals that file — the frontend's only "diagnostics"
+  `generate_handler!` entries at the HEAD this ADR was written at) returns or reveals that file — the frontend's only "diagnostics"
   hits are three comments in test and source files, zero production reads — so the person who registered the
   tool would see a tool that simply vanished. Adopt the **agents** honesty standard (announce, per row, with
   a reason) if that day comes, not the skills standard (skip silently).
-  **Amended by `specstream_search`, 2026-12-02: the count above is now NINE and the test was renamed.**
-  The ninth Client spec is ADR 0121's Search provider, so the sentence above reads
-  `the_nine_host_specs_are_disjoint_from_the_engine_advertised_set` in the same file. Two things a re-reader
-  should not have to rediscover. (1) **The falsifier is UNMOVED**, for the reason this ADR itself gives —
+  Two things a re-reader
+  should not have to rediscover. (1) **The falsifier is UNMOVED** by the count's growth, for the reason this
+  ADR itself gives —
   "the count is not the argument, the invariant is": a ninth DISJOINT name makes a collision no more
   constructible than an eighth did, and the drop stays unreachable while no list can arrive from a **Space**
   or a hand-authored file. (2) **The ninth name is the first one chosen BY this invariant rather than by
   its verb.** `web_search` was the obvious name for a Search provider and is unusable, because the engine
   already carries it and `host_entries` would drop the spec in silence — the exact invisible-drop shape this
   bullet is about, arriving one step earlier than the falsifier. That is why the disjointness test's failure
-  message now names `web_search` explicitly: the next desktop provider will be tempted by the same name.
+  message names `web_search` explicitly: the next desktop provider will be tempted by the same name.
 - **Nothing here forecloses Tier 2.** A declarative spec whose executor is a name the Client already
   implements remains buildable desktop-only, one repo, no publish, no protocol change — it is gated on the
   visibility prerequisite above and on a dispatch discriminator `ToolSpec` cannot carry, not on this
   decision.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

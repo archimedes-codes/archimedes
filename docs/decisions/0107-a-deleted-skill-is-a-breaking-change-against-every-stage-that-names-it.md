@@ -115,26 +115,17 @@ someone relocates them deliberately.
   alternative is a loud warning on every card during the async catalog fetch, which is the failure
   mode `launchReady` exists to avoid — but a future reader should not mistake the silence for
   health.
-- **The seed is five and the gate backfills one Skill.** `get_board_seeds_the_five_default_stages_once`
-  pins the roster and count, `fresh_database_gets_the_three_new_columns_from_schema_and_seeds_five`
-  pins the fresh-DB shape, and `the_on_enter_skill_gate_backfills_research_and_inserts_no_discuss_row`
-  is the REPLACEMENT gate pin — it asserts the `research` backfill happened AND that no `discuss`
-  row was invented on an upgraded database. The three gate pins this deletes
-  (`five_stage_database_gains_discuss_before_research_and_both_skills_on_open`,
-  `a_space_that_already_has_a_discuss_row_is_left_alone_by_the_backfill`,
-  `a_space_with_a_hand_renamed_research_slug_gains_no_discuss_row`) existed to pin the insert, so
-  they go with it.
-
-  **Amended (ADR 0124), 2026-12-01 — the roster is SIX, and this bullet's is the prose that aged.**
-  **0107's DECISION IS UNTOUCHED.** A shrinking **Skill** catalog is still a breaking change against
-  every **Stage** that names it, and the fix is still a board change rather than a migration; nothing
-  below qualifies that, and the `discuss` deletion this ADR made is still why the seed holds five
-  *defaults*. What ages is the roster and the pin names, and it ages in a way worth stating precisely:
+- **The seed is SIX slugs — FIVE `DEFAULT_STAGES` entries plus the Archive fixture — and the gate
+  backfills one Skill.** The `discuss` deletion this ADR made is still why the seed holds five
+  *defaults*; the roster and the pin names have aged since, and they age in a way worth stating
+  precisely. 0107's DECISION IS UNTOUCHED: a shrinking **Skill** catalog is still a breaking change
+  against every **Stage** that names it, and the fix is still a board change rather than a migration;
+  nothing below qualifies that.
 
   - **Six seeded slugs, FIVE `DEFAULT_STAGES` entries.** `DEFAULT_STAGES` is still
     `[(&str, &str, Option<&str>); 5]` — `backlog / research / approved / doing / done` — and the
     sixth slug, `archive`, arrives through a separate `seed_archive_stage` call that runs
-    **OUTSIDE** `seed_default_stages`'s `count == 0` early return. The Archive is therefore a seeded
+    **OUTSIDE** `seed_default_stages`'s `count == 0` early return (ADR 0124). The Archive is therefore a seeded
     **FIXTURE** the seed guarantees on EVERY board read, not a fifth working column appended to the
     defaults tuple — and that distinction is load-bearing, not tidiness: a sixth tuple entry would be
     inserted only at ZERO rows, so every existing Space would keep living without the column, which
@@ -142,24 +133,29 @@ someone relocates them deliberately.
     re-breaks it.
   - **The two live pin names, read from the tree.**
     `get_board_seeds_the_five_default_stages_plus_the_archive` (the storage board-seed test — its
-    name now states the five-plus-fixture shape above rather than a flat count) and
+    name states the five-plus-fixture shape above rather than a flat count) and
     `fresh_database_gets_every_gated_column_from_schema_and_seeds_six` (the fresh-DB shape pin). Both
-    were RENAMED by this change, so the two names this bullet carries are dead — and the second one
+    were RENAMED by that change, so the two names this bullet originally carried are dead — and the
+    second one
     was accurate the day it was written, which is worth stating because ADR 0124 says otherwise.
     `fresh_database_gets_the_three_new_columns_from_schema_and_seeds_five` **did exist**: commit
     `c55f68cf` (2026-11-14) — the commit that wrote this ADR — created that test, and it held that
     name until `12854f94` (2026-11-24) renamed it to
-    `fresh_database_gets_every_gated_column_from_schema_and_seeds_five`, which this change renamed
-    again to the `_seeds_six` form above. So this prose went stale by RENAME, twice, and not by
+    `fresh_database_gets_every_gated_column_from_schema_and_seeds_five`, which the Archive change renamed
+    again to the `_seeds_six` form above. So the original prose went stale by RENAME, twice, and not by
     invention. (What never existed is ADR 0124's spelling of it,
     `…_from_a_schema_and_seeds_five` — "from **a** schema" — which appears nowhere in `src-tauri/`;
     0124 quotes this ADR slightly wrong and then correctly observes that the name it quoted is not in
     the tree. The lesson is the same either way and it is why the durable form here is a NAME TO GREP
     FOR and not a remembered string: `grep -rn "fn fresh_database" src-tauri/src`.)
-  - **What SURVIVES this bullet unchanged:** `the_on_enter_skill_gate_backfills_research_and_inserts_no_discuss_row`
-    is still in the tree and still pins what this bullet says it pins, and all three `discuss`-insert
+  - **What SURVIVES unchanged:** `the_on_enter_skill_gate_backfills_research_and_inserts_no_discuss_row`
+    is still in the tree and still pins that the `research` backfill happened AND that no `discuss`
+    row was invented on an upgraded database, and all three `discuss`-insert
     gate pins it names as deleted are still absent (`grep` over `src-tauri/src src-tauri/tests`
-    prints **0** lines for the three names together).
+    prints **0** lines for the three names together: `five_stage_database_gains_discuss_before_research_and_both_skills_on_open`,
+    `a_space_that_already_has_a_discuss_row_is_left_alone_by_the_backfill`,
+    `a_space_with_a_hand_renamed_research_slug_gains_no_discuss_row` — they existed to pin the insert,
+    so they went with it).
   - **And the seed now heals one thing, which the next bullet says it never will.** That bullet's
     mechanism (`seed_default_stages` fires only at ZERO rows) is exactly what the fixture insert steps
     outside, so "the seed never heals a board" is no longer true unqualified. It stays true for
@@ -175,8 +171,10 @@ someone relocates them deliberately.
   untracked-but-spoken-for and 0103 was tracked when this branch was cut, so `max+1` computed from
   `main` collides with work that is not on `main` yet; the directory also has gaps, where a
   gap-filler collides and `max+1` does not. Hence the rule: **pick, then verify** —
-  `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` must print only the known
-  pre-existing collision `0086`, which is left alone. This plan named **0104** and was wrong:
+`docs/decisions/` holds three pre-existing duplicate
+  numbers at this HEAD (`0086`, `0121`, `0131`), none of them this ADR's doing. This plan named **0104** and was wrong:
   0104, 0105 and 0106 were all taken by the time it was executed, which is the same failure class
   the numbering note exists to warn about. It is recorded here rather than quietly corrected,
   because a note that is silently amended teaches nothing.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

@@ -56,7 +56,7 @@ obligation.
 
 | Sentence | Source | What the load-bearing noun actually is |
 |---|---|---|
-| "adding an error variant means writing its user-facing English in `errors.rs`, in the `#[error(…)]` attribute, **next to the variant** — one place, one language, one owner" | `docs/decisions/0063-ipc-errors-carry-a-kind-and-a-message.md:39` | per-variant. "One place" is defined by the immediately preceding "next to the variant"; "one language" is English-vs-`kind`; "one owner" is Rust-vs-frontend |
+| "adding an error variant means writing its user-facing English in `errors.rs`, in the `#[error(…)]` attribute, **next to the variant** — one place, one language, one owner" | `docs/decisions/0063-ipc-errors-carry-a-kind-and-a-message.md` *("**Rust owns the sentence.**", under "Decision: the envelope, and who writes the prose")* | per-variant. "One place" is defined by the immediately preceding "next to the variant"; "one language" is English-vs-`kind`; "one owner" is Rust-vs-frontend |
 | "**A new error variant is a three-line obligation in one file**: the variant, its `#[error(…)]` sentence, and its arms in `kind()` and the `From` match" | `…0063…:78` | per-variant. The colon enumerates ONE variant's edits; "in one file" quantifies over that enumeration, not over the repository |
 | "Each **enum's** `kind()` match and its `From` match are exhaustive with no catch-all arm, so a new variant must be **named twice**" | `…0063…:111-113` | per-enum, explicitly |
 | The frozen-kind table | `…0063…:117-123` | keyed on **error type**, never on path — and it names only **5 of 12** families, so it cannot be the "all families in one file" rule |

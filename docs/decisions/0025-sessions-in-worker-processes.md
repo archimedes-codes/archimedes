@@ -18,7 +18,7 @@ ADR 0022 stands: the Worker is the desktop's OWN binary running the OWN harness 
 
 ## Consequences
 
-- **The throwaway-DB machinery is deleted** (`open_throwaway_db`, `TempFileGuard`, the FK dance) — the Worker has no DB at all (its `SessionStore` is a no-op; the conversation is in-memory). The Supervisor persists ALL transcripts from the event stream, including **subagent transcripts as hidden ephemeral session rows** (never archived, hidden from Space lists, inspectable in a debug view — previously discarded, which is why a 32-minute subagent's work was un-inspectable after the fact).
+- **The throwaway-DB machinery is deleted** (`open_throwaway_db`, `TempFileGuard`, the FK dance) — the Worker has no DB at all (its `SessionStore` is a no-op; the conversation is in-memory). The Supervisor persists ALL transcripts from the event stream, including **subagent transcripts as hidden ephemeral session rows** (never archived, hidden from Space lists, ~~inspectable in a debug view~~ — previously discarded, which is why a 32-minute subagent's work was un-inspectable after the fact). **The struck clause was never true and is now moot: no debug view exists, and those rows are bounded at 24 hours after the child is closed (ADR 0118).** See "A closed Subagent session's transcripts are bounded at 24 hours" below.
 - **Resume re-hydrates via the Supervisor**: the Supervisor reads `native_messages` and sends the transcript in the `start` envelope (the re-read moves from harness to Supervisor; the resume *semantics* are unchanged).
 - **The permission gate and interactive channel cross the boundary**: the Worker's request side sends `permission-request` / `interactive-request` IPC; the Supervisor relays to the existing Tauri events (the **frontend is unchanged**) and forwards the user's answer back. The trust flag travels in the envelope + `config` updates; `sudo_exec` executes in the Worker (the password lives in the Worker's memory for the session, replacing the desktop-side `CachedPassword` — same trust boundary: same machine, same user).
 - **A new UI state: the Stalled session** — a session whose Worker died: transcript intact (persisted as events arrived), last turn incomplete (no `agent_settled` = incomplete), a banner with a Resume action (fresh Worker + re-hydrate).
@@ -27,9 +27,9 @@ ADR 0022 stands: the Worker is the desktop's OWN binary running the OWN harness 
 - **Cross-platform**: process-group kill = `setpgid` (unix) / job objects (Windows) — the same treatment the existing `RealSudoRunner` has.
 - **Rollback is a git revert of the feature** — the in-process driver comes back; the crash-logging/`unwind` profile changes are kept either way (they are strictly an improvement).
 
-## Amendment (2026-10-18) — the crash log's directory is injected, its name carries the pid, and it is pruned
+**The crash-log contract: the directory is injected, the name carries the pid, and the files are pruned (amended 2026-10-18).**
 
-**What changed is the crash-log contract only** — where the hook writes, what it names the file, and how long the files live. The architecture above stands unchanged: Worker-per-session, `unwind`, a Stalled session on a Worker death, crash logging as the app's first logging of any kind. This ADR is NOT superseded.
+What changed is the crash-log contract only — where the hook writes, what it names the file, and how long the files live. The architecture above stands unchanged: Worker-per-session, `unwind`, a Stalled session on a Worker death, crash logging as the app's first logging of any kind. This ADR is NOT superseded.
 
 Three defects in the Task-2 hook (`src/agent/crashlog.rs`) were found from a real crash log, and all three are the same mistake seen three times: the hook resolved its own surroundings at panic time.
 
@@ -49,7 +49,7 @@ Three defects in the Task-2 hook (`src/agent/crashlog.rs`) were found from a rea
 
 **Three name readers exist and all three are load-bearing.** `write_crash` composes the name; `is_worker_crash_log_name` decides which names are a Worker's crash log at all, and accepts BOTH shapes — the pid-stamped one and the pid-less pre-amendment one — because logs already on disk in a user's directory keep their names; `has_pid_suffix` decides whether a given name claims a specific process. Both predicates anchor at the END of the name (peel `.log`, peel the last `-`, require a non-empty ASCII-digit run) and never split the name into fields — a field parser is what drifts from the writer's format. `find_crash_log_for_pid` applies BOTH halves in BOTH arms, and each half fails open if removed: the pid tail alone would let a `notes-worker-1.log` answer a query for pid 1, and the predicate alone is the recency rule this replaced — so the `None` arm needs `has_pid_suffix` to keep a pid-stamped log out of a pid-less answer. They look like belt-and-braces duplication. They are not; deleting either one is a silent behaviour change.
 
-## Considered Options (amendment)
+**Considered Options (2026-10-18 amendment)**
 
 - **`cfg!(test)` gate on the production dir resolution (rejected).** One line, and it makes the suite unable to write to the user's dir whatever the hook state is. Rejected: it puts a build-configuration branch in shipped code, and the line that decides where a real user's crash log goes is then the line the test binary never executes.
 - **An `ARCHIMEDES_CRASH_DIR` env var read per write (rejected).** `commands/files.rs` refused exactly this shape for `HOME`: `set_var` mutates process-global state while the `--lib` suite runs in parallel threads, and enough of that suite reads env without the shared `ENV_LOCK` (`tools::sandbox`'s Landlock ruleset, `mcp::oauth`, and — at the time — `session::router`, which has since stopped resolving a directory at all) that a mutation held under the lock still races them. It would also add a supported user-facing knob for a diagnostic path nobody configures.
@@ -57,7 +57,7 @@ Three defects in the Task-2 hook (`src/agent/crashlog.rs`) were found from a rea
 - **Keep `write_crash_log` and just stop calling it from tests (rejected).** The minimal diff, and the one that had already been tried once. It relies on hook hygiene holding forever, in a file whose whole hazard is that the hook slot is global and shared. Deleting the resolver makes the reported failure signature unconstructible instead of unlikely.
 - **Per-Worker nonce in the filename instead of the pid (rejected).** Sturdier in principle (a pid is gone by the time a human reads the log) but it must be minted by the Supervisor and carried to the Worker through the `Start` envelope — a change to the IPC protocol, to name a file whose only reader opens it in the OS viewer. The pid is already known on both sides of the crash and is what actually makes the name unique.
 
-## Consequences (amendment)
+**Consequences (2026-10-18 amendment)**
 
 - **`~/.local/share/archimedes/crash-*.log` is now bounded** at `MAX_CRASH_LOG_FILES` = 50 files and `MAX_CRASH_LOG_AGE_DAYS` = 30 days, so the directory is a window on recent crashes rather than a permanent append-only record. The 862 accumulated files were deleted as a one-off — every one of them was test residue.
 - **`StalledInfo.crash_log` keeps its type, its `Option` and its meaning** ("`None` when none is found"), so the frontend is untouched: `SessionStalledBanner` renders the path string and already null-checks it, and the path only ever reaches `externalOpen` (ADR 0051). What `None` *covers* got wider, though: a known pid that names no log on disk is now `None`, where the recency rule returned whatever log happened to be newest. That is the deliberate trade — a banner with no link beats a link to another Worker's crash. No other code reads these files.
@@ -65,9 +65,9 @@ Three defects in the Task-2 hook (`src/agent/crashlog.rs`) were found from a rea
 - **Two guards keep the leak from returning, and they do not cover the same ground.** A census invariant in the `childproc` idiom (`production_crashlog_never_resolves_a_data_dir`: no production line in `crashlog.rs` may contain `dirs::data_dir()`, comment-filtered, with a vacuity guard) is the cheap source-level claim that runs everywhere, Windows included. `scripts/check-test-data-dir.sh` is the behavioural one, and it runs **on Linux and macOS only** — Linux redirects with `XDG_DATA_HOME`, macOS with `HOME`. There is deliberately **no Windows arm and no `APPDATA` line**, because the redirect is impossible there: `dirs` 6.0.0 resolves the Windows data dir with `SHGetKnownFolderPath(FOLDERID_RoamingAppData)` (`dirs-sys-0.5.0/src/lib.rs:150-178`; `dirs-6.0.0/src/win.rs:10`), which **ignores `%APPDATA%`** — a Windows "redirect" would move nothing and the check would go green for exactly the wrong reason. So on Windows the census is the ONLY guard: no behavioural guard exists for a `dirs::data_dir()` reached from outside `crashlog.rs`, and a `dirs` upgrade that starts honouring the variable is undetectable there. That gap is recorded, not closed. What the two OSes do check is load-bearing on its own terms: without the redirect the script inspects a directory the suite never wrote to, which is how the first version of the `exec` stdin test passed while guarding nothing (`fulcrum:src/tools/exec/tests/bash.rs`) — which is also why `test_support::the_ci_data_dir_redirect_took_effect` fails the run when the redirect did not take effect, asserting the premise instead of leaving it assumed.
 - **A pre-amendment crash log is still attributable**: the pid-less fallback finds `crash-*-worker.log`, and the wider prune pattern matches those names too.
 
-## Amendment (2026-11-23) — a closed Subagent session's transcripts are bounded at 24 hours, and the "debug view" that justified persisting them was never built
+**A closed Subagent session's transcripts are bounded at 24 hours, and the "debug view" that justified persisting them was never built (amended 2026-11-23, ADR 0118).**
 
-**What stands unchanged, in full:** every session in its own **Worker process** with the desktop a pure
+What stands unchanged, in full: every session in its own **Worker process** with the desktop a pure
 **Supervisor**; the sole-writer persistence of transcripts from the Worker event stream; `unwind` and the crash
 hooks; the **Stalled session**; the deletion of the throwaway-`Db` machinery. And two of the three clauses of the
 parenthetical quoted below still hold exactly: a child's rows are still **never archived** (0 of 2,649 carry
@@ -123,22 +123,24 @@ transcript is gone and nothing recovers it. If the 64% of newest rows that do no
 turn out to matter, the reader that would need them must be built **before** the window shrinks, not after — and
 if the window is ever shortened, this amendment is the file that has to be revisited first.
 
-## Considered Options (amendment)
+**Considered Options (2026-11-23 amendment)**
 
 - **Supersede this ADR outright (rejected).** Nothing above reverses this ADR's decision; only its reach moved.
   `superseded-by:` is the instrument for a whole-decision replacement (7 of 109 use it that way), and using it here
   would bury the Worker-process architecture under a retention rule. ADR 0016 rejected the same shape for the same
   reason: *"a separate ADR superseding this one — rejected because nothing above reverses this ADR's decision, only
   its stated reach."*
-- **Edit line 21 in place (rejected).** `docs/decisions/` is append-only. The clause is the record of what was
-  believed on 2026-10-04, and 0024's precedent is explicit that a clause false of shipped code is left standing and
-  corrected below.
-- **A `*Partial: see ADR 0118*` note instead (rejected).** That is the instrument for narrowing one sentence of a
-  *merged* ADR from the new file. It was considered — and the narrowing sentence does live in ADR 0118 as well — but
+- **Correct the clause in place (rejected 2026-11-23; that rejection is now itself superseded).** On
+  2026-11-23 `docs/decisions/` was append-only, so editing the clause in place was refused and the clause was left
+  standing as the record of what was believed on 2026-10-04. The archive-condensation convention now supersedes that,
+  so the clause above is struck at its site and corrected beside it rather than held in a separate layer. The
+  2026-11-23 objection is kept rather than dropped, because the distinction it drew is the part that still binds.
+- **A `*Partial: see ADR 0118*` note instead (rejected).** That is the instrument for narrowing one sentence of an
+  already-merged ADR from the new file. It was considered — and the narrowing sentence does live in ADR 0118 as well — but
   the change here retires a whole clause **and its argument**, which is amendment-sized, and this file already
   carries the precedent two lines above.
 
-## Consequences (amendment)
+**Consequences (2026-11-23 amendment)**
 
 - **"Inspectable in a debug view" is no longer a promise this repository makes.** Any future doc that repeats it is
   wrong; the phrase is now cited only to be retired. The frontend's own comment at `src/store/sessions.ts` — "a
@@ -150,3 +152,5 @@ if the window is ever shortened, this amendment is the file that has to be revis
 - **`CONTEXT.md`'s "Subagent session" entry still calls the row a "hidden ephemeral row — ADR 0025"**, and the
   **Closed Subagent session** entry (added 2026-11-22) now defines the state that triggers the prune. Per ADR 0086
   names are repaired **on touch**, not by sweep, so the older clause stays until something touches it.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. This ADR is NOT superseded and its `status` is unchanged in either amendment: Worker-per-session, the pure **Supervisor**, sole-writer persistence, `unwind` and the crash hooks, the **Stalled session** and the deletion of the throwaway-`Db` machinery all stand in full.

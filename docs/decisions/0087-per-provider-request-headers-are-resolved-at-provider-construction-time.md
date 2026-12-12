@@ -7,7 +7,7 @@ superseded-by:
 # Per-provider request headers are resolved at provider CONSTRUCTION time, never carried on `Model` / `ModelCatalog`
 
 Custom headers — the `$VAR`/`${VAR}`-expanded `ProviderConfig.headers` map — reach the wire only as
-**`build_provider_with_headers` (`agent/harness/provider/mod.rs:109`) at the moment a provider is
+**`build_provider_with_headers` (`fulcrum:src/harness/provider/mod.rs:109`) at the moment a provider is
 constructed**, resolved from `settings.json` through the constructor's already-available config dir. They are
 **never** a carried field on `Model` or `ModelCatalog`. Every session start (`default_build_loop`,
 `worker/core.rs:246`) and every mid-session model switch (`AgentLoop::set_model`, `harness/loop.rs:661`)

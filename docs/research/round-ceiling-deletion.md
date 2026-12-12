@@ -181,11 +181,11 @@ move in the same commit.
 | ″ | **79** | **"Wrong-type required values (`bash {"command": 42}`) and empty alias values fall to the round ceiling."** | **highest-value correction in the repo** — those now fall to *no bound at all* (the refusal guard deliberately excludes them, `:65-79`). This line currently tells a reader a backstop exists. |
 | `docs/features/honest-turn-outcome-surfaces-known-gaps.md` | 135 | gap 4: "`max_turn_requests` has zero Rust construction sites" | **already false before this change** (`router.rs:1076-1077` records its first construction site). Rewrite: no *round* construction site; the refusal producer is live, so the `attention.ts:205` whitelist is load-bearing, not free |
 | `docs/features/provider-disposition-durability.md` | 55-56 | "the engine's own `MAX_MODEL_ROUNDS_PER_PROMPT` or `MAX_IDENTICAL_REFUSAL_RUNS` bound" | drop the first |
-| `docs/decisions/0049-…:55`, `CONTEXT.md:97`, `docs/decisions/0108`, `docs/research/pi-rpc-replaces-acp.md:88` | — | producer-agnostic ("an agent's own turn limit"; the disposition vocabulary) | **no change** |
+| `docs/decisions/0049-…` (its `cap` bookkeeping row), `CONTEXT.md:97`, `docs/decisions/0108`, `docs/research/pi-rpc-replaces-acp.md:88` | — | producer-agnostic ("an agent's own turn limit"; the disposition vocabulary) | **no change** |
 
 `docs/decisions/0108` is the ADR every comment in this area cites; an **amendment** recording "one of the
 two producers of `Capped` was deleted; the disposition and the frame were not" is in keeping with the
-repo's habit (`0049:55-59` explicitly scolds itself for drifting without one). This meets the ADR bar:
+repo's habit (ADR 0049's word-set section explicitly scolds itself for drifting without one). This meets the ADR bar:
 hard to reverse in the sense that a removed guard is re-added by inertia, surprising without context
 ("why is there no round cap?"), and a real trade-off.
 

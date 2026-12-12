@@ -14,7 +14,7 @@ A **Session** outlives its **Worker**: a **Stalled session** is resumed by a fre
 - **The stamp's width is six lowercase hex chars** (`types::mint_incarnation` — 16.7M values). Stamps only have to differ WITHIN a Session, because everything downstream (`messages`, `native_messages`, the store's maps, the React keys) is namespaced by `session_id`, so ~100 resumes of one Session collide with probability ≈3×10⁻⁴. A collision that improbable, scoped to one Session, costs a merged transcript rather than corrupting another Session's — which is the budget this width buys; a longer token buys more safety no reader can spend.
 - **One stamp per `Start` envelope** is the invariant, minted where the envelope is built (both production sites: a main session's start/resume and a **Subagent session**'s dispatch). `worker/core.rs` tolerates a second `Start` replacing the loop on a live Worker — test-only today, since a real resume always spawns a new process through `WorkerManager::attach` — and such an envelope MUST carry a fresh stamp, or the collision returns. We recorded the invariant rather than building a mechanism to police a path that should not exist.
 - **No migration, and stored data cannot collide.** Rows written before this change keep their bare `m1` / `system` keys forever, and a bare key can never equal a stamped one. A Session that straddles the change mixes both shapes in one transcript and needs nothing from us, because nothing parses an id.
-- **The one structural reader got a shape change.** `is_bookkeeping_message_id` decides which ids are harness bookkeeping rather than model output — the predicate that stops a discard line being handed to a parent model as its child's answer. It does NOT read a fixed position in the id: it matches the bookkeeping WORD across the id's colon fields (`id.split(':').any(|field| field == "system" || field == "retract")`) — a stamp is six hex chars and can never *be* one of those words — so both the bare shape and the stamped shape read as bookkeeping. It stays in ONE place, with a negative pin that a stamped real reply is still capturable. **Amends ADR 0048's id names:** `system` → `{stamp}:system`, `retract:N` → `{stamp}:retract:N`; the bare names stay ACCEPTED because they are the shape an UNSTAMPED writer produces — the test fixtures that hand-write these ids, and `TurnState::default()`, whose EMPTY stamp mints `:system` / `:retract:1` (ADR 0048 is merged and append-only, so it is not edited). Nothing on this path re-reads a transcript: the predicate's only caller, `SubagentCapture::observe_sink_frame`, reads LIVE frames off the Worker's stdout and never touches the `messages` table, so the bare shape is accepted for an id carrying NO stamp — not for a row some pre-change transcript persisted and someone later replays.
+- **The one structural reader got a shape change.** `is_bookkeeping_message_id` decides which ids are harness bookkeeping rather than model output — the predicate that stops a discard line being handed to a parent model as its child's answer. It does NOT read a fixed position in the id: it matches the bookkeeping WORD across the id's colon fields, and **that word-set is five words, not the two or three this ADR first recorded** — `system` / `retract` / **`truncate`** / **`cap`** / **`notice`** (`id.split(':').any(|field| field == "system" || field == "retract" || field == "truncate" || field == "cap" || field == "notice")`, engine-side in `normalize.rs`) — a stamp is six lowercase hex chars and can never *be* one of those words, so both the bare shape and the stamped shape read as bookkeeping. It stays in ONE place, with a negative pin that a stamped real reply is still capturable. **Amends ADR 0048's id names:** `system` → `{stamp}:system`, `retract:N` → `{stamp}:retract:N`, `truncate:N` → `{stamp}:truncate:N`, `cap:N` → `{stamp}:cap:N`, `notice:N` → `{stamp}:notice:N`; the bare names stay ACCEPTED because they are the shape an UNSTAMPED writer produces — the test fixtures that hand-write these ids, and `TurnState::default()`, whose EMPTY stamp mints `:system` / `:retract:1` (ADR 0048 is merged, so it is not edited). Nothing on this path re-reads a transcript: the predicate's only caller, `SubagentCapture::observe_sink_frame`, reads LIVE frames off the Worker's stdout and never touches the `messages` table, so the bare shape is accepted for an id carrying NO stamp — not for a row some pre-change transcript persisted and someone later replays.
 - **A resumed transcript keeps what the previous incarnation said.** Where a resumed Worker used to overwrite the old system line, the two now sit in the transcript as separate rows. That is the fix, not a regression to tidy up.
 - **Ids never enter the model's history.** `native_messages` keys on `seq` and a `ChatMessage` carries no id, so the stamp is a display/protocol concern only; compaction, retries and the provider prompt are untouched by it.
 - **Everything downstream carries ids opaquely.** `mergeDedupeKey`, `rowToMessages`, the live store's `message_retracted` filter and React keys (index-based, not id-based) need no change. The Client's own `client:N` transcript lines are a separate, unpersisted namespace and stay bare.
@@ -26,41 +26,27 @@ A **Session** outlives its **Worker**: a **Stalled session** is resumed by a fre
 - **Let the loop mint its own token** at construction — no protocol change at all, and the boundary is auto-correct. Rejected: every id assertion in the suite (`"m1"`, `"m1#1"`, `"retract:2"`) degrades from an exact value to a prefix matcher — and the reason this defect shipped is that no assertion was strong enough to span two Workers — while the Worker would decide for itself the one fact the start envelope exists to tell it.
 - **Stamp only the counter-derived ids** and leave the constants bare — smallest diff, half the fix, and the half it leaves is the one with no counter to seed.
 
-## Amendment (2026-11-15) — `truncate` joins the bookkeeping word-set (issue #190, ADR 0108 amended)
+## The bookkeeping word-set, and the drift that proves why it must be re-read rather than trusted
 
-The id families this ADR stamps gained a third bookkeeping counter: `{stamp}:truncate:N`, the notice a
-**Truncated turn** writes about its own turn (ADR 0108's 2026-11-15 amendment). So
-`is_bookkeeping_message_id`'s word-set is now `system` / `retract` / **`truncate`** —
-`id.split(':').any(|f| f == "system" || f == "retract" || f == "truncate")`. The word-set-not-position
-rule is what makes this a one-token change: it still accepts the bare shape (a test fixture's
-`truncate:0`, or `TurnState::default()`'s EMPTY stamp), and the hex-alphabet argument still holds —
-`truncate` is eight chars and carries `r`/`u`/`n`, so a six-hex stamp can never equal it. The consequence
-that matters is the one this ADR already established: without the word in the set, the **Subagent
-capture** hands a parent model its child's harness-written sentence as if the child had said it.
-Re-run: `grep -n 'field == "truncate"' <fulcrum-harness>/src/normalize.rs`.
+The word-set this ADR's `is_bookkeeping_message_id` consequence states has moved three times since
+the ADR was written, and each move added a `{stamp}:<word>:N` id family:
 
-## Amendment (2026-11-19) — `cap` and `notice` join the word-set; `system` is kept although nothing writes it (fulcrum PR #33)
-
-The word-set this ADR's `is_bookkeeping_message_id` consequence describes has moved twice since the
-2026-11-15 amendment above, and that amendment's own text — `system` / `retract` / `truncate` — is
-therefore **stale**. It is now five words:
-
-```
-system / retract / truncate / cap / notice
-```
-
-Engine-side, that is `id.split(':').any(|f| f == "system" || f == "retract" || f == "truncate" ||
-f == "cap" || f == "notice")`. Two words arrived, and only one of them was recorded here:
-
-- **`cap`** — `{stamp}:cap:N`, the notice an **agent's own turn limit** writes (`normalize.rs`'s
-  `cap_id()`, issue #193). It landed **without an amendment to this file**. That is the point worth
-  keeping rather than tidying away: the discipline this section is written in — *the word list lives
-  in the engine and is hand-mirrored here* — **has already drifted once**. A reader of the
-  2026-11-15 amendment would have concluded a three-word set and been wrong. So do not trust what
-  this ADR says the set is; run the recipe below and read what the engine actually does.
-- **`notice`** — `{stamp}:notice:N`, the id family every **harness one-liner** now mints (fulcrum
-  PR #33, released as `fulcrum-harness` 0.5.0). `auto_retry_start`, both arms of `auto_retry_end`
-  and `extension_error` went off the shared `{stamp}:system` key onto one shared counter
+- **`truncate`** (2026-11-15, issue #190, ADR 0108 amended) — the notice a **Truncated turn**
+  writes about its own turn. Adding it was a ONE-TOKEN change, and the word-set-not-position rule is
+  what made it one: it still accepts the bare shape (a test fixture's `truncate:0`, or
+  `TurnState::default()`'s EMPTY stamp), and the hex-alphabet argument still holds — `truncate` is
+  eight chars and carries `r`/`u`/`n`, so a six-hex stamp can never equal it. The consequence that
+  matters is the one this ADR already established: without the word in the set, the **Subagent
+  capture** hands a parent model its child's harness-written sentence as if the child had said it.
+- **`cap`** (issue #193) — the notice an **agent's own turn limit** writes (`normalize.rs`'s
+  `cap_id()`). It landed **without an amendment to this file**, and that is the point worth keeping
+  rather than tidying away: the discipline this section is written in — *the word list lives in the
+  engine and is hand-mirrored here* — **drifted**, silently. A reader of the 2026-11-15 record would
+  have concluded a three-word set and been wrong. So do not trust what this ADR says the set is; run
+  the recipe below and read what the engine actually does.
+- **`notice`** (fulcrum PR #33, released as `fulcrum-harness` 0.5.0) — the id family every
+  **harness one-liner** now mints. `auto_retry_start`, both arms of `auto_retry_end` and
+  `extension_error` went off the shared `{stamp}:system` key onto one shared counter
   (`TurnState::notice_seq` + `TurnState::notice_id`), because a same-`messageId`
   `agent_message_chunk` is APPENDED by this repo's reducer with no separator: measured on a real
   database, 103 of 104 `:system` rows carried welded text —
@@ -69,16 +55,16 @@ f == "cap" || f == "notice")`. Two words arrived, and only one of them was recor
 
 `system` is nonetheless **deliberately retained** in the set, and the engine's own docblock says so:
 rows older Workers wrote are **on disk** carrying that key, and a peer on an older crate can still
-send it. Dropping the word as dead would start accumulating historical one-liners into a **Subagent**'s
-parent-facing answer as if the child had written them — the same failure the 2026-11-15 amendment
-describes for a missing `truncate`, arriving by the opposite route (a word that is no longer written
-but is still read). `default` stays outside the set for the reason already recorded above: it is the
-no-`messageId` fallback over REAL model text.
+send it. Dropping the word as dead would start accumulating historical one-liners into a
+**Subagent**'s parent-facing answer as if the child had written them — the same failure a missing
+`truncate` describes, arriving by the opposite route (a word that is no longer written but is still
+read). `default` stays outside the set for the reason already recorded above: it is the no-`messageId`
+fallback over REAL model text.
 
-The hex-alphabet argument still holds across all five words — a stamp is six lowercase hex chars and
-`notice`, at six chars, is the only one whose *length* matches a stamp, which is why it is the word the
-rule must actually be checked against; `o`/`t`/`i` are outside the hex alphabet, so a stamp still can
-never equal it.
+The hex-alphabet argument holds across all five words — a stamp is six lowercase hex chars and
+`notice`, at six chars, is the only one whose *length* matches a stamp, which is why it is the word
+the rule must actually be checked against; `o`/`t`/`i` are outside the hex alphabet, so a stamp still
+can never equal it.
 
 **This list is hand-mirrored from the engine, and that is the weakness.** It is not generated, not
 imported, and not checked by any CI job in either repo. The re-check recipe, run in the **fulcrum**
@@ -89,7 +75,7 @@ grep -n 'field == "notice"' src/normalize.rs
 ```
 
 — read the whole `||` chain around that line, and if it names a word this section does not, this
-section is stale again and the amendment is yours to write.
+section is stale again and the correction is yours to write.
 
 What the desktop side of PR #33 is, for the record: this repo pins `fulcrum-harness = "0.5.0"` (a
 `0.4.x` caret would not have admitted it, deliberately — the engine added a `pub` field to a
@@ -100,3 +86,5 @@ last-row rule keeps working for a **different reason than it did**: the retry li
 newer `id` now, so the rule holds because the engine emits `turn_truncated` *after* the retired-report
 `auto_retry_end` — pinned from this side by `pins the new emission order — a retry one-liner INSERTed
 before the notice does not suppress it` in `reducer.test.ts`.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. This ADR is NOT superseded and its `status` is unchanged: every id the harness mints carries its incarnation stamp, minted once per `Start` envelope, with no migration and no collision possible in stored data.

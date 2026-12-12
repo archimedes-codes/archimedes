@@ -175,7 +175,7 @@ alone spares them and a `gc`/repack takes them.
 the squash targets `c02ae689` and `c9f91f2d` carry no `(#NNN)`, and `gh api …/commits/<squash>/pulls`
 returns `[]` for both. **No PR number may be cited for either.** Rank 4 is declined by 0125 §2's own text.
 
-### Site 1 — `docs/decisions/0033-file-completion-inserts-a-path-not-content.md:29` → `560f610`
+### Site 1 — docs/decisions/0033-file-completion-inserts-a-path-not-content.md (at the line this report measured, 29 at `ac48f121`) → `560f610`
 
 The hash is the **grammatical subject** of the clause granting a bounded exception to this ADR's own
 safety property. Deleting it leaves a normative sentence with no subject — so the anchor must be
@@ -188,6 +188,11 @@ The replacement uses rank-1 anchors verified at HEAD — `useCompletionDir`
 `Enter` gate's `completionPending` prop (`src/components/chat/ComposerRow.tsx:44`, `:99`, branch at
 `:237`–`248`) — plus **rank 2 = ADR 0035**, which states the shipped rule on `main`, hash-free, quoting
 the same test titles.
+
+**The line number is the one at the rev this report measured** (29 at `ac48f121`); the ADR fold has since
+absorbed 0033's amendment stack into one current statement, so the site now lives in that file's "Two clauses
+were corrected by the post-review pass (2026-10-10)" bullet and the number is kept only as the
+measurement coordinate. The fix this section records is unaffected and its target is intact.
 
 **Why ADR 0035 and not "ADR 0033's amendment / the Enter-hold":** the nickname `the Enter-hold` appears
 **0 times in `docs/`** (5 times in `src/` + `src-tauri/` only — it is a code-comment coinage), and

@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-16
+superseded-by:
 ---
 
 # The first prompt titles the session from its own text, without waiting for the turn to close
