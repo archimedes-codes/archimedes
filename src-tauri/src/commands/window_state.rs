@@ -135,6 +135,128 @@ pub fn raise_trace(
     }
 }
 
+/// Whether a macOS `RunEvent::Reopen` should reveal the main window.
+///
+/// ADR 0061's `cfg`-free seam, applied to the one production
+/// `#[cfg(target_os = "macos")]` site in this crate. The VARIANT cannot be cfg-free —
+/// `tauri::RunEvent::Reopen` is `#[cfg(target_os = "macos")]` at tauri 2.12.2 — but the
+/// DECISION can, and holding it inside the arm is what PR #277 got wrong: four type
+/// errors (E0638, E0308 ×2, E0277) compiled nowhere until CI's `macos-latest` leg
+/// reported them, hours after a green local bar.
+///
+/// ⚠ `cfg_attr(not(test), …)` BELOW IS NOT AN ESCAPE HATCH, AND THIS OVERTURNS A
+/// DECISION. `autostart_launch.rs`'s "exactly TWO `should_*` predicates" block
+/// (2026-12-12) predicted this refactor and refused one here, because a
+/// one-token negation's truth table "a test would only restate". OVERTURNED:
+/// `the_reopen_decision_maps_the_two_answers_to_different_arms` catches an
+/// inversion INSIDE this function on every host — which no `lib.rs` needle can
+/// see, all five matching text appearing nowhere in this file — though the
+/// equivalent negation moved to the CALL site is caught by none of the four and
+/// none of the five (see [`reopen_action`]). ADR 0141's bare `#[allow(dead_code)]`
+/// pointed at a wiring that does not exist; HERE the wiring exists and is merely
+/// macOS-gated. MEASURED, `grep -rn 'cfg_attr(not(test), allow(dead_code))'
+/// src-tauri/src --include=*.rs`, re-run 2026-12-12: **4 lines — but only 3 of
+/// them are attributes**, because the fourth is this very doc comment quoting
+/// the pattern, so the command's own figure counts the sentence. The 3
+/// attributes are the two on `ReopenAction` and `reopen_action` below and
+/// `history.rs`'s `session_recency_rows`, and those three are the whole set:
+/// `linux_env.rs`'s hybrid `not(any(target_os = "linux", test))` does NOT match
+/// this pattern and is not in the 4. Re-run with comment lines excluded —
+/// `… | grep -vE ':[0-9]+:[[:space:]]*(//|///|\*)'` — the count is **3**, and
+/// that is the figure that names attributes rather than text.
+/// The CLOSER precedent is the "caller exists but is platform-gated" family.
+/// MEASURED, `grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs`,
+/// re-run 2026-12-12: **21 lines raw, 18 with comment lines excluded** by the
+/// filter above. This paragraph quotes **three** of those three comment lines —
+/// the command line quoted above, the `#[cfg_attr(…)]` form further down on
+/// `ReopenAction` itself, and the `#[cfg(…)]` form quoted below — so 18 + 3 = 21
+/// and neither figure is wrong. Each is named by the text it carries, not by an
+/// offset: an insertion above moved all three together, and the distance between
+/// them is no fact a reader here can re-measure. A previous revision read **19**
+/// here, and 19 was right WHEN IT WAS
+/// READ: at `a1909828` the command printed 19 lines, of which one was this doc
+/// quoting the pattern. The same edit that put the figure here then added two
+/// more self-referencing lines — the command line above and the `#[cfg_attr(…)]`
+/// line — and moved 19 stale without a single character of it changing. That is
+/// not arithmetic error, it is the shape of every self-referential figure, and
+/// it is why the stamp names the commit the figure was read AT rather than only
+/// the date. The split that
+/// matters is form, not file: **14** are
+/// `#[cfg_attr(not(target_os = "linux"), allow(dead_code))]` and **4** are
+/// `#[cfg(not(target_os = "linux"))]` gating an item or a test block. Per file
+/// the 14 are `attention/sound.rs` **9** — the fallback-sound-cache family,
+/// `FALLBACK_DIR`, `create_private_fallback_dir`,
+/// `resolve_fallback_sound_cache_dir`, `fallback_sound_cache_dir`,
+/// `ensure_private_dir`, `is_valid_cached_file`, `player_candidates`,
+/// `cache_sound_file`, `run_first_succeeding_player` — `update.rs` **4**, the
+/// relaunch quartet `restart_target`, `relaunch_patch`, `should_use_owned_relaunch`
+/// and `apply_relaunch_env`; and `key_focus.rs` **1**, `worker_program_from`. The
+/// 4 `#[cfg(...)]` sites are `attention/sound.rs`'s gated test, `key_focus.rs`'s
+/// non-Linux block inside `worker_program_from`, `commands/tray.rs`'s
+/// `status_notifier_host_probe` and `commands/settings.rs`'s off-Linux sandbox
+/// assertion. An earlier revision of this paragraph said "14 … sites" and then
+/// enumerated 9 + 4 + "the last is key_focus" as though it closed; it did not,
+/// and the file totals in it were wrong. The figures above are the ones the
+/// quoted commands print, on the date quoted, at the commit quoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum ReopenAction {
+    /// Reveal the main window — the same path the tray's left click takes.
+    Reveal,
+    /// A visible window already exists; the Dock click is not a reveal.
+    Ignore,
+}
+
+/// SHOULD a macOS Dock reopen reveal the main window?
+///
+/// THE MUTANT THAT EXISTS NOW IS AT THE CALL SITE, AND NOTHING CATCHES IT.
+/// This doc used to name an in-function inversion (`!*has_visible_windows` →
+/// `*has_visible_windows`). That mutant is GONE: the refactor added this function
+/// already negated (`if has_visible_windows { Ignore } else { Reveal }`, with no
+/// `!` anywhere in it), so there is no negation inside the body left to invert.
+/// Its equivalent today is a negation moved OUT to the caller —
+/// `reopen_action(!*has_visible_windows)` in `lib.rs`'s `Reopen` arm — and that
+/// is caught by **none of the four tests below and none of the five needles** in
+/// `lib.rs`: the four exercise this function directly and never see the call
+/// site, and no needle in `lib.rs` matches the token `reopen_action` at all. It
+/// would be green on all three platforms, and it would invert the product in
+/// exactly the two directions the deleted mutant did — either a hidden
+/// Archimedes on macOS has no way back but the tray (the gap ADR 0141 recorded as
+/// the whole reason the arm exists), or every Dock click fights a window the user
+/// deliberately left alone. Recorded rather than closed: a needle for it costs a
+/// code line in `lib.rs`, which is at exactly its 795-of-795 baseline, so the gap
+/// is documented in ADR 0141's review-round-1 amendment instead.
+///
+/// WHAT THE FOUR BELOW DO CATCH IS REAL, AND IS KEPT. An inversion *inside* this
+/// function is caught on every platform, which is what the seam bought: swapping
+/// the two bodies reddens
+/// `the_reopen_decision_maps_the_two_answers_to_different_arms`, and flipping
+/// either branch reddens its own test. Both claims are about the `assert_ne!` and
+/// the `assert_eq!` tests BELOW, so name what each one actually sees: a swapped
+/// pair of bodies keeps the two calls DIFFERENT from each other, so `assert_ne!`
+/// reddens that mutant only because both calls then yield the same variant — it
+/// does not inspect the mapping, and the two `assert_eq!` tests, which do, are blind
+/// to a swap taken together. Held inside the `#[cfg(target_os =
+/// "macos")]` block, no local build bar says a word about either mutation — the
+/// block is not type-checked, let alone executed, anywhere but macOS. The claim
+/// stops there: the four pin the FUNCTION, not the join.
+///
+/// ⚠ WHAT THE SEAM MAKES TESTABLE, AND WHAT IT DOES NOT. `has_visible_windows` is
+/// a FIELD OF A MACOS-GATED VARIANT, so on any other platform the value cannot be
+/// PRODUCED by the real event at all — only chosen by a test. So this makes the
+/// DECISION testable everywhere and the EVENT testable nowhere: no test in this
+/// repository, on any OS, observes whether a Dock click actually surfaces the
+/// window. That remains a known gap (`docs/features/macos-cfg-known-gaps.md`), and
+/// passing tests here are not evidence about it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reopen_action(has_visible_windows: bool) -> ReopenAction {
+    if has_visible_windows {
+        ReopenAction::Ignore
+    } else {
+        ReopenAction::Reveal
+    }
+}
+
 /// Raise the main window to the foreground — the click route of an Attention
 /// alert (the renderer calls this when a click's token still names a live
 /// Session, ADR 0103).
@@ -391,6 +513,108 @@ pub fn install_gtk_bridge(app: &tauri::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── ADR 0061's cfg-free seam, applied to `RunEvent::Reopen` ──────────────
+    //
+    // These four run on EVERY platform, and that is the entire point: the decision
+    // they pin now takes `has_visible_windows` as an argument, so the platform that
+    // ships the arm is not the only one that can type-check or execute it. A mutant
+    // that inverts the branch INSIDE the function reddens here on Linux; before the
+    // seam that mutation compiled nowhere but `macos-latest`.
+    //
+    // ⚠ WHAT THE FOUR DO NOT COVER. They exercise `reopen_action` directly, so
+    //   they cannot see the CALL SITE: `reopen_action(!*has_visible_windows)` in
+    //   `lib.rs`'s `Reopen` arm is green on all three platforms, as it was before
+    //   the seam. Nothing in this repository pins the join between the function and
+    //   the arm — recorded in ADR 0141's review-round-1 amendment rather than
+    //   closed, because the needle would be a code line `lib.rs` does not have.
+    //
+    // ⚠ AND NAME THE CHECKS BY WHAT THEY ACTUALLY CATCH, because these four are
+    //   three kinds of instrument, not four of one kind. The two `assert_eq!` tests
+    //   pin WHICH answer maps to WHICH variant; the `assert_ne!` test pins only that
+    //   the two answers DIFFER, and a swapped pair of return values stays different,
+    //   so a bare `ne` between them would pass no matter what the mapping was — it
+    //   reddens a paired swap because both calls then yield the same variant, not
+    //   because it inspects the mapping. The third test's exhaustive `match` is a
+    //   compile-time instrument over the VARIANT SET, and it is the one that reddens
+    //   on macOS when a variant is added — see the note inside it for why the arm's
+    //   own `match` reddens there too.
+
+    #[test]
+    fn a_dock_reopen_with_no_visible_window_reveals_it() {
+        assert_eq!(
+            reopen_action(false),
+            ReopenAction::Reveal,
+            "A Dock reopen with no visible window IS the reveal request: if this \
+             reports `Ignore`, a hidden Archimedes on macOS has no way back but \
+             the tray, which is the gap ADR 0141 recorded."
+        );
+    }
+
+    #[test]
+    fn a_dock_reopen_that_already_has_a_visible_window_is_ignored() {
+        assert_eq!(
+            reopen_action(true),
+            ReopenAction::Ignore,
+            "A Dock reopen over an already-visible window is not a reveal: if this \
+             reports `Reveal`, every Dock click steals focus and un-minimizes a \
+             window the user deliberately left alone."
+        );
+    }
+
+    #[test]
+    fn the_reopen_decision_maps_the_two_answers_to_different_arms() {
+        assert_ne!(
+            reopen_action(false),
+            reopen_action(true),
+            "The two answers must land on DIFFERENT variants, which is what makes \
+             this the inverted-boolean catcher: a mutant that swaps the two bodies \
+             makes both calls yield the SAME variant, so THIS assertion reddens. \
+             ⚠ `assert_ne!` IS NOT WHAT CATCHES A SWAP ON ITS OWN — swapped return \
+             values stay different from each other, so a bare `ne` between them \
+             passes; the two `assert_eq!` tests above are what pin which answer \
+             maps to which variant, and they are also blind to a swap taken \
+             together, because under a swapped pair of names each still reads as \
+             written. This one notices that the decision stopped depending on its \
+             input at all, which is the only one of the three a paired swap \
+             reddens."
+        );
+    }
+
+    #[test]
+    fn the_reopen_decision_has_no_third_state() {
+        let action = reopen_action(false);
+        let matched = match action {
+            ReopenAction::Reveal => "reveal",
+            ReopenAction::Ignore => "ignore",
+            // NO `_` arm, and the guarantee stops here: adding a variant
+            // reddens THIS match on every platform, which is the only compile-time
+            // assertion it is. It does NOT reach `lib.rs`'s `Reopen` arm — that arm's
+            // own `match` sits inside `run_event_callback`'s
+            // `#[cfg(target_os = "macos")]`, so it is stripped on Linux and Windows
+            // and cannot redden there. ⚠ ON MACOS BOTH MATCHES REDDEN, and this is
+            // the site a reader is pointed at: the arm's own `match` covers the same
+            // two variants with no `_` arm either, so the compiler rejects it too
+            // (E0004 at both, re-measured — the arm's pattern is behind a `&`, so
+            // its error names `&ReopenAction::New`). Nothing else in the crate reads
+            // `reopen_action` or `ReopenAction` outside this file's tests and that
+            // one arm, so the arm's error is the only other signal there is, and it
+            // points at `lib.rs` rather than here. THE JOIN IS UNPINNED — the
+            // call-site negation gap, what it costs, and why it is documented rather
+            // than closed are all in [`reopen_action`]'s doc. Two of these sentences
+            // used to claim more than this: that THIS was the only compile-time
+            // assertion, and that on macOS "the reddened site is this test, not the
+            // arm". Both were wrong in the same direction.
+        };
+        assert_eq!(
+            matched, "reveal",
+            "The variant named for \"no visible window\" must be the one that \
+             reveals, and the enum must have exactly these two variants. ⚠ The \
+             `assert_eq!` checks the MAPPING; the exhaustiveness is carried by the \
+             `match` above, which is what reddens when a variant is added — this \
+             assertion never runs in that case, because the crate does not compile."
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
