@@ -195,7 +195,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   decision you justify in the PR body or undo. No test source is excluded,
   so a test region is governed **wherever it lives** — inline, in `foo/tests/`, or a
   `*.test.ts(x)` sibling — and the test-class gate is what closes the relocation
-  dodge. Mirror naming per ADR 0113, test-class boundary per ADR 0112 (both in
+  dodge. `scripts/check-lib-size.sh` checks `src-tauri/src/lib.rs` alone — the file
+  with the least headroom and no local gate — so run it locally instead of waiting
+  for CI. Mirror naming per ADR 0113, test-class boundary per ADR 0112 (both in
   `docs/decisions/`, by filename). **Size is NOT a defect predictor** — fix density
   is non-monotonic (600–1000 worst at 2.61 fixes/kLOC, 1000+ better at 1.79),
   size↔churn is r = 0.057 (measured at `b19dfe2e`, PR #202's squash on `main` —
@@ -329,9 +331,9 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   this is a LOCAL-GATE trap: a run that validates "the components" and reports
   green has not touched the registry. Run that file explicitly alongside the
   glob.
-- **`make check` runs ZERO of the seven `scripts/*.test.sh` harnesses, and CI has a
-  `Shell scripts` job whose entire content is those seven** — so CI is strictly
-  stronger than the local bar in a direction nothing advertises. Run all seven before
+- **`make check` runs ZERO of the eight `scripts/*.test.sh` harnesses, and CI has a
+  `Shell scripts` job whose entire content is those eight** — so CI is strictly
+  stronger than the local bar in a direction nothing advertises. Run all eight before
   pushing, **branching on exit codes and never on a grep of the output** (the size
   guard says "broke", not "over" — grepping for the wrong word turns a real exit 1
   into a green you invented). `check-file-size.test.sh` additionally REDS while a

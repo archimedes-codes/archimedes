@@ -404,6 +404,32 @@ jobs:
       - name: Test the file-size ratchet check
         run: bash scripts/check-file-size.test.sh
 
+      # The lib.rs size guard's own harness, HERE for the reason every guard above
+      # is: the guard is a shell script, and the cases that decide whether it means
+      # anything are fixture shapes no matrix step can build. Three of them are the
+      # ones a naive implementation gets wrong in the direction that reads as green
+      # — a gained COMMENT line stays green (the instrument strips comments, so the
+      # guard measures code and not typing), a line gained inside an inline
+      # `#[cfg(test)] mod tests` is RED (the anti-dodge case: a guard that cut at
+      # `#[cfg(test)]` is satisfiable by MOVING code into the test module rather
+      # than writing less of it), and a MISSING lib.rs is RED, not a "0 code lines"
+      # green. Without this step all three regressions are invisible.
+      - name: Test the lib.rs size guard
+        run: bash scripts/check-lib-size.test.sh
+
+      # The guard itself, on the real checkout. It exists because `lib.rs` has ONE
+      # LINE OF HEADROOM under the number that binds it — the baseline rule at
+      # `check-file-size.sh:886-890`, not the 800 hard gate, which fires only for a
+      # file with no ledger entry — and NOTHING LOCAL POLICES IT: `make check` runs
+      # `cargo fmt`, `cargo clippy`, `cargo test`, `pnpm build` and `pnpm test`, and
+      # zero `scripts/*`. The ratchet's own harness does pin the real tree, but it is
+      # 1,726 lines that only CI runs, so an agent editing `lib.rs` had no local
+      # signal that the budget was spent. This step is the cheap one: the budget is
+      # read from `scripts/file-size-baseline.txt` at run time, so a `--update`
+      # moves the guard and the ratchet together and they can never disagree.
+      - name: Guard lib.rs's code-line count against growth
+        run: bash scripts/check-lib-size.sh
+
       # The crash-log leak guard's own harness. It lives HERE rather than only in
       # the `lint-test-build` matrix because the guard is a shell script: its
       # fixtures (`supervisor.log` in the same dir, the nested macOS `archimedes/`
