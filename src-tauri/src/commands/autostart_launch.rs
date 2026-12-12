@@ -457,13 +457,38 @@ mod tests {
 
     // ── `hidden_launch_supported` ───────────────────────────────────────────
     //
-    // It is a `cfg!`, so its VALUE is a fact about the host, not about the code —
-    // asserting either answer would make this test OS-dependent. Only the type is
-    // pinned here, and the host's own answer is asserted by the table above being
-    // the authority instead.
+    // Its value IS a fact about the host, so it is asserted per host rather than
+    // as one number: the `cfg!` pair makes the test host-independent — it asserts
+    // the right answer wherever it runs, so it runs everywhere — and each answer
+    // comes from a `#[cfg]` attribute rather than from the predicate's own `cfg!`,
+    // so inverting that `cfg!` reddens the test instead of quietly agreeing with
+    // itself. (The type is still pinned too, which is what makes the two
+    // attributes exhaustive rather than merely checked on the two platforms named
+    // here.)
+    //
+    // ⚠ WHAT THIS DOES **NOT** COVER: the truth-table tests above feed
+    // `platform_ok` as a PARAMETER, so they constrain `should_hide_at_login`'s
+    // conjunction and say nothing about this function's return value. They cannot
+    // be cited as covering it, and before the assertion below existed nothing in
+    // this file reddened if the predicate inverted.
 
     #[test]
     fn the_platform_answer_is_a_boolean_and_nothing_else() {
         let _: bool = hidden_launch_supported();
+
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(
+            hidden_launch_supported(),
+            "macOS and Windows are the two platforms the hidden login launch is \
+             built for: a tray icon exists to come back to, so the conjunction's \
+             platform clause is TRUE here"
+        );
+        #[cfg(not(any(target_os = "macos", windows)))]
+        assert!(
+            !hidden_launch_supported(),
+            "Linux registers the login entry and SHOWS: stock GNOME / Ubuntu / \
+             i3bar / dwm own no SNI host, so a hidden launch there is \
+             unrecoverable by construction (ADR 0141)"
+        );
     }
 }
