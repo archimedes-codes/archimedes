@@ -219,9 +219,231 @@ Card #112 removed the *decision* from behind the cfg. It did not, and cannot, re
 
 ## 7. The required check, its parameters, and its rollback
 
-_Not written yet._ This section is **Task 3** of card #112 and lands after the file above it. It
-will carry the required-status-check name, the ruleset it goes on, the double-trigger fix in
-`ci.yml`, and the rollback.
+Applied to ruleset `23875921` on `archimedes-codes/archimedes` at `2026-12-12T09:31:47+02:00`, after
+the `ci.yml` work was observed green on `feature/macos-cfg-blindspot` (PR #278). This section carries
+the name, the parameters, the double-trigger fix, the two observed proofs, and the rollback.
 
-Do not read the absence as an oversight, and do not fill it in from the research report's
-recommendation: the report recommends the shape, and the implementing task owns the parameters.
+### 7.1 What is now required, and to whom it binds
+
+```
+ruleset 23875921  (name: default, target: branch, enforcement: active)
+  conditions.ref_name.include = ["~DEFAULT_BRANCH"]
+  rules = deletion, non_fast_forward, required_status_checks
+  required_status_checks.parameters:
+    strict_required_status_checks_policy = false
+    do_not_enforce_on_create             = true
+    required_status_checks[0].context    = "Lint, test, and build (macos-latest)"
+  bypass_actors = []          current_user_can_bypass = "never"
+```
+
+`bypass_actors` is empty and the live body reports `current_user_can_bypass: "never"`, so **the repo
+owner is not exempt**: every merge to `main` now needs a green `macos-latest` leg. That is the point,
+and it is the cost.
+
+The two parameters, and why each is what it is:
+
+- `do_not_enforce_on_create: true` — without it a branch with no check runs yet is refused, the
+  catch-22 GitHub's own troubleshooting page describes.
+- `strict_required_status_checks_policy: false` — a 24-minute median CI wait plus a mandatory rebase
+  on a solo repo is a tax with no measured benefit.
+
+**Correction to §6, which this section supersedes on one point.** §6's last bullet says the local
+build bar "is still not enforced by the merge process" and that "until the ruleset says otherwise the
+macOS leg can be merged past". The ruleset now says otherwise, so that clause is stale. §6 is left
+untouched rather than edited, because Task 4 owns it and Task 3 was told to append to §7 only — but
+the measurements §6 cites are unchanged and still stand; only the closing clause about enforcement is
+superseded. The rule about the merge process being unenforced is now false for `main`, and true of
+nothing else: the ruleset's `ref_name.include` is `~DEFAULT_BRANCH`, so feature branches and every
+other ref are ungated.
+
+### 7.2 The double-trigger fix in `ci.yml` — and the claim it did NOT deliver
+
+`ci.yml` had no `concurrency:` key. It now has one:
+
+```yaml
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+`on.push.branches` is untouched: the glob-not-a-branch-name lesson at `ci.yml:5-7` still holds, and a
+pinned name silently stops matching once that branch finishes.
+
+**The plan's stated purpose for this block was not achieved, and the acceptance criterion that
+demanded it is not met.** The plan asked for "exactly ONE workflow run per push while a PR is open"
+and reasoned that putting `github.event_name` in the group key "stops the `push` run and the
+`pull_request` run from cancelling each other". Measured on this branch, one push produced **TWO**
+runs:
+
+| run id | event | head SHA | outcome |
+|--------|-------|----------|---------|
+| `48948043839` | `push` | `4e1e0255` | success |
+| `48948048442` | `pull_request` | `4e1e0255` | success |
+
+The mechanism is visible in the key itself. `github.ref` is **not** the same for the two events:
+
+```
+push          github.ref = refs/heads/feature/macos-cfg-blindspot
+pull_request  github.ref = refs/pull/278/merge
+```
+
+Both halves of the group key therefore differ, so the two runs land in two **different** concurrency
+groups — and a concurrency group only ever cancels or dedups runs *inside its own group*. Two groups
+cannot see each other. Adding `github.event_name` does not merely avoid the "no run at all" failure
+the plan describes; because `github.ref` already differs per event, it makes the two-run outcome
+structural. The block is not useless — `cancel-in-progress` still cancels a superseded commit's
+`pull_request` run, which is the win the plan wanted — but it does not collapse the duplicate, and
+nobody should read it as having done so.
+
+What would actually collapse them is a filter that stops the two triggers firing for the same commit
+(e.g. scoping `on.pull_request` or `on.push`), or accepting two runs and requiring only one verdict.
+That is a decision for the owner, not a fix invented here: it changes which runs exist, and the plan
+explicitly forbade touching `on.push.branches`.
+
+**Recorded, not fixed.** The two-run behaviour is unchanged from before this task — it was the status
+quo the block was written against — so nothing regressed. But the acceptance criterion is recorded as
+NOT MET rather than reinterpreted as met.
+
+### 7.3 The name assertion, and the three ways the plan's draft of it failed
+
+GitHub resolves a required check by **job name**. A rename does not fail a build — it blocks every PR
+forever on a name that never appears, which looks like nothing at all. The `scripts` job in `ci.yml`
+now asserts the emitted job-name template is still there, statically, with no token, no `permissions:`
+grant and no `needs:`.
+
+**The plan's draft assertion was broken, and shipping it would have been worse than shipping nothing.**
+It was two whole-file `grep -Fq` patterns — a bare name prefix and a bare brace-pair suffix — claimed
+to redden "the instant the template moves". Run locally against mutations before anything was pushed,
+it did not:
+
+1. **`grep -Fq 'X' ci.yml` puts the literal `X` into ci.yml.** The name prefix and the brace pair each
+   occur in the draft's own grep command, so a rename left both patterns matching their own
+   invocation. The draft returned **GREEN on a renamed template** — no teeth in the one case it existed
+   for. This is the same silent-vacuity class as every D7 entry in #96's catalogue.
+2. **The draft's warning that the expanded name string "is NOT in the file" was true of the template
+   but false of the step reporting it.** An error message that *names* the required context string puts
+   that string in the file too, so a whole-file grep for it matches the message and stays green through
+   the very rename it exists to catch. A guard that fails open is worse than no guard. The shipped
+   messages deliberately do not spell the context string out; measure with `grep -cF` before trusting
+   any pattern that names it.
+3. **Anchoring to `^` four spaces plus `name:` is not enough on its own.** A comment explaining the
+   anchor contains the anchor text, and `grep -F` cannot tell a pattern from prose about it. The first
+   anchored version reddened on the **unmodified** file — the always-red failure the whole step exists
+   to prevent, and the one the plan itself warned about in a different form.
+
+What ships obeys one rule: **every literal is assembled from shell variables**, so no pattern occurs
+anywhere in the file outside the job-name line itself. One anchored test carries the load; a second
+read-only grep picks the message, because one test cannot say which half moved (a rename keeps the
+interpolation and loses the prose). A fourth defect was found by running it: `sfx='('"${d}..."` does
+not assign `sfx` — bash concatenates the single-quoted and double-quoted parts into ONE word — so
+`set -u` killed the step with "sfx: unbound variable".
+
+**Proven four ways**, by extracting the step's `run:` block from the parsed YAML and executing it
+against mutations (the harness is deliberately NOT committed: this repo has no Python tooling and
+`make check` runs no `scripts/`, so a harness nothing runs is the decoration this workflow keeps
+closing):
+
+| mutation | expected | observed |
+|----------|----------|----------|
+| unmodified | GREEN | GREEN (exit 0) |
+| job renamed, interpolation kept | RED, "no longer has a job named" | RED, that message |
+| name de-matrixed to a static OS | RED, "no longer interpolates" | RED, that message |
+| interpolation removed, prose kept | RED, "no longer interpolates" | RED, that message |
+
+Plus a negative control: the draft's naive whole-file grep for the expanded context string finds **0**
+occurrences in `ci.yml` as it stands, i.e. it would have been an always-red assertion.
+
+**Observed in CI, twice.** On `feature/name-assertion-teeth-proof` (run `48949653494`) and on
+`feature/required-check-block-probe` (run `48952758966`), the template was renamed and the step
+reddened with:
+
+```
+##[error]ci.yml's job name no longer interpolates the matrix OS.
+##[error]The ruleset's required context names the macOS leg's OS.
+##[error]Process completed with exit code 1.
+```
+
+Both scratch branches were deleted afterwards; `ci.yml` on this branch is byte-identical to what was
+pushed.
+
+**What the assertion does NOT catch:** a rename of the matrix *value* (`macos-latest` becoming
+something else) moves the required context string too, and this guard only pins the template. Nor does
+it catch a mutation that moves the job name off the four-space `name:` position. It is a shape guard
+over one line of one file, and is not claimed to be more.
+
+### 7.4 The required check blocks — observed, not assumed
+
+The plan listed three consequences to be stated *before* the step. Two are now measured rather than
+predicted:
+
+1. **The owner is not exempt** — `bypass_actors: []`, `current_user_can_bypass: "never"`. Confirmed
+   from the live body before and after the PUT; neither changed.
+2. **A rename blocks forever** — now observed end to end. PR #280 (throwaway, closed unmerged) carried
+   a renamed template, so the required context never appeared in its check rollup. Result:
+   `mergeable=MERGEABLE`, **`mergeStateStatus=BLOCKED`**. The merge is refused rather than waved
+   through, and the name assertion reddened in the same run. This is the hazard the assertion exists
+   for, demonstrated on the real ruleset rather than described.
+3. **A direct push to `main` may be refused — STILL OPEN, and deliberately not answered.**
+   Documentation is genuinely split: the rulesets page says required checks gate merges "into the
+   branch or tag", Terraform's provider text says a direct push needs the checks to have passed, and
+   GitHub's troubleshooting note says an up-to-date, passing PR *can* be merged locally and pushed
+   without re-running checks on the merge commit. **This is not settled by reading, and it was not
+   settled by testing either** — answering it means attempting a push to `main`, which `AGENTS.md`'s
+   standing answer (`after-tasks: review-loop`) reserves to a human and which Task 6 names as the
+   first real test of this check. Whoever merges PR #278 records the outcome here.
+
+### 7.5 Rollback
+
+`/tmp` is a tmpfs and will not survive a reboot, so the committed copy is the one that works. The
+before-body is reproduced verbatim below — it is the exact `GET` response captured immediately before
+the PUT, and a PUT replaces the whole ruleset, so this is the body to send back:
+
+```bash
+gh api -X PUT repos/archimedes-codes/archimedes/rulesets/23875921 \
+  --input /tmp/ruleset-before.json
+```
+
+`/tmp/ruleset-before.json`, captured `2026-12-12`, immediately before the PUT:
+
+```json
+{"id":23875921,"name":"default","target":"branch","source_type":"Repository","source":"archimedes-codes/archimedes","enforcement":"active","conditions":{"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH"]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}],"node_id":"RRS_lACqUmVwb3NpdG9yec5SXtCWzgFsUVE","created_at":"2026-09-23T13:19:03.206+02:00","updated_at":"2026-09-23T13:19:13.423+02:00","bypass_actors":[],"current_user_can_bypass":"never","_links":{"self":{"href":"https://api.github.com/repos/archimedes-codes/archimedes/rulesets/23875921"},"html":{"href":"https://github.com/archimedes-codes/archimedes/rules/23875921"}}}
+```
+
+To roll back without the file, send only the two mutable members (the read-only ones — `id`,
+`node_id`, `_links`, `current_user_can_bypass`, `source_type` — are not contracted for PUT and are
+omitted on purpose):
+
+```bash
+gh api -X PUT repos/archimedes-codes/archimedes/rulesets/23875921 \
+  -f name=default -f target=branch -f enforcement=active \
+  -F conditions[ref_name][include]=~DEFAULT_BRANCH \
+  -F 'rules=[{"type":"deletion"},{"type":"non_fast_forward"}]' \
+  -F 'bypass_actors=[]'
+```
+
+Verify the rollback with:
+
+```bash
+gh api repos/archimedes-codes/archimedes/rulesets/23875921 --jq '.rules[].type'
+# must print exactly: deletion / non_fast_forward — and NOT required_status_checks
+```
+
+### 7.6 What was declined, and why
+
+- **The 370-line per-OS job refactor** (three explicit jobs sharing a composite action, for truly
+  static per-OS names): **DECLINED, not escalated.** GitHub has no per-matrix-entry job `name`, so
+  static names cost a refactor of a 370-line step list; §7.3's assertion pins the same template for a
+  fraction of the risk, and needs no token.
+- **A live `gh` query in `ci.yml`:** declined on three measured grounds — `ci.yml` has no
+  `permissions:` key at all and a `gh api` call needs `actions: read` and/or `checks: read`; `gh`
+  appears in no workflow in this repo except `release.yml`, and its authenticated behaviour on an
+  `ubuntu-latest` runner with a default token is unverified here; and a live query cannot do this job
+  anyway, because after a green matrix the name is trivially present (vacuous) and after a rename the
+  matrix fails first, so a `needs:`-gated step never runs — the one case it exists for is the case it
+  is silent in.
+- **`required_status_checks` for `ubuntu-latest` or `windows-latest`:** not added. The macOS leg is the
+  one with no local substitute; the other two have the host compiler and the mingw check.
+- **`strict_required_status_checks_policy: true`:** not set (see §7.1).
+- **`release.yml`:** untouched. Its `cancel-in-progress: false` is about stranded release drafts and
+  is not a precedent for CI's argument.
+- **The teeth-proof harness:** written, run, and deliberately not committed — see §7.3.
