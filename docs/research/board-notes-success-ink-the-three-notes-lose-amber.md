@@ -466,3 +466,13 @@ three class-token deletions or three deletions plus a role/ink split on the `boo
 the five mechanical follow-throughs: narrow the `css-theme-tokens.md` bullet, refresh the census figures in
 `default.ts` / `rose-pine.ts` / `catppuccin.ts`, and add the pin in a new subject file rather than in
 `TasksBoard.test.tsx`.
+
+---
+
+**Re-measured 2026-12-12 (card #112 review round 2): the "seven `scripts/*.test.sh` harnesses" in the
+Mechanical bar above is now eight.** `ls -1 scripts/*.test.sh | wc -l` → **8**; the eighth is
+`check-lib-size.test.sh`, the harness card #112 added for `check-lib-size.sh`, and CI's `Shell scripts`
+job runs it (`grep -oE 'run: bash scripts/[a-z0-9.-]+\.test\.sh' .github/workflows/ci.yml | wc -l` → **8**,
+the same eight files). The sentence above is left as written on purpose: this is a dated research record
+and the figure was true when it was measured, so it is amended here by date rather than rewritten in
+place — the convention `docs/features/task-board-known-gaps.md`'s dated re-measurement series uses.

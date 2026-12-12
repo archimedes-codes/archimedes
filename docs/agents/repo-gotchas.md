@@ -770,21 +770,30 @@ The crate extraction hit each of these repeatedly.
 
 ## `make check` does not run the shell harnesses CI runs
 
-**`make check` runs ZERO of the seven `.test.sh` harnesses, and CI has a whole
-`Shell scripts` job whose only content is those seven.** Measured, not inferred:
+**`make check` runs ZERO of the eight `.test.sh` harnesses, and CI has a whole
+`Shell scripts` job whose only content is those eight.** Measured, not inferred:
 `sed -n '/^check:/,/^[a-z-]*:/p' Makefile | grep -c 'test.sh'` → `0`, and no other
-target names one either; `ls scripts/*.test.sh | wc -l` → `7`, which is exactly the
-set `ci.yml`'s `Shell scripts` job runs (`grep -oE 'run: bash scripts/[a-z0-9.-]+\.test\.sh'`).
+target names one either; `ls -1 scripts/*.test.sh | wc -l` → `8`, which is exactly
+the set `ci.yml`'s `Shell scripts` job runs (`grep -oE 'run: bash scripts/[a-z0-9.-]+\.test\.sh' .github/workflows/ci.yml | wc -l` → `8`).
 CI is therefore strictly stronger than the documented local merge bar, in a
 direction nothing tells you about.
 
 **This is a LOCAL-GATE trap of the same family as the `toolDetailsRegistry` one:**
 a green `make check` means "the frontend and Rust suites agree with me", not "the
-repo validates". The seven guards are the repo's own shell instruments — the size
-ratchet, the temp-dir census, the crash-log check, the version check, the command
-consumer census, the updater-manifest composer, the release-notes check — and each
-has a fixture harness precisely because no matrix step can build the shapes that
-decide whether the guard means anything.
+repo validates". The eight guards are the repo's own shell instruments — the size
+ratchet, the lib.rs size guard, the temp-dir census, the crash-log check, the version
+check, the command consumer census, the updater-manifest composer, the
+release-notes check — and each has a fixture harness precisely because no matrix
+step can build the shapes that decide whether the guard means anything.
+
+**Both counts here are derived, and they have already decayed once — re-run the two
+commands rather than carrying either figure.** This paragraph used to read `7` twice,
+which was true until card #112's own commit added `check-lib-size.test.sh` and its
+guard: the eighth harness is this branch's doing, and the grep named in the first
+paragraph would have shown it at the moment it went stale. A count of your own
+tooling that this file carries as operational instruction is a claim an agent will
+act on — it runs the guards it can enumerate — so the figure and the instrument
+that produces it belong in the same sentence.
 
 **Two ways this bit, both worth knowing before you trust a local green:**
 

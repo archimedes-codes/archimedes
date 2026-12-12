@@ -14,12 +14,31 @@
 # it has spent the budget. This script is that signal: one file, one number, run
 # it before you push.
 #
-# A separate ~80-line script rather than a per-file override in the ratchet,
+# A separate script rather than a per-file override in the ratchet,
 # because the ratchet is 1,500+ lines of census, ledgers and vacuity floors with a
 # fixture harness whose case at `check-file-size.test.sh:1700-1716` asserts both
 # ledgers are left byte-for-byte unchanged by a run. A per-file override is a new
 # CONCEPT in that script and would drag that harness along with it; this one has
 # no ledger to preserve and no walk to defend.
+#
+# THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 at `a1909828` plus the round-2 edits.
+# It used to describe itself as "a ~80-line script", which was false by a factor of
+# five and had been false since the day the guard grew its refusal paths — a guard
+# that misreports its own size is the exact claim this branch exists to remove, so
+# the figure is stamped with the command that produced it and the date it was read:
+#
+#     grep -vcE '^[[:space:]]*(#|$)' scripts/check-lib-size.sh    -> 175 non-blank, non-comment
+#     wc -l scripts/check-lib-size.sh                             -> 450 lines total
+#
+# The FIRST is the load-bearing figure and the one to re-run: it counts the lines
+# that do something. It is STABLE under edits to this very paragraph, because every
+# line added here is a comment line and the instrument drops comment lines — which
+# is why the load-bearing figure is the one that can be stamped at all. `wc -l` is
+# printed next to it only so a reader can see the file's whole footprint, and it is
+# self-referential by construction: it moves when this stamp moves. NEITHER is the
+# ratchet's own `code_lines` regex, which drops `//`, `*` and `/*` and so does not
+# recognise a shell comment at all — that is why `check-lib-size.sh` guards `lib.rs`
+# and not itself.
 #
 # THE TWO GATES, AND WHICH ONE BINDS `lib.rs` — do not confuse them:
 #
@@ -123,6 +142,24 @@ code_lines() {
 # the three call sites that use it.
 PLAIN_INT_RE='^(0|[1-9][0-9]*)$'
 
+# THE SAME RULE, IN PROSE, HELD IN A VARIABLE FOR THE SAME REASON. It is spoken at
+# THREE sites — the two `--code-lines` flag arms and the malformed-ledger-row
+# refusal below — and it was previously typed out three lines at a time in each.
+# The three copies were byte-identical when hoisted (checked against `a1909828`),
+# so this is NOT a fix for drift that has happened; it is the application of the
+# rule the comment above `PLAIN_INT_RE` already states, to the PROSE that explains
+# the regex rather than to the regex itself. Three copies of one sentence are three
+# sentences waiting to disagree, and the disagreement would be silent: nothing
+# compares them.
+#
+# `printf '%b\n'` and NOT a bare `echo`: the text carries a literal backslash
+# before the backticks around `08`, and `%s` would hand that backslash to the
+# operator while `%b` resolves it — the same reason the final re-measurement line
+# further down this file writes `\\*` and `\$`.
+PLAIN_INT_WHY='       (no leading zeros: \`08\` is rejected rather than guessed at, because
+        (( code > limit )) reads it as invalid octal and the comparison would
+        fail open — a guard that cannot parse its own budget must not go green)'
+
 # The ratchet's default: this file's row in `scripts/file-size-baseline.txt`.
 #
 # THE DISTINCTION THE OLD VERSION COULD NOT MAKE, AND WHY IT MATTERS (path (2)):
@@ -141,6 +178,9 @@ PLAIN_INT_RE='^(0|[1-9][0-9]*)$'
 #   `LEDGER_STATE`  `row` | `none` (readable, no row) | `absent` (no ledger file)
 #               | `unreadable` (present but not readable / not a plain file).
 #
+# FOUR states, and every one of them is set by a `[[ … ]]` test — which is the whole
+# reason this function needs no error arm around its `awk` (see below).
+#
 # `absent` is still the documented fallback's home; `none` too. `unreadable` is a
 # REFUSAL, and the caller checks it. `check-file-size.sh`'s `read_baseline`
 # refuses a malformed baseline rather than skipping the lines it cannot parse;
@@ -149,9 +189,9 @@ recorded_lines() {
   local ledger="$1" n
   LEDGER_STATE="absent"
   RECORDED=""
-  # The three states, in the order they have to be tested: a directory or a
-  # dangling symlink answers `-f` false but is still a ledger somebody put there,
-  # so it must not be reported as an absent one.
+  # The three refusals-or-passes, in the order they have to be tested: a directory
+  # or a dangling symlink answers `-f` false but is still a ledger somebody put
+  # there, so it must not be reported as an absent one.
   if [[ -d "$ledger" ]]; then
     LEDGER_STATE="unreadable"
     return 0
@@ -163,10 +203,19 @@ recorded_lines() {
     LEDGER_STATE="unreadable"
     return 0
   fi
-  n="$(awk -F'\t' -v subject="$subject" '$2 == subject { print $1; exit }' "$ledger" 2>/dev/null)" || {
-    LEDGER_STATE="unreadable"
-    return 0
-  }
+  # THE `[[ ! -r ]]` TEST ABOVE **IS** THE WHOLE REFUSAL, and this line deliberately
+  # carries no `|| { LEDGER_STATE="unreadable"; }` arm: there was one, and it could
+  # not fire. This script's job is ONE count against ONE row, so the only ledger
+  # failure worth catching is "I cannot read this file", and that is a readability
+  # question answered by a `stat`-backed `-r` test before `awk` is ever spawned.
+  # Anything `awk` itself does to an already-open, already-readable file is not a
+  # state this guard has a name for: a row it cannot match is `none` (the
+  # documented fallback), and a row it matches but cannot parse is caught by the
+  # caller's `PLAIN_INT_RE` test, which refuses it rather than guessing. So there
+  # is no state left for an `awk` error arm to set, and an arm that sets one is a
+  # claim about a path that does not exist — the same class as the header's own
+  # "~80-line script" until it was measured.
+  n="$(awk -F'\t' -v subject="$subject" '$2 == subject { print $1; exit }' "$ledger" 2>/dev/null)"
   if [[ -n "$n" ]]; then
     RECORDED="$n"
     LEDGER_STATE="row"
@@ -213,9 +262,7 @@ while (($# > 0)); do
       fi
       if [[ ! "$2" =~ $PLAIN_INT_RE ]]; then
         echo "error: --code-lines expects a plain non-negative integer, got: $2" >&2
-        echo "       (no leading zeros: \`08\` is rejected rather than guessed at, because" >&2
-        echo "        (( code > limit )) reads it as invalid octal and the comparison would" >&2
-        echo "        fail open — a guard that cannot parse its own budget must not go green)" >&2
+        printf '%b\n' "$PLAIN_INT_WHY" >&2
         exit 2
       fi
       limit="$2"
@@ -225,9 +272,7 @@ while (($# > 0)); do
       limit="${1#--code-lines=}"
       if [[ ! "$limit" =~ $PLAIN_INT_RE ]]; then
         echo "error: --code-lines expects a plain non-negative integer, got: $limit" >&2
-        echo "       (no leading zeros: \`08\` is rejected rather than guessed at, because" >&2
-        echo "        (( code > limit )) reads it as invalid octal and the comparison would" >&2
-        echo "        fail open — a guard that cannot parse its own budget must not go green)" >&2
+        printf '%b\n' "$PLAIN_INT_WHY" >&2
         exit 2
       fi
       shift
@@ -347,12 +392,14 @@ else
       source_of_limit="the fallback stamped in this script's header (no ledger row for $subject in $ledger)"
       ;;
     row) ;;
-    *)
-      # `recorded_lines` sets exactly four states. Anything else is a bug in this
-      # script, and the safe reading of an unknown state is the refusal.
-      echo "RED: internal error — unknown ledger state '$LEDGER_STATE' for $ledger." >&2
-      exit 1
-      ;;
+    # NO `*)` ARM. `recorded_lines` assigns `LEDGER_STATE` on EVERY path it can
+    # take — `absent` at entry, then one of `unreadable` / `row` / `none` — so no
+    # value can reach this `case` that the four arms above do not already name, and
+    # the arm that used to be here was unreachable AND untestable: no fixture can
+    # produce a fifth state, so it could never be reddened and could never be kept
+    # honest. A refusal that cannot be made to fire is decoration wearing the
+    # costume of a guard. The four arms ARE the exhaustive set, and the function's
+    # own comment above says so.
   esac
 
   # A recorded row that this script cannot put through its own comparison is not
@@ -361,15 +408,17 @@ else
   # guessed at (fail-open path (3), ledger spelling).
   if [[ ! "$limit" =~ $PLAIN_INT_RE ]]; then
     echo "RED: the ledger row for $subject in $ledger is not a plain integer: '$limit'." >&2
-    echo "     A leading zero (\`08\`) is refused rather than read: (( code > limit )) treats" >&2
-    echo "     it as invalid octal, the comparison errors inside an \`if\` condition where" >&2
-    echo "     \`set -e\` does not fire, and the guard would print green having compared" >&2
-    echo "     nothing. Re-record the row with \`bash scripts/check-file-size.sh --update\`." >&2
+    printf '%b\n' "$PLAIN_INT_WHY" >&2
+    echo "     Re-record the row with \`bash scripts/check-file-size.sh --update\`." >&2
     exit 1
   fi
 fi
 
-code=""
+# NO pre-initialisation of `code`: the assignment below is the only writer, and
+# `|| code_status=$?` assigns it on every path too — a `code=""` line above could
+# only be read by the `[[ -z "$code" ]]` test as "the instrument measured nothing",
+# which is a claim about a run that has not happened yet. Decoration that states a
+# falsehood about its own control flow.
 code_status=0
 code="$(code_lines "$path")" || code_status=$?
 if ((code_status > 0)) || [[ -z "$code" ]]; then

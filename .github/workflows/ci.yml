@@ -33,6 +33,19 @@ on:
 #      verdict nobody reads), while a `push` run to `main` or `feature/*` always
 #      completes (the safety — a cancelled push run leaves no verdict at all).
 #
+# ⚠ WHAT THIS BLOCK DID **NOT** DO — `docs/features/macos-cfg-known-gaps.md` §7.2,
+#   written by the same card that added the block, measures it: it does NOT collapse
+#   the duplicate run above. `github.ref` is `refs/heads/<branch>` for `push` and
+#   `refs/pull/278/merge` for `pull_request`, so BOTH halves of the group key differ
+#   and the two runs land in two different concurrency groups, which cannot see each
+#   other — one push at `4e1e0255` produced runs 48948043839 (`push`) and
+#   48948048442 (`pull_request`), both success. Item 1 above is also inverted: the
+#   two triggers never competed, so splitting the key stopped nothing.
+#   The block earns its place for the `cancel-in-progress` half only; collapsing the
+#   duplicate needs `on.push.branches` (or scoping `on.pull_request`), which card
+#   #113 owns — do not delete this block on the strength of the duplicate above, and
+#   do not read §7.2 as a reason to keep it either.
+#
 # ⚠ DO NOT copy release.yml's `cancel-in-progress: false` justification across
 # here. That one is about a half-populated release draft no later run recognises
 # as finished; this one is about which of two duplicate verdicts survives.
