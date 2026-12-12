@@ -1625,8 +1625,12 @@ mod tests {
         let src = std::fs::read_to_string(format!("{}/src/lib.rs", env!("CARGO_MANIFEST_DIR")))
             .expect("lib.rs readable");
 
-        // THE PRODUCTION HALF, comments stripped. Three steps, each of which is
-        // load-bearing (see the banner above and the notes inline).
+        // THE PRODUCTION HALF, comments stripped. Two steps, each of which is
+        // load-bearing (see the banner above and the notes inline). Whitespace is
+        // NOT collapsed here: `despace` strips it per comparison, on BOTH sides, so
+        // assertion 2 can survive a formatter change without assertion 4 having to
+        // depend on how the `CloseRequested` and `Exit` patterns happen to be
+        // laid out.
         let code: String = src
             .lines()
             // (a) Drop whole-line `//` comments. `lib.rs`'s prose mentions every
@@ -1642,13 +1646,7 @@ mod tests {
             //     cuts the half away from the `CloseRequested` arm.
             .split("mod tests {")
             .next()
-            .expect("lib.rs must declare an inline `mod tests {` to split the production half")
-            // (c) Collapse whitespace, because rustfmt splits the
-            //     `CloseRequested` pattern across lines (`event:` on its own),
-            //     so a pattern as-written never matches.
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+            .expect("lib.rs must declare an inline `mod tests {` to split the production half");
 
         // 1. THE ARM EXISTS, anchored on the fully qualified variant so a bare
         //    `Reopen` matching some other crate's type cannot satisfy it.
@@ -1663,18 +1661,36 @@ mod tests {
         //    MOVES, so a by-value arm here partially moves `event` and reddens
         //    that line with E0382.
         //
-        //    ⚠ Matched STRUCTURALLY, not as one literal. rustfmt reflows the
-        //    pattern to `Reopen { has_visible_windows, } = &event` — note the
-        //    TRAILING COMMA it inserts — so a literal written the way a human
+        //    ⚠ Matched STRUCTURALLY and FORMATTER-INSENSITIVELY, not as one
+        //    literal. rustfmt reflows the pattern to `Reopen { has_visible_windows, } = &event`
+        //    — note the TRAILING COMMA it inserts — so a literal written the way a human
         //    would write it reddens on correct, formatted code. (That is what
         //    happened here on the first run of this test against a formatted
-        //    tree.) The two facts that matter are therefore checked apart: the
-        //    binding is present, and it is preceded by `&`.
+        //    tree.) `despace` reduces BOTH sides to their characters in order,
+        //    dropping only whitespace and commas, so what is matched is
+        //    `RunEvent::Reopen{has_visible_windows}=&event` — a future rustfmt
+        //    change or config drift cannot redden a CORRECT arm, which matters
+        //    most here precisely because nothing on Linux CI runs this test and
+        //    would never notice. Two weaker fixes were measured and rejected:
+        //    collapsing whitespace RUNS to a single space leaves rustfmt's
+        //    inserted comma significant, and stripping whitespace while keeping
+        //    commas leaves the needle reddening the code rustfmt produces TODAY.
+        //
+        //    ⚠ WHAT THE LOOSENING BUYS AND WHAT IT COSTS. It drops whitespace and
+        //    commas and NOTHING else: every other character is still matched, in
+        //    order. So it still catches the arm being deleted, and it still
+        //    catches the arm binding `event` BY VALUE instead of `&event` — the
+        //    E0382 regression this assertion exists for — because `}=&event`
+        //    carries the `&` that `}=event` does not, and dropping whitespace and
+        //    commas cannot conjure one. What it gives up is exactness of
+        //    rendering, the one thing worth giving up.
         assert!(
-            code.contains("RunEvent::Reopen { has_visible_windows, } = &event"),
+            despace(&code).contains(despace("RunEvent::Reopen { has_visible_windows } = &event")),
             "the `Reopen` arm must bind `&event`, never `event`: a by-value bind \
              partially moves the value and breaks the `Exit` arm with E0382. \
-             (The trailing comma is rustfmt's; it is part of the formatted form.)"
+             Whitespace is stripped on BOTH sides, so rustfmt's line breaks and \
+             the comma it inserts are not part of the match; every other \
+             character is, in order."
         );
 
         // 3. IT REVEALS THROUGH THE SAME PATH THE TRAY'S LEFT CLICK USES, so the
@@ -1736,5 +1752,22 @@ mod tests {
              counts exactly two `set_toggle_label` calls in `commands/tray.rs`, \
              and a third would redden it"
         );
+    }
+    /// Reduce both sides of a comparison to their characters in order, dropping
+    /// only the two things rustfmt decides: whitespace and the commas it inserts
+    /// into a pattern. Everything else — the braces, the field name, the `&`, the
+    /// order — is still matched exactly, so it cannot hide a missing `&`, a
+    /// missing arm or a rerouted call.
+    ///
+    /// ⚠ `cfg`-gated WITH its only caller, and the gate is not decoration: the
+    /// test above is `#[cfg(target_os = "macos")]`, so on Linux CI this helper has
+    /// no caller at all and an ungated definition is `dead_code` — one warning
+    /// under a gate that requires zero. Lifting the test's cfg by hand to exercise
+    /// it must lift this one with it, or the binary does not compile.
+    #[cfg(target_os = "macos")]
+    fn despace(s: &str) -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != ',')
+            .collect()
     }
 }
