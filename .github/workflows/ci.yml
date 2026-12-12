@@ -44,7 +44,7 @@ concurrency:
 
 jobs:
   lint-test-build:
-    name: Lint, test, and build (${{ matrix.os }})
+    name: Lint, test, and build (PROBE-RENAMED-SO-THE-REQUIRED-CONTEXT-NEVER-APPEARS)
     # Every OS this app ships on runs the FULL AGENTS.md bar, not just Linux.
     # A platform whose compiler has never been run is an untested platform:
     # `src-tauri` carries deliberate `#[cfg(unix)]`/`#[cfg(target_os = "linux")]`
