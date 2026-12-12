@@ -378,7 +378,14 @@ export default function SpaceTabs() {
         // The ACTIVE tab never shows an indicator (you are looking at that
         // Space already); an inactive tab's dot takes the ✕'s place until the
         // pill is hovered or focused, when the ✕ comes back.
-        const tabIndicator = active ? null : (tabIndicators[s.path] ?? null);
+        // TWO VALUES, because the fill and the reason are different questions:
+        // one colour now covers both attention reasons, while the `title` below
+        // still has to say which one it is. See `useSpaceTabIndicators`'s
+        // `SpaceTabIndicator` for why the reason is not a third dot state.
+        const tabState = active
+          ? { indicator: null, reason: null }
+          : (tabIndicators[s.path] ?? { indicator: null, reason: null });
+        const tabIndicator = tabState.indicator;
         // ALL TABS ARE INSET PILLS — active and inactive share the pill
         // geometry (`h-8` inside the `h-10` bar, `rounded-md`). The active one
         // is the same pill lifted: a stronger fill (`bg-surface-hover` over
@@ -509,12 +516,12 @@ export default function SpaceTabs() {
               size="default"
               onClick={() => selectSpace(s.path)}
               title={
-                tabIndicator === "action"
+                tabState.reason === "waiting"
                   ? `${s.path} (waiting for you)`
-                  : tabIndicator === "working"
-                    ? `${s.path} (working)`
-                    : tabIndicator === "notification"
-                      ? `${s.path} (finished)`
+                  : tabState.reason === "finished"
+                    ? `${s.path} (finished)`
+                    : tabIndicator === "working"
+                      ? `${s.path} (working)`
                       : s.path
               }
               // `self-stretch` + `flex items-center`: the label owns the
