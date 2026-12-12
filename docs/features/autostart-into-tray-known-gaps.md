@@ -6,7 +6,7 @@ verified-by: >-
   copied from the plan. Every platform claim below was read out of the vendored sources in
   `~/.cargo/registry/src/` at the exact versions this app resolves — `auto-launch` 0.6.1 reached
   through `tauri-plugin-autostart` 2.7.0, and `tauri-plugin-single-instance` 2.5.5 and
-  `tauri-plugin-updater` 2.14.0 read directly. The Linux/AppImage half of item 9 was RE-RUN, not
+  `tauri-plugin-updater` 2.14.0 read directly. The Linux/AppImage half of item 10 was RE-RUN, not
   assumed (see that item). Nothing here is evidence about macOS, Windows or a compositor's
   behaviour: this repository has no macOS host, no wine and no tray daemon, so those halves are
   type-checked and source-read and nothing more.
@@ -16,8 +16,10 @@ verified-by: >-
 
 Card #106 shipped `tauri-plugin-autostart` 2.7.0 and `tauri-plugin-single-instance` 2.5.5 behind one
 default-OFF `Settings::start_at_login` switch, with a macOS/Windows-only hidden login launch. The
-nine items below are what that design does **not** fix. Each one is a decision to leave something,
-with the reason. None is an oversight.
+ten items below are what that design does **not** fix. Each one is a decision to leave something,
+with the reason. None is an oversight. Item 8's numbering is a later insertion beside item 7 rather
+than a renumbering of what used to be 8 and 9, so a citation to either of those two keeps its old
+number.
 
 Citation discipline throughout: no `file:line` references to this repository's own files. Anchor on
 file + symbol + test name, then an ADR, then a PR.
@@ -141,7 +143,40 @@ because a command registered in `generate_handler!` with no literal `invoke("…
 reddens `scripts/check-commands.sh` by name (its teeth call an IPC surface nobody calls "dead weight
 that rots"), and because it would split one decision across two processes.
 
-## 8. Single-instance is a global behaviour change
+## 8. The startup reconcile is not gated, so it can remove a login entry nobody in-app added
+
+Item 7 describes the reconcile as comparing the stored setting against `manager.is_enabled()` and
+calling `apply()` on a mismatch. It does not say what that comparison reaches, and the difference is
+the gap: in `apply_login_launch` the reconcile is gated on **neither** the marker, nor the setting
+being on, nor the platform, nor the tray. It runs on EVERY launch, for every user, and it reconciles
+the OS toward the STORED value in both directions.
+
+So a user whose stored `start_at_login` is `false` but whose OS login entry EXISTS has that entry
+REMOVED at the next launch — including a user who added Archimedes to their login items by hand and
+never touched the switch. There is **no in-app undo** (the switch was never on, so there is nothing
+to turn on and off again; restoring the entry means re-adding it in the OS's own login-items UI, or
+flipping the switch and flipping it back), and **no uninstall path cleans it** — nothing this app
+writes on that launch says "removed", so the next launch re-reads the same two answers and repeats
+the removal rather than leaving a record behind.
+
+**WHY the behaviour is kept rather than narrowed.** Never removing is the worse failure: it is the
+"leftover login item" one this whole design exists to avoid — an entry the app cannot explain and
+the user cannot turn off from inside the app, which is item 3's stuck-switch shape from the other
+side. And gating the removal on a stored marker is the consumed-marker design the plan explicitly
+rejected: the marker is a build-time argv contract with the OS login entry (see the closing section
+below), not a ledger of what the app has written, so a marker-gated removal would trade one stale
+state for another. Reconciling toward the stored setting is the direction that degrades to "the OS
+matches what the user last chose", and that is the call recorded here.
+
+What item 5's recovery argument did NOT cover, stated plainly so the reasoning does not read as
+wider than it is: item 5 justifies tolerating a hidden launch when the setting is OFF by leaning on
+three recovery doors, one of which is "a second launch reveals". Item 9 made that door UNCONDITIONAL
+for every user — `should_reveal_on_second_launch` answers `true` for any argv — so the reveal no
+longer distinguishes a hidden-login-launch user from anyone else and cannot be cited as the
+justification item 5 leaned on. Item 5's other two doors (the tray, `RunEvent::Reopen`) are
+unaffected and still carry that argument.
+
+## 9. Single-instance is a global behaviour change
 
 A second launch now reveals the running instance and exits, **for every user, whether or not
 autostart is on**. The lock is not gated on the setting — the product instruction was *"there is only
@@ -155,7 +190,7 @@ process's argv is deliberately not inspected — it describes a process that nev
 `Builder::run`, so it carries no information about this one — and `should_reveal_on_second_launch`
 returns `true` for any argv, which is a tested claim rather than a comment.
 
-## 9. The Windows update-relaunch lock gap — recorded, not fixable here
+## 10. The Windows update-relaunch lock gap — recorded, not fixable here
 
 `tauri-plugin-single-instance` stores its lock in the app's **resource table**
 (`manage_instance_lock` → `manager.resources_table().add(lock)`), and the lock is released by
