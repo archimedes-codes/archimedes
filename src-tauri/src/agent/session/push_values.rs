@@ -38,7 +38,9 @@ use crate::agent::host_tools::host_tool_specs;
 use crate::config::Settings;
 
 use super::chat_session::{build_chat_system_prompt_for, effective_chat_session_tools_for};
+use super::mail_session::{build_mail_system_prompt, effective_mail_tools};
 use super::scratchpad::build_chat_scratchpad_system_prompt;
+use super::task_assistant::{build_task_assistant_system_prompt, effective_task_assistant_tools};
 
 /// What one live session is pushed: the tool allowlist and the rendered prompt.
 ///
@@ -56,10 +58,18 @@ pub(super) struct PushValues {
 
 /// Every live session's push values, reading the cwds from the manager's rows.
 ///
-/// `chat_ids` is the Chat + Chat-Scratchpad set the caller already collected; it
-/// decides the tenant branch. A session with no `row.live.cwd` gets no entry —
-/// see [`values_via`].
-pub(super) fn push_values_for(
+/// THE TENANT MAP IS THE POINT (Greptile #281, the two P1s): `chat_ids` alone
+/// decides Chat vs coding, and the OTHER three narrowed tenants — Mail, Task
+/// Assistant, Space Scratchpad — are NOT in `chat_ids`, so a derivation that
+/// treated "not Chat" as "main" handed a Mail or Task Assistant session the
+/// coding toolset and prompt. `tenant_of` classifies from the markers the
+/// session's own start path wrote; `read_tenant_ids` collects them in one
+/// blocking pass. `async` like `live_chat_session_ids` because the marker reads
+/// are blocking SQLite and the caller is already on a tokio worker — a
+/// `block_on` inside a runtime panics ("cannot start a runtime from within a
+/// runtime"). A session with no `row.live.cwd` gets no entry — see
+/// [`values_via`].
+pub(super) async fn push_values_for(
     manager: &super::SessionManager,
     settings: &Settings,
     chat_ids: &HashSet<String>,
@@ -72,7 +82,108 @@ pub(super) fn push_values_for(
             .filter_map(|(id, row)| row.live.as_ref().map(|l| (id.clone(), l.cwd.clone())))
             .collect()
     };
-    values_via(settings, chat_ids, &cwds, ids)
+    let (task, scratch, mail_ids) = read_tenant_ids(manager).await;
+    let live: HashSet<String> = ids.iter().cloned().collect();
+    let tenant_ids = TenantIds {
+        chat_scratchpad: scratch
+            .intersection(&live)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect(),
+        space_scratchpad: scratch
+            .difference(&live)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect(),
+        task_assistant: task.intersection(&live).cloned().collect(),
+        mail: mail_ids
+            .map(|m| {
+                m.intersection(&live)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    values_via(settings, chat_ids, &tenant_ids, &cwds, ids)
+}
+
+/// The three marker reads, in ONE blocking pass. A failed read degrades to an
+/// EMPTY set rather than aborting the whole push: the consequence is that the
+/// affected sessions are pushed the coding values (the `chat_ids`-only
+/// behaviour this module shipped with), and the push is best-effort by
+/// `save_settings`' own contract. The marker reads are the same cheap indexed
+/// selects `live_chat_session_ids` already does per save.
+async fn read_tenant_ids(
+    manager: &super::SessionManager,
+) -> (HashSet<String>, HashSet<String>, Option<HashSet<String>>) {
+    let (db, mail) = (manager.driver.db.clone(), manager.mail_service().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let task = db
+            .as_ref()
+            .and_then(|db| db.task_assistant_session_ids().ok())
+            .unwrap_or_default();
+        let scratch = db
+            .as_ref()
+            .and_then(|db| db.scratchpad_session_ids().ok())
+            .unwrap_or_default();
+        let mail_ids = mail
+            .as_ref()
+            .and_then(|mail| mail.mail_sidecar_session_ids().ok());
+        (task, scratch, mail_ids)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        eprintln!(
+            "push_values: the tenant marker snapshot task died ({e}); \
+             Mail / Task Assistant / Space Scratchpad sessions degrade to the \
+             coding push values for this push"
+        );
+        (HashSet::new(), HashSet::new(), None)
+    })
+}
+
+/// Which narrowed tenant a live id belongs to. `chat_ids` is checked FIRST
+/// because the Chat Scratchpad carries BOTH markers: it is in `chat_ids` (the
+/// union `live_chat_session_ids` collects) AND in `scratchpad_sessions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tenant {
+    Chat,
+    ChatScratchpad,
+    SpaceScratchpad,
+    TaskAssistant,
+    Mail,
+    Main,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TenantIds {
+    chat_scratchpad: HashSet<String>,
+    space_scratchpad: HashSet<String>,
+    task_assistant: HashSet<String>,
+    mail: HashSet<String>,
+}
+
+fn tenant_of(id: &str, chat_ids: &HashSet<String>, tenant_ids: &TenantIds) -> Tenant {
+    if tenant_ids.chat_scratchpad.contains(id) {
+        return Tenant::ChatScratchpad;
+    }
+    if chat_ids.contains(id) {
+        return Tenant::Chat;
+    }
+    if tenant_ids.space_scratchpad.contains(id) {
+        return Tenant::SpaceScratchpad;
+    }
+    if tenant_ids.task_assistant.contains(id) {
+        return Tenant::TaskAssistant;
+    }
+    if tenant_ids.mail.contains(id) {
+        return Tenant::Mail;
+    }
+    Tenant::Main
 }
 
 /// The pure core: the same derivation, with the cwd map supplied.
@@ -83,6 +194,7 @@ pub(super) fn push_values_for(
 fn values_via(
     settings: &Settings,
     chat_ids: &HashSet<String>,
+    tenant_ids: &TenantIds,
     cwds: &HashMap<String, PathBuf>,
     ids: &[String],
 ) -> HashMap<String, PushValues> {
@@ -91,39 +203,161 @@ fn values_via(
     // touches no per-session state.
     let tenant_tools = effective_chat_session_tools_for(&settings.enabled_tools, &settings.chat);
     let tenant_prompt = build_chat_system_prompt_for(&settings.chat);
+    let chat_scratchpad_prompt = build_chat_scratchpad_system_prompt(&settings.chat);
     // Memo for the MAIN-session prompt: the same cwd renders the same prompt for
     // every session under it, and `discover_skills` walks the filesystem.
     let mut main_cache: HashMap<(PathBuf, String), String> = HashMap::new();
+    // THE COST RULE, applied to the allowlist: an empty global list means "no
+    // opinion" and expands to ALL tools (`None`), which is the same push for
+    // every session at once — an unrelated Settings save must not re-walk the
+    // filesystem once per live session to serve it. `Path::new("")` is the
+    // sentinel cwd: it renders the `<tools>` and `<rules>` sections (which do
+    // not depend on the cwd) and discovers no skills, so the result is
+    // byte-identical for every session that shares it.
+    let all_tools_prompt = settings
+        .enabled_tools
+        .is_empty()
+        .then(|| render_main_prompt(Path::new(""), None));
 
     let mut out = HashMap::with_capacity(ids.len());
     for id in ids {
-        if chat_ids.contains(id) {
-            out.insert(
-                id.clone(),
-                PushValues {
-                    enabled_tools: Some(tenant_tools.clone()),
-                    system_prompt: tenant_prompt.clone(),
-                },
-            );
-            continue;
+        match tenant_of(id, chat_ids, tenant_ids) {
+            Tenant::Chat | Tenant::ChatScratchpad => {
+                let system_prompt = match tenant_of(id, chat_ids, tenant_ids) {
+                    Tenant::ChatScratchpad => chat_scratchpad_prompt.clone(),
+                    _ => tenant_prompt.clone(),
+                };
+                out.insert(
+                    id.clone(),
+                    PushValues {
+                        enabled_tools: Some(tenant_tools.clone()),
+                        system_prompt,
+                    },
+                );
+            }
+            // THE SAME NARROWING THE START PATH APPLIES (Greptile #281 P1): the
+            // allowlist is the tenant's const list intersected with the global
+            // gate (ADR 0127), never the global list verbatim — otherwise one
+            // Settings save hands a Mail or Task Assistant session `bash` /
+            // `write` / `edit`. Their prompts are start-time constants (the Mail
+            // one carries the account and focused thread, the Task Assistant one
+            // the Space path and board snapshot), so the push REPLACES it with
+            // that constant rather than the coding prompt.
+            Tenant::TaskAssistant => {
+                out.insert(
+                    id.clone(),
+                    PushValues {
+                        enabled_tools: Some(effective_task_assistant_tools(
+                            &settings.enabled_tools,
+                        )),
+                        system_prompt: build_task_assistant_system_prompt(
+                            cwds.get(id)
+                                .map(|p| p.display().to_string())
+                                .as_deref()
+                                .unwrap_or(""),
+                            None,
+                        ),
+                    },
+                );
+            }
+            Tenant::Mail => {
+                out.insert(
+                    id.clone(),
+                    PushValues {
+                        enabled_tools: Some(effective_mail_tools(&settings.enabled_tools)),
+                        system_prompt: build_mail_system_prompt(None, None),
+                    },
+                );
+            }
+            // A Space Scratchpad keeps the Scratchpad guidance section appended
+            // to the main prompt (Greptile #281 P2) — the same composition
+            // `build_scratchpad_system_prompt` performs on re-attach — and its
+            // allowlist follows the same gate as a main session.
+            Tenant::SpaceScratchpad => {
+                let Some(cwd) = cwds.get(id) else {
+                    continue;
+                };
+                let enabled_tools = settings.enabled_tools_gate().map(|g| g.to_vec());
+                let key = (
+                    cwd.clone(),
+                    enabled_tools
+                        .clone()
+                        .map(|t| t.join("\u{1}"))
+                        .unwrap_or_else(|| "\u{0}all".to_string()),
+                );
+                let system_prompt = if let Some(hit) = main_cache.get(&key) {
+                    hit.clone()
+                } else {
+                    let rendered = render_main_prompt(cwd, enabled_tools.as_deref())
+                        + &scratchpad_section(cwd);
+                    main_cache.insert(key, rendered.clone());
+                    rendered
+                };
+                out.insert(
+                    id.clone(),
+                    PushValues {
+                        enabled_tools,
+                        system_prompt,
+                    },
+                );
+            }
+            Tenant::Main => {
+                // A MAIN coding session. The gate is the SAME rule as the start
+                // path: an empty checkbox list means "no opinion" (`None` = all
+                // tools), never an empty allowlist — see
+                // `Settings::enabled_tools_gate`.
+                let enabled_tools = settings.enabled_tools_gate().map(|g| g.to_vec());
+                let Some(cwd) = cwds.get(id) else {
+                    continue;
+                };
+                // THE EMPTY-SETTINGS CASE IS EXPLICIT, NOT `None` (Greptile
+                // #281 P1): `None` on the wire means "leave the running
+                // allowlist alone", so a session previously restricted to
+                // `read` would stay restricted while its replacement prompt
+                // described ALL tools. The all-tools render is memoised above,
+                // so every main session with empty settings shares ONE prompt.
+                let system_prompt = match &all_tools_prompt {
+                    Some(rendered) => rendered.clone(),
+                    None => main_prompt(cwd, enabled_tools.as_deref(), &mut main_cache),
+                };
+                out.insert(
+                    id.clone(),
+                    PushValues {
+                        enabled_tools,
+                        system_prompt,
+                    },
+                );
+            }
         }
-        // A MAIN coding session. The gate is the SAME rule as the start path: an
-        // empty checkbox list means "no opinion" (`None` = all tools), never an
-        // empty allowlist — see `Settings::enabled_tools_gate`.
-        let enabled_tools = settings.enabled_tools_gate().map(|g| g.to_vec());
-        let Some(cwd) = cwds.get(id) else {
-            continue;
-        };
-        let system_prompt = main_prompt(cwd, enabled_tools.as_deref(), &mut main_cache);
-        out.insert(
-            id.clone(),
-            PushValues {
-                enabled_tools,
-                system_prompt,
-            },
-        );
     }
     out
+}
+
+/// The `<scratchpad>` guidance section a Space Scratchpad's prompt carries —
+/// built by the SAME function `scratchpad.rs` uses on re-attach, so the push
+/// cannot drift from it. `format!` over ONE argument is safe even though the
+/// template carries literal braces: the argument is interpolated, the template
+/// has no other `{}`.
+fn scratchpad_section(space: &Path) -> String {
+    format!(
+        "\n\n<scratchpad>\n\
+         You are in a Scratchpad — a persistent session inside this Space.\n\
+         \n\
+         Important context:\n\
+         - This conversation IS stored and survives an app restart. It is NOT listed \
+         in the session history, so it is only reachable from this Space's Scratchpad.\n\
+         - You have full access to this Space's tools to explore, answer questions, run checks, \
+         brainstorm, and prototype freely.\n\
+         - If the user asks for substantial file writes, code edits, or multi-step implementation \
+         work, briefly ask whether they would like to promote this Scratchpad into a durable, \
+         listed, findable, titled Session (using the \"Save Session\" button) or create a Task \
+         card instead, unless they explicitly want to keep working right here in the \
+         Scratchpad.\n\
+         \n\
+         Active Space path: {space}\n\
+         </scratchpad>",
+        space = space.display()
+    )
 }
 
 /// Render a MAIN session's prompt for `cwd`, memoised on (cwd, tool fingerprint).
@@ -171,13 +405,11 @@ fn render_main_prompt(cwd: &Path, enabled_tools: Option<&[String]>) -> String {
     })
 }
 
-/// The Chat-Scratchpad prompt. Exposed so a caller can pick the scratchpad
-/// renderer rather than the tenant one; `push_values_for` treats every member of
-/// `chat_ids` as a tenant, and the scratchpad distinction is the caller's.
-#[allow(dead_code)]
-pub(super) fn scratchpad_prompt(settings: &Settings) -> String {
-    build_chat_scratchpad_system_prompt(&settings.chat)
-}
+// (The old dead `scratchpad_prompt` wrapper is GONE: the Chat-Scratchpad
+// branch in `values_via` derives its prompt through
+// `build_chat_scratchpad_system_prompt` directly, which is what Greptile
+// #281 P2 asked for — a wrapper nothing called would not compile under
+// `-D warnings` anyway.)
 
 #[cfg(test)]
 mod tests {
@@ -193,6 +425,10 @@ mod tests {
             .collect()
     }
 
+    fn no_tenants() -> TenantIds {
+        TenantIds::default()
+    }
+
     /// The tenant allowlist comes from the Chat capabilities, not from a stored
     /// per-row snapshot — which is the whole point of pushing.
     #[test]
@@ -205,6 +441,7 @@ mod tests {
         let values = values_via(
             &settings,
             &chat_ids,
+            &no_tenants(),
             &cwds_for(&["chat-1"]),
             &ids(&["chat-1"]),
         );
@@ -229,6 +466,7 @@ mod tests {
         let values = values_via(
             &settings,
             &HashSet::new(),
+            &no_tenants(),
             &cwds_for(&["main-1"]),
             &ids(&["main-1"]),
         );
@@ -249,6 +487,7 @@ mod tests {
         let values = values_via(
             &settings,
             &HashSet::new(),
+            &no_tenants(),
             &cwds_for(&["main-1"]),
             &ids(&["main-1"]),
         );
@@ -269,6 +508,7 @@ mod tests {
         let values = values_via(
             &settings,
             &HashSet::new(),
+            &no_tenants(),
             &HashMap::new(),
             &ids(&["ghost"]),
         );
@@ -302,5 +542,144 @@ mod tests {
         );
         assert_ne!(other, first, "a changed toolset re-renders");
         assert_eq!(cache.len(), 2, "and lands beside the first, not over it");
+    }
+
+    /// THE GREPTILE #281 P1 (isolated sessions gain coding tools): a Mail or
+    /// Task Assistant session is NOT a main session just because it is not in
+    /// `chat_ids`. Its allowlist is the tenant const list intersected with the
+    /// global gate (ADR 0127), and a global list carrying `bash` / `write` /
+    /// `edit` must NOT reach it; its prompt is the tenant's own, not the coding
+    /// one.
+    #[test]
+    fn a_mail_session_keeps_its_narrowed_allowlist_and_prompt_on_push() {
+        let settings = Settings {
+            enabled_tools: vec![
+                "search_mail".to_string(),
+                "bash".to_string(),
+                "write".to_string(),
+                "read".to_string(),
+            ],
+            ..Default::default()
+        };
+        let mut tenant_ids = TenantIds::default();
+        tenant_ids.mail.insert("mail-1".to_string());
+
+        let values = values_via(
+            &settings,
+            &HashSet::new(),
+            &tenant_ids,
+            &cwds_for(&["mail-1"]),
+            &ids(&["mail-1"]),
+        );
+        let pushed = values.get("mail-1").expect("a value for the mail session");
+        let tools = pushed.enabled_tools.as_deref().expect("a mail allowlist");
+        assert_eq!(
+            tools,
+            &["search_mail".to_string()],
+            "the tenant intersection, `bash` / `write` / `read` gone"
+        );
+        assert!(
+            pushed.system_prompt.contains("Mail Assistant"),
+            "the push keeps the Mail prompt, not the coding one: {}",
+            &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
+        );
+    }
+
+    /// The same P1 for the Task Assistant tenant.
+    #[test]
+    fn a_task_assistant_session_keeps_its_narrowed_allowlist_and_prompt_on_push() {
+        let settings = Settings {
+            enabled_tools: vec![
+                "create_task".to_string(),
+                "bash".to_string(),
+                "edit".to_string(),
+            ],
+            ..Default::default()
+        };
+        let mut tenant_ids = TenantIds::default();
+        tenant_ids.task_assistant.insert("ta-1".to_string());
+
+        let values = values_via(
+            &settings,
+            &HashSet::new(),
+            &tenant_ids,
+            &cwds_for(&["ta-1"]),
+            &ids(&["ta-1"]),
+        );
+        let pushed = values.get("ta-1").expect("a value for the sidecar");
+        assert_eq!(
+            pushed.enabled_tools.as_deref(),
+            Some(&["create_task".to_string()][..]),
+            "the tenant intersection, `bash` / `edit` gone"
+        );
+        assert!(
+            pushed.system_prompt.contains("Task Assistant"),
+            "the push keeps the Task Assistant prompt, not the coding one"
+        );
+    }
+
+    /// THE GREPTILE #281 P2 (scratchpads lose their instructions): a Space
+    /// Scratchpad's pushed prompt carries the `<scratchpad>` guidance section,
+    /// composed exactly the way `build_scratchpad_system_prompt` composes it —
+    /// the same main render plus the same section text.
+    #[test]
+    fn a_space_scratchpad_keeps_its_scratchpad_section_on_push() {
+        let settings = Settings::default();
+        let mut tenant_ids = TenantIds::default();
+        let space = std::env::temp_dir();
+        tenant_ids.space_scratchpad.insert("sp-1".to_string());
+
+        let values = values_via(
+            &settings,
+            &HashSet::new(),
+            &tenant_ids,
+            &cwds_for(&["sp-1"]),
+            &ids(&["sp-1"]),
+        );
+        let pushed = values.get("sp-1").expect("a value for the scratchpad");
+        assert!(
+            pushed.system_prompt.contains("<scratchpad>"),
+            "the guidance section survives a Settings save"
+        );
+        assert!(
+            pushed.system_prompt.contains("Save Session"),
+            "with its promote guidance: {}",
+            &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
+        );
+        // The composition parity: main render + section, byte-for-byte.
+        let expected = super::render_main_prompt(&space, None) + &scratchpad_section(&space);
+        assert_eq!(pushed.system_prompt, expected);
+    }
+
+    /// A Chat Scratchpad (BOTH markers: in `chat_ids` AND in
+    /// `scratchpad_sessions`) keeps the Chat-Scratchpad prompt — the plain
+    /// tenant prompt would drop the persistence guidance (Greptile #281 P2).
+    #[test]
+    fn a_chat_scratchpad_keeps_its_scratchpad_prompt_on_push() {
+        let settings = Settings::default();
+        let mut chat_ids = HashSet::new();
+        chat_ids.insert("cs-1".to_string());
+        let mut tenant_ids = TenantIds::default();
+        tenant_ids.chat_scratchpad.insert("cs-1".to_string());
+
+        let values = values_via(
+            &settings,
+            &chat_ids,
+            &tenant_ids,
+            &cwds_for(&["cs-1"]),
+            &ids(&["cs-1"]),
+        );
+        let pushed = values.get("cs-1").expect("a value for the chat scratchpad");
+        assert!(
+            pushed.system_prompt.contains("Chat Scratchpad"),
+            "the scratchpad kind is preserved when selecting the renderer"
+        );
+        assert!(
+            pushed
+                .enabled_tools
+                .as_deref()
+                .is_some_and(|t| t.contains(&"ask".to_string())),
+            "and the tenant allowlist, unchanged"
+        );
     }
 }

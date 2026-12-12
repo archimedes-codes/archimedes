@@ -536,6 +536,37 @@ impl SessionManager {
             settings.file_policy.clone()
         }
     }
+
+    /// [`Self::file_policy_for_push`], but the Chat branch derives the policy
+    /// from the allowlist the frame is ABOUT TO SEND rather than the row's
+    /// start-time snapshot (Greptile #281 P1). The start-time list and the
+    /// pushed list disagree exactly when a Chat capability was toggled since
+    /// the session started, and reading the stale one while sending the new
+    /// one substitutes `Allow` for a capability the frame is about to enable —
+    /// the relaxed policy rides in the SAME frame as the tool. `None` (no
+    /// allowlist pushed) falls back to the start-time derivation, which is
+    /// what that frame carries.
+    pub(super) fn file_policy_for_push_tools(
+        &self,
+        session_id: &str,
+        chat_ids: &HashSet<String>,
+        settings: &Settings,
+        pushed_tools: Option<&[String]>,
+    ) -> FilePolicy {
+        if chat_ids.contains(session_id) {
+            let enabled_tools = match pushed_tools {
+                Some(tools) => Some(tools.to_vec()),
+                None => self
+                    .with_session(session_id, |s| s.enabled_tools.clone())
+                    .flatten(),
+            };
+            settings
+                .chat
+                .effective_file_policy_for_tools(enabled_tools.as_deref())
+        } else {
+            settings.file_policy.clone()
+        }
+    }
 }
 
 #[cfg(test)]

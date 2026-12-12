@@ -10,7 +10,7 @@
 1301	src-tauri/src/config.rs
 1203	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
-1133	src-tauri/src/agent/session/router.rs
+1141	src-tauri/src/agent/session/router.rs
 1086	src-tauri/src/agent/errors.rs
 909	src-tauri/src/commands/tray.rs
 866	src-tauri/src/agent/provider_auth/refresh.rs
@@ -21,6 +21,6 @@
 743	src-tauri/src/mail/sync.rs
 737	src/components/settings/EmailSection.tsx
 735	src-tauri/src/commands/tasks.rs
-724	src-tauri/src/agent/session/chat_session.rs
+745	src-tauri/src/agent/session/chat_session.rs
 711	src/App.tsx
 704	src/store/mail.ts

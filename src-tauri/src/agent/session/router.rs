@@ -817,7 +817,8 @@ impl SessionManager {
         // loop-invariant and the main-session prompt is memoised per cwd, so
         // an unrelated Settings save does not re-walk the filesystem per
         // session — see the module's cost rule.
-        let push_values = super::push_values::push_values_for(self, settings, &chat_ids, &ids);
+        let push_values =
+            super::push_values::push_values_for(self, settings, &chat_ids, &ids).await;
         let (web, overrides) = (&settings.web, &settings.agent_overrides);
         let mut delivered = 0;
         for id in ids {
@@ -825,11 +826,26 @@ impl SessionManager {
                 // A row with no live Worker (already reaped) — skip.
                 continue;
             };
-            let policy = self.file_policy_for_push(&id, &chat_ids, settings);
             // (ADR 0142) The allowlist + prompt for THIS session. A session
             // with no recorded cwd has no values; it gets the policy and no
-            // prompt rather than an empty one.
+            // prompt rather than an empty one. The POLICY is derived from the
+            // allowlist being PUSHED, not from the row's start-time snapshot
+            // (Greptile #281 P1): `effective_file_policy_for_tools` substitutes
+            // `Allow` for a capability the list lacks so a disabled verb cannot
+            // hang on a prompt — reading the stale start-time list while sending
+            // a new one would relax the policy for a tool the frame is about to
+            // enable. A session with NO values pushed (`None` — no cwd) keeps
+            // the start-time derivation, which is what its frame carries.
             let values = push_values.get(&id);
+            let policy = match values {
+                Some(v) => self.file_policy_for_push_tools(
+                    &id,
+                    &chat_ids,
+                    settings,
+                    v.enabled_tools.as_deref(),
+                ),
+                None => self.file_policy_for_push(&id, &chat_ids, settings),
+            };
             if handle
                 .send_config_update(
                     Some(policy.clone()),
