@@ -1753,6 +1753,7 @@ mod tests {
              and a third would redden it"
         );
     }
+
     /// Reduce both sides of a comparison to their characters in order, dropping
     /// only the two things rustfmt decides: whitespace and the commas it inserts
     /// into a pattern. Everything else — the braces, the field name, the `&`, the
