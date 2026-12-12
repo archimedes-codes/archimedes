@@ -15,7 +15,7 @@
 909	src-tauri/src/commands/tray.rs
 866	src-tauri/src/agent/provider_auth/refresh.rs
 797	src-tauri/src/commands/skill_remotes.rs
-792	src-tauri/src/lib.rs
+794	src-tauri/src/lib.rs
 771	src/components/chat/MessageList.tsx
 750	src-tauri/src/mail/service.rs
 743	src-tauri/src/mail/sync.rs

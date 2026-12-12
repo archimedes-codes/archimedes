@@ -1045,6 +1045,7 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {
         has_visible_windows,
+        ..
     } = &event
     {
         if !*has_visible_windows {
@@ -1060,7 +1061,14 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
             // NOT `grab_webview_key_focus`: tauri's macOS `Webview::focus()` runs
             // `self.webview.window().unwrap()` before `makeFirstResponder`, so a webview ever
             // detached from its window makes that a PANIC inside the event-loop callback.
-            let _ = crate::commands::window_state::raise_attention_window(handle.clone());
+            //
+            // THE `_inner` FORM, NOT THE COMMAND: this callback is generic in `R:
+            // tauri::Runtime`, so it holds an `AppHandle<R>` and cannot pass one to
+            // the CONCRETE `AppHandle<Wry>` the `#[tauri::command]` wrapper takes.
+            // `_inner` is generic for exactly this; the command stays concrete
+            // because a `#[tauri::command]` CANNOT be generic, and the split leaves
+            // the IPC surface unchanged.
+            let _ = crate::commands::window_state::raise_attention_window_inner(handle);
         }
     }
     if let tauri::RunEvent::Exit = event {
@@ -1580,38 +1588,28 @@ mod tests {
     //
     // ADR 0141's Known gaps recorded this arm as unhandled and left the tray as
     // the ONLY way back on macOS once the window was hidden. The gap is closed,
-    // and a source pin is the only shape a check of it can take, for two
-    // reasons this file already carries: `tauri::RunEvent::Reopen` is
-    // `#[cfg(target_os = "macos")]` at tauri 2.12.2, so the variant does not
-    // exist in a Linux or Windows test binary and cannot be constructed here at
-    // all; and a real `App` cannot be built in this binary (a second
-    // `generate_context!()` duplicates `embed_plist`'s `_EMBED_INFO_PLIST`, a
-    // link error on macOS). So the assertions below are TEXTUAL, the same trade
-    // `window_state_plugin_is_registered_with_the_render_webview_filter` above
-    // makes. Nothing here is evidence about macOS Dock behaviour, which no check
-    // in this repository can reach.
+    // and a source pin is the only shape a check of it can take: the variant is
+    // macOS-only at tauri 2.12.2 so it cannot be constructed in a Linux or
+    // Windows test binary, and a real `App` cannot be built here at all (a
+    // second `generate_context!()` duplicates `embed_plist`'s
+    // `_EMBED_INFO_PLIST`, a link error on macOS). So the assertions are TEXTUAL,
+    // the trade `window_state_plugin_is_registered_with_the_render_webview_filter`
+    // above makes — and nothing here is evidence about macOS Dock behaviour.
     //
-    // ⚠ EVERY needle below is matched against `code`, the PRODUCTION HALF with
-    //   comments stripped — never against `src` whole. A whole-file match would
-    //   let this test satisfy its own assertions: the needles are written as
-    //   string literals INSIDE this function, so `src.contains(needle)` is true
-    //   by the time the assert runs, whether or not the arm exists. That is the
-    //   self-referential pin ADR 0141 records the `restore_to_tray` helper
-    //   having ("`contains(\"restore_window(\")` matched the assert's own
-    //   literal, leaving a test green while asserting nothing"), and it is what
-    //   a mutation run of this very test caught: deleting the arm kept every
-    //   assertion green. `code` cannot contain this test's own text — it stops
-    //   at the `mod tests {` declaration and drops every `//` line.
+    // ⚠ EVERY needle is matched against `code`, the PRODUCTION HALF with comments
+    //   stripped — never `src` whole: the needles are string literals INSIDE this
+    //   function, so a whole-file match is true by the time the assert runs.
+    //   That self-referential pin is what ADR 0141 records `restore_to_tray`
+    //   having, and a mutation run of THIS test caught it — deleting the arm
+    //   kept every assertion green. `code` stops at the `mod tests {`
+    //   declaration and drops every `//` line, so it cannot hold this text.
     //
-    // ⚠ The test is `#[cfg(target_os = "macos")]` because the ARM is: a pin that
-    //   compiled everywhere would pass on platforms where the thing it pins does
-    //   not exist. Consequence, stated rather than hidden: on this repo's Linux
-    //   CI the test does not run, so the arm is UNPINNED there and `cargo test`
-    //   on Linux neither runs nor proves it. The same body WAS run against this
-    //   same file with the cfg lifted during development — but NO such harness is
-    //   committed to this repository (nothing in `scripts/` or anywhere else
-    //   tracked lifts the cfg), so that run is not reproducible from the tree and
-    //   is not a standing check on anything.
+    // ⚠ The test is `#[cfg(target_os = "macos")]` because the ARM is: a pin
+    //   compiled everywhere would pass where the thing it pins does not exist.
+    //   Stated rather than hidden: on Linux CI it does not run, so the arm is
+    //   UNPINNED there. NO harness in this repository lifts that cfg (nothing in
+    //   `scripts/` does), so the cfg-lifted run this body saw in development is
+    //   not reproducible from the tree and is not a standing check on anything.
 
     /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
     /// `&event` rather than moving `event`, sits between the `CloseRequested`
@@ -1631,6 +1629,7 @@ mod tests {
         // assertion 2 can survive a formatter change without assertion 4 having to
         // depend on how the `CloseRequested` and `Exit` patterns happen to be
         // laid out.
+        // `.to_string()` because the chain ends in a `String` for `despace(&code)`.
         let code: String = src
             .lines()
             // (a) Drop whole-line `//` comments. `lib.rs`'s prose mentions every
@@ -1646,7 +1645,8 @@ mod tests {
             //     cuts the half away from the `CloseRequested` arm.
             .split("mod tests {")
             .next()
-            .expect("lib.rs must declare an inline `mod tests {` to split the production half");
+            .expect("lib.rs must declare an inline `mod tests {` to split the production half")
+            .to_string();
 
         // 1. THE ARM EXISTS, anchored on the fully qualified variant so a bare
         //    `Reopen` matching some other crate's type cannot satisfy it.
@@ -1662,19 +1662,25 @@ mod tests {
         //    that line with E0382.
         //
         //    ⚠ Matched STRUCTURALLY and FORMATTER-INSENSITIVELY, not as one
-        //    literal. rustfmt reflows the pattern to `Reopen { has_visible_windows, } = &event`
+        //    literal. rustfmt reflows the pattern to `Reopen { has_visible_windows, .. } = &event`
         //    — note the TRAILING COMMA it inserts — so a literal written the way a human
         //    would write it reddens on correct, formatted code. (That is what
         //    happened here on the first run of this test against a formatted
         //    tree.) `despace` reduces BOTH sides to their characters in order,
         //    dropping only whitespace and commas, so what is matched is
-        //    `RunEvent::Reopen{has_visible_windows}=&event` — a future rustfmt
+        //    `RunEvent::Reopen{has_visible_windows,..}=&event` — a future rustfmt
         //    change or config drift cannot redden a CORRECT arm, which matters
         //    most here precisely because nothing on Linux CI runs this test and
         //    would never notice. Two weaker fixes were measured and rejected:
         //    collapsing whitespace RUNS to a single space leaves rustfmt's
         //    inserted comma significant, and stripping whitespace while keeping
         //    commas leaves the needle reddening the code rustfmt produces TODAY.
+        //
+        //    ⚠ THE `..` IS NOW PART OF THE MATCH, and that is not slack: E0638
+        //    REQUIRES it (the variant is `#[non_exhaustive]`), rustfmt keeps it,
+        //    and `despace` drops neither dots nor the whitespace around it. So
+        //    the needle reddens on an arm written without it — belt-and-braces,
+        //    since a correct arm cannot drop it and a wrong one does not compile.
         //
         //    ⚠ WHAT THE LOOSENING BUYS AND WHAT IT COSTS. It drops whitespace and
         //    commas and NOTHING else: every other character is still matched, in
@@ -1684,8 +1690,10 @@ mod tests {
         //    carries the `&` that `}=event` does not, and dropping whitespace and
         //    commas cannot conjure one. What it gives up is exactness of
         //    rendering, the one thing worth giving up.
+        //    ⚠ BORROWED ON BOTH SIDES (`String` is not a `Pattern` — E0277), and
+        //    the needle now carries the `..` E0638 forces into the pattern.
         assert!(
-            despace(&code).contains(despace("RunEvent::Reopen { has_visible_windows } = &event")),
+            despace(&code).contains(&despace("RunEvent::Reopen{has_visible_windows,..}=&event")),
             "the `Reopen` arm must bind `&event`, never `event`: a by-value bind \
              partially moves the value and breaks the `Exit` arm with E0382. \
              Whitespace is stripped on BOTH sides, so rustfmt's line breaks and \
@@ -1760,11 +1768,9 @@ mod tests {
     /// order — is still matched exactly, so it cannot hide a missing `&` or a
     /// missing arm.
     ///
-    /// ⚠ `cfg`-gated WITH its only caller, and the gate is not decoration: the
-    /// test above is `#[cfg(target_os = "macos")]`, so on Linux CI this helper has
-    /// no caller at all and an ungated definition is `dead_code` — one warning
-    /// under a gate that requires zero. Lifting the test's cfg by hand to exercise
-    /// it must lift this one with it, or the binary does not compile.
+    /// ⚠ `cfg`-gated WITH its only caller: the test above is macOS-only, so on
+    /// Linux this helper has no caller and an ungated definition is `dead_code`
+    /// — one warning under a gate that requires zero. Lift both cfgs together.
     #[cfg(target_os = "macos")]
     fn despace(s: &str) -> String {
         s.chars()
