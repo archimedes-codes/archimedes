@@ -148,10 +148,12 @@ pub fn raise_trace(
 /// DECISION. `autostart_launch.rs`'s "exactly TWO `should_*` predicates" block
 /// (2026-12-12) predicted this refactor and refused one here, because a
 /// one-token negation's truth table "a test would only restate". OVERTURNED:
-/// `the_reopen_decision_maps_the_two_answers_to_different_arms` catches the
-/// inverted boolean, which no `lib.rs` needle can see — all five match text
-/// appearing nowhere in this file. ADR 0141's bare `#[allow(dead_code)]` pointed
-/// at a wiring that does not exist; HERE the wiring exists and is merely
+/// `the_reopen_decision_maps_the_two_answers_to_different_arms` catches an
+/// inversion INSIDE this function on every host — which no `lib.rs` needle can
+/// see, all five matching text appearing nowhere in this file — though the
+/// equivalent negation moved to the CALL site is caught by none of the four and
+/// none of the five (see [`reopen_action`]). ADR 0141's bare `#[allow(dead_code)]`
+/// pointed at a wiring that does not exist; HERE the wiring exists and is merely
 /// macOS-gated. MEASURED, `grep -rn 'cfg_attr(not(test), allow(dead_code))'
 /// src-tauri/src --include=*.rs`: 3 sites — two here, `history.rs`'s
 /// `session_recency_rows` the only other; `linux_env.rs`'s is the
@@ -169,20 +171,34 @@ pub(crate) enum ReopenAction {
     Ignore,
 }
 
-/// Should a macOS Dock reopen reveal the main window?
+/// SHOULD a macOS Dock reopen reveal the main window?
 ///
-/// THE MUTANT THIS CATCHES IS NOT HYPOTHETICAL. Inverting the branch is a
-/// one-token change — `!*has_visible_windows` to `*has_visible_windows` — that
-/// leaves the arm type-correct AND leaves the source pin green: the five needles
-/// in `lib.rs` check that the arm exists, binds `&event`, reveals through
-/// `raise_attention_window`, sits between its neighbours and calls neither
-/// forbidden helper, and a pure inversion changes none of those five. What it
-/// changes is the product, in one of two directions: either a hidden Archimedes on
-/// macOS has no way back but the tray (the gap ADR 0141 recorded as the whole
-/// reason the arm exists), or every Dock click fights a window the user
-/// deliberately left alone. Held inside the `#[cfg(target_os = "macos")]` block, no
-/// local build bar says a word about it — the block is not type-checked, let alone
-/// executed, anywhere but macOS — and no needle can see it either. These four can.
+/// THE MUTANT THAT EXISTS NOW IS AT THE CALL SITE, AND NOTHING CATCHES IT.
+/// This doc used to name an in-function inversion (`!*has_visible_windows` →
+/// `*has_visible_windows`). That mutant is GONE: the refactor added this function
+/// already negated (`if has_visible_windows { Ignore } else { Reveal }`, with no
+/// `!` anywhere in it), so there is no negation inside the body left to invert.
+/// Its equivalent today is a negation moved OUT to the caller —
+/// `reopen_action(!*has_visible_windows)` in `lib.rs`'s `Reopen` arm — and that
+/// is caught by **none of the four tests below and none of the five needles** in
+/// `lib.rs`: the four exercise this function directly and never see the call
+/// site, and no needle in `lib.rs` matches the token `reopen_action` at all. It
+/// would be green on all three platforms, and it would invert the product in
+/// exactly the two directions the deleted mutant did — either a hidden
+/// Archimedes on macOS has no way back but the tray (the gap ADR 0141 recorded as
+/// the whole reason the arm exists), or every Dock click fights a window the user
+/// deliberately left alone. Recorded rather than closed: a needle for it costs a
+/// code line in `lib.rs`, which is at exactly its 795-of-795 baseline, so the gap
+/// is documented in ADR 0141's review-round-1 amendment instead.
+///
+/// WHAT THE FOUR BELOW DO CATCH IS REAL, AND IS KEPT. An inversion *inside* this
+/// function is caught on every platform, which is what the seam bought: swapping
+/// the two bodies reddens
+/// `the_reopen_decision_maps_the_two_answers_to_different_arms`, and flipping
+/// either branch reddens its own test. Held inside the `#[cfg(target_os =
+/// "macos")]` block, no local build bar says a word about either mutation — the
+/// block is not type-checked, let alone executed, anywhere but macOS. The claim
+/// stops there: the four pin the FUNCTION, not the join.
 ///
 /// ⚠ WHAT THE SEAM MAKES TESTABLE, AND WHAT IT DOES NOT. `has_visible_windows` is
 /// a FIELD OF A MACOS-GATED VARIANT, so on any other platform the value cannot be
@@ -462,8 +478,15 @@ mod tests {
     // These four run on EVERY platform, and that is the entire point: the decision
     // they pin now takes `has_visible_windows` as an argument, so the platform that
     // ships the arm is not the only one that can type-check or execute it. A mutant
-    // that inverts the branch reddens here on Linux; before the seam it compiled
-    // nowhere but `macos-latest`.
+    // that inverts the branch INSIDE the function reddens here on Linux; before the
+    // seam that mutation compiled nowhere but `macos-latest`.
+    //
+    // ⚠ WHAT THE FOUR DO NOT COVER. They exercise `reopen_action` directly, so
+    //   they cannot see the CALL SITE: `reopen_action(!*has_visible_windows)` in
+    //   `lib.rs`'s `Reopen` arm is green on all three platforms, as it was before
+    //   the seam. Nothing in this repository pins the join between the function and
+    //   the arm — recorded in ADR 0141's review-round-1 amendment rather than
+    //   closed, because the needle would be a code line `lib.rs` does not have.
 
     #[test]
     fn a_dock_reopen_with_no_visible_window_reveals_it() {

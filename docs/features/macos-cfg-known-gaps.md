@@ -12,13 +12,25 @@ verified-by: >-
   closing delimiter`. Both temp dirs deleted; nothing in the repo was touched. (2) `rustup target
   list --installed` lists `aarch64-apple-darwin` (four targets, so it reads as usable), and
   `rustc --version` inside the repo is 1.99.0 while the same binary outside it is 1.95.0 — the pin
-  is what makes the first measurement mean anything. Also read at this tree, not assumed: the five
-  seam applications item 4 counts and each of their `cfg!`/env call sites; `ci.yml`'s three-OS
-  matrix; `release.yml`'s hand-added apple targets and its `universal-apple-darwin`; AGENTS.md's
-  single macOS mention. NOT re-run: `cargo check --target aarch64-apple-darwin`, the `DOCS_RS=1` and
-  stub-`cc` attempts, the `cargo tree` graph read, the CI run ids and the ruleset — all CITED from
-  `docs/research/macos-cfg-blindspot-no-local-proof.md` at the place they appear. Item 7 is not
-  written yet; it is Task 3 of the same card and lands after this file.
+  the pin is what makes the first measurement mean anything. Also read at this tree, not assumed:
+  the five seam applications §4's table lists and each of their `cfg!`/env call sites; `ci.yml`'s
+  three-OS matrix; `release.yml`'s hand-added apple targets and its `universal-apple-darwin`;
+  AGENTS.md's macOS passages. NOT re-run: `cargo check --target aarch64-apple-darwin`, the `DOCS_RS=1`
+  and stub-`cc` attempts, the `cargo tree` graph read, the CI run ids and the ruleset — all CITED
+  from `docs/research/macos-cfg-blindspot-no-local-proof.md` at the place they appear.
+  Item 7 is not written yet; it is Task 3 of the same card and lands after this file.
+  RE-MEASURED AGAIN on review round 1 of the same card (PR #278), at the tree that carries ADR
+  0141's review-round-1 amendment: the four `rustc` probes §4 names — a two-variant enum with an
+  exhaustive `match`, with a third variant added inside it and inside a false
+  `#[cfg(target_os = "macos")]`, plus a `--cfg` control — under the `rust-toolchain.toml` copied
+  beside each probe so the probe uses the pinned 1.99.0. Two of those four exit codes are quoted
+  in §4 and in the amendment; both were RUN, not copied. Also re-run: the pin test's five needles
+  and the absence of `reopen_action` from them (§6), and `ls -1 scripts/*.test.sh | wc -l` → `8`.
+  ⚠ THREE things this front matter once claimed are now withdrawn rather than re-measured, because
+  no instrument produced them: "AGENTS.md's single macOS mention" (the file carries seven lines
+  matching `macos` case-insensitively, most of them the §1 rule this card added), and the two
+  unqualified superlatives §4 and §5 used, each of which has a counterexample in the same
+  repository. Both are now scoped to what was measured. Nothing else in this block changed.
 ---
 
 # A `#[cfg(target_os = "macos")]` block has no local proof — known gaps
@@ -150,17 +162,47 @@ arms are then reachable on the host:
   about any site it names — `tray.rs::tray_present`'s `cfg_linux: bool` parameter is right there in
   the signature — it is **incomplete**: the report never examined `tray.rs`. Any figure quoted from
   the report is a figure about the report.
-- The newest application is the **strongest** one, and that is the shape to imitate:
-  `reopen_action(has_visible_windows: bool)` takes **no platform at all**. ADR 0061's seam converts
-  a `cfg` into data; this one deletes the question, because the decision turned out never to depend
-  on the platform. That is strictly better and it is available wherever the "platform-dependent"
-  part was an assumption.
+- The newest application is the one that takes **no platform at all** — not the "strongest" one, a
+  word this file used to spend on it and has withdrawn, because a stronger application exists in the
+  table above: `build.rs`'s manifest choice reads `CARGO_CFG_TARGET_OS` at run time and so answers
+  for a platform it was never run on. `reopen_action(has_visible_windows: bool)` is still the shape
+  to imitate, for the reason that is measurable: ADR 0061's seam converts a `cfg` into data; this one
+  deletes the question, because the decision turned out never to depend on the platform. That is
+  available wherever the "platform-dependent" part was an assumption.
 
 **The rule for the next macOS change: if your macOS code holds a decision, the decision does not
 belong behind the cfg.** The `cfg` should survive only where it is *unavoidable* — a pattern match
-naming a variant that genuinely does not exist off-platform — and even then only as the two lines
-that name it. The compiler checks a match's exhaustiveness on every platform, so an irrefutable
-two-line match is safe in a way that an arm holding logic is not.
+naming a variant that genuinely does not exist off-platform — and even then only as the lines that
+name it.
+
+⚠ **WHAT THE SURVIVING `cfg` IS *NOT* PROTECTED BY — re-attributed on review round 1.** This
+section used to end with "the compiler checks a match's exhaustiveness on every platform, so an
+irrefutable two-line match is safe". That sentence was false three times over and is retracted here
+and in ADR 0141's review-round-1 amendment:
+
+- **An `if let` has no exhaustiveness to check.** It is the non-exhaustive form by definition.
+- The `match` is **six lines** with **two refutable arms** — enum-variant patterns — not "two lines"
+  and not "irrefutable". Refutability is what makes it exhaustive.
+- It is **not compiled off macOS at all**. The structure is `#[cfg(target_os = "macos")] if let … {
+  match … }` (`lib.rs:1045-1080`): the match sits INSIDE the gated block, so on Linux and Windows
+  the whole thing is stripped before the compiler sees it.
+
+**What does carry the guarantee is the seam, not the arm.** `reopen_action` and `ReopenAction` are
+ungated `pub(crate)` items in `window_state.rs`, so they are type-checked and unit-tested on **every
+host**, and `the_reopen_decision_has_no_third_state` holds an exhaustive `match` with **no `_` arm**
+that runs everywhere. **MEASURED, this tree, `rustc` 1.99.0 with this repo's `rust-toolchain.toml`
+copied beside each probe — branching on exit codes, never on a grep of the output:**
+
+| Probe | Shape | `rustc --edition 2021` exit |
+|---|---|---|
+| A | two variants, exhaustive `match`, no `_` arm, **ungated** | **0** |
+| A2 | A plus a **third** variant | **1** — `error[E0004]: non-exhaustive patterns: \`ReopenAction::Minimize\` not covered` |
+| B | the same enum and `match` **inside a false `#[cfg(target_os = "macos")]`** | **0** |
+| B2 | B plus a **third** variant | **0** — no `E0004`, `stderr` 0 bytes |
+| control | B2 with `--cfg 'target_os="macos"'` | **1** — `E0004`, so B2's silence is the strip, not a lax compiler |
+
+So a third state reddens the ungated test match on every platform, and is silent inside a false `cfg`
+on every platform. The guarantee is real; it was just attributed to the wrong construct.
 
 ## 5. The one shipping site, and its history
 
@@ -191,8 +233,11 @@ And this is not a first occurrence, which is the strongest argument against rely
 *class* has reddened CI at least four times on Windows (`61a343ef`, `75620976`, `98abaf4d`,
 `70bffe1b`), and it was **predicted in prose twice before it fired** — ADR 0056 and ADR 0057 both
 record that `cargo clippy`/`check` stay green while a platform-scoped `cargo test` reddens. PR #277
-is the first macOS-only *compile* failure to reach PR CI, not the first platform-scoped compile
-failure.
+is the first macOS-only *compile* failure to reach PR CI — scoped on review round 1 to "that reached
+this repository's CI", because the wider claim this file used to make ("not the first platform-scoped
+compile failure") has a counterexample in its own table above: §1's Windows arm and
+`rust-toolchain.toml`'s `clippy::drain_collect` note are both platform-scoped compile problems that
+fired without needing a PR run. PR #277 is the first of its kind *here*; it is not first anywhere.
 
 ## 6. What remains unwatched after this work — the honest residue
 
@@ -200,9 +245,24 @@ Card #112 removed the *decision* from behind the cfg. It did not, and cannot, re
 
 - **The `if let` pattern is still macOS-only.** `lib.rs`'s `#[cfg(target_os = "macos")] if let
   tauri::RunEvent::Reopen { has_visible_windows, .. } = &event` remains gated, and must: the variant
-  genuinely does not exist on Windows or Linux at tauri 2.12.2. What changed is that the two lines
-  inside now *dispatch* to `reopen_action` instead of deciding, and a match's exhaustiveness is
-  compiler-checked on every host.
+  genuinely does not exist on Windows or Linux at tauri 2.12.2. What changed is that the lines
+  inside now *dispatch* to `reopen_action` instead of deciding. ⚠ Re-attributed on review round 1:
+  the `match` on `ReopenAction` sits INSIDE that gated block, so it is compiled nowhere but macOS and
+  contributes no cross-platform coverage — the cross-platform guarantee comes from `window_state.rs`'s
+  ungated `reopen_action`/`ReopenAction` and the exhaustive, `_`-free test match in
+  `the_reopen_decision_has_no_third_state`. Measured in §4: a third variant gives `E0004` ungated and
+  no error inside a false `cfg`.
+- **NOTHING PINS THE JOIN between the arm and the seam.** The five needles in `lib.rs`'s pin test
+  match the arm's source text and its position between its neighbours; **zero** of them mention
+  `reopen_action` (counted by symbol so it does not rot when a line above moves:
+  `awk '/fn run_event_callback_handles_reopen_and_does_not_move_the_exit_arm/,/^    }$/'
+  src-tauri/src/lib.rs | grep -c 'reopen_action\|ReopenAction'` → `0`), and the one that names
+  `raise_attention_window` is satisfied by the `_inner` call either
+  way. The four ungated tests in `window_state.rs` cover the FUNCTION. So
+  `reopen_action(!*has_visible_windows)` at the call site is **green on all three platforms**, and no
+  instrument in this repository would notice. Documented, not closed: the needle is a code line
+  `lib.rs` does not have (it is at exactly its 795-of-795 baseline, and `scripts/check-file-size.sh`
+  refuses `measured > baseline`). ADR 0141's review-round-1 amendment carries the full account.
 - **The macOS app has never been observed to launch** (card #99). So the macOS leg is the one leg no
   other leg substitutes for: nothing on this machine, and no other CI leg, has ever run the app.
   Type-checking is not launching, and this file does not claim otherwise.

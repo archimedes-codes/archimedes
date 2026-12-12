@@ -1612,13 +1612,25 @@ mod tests {
     //   declaration and drops every `//` line, so it cannot hold this text.
     //
     // ⚠ The test's `#[cfg(target_os = "macos")]` is GONE, and the pin still bites:
-    //   the macOS-only thing left in the arm is the `if let` PATTERN, whose
-    //   exhaustiveness the compiler checks on every platform, while the five needles
-    //   below match SOURCE TEXT and so pass or fail everywhere. What this test does
-    //   NOT do is observe macOS: the DECISION is pinned by four ungated tests in
-    //   `commands/window_state.rs`, and the BEHAVIOURAL claim (does a Dock click
-    //   actually reveal the window?) is still unobserved on every platform —
-    //   recorded in `docs/features/macos-cfg-known-gaps.md`.
+    //   the five needles below match SOURCE TEXT, so they pass or fail everywhere.
+    //   What the pin does NOT do is observe macOS, and it does not do more than
+    //   that: it pins THIS ARM's text and its position between its neighbours, and
+    //   NOTHING here sees the seam it dispatches into. The DECISION is pinned by
+    //   four ungated tests in `commands/window_state.rs`, which cover the FUNCTION;
+    //   the JOIN between them is pinned by nothing on any platform, so
+    //   `reopen_action(!*has_visible_windows)` at the call site is green on all
+    //   three. Documented, not closed — a needle costs a code line and this file is
+    //   at exactly its 795-of-795 baseline. Both gaps are recorded in ADR 0141's
+    //   review-round-1 amendment and `docs/features/macos-cfg-known-gaps.md`,
+    //   including the BEHAVIOURAL one (does a Dock click actually reveal the
+    //   window?), still unobserved on every platform.
+    //
+    // ⚠ NO needle here claims exhaustiveness, and none may. An `if let` has no
+    //   exhaustiveness to check, and the `match` on `ReopenAction` sits INSIDE the
+    //   gated block below (`#[cfg(target_os = "macos")] if let … { match … }`), so
+    //   off macOS it is stripped and compiled nowhere. The construct that IS
+    //   checked everywhere is `window_state.rs`'s exhaustive test match, measured:
+    //   a third variant gives E0004 ungated and NO error inside a false `cfg`.
 
     /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
     /// `&event` rather than moving `event`, sits between the `CloseRequested`
@@ -1627,9 +1639,12 @@ mod tests {
     ///
     /// ⚠ THE NAME IS LOAD-BEARING AND OUTLIVES THIS CHANGE. ADR 0141:756 cites it
     /// verbatim and `docs/decisions/` is append-only, so renaming it orphans a
-    /// citation nothing in the repo may repair. It now under-describes the test,
-    /// which also pins the cfg-free seam; that is Task 5's amendment to make in
-    /// prose, not here.
+    /// citation nothing in the repo may repair. It under-describes the test, and
+    /// the direction of the under-description matters: the five needles pin THIS
+    /// ARM's source text only — no needle reads `reopen_action`, so the cfg-free
+    /// seam the arm dispatches into is pinned by nothing here. ADR 0141's
+    /// review-round-1 amendment records that, and the name stays a citation
+    /// target rather than a description.
     #[test]
     fn run_event_callback_handles_reopen_and_does_not_move_the_exit_arm() {
         // Cargo runs the test binary with cwd at the crate root (`src-tauri/`),

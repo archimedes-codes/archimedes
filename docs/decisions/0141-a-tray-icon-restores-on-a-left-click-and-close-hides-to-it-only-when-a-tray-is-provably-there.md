@@ -923,3 +923,138 @@ than repaired in the ADR, because this ADR's body is append-only and the name is
 `:773`'s last clause was right all along and this amendment does not disturb it: **the Dock behaviour
 itself is unobserved and is recorded as such.** What was false was only the middle of the sentence —
 "the arm compiles" — and the instrument it named.
+
+## Amendment (2026-12-12, review round 1) — three claims the amendment above made that this branch's own thesis forbids
+
+Card #112's review round 1 found the amendment above writing NEW unverifiable claims while removing
+old ones. That is this ADR's whole thesis committed inside the file that records it, so all three
+are corrected here — appended, not edited. The amendment above is left byte-identical and each
+offending sentence is quoted verbatim **before** its correction, for the same reason the earlier
+amendments quote their own: the claim survives the object it is retracted from. This amendment
+deletes nothing.
+
+### 1. "It pins the cfg-free seam too" is false — no needle in the pin test sees the seam
+
+Quoted verbatim from §*The pin test kept its name, and why that is worth writing down*, unmodified:
+
+> It no longer pins only the macOS arm: it pins the cfg-free seam too — that `reopen_action` is what
+> the arm dispatches to, and that the arm's two forbidden helpers (`grab_webview_key_focus`,
+> `set_toggle_label`) are still absent.
+
+**Measured at this tree: zero occurrences of `reopen_action` or `ReopenAction` in the pin test's
+body.** Counted by symbol, so it does not rot when a line above it moves:
+`awk '/fn run_event_callback_handles_reopen_and_does_not_move_the_exit_arm/,/^    }$/'
+src-tauri/src/lib.rs | grep -c 'reopen_action\|ReopenAction'` → **`0`** (the `grep -c` exits 1 on a
+zero count, which is the expected outcome, not a failure).
+The five needles are what they were before the refactor: the literal `if let tauri::RunEvent::Reopen`;
+a `despace`-normalised `RunEvent::Reopen{has_visible_windows,..}=&event` bind;
+`contains("crate::commands::window_state::raise_attention_window")`; the ordering check
+`CloseRequested < Reopen < Exit`; and the forbidden-helper absence check. Not one of them names
+`reopen_action`.
+
+Worse, the sentence's own justification does not hold. Needle 3 is a `String::contains` for
+`…::raise_attention_window`, which is a **strict substring** of `…::raise_attention_window_inner`,
+and `_inner` is what the arm actually calls (`lib.rs:1076`). So needle 3 is satisfied identically by
+the old in-arm decision and by the new dispatch, and a mutant reverting the arm to the old
+`if !*has_visible_windows` leaves **all five green**. The one clause that was true — the two
+forbidden helpers are still absent — pins their absence and says nothing about the join.
+
+**What is true instead:**
+
+- The pin test pins the **arm's source text and its position between its neighbours**. That is all
+  five needles are, and it is worth exactly that much.
+- The **seam** is pinned by `window_state.rs`'s **four ungated tests** —
+  `a_dock_reopen_with_no_visible_window_reveals_it`,
+  `a_dock_reopen_that_already_has_a_visible_window_is_ignored`,
+  `the_reopen_decision_maps_the_two_answers_to_different_arms` and
+  `the_reopen_decision_has_no_third_state`. They cover the **function**: its truth table, that the
+  two answers land on different variants, and that no third variant arrives without the match being
+  updated.
+- **NOTHING IN THE REPOSITORY PINS THE JOIN BETWEEN THEM.** A call-site change to
+  `reopen_action(!*has_visible_windows)` — the negation moved out of the function and onto the call —
+  is **green on all three platforms**: the four tests still exercise the function directly and never
+  see the call site, and none of the five needles matches the token `reopen_action` at all. The gap
+  is **documented here rather than closed with a sixth needle**, because a needle costs a code line
+  in `lib.rs`, and `lib.rs` is at exactly its 795-of-795 baseline: `scripts/check-file-size.sh`
+  refuses `measured > baseline`, and moving that baseline is not this card's to make.
+
+**The disagreement between the two files is resolved in favour of the accurate one.**
+`window_state.rs`'s `reopen_action` doc already said the five needles "all … match text appearing
+nowhere in this file", which correctly denies that they see the decision. The amendment above sided
+with the weaker claim; this paragraph sides with the stronger one, and the weaker sentence above is
+therefore retracted.
+
+### 2. "The irrefutable two-line match whose exhaustiveness the compiler checks on every host" is false twice
+
+Quoted verbatim from §*What changed*, unmodified:
+
+> The `#[cfg(target_os = "macos")]` survives on the two lines that are unavoidable: the `if let`
+> naming a variant that genuinely does not exist off-platform, and the irrefutable two-line match on
+> `ReopenAction` whose exhaustiveness the compiler checks on every host.
+
+Two errors in one sentence.
+
+**(a) An `if let` has no exhaustiveness to check.** `if let` is the *non-exhaustive* form by
+definition; a pattern that does not bind every case is exactly what it is for. Nothing about it is
+checked for coverage on any platform.
+
+**(b) The `match` is not on "two lines", it is not irrefutable, and it is not compiled off macOS.**
+It is **six lines** — `match … {`, two arms, the closing `}` — and both of its arms are **refutable**
+(enum-variant patterns), which is what makes it exhaustive rather than irrefutable. More important,
+the structure at this tree is `#[cfg(target_os = "macos")] if let … { match … }` (`lib.rs:1045-1080`,
+the `cfg` at `:1045` and the block's closing brace at `:1080`): the `match` sits **inside** the gated
+block, so on Linux and Windows the whole thing — pattern and match alike — is stripped before the
+compiler sees it. Nothing inside that arm is compiled off macOS. That is not a small imprecision; it
+is the exact shape of the claim the amendment above exists to retract, re-made three paragraphs later
+in the same file.
+
+**What is actually true, and it is still the argument the card's `done-when` needs:**
+
+- The **DECISION** lives in `window_state.rs` as an ungated `pub(crate) fn reopen_action` plus an
+  ungated `pub(crate) enum ReopenAction`. It **is** type-checked and unit-tested on **every host** —
+  that is the whole point of the seam, and it is what satisfies the card.
+- `the_reopen_decision_has_no_third_state` carries an exhaustive `match` with **no `_` arm** that
+  runs on every platform, so adding a third variant reddens **that** match (and would also redden the
+  arm's own match on macOS, where the block is compiled).
+
+**MEASURED, this tree, `rustc` 1.99.0 — the pinned toolchain — four probes, each with a copy of this
+repo's `rust-toolchain.toml` beside it so the probe uses the pinned compiler. Branching on exit
+codes, never on a grep of the output:**
+
+| Probe | Shape | `rustc --edition 2021` exit |
+|---|---|---|
+| A | two variants, exhaustive `match`, no `_` arm — **ungated** | **0** |
+| A2 | A plus a **third** variant | **1** — `error[E0004]: non-exhaustive patterns: \`ReopenAction::Minimize\` not covered` |
+| B | enum and exhaustive `match` both **inside `#[cfg(target_os = "macos")]`**, two variants | **0** |
+| B2 | B plus a **third** variant | **0** — no `E0004`, `stderr` 0 bytes |
+| control | B2 with `--cfg 'target_os="macos"'`, so the predicate is true | **1** — `E0004`, confirming B2's silence is the strip and not a lax compiler |
+
+So: the ungated exhaustive match is the instrument that catches a third state **on every platform**,
+and the same construct inside a false `cfg` is no instrument at all. Both figures are re-measured
+here, not cited.
+
+### 3. `reopen_action`'s doc names a mutant the refactor deleted
+
+Quoted verbatim from `src-tauri/src/commands/window_state.rs`, unmodified:
+
+> Inverting the branch is a one-token change — `!*has_visible_windows` to `*has_visible_windows` —
+> that leaves the arm type-correct AND leaves the source pin green […] no needle can see it either.
+> These four can.
+
+The named mutant **no longer exists in the source**. `git show 08b07269 --
+src-tauri/src/commands/window_state.rs` shows the function was ADDED as
+`if has_visible_windows { Ignore } else { Reveal }` with no `!` anywhere in it, so there is no
+in-function negation left to invert. Its equivalent today is a negation at the **call site** —
+`reopen_action(!*has_visible_windows)` in `lib.rs` — and that is caught by **none of the four and
+none of the five**, for the reason §1 gives: nothing reads the call site. The function's own doc and
+the test-module banner both still describe the deleted shape, and `docs/features/macos-cfg-known-gaps.md`
+§4 still asserts the exhaustiveness the match cannot supply.
+
+**The credit is kept, not withdrawn.** The four genuinely do catch inversions *inside* the function,
+and the reviewer built those mutants and confirmed it: swapping the two bodies reddens
+`the_reopen_decision_maps_the_two_answers_to_different_arms`, and flipping either branch reddens its
+own test. What the four do **not** catch is the join, and the doc now says so in the same breath
+instead of leaving it implied.
+
+All three corrections are comment-only. No code line changed in any file, `lib.rs` is still at
+**795 of 795**, and the gap §1 describes is now recorded rather than papered over with a needle.
