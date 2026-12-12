@@ -144,16 +144,22 @@ pub fn raise_trace(
 /// errors (E0638, E0308 ×2, E0277) compiled nowhere until CI's `macos-latest` leg
 /// reported them, hours after a green local bar.
 ///
-/// ⚠ `cfg_attr(not(test), …)` BELOW IS NOT AN ESCAPE HATCH, AND THE DISTINCTION IS
-/// THE ONE `autostart_launch.rs:32-39` draws. ADR 0141 deleted the helper that
-/// carried a bare `#[allow(dead_code)]`, because "a helper nothing calls is a
-/// `#[allow(dead_code)]` pointing at a wiring that does not exist". Here the wiring
-/// DOES exist — `lib.rs`'s `RunEvent::Reopen` arm calls this — it is merely
-/// macOS-gated, so a non-macOS non-test build has no caller and rustc's DEFAULT
-/// lint set says so. `not(test)` scopes the silencing to the build class that
-/// genuinely cannot see the caller; in `--cfg test` builds it is absent and the
-/// caller is visible. Same mechanism as `key_focus.rs:216`, `history.rs:395` and
-/// the nine sites in `attention/sound.rs`.
+/// ⚠ `cfg_attr(not(test), …)` BELOW IS NOT AN ESCAPE HATCH, AND THIS OVERTURNS A
+/// DECISION. `autostart_launch.rs`'s "exactly TWO `should_*` predicates" block
+/// (2026-12-12) predicted this refactor and refused one here, because a
+/// one-token negation's truth table "a test would only restate". OVERTURNED:
+/// `the_reopen_decision_maps_the_two_answers_to_different_arms` catches the
+/// inverted boolean, which no `lib.rs` needle can see — all five match text
+/// appearing nowhere in this file. ADR 0141's bare `#[allow(dead_code)]` pointed
+/// at a wiring that does not exist; HERE the wiring exists and is merely
+/// macOS-gated. MEASURED, `grep -rn 'cfg_attr(not(test), allow(dead_code))'
+/// src-tauri/src --include=*.rs`: 3 sites — two here, `history.rs`'s
+/// `session_recency_rows` the only other; `linux_env.rs`'s is the
+/// `not(any(target_os = "linux", test))` hybrid. The CLOSER precedent is the
+/// "caller exists but is platform-gated" family: 14 `not(target_os = "linux")`
+/// sites — `attention/sound.rs`'s fallback-sound-cache helpers (9) and
+/// `update.rs`'s relaunch four (4) are all but one; the last is
+/// `key_focus.rs`'s `worker_program_from`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ReopenAction {
