@@ -8,6 +8,40 @@ on:
     branches: [main, feature/*]
   pull_request:
 
+# A push to a `feature/*` branch that also has an open PR matches BOTH triggers
+# above, so today that one push starts TWO full runs of this workflow (two jobs,
+# four check runs across the matrix) and whoever merges the first discards the
+# second's verdict. Measured cost, not theory: of 42 merged PRs that matched run
+# data on their head SHA, 9 merged with a RED run on that SHA and 5 merged before
+# their own CI had finished — PR #263 merged 25.7 minutes before its only run
+# concluded. (Rate caveat, carried honestly: only 42 of 99 merged PRs matched run
+# data, so those headline cases are verified by run id individually and the RATE
+# is inference.)
+#
+# TWO THINGS IN HERE ARE LOAD-BEARING, and the second is the one a future
+# "simplification" silently breaks:
+#
+#   1. `github.event_name` in the GROUP KEY. A group is one slot, and a group
+#      holds one run: with a bare `ci-${{ github.ref }}`, the `push` run and the
+#      `pull_request` run for the same branch land in the SAME slot, and the
+#      arriving run cancels the one already queued — leaving the branch with NO
+#      run at all, which is the exact failure this block exists to prevent.
+#      Splitting the key by event name gives each trigger its own slot, so the
+#      two no longer compete.
+#   2. `cancel-in-progress` true ONLY for `pull_request`. A superseded commit's
+#      PR run is then cancelled (the win — it stops burning minutes to produce a
+#      verdict nobody reads), while a `push` run to `main` or `feature/*` always
+#      completes (the safety — a cancelled push run leaves no verdict at all).
+#
+# ⚠ DO NOT copy release.yml's `cancel-in-progress: false` justification across
+# here. That one is about a half-populated release draft no later run recognises
+# as finished; this one is about which of two duplicate verdicts survives.
+# Different problems, different answers — and the shape is the only thing the two
+# blocks have in common.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
@@ -390,6 +424,120 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # The required status check's name is still emitted. This assertion exists
+      # for the one failure mode that is WORSE than a red build: GitHub resolves a
+      # required check by NAME, so a rename does not fail anything — it blocks
+      # every PR forever on a name that never appears, and nothing looks broken.
+      # A red build gets fixed; a name that never appears gets noticed by nobody.
+      #
+      # WHAT IT IS: an assertion on the SHAPE of the emitted name — the job-name
+      # template `lint-test-build` carries, which expands to the macOS leg's
+      # required-check name. It is NOT the per-OS static-name guard. GitHub has no
+      # per-matrix-entry job `name`, so truly static names need three explicit
+      # jobs sharing a composite action — a refactor of a 370-line step list. That
+      # refactor was DECLINED, not escalated, and this is the shape it was declined
+      # in favour of: race-free, needs no token, no `permissions:` grant and no
+      # `needs:`.
+      #
+      # Static on purpose. A live `gh run view` / `check-runs` query cannot do this
+      # job: after a green matrix the name is trivially present (vacuous), and
+      # after a rename the matrix fails first, so a `needs:`-gated step never runs
+      # — the one case it exists for is the case it is silent in. It would also
+      # need a `permissions:` grant this workflow deliberately does not have.
+      #
+      # ⚠ THREE MEASURED FAILURES OF THE DRAFT THIS STEP CAME FROM. The draft was
+      # two WHOLE-FILE greps — a bare name prefix, and a bare brace-pair suffix —
+      # and claimed it would "redden the instant the template moves". It would not,
+      # and each failure was reproduced locally before anything was pushed:
+      #   1. `grep -Fq 'X' ci.yml` puts the literal `X` into ci.yml. The name
+      #      prefix and the brace pair each occur in this step's own grep command,
+      #      so a rename leaves both patterns matching their own invocation: the
+      #      draft returned GREEN on a renamed template.
+      #   2. The draft warned that the EXPANDED name string "is NOT in the file",
+      #      true of the template but not of the step that reports it — an error
+      #      message naming the required context string puts that string in the
+      #      file too, so a whole-file grep for it matches the message and stays
+      #      green through the very rename it exists to catch. A guard that fails
+      #      open is worse than no guard. (The messages below deliberately do not
+      #      spell the context string out; measure with `grep -cF` before trusting
+      #      any pattern that names it.)
+      #   3. Anchoring to `^` four spaces and `name:` is NOT enough on its own: a
+      #      comment explaining the anchor contains the anchor text, and
+      #      `grep -F` does not know the difference between a pattern and prose
+      #      about it. The first anchored version reddened on the UNTOUCHED file
+      #      for exactly that reason — the always-red failure this whole step is
+      #      meant to prevent.
+      #
+      # So the rule the two greps below obey is: EVERY literal they search for is
+      # assembled from shell variables, and the assembled pattern is written out
+      # in a comment only in prose that never repeats it. That makes each pattern
+      # self-excluding — this step's own text cannot satisfy it — which is what
+      # gives it teeth. `pfx` and `sfx` are the two halves of the template; the
+      # dollar-brace pair is built as `"${d}{"` because a literal one in a `run:`
+      # block is an ACTIONS EXPRESSION and is substituted before the shell ever
+      # sees it.
+      #
+      # ONE test, TWO diagnostics, and that asymmetry is deliberate. The test is a
+      # single anchored grep on the whole template: two separate whole-file greps
+      # each match their own invocation (⚠ 1), so a second one cannot carry the
+      # load. But one test cannot say WHICH half moved, and "the name no longer
+      # interpolates the matrix OS" is the wrong sentence for a rename — a rename
+      # keeps the interpolation and loses the prose. So a read-only second grep
+      # picks the message after the first fails. Only the first can fail the step.
+      #
+      # ⚠ AND ONE MORE, found by running it: `sfx='('"${d}..."` does NOT assign
+      # `sfx`. Bash concatenates the single-quoted `'('` and the double-quoted
+      # remainder into ONE word, so the whole thing is one assignment whose value
+      # begins with `(` — not an assignment to `sfx` at all — and `set -u` then
+      # kills the step on the first reference with "sfx: unbound variable". The
+      # paren therefore lives inside the double-quoted string. Do not "tidy" it
+      # back into quote-concatenation.
+      #
+      # Proven by a teeth harness that extracts this step's `run:` block from the
+      # parsed YAML and executes it against four mutations — unmodified, renamed,
+      # de-matrixed to a static OS, and the interpolation removed — asserting the
+      # first is GREEN and the other three RED, each with its own message. The
+      # harness is NOT committed: this repo has no Python tooling and `make check`
+      # runs no `scripts/`, so a harness nothing runs is the decoration this
+      # workflow keeps closing. Its cases are recorded in
+      # `docs/features/macos-cfg-known-gaps.md` §7 and are re-run by hand before
+      # any change to the assertion.
+      #
+      # WHAT IT STILL DOES NOT CATCH: a rename of the MATRIX VALUE moves the
+      # required context string too, and this guard only pins the template. Nor
+      # does it catch a mutation that moves the job name off the four-space
+      # `name:` position, where the anchors cannot see it. It is a shape guard over
+      # one line of one file.
+      - name: The required status check's name is still emitted
+        run: |
+          set -euo pipefail
+          f=.github/workflows/ci.yml
+          # The two halves of the job-name template, assembled from variables so
+          # that neither half appears as a literal in this file (see ⚠ above).
+          # `a` is the indent-plus-key anchor; `pfx` is the name's prose; `sfx`
+          # is the opening paren plus the matrix-OS interpolation.
+          a='    name: '
+          d='${'
+          pfx='Lint, test, and build '
+          sfx="(${d}{ matrix.os }})"
+          # ONE test, TWO diagnostics. A single anchored test is what gives this
+          # teeth (see ⚠ above: two separate whole-file greps each matched their
+          # own invocation), but it cannot say WHICH half moved — and "the name
+          # no longer interpolates the matrix OS" is the wrong sentence for a
+          # rename, which keeps the interpolation and loses the prose. So the
+          # test is one grep and the diagnosis is a second, read-only grep that
+          # picks the message. Only the first can fail the step.
+          if ! grep -Fq "${a}${pfx}${sfx}" "$f"; then
+            if grep -Fq "${a}${pfx}" "$f"; then
+              echo "::error::ci.yml's job name no longer interpolates the matrix OS."
+              echo "::error::The ruleset's required context names the macOS leg's OS."
+            else
+              echo "::error::ci.yml no longer has a job named 'Lint, test, and build (...)'."
+              echo "::error::The ruleset resolves the macOS leg by that exact name."
+            fi
+            exit 1
+          fi
 
       # jq is preinstalled on the ubuntu runners — asserting it here would be
       # the job testing its own runner image.
