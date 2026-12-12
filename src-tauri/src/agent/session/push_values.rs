@@ -88,6 +88,16 @@ pub(super) async fn push_values_for(
     // marker that is NOT in `chat_ids` — intersecting the scratch marker with
     // the LIVE set alone would classify every Space Scratchpad as a Chat
     // Scratchpad and replace its coding toolset with the Chat allowlist.
+    let mail_context = mail_rows
+        .iter()
+        .filter(|(_, _, _, kind)| kind == "mail_sidecar")
+        .map(|(id, account, thread, _)| (id.clone(), account.clone(), thread.clone()))
+        // THE LIVE FILTER (Greptile round 3 P2): a CLOSED Mail session's
+        // recorded account and thread are never read — the push only rebuilds
+        // the prompt of a session that is actually running, so the work does
+        // not grow with the Mail history.
+        .filter(|(id, _, _)| live.contains(id))
+        .collect::<Vec<_>>();
     let tenant_ids = TenantIds {
         chat_scratchpad: scratch
             .intersection(chat_ids)
@@ -107,21 +117,40 @@ pub(super) async fn push_values_for(
             .map(|(id, _, _, _)| id.clone())
             .filter(|id| live.contains(id))
             .collect(),
-        mail_context: mail_rows
-            .iter()
-            .filter(|(_, _, _, kind)| kind == "mail_sidecar")
-            .map(|(id, account, thread, _)| (id.clone(), account.clone(), thread.clone()))
-            .collect(),
+        mail_context,
     };
-    // THE RECORDED MAIL CONTEXT, RESOLVED (Greptile round 2 P1): the account
-    // email and the thread summary for every live Mail session, read here so
-    // the pure core stays pure. A missing account or thread degrades to `None`
-    // for that half — the prompt keeps the security rules and loses only the
-    // context line, which is strictly better than the start-time freeze this
-    // push exists to unfreeze.
-    let mut mail_contexts: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    if let Some(mail) = manager.mail_service() {
-        for (id, account_id, thread_id) in tenant_ids.mail_context.clone() {
+    // THE RECORDED MAIL CONTEXT, RESOLVED (Greptile round 2 P1) INSIDE THE
+    // BLOCKING TASK (round 3 P2): the account email and the thread summary for
+    // every LIVE Mail session. `get_thread` loads complete message bodies, so
+    // these reads must not run on the async worker; they are folded into the
+    // same `spawn_blocking` pass as the marker reads. A missing account or
+    // thread degrades to `None` for that half — the prompt keeps the security
+    // rules and loses only the context line, which is strictly better than the
+    // start-time freeze this push exists to unfreeze.
+    let mail_contexts = resolve_mail_contexts(manager, &tenant_ids.mail_context).await;
+    values_via(settings, chat_ids, &tenant_ids, &mail_contexts, &cwds, ids)
+}
+
+/// Resolve each live Mail session's recorded `(account_id, thread_id)` into
+/// `(account_email, thread_summary)` — blocking reads, so this runs on the
+/// blocking pool, never on the async worker (Greptile round 3 P2). The thread
+/// summary is formatted the SAME way `start_mail_session` formats the one it
+/// reads at start.
+async fn resolve_mail_contexts(
+    manager: &super::SessionManager,
+    context: &[(String, String, String)],
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    if context.is_empty() {
+        return HashMap::new();
+    }
+    let mail = manager.mail_service();
+    let context = context.to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = HashMap::with_capacity(context.len());
+        let Some(mail) = mail else {
+            return out;
+        };
+        for (id, account_id, thread_id) in context {
             let email = mail
                 .db()
                 .get_account(&account_id)
@@ -145,10 +174,12 @@ pub(super) async fn push_values_for(
                         )
                     })
             };
-            mail_contexts.insert(id, (email, summary));
+            out.insert(id, (email, summary));
         }
-    }
-    values_via(settings, chat_ids, &tenant_ids, &mail_contexts, &cwds, ids)
+        out
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// The marker reads, in ONE blocking pass. A failed read degrades to EMPTY
@@ -341,21 +372,15 @@ fn values_via(
                     continue;
                 };
                 let enabled_tools = settings.enabled_tools_gate().map(|g| g.to_vec());
-                let key = (
-                    cwd.clone(),
-                    enabled_tools
-                        .clone()
-                        .map(|t| t.join("\u{1}"))
-                        .unwrap_or_else(|| "\u{0}all".to_string()),
-                );
-                let system_prompt = if let Some(hit) = main_cache.get(&key) {
-                    hit.clone()
-                } else {
-                    let rendered = render_main_prompt(cwd, enabled_tools.as_deref())
-                        + &scratchpad_section(cwd);
-                    main_cache.insert(key, rendered.clone());
-                    rendered
-                };
+                // THE CACHE HOLDS THE SHARED MAIN PROMPT ONLY, and the section
+                // is appended OUTSIDE it (Greptile round 3 P2): a main session
+                // and a Space Scratchpad sharing a folder would otherwise
+                // collide on one `(cwd, fingerprint)` key and whichever ran
+                // second would hand the other the wrong kind of prompt — a
+                // coding session told it is an unlisted Scratchpad, or a
+                // Scratchpad stripped of its persistence guidance.
+                let base = main_prompt(cwd, enabled_tools.as_deref(), &mut main_cache);
+                let system_prompt = base + &scratchpad_section(cwd);
                 out.insert(
                     id.clone(),
                     PushValues {
@@ -788,6 +813,42 @@ mod tests {
         assert!(
             !chat_scratchpad.contains("sp-1"),
             "and never the other way round"
+        );
+    }
+
+    /// THE CACHE HOLDS THE SHARED MAIN PROMPT ONLY (Greptile round 3 P2): a
+    /// main session and a Space Scratchpad sharing a folder must NOT collide
+    /// on the memo — the Scratchpad appends its section OUTSIDE the cache, so
+    /// the main render stays byte-identical whether the Scratchpad ran first
+    /// or second, and the Scratchpad keeps its guidance section.
+    #[test]
+    fn a_shared_cwd_does_not_leak_the_scratchpad_section_into_the_main_prompt() {
+        let mut cache: HashMap<(PathBuf, String), String> = HashMap::new();
+        let space = std::env::temp_dir();
+        let tools = Some(&["read".to_string()][..]);
+
+        // The Scratchpad branch composes base + section; the main branch must
+        // get the untouched base afterwards, in EITHER order.
+        let base_first = main_prompt(&space, tools, &mut cache);
+        let scratch_first = base_first.clone() + &scratchpad_section(&space);
+        let base_after = main_prompt(&space, tools, &mut cache);
+        assert_eq!(
+            base_first, base_after,
+            "the main render is unaffected by a Scratchpad sharing the cwd"
+        );
+        assert!(
+            scratch_first.starts_with(&base_first),
+            "the Scratchpad prompt IS the main prompt plus the section"
+        );
+        assert!(
+            !base_after.contains("<scratchpad>"),
+            "and the cached main prompt never carries the section: {}",
+            &base_after[..200.min(base_after.len())]
+        );
+        assert_eq!(
+            cache.len(),
+            1,
+            "one (cwd, fingerprint) key holds the shared render, not two kinds"
         );
     }
 
