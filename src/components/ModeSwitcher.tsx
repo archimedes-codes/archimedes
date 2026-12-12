@@ -13,9 +13,13 @@ import {
 } from "../hooks/trafficLight";
 
 /** Traffic-light status dot for each mode switcher segment:
- *  - `"action"` (orange): requires user input (question, permission, update)
  *  - `"working"` (green): a session in this mode is actively running
- *  - `"notification"` (blue): passive notification (unread mail, finished session) */
+ *  - `"attention"` (blue): a person is needed (question, permission, update) OR
+ *    something happened (unread mail, a session finished while away)
+ *
+ *  Two states, not three: the old orange `"action"` was redundant (see
+ *  `trafficLight.ts`'s docblock for the 54-site census) and merged into
+ *  `"attention"`. */
 export type ModeIndicator = TrafficLightIndicator;
 
 function ModeStatusDot({
@@ -58,13 +62,13 @@ export interface ModeSwitcherProps {
    *  default here is a second copy of the backend's `default_true`, and the
    *  settings document is the only source that should decide. */
   chatEnabled: boolean;
-  /** Convenience fallback for Mail's blue notification dot when `mailIndicator` is omitted. */
+  /** Convenience fallback for Mail's blue dot when `mailIndicator` is omitted. */
   unreadMailCount?: number;
-  /** Traffic-light dot for Spaces (`action` / `working` / `notification`). */
+  /** Traffic-light dot for Spaces (`working` / `attention`). */
   spacesIndicator?: ModeIndicator | null;
-  /** Traffic-light dot for Chat (`action` / `working` / `notification`). */
+  /** Traffic-light dot for Chat (`working` / `attention`). */
   chatIndicator?: ModeIndicator | null;
-  /** Traffic-light dot for Mail (`action` / `working` / `notification`). */
+  /** Traffic-light dot for Mail (`working` / `attention`). */
   mailIndicator?: ModeIndicator | null;
   onSelectSpaces: () => void;
   onSelectMail: () => void;
@@ -116,7 +120,7 @@ export default function ModeSwitcher({
     mailIndicator !== undefined
       ? mailIndicator
       : (unreadMailCount ?? 0) > 0
-        ? "notification"
+        ? "attention"
         : null;
   // The mode you are IN needs no dot: its own sidebar / tabs already show what
   // is happening there. Dots exist to report on the OTHER modes.
@@ -186,7 +190,7 @@ export default function ModeSwitcher({
       <span className="relative flex size-4 shrink-0 items-center justify-center">
         <SettingsIcon className="size-4" />
         <ModeStatusDot
-          indicator={updatePending ? "action" : null}
+          indicator={updatePending ? "attention" : null}
           testId="settings-mode-dot"
           ariaLabel="Update available"
         />

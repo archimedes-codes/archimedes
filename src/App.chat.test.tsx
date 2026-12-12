@@ -475,7 +475,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     expect(screen.getByTestId("chat-workspace")).toBeTruthy();
   });
 
-  it("shows traffic-light dots in ModeSwitcher for working (green), action (orange), and finished (blue)", async () => {
+  it("shows traffic-light dots in ModeSwitcher for working (green) and attention (blue)", async () => {
     await bootWithChat();
     seedSpacesState();
     useChat.setState({
@@ -500,7 +500,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
     expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("working");
 
-    // A pending question on Chat upgrades Chat to orange (action needed).
+    // A pending question on Chat upgrades Chat to attention (a person is needed).
     act(() => {
       useInteractive.setState({
         requests: {
@@ -515,9 +515,9 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
         },
       });
     });
-    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("action");
+    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("attention");
 
-    // Answer Chat's question and let it finish while the user is in Spaces -> blue notification.
+    // Answer Chat's question and let it finish while the user is in Spaces -> blue attention.
     // The finish is a REAL one: `end_turn` rides the same store write
     // `turnCompleted` makes (the dot rule is issue #193's whitelist).
     act(() => {
@@ -526,7 +526,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     });
     // Spaces was already visible when s-1 finished, so Spaces clears; Chat was away so Chat turns blue.
     expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
-    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("notification");
+    expect(screen.getByTestId("chat-mode-dot").getAttribute("data-indicator")).toBe("attention");
 
     // Switching to Chat clears its finished notification, and Spaces (now the
     // other mode) reports its own work.

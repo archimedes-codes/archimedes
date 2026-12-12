@@ -27,6 +27,43 @@
   --color-background-win-alt: var(--color-neutral-200);
   --color-brand: var(--color-sky-400);
   --color-icon-blue: var(--color-terminal-bright-blue);
+  /* THE ATTENTION DOT — the traffic-light's "a person is needed / something
+   * happened" fill, worn ONLY by the status dot on `ModeSwitcher` and the Space
+   * tabs (`src/hooks/trafficLight.ts`).
+   *
+   * WHY IT IS ITS OWN TOKEN AND NOT `--color-icon-blue`. The dot used to borrow
+   * that one, which is the alias that paints markdown LINKS
+   * (`AgentMarkdown.tsx`) and diff `@@` hunk headers (`DiffBlock.tsx`): a link is
+   * not a status, and the two roles could not be re-hued independently. It is
+   * ALSO not `--color-warning` — measured, not felt: `bg/text/border-warning`
+   * sits at 54 sites across 26 files (context pressure, error banners, the todo
+   * `◉`, stalled sessions, mail phishing warnings), so the old orange `action`
+   * dot was one more reading on an already-overloaded hue.
+   *
+   * DECLARED IN `@theme` ONLY, the same placement as `--color-icon-blue`, and
+   * that placement is deliberate rather than lazy: `@theme` is inherited by
+   * every Palette reading (a light document resolves `@theme`), so this one
+   * declaration reaches all 7 Palettes × 2 readings without any of them restating
+   * it. A Palette that wants a different attention hue adds a declaration of its
+   * own; nothing about this token is a light/dark concern, exactly as for
+   * `--color-icon-blue`. The value is a SEMANTIC blue of its own and not a
+   * `var()` onto a syntax token, which is the whole point of the split.
+   *
+   * ONE HEX FOR BOTH READINGS, and the number is why. The dot is an 8px FILL
+   * that never carries text, so its bar is the 3:1 non-text floor — not the 4.5
+   * the `GRADED_TEXT_TOKENS` copy floors are set for, and it is deliberately
+   * absent from that list: grading a fill as copy would demand a reading the role
+   * has no use for. Measured on the surfaces it ACTUALLY paints (the mode
+   * switcher's `bg-surface` pill and the Space-tab pill, `--color-surface` =
+   * black 3% over neutral-50 light / white 5% over neutral-900 dark) #3b82f6
+   * clears 3:1 in every one: light 3.31 on `bg-surface` and 3.68 on white, dark
+   * 3.69 on the hover step and 4.27 on `bg-surface`. The two candidates this
+   * ruled out each fail a surface: #2563eb is 2.63 on dark's hover step and
+   * #60a5fa is 2.29 on light's. A `.dark` override was available and rejected —
+   * it buys nothing here and drags in the Dracula declaration-count arithmetic
+   * (`paletteCompleteness.test.ts`'s "is 120 declarations" cross-check) that a
+   * `.dark` token moves. */
+  --color-attention: #3b82f6;
   /* 工作流因果图仪表化渲染：
    * rule 比 --color-border 更弱——刻度与空闲轨道每图重复约 40 次，10% 会积成灰雾。 */
   --color-workflow-rule: color-mix(in oklab, var(--color-neutral-950) 5.5%, transparent);

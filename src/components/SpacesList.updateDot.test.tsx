@@ -87,7 +87,10 @@ describe("ModeSwitcher — the Settings door carries the update dot (ADR 0121)",
     expect(wrapper.className).toContain("relative");
     expect(wrapper.querySelector("svg")).toBeTruthy();
     expect(dot.className).toContain("absolute");
-    expect(dot.className).toContain("bg-warning");
+    // The dot's own `--color-attention` role, not `--color-warning`: a pending
+    // update is an attention state, and orange is the hue the rest of the app
+    // already spends on caution/error. See `trafficLight.ts`.
+    expect(dot.className).toContain("bg-attention");
     expect(dot.className).toContain("rounded-full");
   });
 

@@ -169,12 +169,12 @@ describe("ModeSwitcher", () => {
     );
 
     const dot = screen.getByTestId("mail-mode-dot");
-    expect(dot.getAttribute("data-indicator")).toBe("notification");
-    expect(dot.className).toContain("bg-icon-blue");
+    expect(dot.getAttribute("data-indicator")).toBe("attention");
+    expect(dot.className).toContain("bg-attention");
     expect(dot.closest("button")).toBe(screen.getByRole("button", { name: "Mail" }));
   });
 
-  it("renders the orange action dot on Settings when an update is pending", async () => {
+  it("renders the attention dot on Settings when an update is pending", async () => {
     mockedCheck.mockResolvedValue({
       state: "available",
       version: "0.2.0",
@@ -198,8 +198,8 @@ describe("ModeSwitcher", () => {
     });
 
     const dot = screen.getByRole("img", { name: "Update available" });
-    expect(dot.getAttribute("data-indicator")).toBe("action");
-    expect(dot.className).toContain("bg-warning");
+    expect(dot.getAttribute("data-indicator")).toBe("attention");
+    expect(dot.className).toContain("bg-attention");
     expect(dot.closest("button")).toBe(screen.getByRole("button", { name: "Settings" }));
   });
 
@@ -486,8 +486,8 @@ describe("ModeSwitcher", () => {
           currentView="settings"
           {...PROPS}
           spacesIndicator="working"
-          chatIndicator="notification"
-          mailIndicator="action"
+          chatIndicator="attention"
+          mailIndicator="attention"
         />,
       );
 
@@ -503,14 +503,14 @@ describe("ModeSwitcher", () => {
         screen.getByRole("button", { name: "Spaces" }),
       );
 
-      expect(chatDot.getAttribute("data-indicator")).toBe("notification");
-      expect(chatDot.className).toContain("bg-icon-blue");
+      expect(chatDot.getAttribute("data-indicator")).toBe("attention");
+      expect(chatDot.className).toContain("bg-attention");
       expect(chatDot.closest("button")).toBe(
         screen.getByRole("button", { name: "Chat" }),
       );
 
-      expect(mailDot.getAttribute("data-indicator")).toBe("action");
-      expect(mailDot.className).toContain("bg-warning");
+      expect(mailDot.getAttribute("data-indicator")).toBe("attention");
+      expect(mailDot.className).toContain("bg-attention");
       expect(mailDot.closest("button")).toBe(
         screen.getByRole("button", { name: "Mail" }),
       );
@@ -528,8 +528,8 @@ describe("ModeSwitcher", () => {
           currentView="workspace"
           {...PROPS}
           spacesIndicator="working"
-          chatIndicator="action"
-          mailIndicator="notification"
+          chatIndicator="attention"
+          mailIndicator="attention"
         />,
       );
       expect(screen.queryByTestId("chat-mode-dot")).toBeNull();

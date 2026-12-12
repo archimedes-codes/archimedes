@@ -12,9 +12,26 @@ import type {
 
 /**
  * Shared traffic-light indicator used on `ModeSwitcher` and `SpaceTabs`:
- * - `"action"` (orange): requires user input (question, permission, sudo, child gate, update)
  * - `"working"` (green): a session is actively running a turn (`inTurn`)
- * - `"notification"` (blue): passive notification (unread mail, or a session finished while away)
+ * - `"attention"` (blue): a person is needed (question, permission, sudo, child
+ *   gate, update) OR something happened (unread mail, a session finished away)
+ *
+ * THERE ARE TWO STATES, and the third is gone. The indicator used to carry an
+ * orange `"action"` that outranked everything, which was redundant twice over:
+ * `bg/text/border-warning` already sits at 54 sites across 26 files (context
+ * pressure, error banners, the todo `◉`, stalled sessions, mail phishing
+ * warnings), and the blue it sat beside already meant "a person, now".
+ *
+ * COLLAPSING TO TWO COLOURS DID NOT MAKE THE THREE INPUTS SYMMETRIC.
+ * `"attention"` still OUTRANKS `"working"`, and that precedence is load-bearing
+ * rather than a leftover: a gate is held INSIDE a tool execution, so `inTurn` is
+ * still `true` while a permission prompt waits (`src/store/sessions.ts`'s Stop
+ * docblock — "a gate is held INSIDE a tool execution, so `inTurn` is set" — and
+ * both indicator hooks' own fixtures set the two together). A merge that let
+ * green win would paint a pending approval as an ordinary working dot: the app
+ * BLOCKED and rendered as if it were busy. The reverse precedence is the
+ * opposite call — a passive "finished while you were away" must NOT mask a
+ * session running right now, so `"working"` outranks a bare notification.
  *
  * WHY THIS LIVES IN `hooks/` AND NOT `lib/`: the module reads `src/store/`
  * state (the interactive-pause predicate) and the FE2 layer census in
@@ -24,25 +41,31 @@ import type {
  * dependency shape is `hooks/`, next to `useModeIndicators` and
  * `useSpaceTabIndicators`, its two callers.
  */
-export type TrafficLightIndicator = "action" | "working" | "notification";
+export type TrafficLightIndicator = "working" | "attention";
 
-/** Semantic theme-overridable dot fill classes for each traffic-light state. */
+/** Semantic theme-overridable dot fill classes for each traffic-light state.
+ *
+ *  `attention` wears `--color-attention`, the dot's OWN role and not
+ *  `--color-icon-blue`: that alias paints markdown LINKS (`AgentMarkdown.tsx`)
+ *  and diff `@@` hunk headers (`DiffBlock.tsx`), so borrowing it made "click
+ *  this link" and "this needs your eyes" the same hue. */
 export const TRAFFIC_LIGHT_BG_CLASS: Record<TrafficLightIndicator, string> = {
-  action: "bg-warning",
   working: "bg-success",
-  notification: "bg-icon-blue",
+  attention: "bg-attention",
 };
 
 /** Resolve one surface's traffic-light dot in strict priority order:
- *  `action` > `working` > `notification` > `null`. */
+ *  `attention` > `working` > `null`. The precedence is decided per input, not
+ *  globally — see the type's docblock for why attention outranks working and
+ *  why working outranks a passive notification. */
 export function resolveTrafficLight(signals: {
   actionNeeded: boolean;
   working: boolean;
   hasNotification: boolean;
 }): TrafficLightIndicator | null {
-  if (signals.actionNeeded) return "action";
+  if (signals.actionNeeded) return "attention";
   if (signals.working) return "working";
-  if (signals.hasNotification) return "notification";
+  if (signals.hasNotification) return "attention";
   return null;
 }
 

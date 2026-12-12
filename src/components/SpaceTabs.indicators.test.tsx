@@ -53,8 +53,8 @@ describe("SpaceTabs — traffic-light status dots", () => {
       });
     });
     const done = markOf("beta");
-    expect(done?.getAttribute("data-indicator")).toBe("notification");
-    expect(done?.className).toContain("bg-icon-blue");
+    expect(done?.getAttribute("data-indicator")).toBe("attention");
+    expect(done?.className).toContain("bg-attention");
     expect(screen.getByRole("tab", { name: "beta" }).getAttribute("title")).toContain("finished");
 
     fireEvent.click(screen.getByRole("tab", { name: "beta" }));
@@ -81,7 +81,7 @@ describe("SpaceTabs — traffic-light status dots", () => {
     expect(alphaClose.className).not.toContain("invisible");
   });
 
-  it("shows the orange action dot instead of green when an inactive Space's session is waiting", () => {
+  it("shows the attention dot instead of green when an inactive Space's session is waiting", () => {
     useSessions.setState({
       spaces: [space("/w/alpha"), space("/w/beta")],
       activeSpacePath: "/w/alpha",
@@ -95,11 +95,65 @@ describe("SpaceTabs — traffic-light status dots", () => {
     });
     render(<SpaceTabs />);
     const dot = markOf("beta");
-    expect(dot?.getAttribute("data-indicator")).toBe("action");
-    expect(dot?.className).toContain("bg-warning");
+    expect(dot?.getAttribute("data-indicator")).toBe("attention");
+    expect(dot?.className).toContain("bg-attention");
+    // The dot no longer carries this (one colour for both), so the TITLE does:
+    // "waiting for you" vs "finished" is information the merge would otherwise
+    // destroy, and it is the accessible half of the state.
     expect(screen.getByRole("tab", { name: "beta" }).getAttribute("title")).toContain(
       "waiting for you",
     );
+  });
+
+  /**
+   * TWO STATES, TWO HUES — the whole point of the change. The waiting dot and
+   * the finished dot are now the SAME colour, and the title is what still tells
+   * them apart. If a future change lets the tooltip collapse to one string, this
+   * test is the one that says so.
+   */
+  it("merges the two attention reasons into one hue while the title keeps them distinct", () => {
+    useSessions.setState({
+      spaces: [space("/w/alpha"), space("/w/beta")],
+      activeSpacePath: "/w/alpha",
+      sessions: [info("s-beta", "/w/beta")],
+      inTurn: { "s-beta": true },
+    });
+    render(<SpaceTabs />);
+
+    // A REAL finish, so the `prev → inTurn` transition and the `end_turn`
+    // whitelist both hold (issue #193's rule) — writing `inTurn: false` in the
+    // INITIAL state produces no transition and the dot never lights, which is a
+    // fixture bug and not a product one.
+    act(() => {
+      useSessions.setState({
+        inTurn: { "s-beta": false },
+        stopReasons: { "s-beta": "end_turn" },
+      });
+    });
+    const finished = markOf("beta")!;
+    const finishedTitle = screen.getByRole("tab", { name: "beta" }).getAttribute("title")!;
+    expect(finished.getAttribute("data-indicator")).toBe("attention");
+    expect(finishedTitle).toContain("finished");
+
+    // Now a person is needed instead. Clear the unseen-finished mark by
+    // selecting away and back is unnecessary: the PROMPT alone raises the
+    // reason to "waiting" because `actionNeeded` outranks `hasFinished`.
+    act(() => {
+      usePermissions.setState({
+        prompts: { "s-beta": [{ requestId: "p1", toolTitle: "bash", options: [] }] },
+      });
+    });
+    const waiting = markOf("beta")!;
+    const waitingTitle = screen.getByRole("tab", { name: "beta" }).getAttribute("title")!;
+    expect(waiting.getAttribute("data-indicator")).toBe("attention");
+    expect(waitingTitle).toContain("waiting for you");
+
+    // Same HUE for both reasons...
+    expect(finished.className).toBe(waiting.className);
+    expect(finished.className).toContain("bg-attention");
+    // ...and still two DIFFERENT titles — the information the colour merge
+    // gives up is the information the title keeps.
+    expect(waitingTitle).not.toBe(finishedTitle);
   });
 
   it("an active Space waiting on the user shows no dot", () => {

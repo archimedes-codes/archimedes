@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 describe("resolveModeIndicator", () => {
-  it("prioritizes action > working > notification > null", () => {
+  it("prioritizes attention > working > null (two colours, two precedences)", () => {
     expect(
       resolveModeIndicator({
         actionNeeded: false,
@@ -51,7 +51,7 @@ describe("resolveModeIndicator", () => {
         working: false,
         hasNotification: true,
       }),
-    ).toBe("notification");
+    ).toBe("attention");
 
     expect(
       resolveModeIndicator({
@@ -67,7 +67,7 @@ describe("resolveModeIndicator", () => {
         working: true,
         hasNotification: true,
       }),
-    ).toBe("action");
+    ).toBe("attention");
   });
 });
 
@@ -130,7 +130,7 @@ describe("useModeIndicators", () => {
     expect(result.current.mail).toBe("working");
   });
 
-  it("reports action (orange) over working for permission prompts, interactive asks, and child gates", () => {
+  it("reports attention over working for permission prompts, interactive asks, and child gates", () => {
     useSessions.setState({
       sessions: [makeSession("sp-1")],
       inTurn: { "sp-1": true, "chat-1": true },
@@ -157,7 +157,7 @@ describe("useModeIndicators", () => {
         },
       });
     });
-    expect(result.current.spaces).toBe("action");
+    expect(result.current.spaces).toBe("attention");
     expect(result.current.chat).toBe("working");
 
     // Permission prompt on Chat session overrides working.
@@ -174,7 +174,7 @@ describe("useModeIndicators", () => {
         },
       });
     });
-    expect(result.current.chat).toBe("action");
+    expect(result.current.chat).toBe("attention");
 
     // Clear direct prompts; a child subagent gate on Spaces still triggers action.
     act(() => {
@@ -205,10 +205,10 @@ describe("useModeIndicators", () => {
         },
       });
     });
-    expect(result.current.spaces).toBe("action");
+    expect(result.current.spaces).toBe("attention");
   });
 
-  it("sets notification (blue) when a session finishes while viewing another mode or Settings, and clears on return", () => {
+  it("sets attention (blue) when a session finishes while viewing another mode or Settings, and clears on return", () => {
     useSessions.setState({
       sessions: [makeSession("sp-1")],
       inTurn: { "sp-1": true },
@@ -232,11 +232,11 @@ describe("useModeIndicators", () => {
     act(() => {
       useSessions.setState({ inTurn: {}, stopReasons: { "sp-1": "end_turn" } });
     });
-    expect(result.current.spaces).toBe("notification");
+    expect(result.current.spaces).toBe("attention");
 
     // Switching to Settings keeps Spaces notification visible.
     rerender({ mode: "chat", view: "settings" });
-    expect(result.current.spaces).toBe("notification");
+    expect(result.current.spaces).toBe("attention");
 
     // Switching into Spaces clears the notification immediately.
     rerender({ mode: "spaces", view: "workspace" });
@@ -285,10 +285,10 @@ describe("useModeIndicators", () => {
         stopReasons: { "sp-1": "end_turn" },
       });
     });
-    expect(result.current.spaces).toBe("notification");
+    expect(result.current.spaces).toBe("attention");
   });
 
-  it("reports Mail unread as notification (blue) and lets Mail AI working/action outrank it", () => {
+  it("reports Mail unread as attention (blue) and lets Mail AI working outrank it", () => {
     useMail.setState({
       mailboxes: [
         {
@@ -308,7 +308,7 @@ describe("useModeIndicators", () => {
     useMailAi.setState({ activeMailSessionId: "mail-ai-1" });
 
     const { result } = renderHook(() => useModeIndicators("mail", "workspace"));
-    expect(result.current.mail).toBe("notification");
+    expect(result.current.mail).toBe("attention");
 
     act(() => {
       useSessions.setState({ inTurn: { "mail-ai-1": true } });
@@ -329,6 +329,6 @@ describe("useModeIndicators", () => {
         },
       });
     });
-    expect(result.current.mail).toBe("action");
+    expect(result.current.mail).toBe("attention");
   });
 });
