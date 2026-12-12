@@ -21,21 +21,28 @@
 # CONCEPT in that script and would drag that harness along with it; this one has
 # no ledger to preserve and no walk to defend.
 #
-# THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 at `a1909828` plus the round-2 edits.
+# THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 at review round 3's working tree
+# (`8e423d8a` plus the round-3 edits).
 # It used to describe itself as "a ~80-line script", which was false by a factor of
 # five and had been false since the day the guard grew its refusal paths — a guard
 # that misreports its own size is the exact claim this branch exists to remove, so
 # the figure is stamped with the command that produced it and the date it was read:
 #
 #     grep -vcE '^[[:space:]]*(#|$)' scripts/check-lib-size.sh    -> 175 non-blank, non-comment
-#     wc -l scripts/check-lib-size.sh                             -> 450 lines total
+#     wc -l scripts/check-lib-size.sh                             -> 478 lines total
 #
 # The FIRST is the load-bearing figure and the one to re-run: it counts the lines
 # that do something. It is STABLE under edits to this very paragraph, because every
 # line added here is a comment line and the instrument drops comment lines — which
 # is why the load-bearing figure is the one that can be stamped at all. `wc -l` is
 # printed next to it only so a reader can see the file's whole footprint, and it is
-# self-referential by construction: it moves when this stamp moves. NEITHER is the
+# self-referential by construction: it moves when this stamp moves. It moved here
+# (450 at round 2), and is re-stamped in the same edit. Re-stamping once is not
+# enough: the act of stamping is itself an edit, so a figure true of the file
+# before the stamp is false of the file the stamp lands in. This one is set to the
+# count AFTER the stamp — a fixed point of the process, not a snapshot of it. The
+# load-bearing figure needs none of that: it is exact precisely because it cannot
+# drift this way. NEITHER is the
 # ratchet's own `code_lines` regex, which drops `//`, `*` and `/*` and so does not
 # recognise a shell comment at all — that is why `check-lib-size.sh` guards `lib.rs`
 # and not itself.
@@ -152,11 +159,32 @@ PLAIN_INT_RE='^(0|[1-9][0-9]*)$'
 # sentences waiting to disagree, and the disagreement would be silent: nothing
 # compares them.
 #
-# `printf '%b\n'` and NOT a bare `echo`: the text carries a literal backslash
-# before the backticks around `08`, and `%s` would hand that backslash to the
-# operator while `%b` resolves it — the same reason the final re-measurement line
-# further down this file writes `\\*` and `\$`.
-PLAIN_INT_WHY='       (no leading zeros: \`08\` is rejected rather than guessed at, because
+# THE QUOTES BELOW ARE THE WHOLE TRAP, AND THE FIRST VERSION OF THIS HOIST GOT IT
+# WRONG. The three sites used to be a *double-quoted* `echo` carrying `` \`08\` ``,
+# and inside double quotes the shell eats the backslash before each backtick — the
+# operator read `` `08` ``. A single-quoted variable keeps a backslash as a
+# backslash, so copying those escapes in verbatim printed `` \`08\` `` instead, on
+# all three paths. The text is therefore written here with its backticks PLAIN and
+# no escapes at all, which is what single quotes were always going to mean.
+#
+# It is printed with `printf '%s\n'`, not `%b`: the string holds no escape
+# sequence, so there is nothing for `%b` to expand, and a format that claims to
+# resolve escapes would be a claim about text that has none. (The first version of
+# this hoist justified `%b` on the grounds that `%s` "would hand the backslash to
+# the operator while `%b` resolves it". That is false: `%b` expands `\n`, `\t`,
+# `\\`, `\0` and `\e` and does not expand `` \` `` — the two formats emitted
+# byte-identical output for this string. The real defect the hoist introduced was
+# the quote change above, and the false rationale hid it by describing a
+# difference that does not exist.) `%s\n` is still preferred over a bare `echo`
+# for the reason `code_lines` above gives for it: `echo` interprets leading `-`
+# and backslash escapes in its argument on some shells, and the sentence here
+# begins with spaces and contains a backtick.
+#
+# `scripts/check-lib-size.test.sh` cases 9a and 9c now assert this sentence's
+# RENDERING, which is the instrument whose absence let the regression through: that
+# suite asserted exit codes only, so it was green across all three refusal paths
+# while every one of them misprinted what it was telling the operator.
+PLAIN_INT_WHY='       (no leading zeros: `08` is rejected rather than guessed at, because
         (( code > limit )) reads it as invalid octal and the comparison would
         fail open — a guard that cannot parse its own budget must not go green)'
 
@@ -262,7 +290,7 @@ while (($# > 0)); do
       fi
       if [[ ! "$2" =~ $PLAIN_INT_RE ]]; then
         echo "error: --code-lines expects a plain non-negative integer, got: $2" >&2
-        printf '%b\n' "$PLAIN_INT_WHY" >&2
+        printf '%s\n' "$PLAIN_INT_WHY" >&2
         exit 2
       fi
       limit="$2"
@@ -272,7 +300,7 @@ while (($# > 0)); do
       limit="${1#--code-lines=}"
       if [[ ! "$limit" =~ $PLAIN_INT_RE ]]; then
         echo "error: --code-lines expects a plain non-negative integer, got: $limit" >&2
-        printf '%b\n' "$PLAIN_INT_WHY" >&2
+        printf '%s\n' "$PLAIN_INT_WHY" >&2
         exit 2
       fi
       shift
@@ -408,7 +436,7 @@ else
   # guessed at (fail-open path (3), ledger spelling).
   if [[ ! "$limit" =~ $PLAIN_INT_RE ]]; then
     echo "RED: the ledger row for $subject in $ledger is not a plain integer: '$limit'." >&2
-    printf '%b\n' "$PLAIN_INT_WHY" >&2
+    printf '%s\n' "$PLAIN_INT_WHY" >&2
     echo "     Re-record the row with \`bash scripts/check-file-size.sh --update\`." >&2
     exit 1
   fi

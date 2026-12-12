@@ -166,8 +166,18 @@ pub fn raise_trace(
 /// that is the figure that names attributes rather than text.
 /// The CLOSER precedent is the "caller exists but is platform-gated" family.
 /// MEASURED, `grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs`,
-/// re-run 2026-12-12: **19 lines raw, 18 with comment lines excluded** by the
-/// filter above — 19 because this doc quotes the pattern once. The split that
+/// re-run 2026-12-12: **21 lines raw, 18 with comment lines excluded** by the
+/// filter above. This paragraph is **three** of those three comment lines — the
+/// command quoted above, the `#[cfg_attr(…)]` form named two lines below, and the
+/// `#[cfg(…)]` form named a line after that — so 18 + 3 = 21 and neither figure
+/// is wrong. A previous revision read **19** here, and 19 was right WHEN IT WAS
+/// READ: at `a1909828` the command printed 19 lines, of which one was this doc
+/// quoting the pattern. The same edit that put the figure here then added two
+/// more self-referencing lines — the command line above and the `#[cfg_attr(…)]`
+/// line — and moved 19 stale without a single character of it changing. That is
+/// not arithmetic error, it is the shape of every self-referential figure, and
+/// it is why the stamp names the commit the figure was read AT rather than only
+/// the date. The split that
 /// matters is form, not file: **14** are
 /// `#[cfg_attr(not(target_os = "linux"), allow(dead_code))]` and **4** are
 /// `#[cfg(not(target_os = "linux"))]` gating an item or a test block. Per file
@@ -184,7 +194,7 @@ pub fn raise_trace(
 /// assertion. An earlier revision of this paragraph said "14 … sites" and then
 /// enumerated 9 + 4 + "the last is key_focus" as though it closed; it did not,
 /// and the file totals in it were wrong. The figures above are the ones the
-/// quoted commands print, on the date quoted.
+/// quoted commands print, on the date quoted, at the commit quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ReopenAction {

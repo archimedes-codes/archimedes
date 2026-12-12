@@ -1207,3 +1207,97 @@ because closing it needs a sixth needle in `lib.rs`, a needle costs a code line,
 exactly its **795-of-795** baseline, which `scripts/check-file-size.sh` refuses to let
 `measured` exceed. Moving that baseline is not this card's to make. Every correction in this
 amendment is comment-only, and `lib.rs` measured **795** code lines before and **795** after.
+
+## Amendment (2026-12-12, review round 3) — §4's corrected figure went stale on the commit that corrected it
+
+This amendment is a re-measurement, not a correction of the prose above. Nothing in this file is
+edited; the two findings of review round 3 are recorded here and in the sources they concern.
+
+### 1. The `not(target_os = "linux")` family is 21 raw / 18 filtered, not 19 / 18
+
+§4 of the round-2 amendment above ends by adopting a rule: **no figure is written down unless the
+exact command that produces it is written next to it, and the figure is whatever that command
+prints.** The figure that rule produced — **19 lines raw / 18 with comment lines excluded** — was
+wrong at the moment it was written, and it was wrong in the one way the rule cannot prevent.
+
+Run verbatim, from the repository root. Measured at `8e423d8a` BEFORE this round's edits, and
+re-run AFTER them — the two figures do not move, because the doc comment that was corrected quotes
+the pattern on comment lines, which is exactly what the second command drops:
+
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs | wc -l
+    grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs \
+      | grep -vE ':[0-9]+:[[:space:]]*(//|///|\*)' | wc -l
+
+The first prints **21**; the second prints **18**. §4's 18 is right. §4's 19 is not: the raw figure
+is 21. And `src-tauri/src/commands/window_state.rs`'s `ReopenAction` doc quoted 19 with the gloss
+"19 because this doc quotes the pattern once" — it quotes the pattern **three** times, not once, and
+21 − 18 = 3 closes the arithmetic exactly.
+
+The 19 was not invented. At `a1909828` the command printed **19** with exactly **one** comment line,
+so 19 = 18 + 1 was true when it was measured. The edit that put the figure into the doc then added
+two further self-referencing lines — the command line and the `#[cfg_attr(…)]` form line — and the
+figure moved stale without a single character of it changing. The correction of one stale figure
+produced the next, on the same commit.
+
+That is the mechanism worth recording, because it is not the one §4 of the round-2 amendment
+guards against. §4's rule fixes the *command*: write it down and use its output. It does nothing
+about a *self-referential* figure, where the act of documenting the count changes the count, and
+the guard that would catch it is not a better command but a stamp naming the commit the figure was
+read AT. Both `window_state.rs`'s doc and the corrected sentence below now do that.
+
+**Corrected**, and re-stamped with the commit as well as the date: the `not(target_os = "linux")`
+family is **21 lines raw / 18 with comment lines excluded** (both re-measured 2026-12-12, before and
+after this round's edits at `8e423d8a`, by the two commands above), splitting by form into **15**
+`#[cfg_attr(…, allow(dead_code))]` lines and **5** `#[cfg(…)]` lines, of which **3 + 2** are this
+file's own doc comment and so fall out of the filtered figure: **14** attributes and **4** sites.
+Per file, comment lines excluded: `attention/sound.rs` **10**, `commands/update.rs` **4**,
+`commands/key_focus.rs` **2**, `commands/tray.rs` **1**, `commands/settings.rs` **1** — 10 + 4 +
+2 + 1 + 1 = 18, which closes. §4 of the round-2 amendment was right about the filtered figure,
+about `attention/sound.rs` carrying 10, and about `commands/settings.rs` and `commands/tray.rs`
+being missing from the enumeration; its raw figure and its 14 + 4 = 18 split were the parts that
+did not hold.
+
+### 2. The `%b` justification in `scripts/check-lib-size.sh` was false, and the hoist regressed operator output
+
+The round-2 commit that hoisted the leading-zero prose into `PLAIN_INT_WHY` replaced three
+`echo` calls with `printf '%b\n'` and justified it: *"`printf '%b\n'` and NOT a bare `echo`: the
+text carries a literal backslash before the backticks around `08`, and `%s` would hand that
+backslash to the operator while `%b` resolves it."*
+
+Both halves of that sentence are false, and the second half describes a regression rather than a
+fix.
+
+- **The stated distinction does not exist.** `%b` expands `\n`, `\t`, `\\`, `\0` and `\e`; it does
+  not expand `` \` ``. Measured on the exact string, `printf '%b\n'` and `printf '%s\n'` emit
+  **identical** bytes. The choice of `%b` over `%s` changed nothing.
+- **The hoist nonetheless regressed the output.** The old form was a *double-quoted* `echo`
+  carrying `` \`08\` ``, and inside double quotes the shell strips the backslash before each
+  backtick. The hoist moved the text into a *single-quoted* variable, where a backslash is literal,
+  and then printed it — so every operator saw `` \`08\` `` where they used to see `` `08` ``, on all
+  **three** refusal paths (the two `--code-lines` flag arms and the malformed-ledger-row refusal).
+  The figure was restored but the rendering was not, and nothing in the suite could have told.
+- **Nothing guarded it.** `scripts/check-lib-size.test.sh` asserted exit codes on every case and
+  prose on none, so a green suite sat on top of a user-facing regression. This is the same class as
+  the round-2 finding about unasserted claims, one layer out: the instrument whose absence let it
+  through was an `assert_contains` on the rendered refusal, and it is added now.
+
+`PLAIN_INT_WHY` is unchanged in shape — hoisting three copies of one sentence into one is still
+right, and the copies were byte-identical when hoisted — and its body is now the plain form with no
+escapes, printed with `printf '%s\n'`. The false `%b` rationale is deleted rather than corrected,
+because there is no true version of it to leave behind.
+
+### 3. What this round did not touch
+
+`src-tauri/src/lib.rs` is not edited. It measured **795** code lines before this round and
+**795** after, by `grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/lib.rs`, and it needs no
+edit: the stale figure it would have been implicated in lived in `window_state.rs`'s doc and in
+this file, and both are now corrected where they are. The call-site join gap §1 of the round-1
+amendment records remains open, for the same reason §5 of the round-2 amendment gives: a needle
+costs a code line and `lib.rs` is at its 795-of-795 baseline.
+
+Cross-references in this amendment are prefixed by their own section rather than written as a bare
+`§N`. Bare `§2` is scope-ambiguous once amendments stack: it can mean the round-1 amendment's §2,
+the round-2 amendment's §2, the section of this one, or a `§2` of
+`docs/features/macos-cfg-known-gaps.md`. Every bare `§N` written before this amendment is left
+exactly as it stands — this file is append-only, and renumbering an existing reference would be an
+edit dressed as a clarification.

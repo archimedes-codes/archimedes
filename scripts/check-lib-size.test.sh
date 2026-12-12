@@ -418,6 +418,19 @@ emit_code "$((N + 1))" >"$root/src-tauri/src/lib.rs"
 run_check "$root" --code-lines "0${N}"
 assert_eq "case 9a: --code-lines 0$N (leading zero) exits 2 (misuse), not 0 (fail-open green)" "2" "$status"
 assert_no_ok_line "case 9a: --code-lines 0$N prints no green line" "$output"
+# THE ONLY ASSERTION IN THIS SUITE ON PROSE, AND IT IS THE ONE THAT SHOULD HAVE
+# EXISTED FROM THE START. Every other case here asserts an exit code, and exit
+# codes are exactly what let review round 2 ship a user-facing regression green:
+# the leading-zero sentence was hoisted from three `echo` calls into a
+# single-quoted variable, the backslash before each backtick stopped being stripped
+# by the double quotes it used to sit in, and all three refusal paths started
+# printing `` \`08\` `` where the operator used to read `` `08` ``. Nothing reddened,
+# because nothing looked at the bytes. The needle is the sentence AS THE OPERATOR
+# READS IT — backticks, no backslashes — and it is spelled out rather than built
+# from escapes so that a future hoist cannot quietly re-introduce the same
+# backslash. It pins the rendering, not the wording; reword the sentence and this
+# line is meant to fail.
+assert_contains "case 9a: the refusal renders \`08\` as backticks, not escaped as backslash-backtick" "(no leading zeros: \`08\` is rejected" "$output"
 run_check "$root" "--code-lines=0${N}"
 assert_eq "case 9b: --code-lines=0$N (equals form) exits 2 (misuse), not 0" "2" "$status"
 assert_no_ok_line "case 9b: --code-lines=0$N prints no green line" "$output"
@@ -429,6 +442,11 @@ run_check "$root"
 assert_eq "case 9c: a ledger ROW of 0$N exits 1, not 0" "1" "$status"
 assert_no_ok_line "case 9c: a malformed ledger row prints no green line" "$output"
 assert_contains "case 9c: names the subject whose row could not be used" "src-tauri/src/lib.rs" "$output"
+# The third of the three refusal sites, pinned separately from 9a's: the same
+# sentence is spoken at the two flag arms and at the malformed-ledger-row refusal,
+# and it is the LEDGER site that is furthest from the flag parsing above it, so it
+# is the one a future hoist touches first.
+assert_contains "case 9c: the ledger refusal renders \`08\` as backticks too" "(no leading zeros: \`08\` is rejected" "$output"
 
 # A plain `0` is NOT a leading-zero case — it is a valid integer — and it must
 # keep being measured rather than refused, so the fix above cannot become
