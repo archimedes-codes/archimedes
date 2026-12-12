@@ -55,8 +55,10 @@ Two questions were found to be **prerequisites**, not consequences, and are deli
    requires them, and no shipped system in this space claims local sessions survive the GUI app being quit
    with the loop inside the GUI process. But no user signal for the feature exists outside the epic.
 
-Both, plus the fact that the durable-sessions ADRs 0092/0093 exist only on an unmerged branch and collide
-with two different ADRs of the same numbers on `main`, are recorded with evidence in
+Both, plus the fact that the durable-sessions ADRs 0092/0093 existed only on an unmerged branch and
+collided with two different ADRs of the same numbers on `main` (that collision has since resolved —
+0092 and 0093 are both in the directory today — but it is the record of why the questions were left
+open rather than answered), recorded with evidence in
 `docs/research/the-app-is-the-supervisor-the-engine-is-a-pure-core.md`.
 
 ## Consequences
@@ -68,67 +70,68 @@ with two different ADRs of the same numbers on `main`, are recorded with evidenc
   source-BREAKING and forced a MINOR (fulcrum `477d3d4`). Narrowing `Settings` alone will not make a new
   Search provider's key free.
 
-## Amendment (post-approval)
+## The payoff of the narrowing, stated at its true extent
 
-**AMENDED 2026-11-29 — the opening paragraph's payoff clause, which overclaimed what the narrowing buys.**
+The opening paragraph's payoff clause, as originally written, said the narrowing makes "a desktop-only
+setting" stop requiring a crate release. That conflates two different things and was wrong: the
+narrowing removes the **harness's dependency on**
+`Settings`, it does not transfer **ownership of** `Settings`. At approval the type stayed in
+`fulcrum_harness::config_types` and stayed the parse target of the desktop's `load_settings`, so a new
+field on the settings document was still a change to a published crate — a crate release, per field. And
+`FontSettings` is carried by that decision either way: it lives there because it is the `pub` field type of
+`Settings.font`, and a `pub` field must be at least as visible as the struct exposing it, so no narrowing
+of the seam can leave it behind. The narrower truth — the harness stops *naming*
+the document — is what the narrowing delivers, and the type move is the thing that makes a field free.
 What stands unchanged: the narrowing itself (the seam takes `HashMap<String, AgentOverrideFields>`; the
 crate forgets the settings document); **ADR 0091's disk boundary** (the crate reads no `settings.json`,
 `load_settings` stays desktop, the pins stay); both questions under *Not decided here*, still open; the
-rejection of a `search_providers` seam; and this ADR's `status: accepted`. This is not a supersession and
-no `superseded-by` value applies — the decision is intact, one sentence about its payoff was wrong.
+rejection of a `search_providers` seam; and this ADR's `status: accepted`.
 
-**What was wrong.** The clause said the narrowing makes "a desktop-only setting" stop requiring a crate
-release. It conflates two different things: the narrowing removes the **harness's dependency on**
-`Settings`, it does not transfer **ownership of** `Settings`. The type stays in
-`fulcrum_harness::config_types` and stays the parse target of the desktop's `load_settings`, so a new
-field on the settings document is still a change to a published crate — a crate release, per field. And
-`FontSettings` is carried by that decision either way: it lives here because it is the `pub` field type of
-`Settings.font`, and a `pub` field must be at least as visible as the struct exposing it, so no narrowing
-of the seam can leave it behind. The paragraph now states the narrower truth — the harness stops *naming*
-the document — and points at the type move as the thing that would actually make a field free.
-
-**The sequence, since the type move has since been scheduled.** Two steps, two releases. **0.9.0** takes
-the narrowing: the harness stops naming `Settings`, which is all the original decision ever delivered.
-**0.10.0** takes the *Considered Options* entry this ADR did not take — the whole `Settings` type (with
-`FontSettings` riding on `Settings.font`) moves to the desktop, and only then does a new field on the
-settings document stop costing a crate release. The cost that entry counted is paid there, not here: a
+**The sequence, two steps, two releases — and the second has since landed.** **0.9.0** took
+the narrowing: the harness stopped naming `Settings`, which is all the original decision ever delivered.
+**0.10.0** took the *Considered Options* entry this ADR did not take — the whole `Settings` type (with
+`FontSettings` riding on `Settings.font`) moving to the desktop, after which a new field on the
+settings document stops costing a crate release. The cost that entry counted was paid there, not here: a
 breaking public-API removal across the re-export surface. Neither release answers the two open questions
 above; moving a struct is not a verdict on whether a second Host may exist. **`WebSettings` is not in
 either release** — it is a wire type, a field of both `StartEnv` and `DesktopConfig`, so it cannot move,
 and a new Search provider's key still costs a crate MINOR. That is the harder gate this ADR's
-*Consequences* already names, and this amendment does not soften it.
+*Consequences* names, and nothing in this file softens it.
 
-**Evidence.** `fulcrum/src/config_types.rs:181-189` records the original reason the two types live in the
-crate (`harness/launch.rs` names `Settings` outside any `#[cfg(test)]` block) and why `FontSettings` moved
-with it — read it before believing any claim that a settings field is cheap to add. On the desktop side,
-`src-tauri/src/agent/retention.rs:76-78` and `src-tauri/src/storage/db/retention.rs:87-88` both justify a
+**Evidence, as recorded at approval.** The crate's `config_types.rs` recorded the original reason the
+two types lived in
+the crate (`harness/launch.rs` named `Settings` outside any `#[cfg(test)]` block) and why `FontSettings`
+moved with it — read that record before believing any claim that a settings field is cheap to add. (The
+as-authored line-range anchor is quoted, corrected and left un-swapped below, under
+§*the scheduled type move has happened*.) On the desktop side,
+`src-tauri/src/agent/retention.rs` and `src-tauri/src/storage/db/retention.rs` both justify a
 `const` over a `settings.json` key by exactly this cost, and **both remain correct** after the narrowing —
 they are the code that was counting on the cost being real, which is why the sentence mattered. Line
 numbers decay: re-derive both citations by grepping `settings.json` over `src-tauri/src`.
 
-## Amendment (2026-12-02) — the scheduled type move **has happened**: `Settings` and `FontSettings` are no longer in the crate, and this ADR's Evidence anchor now points at a record of a move, not a residence
+## The scheduled type move **has happened**: `Settings` and `FontSettings` are no longer in the crate, and this ADR's Evidence anchor now points at a record of a move, not a residence
 
-**AMENDED 2026-12-02, appended below everything above and below the post-approval amendment.** What stands
-unchanged and is not touched by a word: the reaffirmation of **ADR 0091's disk boundary** (the crate reads no
+What stands
+unchanged: the reaffirmation of **ADR 0091's disk boundary** (the crate reads no
 `settings.json`, `load_settings` stays desktop, the two pins that encode it stay — verified still present as
 `boundary_pins.rs::no_code_reads_the_desktop_settings_file` in the pinned crate); the narrowing itself (the seam
 takes `HashMap<String, AgentOverrideFields>`); the daemon fact (fulcrum `38a9986`, 8,402 lines) and the refusal
 to treat the boundary as unbuilt residue; the rejection of a `search_providers` seam; both questions under *Not
-decided here*, still open; the whole post-approval amendment including its precision about what the narrowing
-does **not** buy; and this ADR's `status: accepted` with an empty `superseded-by:`. **The post-approval
-amendment's two-step release plan is referred to below as "the first step" and "the second step", not by the
-version numbers that amendment gives for them — that amendment names the releases it read, correctly for its
-date, and this one points at the plan rather than re-quoting its version numbers into new prose.
+decided here*, still open; the precision above about what the narrowing
+does **not** buy; and this ADR's `status: accepted` with an empty `superseded-by:`. **The two-step release
+plan is referred to here as "the first step" and "the second step", not by the
+version numbers given for them where the plan was scheduled — the plan names the releases it read, correctly
+for its date, and this section points at the plan rather than re-quoting its version numbers into new prose.**
 
-**This amendment records a prediction coming true, and corrects one anchor that a fulfilled prediction made
-stale.** The post-approval amendment above set out a two-release sequence: the **first step** takes the
+**This section records a prediction coming true, and corrects one anchor that a fulfilled prediction made
+stale.** The two-release sequence set out above: the **first step** took the
 narrowing, the **second step** takes the whole `Settings` type — with `FontSettings` riding on `Settings.font` —
 *"moves to the desktop, and only then does a new field on the settings document stop costing a crate release."*
-At the pin this amendment was measured against, **that second step has landed.** `Settings` and `FontSettings`
+At the pin this section was measured against, **that second step has landed.** `Settings` and `FontSettings`
 are defined on the desktop now, in `src-tauri/src/config/settings_types.rs`, and **neither type exists anywhere
 in the crate** — verified by searching the pinned crate's whole `src/` for both declarations and finding none.
 
-**The Evidence paragraph, quoted:**
+**The Evidence anchor, as it shipped:**
 
 > **Evidence.** `fulcrum/src/config_types.rs:181-189` records the original reason the two types live in the
 > crate (`harness/launch.rs` names `Settings` outside any `#[cfg(test)]` block) and why `FontSettings` moved
@@ -142,9 +145,9 @@ production reason — `harness/launch.rs` named `Settings` outside any `#[cfg(te
 gone"*, and *"Keeping them here would mean a desktop-only setting costs an irreversible `cargo publish` instead
 of a desktop commit."* So the sentence's **substance survives at the same file** and its **tense does not**: the
 two types no longer *live* in the crate, they *moved out of* it, and `FontSettings` went with them for exactly
-the reason this ADR's post-approval amendment predicted — it is the `pub` field type of `Settings.font`.
+the reason this ADR's payoff section predicted — it is the `pub` field type of `Settings.font`.
 
-**What that means for this ADR's payoff, stated plainly.** The post-approval amendment's hard line — *"a new
+**What that means for this ADR's payoff, stated plainly.** The hard line above — *"a new
 field on the settings document is still a change to a published crate — a crate release, per field"* — was
 correct **for the narrowing alone** and is now superseded in fact by the type move it scheduled. **A new field on
 the settings document is a desktop commit.** That is not a softening of this ADR; it is the *Considered Options*
@@ -153,25 +156,27 @@ across the re-export surface) in the release that was designated for it. Anyone 
 paragraph will conclude the opposite, so the paragraph is flagged here rather than edited: it is the record of
 what was true at approval.
 
-**What is NOT superseded, because it was explicitly exempted from the move.** The post-approval amendment's
-hardest gate holds untouched: **`WebSettings` is in neither release.** Verified for this amendment — it is still
+**What is NOT superseded, because it was explicitly exempted from the move.** The
+hardest gate holds untouched: **`WebSettings` is in neither release.** Verified for this section — it is still
 a crate wire type (`web/config.rs`), a field of both `StartEnv` and `DesktopConfig`, so it cannot move, and **a
 new Search provider's key still costs a crate MINOR.** The distinction that mattered — *some* settings fields are
 now free and *the wire-carried ones* are not — is sharper now than before the move, and it is the thing a reader
 should take from this file.
 
 **The anchor, and why the token was not swapped.** The quoted crate-side `config_types.rs` path with its
-`181-189` range is left **exactly as shipped**, and this amendment does not reproduce that spelling with a live
+`181-189` range is left **exactly as shipped**, and this section does not reproduce that spelling with a live
 range. It is not a pure-path-token-swap candidate under ADR 0125's 2026-12-03 carve-out: the sentence it anchors
 asserts a **residence** that has ended, so moving the address alone would attach a live path to a false claim —
 *"a plausible-looking symbol reads as trustworthy"*, the exact failure the carve-out bounds. The live addresses,
 for a reader who wants files rather than history: the crate's `config_types.rs` **MOVED OUT** section (the record
 of both the reason and its lapse) and the desktop's `src-tauri/src/config/settings_types.rs` (the definitions now).
-**No line number is given for the crate-side one**, per that same amendment's rule that a crate-internal line
+**No line number is given for the crate-side one**, per that section's own rule that a crate-internal line
 number is a defect with a shorter fuse — which is precisely how the shipped `181-189` became the wrong three
-lines. The desktop paths above were confirmed present for this amendment.
+lines. The desktop paths above were confirmed present for this section.
 
 **Net:** one scheduled move recorded as landed, one Evidence anchor's tense and address corrected from the crate
 and the desktop both, the *per-field crate release* payoff retracted **only** for the fields the type move
-covered, `WebSettings` explicitly still gated, and the as-authored anchor left quoted because the amendment is
+covered, `WebSettings` explicitly still gated, and the as-authored anchor left quoted because this section is
 what makes quoting it safe.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

@@ -207,8 +207,10 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   **Split for navigability and read cost, never because you think long means buggy.**
   Bands, the raw-vs-code conversion, and the threshold history: `docs/agents/file-size.md`.
 - **Docs**: durable design decisions live in `docs/decisions/NNNN-slug.md`
-  (ADR format); in-flight plans live in `docs/roadmap/<feature>.md` and are
-  deleted on ship. Anything a roadmap records that must survive that deletion
+  (ADR format); the condensation convention that now governs that directory — ADR 0140, and the
+  `## ADR archive: condense in place, slug-preserved` section of this same file — is stated only
+  there. In-flight plans live in `docs/roadmap/<feature>.md` and are deleted on
+  ship. Anything a roadmap records that must survive that deletion
   moves while the branch is still open — a durable fact or accepted defect goes
   to `docs/features/` (see `docs/features/mcp-known-gaps.md`) or an ADR, not to
   a comment in the plan.
@@ -338,7 +340,7 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   measurement behind each is in `docs/agents/repo-gotchas.md` — the CI-only
   harness set, the staged-uncommitted-ledger red, and the `TMPDIR` scoping.
 - **ADR numbers collide on disk, and a plan will confidently name one that is
-  taken.** `0086` and `0121` are each used by two files — both pre-existing;
+  taken.** `0086`, `0121` and `0131` are each used by two files — all pre-existing;
   re-measure with the command below rather than trusting this list. **Do not derive the
   number from a plan or from `max+1` alone**: the directory has gaps, so `max+1`
   avoids collisions but a gap-filler will not. **Verify against the DIRECTORY,
@@ -346,8 +348,8 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   a tracked-only check declared free. After you pick, run
   `ls docs/decisions/ | grep -oE '^[0-9]{4}' | sort | uniq -d` and require that
   **your chosen number is not in its output**. Do NOT require the output to be
-  empty: `0086` and `0121` are already duplicated, so this prints `0086` and `0121` on a
-  perfectly healthy directory and an "expect nothing" gate can never be satisfied — a gate
+  empty: `0086`, `0121` and `0131` are already duplicated, so this prints `0086`, `0121` and
+  `0131` on a perfectly healthy directory and an "expect nothing" gate can never be satisfied — a gate
   that always fails is worse than no gate, because it trains the next agent to
   wave the check off as broken noise and skip it. The rule is **no NEW
   duplicate**, not "no duplicate".
@@ -509,3 +511,67 @@ nobody read.
 pre-answers the two gates whose entire job is a human looking at the output before it moves. `finish`
 Step 2's pending-human-reviewers fork is **excluded** from it and must be opted into by its own
 explicit key (`pending-reviewers: wait` / `merge-anyway`).
+
+## ADR archive: condense in place, slug-preserved
+
+Decided by the owner 2026-12-10 on card #103. `docs/decisions/` IS being rewritten so every
+surviving ADR reads as one current statement — body plus its amendment stack folded in. That
+decision is settled; **the shape below is not up for renegotiation, and the two rules that make it
+safe are**:
+
+- **Never renumber and never rename.** Every `NNNN` number and every filename stays byte-identical.
+  Measured at `4d9191a7`: **3,976 lines** outside `docs/decisions/` cite an `ADR NNNN`, plus 93
+  full-filename citations and 16 `docs/decisions/NNNN-….md:LINE` anchors, and **no test, script or CI
+  step reads the directory** — so an orphaned citation is silent forever. Slug preservation makes
+  all 4,069 of those valid by construction; deleting files would orphan 238+ with no instrument able
+  to notice. The 16 line-number anchors are the only citations any fold can break, and they are the
+  ones to repair.
+- **Do not delete superseded files.** Deleting has precedent (ADR 0022 removed 7 files in `056e9742`,
+  and the archive already carries 9 gaps: `0001`–`0005`, `0009`, `0012`, `0058`, `0059`) but those
+  were whole retired generations. **No commit in this repo's history has ever rewritten a surviving
+  ADR body**, and ADR 0125's 2026-12-03 carve-out — the one sanctioned in-place edit — excludes "a
+  deleted sentence" and "a changed conclusion" by name. So this rewrite is a **replacement of the
+  append-only convention, not an extension of it**: it needs a new ADR superseding ADR 0093's
+  Consequences clause in the open, not a quiet edit across the 22 files that restate that clause.
+
+This overrides ADR 0093's "`docs/decisions/` is append-only — never edit a merged decision's body"
+for the files it touches, and it is recorded here rather than only in a research report because that
+rule lives exclusively inside `docs/decisions/` (`AGENTS.md` and `CONTEXT.md` never stated it) and
+22 files restate it in their own words.
+
+Three traps that have already cost a measurement on this card, all verified — read them before
+folding anything:
+
+1. **`## Amendment` is only HALF the amendment population.** A second inline grammar carries **76
+   markers across 41 files** — `**AMENDED …**`, `> **Amended …**`, `**Superseded …**`, and the
+   mid-line `(Amended by ADR NNNN …)`. Load-bearing amendments exist **only** in that dialect:
+   `0037`, `0094` (its D8 reversed by `0095`), `0107` (roster-is-six), `0119` (the partial-supersession
+   scope note), `0120`, `0137` (its self-amendment), `0023`, `0060` (mid-bullet), `0078`, `0090`.
+   A fold keyed on `grep '^## Amendment'` alone silently drops every one of them.
+2. **`status:` discriminates nothing and `superseded-by:` is forward-only and often partial.** It is
+   `accepted` on all **132** files that have one — including the fully superseded `0042` and the
+   partially superseded `0017`/`0031`/`0032`/`0092`/`0098`. (`0129` is the 133rd file and has **no
+   front matter at all** — no `---` fence — so any front-matter parser drops it; normalise it in the
+   same pass.) Of the 10 non-empty `superseded-by:` fields, **every one still carries live inbound
+   citations**: `0098` → **79** lines (its core `on_enter_skill` decision STANDS and is edited by
+   `NodeSettingsBody.tsx`), `0031` → 63, `0119` → 53 (only **§7** falls, not the file). Read the
+   successor's prose before believing any pointer.
+3. **Do not "fix" the engine-side anchors in `0006`, `0007`, `0029`, `0061`.** They cite a *sibling*
+   repo (ZCode, pi, wry/tauri) deliberately, as provenance. The staleness worth repairing is the
+   other family — 18 files whose anchors moved into the published `fulcrum-harness` crate and are
+   absent from this checkout (`0064` carries 7 dead anchors with zero amendment). Measured
+   separately, the desktop-shaped class ADR 0125 calls *"a defect, with no exemption"* is **4 tokens in
+   3 files**: `0064` (×2, both `agent/harness/prompt.rs`), `0079`'s `agent/harness/prompt.rs` and
+   `0087`'s `agent/harness/provider/mod.rs` — each names a file that resolves nowhere here, though both
+   spellings do resolve in the sibling crate. Membership turns on the resolution rule, and getting it
+   wrong is easy: **a desktop-shaped `agent/X` token is dead only if `src-tauri/src/agent/X` is absent**
+   — the spelling `agent/…` means `src-tauri/src/agent/…`, so testing `src-tauri/agent/…` is an
+   off-by-one-directory test that makes live tokens look dead. `0088`'s `agent/session/router.rs` was
+   checked that way and **resolves**, so it is not in the class; `0064`'s own `agent/session/router.rs`,
+   `agent/session/mod.rs` and `agent/web/render.rs` tokens resolve too, which is why `0064` is a member
+   for exactly its two `prompt.rs` tokens and not for the file whole. `0088`'s two
+   `src/worker/*` tokens are **not** in this class: both are already `fulcrum:`-prefixed, the labelled
+   form ADR 0125 exempts. `0091`'s `crates/fulcrum-core/src/…` tokens are an adjudicated class that
+   stays, by its own two recorded amendments. The rest is deferred.
+
+Evidence, the full 133-row classification, and the per-file folds: `docs/research/adr-archive-condensation-what-binds-today.md`.

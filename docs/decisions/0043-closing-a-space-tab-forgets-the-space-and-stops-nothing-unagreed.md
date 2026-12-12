@@ -79,18 +79,31 @@ We decided:
   navigation**, so the tabs are announced as loose buttons rather than as a tab list. Recorded
   here as its own gap — the ✕ being a sibling of the tab is the accessibility decision this
   ADR actually made; the missing list semantics is a separate change.
-- **Follow-up, not taken here:** there is still no control to STOP or PARK a Session. The only
-  route to `cancel_session` is Esc on the Session already on screen, which stops its turn and
-  not its **Worker**, so the close-confirm is the one place a stop is reachable at all, and
-  only for a Space being closed. A per-Session stop control is its own change, and so is a
-  `⌘W`/`Ctrl+W` close-the-tab shortcut beside it.
+- **There is a per-Session stop control now; the claim that there was none is false, and the
+  claim's scope was always the wrong one (amended 2026-10-20).** This bullet originally read
+  "there is still no control to STOP or PARK a Session … the close-confirm is the one place a
+  stop is reachable at all". That **universal** claim is dead: `SessionRow`
+  (`src/components/SpacesList.tsx`) swaps the row's time for **Stop** and **Archive** on hover,
+  on a live row as well as a stored one, and `stopSession` (`src/store/sessions.ts`) reads
+  `inTurn` at click time — a turn in flight → `cancel_session` (the **Worker** is kept, the
+  Session stays live and re-promptable); live and idle → `close_session` (the Worker is reaped
+  and the row drops to stored). `archiveSession` on a live id now also closes the Session,
+  after committing the flag (ADR 0016, amended 2026-10-20). **The `⌘W`/`Ctrl+W` half of that
+  bullet is still unwritten.**
+- **What the falsification does NOT touch is this ADR's own scenario, and the narrowness is
+  the point.** Closing a Space **tab** is untouched by any of the above, and this ADR's
+  rationale still holds exactly as argued: closing the tab removes the `spaces` row, the
+  sidebar derives its groups from the Spaces, so it produces NO rows for that Space, so there
+  is still no Stop button for a Session whose tab you closed. The Session keeps running with
+  its **Worker** alive and no surface left to reach it, and the Esc path still reaches only
+  the Session on screen. A Stop button exists; it lives on the sidebar row, and a closed tab
+  has removed the row. That is precisely why the confirm this ADR decided on is still owed:
+  the tab close is the one act that takes away the surface the stop lives on.
 
-## Amendment (2026-10-20) — the per-Session stop control this Follow-up anticipated now exists; the tab's rationale stands
+## The per-Session stop control the Follow-up anticipated now exists (amended 2026-10-20); the tab's rationale stands
 
-**AMENDED 2026-10-20 — the last Consequences bullet's universality, and one rejected option that has come back under a different justification.** What stands unchanged, and unchanged for the reason this ADR gave: closing a Space tab is FORGETTING and deletes nothing, a Space still holding a live **Session** confirms before it closes, the stop it offers is best-effort, the fallback tab is chosen by `removeSpace` and opened by `selectSpace`, and every one of the Considered options' rejections still holds **for the tab close**. This ADR is NOT superseded and its `status` is unchanged; the Follow-up bullet is left standing above exactly as written, and corrected here, because it is the record of what was true on 2026-10-13.
-
-**What changed.** The per-Session stop control that bullet called "its own change" has landed, as its own change: `SessionRow` (`src/components/SpacesList.tsx`) swaps the row's time for **Stop** and **Archive** on hover, on a live row as well as a stored one. `stopSession` (`src/store/sessions.ts`) reads `inTurn` at click time — a turn in flight → `cancel_session` (the **Worker** is kept, the Session stays live and re-promptable); live and idle → `close_session` (the Worker is reaped and the row drops to stored). `archiveSession` on a live id now also closes the Session, after committing the flag (ADR 0016, amended 2026-10-20). So the sentence "there is still no control to STOP or PARK a Session" is false, and so is "the close-confirm is the one place a stop is reachable at all". The `⌘W`/`Ctrl+W` half of that bullet is still unwritten.
-
-**The falsification is NARROW, and the narrowness is the point.** This ADR's own scenario — closing a Space **tab** — is untouched, and its rationale still holds exactly as argued above: closing the tab removes the `spaces` row, the sidebar derives its groups from the Spaces, so it produces NO rows for that Space, so there is still no Stop button for a Session whose tab you closed. The Session keeps running with its **Worker** alive and no surface left to reach it, and the Esc path still reaches only the Session on screen. What is dead is the bullet's UNIVERSAL claim — "no control to stop … **at all**". A Stop button exists; it lives on the sidebar row, and a closed tab has removed the row. That is precisely why the confirm this ADR decided on is still owed: the tab close is the one act that takes away the surface the stop lives on.
+**What moved is the last Consequences bullet's universality, and one rejected option that has come back under a different justification.** What stands unchanged, and unchanged for the reason this ADR gave: closing a Space tab is FORGETTING and deletes nothing, a Space still holding a live **Session** confirms before it closes, the stop it offers is best-effort, the fallback tab is chosen by `removeSpace` and opened by `selectSpace`, and every one of the Considered options' rejections still holds **for the tab close**. This ADR is NOT superseded and its `status` is unchanged.
 
 **"Close and always stop, silently" is back, in a different place, and that is not an oversight.** The Considered options rejected it FOR THE TAB CLOSE and that rejection stands for the tab: it kills a turn in flight with no warning and destroys the user's view of a running thing: the tab is gone and its rows with it, so the only way back to the Session it was hiding is to remember the folder and re-open it — and while the tab is gone no surface in the Client names the Session that is still running. The sidebar row's **Archive** does stop silently on the way in, and that is a deliberate decision of 2026-10-20, asked for explicitly, justified on grounds the tab case cannot borrow: Archive is **reversible** (ADR 0016), the transcript survives, and the Session stays openable and resumable — the undo is one Unarchive, not a folder re-open that cannot name the Session it hid. So the two controls now differ in whether a confirm is owed, and they differ because their cost differs: the tab close needs a confirm because it is the only one of the two that leaves a running Session unreachable, while Archive's stop is a silence the user can walk back. The asymmetry is intentional, and a future change that "unifies" the two by adding a confirm to Archive — or by dropping the tab's — would be re-opening this ADR rather than tidying it.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. This ADR is NOT superseded and its `status` is unchanged: closing a Space tab is FORGETTING and deletes nothing, a Space still holding a live **Session** confirms before it closes, the stop it offers is best-effort, the fallback tab is chosen by `removeSpace` and opened by `selectSpace`, and every Considered option's rejection still holds for the tab close.

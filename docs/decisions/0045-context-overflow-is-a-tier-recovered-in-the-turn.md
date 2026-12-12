@@ -45,10 +45,14 @@ mechanisms fight over the turn.
   production caller — they were built for exactly this and reached only by tests. Idle-triggered
   compaction goes through the control channel instead, so the two seams have clean ownership:
   `ControlCmd::Compact` when idle, `force_compact` mid-turn.
-- **No doomed second call.** `run_compaction` reports whether the transcript actually shrank,
-  and overflow settles immediately when it did not — `Skipped` means the kept tail alone is over
-  the window, `Failed` means the summary call failed. Both produce an actionable message instead
-  of a provider string, and neither spends a request that cannot succeed.
+- **No doomed second call — and that held for `Skipped` alone, not for both outcomes** (the
+  second half was applied to a case it does not describe; corrected 2026-10-25). `run_compaction`
+  reports whether the transcript actually shrank, and overflow settles immediately when it did
+  not — `Skipped` means the kept tail alone is over the window, `Failed` means the summary call
+  failed. Both produce an actionable message instead of a provider string, and ~~neither spends a
+  request that cannot succeed~~ — **only `Skipped` does.** A `Failed` summary call says nothing
+  about the turn's own request, so settling there was the very symptom this ADR exists to cure.
+  See "`Skipped` and `Failed` are not one outcome" below.
 - **Detection is a ported pattern table, including its exclusions.** pi's
   `NON_OVERFLOW_PATTERNS` exist because a Bedrock throttle says *"too many tokens"*; shipping
   the matchers without them converts a rate limit into a spurious compaction. Message-matching a
@@ -62,9 +66,9 @@ mechanisms fight over the turn.
   renderer keys a visible state off it (ADR 0044's spec: the `compaction_update` frame). A new
   compaction entry point must pick a reason or the indicator lies.
 
-## Amendment (2026-10-25) — "no doomed second call" was applied to a case it does not describe
+## `Skipped` and `Failed` are not one outcome
 
-**AMENDED 2026-10-25 — the "No doomed second call" consequence below, and nothing else.** What
+**This is the 2026-10-25 correction, and it moves the "No doomed second call" consequence and nothing else.** What
 stands unchanged: `ContextOverflow` is its own tier and is deliberately never retryable; the dead
 attempt is retracted and the SAME model call re-issued inside the SAME turn; the per-episode
 `overflow_recovered` guard resets only when a model call succeeds; the pattern table ships with pi's
@@ -72,7 +76,7 @@ exclusions; `reason` is a UI contract. **This ADR is NOT superseded** and its `s
 The full decision, its measurements, and the rejected options are in
 [ADR 0077](0077-compaction-continues-the-turn-and-shows-its-summary.md).
 
-**What was wrong.** The consequence below treats "`Skipped`" and "`Failed`" as one outcome —
+**What was wrong.** The consequence above treated "`Skipped`" and "`Failed`" as one outcome —
 *shrunk nothing* — and settles the turn for both. They are not one fact. `Skipped` is reached by
 proving the kept tail alone is over the window, so the turn's request is known-doomed and the
 sentence "a request that cannot succeed costs a round trip" applies. `Failed` means the **summary
@@ -93,3 +97,5 @@ than the `bool` that made the two indistinguishable; `compact_if_due` settles on
 `overflow && Skipped`; and `will_retry` is computed at the one site that sees both the trigger and
 the outcome. The retry after a `Failed` is bounded by the per-episode guard this ADR already had —
 measured worst case: three model calls, then `turn_end` + `agent_settled`, no new counter.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here. This ADR is NOT superseded and its `status` is unchanged: `ContextOverflow` is its own provider tier, it is deliberately never retryable, the dead attempt is retracted and the SAME model call is re-issued inside the SAME turn, and the per-episode `overflow_recovered` guard resets only when a model call succeeds.

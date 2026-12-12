@@ -64,15 +64,15 @@ order that contradicts the server's.
   seed time every value in that column is still `DEFAULT 0`, so `ORDER BY
   sort_order` is a pure tie and would pick an order nobody ever saw.
 
-## Amendment (2026-11-12) — the Landing Session gains a fourth arm (most recent ARCHIVED), and the all-archived Space had no stated answer before it
+## The Landing Session gains a fourth arm: most recent ARCHIVED
 
-**AMENDED 2026-11-12 — the reach of the recency rule, not the rule itself.** What stands unchanged:
-position is never evidence, `sort_order` owns display and changes only on a drag, `lastActiveAt`
-(derived at read time) owns every decision that needs recency, and both read queries still order by
-`sort_order` so "input order IS the order, do NOT re-sort" stays true. This ADR is NOT superseded and
-its `status` is unchanged.
+**The reach of the recency rule, not the rule itself.** What stands unchanged: position is never
+evidence, `sort_order` owns display and changes only on a drag, `lastActiveAt` (derived at read time)
+owns every decision that needs recency, and both read queries still order by `sort_order` so "input
+order IS the order, do NOT re-sort" stays true. This ADR is NOT superseded and its `status` is
+unchanged.
 
-**What changed.** The **Landing Session** — the Session boot and a tab click land on — now runs
+**The reach.** The **Landing Session** — the Session boot and a tab click land on — now runs
 **live → most recent stored → most recent archived → nothing**. Both of its sites (`autoSelectActive`,
 called from `setSpaces`, and `selectSpace`, the tab click) used to read `historySessions` alone, so an
 install whose every Session had been archived booted with **no** active Session, and clicking its only
@@ -119,3 +119,4 @@ intended behaviour, and ADR 0106 is the decision about which one a per-Space sur
 not un-archive anything, touch the sticky flag (ADR 0016), or change what the **Archived** section
 lists. And it does not make position evidence: the arm is chosen by recency, exactly as every other
 recency decision in this file.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

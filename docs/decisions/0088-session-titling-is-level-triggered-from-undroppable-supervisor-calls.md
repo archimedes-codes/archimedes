@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-02
+superseded-by:
 ---
 
 # Titling is level-triggered from undroppable Supervisor calls, and the UI recovers a live title on focus

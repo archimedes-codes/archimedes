@@ -128,9 +128,10 @@ the guard. The new hook must document what it refuses to improve (no abort, no u
   **proposed five-file split would require**. Six existing declarations cannot refute a fourteen-required
   estimate — they are different units — so the 14 is **UNVERIFIED, not refuted** (what can be said for it:
   the file holds exactly **14** private top-level `fn` declarations, the population a split would widen
-  from). Its `include_str!("../../tasks.rs")` constraint still holds
-  (`commands/tasks/tests/stages.rs:294`), and that is the blocker the decline actually rests on. Every other
-  declined file's blocker **held** on re-measurement. **The lesson generalizes the one this ADR already
+  from). Its `include_str!("../../tasks.rs")` constraint was named here as the blocker — that clause is
+  withdrawn by the re-measurement below, which finds the pin the blocker cited rests on a dead
+  `.or_else` arm, and re-derives the estimate itself; the DECLINE STANDS, on the benefit side instead.
+  Every other declined file's blocker **held** on re-measurement. **The lesson generalizes the one this ADR already
   states about `requestIdRef`: a decline reason must be measured in the unit it claims. Citing a symbol that
   does not exist is one failure; counting the wrong population and calling it a refutation is the other, and
   this branch shipped both.**
@@ -205,12 +206,11 @@ the guard. The new hook must document what it refuses to improve (no abort, no u
 Evidence: `docs/research/taskdetaildialog-artifact-guard-ownership.md` (card artifact key `research`,
 task `tsk_043da34a-1255-495e-9ee1-217448c864f6`).
 
-## Amendment (2026-12-01) — the `commands/tasks.rs` blocker this ADR named is a dead `.or_else` arm, and the decline stands anyway
+## The `commands/tasks.rs` blocker is a dead `.or_else` arm, and the decline stands anyway
 
-**AMENDED 2026-12-01 — the Consequences bullet above that rests the `commands/tasks.rs` decline on an
-`include_str!("../../tasks.rs")` region delimited by a banner is false in its load-bearing clause, and this
-amendment strikes that clause: “and that is the blocker the decline actually
-rests on” is withdrawn.** What stands unchanged: all three rulings at the head of this ADR (the guard lives in
+**The Consequences bullet that rested the `commands/tasks.rs` decline on an
+`include_str!("../../tasks.rs")` region delimited by a banner was false in its load-bearing clause: “and that is the blocker the decline actually
+rests on” is withdrawn, and the bullet above carries the correction inline.** What stands unchanged: all three rulings at the head of this ADR (the guard lives in
 a hook, the artifact region is ONE child, the read and the launch are not unified); the `requestIdRef`
 refutation and the lesson it generalizes — **a decline reason must be measured in the unit it claims**; and, on
 different evidence, **the decision that `commands/tasks.rs` stays one file**. This ADR is NOT superseded and its
@@ -327,3 +327,5 @@ head, its `status:`, its date, and its numbering; the `requestIdRef` refutation 
 item-by-item and reports what the item-by-item derivation came to. **No new decision is made here.** The
 census's and the closeout's `commands/tasks.rs` entries are corrected **there**, in those records and not in
 this one; the `stages.rs` silent-green arm is a separate card.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

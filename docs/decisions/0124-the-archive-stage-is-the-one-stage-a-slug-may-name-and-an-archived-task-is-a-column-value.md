@@ -80,36 +80,33 @@ bug".
 
 ## Consequences
 
-- **`DEFAULT_STAGES` goes from five to six, and this amends ADR 0107.** 0107's Consequences state "The seed
-  is five and the gate backfills one Skill". The pins that age with it, named from the tree rather than from
-  0107's prose — **which has itself already gone stale on this point**: it cites
-  `fresh_database_gets_the_three_new_columns_from_a_schema_and_seeds_five`, and no such test exists; the real
-  name is `fresh_database_gets_every_gated_column_from_schema_and_seeds_five`
-  (`storage/db/tests/stage_lifecycle.rs`), so the roster has moved at least once since 0107 was written.
-  The three sites to change: `get_board_seeds_the_five_default_stages_once` (`tests/board.rs`),
+- **`DEFAULT_STAGES` goes from five to six, and this amends ADR 0107's roster.** 0107's Consequences
+  originally stated "The seed is five and the gate backfills one Skill"; the pins that aged with it, named
+  from the tree rather than from 0107's prose, were `get_board_seeds_the_five_default_stages_once`
+  (`tests/board.rs`),
   `fresh_database_gets_every_gated_column_from_schema_and_seeds_five`, and TWO prose
   `.expect("get_board seeds the five stages")` messages in `tests/worker_e2e.rs` that name the count and
   would survive a roster change while reading as a lie. 0107's *decision* — a shrinking **Skill** catalog is
   a breaking change against the board, fixed by changing the data — is untouched; only its roster ages.
 
-  **Amended (ADR 0124), 2026-11-28 — this bullet misquotes 0107, and the correction changes what the
-  sentence teaches.** **0124's DECISION IS UNTOUCHED.** One slug, `archive`, still names a fixture
+  **A correction this bullet carries about itself, because it changes what the sentence teaches —
+  0124's DECISION IS UNTOUCHED.** One slug, `archive`, still names a fixture
   **Stage** in every Space; an **Archived Task** is still a column value and not a flag; both storage
-  spellings that would store it were still measured and refused. What is corrected is this bullet's record
-  of a fact, and the brief that asked for the correction had one detail of its own wrong, so both readings
-  are recorded rather than smoothed over.
+  spellings that would store it were still measured and refused. What is corrected here is a record
+  of a fact, and the review brief that asked for the correction had one detail of its own wrong, so both
+  readings are recorded rather than smoothed over.
 
-  - **The misquote is real; the "no such test exists" claim is not.** This bullet says 0107 cites
-    `…_from_a_schema_and_seeds_five` — "from **a** schema" — and that **no such test exists**. 0107's actual
-    text reads `…_from_schema_and_seeds_five`, with no "a". And **that name did exist**: commit `c55f68cf`
-    (the squash commit that wrote 0107, "Drop the seeded discuss Stage") created
+  - **The misquote is real; the "no such test exists" claim is not.** The first version of this bullet said
+    0107 cites `…_from_a_schema_and_seeds_five` — "from **a** schema" — and that **no such test exists**.
+    0107's actual text reads `…_from_schema_and_seeds_five`, with no "a". And **that name did exist**: commit
+    `c55f68cf` (the squash commit that wrote 0107, "Drop the seeded discuss Stage") created
     `fn fresh_database_gets_the_three_new_columns_from_schema_and_seeds_five`, which `12854f94` renamed to
     `fresh_database_gets_every_gated_column_from_schema_and_seeds_five` and this change renamed again to
     `…_seeds_six`. Verify, do not trust this paragraph: `git grep -n "fn fresh_database" c55f68cf` prints
     the definition, `git grep -n "from_a_schema_and_seeds_five" c55f68cf` exits **1** (the "a"-spelling never
-    existed anywhere), and `grep -rn "fn fresh_database" src-tauri/src` at this HEAD prints the single
-    `_seeds_six` name. So the prose went stale by **RENAME, twice** — the failure mode 0107's own amendment
-    now records — and not by invention.
+    existed anywhere), and `grep -rn "fn fresh_database" src-tauri/src` prints the single
+    `_seeds_six` name. So the prose went stale by **RENAME, twice** — the failure mode 0107's own roster
+    note records — and not by invention.
   - **Why the difference matters, and it is not pedantry.** "No such test exists" indicts 0107 for citing a
     name it never wrote, and it teaches the wrong lesson. A name that never existed tells you the doc was
     careless; a name that existed and was renamed twice tells you **a doc that quotes a test name by string
@@ -169,3 +166,5 @@ bug".
   | uniq -d` prints `0086` alone — the pre-existing duplicate this repo's own rules say to expect, not a
   failure — and `0124` is absent from the directory. 0107's numbering note is the reason the check is run
   against the DIRECTORY rather than trusted from `max + 1`.
+
+Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

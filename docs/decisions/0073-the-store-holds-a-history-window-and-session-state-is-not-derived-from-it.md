@@ -32,15 +32,15 @@ A stored **Session**'s transcript is loaded as a **History window** — the late
 - **Return the newest todo row with the first page**: rejected — keeps the board derived from a transcript row, so the fix would be one more special case of the same assumption instead of removing it.
 - **A bounded sliding window in the store** (evict the far end as the user scrolls): rejected — a streaming tail cannot be evicted, and the ADR 0050 resume merge would need rework; the DOM is bounded by virtualization either way.
 
-## Amendment (2026-11-14): the transcript of a session the user has left is released
+## The transcript of a session the user has left is released
 
-*Partial reversal of the third Considered Option above, in the direction of more
-eviction, not less. Issue #155. Code: `releaseUnseenTranscripts` in
-`src/store/sessions.ts`, called from `openSession` and `selectSpace`; tests:
-`describe("transcript eviction on navigation (ADR 0073 amendment, issue #155)")`
-in `src/store/sessions.test.ts`.*
+*A partial reversal of the third Considered Option above, in the direction of more eviction, not
+less. Issue #155. Code: `releaseUnseenTranscripts` in `src/store/sessions.ts`, called from
+`openSession` and `selectSpace`; tests:
+`describe("transcript eviction on navigation (ADR 0073 amendment, issue #155)")` in
+`src/store/sessions.test.ts`.*
 
-**What changed.** A stored Session's **History window** — the `messages[id]` array
+**The rule.** A stored Session's **History window** — the `messages[id]` array
 and its `history[id]` cursor together — is now **released when a navigation leaves
 the session behind**. Before this, a main session's transcript was released by
 nothing at all: `discardSessionMessages` is gated on a `SubagentEntry` and returns
@@ -72,7 +72,7 @@ are answered by scoping eviction to **non-live, non-active** sessions:
   never the whole cost. Virtualization bounds the DOM; it does not bound the store,
   and the leak measured above lives entirely in the store.
 
-**This loss is not new to the ADR.** Its own Consequences already accept a
+**This loss is not new.** Its own Consequences already accept a
 comparable one: *"Virtualization drops row-local state for rows scrolled far away
 … Accepted."* Releasing a transcript of a session the user is not looking at, and
 reloading it from the database when they come back, is the coarser version of the
@@ -184,7 +184,7 @@ user had scrolled to are no longer in the array. A live session short-circuits
 before any of this: its transcript is its frames, and fetching a page over a live
 tail would drop the partial message no row holds yet.
 
-**Consequences of this amendment**
+**Consequences of the eviction rule**
 
 - **`messages[id] === undefined` no longer means "never loaded".** It means "not
   loaded *now*". Any reader that must be correct across a navigation reads the row
@@ -205,10 +205,10 @@ tail would drop the partial message no row holds yet.
   tests all call: `messages` retention is now a residue assertion, and this file's
   neighbouring blocks hand-write partial `setState` lists without resetting.
 
-**Consequences**
+**More consequences**
 
 - **Resume resets the window to the tail.** `resumeSession` reloads the latest 500 rows and merges them with the ADR 0050 identity pass; rows the user had scrolled back to are dropped (a resume comes from a send or the banner, both of which land at the bottom).
-- **`titleFor`'s first-user-message fallback sees only the window.** Accepted: a session long enough to be windowed already has a generated title (ADR 0037). **Superseded in part by the amendment above** — after 2026-11-14 the fallback sees no window at all for a session the user has left, and the decision recorded there is to carry the label onto the row rather than accept the folder-name fallback.
+- **`titleFor`'s first-user-message fallback does NOT "see only the window".** That was accepted on the ground that a session long enough to be windowed already has a generated title (ADR 0037). **It is superseded in part**: the fallback now sees **no** transcript at all for a session the user has left, and the decision is to carry the first-prompt label onto the row rather than accept the folder-name fallback — see *`titleFor`'s first-user-message fallback: the decision, extended and then narrowed* above.
 - **The Worker is unaffected.** Its transcript and the Supervisor's rehydration read `native_messages` (`seq`), not the display rows.
 - **A one-time migration backfills `todos_json`** from each non-subagent session's newest `manage_todo_list` write row, so stored sessions keep their boards.
 - **Auto-scroll is now follow-only-at-bottom.** The old "scroll to the bottom on every store update" cannot coexist with infinite scroll up.
@@ -216,3 +216,4 @@ tail would drop the partial message no row holds yet.
 - **Known, not fixed here:** a resumed session's Worker starts with an EMPTY in-memory `TodoStore`, so a model `add` / `remove` after a resume operates on an empty list. Persisting the board makes seeding that store possible; it is a separate change.
 - **Virtualization drops row-local state for rows scrolled far away.** Rows outside the viewport (plus a 600px overscan) are unmounted, so row-local `useState` — a `Reasoning` block's expanded flag and its "Thought for N seconds" timer — is lost when the user scrolls well away and back. Stable identity keys only protect rows that STAY mounted across a prepend. Accepted; lifting that state into the store is a separate change.
 - **A send always lands at the bottom, and a streaming reply is followed only while the user is at the bottom.** Virtuoso's `followOutput` reacts to a changed item count and not to a message growing in place, so `MessageList` re-asserts the follow on every tail change; a send scrolls unconditionally.
+- Condensed to one current statement under ADR 0140 (2026-12-11); its amendment stack is absorbed here.

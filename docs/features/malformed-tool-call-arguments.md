@@ -192,7 +192,7 @@ The cap notice persists as an `agent-text` row on its **own** key `{stamp}:cap:N
    message), all now pointing at comments. One sweep across every `file:line` citation in the crate, not a
    per-visit fix. **The durable rule: a line-number citation into a hot file is worth exactly one commit —
    name the function.**
-3. **ADR 0108:164 is now stale**: it says `route_event` "touches `RpcEvent` only through `matches!`", and
+3. **ADR 0108's "A new `RpcEvent` variant does not redden the desktop by itself" passage is now stale**: it says `route_event` "touches `RpcEvent` only through `matches!`", and
    the new stash arm is a `match`. It sits in that file's committed region while the file is dirty with
    another card's uncommitted amendment, so it was deliberately not touched here.
 4. **Sequencing, if `honest-turn-outcome-surfaces` is still live:** its Decision 4 owns the same

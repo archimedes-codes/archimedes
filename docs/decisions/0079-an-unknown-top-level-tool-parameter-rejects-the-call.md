@@ -126,7 +126,7 @@ Two halves of the old sentence are **history, not current text**: the `⚠ ` pre
   | `fulcrum:src/web/tools.rs` | `RESPONSE_ID_PARAM` doc: "#78's unknown-param checker CANNOT help, because by design it only looks at `properties`" | **No — still true** (rule 3 unchanged). The stakes changed, not the truth |
   | `fulcrum:src/web/tools.rs` | "so the #78 checker does not flag a call the handler would honour" | **No — still true**; worth a stakes upgrade, not a correction |
   | `fulcrum:src/web/tools.rs` | truncation-note test comment "invisible to the #78 checker (which reads `properties` only)" | **No — still true** |
-  | `agent/harness/prompt.rs` (2 sites) | "(issue #78, ADR 0020)" | **Not stale at all** — they are the `agentName`-is-the-default-route guidance, untouched by #93. **Not sweep work** |
+  | `fulcrum:src/harness/prompt.rs` (2 sites) | "(issue #78, ADR 0020)" | **Not stale at all** — they are the `agentName`-is-the-default-route guidance, untouched by #93. **Not sweep work** |
   | `fulcrum:src/harness/loop/turn.rs` | anything outside the block #93 rewrote | **Nothing exists there** — grepping the whole file for `warn` / `ignored` / `#78` / `⚠` returns exactly one hit, the `// REJECTED, not warned` comment inside the rewritten arm. **Not sweep work** |
   | `docs/features/mcp-known-gaps.md` | "zero known false positives"; "#78's checker is top-level-only, so it can never fire on a nested key" | **No — both still true**, and both survive this ADR (the nested-`recommended` gap is unchanged because the check stays top-level) |
 
