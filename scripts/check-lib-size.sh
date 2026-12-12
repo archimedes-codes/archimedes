@@ -75,22 +75,104 @@ set -euo pipefail
 # line inside `mod tests` and must go red.
 #
 # `-- "$f"` is the end-of-options separator: a filename beginning `-` must not be
-# read as a flag. `${n:-0}` is safe here ONLY because the missing-file case has
-# already returned by then — see that guard below; an unguarded zero on an absent
-# file is the blind-walk green this script exists to prevent.
+# read as a flag.
+#
+# THE STATUS IS CAPTURED, AND THAT IS THE FIX FOR FAIL-OPEN PATH (1). The
+# instrument line below is character-for-character the ratchet's; the wrapper
+# around it is what used to swallow the difference. `grep -vc` has three outcomes
+# and only two of them are measurements:
+#
+#   exit 0  at least one line matched — a measurement
+#   exit 1  the file was READ and nothing matched — a measurement of ZERO
+#   exit 2+ the file was NOT READ at all — not a measurement, and never a number
+#
+# `${n:-0}` collapsed the third onto the second, so an UNREADABLE subject printed
+# "0 code lines" and exited 0 — green for a file nobody measured, and 0 is the one
+# figure that satisfies every budget. That is the same hole
+# `check-file-size.sh`'s `code_lines` documents and closes by returning the status
+# and printing NO number; this wrapper now does the same, and the caller refuses.
+#
+# The verdict is still never taken from grep's status as a COUNT — a non-zero
+# status here is only ever read as "did this file get read at all", and a failed
+# search is not an empty one. A comment-only fixture stays exit 1 -> a real
+# measurement of 0 -> green, exactly as before; only the unreadable case moves.
 code_lines() {
-  local file="$1" n
-  n="$(grep -vcE '^[[:space:]]*(//|\*|/\*|$)' -- "$file")"
+  local file="$1" n status=0
+  n="$(grep -vcE '^[[:space:]]*(//|\*|/\*|$)' -- "$file")" || status=$?
+  if ((status > 1)); then
+    # Print no number: a caller that gets a non-zero status back must not be able
+    # to read a half-truth out of stdout, and grep itself prints the OS error.
+    return "$status"
+  fi
   printf '%s\n' "${n:-0}"
 }
 
-# The ratchet's default: this file's row in `scripts/file-size-baseline.txt`, or
-# empty when there is no ledger or no row for it.
+# THE BUDGET'S NUMBER SHAPE. A bare run of digits is NOT a usable integer: `08`
+# satisfies `^[0-9]+$` and then fails as invalid octal in `((code > limit))`.
+# That failure lands inside an `if` CONDITION, where `set -e` does not fire, so
+# the comparison silently vanishes and the guard goes green — fail-open path (3).
+# The fix is to reject the shape at the door rather than to compare defensively
+# downstream: a leading zero means somebody meant decimal and typed something
+# this parser cannot honour, and guessing (treating `08` as 8) would be a second
+# silent reinterpretation. So: digits only, and a leading zero only when the
+# number IS zero. This accepts every figure the ledgers actually record, and
+# refuses the one spelling the arithmetic cannot be trusted on.
+#
+# Held in a variable and not inlined for the same reason `check-file-size.sh`
+# holds `BASELINE_LINE_RE` there: a literal is easier to drift out of sync with
+# the three call sites that use it.
+PLAIN_INT_RE='^(0|[1-9][0-9]*)$'
+
+# The ratchet's default: this file's row in `scripts/file-size-baseline.txt`.
+#
+# THE DISTINCTION THE OLD VERSION COULD NOT MAKE, AND WHY IT MATTERS (path (2)):
+# `recorded_lines` used to return empty for BOTH "there is no ledger" and "there
+# is a ledger but I could not read it", and the caller fell through to the
+# fallback in both — which announced a budget LARGER THAN THE ONE IT HAD JUST
+# FAILED TO READ, while saying "no ledger row" in both sentences. A guard that
+# quietly widens its own budget because it cannot read its own budget is worse
+# than one with no budget, because the widening is invisible.
+#
+# So the two cases now leave DIFFERENT marks, in the only channel this script
+# has to signal a parse failure:
+#
+#   `RECORDED`  set to the row, or to the empty string when the ledger is present,
+#               readable and simply has no row for the subject.
+#   `LEDGER_STATE`  `row` | `none` (readable, no row) | `absent` (no ledger file)
+#               | `unreadable` (present but not readable / not a plain file).
+#
+# `absent` is still the documented fallback's home; `none` too. `unreadable` is a
+# REFUSAL, and the caller checks it. `check-file-size.sh`'s `read_baseline`
+# refuses a malformed baseline rather than skipping the lines it cannot parse;
+# this is that rule at the granularity this script has — one row, one ledger.
 recorded_lines() {
   local ledger="$1" n
-  [[ -f "$ledger" ]] || return 0
-  n="$(awk -F'\t' '$2 == "src-tauri/src/lib.rs" { print $1; exit }' "$ledger")"
-  printf '%s\n' "${n:-}"
+  LEDGER_STATE="absent"
+  RECORDED=""
+  # The three states, in the order they have to be tested: a directory or a
+  # dangling symlink answers `-f` false but is still a ledger somebody put there,
+  # so it must not be reported as an absent one.
+  if [[ -d "$ledger" ]]; then
+    LEDGER_STATE="unreadable"
+    return 0
+  fi
+  if [[ ! -f "$ledger" ]]; then
+    return 0 # LEDGER_STATE stays `absent`
+  fi
+  if [[ ! -r "$ledger" ]]; then
+    LEDGER_STATE="unreadable"
+    return 0
+  fi
+  n="$(awk -F'\t' -v subject="$subject" '$2 == subject { print $1; exit }' "$ledger" 2>/dev/null)" || {
+    LEDGER_STATE="unreadable"
+    return 0
+  }
+  if [[ -n "$n" ]]; then
+    RECORDED="$n"
+    LEDGER_STATE="row"
+  else
+    LEDGER_STATE="none"
+  fi
 }
 
 usage() {
@@ -105,10 +187,14 @@ one-line budget that no local gate polices.
                    form and the one that matches the baseline rule. Default: the
                    figure recorded for lib.rs in scripts/file-size-baseline.txt,
                    read at run time, falling back to the stamped number in this
-                   script's header when no ledger is present.
+                   script's header when no ledger row is recorded for it. N must
+                   be a plain integer with no leading zeros: `08` is rejected,
+                   not guessed at.
 
 Exits 0 when the file is within budget, 1 when it is over, and 1 when the file
-is missing (a guard that walks nothing must not read as green).
+is missing, unreadable, or when the ledger exists but cannot be read — a guard
+that walks nothing, reads nothing, or cannot read its own budget must not read as
+green. Exit 2 is misuse: unknown or malformed arguments, or no such repo-root.
 EOF
 }
 
@@ -125,8 +211,11 @@ while (($# > 0)); do
         echo "error: --code-lines needs a number" >&2
         exit 2
       fi
-      if [[ ! "$2" =~ ^[0-9]+$ ]]; then
-        echo "error: --code-lines expects a non-negative integer, got: $2" >&2
+      if [[ ! "$2" =~ $PLAIN_INT_RE ]]; then
+        echo "error: --code-lines expects a plain non-negative integer, got: $2" >&2
+        echo "       (no leading zeros: \`08\` is rejected rather than guessed at, because" >&2
+        echo "        (( code > limit )) reads it as invalid octal and the comparison would" >&2
+        echo "        fail open — a guard that cannot parse its own budget must not go green)" >&2
         exit 2
       fi
       limit="$2"
@@ -134,8 +223,11 @@ while (($# > 0)); do
       ;;
     --code-lines=*)
       limit="${1#--code-lines=}"
-      if [[ ! "$limit" =~ ^[0-9]+$ ]]; then
-        echo "error: --code-lines expects a non-negative integer, got: $limit" >&2
+      if [[ ! "$limit" =~ $PLAIN_INT_RE ]]; then
+        echo "error: --code-lines expects a plain non-negative integer, got: $limit" >&2
+        echo "       (no leading zeros: \`08\` is rejected rather than guessed at, because" >&2
+        echo "        (( code > limit )) reads it as invalid octal and the comparison would" >&2
+        echo "        fail open — a guard that cannot parse its own budget must not go green)" >&2
         exit 2
       fi
       shift
@@ -189,6 +281,23 @@ if [[ ! -f "$path" ]]; then
   exit 1
 fi
 
+# THE SUBJECT MUST ALSO BE READABLE. `-f` says the path exists; it says nothing
+# about whether the process can open it, and an UNREADABLE subject is fail-open
+# path (1): `grep -vc` exits 2 with no count, `${n:-0}` turned that into
+# "0 code lines", and 0 clears every budget — so a `chmod 000` subject, or a file
+# owned by another uid on a shared checkout, printed a confident green for a file
+# it never measured. Refusing here is belt-and-braces over `code_lines`' own
+# status check below: this refusal names the file and the cause, and the status
+# check makes sure that no path through this script can ever print a count it did
+# not measure.
+if [[ ! -r "$path" ]]; then
+  echo "RED: $subject exists under $root but is NOT READABLE — refusing rather than reporting green." >&2
+  echo "     An unreadable subject is not a subject of '0 code lines'; it is a subject that" >&2
+  echo "     was never measured, and 0 clears every budget. Check the file's mode and owner" >&2
+  echo "     (ls -l $path), and restore read permission before trusting any count." >&2
+  exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # The budget.
 #
@@ -200,14 +309,82 @@ source_of_limit="ledger"
 if [[ -n "$limit" ]]; then
   source_of_limit="the --code-lines flag"
 else
-  limit="$(recorded_lines "$ledger")"
-  if [[ -z "$limit" ]]; then
-    limit=800 # FALLBACK — see the header for why this is the HARD GATE and not 795.
-    source_of_limit="the fallback stamped in this script's header (no ledger row for $subject under $root)"
+  recorded_lines "$ledger"
+  limit="$RECORDED"
+
+  # AN UNREADABLE LEDGER IS A REFUSAL, NOT A WIDER BUDGET (fail-open path (2)).
+  #
+  # The old code let this case fall through to the fallback, so a ledger
+  # recording 795 became 800 the moment `awk` could not open it — a guard that
+  # widened its own budget because it could not read its own budget, and said
+  # "no ledger row" while doing it. A budget this script cannot read is a budget
+  # it does not have, and the honest answer is a refusal.
+  #
+  # `absent` and `none` keep the documented fallback. That is deliberate and not
+  # an oversight: a root with no ledger, or a ledger with no row for this subject,
+  # has no recorded figure to disagree with, so the stamped figure governs — and
+  # the message now says WHICH of the two it was, which is the part that used to
+  # lie.
+  case "$LEDGER_STATE" in
+    unreadable)
+      echo "RED: the ledger $ledger exists but could NOT BE READ — refusing rather than guessing a budget." >&2
+      echo "     Falling back to the stamped figure here would WIDEN the budget (795 recorded" >&2
+      echo "     for $subject would become the 800 fallback) precisely when the recorded number" >&2
+      echo "     was unreadable, and a guard that cannot read its own budget must not go green." >&2
+      echo "     Check the file's mode and owner, and restore read permission." >&2
+      exit 1
+      ;;
+    absent)
+      limit=800 # FALLBACK — see the header for why this is the HARD GATE and not 795.
+      source_of_limit="the fallback stamped in this script's header (no ledger file at $ledger)"
+      ;;
+    none)
+      # The same FALLBACK figure as the `absent` arm above — see the header for why
+      # it is the HARD GATE and not 795 — reached for a different reason, and the
+      # message must say which, or the two states become indistinguishable in the
+      # output again (which is how the unreadable case used to hide).
+      limit=800
+      source_of_limit="the fallback stamped in this script's header (no ledger row for $subject in $ledger)"
+      ;;
+    row) ;;
+    *)
+      # `recorded_lines` sets exactly four states. Anything else is a bug in this
+      # script, and the safe reading of an unknown state is the refusal.
+      echo "RED: internal error — unknown ledger state '$LEDGER_STATE' for $ledger." >&2
+      exit 1
+      ;;
+  esac
+
+  # A recorded row that this script cannot put through its own comparison is not
+  # a budget. The ledger is the ratchet's book and this script does not get to
+  # reinterpret its numbers, so a malformed row is named and refused rather than
+  # guessed at (fail-open path (3), ledger spelling).
+  if [[ ! "$limit" =~ $PLAIN_INT_RE ]]; then
+    echo "RED: the ledger row for $subject in $ledger is not a plain integer: '$limit'." >&2
+    echo "     A leading zero (\`08\`) is refused rather than read: (( code > limit )) treats" >&2
+    echo "     it as invalid octal, the comparison errors inside an \`if\` condition where" >&2
+    echo "     \`set -e\` does not fire, and the guard would print green having compared" >&2
+    echo "     nothing. Re-record the row with \`bash scripts/check-file-size.sh --update\`." >&2
+    exit 1
   fi
 fi
 
-code="$(code_lines "$path")"
+code=""
+code_status=0
+code="$(code_lines "$path")" || code_status=$?
+if ((code_status > 0)) || [[ -z "$code" ]]; then
+  # `code_lines` prints no number when it could not read the file, so nothing
+  # above this line may have produced a count. The `-r` test above should have
+  # caught every ordinary unreadable case first; this is the backstop that makes
+  # "prints a count it did not measure" unreachable rather than merely unlikely.
+  # The `|| code_status=$?` is what lets this branch run at all: a bare
+  # `code="$(…)"` would trip `set -e` first and leave the caller with status 2
+  # and no sentence explaining it.
+  echo "RED: $subject could NOT BE MEASURED — refusing rather than reporting green." >&2
+  echo "     The instrument returned no count, so there is no figure to compare against" >&2
+  echo "     $limit, and an unread file is not a file of zero code lines." >&2
+  exit 1
+fi
 
 if ((code > limit)); then
   echo "RED: $subject: $code code lines > $limit allowed ($source_of_limit)." >&2
