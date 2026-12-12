@@ -816,3 +816,110 @@ no amendment stack folded in, and neither the condensation commit nor that file'
 anywhere. ADR 0140 is therefore no licence to rewrite ADR 0141's body in place. This is the form `0113`'s
 and `0056`'s existing amendments already use, and
 the body above is unmodified by it.
+
+## Amendment (2026-12-12) — the "the arm compiles" claim above was false when written, and the arm is now cfg-free
+
+The bullet this amends, quoted verbatim **before** the correction, for the same reason §*Amendment
+(2026-12-12)* quotes its own: so the claim survives the object it is being retracted from. It is
+`:772-775` (this file's 0-based line labels, matching `:756` and `:773` above), byte-identical and
+unmodified — this amendment deletes nothing, and `:773` is still there saying what it said:
+
+> - **Nothing here is evidence about macOS behaviour.** There is no macOS host and no tray daemon in this
+>   repo's checks. What is verified is that the arm compiles, is `cfg`-gated off Windows
+>   (`cargo check --target x86_64-pc-windows-gnu --all-targets`), and that the pin's source assertions
+>   hold. The Dock behaviour itself is unobserved and is recorded as such.
+
+`:773` is the only claim in this file that the **Reopen arm** compiles. The other four `compil*`
+hits are about something else and are untouched by it: `:79` (the key-focus builder's generated code),
+`:212`, `:522` and `:725`.
+
+### The claim was false at the moment it was written, and the evidence is PR #277
+
+Not "later falsified" — **false when written**. PR #277's `macos-latest` leg was red at
+**`cargo clippy` on both of its runs**, `48912806302` (push) and `48912824283` (pull_request), both
+`failure`, on the macOS leg alone — ubuntu, windows and Shell scripts all green. Four errors, all on
+PR-added lines: **E0638 ×1, E0308 ×2, E0277 ×1**. So the arm had not compiled *anywhere* — not on
+macOS, which is where it was meant to run, and not anywhere else, which is what "compiles" in `:773`
+would have to mean.
+
+And because `cargo clippy` was step 10 and it failed, **every step after it reported `skipped`**:
+`cargo test` never ran, so **this ADR's own pin test never executed on the one platform the arm was
+gated to**. The claim was therefore not merely unproven; the one instrument named as its backing had
+never reached the assertion.
+
+⚠ The fix commit is **not citable**: `4285e516` is squash-merge-orphaned —
+`git merge-base --is-ancestor 4285e516 main` returns **1** — and its content reached `main` inside
+`9e8f6aa9`. Per ADR 0125, cite **PR #277** and the run ids, never the hash. The hash is named here
+only as orphaned, which is the one use a hash may still have in this directory.
+
+### The mechanism: a claim no instrument in this repository can verify
+
+Generalise it, or it gets re-made. **A `#[cfg(target_os = "macos")]` block is not type-checked on this
+Linux host.** The host bar compiles the `linux` and `unix` arms; `cargo check --target
+x86_64-pc-windows-gnu --all-targets` compiles the Windows arm *and* sets `unix = false`, which strips
+the `#[cfg(unix)]` arms too — so it proves something real, just not about this block. **No instrument
+in this repository's local build bar can verify that a macOS-gated block compiles.**
+
+So `:773`'s sentence is not a small overstatement about one arm; it is an **instrument claim about a
+verification the named instrument cannot perform**. That is this whole card's thesis in one sentence,
+written by the card it indicts: a claim of compilation verification was made by an instrument that
+cannot compile the thing. The measurements behind this paragraph are in
+`docs/features/macos-cfg-known-gaps.md` §*1. The negative claim, as a rule* — and the rule the next
+macOS change should inherit is there in §*4. The seam rule that replaces the blind spot*.
+
+### What changed
+
+Card #112, on PR #278:
+
+- **The decision moved out from behind the cfg.** It now lives in
+  `src-tauri/src/commands/window_state.rs::reopen_action(has_visible_windows: bool) -> ReopenAction` —
+  which takes **no platform at all**, and is compiled and unit-tested **on every host**. The
+  `#[cfg(target_os = "macos")]` survives on the two lines that are unavoidable: the `if let` naming a
+  variant that genuinely does not exist off-platform, and the irrefutable two-line match on
+  `ReopenAction` whose exhaustiveness the compiler checks on every host.
+- **The pin test is no longer macOS-gated.** `run_event_callback_handles_reopen_and_does_not_move_the_exit_arm`
+  is a plain `#[test]` in `lib.rs`'s `mod tests` (`#[cfg(test)]` only), so it executes on Linux today.
+- **`Lint, test, and build (macos-latest)` is a required status check** — verified live against ruleset
+  `23875921` at `2026-12-12`: `required_status_checks` carries exactly that one context, with
+  `strict_required_status_checks_policy: false` and `do_not_enforce_on_create: true`. CI on `bf7ba63d`
+  is green on all four legs. Before this the macOS leg could be merged past — the residue note in
+  `docs/features/macos-cfg-known-gaps.md` §*6 records 9 of 42 mergeable merged PRs merging with a red
+  run on their head SHA — so this is the first gate that makes the blind spot a merge block rather
+  than a footnote.
+- **One thing the plan claimed and measurement refuted, recorded here rather than repeated.** The same
+  card added a `concurrency:` block to `ci.yml` expecting it to collapse the duplicate `push` +
+  `pull_request` runs. It did **not**: `github.ref` differs per event — `refs/heads/…` against
+  `refs/pull/278/merge` — so both halves of the group key differ and both runs still happen.
+  `docs/features/macos-cfg-known-gaps.md` §*7.2. The double-trigger fix in `ci.yml` — and the claim it
+  did NOT deliver* carries the measurement.
+
+### The pin test kept its name, and why that is worth writing down
+
+`:756` cites `run_event_callback_handles_reopen_and_does_not_move_the_exit_arm` verbatim. Task 1
+deliberately did **not** rename it: `docs/decisions/` line anchors are unrecoverable once orphaned —
+AGENTS.md counts 3,976 lines outside `docs/decisions/` citing an `ADR NNNN` and 16 `:LINE` anchors,
+with **no test, script or CI step reading the directory** — so a rename would orphan that citation
+silently and forever. The citation at `:756` therefore stays valid.
+
+**But the name now under-describes the test**, and a reader taking it literally will under-read what
+is pinned. It no longer pins only the macOS arm: it pins the cfg-free seam too — that
+`reopen_action` is what the arm dispatches to, and that the arm's two forbidden helpers
+(`grab_webview_key_focus`, `set_toggle_label`) are still absent. The name is a citation target now,
+not a description, and that is a deliberate trade rather than an oversight. It is recorded here rather
+than repaired in the ADR, because this ADR's body is append-only and the name is load-bearing.
+
+### What is STILL not verified — unchanged by any of this
+
+- **The Dock behaviour itself is unobserved.** `reopen_action` makes the *decision* testable
+  everywhere and the *event* testable nowhere: `has_visible_windows` is a field of a macOS-gated
+  variant, so on any other platform its value cannot be produced by the real event at all — only
+  chosen by a test. No test in this repository, on any OS, observes whether a Dock click surfaces the
+  window.
+- **The macOS app has never been confirmed to launch** (card #99). Type-checking is not launching.
+- **The `if let` pattern is still macOS-gated, and must be** — the variant genuinely does not exist on
+  Windows or Linux at tauri 2.12.2. What the seam recovered is the decision's type-checking and
+  testability, not the arm's reachability.
+
+`:773`'s last clause was right all along and this amendment does not disturb it: **the Dock behaviour
+itself is unobserved and is recorded as such.** What was false was only the middle of the sentence —
+"the arm compiles" — and the instrument it named.
