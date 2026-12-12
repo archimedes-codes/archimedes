@@ -327,6 +327,12 @@ pub(crate) fn reveal_on_second_launch(handle: &tauri::AppHandle, args: &[String]
     // use, so the three doors cannot disagree about what "show the window" means.
     match crate::commands::window_state::raise_attention_window(handle.clone()) {
         Ok(()) => {}
+        // Defensive, and UNREACHABLE today: `raise_attention_window` returns
+        // `Ok(())` unconditionally — best-effort by contract — and logs each step
+        // itself through `raise_trace`, so a reveal that fails is already in the
+        // log and no `Err` can arrive here. Do not read this arm as evidence that
+        // reveal failures are logged; it would only fire if that command became
+        // fallible.
         Err(e) => debuglog::log(&format!("autostart: could not reveal ({e})")),
     }
 }
