@@ -1453,3 +1453,240 @@ the file's `wc -l` prints 488 against a stamp of 488. Nothing about that sequenc
 be apologised for — it is the paradox doing exactly what §2 above says it does, and it is the third
 time on this card that a figure moved because the edit correcting it was itself an edit. The
 comment-exclusive figure is the one that never moved, which is the whole argument for stamping it.
+
+## Amendment (2026-12-12) — the tray asset was regenerated; the glyph figures above describe the old one
+
+`fc5a4e34` replaced `src-tauri/icons/tray-icon.png`. Every figure in §*The tray asset*, §*The
+deviations* item 2 and §*Verification* describes the asset that commit deleted. This file is
+append-only, so nothing above is edited; the stale text is quoted **verbatim, before** each
+correction, so the claim survives even if the object moves.
+
+The stale command, quoted exactly as §*The tray asset* carries it:
+
+```text
+magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
+       -bordercolor none -border 6 -resize 36x36 \
+       -channel RGB -fill white -colorize 100 PNG32:src-tauri/icons/tray-icon.png
+```
+
+And the stale figures, quoted exactly as §*Verification* carries them:
+
+```text
+  `colors=143`, `alpha_mean=0.119284`, `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`;
+  `magick src-tauri/icons/tray-icon.png -alpha extract -threshold 0 -format '%[fx:mean]' info:` →
+  `0.220679` (the any-alpha fraction, `0.2207`), and the first fully-opaque pixel at `x=17`.
+```
+
+**What ships now**, and what `src-tauri/src/commands/tray.rs`'s doc comment on `TRAY_ICON_PNG`
+records. The two commands below were both run at this HEAD, and each reproduces a real file exactly:
+`magick compare -metric AE <repro> src-tauri/icons/tray-icon.png null:` prints `0`, so the recorded
+command *is* the shipped asset rather than a command that resembles it.
+
+```text
+magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
+       -crop 357x268+79+124 +repage -resize 30x \
+       -background none -gravity center -extent 36x36 \
+       -channel RGB -fill white -colorize 100 PNG32:src-tauri/icons/tray-icon.png
+```
+
+### 1. The figures, each with the command that produces it
+
+Per the rule §4 of the round-2 amendment above adopted, no figure is written down without the exact
+command beside it. Every figure below was run at this HEAD against the two instruments —
+`src-tauri/icons/tray-icon.png` and `src-tauri/src/commands/tray.rs` — and the old asset's figures
+were re-measured the same way from `git show fc5a4e34^:src-tauri/icons/tray-icon.png`, not read off
+any handoff.
+
+    magick identify -format '%wx%h colors=%k alpha_mean=%[fx:mean.a] corner=%[pixel:p{0,0}] centre=%[pixel:p{18,18}]\n' src-tauri/icons/tray-icon.png
+      -> 36x36 colors=142 alpha_mean=0.183654 corner=srgba(0,0,0,0) centre=srgba(255,255,255,1)
+
+    magick src-tauri/icons/tray-icon.png -alpha extract -threshold 0 -format '%[fx:mean]' info:
+      -> 0.283951
+
+    magick src-tauri/icons/tray-icon.png -alpha extract -format '%@' info:
+      -> 30x23+3+6
+
+    magick src-tauri/icons/tray-icon.png -alpha extract -fx 'u==1?1:0' -format '%@' info:
+      -> 27x23+4+6        (the fully-OPAQUE box; its +6 is the topmost opaque row)
+
+    magick src-tauri/icons/tray-icon.png -alpha extract -crop 36x1+0+6 +repage -fx 'u==1?1:0' -format '%@' info:
+      -> 3x2+11+0         (that row's opaque pixels start at x=11)
+
+    magick src-tauri/icons/tray-icon.png -alpha extract -format '%[fx:round(255*u.p{17,12})]' info:
+      -> 134
+
+| Figure | The old asset | The shipped asset |
+| --- | --- | --- |
+| `colors` | 143 | **142** |
+| `alpha_mean` | 0.119284 | **0.183654** |
+| any-alpha fraction | 0.220679 (`0.2207`) | **0.283951** (`0.2840`) |
+| inked bounding box | 26x20+5+8 | **30x23+3+6** |
+| glyph height / canvas | 0.556 | **0.639** |
+| first fully-opaque pixel's `x` (`stroke % 36`) | 17 | **11** |
+| alpha at (17, 12) | 172 | **134** |
+| fully-transparent / fully-opaque pixels | 1010 / 44 | **928 / 81** |
+| corner, centre | `srgba(0,0,0,0)`, `srgba(255,255,255,1)` | **unchanged** |
+
+The two ratios are arithmetic on the bounding box, not separate measurements: `23/36 = 0.639` where
+the old asset's `20/36 = 0.556`, and `30/36 = 0.833` against `26/36 = 0.722`. The old asset's
+`26x20+5+8`, `0.119284`, `0.220679` and `x=17` all re-measure exactly from
+`git show fc5a4e34^:src-tauri/icons/tray-icon.png`, so this table is not a substitution of one
+unverified figure for another.
+
+### 2. The root cause, which is not the numbers
+
+**The mark is WIDE, so fitting the badge bound on its width.** Measured from the 512×512 master
+`src-tauri/icons/icon.png`:
+
+    magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% -alpha extract -format '%@' info:
+      -> 357x268+79+124          (aspect 357/268 = 1.332)
+
+The old command scaled the whole 512 canvas to 36 wide. A wide mark inside a square canvas binds on
+**width**, so the mark's height fell out of the aspect ratio: 20 of 36 rows, 0.556. Height is the
+figure that matters, because macOS forces the square mask to 18 px (`tray-icon-0.25.1/src/platform_impl/macos/mod.rs`,
+`icon_height: f64 = 18.0`, re-read at this HEAD) — 0.556 × 18 is about 10 px of glyph in an 18 px
+mask. The new command crops to the mark's own box first, so `-resize` binds on the mark and the
+height fraction rises to 0.639, about 11.5 px at 18.
+
+**`-border 6` was measured INERT, and that is the finding a reader is most likely to get wrong.**
+The old comment credited the border for the clear margin, which invites the next person to fix the
+border. It does nothing. Sweeping the border on the old command:
+
+    for B in 0 2 6 20; do
+      magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
+             -bordercolor none -border $B -resize 36x36 \
+             -channel RGB -fill white -colorize 100 PNG32:/tmp/b$B.png
+      magick /tmp/b$B.png -alpha extract -format "border $B -> %@\n" info:
+    done
+      -> border 0 -> 26x20+5+8
+         border 2 -> 26x20+5+8
+         border 6 -> 26x20+5+8
+         border 20 -> 24x19+6+9
+
+The inked box is **identical at 0, 2 and 6**, because `-resize 36x36` normalises the padding away:
+the canvas is always 36×36 whatever the border, so the border only re-scales the same content. What
+the border *does* move is `alpha_mean` — 0.125067 at border 0, 0.123085 at border 2, 0.119284 at
+border 6, by `magick /tmp/b$B.png -format '%[fx:mean.a]' info:` on each output above — and border 6's
+figure is **exactly the old asset's `alpha_mean`**, which is the same sweep closing the loop on the
+shipped file. That is why the old figure looked like it was tracking the padding when it was not: the
+border moves the *density* figure by re-sampling the edge, and never the *extent* figure at all. Only
+at border 20 does the box finally move, and it moves **smaller**, because the mark is now the smaller
+of the two things being fitted. A border is a divisor here, never a margin.
+
+**So the fix was the CROP, not the border.** Isolating it — crop, scale the mark to 30, no border at
+all — reproduces the new bounding box exactly:
+
+    magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
+           -crop 357x268+79+124 +repage -resize 30x \
+           -channel RGB -fill white -colorize 100 PNG32:/tmp/crop.png
+    magick /tmp/crop.png -alpha extract -format '%@' info:
+      -> 30x23+0+0               (a 30x23 canvas: the mark IS the image once cropped)
+
+The `-gravity center -extent 36x36` that follows re-centres that 30×23 mark on a 36×36 transparent
+canvas, and **that** — not `-border 6` — is what produces the 3/3/6/7-pixel clear margin the pin
+asserts. The `-border 6` in the old command was doing no part of that work.
+
+**Why 30, and not wider** — the reason the pin's ranges barely move. Growing the mark past 30 pushes
+the any-alpha fraction out of the range the pin already asserts:
+
+    for W in 30 32 34; do
+      magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
+             -crop 357x268+79+124 +repage -resize ${W}x \
+             -background none -gravity center -extent 36x36 \
+             -channel RGB -fill white -colorize 100 PNG32:/tmp/w$W.png
+      magick /tmp/w$W.png -alpha extract -threshold 0 -format "W=$W -> %[fx:mean]\n" info:
+    done
+      -> W=30 -> 0.283951     inside (0.15..0.30)
+         W=32 -> 0.323302     OUTSIDE
+         W=34 -> 0.344907     OUTSIDE
+
+30 is the widest mark that leaves `inked_frac`'s existing `0.15..0.30` untouched. That is deliberate:
+a wider mark would grow the glyph further and redden nothing, but it would move **both** asserted
+ranges at once.
+
+### 3. The master's alpha is full-bleed; `-threshold 50%` is what creates the transparency
+
+`fc5a4e34` also corrected a claim in `src-tauri/src/commands/tray.rs`'s doc comment, and it is worth
+recording here because the corrected sentence is load-bearing for anyone who regenerates the asset.
+That comment described the master as "a WHITE-ON-DARK badge — transparent margin, opaque white mark",
+and attributed the trick to the margin. **There is no margin.** The master's alpha is full-bleed:
+
+    magick identify -format '%wx%h colors=%k alpha_mean=%[fx:mean.a]\n' src-tauri/icons/icon.png
+      -> 512x512 colors=332 alpha_mean=0.785392
+
+    magick src-tauri/icons/icon.png -format '%wx%h%O' info:
+      -> 512x512+0+0            (nothing to trim: ink reaches all four edges)
+
+Mean alpha 0.785 over a 512×512 canvas is a nearly opaque image. What makes the glyph is
+`-threshold 50%`, which turns the white mark opaque and the dark background clear — measured on that
+intermediate, alpha mean 0.785392 → 0.124660, bounding box `357x268+79+124`:
+
+    magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% -format '%[fx:mean.a]' info:
+      -> 0.124660
+
+The transparency is **created** by the threshold. It is not a property of the master that the command
+happens to preserve, and a later badge edit that changes the master's background will move the glyph
+whether or not anyone intended it to.
+
+⚠ **A correction to the correction, since this ADR's own prose is the thing being checked.** The
+"transparent margin" sentence never appeared in **this file** before this amendment: on the pre-task
+bytes — `git show HEAD:<this file> | grep -ci 'transparent margin'`, and on the working copy before
+this section was written — the count is **0**. It lived only in `tray.rs`'s doc comment (lines **114**
+and **2130** at `fc5a4e34^`, both re-read here), where `fc5a4e34` removed the first and reworded the
+second. This ADR says only that the master "is a white-on-dark badge" (§*The tray asset*), which is
+true and needs no retraction. The count is **3** in the working copy now — `grep -ci 'transparent
+margin'` on this file — and all three are inside this amendment, which is the quoting this section
+exists to do. Recording the claim here anyway is deliberate rather than pedantic: the stale figure and
+the stale *explanation* sat in different files, so a reader who found this ADR corrected would have had
+no way to learn that the explanation was wrong too, and the explanation is the half that would send
+someone looking for a margin that does not exist.
+
+### 4. What did NOT change, and is still pinned
+
+`the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency` keeps its **name** — the test is
+the same test, and a rename would break every cross-reference to it above. Still asserted, still
+passing on the new asset:
+
+- **36×36**, and `rgba.len() == 36 * 36 * 4`.
+- **The transparent corner**, `alpha_at(0, 0) == 0` — the assertion that catches a blank square.
+- **The clear-edge assertions**: rows 0 and 35 and columns 0 and 35 are all clear. Measured directly,
+  all four hold on the new asset.
+- **`inked_frac`'s range `(0.15..0.30)`, deliberately untouched** — §2 above is the reason. The new
+  asset's 0.2840 lands inside the range the old asset's 0.2207 already sat in, so growing the glyph
+  costs this pin nothing.
+- **The corner and centre pixel values**, `srgba(0,0,0,0)` and `srgba(255,255,255,1)`, unchanged.
+
+Two figures in the pin DID move, and both had to: the stroke column's `stroke % 36` from **17 to 11**
+(the first fully-opaque pixel is now at index 227, row 6), and the mean-alpha band from `0.10..0.14`
+to `0.16..0.21` around the measured 0.183654. The band's floor sits below the old asset's 0.119284
+so a regression to the un-cropped badge fails there rather than passing as "a bit lighter", and its
+ceiling is the `-resize 32x` variant's 0.203798, so a wider mark still reddens.
+
+### 5. What this amendment is NOT evidence about
+
+**This is not evidence about macOS behaviour.** Nothing above observes a rendered menu bar. No tray
+daemon and no macOS host exist in this repository's checks, and the macOS app **has never been
+confirmed to launch** (card #99, §*Known gaps*) — type-checking is not launching. The claim this
+amendment makes is about **the asset's pixels**, measured by `magick` and by the decode pin, and it
+is the user's screenshot that motivated the change rather than any measurement of a menu bar. The
+arithmetic from a 0.639 height fraction to "about 11.5 px at 18" is an **inference** from
+`icon_height: f64 = 18.0` read out of the vendored source, in the same class as the macOS and
+Windows click chains §*Verification* already labels as read rather than driven. Whether the menu bar
+actually looks better is unverified, and the only evidence for it is one screenshot.
+
+Two further notes on instruments, because both nearly produced a wrong figure here.
+
+**`-alpha extract` rescales alpha into the grey channel, and `-threshold 0` after it is NOT a no-op
+on the count.** `magick <asset> -alpha extract -format '%[fx:mean]' info:` prints **0.183654**, while
+the same image with `-threshold 0` prints **0.283951** — the threshold binarises, so it counts every
+non-zero alpha pixel as 1 and the mean becomes the any-alpha *fraction*. Both figures are correct and
+they answer different questions, exactly the distinction §*The tray asset* draws. The ADR's recorded
+command is the `-threshold 0` form, and it yields **0.283951**, so the any-alpha fraction quoted above
+is the one that command produces. Do not read `%[fx:mean.a]` off an `-alpha extract` output at all:
+that image has no alpha channel, and `mean.a` prints **0**.
+
+**`grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/commands/tray.rs` prints 905**, unchanged by
+`fc5a4e34`, because every line that commit added to `tray.rs` is a `//` or `///` comment. Contra the
+brief this amendment was written from, `commands/tray.rs` **is** on the size ledger —
+`scripts/file-size-baseline.txt` row **15** reads `909	src-tauri/src/commands/tray.rs` — so the
+ratchet covers the file; it is the measured code-line count that is 905 and that did not move.
