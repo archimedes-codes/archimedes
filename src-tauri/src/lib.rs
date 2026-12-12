@@ -1631,6 +1631,13 @@ mod tests {
     //   off macOS it is stripped and compiled nowhere. The construct that IS
     //   checked everywhere is `window_state.rs`'s exhaustive test match, measured:
     //   a third variant gives E0004 ungated and NO error inside a false `cfg`.
+    //   ⚠ ON MACOS the arm's own `match` gives E0004 TOO, and this is the one place
+    //   that needs saying: the arm covers the same two variants with no `_` arm, so
+    //   a third variant reddens both sites at once (the arm's pattern sits behind a
+    //   `&`, so its error names `&ReopenAction::New`), not the test match alone.
+    //   That does not make the arm a cross-platform instrument — off macOS it is
+    //   still stripped — it only means "the reddened site is this test, not the arm"
+    //   is false on the one platform where the arm compiles.
 
     /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
     /// `&event` rather than moving `event`, sits between the `CloseRequested`

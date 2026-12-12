@@ -231,7 +231,12 @@ pub(crate) enum ReopenAction {
 /// function is caught on every platform, which is what the seam bought: swapping
 /// the two bodies reddens
 /// `the_reopen_decision_maps_the_two_answers_to_different_arms`, and flipping
-/// either branch reddens its own test. Held inside the `#[cfg(target_os =
+/// either branch reddens its own test. Both claims are about the `assert_ne!` and
+/// the `assert_eq!` tests BELOW, so name what each one actually sees: a swapped
+/// pair of bodies keeps the two calls DIFFERENT from each other, so `assert_ne!`
+/// reddens that mutant only because both calls then yield the same variant — it
+/// does not inspect the mapping, and the two `assert_eq!` tests, which do, are blind
+/// to a swap taken together. Held inside the `#[cfg(target_os =
 /// "macos")]` block, no local build bar says a word about either mutation — the
 /// block is not type-checked, let alone executed, anywhere but macOS. The claim
 /// stops there: the four pin the FUNCTION, not the join.
@@ -523,6 +528,17 @@ mod tests {
     //   the seam. Nothing in this repository pins the join between the function and
     //   the arm — recorded in ADR 0141's review-round-1 amendment rather than
     //   closed, because the needle would be a code line `lib.rs` does not have.
+    //
+    // ⚠ AND NAME THE CHECKS BY WHAT THEY ACTUALLY CATCH, because these four are
+    //   three kinds of instrument, not four of one kind. The two `assert_eq!` tests
+    //   pin WHICH answer maps to WHICH variant; the `assert_ne!` test pins only that
+    //   the two answers DIFFER, and a swapped pair of return values stays different,
+    //   so a bare `ne` between them would pass no matter what the mapping was — it
+    //   reddens a paired swap because both calls then yield the same variant, not
+    //   because it inspects the mapping. The third test's exhaustive `match` is a
+    //   compile-time instrument over the VARIANT SET, and it is the one that reddens
+    //   on macOS when a variant is added — see the note inside it for why the arm's
+    //   own `match` reddens there too.
 
     #[test]
     fn a_dock_reopen_with_no_visible_window_reveals_it() {
@@ -551,11 +567,17 @@ mod tests {
         assert_ne!(
             reopen_action(false),
             reopen_action(true),
-            "The two answers must land on DIFFERENT variants. This is the \
-             inverted-boolean catcher: a mutant that swaps the two bodies still \
-             satisfies each of the tests above under a swapped pair of names, and \
-             only this one notices that the decision stopped depending on its \
-             input at all."
+            "The two answers must land on DIFFERENT variants, which is what makes \
+             this the inverted-boolean catcher: a mutant that swaps the two bodies \
+             makes both calls yield the SAME variant, so THIS assertion reddens. \
+             ⚠ `assert_ne!` IS NOT WHAT CATCHES A SWAP ON ITS OWN — swapped return \
+             values stay different from each other, so a bare `ne` between them \
+             passes; the two `assert_eq!` tests above are what pin which answer \
+             maps to which variant, and they are also blind to a swap taken \
+             together, because under a swapped pair of names each still reads as \
+             written. This one notices that the decision stopped depending on its \
+             input at all, which is the only one of the three a paired swap \
+             reddens."
         );
     }
 
@@ -570,18 +592,27 @@ mod tests {
             // assertion it is. It does NOT reach `lib.rs`'s `Reopen` arm — that arm's
             // own `match` sits inside `run_event_callback`'s
             // `#[cfg(target_os = "macos")]`, so it is stripped on Linux and Windows
-            // and cannot redden there, and on macOS the reddened site is this test,
-            // not the arm. Nothing else in the crate reads `reopen_action` or
-            // `ReopenAction` outside this file's tests either, so no instrument here
-            // would point a reader at the arm. THE JOIN IS UNPINNED — the call-site
-            // negation gap, what it costs, and why it is documented rather than closed
-            // are all in [`reopen_action`]'s doc. This comment used to claim the
-            // opposite.
+            // and cannot redden there. ⚠ ON MACOS BOTH MATCHES REDDEN, and this is
+            // the site a reader is pointed at: the arm's own `match` covers the same
+            // two variants with no `_` arm either, so the compiler rejects it too
+            // (E0004 at both, re-measured — the arm's pattern is behind a `&`, so
+            // its error names `&ReopenAction::New`). Nothing else in the crate reads
+            // `reopen_action` or `ReopenAction` outside this file's tests and that
+            // one arm, so the arm's error is the only other signal there is, and it
+            // points at `lib.rs` rather than here. THE JOIN IS UNPINNED — the
+            // call-site negation gap, what it costs, and why it is documented rather
+            // than closed are all in [`reopen_action`]'s doc. Two of these sentences
+            // used to claim more than this: that THIS was the only compile-time
+            // assertion, and that on macOS "the reddened site is this test, not the
+            // arm". Both were wrong in the same direction.
         };
         assert_eq!(
             matched, "reveal",
             "The variant named for \"no visible window\" must be the one that \
-             reveals, and the enum must have exactly these two variants."
+             reveals, and the enum must have exactly these two variants. ⚠ The \
+             `assert_eq!` checks the MAPPING; the exhaustiveness is carried by the \
+             `match` above, which is what reddens when a variant is added — this \
+             assertion never runs in that case, because the crate does not compile."
         );
     }
 

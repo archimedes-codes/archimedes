@@ -1658,9 +1658,10 @@ passing on the new asset:
 
 Two figures in the pin DID move, and both had to: the stroke column's `stroke % 36` from **17 to 11**
 (the first fully-opaque pixel is now at index 227, row 6), and the mean-alpha band from `0.10..0.14`
-to `0.16..0.21` around the measured 0.183654. The band's floor sits below the old asset's 0.119284
-so a regression to the un-cropped badge fails there rather than passing as "a bit lighter", and its
-ceiling is the `-resize 32x` variant's 0.203798, so a wider mark still reddens.
+to `0.16..0.21` around the measured 0.183654. Two sentences describing that band were wrong when
+written, and §6 corrects both. The band's floor sits **above** the old asset's 0.119284 — the band was
+raised to clear it, so a regression to the un-cropped badge falls out of the floor rather than passing
+as "a bit lighter" — and it is the any-alpha range, not the band's ceiling, that rejects a wider mark.
 
 ### 5. What this amendment is NOT evidence about
 
@@ -1690,3 +1691,103 @@ that image has no alpha channel, and `mean.a` prints **0**.
 brief this amendment was written from, `commands/tray.rs` **is** on the size ledger —
 `scripts/file-size-baseline.txt` row **15** reads `909	src-tauri/src/commands/tray.rs` — so the
 ratchet covers the file; it is the measured code-line count that is 905 and that did not move.
+
+## Amendment (2026-12-12, review round 6) — two sentences in §4 named the wrong instrument, and one of them named it backwards
+
+Both findings are documentation defects in §4 of the tray-asset amendment above, reported by the
+`greptile-apps` review on PR #278. Neither changes a pixel, a range, or a conclusion; both change
+which assertion a future maintainer would go and edit. They are recorded here rather than patched
+silently because `docs/decisions/` is the citation target and §4's prose is quoted from.
+
+### 1. "`0.16` sits below the old asset's `0.119284`" is backwards
+
+§4 read:
+
+> The band's floor sits below the old asset's 0.119284 so a regression to the un-cropped badge fails
+> there rather than passing as "a bit lighter", and its ceiling is the `-resize 32x` variant's
+> 0.203798, so a wider mark still reddens.
+
+The first clause has the comparison reversed. **`0.16` is ABOVE `0.119284`** — by 0.0407, a factor of
+1.34. That is the whole point of moving the floor: the old asset's figure is now *below* the band, so
+a regression to the un-cropped badge reddens the floor assertion. The sentence as written describes a
+floor that admits the old asset, which is the opposite of what the band does and would have licensed
+exactly the regression it claims to block. `src-tauri/src/commands/tray.rs`'s comment on the same band
+carried the same inversion ("The floor is the old asset's 0.119284 with room"), which reads as though
+0.119284 were headroom *under* the floor rather than the figure the floor was raised above. Both are
+corrected.
+
+### 2. The mean-alpha band is not what rejects a wider mark
+
+The second clause attributes width enforcement to the `(0.16..0.21)` band. It does not have it.
+`0.203798` — the `-resize 32x` variant's mean alpha, quoted correctly — is **inside** `0.16..0.21`,
+with 0.0062 to spare, so that variant **passes** the mean-alpha assertion. What reddens it is the
+separate `(0.15..0.30)` assertion on the any-alpha `fraction`, where 32x measures **0.323302**.
+
+**MEASURED at this tree, ImageMagick 7.1.2-36 Q16-HDRI**, regenerating from `src-tauri/icons/icon.png`
+with the amendment's own command at each width and then applying the two formulas the pin test uses
+(sum of alpha ÷ `36*36*255`, and count of `alpha > 0` ÷ `36*36`):
+
+| `-resize` | mean alpha | in `0.16..0.21`? | any-alpha fraction | in `0.15..0.30`? |
+|---|---|---|---|---|
+| **30x** (shipped) | 0.183654 | yes | 0.283951 | yes |
+| **32x** | 0.203798 | **yes — passes** | 0.323302 | **no — reddens here** |
+| **34x** | 0.234683 | no — reddens | 0.344907 | no |
+
+So the division of labour is: the fraction range is the width guard, and the mean-alpha band's job is
+to stop the coverage figure drifting upward. 34x is caught by both; 32x by the fraction alone. §4's
+other claim survives this measurement untouched — §2's "WHY 30 AND NOT LARGER" already said the
+fraction is what pushes 32x and 34x outside `0.15..0.30`, and the figures it quotes (0.323, 0.345)
+re-measure exactly. The defect was §4 attributing the rejection to the band while §2 of the same
+amendment had it right, and `tray.rs`'s comment repeating §4's version.
+
+**No range moved, no asset changed, and the wider image still fails the test** — which is why this is
+a correction of the explanation rather than of the guard. Both source comments and §4 now name the
+`(0.15..0.30)` fraction assertion as the one that reddens a wider mark.
+
+### 3. What this round also corrected, in the same review
+
+The same review raised a second documentation defect on the `ReopenAction` seam, and it is recorded
+here because §3 of the review-round-2 amendment is one of the four places it touches: that amendment
+wrote that on macOS "the reddened site is the *test's* match, not the arm's". **On macOS the arm's own
+`match` reddens too.** It covers the same two variants with no `_` arm, exactly like the test's, so a
+third variant gives E0004 at both sites.
+
+**MEASURED, `rustc` 1.99.0 with this repo's `rust-toolchain.toml` copied beside each probe, branching
+on exit codes and not on a grep of the output** — the §4 probe table of the review-round-1 amendment,
+re-run at this tree, reproduces exactly:
+
+| Probe | Shape | exit | E0004 |
+|---|---|---|---|
+| A | two variants, exhaustive `match`, no `_` arm, **ungated** | **0** | none |
+| A2 | A plus a **third** variant | **1** | `non-exhaustive patterns: \`A::Minimize\` not covered` |
+| B | enum and `match` both inside a false `#[cfg(target_os = "macos")]` | **0** | none |
+| B2 | B plus a **third** variant | **0** | none — the strip, not a lax compiler |
+| control | B2 with `--cfg 'target_os="macos"'` | **1** | `non-exhaustive patterns: \`&A::Minimize\` not covered` |
+
+The control row is also the shape difference worth recording: the arm's pattern sits behind a `&`
+(`= &event`, which ADR 0056/0057's E0382 lesson requires), so its error names `&ReopenAction::New`
+where the ungated test match's names `ReopenAction::New`. A reader chasing a third variant on macOS
+therefore sees two errors, one of them prefixed.
+
+What does **not** change: the arm contributes no *cross-platform* coverage, because off macOS it is
+still stripped along with the `if let` that names the variant. The cross-platform instrument remains
+`the_reopen_decision_has_no_third_state`'s exhaustive match. The correction is narrower than the
+sentence it fixes — "not the arm" was false on the one platform where the arm compiles.
+
+Corrected in four places, all comment-only: §4 and §3 above, `docs/features/macos-cfg-known-gaps.md`
+§5's re-attribution bullet, the banner on `lib.rs`'s `run_event_callback` pin test, and the comment
+inside `the_reopen_decision_has_no_third_state`'s `match`.
+
+### 4. The `assert_ne!` doc, and why the reviewer's framing needed one more clause
+
+The review also noted that `the_reopen_decision_maps_the_two_answers_to_different_arms`'s doc implied
+`assert_ne!` was what catches a swapped pair of return values. It is not, on its own: swapped values
+remain different from each other, so `ne` between them passes whatever the mapping is. The assertion
+reddens a swap for a different reason — both calls then yield the *same* variant — and the two
+`assert_eq!` tests are what pin the mapping, though they are blind to a swap taken together because
+each still reads as written under a swapped pair of names. The doc now says all three of those, since
+"the inverted-boolean catcher" on its own invites the next reader to believe a `ne` inspects a mapping.
+
+All findings in this amendment are comment- and prose-only. No Rust code line changed, so `lib.rs`
+stays at its 795-of-795 baseline and `commands/tray.rs` stays at the 905 code lines §*Instruments*
+above recorded.

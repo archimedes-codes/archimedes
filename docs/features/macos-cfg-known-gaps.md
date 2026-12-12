@@ -258,7 +258,14 @@ Card #112 removed the *decision* from behind the cfg. It did not, and cannot, re
   contributes no cross-platform coverage — the cross-platform guarantee comes from `window_state.rs`'s
   ungated `reopen_action`/`ReopenAction` and the exhaustive, `_`-free test match in
   `the_reopen_decision_has_no_third_state`. Measured in §4: a third variant gives `E0004` ungated and
-  no error inside a false `cfg`.
+  no error inside a false `cfg`. ⚠ Re-attributed again on review round 6: the arm's own `match` is not
+  silent on macOS — it covers the same two variants with no `_` arm either, so a third variant gives
+  E0004 there too (the arm's pattern is behind a `&`, so its error names `&ReopenAction::New`, while
+  the ungated test match's names `ReopenAction::New`). What the arm still does NOT contribute is
+  *cross-platform* coverage: off macOS both it and the `if let` are stripped, so the only instrument
+  that survives everywhere is the test match. The sentence "on macOS the reddened site is this test,
+  not the arm" — stated in §4's prose and in three source comments — was wrong on the one platform
+  where the arm compiles, and is corrected in all four places.
 - **NOTHING PINS THE JOIN between the arm and the seam.** The five needles in `lib.rs`'s pin test
   match the arm's source text and its position between its neighbours; **zero** of them mention
   `reopen_action` (counted by symbol so it does not rot when a line above moves:

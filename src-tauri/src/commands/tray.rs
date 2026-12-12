@@ -2156,11 +2156,19 @@ mod tests {
         //     called it an inked footprint; on this asset the honest pairing is
         //     "~18 % inked weight, 28 % carrying any ink".
         let mean_alpha = alpha.iter().map(|a| *a as f64).sum::<f64>() / (36.0 * 36.0 * 255.0);
-        // 0.16..0.21 around the measured 0.183654. The floor is the old asset's
-        // 0.119284 with room, so a regression back to the un-cropped badge fails
-        // here rather than passing as "a bit lighter"; the ceiling is the
-        // `-resize 32x` variant's 0.203798, so a wider mark still reddens. The
-        // band is 2.7× wider than the anti-aliasing slack any one regeneration
+        // 0.16..0.21 around the measured 0.183654. The floor sits ABOVE the old
+        // asset's 0.119284 — the band was raised to clear it, not lowered — so a
+        // regression back to the un-cropped badge falls out of the floor rather than
+        // passing as "a bit lighter". ⚠ THIS BAND IS NOT WHAT REJECTS A WIDER MARK.
+        // The ceiling 0.21 does clear the `-resize 32x` variant's 0.203798, but only
+        // by 0.006, so that variant passes this assertion; what reddens it is the
+        // any-alpha range below, where 32x measures 0.3233 against a 0.30 ceiling.
+        // Re-measured at this tree, `magick … -resize {30,32,34}x` then the same
+        // two formulas this test uses: mean alpha 0.183654 / 0.203798 / 0.234683,
+        // any-alpha fraction 0.283951 / 0.323302 / 0.344907. So 32x is caught by the
+        // fraction alone and 34x by both; the ceiling's job here is to keep the
+        // band from drifting upward, not to police width. The band is still 2.7×
+        // wider than the anti-aliasing slack any one regeneration
         // has shown here — border 0/2/6 of the OLD command moved this figure by
         // 0.0058 at most, and the shipped file reproduces byte-for-byte from its
         // recorded command — so it is a coverage band, not a rounding tolerance.
@@ -2175,8 +2183,10 @@ mod tests {
         // generation command crops to `-resize 30x` and not wider: the new
         // asset's 0.2840 lands inside the range the OLD asset (0.2207) already
         // sat in, so growing the glyph costs this pin nothing. At `-resize 32x`
-        // the figure is 0.3233 and at 34x it is 0.3449 — both outside, and both
-        // would force this range to move with the mean-alpha one.
+        // the figure is 0.3233 and at 34x it is 0.3449 — both outside. ⚠ THIS
+        // RANGE, not the mean-alpha band above, is what rejects a wider mark: 32x
+        // clears the 0.21 mean-alpha ceiling by 0.006 and so passes that assertion,
+        // and is caught only here.
         assert!(
             (0.15..0.30).contains(&fraction),
             "the glyph's anti-aliased footprint should be ~28 % of the canvas, \
