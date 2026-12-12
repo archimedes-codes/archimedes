@@ -247,6 +247,20 @@ pub(crate) fn apply_login_launch(handle: &tauri::AppHandle) {
             "autostart: settings.json says start_at_login={setting_on} but the OS says \
              {os_enabled} — reconciling the OS entry to the stored setting"
         ));
+        // NAMED on the way out, not only in the mismatch notice above: when the
+        // STORED answer is `false` this call REMOVES an OS login entry, and it
+        // does so on every launch — the reconcile is gated on neither the marker
+        // nor the setting, so a user who added Archimedes to their login items by
+        // hand and never opened the switch has that entry deleted here. That is
+        // the recorded decision, not a bug (item 8 of
+        // `docs/features/autostart-into-tray-known-gaps.md`), and this is the line
+        // that makes it discoverable in the log.
+        if !setting_on {
+            debuglog::log(
+                "autostart: removing the OS login entry — the stored setting is \
+                 start_at_login=false, so a hand-added login item is taken back too",
+            );
+        }
         if let Err(reason) = apply(handle, setting_on) {
             debuglog::log(&format!(
                 "autostart: could not reconcile the OS entry to {setting_on} ({reason}) — \
