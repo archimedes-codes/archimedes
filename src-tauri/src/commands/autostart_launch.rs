@@ -5,12 +5,13 @@
 //! running instance? Every one of those decisions is a PURE function — no
 //! `AppHandle`, no `hide`/`show`, no settings read — so a truth table can be
 //! executed without an app, a tray daemon, a compositor or an OS login entry.
-//! The impure half is the three `AppHandle`-taking functions BELOW
-//! ([`apply`], [`apply_login_launch`], [`reveal_on_second_launch`]) — below, not
-//! above, because `clippy::items_after_test_module` forbids items after a test
-//! module and the truth table has to live in one. The reason they live here rather
-//! than in `lib.rs` is that a decision and its caller are easier to review side by
-//! side than across two files.
+//! The impure half is the three `AppHandle`-taking functions
+//! ([`apply`], [`apply_login_launch`], [`reveal_on_second_launch`]) — ABOVE
+//! `mod tests`, not after it, because `clippy::items_after_test_module` forbids
+//! items after a test module and the truth table has to live in one. So the file
+//! runs pure decisions, then these three, then the test module LAST. The reason
+//! they live here rather than in `lib.rs` is that a decision and its caller are
+//! easier to review side by side than across two files.
 //!
 //! The traps this module exists to keep out of `lib.rs`:
 //!
