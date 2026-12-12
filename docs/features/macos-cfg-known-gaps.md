@@ -20,11 +20,16 @@ verified-by: >-
   from `docs/research/macos-cfg-blindspot-no-local-proof.md` at the place they appear.
   Item 7 is not written yet; it is Task 3 of the same card and lands after this file.
   RE-MEASURED AGAIN on review round 1 of the same card (PR #278), at the tree that carries ADR
-  0141's review-round-1 amendment: the four `rustc` probes §4 names — a two-variant enum with an
-  exhaustive `match`, with a third variant added inside it and inside a false
+  0141's review-round-1 amendment: the `rustc` probes §4's table lists — **five** rows, not four. A
+  two-variant enum with an exhaustive `match`, with a third variant added inside it and inside a false
   `#[cfg(target_os = "macos")]`, plus a `--cfg` control — under the `rust-toolchain.toml` copied
-  beside each probe so the probe uses the pinned 1.99.0. Two of those four exit codes are quoted
-  in §4 and in the amendment; both were RUN, not copied. Also re-run: the pin test's five needles
+  beside each probe so the probe uses the pinned 1.99.0. §4's table quotes an exit code for **all
+  five**: A → 0, A2 → 1, B → 0, B2 → 0, and the control → 1. The control is the fifth row and not
+  decoration — without it B2's 0 proves nothing, since a lax compiler would print the same 0 — so it
+  is counted. An earlier revision of this block said "the four … probes" and "two of those four exit
+  codes are quoted"; both figures were wrong against the tables they name, and this round-1
+  amendment's own prose said "four probes" over a five-row table for the same reason. Also re-run:
+  the pin test's five needles
   and the absence of `reopen_action` from them (§6), and `ls -1 scripts/*.test.sh | wc -l` → `8`.
   ⚠ THREE things this front matter once claimed are now withdrawn rather than re-measured, because
   no instrument produced them: "AGENTS.md's single macOS mention" (the file carries seven lines
@@ -184,8 +189,10 @@ and in ADR 0141's review-round-1 amendment:
 - The `match` is **six lines** with **two refutable arms** — enum-variant patterns — not "two lines"
   and not "irrefutable". Refutability is what makes it exhaustive.
 - It is **not compiled off macOS at all**. The structure is `#[cfg(target_os = "macos")] if let … {
-  match … }` (`lib.rs:1045-1080`): the match sits INSIDE the gated block, so on Linux and Windows
-  the whole thing is stripped before the compiler sees it.
+  match … }`, anchored by symbol rather than by line: the `cfg` sits directly above the
+  `if let tauri::RunEvent::Reopen` in `run_event_callback` (`src-tauri/src/lib.rs`), and the `match`
+  sits INSIDE that gated block, so on Linux and Windows the whole thing is stripped before the
+  compiler sees it.
 
 **What does carry the guarantee is the seam, not the arm.** `reopen_action` and `ReopenAction` are
 ungated `pub(crate)` items in `window_state.rs`, so they are type-checked and unit-tested on **every

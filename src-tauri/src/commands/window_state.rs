@@ -155,13 +155,36 @@ pub fn raise_trace(
 /// none of the five (see [`reopen_action`]). ADR 0141's bare `#[allow(dead_code)]`
 /// pointed at a wiring that does not exist; HERE the wiring exists and is merely
 /// macOS-gated. MEASURED, `grep -rn 'cfg_attr(not(test), allow(dead_code))'
-/// src-tauri/src --include=*.rs`: 3 sites — two here, `history.rs`'s
-/// `session_recency_rows` the only other; `linux_env.rs`'s is the
-/// `not(any(target_os = "linux", test))` hybrid. The CLOSER precedent is the
-/// "caller exists but is platform-gated" family: 14 `not(target_os = "linux")`
-/// sites — `attention/sound.rs`'s fallback-sound-cache helpers (9) and
-/// `update.rs`'s relaunch four (4) are all but one; the last is
-/// `key_focus.rs`'s `worker_program_from`.
+/// src-tauri/src --include=*.rs`, re-run 2026-12-12: **4 lines — but only 3 of
+/// them are attributes**, because the fourth is this very doc comment quoting
+/// the pattern, so the command's own figure counts the sentence. The 3
+/// attributes are the two on `ReopenAction` and `reopen_action` below and
+/// `history.rs`'s `session_recency_rows`, and those three are the whole set:
+/// `linux_env.rs`'s hybrid `not(any(target_os = "linux", test))` does NOT match
+/// this pattern and is not in the 4. Re-run with comment lines excluded —
+/// `… | grep -vE ':[0-9]+:[[:space:]]*(//|///|\*)'` — the count is **3**, and
+/// that is the figure that names attributes rather than text.
+/// The CLOSER precedent is the "caller exists but is platform-gated" family.
+/// MEASURED, `grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs`,
+/// re-run 2026-12-12: **19 lines raw, 18 with comment lines excluded** by the
+/// filter above — 19 because this doc quotes the pattern once. The split that
+/// matters is form, not file: **14** are
+/// `#[cfg_attr(not(target_os = "linux"), allow(dead_code))]` and **4** are
+/// `#[cfg(not(target_os = "linux"))]` gating an item or a test block. Per file
+/// the 14 are `attention/sound.rs` **9** — the fallback-sound-cache family,
+/// `FALLBACK_DIR`, `create_private_fallback_dir`,
+/// `resolve_fallback_sound_cache_dir`, `fallback_sound_cache_dir`,
+/// `ensure_private_dir`, `is_valid_cached_file`, `player_candidates`,
+/// `cache_sound_file`, `run_first_succeeding_player` — `update.rs` **4**, the
+/// relaunch quartet `restart_target`, `relaunch_patch`, `should_use_owned_relaunch`
+/// and `apply_relaunch_env`; and `key_focus.rs` **1**, `worker_program_from`. The
+/// 4 `#[cfg(...)]` sites are `attention/sound.rs`'s gated test, `key_focus.rs`'s
+/// non-Linux block inside `worker_program_from`, `commands/tray.rs`'s
+/// `status_notifier_host_probe` and `commands/settings.rs`'s off-Linux sandbox
+/// assertion. An earlier revision of this paragraph said "14 … sites" and then
+/// enumerated 9 + 4 + "the last is key_focus" as though it closed; it did not,
+/// and the file totals in it were wrong. The figures above are the ones the
+/// quoted commands print, on the date quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum ReopenAction {
@@ -529,9 +552,18 @@ mod tests {
         let matched = match action {
             ReopenAction::Reveal => "reveal",
             ReopenAction::Ignore => "ignore",
-            // NO `_` arm: adding a variant reddens THIS match, which is a
-            // compile-time assertion that a third state cannot arrive without the
-            // call site in `lib.rs`'s `Reopen` arm being updated to answer it.
+            // NO `_` arm, and the guarantee stops here: adding a variant
+            // reddens THIS match on every platform, which is the only compile-time
+            // assertion it is. It does NOT reach `lib.rs`'s `Reopen` arm — that arm's
+            // own `match` sits inside `run_event_callback`'s
+            // `#[cfg(target_os = "macos")]`, so it is stripped on Linux and Windows
+            // and cannot redden there, and on macOS the reddened site is this test,
+            // not the arm. Nothing else in the crate reads `reopen_action` or
+            // `ReopenAction` outside this file's tests either, so no instrument here
+            // would point a reader at the arm. THE JOIN IS UNPINNED — the call-site
+            // negation gap, what it costs, and why it is documented rather than closed
+            // are all in [`reopen_action`]'s doc. This comment used to claim the
+            // opposite.
         };
         assert_eq!(
             matched, "reveal",

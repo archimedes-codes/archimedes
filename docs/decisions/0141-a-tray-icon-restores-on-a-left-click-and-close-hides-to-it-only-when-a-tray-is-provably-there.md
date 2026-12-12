@@ -1058,3 +1058,152 @@ instead of leaving it implied.
 
 All three corrections are comment-only. No code line changed in any file, `lib.rs` is still at
 **795 of 795**, and the gap §1 describes is now recorded rather than papered over with a needle.
+
+## Amendment — review round 2 of card #112: five more unverifiable claims, including three inside the round-1 amendment above
+
+Five claims of the class this branch exists to remove survived round 1. Three of the five are in
+**this file's own round-1 amendment**, above, unmodified — the amendment that corrected three such
+claims introduced three more. They are corrected here rather than edited in place, because
+`docs/decisions/` is append-only: the offending sentences are quoted verbatim first, so each claim
+survives the correction retracted from it, exactly as the two amendments above do. The round-1
+amendment is left byte-identical. This amendment deletes nothing.
+
+### 1. Four of the five `lib.rs` line citations in the round-1 amendment are unsymbol-anchored
+
+Quoted verbatim from §1, unmodified:
+
+> and `_inner` is what the arm actually calls (`lib.rs:1076`).
+
+And from §2, unmodified — two citations in one sentence:
+
+> the structure at this tree is `#[cfg(target_os = "macos")] if let … { match … }` (`lib.rs:1045-1080`,
+> the `cfg` at `:1045` and the block's closing brace at `:1080`)
+
+All four resolve at the tree that wrote them. None of them should exist. `lib.rs` is at exactly its
+**795-of-795** baseline, so a single code line added above the arm shifts every one of them at once —
+and the subject of this branch is that file, which is the file most likely to grow. AGENTS.md's rule
+is that a `file:line` citation is dead within one branch; this amendment violated it four times while
+citing the rule, three paragraphs below a `file:line`-free `awk` command that finds the pin test
+**by symbol** and does not rot.
+
+**Replaced, in every file, with the symbol anchors:**
+
+| Was | Now |
+|---|---|
+| `` `lib.rs:1076` `` | the `raise_attention_window_inner` call inside `run_event_callback`'s `ReopenAction::Reveal` arm |
+| `` `lib.rs:1045-1080` `` | the `#[cfg(target_os = "macos")]` directly above the `if let tauri::RunEvent::Reopen` in `run_event_callback`, and that block's closing brace |
+| `` `:1045` `` | that same `#[cfg(target_os = "macos")]` |
+| `` `:1080` `` | that same block's closing brace |
+
+The same substitution was made at `docs/features/macos-cfg-known-gaps.md` §4's `lib.rs:1045-1080`,
+which is the fifth and last. **No `lib.rs` line-number citation remains anywhere in either file** —
+the only `lib.rs:<n>` strings left in this ADR are `lib.rs:353`, which names a site in a
+*dependency-free* reading of this crate's own tray wiring, and the vendored-crate paths
+(`tray-icon-0.25.1/src/lib.rs:527-531`, `tauri-plugin-window-state-2.4.0/src/lib.rs:56`), which are
+citations to third-party sources at a pinned version and do not move when this repo does.
+
+### 2. §2's "four probes" is five rows, and every row's exit code is quoted
+
+Quoted verbatim from §2's lead-in, unmodified:
+
+> **MEASURED, this tree, `rustc` 1.99.0 — the pinned toolchain — four probes, each with a copy of this
+> repo's `rust-toolchain.toml` beside it so the probe uses the pinned compiler.
+
+The table directly beneath it has **five** rows: A, A2, B, B2, and `control`. The count in the prose
+is wrong, and it is the third copy of the same wrong count — `docs/features/macos-cfg-known-gaps.md`
+front matter said "the four `rustc` probes §4 names" over the same five-row table, and §4's own
+table is the five rows both prose passages were summarising.
+
+**Corrected: five probes.** The `control` row is not decoration and is not foldable into the other
+four. B2's **0** is only meaningful because the control prints **1**: B2 and the control differ in
+exactly one token (`--cfg 'target_os="macos"'`), so the control is what distinguishes "the compiler
+stripped the block" from "the compiler is lax". Dropping it from the count while keeping it in the
+table is what made the prose and the tables disagree.
+
+**All five exit codes are quoted** — A → 0, A2 → 1, B → 0, B2 → 0, control → 1. The round-1 claim
+that "two of those four exit codes are quoted" understated even its own table, which quotes five.
+
+### 3. `window_state.rs`'s test-module comment claimed a guarantee the arm cannot give
+
+Quoted verbatim from `src-tauri/src/commands/window_state.rs`, inside
+`the_reopen_decision_has_no_third_state`'s `match`, unmodified:
+
+> // NO `_` arm: adding a variant reddens THIS match, which is a
+> // compile-time assertion that a third state cannot arrive without the
+> // call site in `lib.rs`'s `Reopen` arm being updated to answer it.
+
+**It does not reach the arm.** MEASURED at this tree,
+`grep -rn "reopen_action" src-tauri/ --include=*.rs` returns 15 lines, of which **7 are code** once
+comment lines are excluded: the definition, **five** in this file's own tests, and **exactly one** in
+`lib.rs` — the `match` in `run_event_callback`'s `Reopen` arm. Nothing else in the tree reads the
+symbol, so there is no second instrument that would notice a third variant arriving.
+
+And that one arm cannot redden anyway, for the reason §2(b) of the amendment above already
+established: the arm's `match` is **inside** `run_event_callback`'s `#[cfg(target_os = "macos")]`, so
+it is stripped on Linux and Windows. On macOS the reddened site is the *test's* match, not the arm's,
+and nothing in the error points a reader at the arm. So the comment described an assertion that
+exists on no platform: not on Linux or Windows, where the arm is not compiled, and not on macOS,
+where what reddens is a test.
+
+**This is the same claim the round-1 amendment retracts in §3 of that amendment**, and `a1909828`
+retracted it in two other places in the same change — `reopen_action`'s own doc, which now says the
+call-site join is "caught by none of the four and none of the five", and `lib.rs`'s pin-test banner.
+Two of the three corrections landed. This fourth copy, sixty lines below the doc that retracted it,
+survived the commit that was correcting the class.
+
+**Corrected** to claim only what the instrument verifies: adding a variant reddens **that** match on
+every platform; it does **not** reach the arm, because the arm is inside the `cfg` and stripped
+elsewhere and nothing else in the crate reads the symbol; the join gap is pointed at
+`reopen_action`'s doc.
+
+### 4. Two `MEASURED` sentences in `reopen_action`'s doc quoted commands whose figures they did not print
+
+This is the **second** correction to these two sentences, and the first correction is itself part of
+the finding. `0ec2f485` is titled "correct two wrong citations" and its body claims "all nine
+`attention/sound.rs` sites" — the file carries ten, and its message is the same kind of unanchored
+figure this amendment is correcting. (Its companion claim, "of the 18 real `allow(dead_code)`
+attributes exactly THREE are `cfg_attr(not(test), …)`", does hold at that tree: 18 non-comment
+occurrences tree-wide, and 3 of the quoted pattern — re-measured here rather than taken on trust.)
+So the commit that exists to make these counts right left one wrong count standing in the same
+paragraph. The rule adopted here is therefore: **no figure is written down unless the exact command
+that produces it is written next to it, and the figure is whatever that command prints.**
+
+Quoted verbatim from `src-tauri/src/commands/window_state.rs`, unmodified:
+
+> MEASURED, `grep -rn 'cfg_attr(not(test), allow(dead_code))'
+> src-tauri/src --include=*.rs`: 3 sites — two here, `history.rs`'s
+> `session_recency_rows` the only other; `linux_env.rs`'s is the
+> `not(any(target_os = "linux", test))` hybrid.
+
+The command quoted, run verbatim, prints **4** lines. It prints 4 because the doc comment
+quoting the pattern is itself a hit: one of the four is this very sentence. The doc's own figure of
+3 is right about *attributes* and wrong about *what it commanded* — the command does not count
+attributes. The `linux_env.rs` clause is also ungrounded by the command it sits under: that file
+carries `not(any(target_os = "linux", test))`, which the quoted pattern does not match **at all**, so
+`linux_env.rs` is not one of the 4 and was never a candidate for the 3.
+
+> The CLOSER precedent is the "caller exists but is platform-gated" family: 14 `not(target_os = "linux")`
+> sites — `attention/sound.rs`'s fallback-sound-cache helpers (9) and
+> `update.rs`'s relaunch four (4) are all but one; the last is
+> `key_focus.rs`'s `worker_program_from`.
+
+Run with comment lines excluded the pattern gives **18**, not 14. `attention/sound.rs` carries **10**
+matches, not 9. `key_focus.rs` carries **2**, not the 1 the "the last is" phrasing implies. And the
+enumeration omits two files entirely — `commands/settings.rs` and `commands/tray.rs`, one site each —
+so 9 + 4 + 1 does not close against any total, real or quoted.
+
+**Corrected**, both sentences now anchored on symbols rather than line lists, each figure named as
+MEASURED with its command and the date it was re-run (2026-12-12), and the arithmetic restated only
+in the form that closes: the `not(target_os = "linux")` family is **19 lines raw / 18 with comment
+lines excluded**, splitting by form into **14** `#[cfg_attr(…, allow(dead_code))]` attributes and
+**4** `#[cfg(…)]` sites, the 14 being `attention/sound.rs` 9, `update.rs` 4 and `key_focus.rs` 1.
+Where an enumeration would not close, the enumeration was dropped rather than adjusted to fit a
+total.
+
+### 5. What this round did not touch, and why that is a limit rather than an oversight
+
+The call-site join gap §1 of the round-1 amendment records is **still open**. It is not closed here
+because closing it needs a sixth needle in `lib.rs`, a needle costs a code line, and `lib.rs` is at
+exactly its **795-of-795** baseline, which `scripts/check-file-size.sh` refuses to let
+`measured` exceed. Moving that baseline is not this card's to make. Every correction in this
+amendment is comment-only, and `lib.rs` measured **795** code lines before and **795** after.
