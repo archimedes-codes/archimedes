@@ -101,8 +101,12 @@ use tauri::{App, AppHandle};
 use crate::agent::debuglog;
 
 /// The tray icon's asset: a 36×36 white glyph on transparency, generated from
-/// the bundle master `icons/icon.png` (a WHITE-ON-DARK badge — transparent
-/// margin, opaque white mark).
+/// the bundle master `icons/icon.png` — a WHITE-ON-DARK BADGE with an opaque
+/// white "ar" mark. The master's alpha is FULL-BLEED (measured: `Alpha: mean
+/// 0.785392`, trim bbox `512x512+0+0`); it has no transparent margin at all.
+/// The transparency in this file is created by `-threshold 50%`, which turns the
+/// white mark opaque and the dark background clear — measured on the thresholded
+/// intermediate: alpha mean 0.785392 → 0.124660, trim bbox `357x268+79+124`.
 ///
 /// NOT `bundle.icon`, and deliberately not derived from `32x32.png`: that
 /// resolution is a full-bleed zero-padding badge (measured `Colors: 164`,
@@ -111,27 +115,62 @@ use crate::agent::debuglog;
 /// and adding this file to `bundle.icon` would emit a spurious hicolor grid
 /// entry on Linux and turn this into a bundle-surface change.
 ///
-/// Generating it: the master's transparent margin means `-negate` + forcing
-/// every pixel's alpha to 100 % yields ONE uniform opaque colour across all 1296
-/// pixels — a solid square with no glyph, because a tray icon reads ALPHA. The
-/// command that works keeps the alpha channel as the glyph and colourises RGB:
+/// Generating it. Two things have to hold. First, a tray icon reads ALPHA:
+/// `-negate` plus forcing every pixel's alpha to 100 % yields ONE uniform opaque
+/// colour across all 1296 pixels — a solid square with no glyph. The command
+/// therefore keeps the alpha channel as the glyph and colourises RGB.
+///
+/// Second, it has to CROP TO THE MARK before it scales. The mark's own bounding
+/// box is 357×268 at +79+124 — WIDE, aspect 1.332 — inside a 512×512 badge, so
+/// fitting the badge made `-resize` bind on WIDTH and the mark landed 26×20 inside
+/// the 36×36 canvas: 55.6 % of the canvas's HEIGHT (20/36), the figure that
+/// matters on a tray, because macOS forces the square mask to 18 px
+/// (`tray-icon-0.25.1/src/platform_impl/macos/mod.rs`, `icon_height: f64 = 18.0`).
+/// 0.556 × 18 is about 10 px of glyph in an 18 px mask — the user's screenshot,
+/// a small mark in a slot too big for it. That report is what the command below
+/// fixes: 0.639 × 18 is about 11.5 px.
+///
+/// ⚠ THE PADDING WAS NEVER THE CULPRIT. The command this replaced carried
+/// `-bordercolor none -border 6`, and the border is INERT here: measured, the
+/// thresholded master with border 0, 2 and 6 gives the identical inked box
+/// `26x20+5+8` every time, because `-resize` normalises the padding away (the
+/// border only shifts `alpha_mean`, 0.125067 / 0.123085 / 0.119284). What grows
+/// the glyph is the CROP, not the border; the crop is what this command does that
+/// its predecessor did not.
 ///
 /// ```text
 /// magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
-///        -bordercolor none -border 6 -resize 36x36 \
+///        -crop 357x268+79+124 +repage -resize 30x \
+///        -background none -gravity center -extent 36x36 \
 ///        -channel RGB -fill white -colorize 100 PNG32:src-tauri/icons/tray-icon.png
 /// ```
 ///
-/// Measured output: `36x36`, `colors=143`, `alpha_mean=0.119284`,
-/// `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`. That is a white glyph
-/// on transparency with an anti-aliased edge, which is the macOS template shape.
+/// WHY 30 AND NOT LARGER. 32 and 34 grow the glyph further — its height becomes
+/// 0.667 and 0.722 of the canvas — but they push the any-alpha fraction to 0.323
+/// and 0.345, OUTSIDE the range `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_
+/// on_transparency` already pins (0.15..0.30), so both asserted ranges would have
+/// to move. At 30 the glyph is meaningfully bigger AND the fraction stays inside
+/// the existing range, so only the mean-alpha ceiling moves. That is why this diff
+/// is smaller than it could be.
+///
+/// Measured output: `36x36`, `colors=142`, `alpha_mean=0.183654`,
+/// `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`; inked bbox
+/// `30x23+3+6`, so the mark is 0.639 of the canvas height and 0.833 of its
+/// width. That is a white glyph on transparency with an anti-aliased edge, which
+/// is the macOS template shape.
 ///
 /// Two coverage numbers, because they answer different questions and only one of
-/// them is ~12 %: the MEAN ALPHA over the canvas is 0.119 (what `magick identify`
+/// them is ~18 %: the MEAN ALPHA over the canvas is 0.184 (what `magick identify`
 /// reports, and what a tray that scales the mask reads), while the fraction of
-/// pixels with ANY alpha is 0.221 — the edge is anti-aliased and a partly-inked
-/// pixel still counts. `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_
-/// transparency` pins both through the decode path the builder actually uses.
+/// pixels with ANY alpha is 0.284 — the edge is anti-aliased and a partly-inked
+/// pixel still counts. The old asset's two figures were 0.119 and 0.221, so the
+/// plan's "~12 % glyph, 88 % transparent" was the MEAN ALPHA wearing an inked
+/// footprint's name; restated for this asset, the honest sentence is "~18 % of the
+/// canvas is INKED WEIGHT, 28 % of the canvas carries ANY ink". The gap has not
+/// closed either — 0.100 wide here against 0.101 there — so the two still must not
+/// be traded for each other.
+/// `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency` pins both
+/// through the decode path the builder actually uses.
 static TRAY_ICON_PNG: &[u8] = include_bytes!("../../icons/tray-icon.png");
 
 /// The bus name a StatusNotifier watcher owns. This is the name `ksni` itself
@@ -1086,12 +1125,14 @@ fn tray_icon_image() -> Result<Image<'static>, String> {
     //   * `image::load_from_memory(..).to_rgba8()` → a transparent pixel is
     //     `[255, 255, 255, 0]`, i.e. the file's RGB with the file's alpha. The
     //     mask is INTACT. This is the path used here.
-    //   * `png` 0.18's `Reader::next_frame` → alpha 255 for EVERY pixel, with
-    //     `Transformations::IDENTITY` (the default) AND with
-    //     `normalize_to_color8()`, mean alpha 1.0000. That crate is what
-    //     `tauri-codegen` uses for the bundle icons, so the failure is not
-    //     exotic — it is simply not this file's shape.
-    //   * `magick identify` on the same file → `alpha_mean = 0.119284`, the
+    //   * `png` 0.18's `Reader::next_frame` — the crate `tauri-codegen` decodes
+    //     bundle icons with, so the failure is not exotic — reads ALPHA as a
+    //     straight sample of the color-type's alpha channel, so a file with no
+    //     alpha channel at all answers "255 everywhere": `magick … -alpha off
+    //     -define png:color-type=6 PNG32:…` (the same 36×36 RGB, no tRNS) decodes
+    //     to a mean alpha of 1.0000 under `Transformations::IDENTITY`, the
+    //     default. That shape is the failure this file must not have.
+    //   * `magick identify` on the same file → `alpha_mean = 0.183654`, the
     //     ground truth the first line reproduces.
     //
     // `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency` pins the
@@ -1122,8 +1163,8 @@ mod tests {
         // `chunks_exact(4)`, NOT `.iter().step_by(4)`: the latter strides the
         // ITERATOR (every 4th byte of a 5184-byte buffer yields 1296 values that
         // are NOT the alpha channel), which is a silent wrong answer rather than
-        // a compile error. Measured: `step_by` reported 0 transparent pixels
-        // where `chunks_exact` reports 1010.
+        // a compile error. Measured on the shipped asset: `step_by` reports 0
+        // transparent pixels where `chunks_exact` reports 928.
         Ok(decoded
             .into_raw()
             .as_chunks::<4>()
@@ -1134,8 +1175,8 @@ mod tests {
         // `chunks_exact(4)` rather than `.iter().step_by(4)`: the latter strides
         // the ITERATOR, so on a 5184-byte buffer it yields 1296 values that are
         // NOT the alpha channel — a silent wrong answer, not a compile error.
-        // Measured: `step_by` reported 0 transparent pixels where this reports
-        // 1010.
+        // Measured on the shipped asset: `step_by` reported 0 transparent pixels
+        // where this reports 928.
     }
 
     /// Cut an ITEM's body out of a source string: from the first occurrence of
@@ -2086,16 +2127,15 @@ mod tests {
 
         // The STROKE, found from the decoded alpha rather than hard-coded: the
         // mark's edges are anti-aliased, so a fixed coordinate can land on a
-        // softened pixel (measured: (17, 12) is alpha 172, not 255, and the exact
-        // centre (18, 18) is a COUNTER — the hole inside the mark's bowl). The
-        // first fully-opaque pixel is on the stroke by definition, and at full
-        // alpha the premultiplied RGB equals the source RGB, so the whiteness
-        // check is only meaningful there.
+        // softened pixel (measured on the shipped asset: (17, 12) is alpha 134,
+        // not 255). The first fully-opaque pixel is on the stroke by definition,
+        // and at full alpha the premultiplied RGB equals the source RGB, so the
+        // whiteness check is only meaningful there.
         let stroke = alpha
             .iter()
             .position(|a| *a == 255)
             .expect("the glyph has at least one fully-opaque pixel");
-        assert_eq!(stroke % 36, 17, "the topmost opaque pixel is on the mark");
+        assert_eq!(stroke % 36, 11, "the topmost opaque pixel is on the mark");
         let stroke_px = &rgba[stroke * 4..stroke * 4 + 4];
         assert_eq!(stroke_px[3], 255, "the glyph's stroke must be opaque");
         assert!(
@@ -2105,30 +2145,50 @@ mod tests {
         );
 
         // Two DIFFERENT coverages, because they answer different questions and
-        // only one of them is ~12 %:
+        // only one of them is ~18 %:
         //
-        //   * the MEAN ALPHA over the canvas is 0.119 — that is the `alpha_mean`
+        //   * the MEAN ALPHA over the canvas is 0.184 — that is the `alpha_mean`
         //     `magick identify` reports, and it is what a tray that scales the
         //     mask reads;
-        //   * the fraction of pixels with ANY alpha is 0.221, because the glyph's
+        //   * the fraction of pixels with ANY alpha is 0.284, because the glyph's
         //     edge is anti-aliased and a partly-inked pixel still counts. The
-        //     plan's "~12 % glyph, 88 % transparent" conflates the two.
+        //     plan's "~12 % glyph, 88 % transparent" quoted the mean alpha and
+        //     called it an inked footprint; on this asset the honest pairing is
+        //     "~18 % inked weight, 28 % carrying any ink".
         let mean_alpha = alpha.iter().map(|a| *a as f64).sum::<f64>() / (36.0 * 36.0 * 255.0);
+        // 0.16..0.21 around the measured 0.183654. The floor is the old asset's
+        // 0.119284 with room, so a regression back to the un-cropped badge fails
+        // here rather than passing as "a bit lighter"; the ceiling is the
+        // `-resize 32x` variant's 0.203798, so a wider mark still reddens. The
+        // band is 2.7× wider than the anti-aliasing slack any one regeneration
+        // has shown here — border 0/2/6 of the OLD command moved this figure by
+        // 0.0058 at most, and the shipped file reproduces byte-for-byte from its
+        // recorded command — so it is a coverage band, not a rounding tolerance.
         assert!(
-            (0.10..0.14).contains(&mean_alpha),
-            "the canvas's mean alpha should be ~0.119 (the measured \
+            (0.16..0.21).contains(&mean_alpha),
+            "the canvas's mean alpha should be ~0.184 (the measured \
              `alpha_mean`), found {mean_alpha:.4}"
         );
         let inked = alpha.iter().filter(|a| **a > 0).count();
         let fraction = inked as f64 / (36.0 * 36.0);
+        // DELIBERATELY UNCHANGED at 0.15..0.30, and that is the reason the
+        // generation command crops to `-resize 30x` and not wider: the new
+        // asset's 0.2840 lands inside the range the OLD asset (0.2207) already
+        // sat in, so growing the glyph costs this pin nothing. At `-resize 32x`
+        // the figure is 0.3233 and at 34x it is 0.3449 — both outside, and both
+        // would force this range to move with the mean-alpha one.
         assert!(
             (0.15..0.30).contains(&fraction),
-            "the glyph's anti-aliased footprint should be ~22 % of the canvas, \
+            "the glyph's anti-aliased footprint should be ~28 % of the canvas, \
              found {fraction:.3}"
         );
 
-        // The mark sits INSIDE the canvas with a transparent margin all round —
-        // the `-border 6` in the generation command. A mark that ran to the edge
+        // The mark sits INSIDE the canvas with a transparent margin all round.
+        // The margin is the generation command's `-gravity center -extent 36x36`
+        // acting on a mark scaled to 30 px wide: the inked bbox is `30x23+3+6`,
+        // so 3 columns clear left, 3 right, 6 rows top, 7 bottom. It is NOT the
+        // `-border 6` the previous command carried — that was measured INERT,
+        // `-resize` normalising the padding away. A mark that ran to the edge
         // would be clipped by a tray that scales to fit.
         for x in 0..36 {
             assert_eq!(alpha_at(x, 0), 0, "row 0 must be clear (x={x})");
