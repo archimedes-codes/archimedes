@@ -147,8 +147,12 @@ pub(crate) fn hidden_launch_supported() -> bool {
 /// and this module only reads `start_at_login`), so a failed `enable()` cannot
 /// leave the file saying `true` while the OS says OFF: the setting says what the
 /// user chose either way, and the two merely disagree until the next startup
-/// reconcile. The reason for refusing to invent an OS entry is still that a switch
-/// whose UI says ON while the OS says OFF is worse than one that refuses.
+/// reconcile. The design's POSTURE is the same either way, and it is worth naming
+/// as a posture because this function does not enforce it: nothing here refuses to
+/// invent an OS entry — the failure is returned and the caller logs it — the choice
+/// is that a mismatch is logged rather than papered over, since a switch whose UI
+/// says ON while the OS says OFF is worse than one whose disagreement is written
+/// down where it can be read.
 ///
 /// ⚠ `disable()` is best-effort in one specific way, and no caller is warned
 /// because there is no caller that could act on the warning: on Windows an elevated
