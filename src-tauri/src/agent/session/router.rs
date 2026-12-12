@@ -812,6 +812,12 @@ impl SessionManager {
                 HashSet::new()
             }
         };
+        // (ADR 0142) The tool allowlist + rendered prompt per live session,
+        // derived ONCE for the whole push. The two tenant values are
+        // loop-invariant and the main-session prompt is memoised per cwd, so
+        // an unrelated Settings save does not re-walk the filesystem per
+        // session — see the module's cost rule.
+        let push_values = super::push_values::push_values_for(self, settings, &chat_ids, &ids);
         let (web, overrides) = (&settings.web, &settings.agent_overrides);
         let mut delivered = 0;
         for id in ids {
@@ -820,11 +826,17 @@ impl SessionManager {
                 continue;
             };
             let policy = self.file_policy_for_push(&id, &chat_ids, settings);
+            // (ADR 0142) The allowlist + prompt for THIS session. A session
+            // with no recorded cwd has no values; it gets the policy and no
+            // prompt rather than an empty one.
+            let values = push_values.get(&id);
             if handle
                 .send_config_update(
                     Some(policy.clone()),
                     Some(web.clone()),
                     Some(overrides.clone()),
+                    values.and_then(|v| v.enabled_tools.clone()),
+                    values.map(|v| v.system_prompt.clone()),
                 )
                 .is_ok()
             {
