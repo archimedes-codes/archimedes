@@ -1,0 +1,227 @@
+---
+status: live
+last-verified: 2026-12-12
+verified-by: >-
+  Written at `f70c8d7c` on card (#112)'s implementation branch, 2026-12-12. Two cheap claims were
+  RE-MEASURED here rather than copied; the expensive ones are CITED and labelled as such in the
+  body. Re-run: (1) the blind spot is semantic, not syntactic — two throwaway `.rs` files in a temp
+  directory OUTSIDE the repo, each carrying a copy of this repo's `rust-toolchain.toml` so the
+  probe uses the pinned compiler, each holding one error inside a false `#[cfg(target_os =
+  "macos")]` block. `rustc --edition 2021` on the SEMANTIC one (`let y: u32 = "not a u32"`) exits
+  **0** and the binary runs; on the SYNTACTIC one (`let }`) it exits **1** with `error: unexpected
+  closing delimiter`. Both temp dirs deleted; nothing in the repo was touched. (2) `rustup target
+  list --installed` lists `aarch64-apple-darwin` (four targets, so it reads as usable), and
+  `rustc --version` inside the repo is 1.99.0 while the same binary outside it is 1.95.0 — the pin
+  is what makes the first measurement mean anything. Also read at this tree, not assumed: the five
+  seam applications item 4 counts and each of their `cfg!`/env call sites; `ci.yml`'s three-OS
+  matrix; `release.yml`'s hand-added apple targets and its `universal-apple-darwin`; AGENTS.md's
+  single macOS mention. NOT re-run: `cargo check --target aarch64-apple-darwin`, the `DOCS_RS=1` and
+  stub-`cc` attempts, the `cargo tree` graph read, the CI run ids and the ruleset — all CITED from
+  `docs/research/macos-cfg-blindspot-no-local-proof.md` at the place they appear. Item 7 is not
+  written yet; it is Task 3 of the same card and lands after this file.
+---
+
+# A `#[cfg(target_os = "macos")]` block has no local proof — known gaps
+
+The measurements behind every claim below live in
+[`docs/research/macos-cfg-blindspot-no-local-proof.md`](../research/macos-cfg-blindspot-no-local-proof.md),
+written for card #112. This file is the **rule** that falls out of it: what a reviewer, a plan, or
+the next agent may and may not conclude about macOS from a green local build bar.
+
+The measurements are not repeated here with new numbers. Where this file quotes a figure, it says
+whether it was re-measured on the branch that wrote this file or cited from that report.
+
+Citation discipline throughout: anchor on file + symbol, then an ADR, then a PR. A branch-local
+commit hash is never a citation.
+
+## 1. The negative claim, as a rule
+
+**No local check in this repository type-checks a `#[cfg(target_os = "macos")]` block.** Not one,
+and not partially.
+
+The two local proofs each strip a different subset, and between them they leave macOS out:
+
+| Local proof | What it compiles | What it strips |
+|---|---|---|
+| `cargo test` / `cargo clippy` / `cargo fmt` on the host | the Linux and `unix` arms | `#[cfg(windows)]` **and `#[cfg(target_os = "macos")]`** |
+| `cargo check --target x86_64-pc-windows-gnu --all-targets` | the Windows arm | `#[cfg(unix)]` — that target sets `unix = false` — **and the macOS arm** |
+
+Two local proofs, **2 of 3 platform arms**. The mingw half of that table is AGENTS.md's own bullet
+(the only local Windows proof, and it needs `lib.exe`/wine for the msvc twin).
+
+**Therefore "the Windows type-check is green" is NOT evidence about macOS**, in either direction. It
+is not weak evidence — it is no evidence, because the macOS arm is not present in the compilation
+unit that went green. The same sentence applies to a green `cargo test`: the host strips the arm
+before it can be examined, so a green suite says nothing about code that is not in the suite.
+
+The rule that follows: **a macOS-only change is not done until CI's `macos-latest` leg is green.**
+Not "until the local bar is green" — the local bar is green by construction on this question, and
+that is the trap.
+
+macOS is not an outlier in *volume*, which is worth knowing before anyone reaches for it as an
+excuse. Cited from the report's block-aware census: `linux 58 · unix 48 · macos 13 · windows 13 ·
+android 8 · ios 8`. The asymmetry is entirely in **coverage**, and it is 1 shipping site out of 13
+macOS sites (item 5).
+
+## 2. What "invisible" does and does not mean
+
+The blind spot is **semantic only**. A *syntax* error inside a false cfg **is** reported, because
+cfg-stripping is an AST folder that runs during macro expansion, *after* parsing.
+
+Re-measured on this branch, pinned rustc **1.99.0**, two throwaway files outside the repo, one
+error each inside a false `#[cfg(target_os = "macos")]` block:
+
+| Error planted inside the false cfg | `rustc --edition 2021` exit | Verdict |
+|---|---|---|
+| **semantic** — `let y: u32 = "not a u32";` | **0**, and the binary runs and prints | **invisible** |
+| **syntactic** — `let }` | **1**, `error: unexpected closing delimiter: '}'` | **reported** |
+
+So "the compiler cannot see it" is too strong, and the correction matters practically: a malformed
+macOS block will still fail the host build, while a *wrong* one will not. PR #277 hit the invisible
+class exactly — cited from the report, which read the error counts verbatim out of the failing job
+log: **E0638 ×1, E0308 ×2, E0277 ×1**. Type and trait errors. All four on PR-added lines.
+
+One nuance the report settles and this file should not lose: the exit-1 syntax case is a
+*delimiter* error, so what survives stripping is whatever the parser had already bound. The useful
+form of the claim is the one in the table — syntax is caught, semantics is not.
+
+## 3. Why no local cross-check exists — for a reason other than the one named
+
+The obvious move is to install a Darwin target and cross-check. `aarch64-apple-darwin` **is** an
+installed rustup target on this machine (re-measured here: `rustup target list --installed` →
+`aarch64-apple-darwin`, `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc`,
+`x86_64-unknown-linux-gnu`). That is exactly why it reads as available, and it is not usable.
+
+**CITED from the report, not re-measured here** — `cargo check --target aarch64-apple-darwin` is
+known to fail and takes minutes, so this file does not claim to have run it:
+
+- It exits **101** in `objc2-exception-helper` 0.1.1's build script, after 13 s: `cc: error:
+  unrecognized command-line option '-arch'`. The first wall is the **compiler**, not the SDK — local
+  `cc` is GCC 16.2.1, and the `cc` crate emits `-arch` only when `cmd.is_like_gnu()`. Under Clang
+  the same path would instead reach for the SDK. Both walls exist; you hit the `-arch` one first,
+  so "just get an SDK" does not fix it.
+- It is not one crate, it is **at least three**: `ring` 0.17.14 (`curve25519.c`),
+  `libsqlite3-sys` 0.35.0 (bundled) and `rquickjs-sys` 0.14.0 all genuinely compile C for Darwin
+  and **none has a `DOCS_RS=1` escape**. `objc2-exception-helper` and `mac-notification-sys` do.
+  `ring`'s membership in the graph was settled with `cargo tree --target aarch64-apple-darwin -i
+  ring` → exit 0, `ring v0.17.14 ← rustls ← {reqwest, hyper-rustls, tauri-plugin-updater} ←
+  archimedes`.
+- Both cheap workarounds were **measured and rejected**: `DOCS_RS=1` gets exactly one crate further
+  and dies in `ring`; a stub `cc` that `exit 0`s clears the two escapable crates and then dies in
+  `ring`'s archiver (`curve25519.o: No such file or directory`) — `ring` needs real object files.
+  There is **no cargo flag to skip build scripts**; build scripts do run under `check`.
+- The container route is closed by law, not by tooling: Apple's *Xcode and Apple SDKs Agreement*
+  §2.7 forbids installing, using or running the Apple Software or Apple SDKs on any non-Apple-branded
+  computer. `cross-rs` states the consequence in its own README.
+
+The report records **one live exception** and does not oversell it: `tpoechtrager/osxcross-open-sdk`
+is a macOS SDK built from open source only, verified live at the time — `GPL-2.0`, 17 days old, 3
+stars, no Foundation/AppKit headers. It is the only credible route to a local cross-check and it is
+a **research project, not a setup step**.
+
+**Verdict: reject.** Not expensive — unavailable. The one genuinely useful residue is that the
+cross-check *does* type-check darwin-gated **dependency** crates before it dies, so a slice of the
+macOS dependency surface is covered for free. It is `src-tauri`'s **own** macOS code that never is.
+
+## 4. The seam rule that replaces the blind spot
+
+ADR 0061's Consequences name the fix and call it a template, verbatim: *"Platform-dependent
+behaviour now needs a `cfg`-free seam, and this one is the template. `key_focus_grab_needed(is_windows:
+bool, …)` takes the platform as an argument."* The reason is structural, not stylistic: a `cfg`-gated
+`match` compiles the platform's branch out of the test binary, and that branch is the thing under
+test.
+
+**Counted at this tree**, by the only test that can decide it — a decision is a *seam* application if
+and only if a `cfg!` (or a `CARGO_CFG_*` read) is handed in as **data** to a decision function whose
+arms are then reachable on the host:
+
+| Seam | Decision | Platform arrives as |
+|---|---|---|
+| `commands/key_focus.rs::key_focus_grab_needed` | the ADR 0061 template itself | `cfg!(windows)` at `lib.rs`'s call site |
+| `commands/tray.rs::tray_present` | whether a tray is present | `cfg!(target_os = "linux")` at `commands/autostart_launch.rs`'s call site |
+| `commands/autostart_launch.rs::should_hide_at_login` | whether a login launch hides into the tray | via `hidden_launch_supported()`'s `cfg!(any(target_os = "macos", windows))` **and** the row above |
+| `commands/window_state.rs::reopen_action` | the Dock reveal's reveal-or-ignore | nothing — `has_visible_windows: bool`, no platform at all |
+| `build.rs`'s manifest choice | whether to embed the manifest unscoped | `CARGO_CFG_TARGET_OS` / `CARGO_CFG_TARGET_ENV` read from the environment |
+
+**Five, and the count is not the point.** Two things in it are worth more than the number:
+
+- The research report says the repo has **two** prior applications (ADR 0061's own, `build.rs`,
+  `autostart_launch.rs`) and that the incident site was the un-converted one. That list is not wrong
+  about any site it names — `tray.rs::tray_present`'s `cfg_linux: bool` parameter is right there in
+  the signature — it is **incomplete**: the report never examined `tray.rs`. Any figure quoted from
+  the report is a figure about the report.
+- The newest application is the **strongest** one, and that is the shape to imitate:
+  `reopen_action(has_visible_windows: bool)` takes **no platform at all**. ADR 0061's seam converts
+  a `cfg` into data; this one deletes the question, because the decision turned out never to depend
+  on the platform. That is strictly better and it is available wherever the "platform-dependent"
+  part was an assumption.
+
+**The rule for the next macOS change: if your macOS code holds a decision, the decision does not
+belong behind the cfg.** The `cfg` should survive only where it is *unavoidable* — a pattern match
+naming a variant that genuinely does not exist off-platform — and even then only as the two lines
+that name it. The compiler checks a match's exhaustiveness on every platform, so an irrefutable
+two-line match is safe in a way that an arm holding logic is not.
+
+## 5. The one shipping site, and its history
+
+Exactly **one** production site ships a `#[cfg(target_os = "macos")]` block: `lib.rs`'s
+`RunEvent::Reopen` arm in `run_event_callback`, added by **PR #277**. Cited from the report's
+block-aware census, which found 1 production site, 3 production-adjacent, 6 test and 2 file-gated
+test-binary sites.
+
+Its history is the whole argument for this file, and one detail in it should stop anyone from
+thinking the existing tests cover the hole:
+
+- PR #277 was **red on `macos-latest` on both runs** (cited: runs `48912806302` push and
+  `48912824283` pull_request, both `failure`, macOS leg only; ubuntu, windows and Shell-scripts all
+  green).
+- It failed at **`cargo clippy`**, which is step 10 — **every step after it reported `skipped`**, so
+  `cargo test` never ran and the macOS pin never executed.
+- The PR added **three** macOS-gated attributes: the `Reopen` arm, **the pin test, and a test
+  helper**. The test written to pin the behaviour was itself inside the blind spot. A green local
+  bar could not have caught it and could not have caught its absence.
+- The fix commit is titled after the four compile errors, and its body says the arm **"has never
+  compiled anywhere."**
+
+**Cite PR #277, never `4285e516`.** That hash is squash-merge-orphaned —
+`git merge-base --is-ancestor 4285e516 main` returns NO — and its content is on `main` inside
+`9e8f6aa9`. Per ADR 0125 and `docs/agents/census.md`, the orphaned hash is not a citation.
+
+And this is not a first occurrence, which is the strongest argument against relying on memory: the
+*class* has reddened CI at least four times on Windows (`61a343ef`, `75620976`, `98abaf4d`,
+`70bffe1b`), and it was **predicted in prose twice before it fired** — ADR 0056 and ADR 0057 both
+record that `cargo clippy`/`check` stay green while a platform-scoped `cargo test` reddens. PR #277
+is the first macOS-only *compile* failure to reach PR CI, not the first platform-scoped compile
+failure.
+
+## 6. What remains unwatched after this work — the honest residue
+
+Card #112 removed the *decision* from behind the cfg. It did not, and cannot, remove the arm.
+
+- **The `if let` pattern is still macOS-only.** `lib.rs`'s `#[cfg(target_os = "macos")] if let
+  tauri::RunEvent::Reopen { has_visible_windows, .. } = &event` remains gated, and must: the variant
+  genuinely does not exist on Windows or Linux at tauri 2.12.2. What changed is that the two lines
+  inside now *dispatch* to `reopen_action` instead of deciding, and a match's exhaustiveness is
+  compiler-checked on every host.
+- **The macOS app has never been observed to launch** (card #99). So the macOS leg is the one leg no
+  other leg substitutes for: nothing on this machine, and no other CI leg, has ever run the app.
+  Type-checking is not launching, and this file does not claim otherwise.
+- **Behaviour is entirely unproven.** The seam recovers the *decision's* type-checking and
+  testability on every host. It recovers nothing about whether the Dock reveal works, whether the
+  window appears, or whether the tray label goes stale in a way a user notices — the last of which
+  is a known accepted consequence recorded in ADR 0141's Amendment, not a new gap.
+- **The dependency-surface residue stands.** Per item 3, a slice of darwin-gated *dependencies* is
+  type-checked on Linux for free before the cross-check dies. `src-tauri`'s own macOS code never is.
+- **The local build bar is still not enforced by the merge process.** Cited from the report: of 42
+  mergeable merged PRs, **9 merged with a red run on their head SHA** and **5 merged before their own
+  CI finished**; PR #263 merged 25.7 minutes before its only run concluded. A documented rule is not
+  an enforced one, and until the ruleset says otherwise the macOS leg can be merged past.
+
+## 7. The required check, its parameters, and its rollback
+
+_Not written yet._ This section is **Task 3** of card #112 and lands after the file above it. It
+will carry the required-status-check name, the ruleset it goes on, the double-trigger fix in
+`ci.yml`, and the rollback.
+
+Do not read the absence as an oversight, and do not fill it in from the research report's
+recommendation: the report recommends the shape, and the implementing task owns the parameters.

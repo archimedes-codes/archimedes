@@ -19,6 +19,11 @@ jobs:
     # standard (free for a public repo) runner — never an `-xlarge`-class
     # label (charged even here) and never a pinned `macos-14` (deprecated
     # upstream, so the label dies under us).
+    #
+    # `#[cfg(target_os = "macos")]` hygiene is the case NO local check proves: the host strips it
+    # and the mingw check sets `unix = false`, so this leg is the only compile the macOS arm ever
+    # gets. It is a required status check for exactly that reason.
+    # `docs/features/macos-cfg-known-gaps.md` carries the measurements.
     runs-on: ${{ matrix.os }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only

@@ -11,9 +11,13 @@
 # (`cargo fmt --all -- --check`, `cargo clippy --all-targets`), a minimal
 # profile installs neither, and `rustup toolchain install --component …` on the
 # command line is IGNORED when no toolchain is named — the file is the only
-# place the pair is reliably recorded. No `targets`: every job builds its own
-# host (ci.yml is Linux-only, release.yml runs one OS per job), so nothing
-# cross-compiles.
+# place the pair is reliably recorded. No `targets`: a listed target must be present on every
+# job's host, and the three CI legs each build their OWN host (ci.yml's matrix is
+# `[ubuntu-latest, windows-latest, macos-latest]`), while release.yml adds the two apple targets
+# by hand precisely because this file lists none. Nothing cross-compiles — and note what follows
+# from that: nothing LOCAL type-checks a `#[cfg(target_os = "macos")]` block either, because the
+# host strips it and the mingw check sets `unix = false` and strips `#[cfg(unix)]` too. Two local
+# proofs, 2 of 3 platform arms. See `docs/features/macos-cfg-known-gaps.md`.
 [toolchain]
 channel = "1.99.0"
 components = ["clippy", "rustfmt"]

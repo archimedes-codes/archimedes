@@ -244,6 +244,18 @@ builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
   `lib.exe` and there is no wine here, so `#[cfg(windows)]` code type-checks
   locally and only RUNS on CI's `windows-latest` leg — never describe Windows
   behaviour as behaviourally verified from this machine.
+- **`#[cfg(target_os = "macos")]` has NO local proof, and "the Windows check is green" is not
+  evidence about it.** The host compiler strips the arm; `cargo check --target
+  x86_64-pc-windows-gnu` sets `unix = false` and strips `#[cfg(unix)]` too, so the two local proofs
+  cover **2 of 3 platform arms** and the macOS arm is in neither. `aarch64-apple-darwin` is an
+  installed rustup target and is NOT a usable one — `cargo check --target aarch64-apple-darwin`
+  exits 101 in a C build script (GCC rejects Darwin's `-arch`; `ring` has no escape hatch; Apple's
+  SDK agreement forbids the SDK on non-Apple hardware). **So a macOS-only change is not done until
+  CI's `macos-latest` leg is green** — and a decision that lives inside a macOS `cfg` is in the
+  wrong place: ADR 0061's `cfg`-free seam is the fix, `commands/window_state.rs::reopen_action` is
+  the newest application of it, and the rule is that **if your macOS code holds a decision, the
+  decision does not belong behind the cfg.** `docs/features/macos-cfg-known-gaps.md` carries the
+  measurements and what is still unwatched.
 - **`TMPDIR` is not a usable workaround for temp-dir pressure in the Rust suite —
   it is usable only OUTSIDE a repository.** Scope it to the frontend command and
   point it somewhere that is not inside a repository. The old reason is dead:
