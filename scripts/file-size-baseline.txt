@@ -18,8 +18,8 @@
 794	src-tauri/src/lib.rs
 771	src/components/chat/MessageList.tsx
 750	src-tauri/src/mail/service.rs
-743	src-tauri/src/mail/sync.rs
 745	src-tauri/src/agent/session/chat_session.rs
+743	src-tauri/src/mail/sync.rs
 737	src/components/settings/EmailSection.tsx
 735	src-tauri/src/commands/tasks.rs
 711	src/App.tsx
