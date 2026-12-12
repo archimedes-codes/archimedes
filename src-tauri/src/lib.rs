@@ -1048,27 +1048,34 @@ pub fn run_event_callback<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, event
         ..
     } = &event
     {
-        if !*has_visible_windows {
-            // Same reveal path the tray's left click uses, so the two doors cannot disagree
-            // about what "show the window" means.
-            //
-            // NOT routed through `commands::tray::restore_window`: that helper is private, and
-            // reaching it would mean widening visibility into a module whose source text is
-            // pinned by `include_str!("tray.rs")`, plus a THIRD `set_toggle_label` call in a
-            // file whose own pin counts exactly two. The accepted consequence is a stale tray
-            // label after a Dock reveal — recorded in ADR 0141's Amendment, not "fixed" here.
-            //
-            // NOT `grab_webview_key_focus`: tauri's macOS `Webview::focus()` runs
-            // `self.webview.window().unwrap()` before `makeFirstResponder`, so a webview ever
-            // detached from its window makes that a PANIC inside the event-loop callback.
-            //
-            // THE `_inner` FORM, NOT THE COMMAND: this callback is generic in `R:
-            // tauri::Runtime`, so it holds an `AppHandle<R>` and cannot pass one to
-            // the CONCRETE `AppHandle<Wry>` the `#[tauri::command]` wrapper takes.
-            // `_inner` is generic for exactly this; the command stays concrete
-            // because a `#[tauri::command]` CANNOT be generic, and the split leaves
-            // the IPC surface unchanged.
-            let _ = crate::commands::window_state::raise_attention_window_inner(handle);
+        // ADR 0061's cfg-free seam: the DECISION now lives in
+        // `commands::window_state::reopen_action` and is tested on every platform —
+        // only the pattern match below stays macOS-gated.
+        //
+        // Same reveal path the tray's left click uses, so the two doors cannot disagree
+        // about what "show the window" means.
+        //
+        // NOT routed through `commands::tray::restore_window`: that helper is private, and
+        // reaching it would mean widening visibility into a module whose source text is
+        // pinned by `include_str!("tray.rs")`, plus a THIRD `set_toggle_label` call in a
+        // file whose own pin counts exactly two. The accepted consequence is a stale tray
+        // label after a Dock reveal — recorded in ADR 0141's Amendment, not "fixed" here.
+        //
+        // NOT `grab_webview_key_focus`: tauri's macOS `Webview::focus()` runs
+        // `self.webview.window().unwrap()` before `makeFirstResponder`, so a webview ever
+        // detached from its window makes that a PANIC inside the event-loop callback.
+        //
+        // THE `_inner` FORM, NOT THE COMMAND: this callback is generic in `R:
+        // tauri::Runtime`, so it holds an `AppHandle<R>` and cannot pass one to
+        // the CONCRETE `AppHandle<Wry>` the `#[tauri::command]` wrapper takes.
+        // `_inner` is generic for exactly this; the command stays concrete
+        // because a `#[tauri::command]` CANNOT be generic, and the split leaves
+        // the IPC surface unchanged.
+        match crate::commands::window_state::reopen_action(*has_visible_windows) {
+            crate::commands::window_state::ReopenAction::Reveal => {
+                let _ = crate::commands::window_state::raise_attention_window_inner(handle);
+            }
+            crate::commands::window_state::ReopenAction::Ignore => {}
         }
     }
     if let tauri::RunEvent::Exit = event {
@@ -1604,18 +1611,25 @@ mod tests {
     //   kept every assertion green. `code` stops at the `mod tests {`
     //   declaration and drops every `//` line, so it cannot hold this text.
     //
-    // ⚠ The test is `#[cfg(target_os = "macos")]` because the ARM is: a pin
-    //   compiled everywhere would pass where the thing it pins does not exist.
-    //   Stated rather than hidden: on Linux CI it does not run, so the arm is
-    //   UNPINNED there. NO harness in this repository lifts that cfg (nothing in
-    //   `scripts/` does), so the cfg-lifted run this body saw in development is
-    //   not reproducible from the tree and is not a standing check on anything.
+    // ⚠ The test's `#[cfg(target_os = "macos")]` is GONE, and the pin still bites:
+    //   the macOS-only thing left in the arm is the `if let` PATTERN, whose
+    //   exhaustiveness the compiler checks on every platform, while the five needles
+    //   below match SOURCE TEXT and so pass or fail everywhere. What this test does
+    //   NOT do is observe macOS: the DECISION is pinned by four ungated tests in
+    //   `commands/window_state.rs`, and the BEHAVIOURAL claim (does a Dock click
+    //   actually reveal the window?) is still unobserved on every platform —
+    //   recorded in `docs/features/macos-cfg-known-gaps.md`.
 
     /// The `Reopen` arm exists, reveals through `raise_attention_window`, binds
     /// `&event` rather than moving `event`, sits between the `CloseRequested`
     /// and `Exit` blocks, and calls neither `grab_webview_key_focus` nor
     /// `set_toggle_label`.
-    #[cfg(target_os = "macos")]
+    ///
+    /// ⚠ THE NAME IS LOAD-BEARING AND OUTLIVES THIS CHANGE. ADR 0141:756 cites it
+    /// verbatim and `docs/decisions/` is append-only, so renaming it orphans a
+    /// citation nothing in the repo may repair. It now under-describes the test,
+    /// which also pins the cfg-free seam; that is Task 5's amendment to make in
+    /// prose, not here.
     #[test]
     fn run_event_callback_handles_reopen_and_does_not_move_the_exit_arm() {
         // Cargo runs the test binary with cwd at the crate root (`src-tauri/`),
@@ -1768,10 +1782,12 @@ mod tests {
     /// order — is still matched exactly, so it cannot hide a missing `&` or a
     /// missing arm.
     ///
-    /// ⚠ `cfg`-gated WITH its only caller: the test above is macOS-only, so on
-    /// Linux this helper has no caller and an ungated definition is `dead_code`
-    /// — one warning under a gate that requires zero. Lift both cfgs together.
-    #[cfg(target_os = "macos")]
+    /// ⚠ This used to carry `#[cfg(target_os = "macos")]` alongside its only
+    /// caller's, because an ungated definition with a macOS-only caller is
+    /// `dead_code` — one warning under a gate that requires zero. Both cfgs are
+    /// lifted together now: the caller runs on every platform, so there is a
+    /// caller on every platform and no `dead_code` can fire. If that test is ever
+    /// re-gated, THIS must be re-gated with it — both or neither.
     fn despace(s: &str) -> String {
         s.chars()
             .filter(|c| !c.is_whitespace() && *c != ',')

@@ -135,6 +135,65 @@ pub fn raise_trace(
     }
 }
 
+/// Whether a macOS `RunEvent::Reopen` should reveal the main window.
+///
+/// ADR 0061's `cfg`-free seam, applied to the one production
+/// `#[cfg(target_os = "macos")]` site in this crate. The VARIANT cannot be cfg-free —
+/// `tauri::RunEvent::Reopen` is `#[cfg(target_os = "macos")]` at tauri 2.12.2 — but the
+/// DECISION can, and holding it inside the arm is what PR #277 got wrong: four type
+/// errors (E0638, E0308 ×2, E0277) compiled nowhere until CI's `macos-latest` leg
+/// reported them, hours after a green local bar.
+///
+/// ⚠ `cfg_attr(not(test), …)` BELOW IS NOT AN ESCAPE HATCH, AND THE DISTINCTION IS
+/// THE ONE `autostart_launch.rs:32-39` draws. ADR 0141 deleted the helper that
+/// carried a bare `#[allow(dead_code)]`, because "a helper nothing calls is a
+/// `#[allow(dead_code)]` pointing at a wiring that does not exist". Here the wiring
+/// DOES exist — `lib.rs`'s `RunEvent::Reopen` arm calls this — it is merely
+/// macOS-gated, so a non-macOS non-test build has no caller and rustc's DEFAULT
+/// lint set says so. `not(test)` scopes the silencing to the build class that
+/// genuinely cannot see the caller; in `--cfg test` builds it is absent and the
+/// caller is visible. Same mechanism as `key_focus.rs:216`, `history.rs:395` and
+/// the nine sites in `attention/sound.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum ReopenAction {
+    /// Reveal the main window — the same path the tray's left click takes.
+    Reveal,
+    /// A visible window already exists; the Dock click is not a reveal.
+    Ignore,
+}
+
+/// Should a macOS Dock reopen reveal the main window?
+///
+/// THE MUTANT THIS CATCHES IS NOT HYPOTHETICAL. Inverting the branch is a
+/// one-token change — `!*has_visible_windows` to `*has_visible_windows` — that
+/// leaves the arm type-correct AND leaves the source pin green: the five needles
+/// in `lib.rs` check that the arm exists, binds `&event`, reveals through
+/// `raise_attention_window`, sits between its neighbours and calls neither
+/// forbidden helper, and a pure inversion changes none of those five. What it
+/// changes is the product, in one of two directions: either a hidden Archimedes on
+/// macOS has no way back but the tray (the gap ADR 0141 recorded as the whole
+/// reason the arm exists), or every Dock click fights a window the user
+/// deliberately left alone. Held inside the `#[cfg(target_os = "macos")]` block, no
+/// local build bar says a word about it — the block is not type-checked, let alone
+/// executed, anywhere but macOS — and no needle can see it either. These four can.
+///
+/// ⚠ WHAT THE SEAM MAKES TESTABLE, AND WHAT IT DOES NOT. `has_visible_windows` is
+/// a FIELD OF A MACOS-GATED VARIANT, so on any other platform the value cannot be
+/// PRODUCED by the real event at all — only chosen by a test. So this makes the
+/// DECISION testable everywhere and the EVENT testable nowhere: no test in this
+/// repository, on any OS, observes whether a Dock click actually surfaces the
+/// window. That remains a known gap (`docs/features/macos-cfg-known-gaps.md`), and
+/// passing tests here are not evidence about it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn reopen_action(has_visible_windows: bool) -> ReopenAction {
+    if has_visible_windows {
+        ReopenAction::Ignore
+    } else {
+        ReopenAction::Reveal
+    }
+}
+
 /// Raise the main window to the foreground — the click route of an Attention
 /// alert (the renderer calls this when a click's token still names a live
 /// Session, ADR 0103).
@@ -391,6 +450,66 @@ pub fn install_gtk_bridge(app: &tauri::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── ADR 0061's cfg-free seam, applied to `RunEvent::Reopen` ──────────────
+    //
+    // These four run on EVERY platform, and that is the entire point: the decision
+    // they pin now takes `has_visible_windows` as an argument, so the platform that
+    // ships the arm is not the only one that can type-check or execute it. A mutant
+    // that inverts the branch reddens here on Linux; before the seam it compiled
+    // nowhere but `macos-latest`.
+
+    #[test]
+    fn a_dock_reopen_with_no_visible_window_reveals_it() {
+        assert_eq!(
+            reopen_action(false),
+            ReopenAction::Reveal,
+            "A Dock reopen with no visible window IS the reveal request: if this \
+             reports `Ignore`, a hidden Archimedes on macOS has no way back but \
+             the tray, which is the gap ADR 0141 recorded."
+        );
+    }
+
+    #[test]
+    fn a_dock_reopen_that_already_has_a_visible_window_is_ignored() {
+        assert_eq!(
+            reopen_action(true),
+            ReopenAction::Ignore,
+            "A Dock reopen over an already-visible window is not a reveal: if this \
+             reports `Reveal`, every Dock click steals focus and un-minimizes a \
+             window the user deliberately left alone."
+        );
+    }
+
+    #[test]
+    fn the_reopen_decision_maps_the_two_answers_to_different_arms() {
+        assert_ne!(
+            reopen_action(false),
+            reopen_action(true),
+            "The two answers must land on DIFFERENT variants. This is the \
+             inverted-boolean catcher: a mutant that swaps the two bodies still \
+             satisfies each of the tests above under a swapped pair of names, and \
+             only this one notices that the decision stopped depending on its \
+             input at all."
+        );
+    }
+
+    #[test]
+    fn the_reopen_decision_has_no_third_state() {
+        let action = reopen_action(false);
+        let matched = match action {
+            ReopenAction::Reveal => "reveal",
+            ReopenAction::Ignore => "ignore",
+            // NO `_` arm: adding a variant reddens THIS match, which is a
+            // compile-time assertion that a third state cannot arrive without the
+            // call site in `lib.rs`'s `Reopen` arm being updated to answer it.
+        };
+        assert_eq!(
+            matched, "reveal",
+            "The variant named for \"no visible window\" must be the one that \
+             reveals, and the enum must have exactly these two variants."
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
