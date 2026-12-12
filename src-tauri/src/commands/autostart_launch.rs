@@ -138,14 +138,21 @@ pub(crate) fn hidden_launch_supported() -> bool {
 /// Apply the user's `start_at_login` choice to the OS: `enable()` writes the
 /// login entry, `disable()` removes it.
 ///
-/// Returns `Err` with a human-readable reason, and the CALLER decides what to do
-/// with it — a failed `enable()` must still leave `settings.json` saying `false`,
-/// because a switch whose UI says ON while the OS says OFF is worse than one that
-/// refuses.
+/// Returns `Err` with a human-readable reason. There is no decision surface here:
+/// the ONLY caller is the reconcile inside [`apply_login_launch`], which logs the
+/// `Err` and moves on, so nothing inspects it and nothing branches on it. Nor can
+/// a failure strand the stored setting — nothing in Rust ever writes
+/// `settings.json` (`onSave` writes it from the renderer and never calls `apply()`,
+/// and this module only reads `start_at_login`), so a failed `enable()` cannot
+/// leave the file saying `true` while the OS says OFF: the setting says what the
+/// user chose either way, and the two merely disagree until the next startup
+/// reconcile. The reason for refusing to invent an OS entry is still that a switch
+/// whose UI says ON while the OS says OFF is worse than one that refuses.
 ///
-/// `disable()` is best-effort in one specific way the caller must know: on Windows
-/// an elevated `enable()` writes HKLM, and a later unelevated `disable()` swallows
-/// the access denial and leaves the value behind while REPORTING success. That is
+/// ⚠ `disable()` is best-effort in one specific way, and no caller is warned
+/// because there is no caller that could act on the warning: on Windows an elevated
+/// `enable()` writes HKLM, and a later unelevated `disable()` swallows the access
+/// denial and leaves the value behind while REPORTING success. That is
 /// `auto-launch`'s behaviour, not something to work around here — it is recorded in
 /// `docs/features/autostart-into-tray-known-gaps.md` instead of pretending.
 pub(crate) fn apply(handle: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
@@ -172,12 +179,19 @@ pub(crate) fn apply(handle: &tauri::AppHandle, enabled: bool) -> Result<(), Stri
     }
 }
 
-/// Everything the login launch does — the marker read, the startup reconcile and
-/// the hide. It is NOT gated on the marker: the reconcile half has to run on every
-/// launch, which is what makes a hand-edited `settings.json` correct by the next
-/// start. The hide is gated on the marker AND on three more clauses.
+/// Startup reconciliation plus the hide — and the reconcile is NOT gated on
+/// [`LAUNCH_MARKER`], so it runs on EVERY launch, not only on a marked login launch.
+/// Two consequences are intended, and both are visible to a user who never touched
+/// the setting: someone who added Archimedes to their login items BY HAND and never
+/// enabled the switch gets that entry REMOVED at the next launch (stored `false`,
+/// OS says `true` → reconcile to stored), and someone whose stored `true` disagrees
+/// with the OS gets it RE-ENABLED. Neither is a bug — that is startup reconciliation,
+/// and it is known-gaps item 7 in
+/// `docs/features/autostart-into-tray-known-gaps.md`, which records the whole design
+/// and the cost that comes with it (the switch takes effect at the next login).
+/// Only the HIDE is gated on the marker, and then on three more clauses.
 ///
-/// Three reads and one reconcile, then the hide — and the hide is the LAST
+/// The three reads, then the hide — and the hide is the LAST
 /// statement, gated on [`should_hide_at_login`] and on nothing else:
 ///
 /// * the marker — `LAUNCH_MARKER` present in `std::env::args_os()`;
