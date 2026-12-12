@@ -2286,6 +2286,11 @@ async fn config_update_push_reaches_a_live_worker() {
             }),
             None,
             None,
+            // (ADR 0142) The two fields this E2E does not exercise: `None` leaves
+            // the running allowlist and prompt alone, so the test still proves what
+            // it proved before — that the POLICY push lands over the real pipe.
+            None,
+            None,
         )
         .expect("the config-update frame is written to the live worker's stdin");
 

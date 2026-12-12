@@ -328,7 +328,13 @@ async fn push_config_update_routes_chat_policy_to_chat_and_global_policy_to_codi
     let chat_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
     let coding_env = env.wm.test_env_for(&coding_info.session_id).unwrap();
     assert_eq!(chat_env.file_policy.reads, AccessPolicy::Ask);
-    assert_eq!(chat_env.file_policy.writes, AccessPolicy::Sandboxed);
+    assert_eq!(
+        chat_env.file_policy.writes,
+        AccessPolicy::Sandboxed,
+        "ADR 0142: the policy is derived from the allowlist the frame PUSHES — \
+         `allow_file_edits` was on at start AND in `next`, so the pushed list \
+         carries `write`/`edit` and `writes` keeps the configured tier"
+    );
     assert_eq!(chat_env.file_policy.shell, AccessPolicy::Ask);
     assert_eq!(coding_env.file_policy.reads, AccessPolicy::Allow);
     assert_eq!(coding_env.file_policy.writes, AccessPolicy::Allow);
@@ -433,16 +439,24 @@ async fn push_config_update_routes_chat_scratchpad_to_the_scoped_chat_policy() {
 }
 
 #[tokio::test]
-async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled() {
-    // The Worker's tool set is fixed at START (`send_config_update` has no
-    // `enabled_tools` field), so a live Worker started with the opt-ins ON
-    // still holds `write`/`bash` after they are switched off. Relaxing the
-    // axis of a disabled verb to `Allow` on that push would widen its access.
+async fn a_push_derives_the_chat_policy_from_the_pushed_allowlist() {
+    // ADR 0142 + Greptile #281 P1: the tool set is NO LONGER fixed at START —
+    // the `config-update` frame carries `enabledTools` — so the pushed
+    // `file_policy` must be derived from the allowlist being SENT, not from
+    // the start-time snapshot. Both directions:
+    //   * toggling an opt-in ON while the session runs: the frame enables the
+    //     verb, so the policy keeps the CONFIGURED tier (the old start-time
+    //     derivation answered `Allow` — a relaxed policy riding in the same
+    //     frame as the tool it relaxes);
+    //   * toggling an opt-in OFF: the frame removes the verb, and `Allow` on
+    //     an inactive axis is the no-hang rule (`is_tool_enabled` rejects
+    //     immediately rather than prompting for a tool the Worker no longer
+    //     advertises).
     let env = setup_env();
     let opened = Settings {
         chat: ChatSettings {
-            allow_file_edits: true,
-            allow_shell: true,
+            allow_file_edits: false,
+            allow_shell: false,
             file_policy: ChatFilePolicy {
                 reads: AccessPolicy::Ask,
                 writes: AccessPolicy::Sandboxed,
@@ -457,20 +471,50 @@ async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled
         .manager
         .start_chat_session(&env.sink)
         .await
-        .expect("chat started with the opt-ins on");
-    let started_tools = env
+        .expect("chat started with the opt-ins off");
+    let started_env = env
         .wm
         .test_env_for(&chat_info.session_id)
-        .expect("chat worker env")
-        .enabled_tools
-        .clone()
-        .unwrap_or_default();
+        .expect("chat worker env");
+    let started_tools = started_env.enabled_tools.clone().unwrap_or_default();
     assert!(
-        started_tools.iter().any(|t| t == "bash") && started_tools.iter().any(|t| t == "write"),
-        "premise of this pin: the started Worker holds the tools the next settings disable"
+        !started_tools.iter().any(|t| t == "write") && !started_tools.iter().any(|t| t == "bash"),
+        "premise of this pin: the started Worker holds neither verb"
+    );
+    assert_eq!(
+        started_env.file_policy.writes,
+        AccessPolicy::Allow,
+        "premise: an inactive axis starts at `Allow` (the no-hang rule)"
     );
 
-    let next = Settings {
+    let enabled = Settings {
+        chat: ChatSettings {
+            allow_file_edits: true,
+            allow_shell: true,
+            file_policy: ChatFilePolicy {
+                reads: AccessPolicy::Ask,
+                writes: AccessPolicy::Sandboxed,
+                shell: AccessPolicy::Ask,
+            },
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    assert_eq!(env.manager.push_config_update(&enabled).await, 1);
+    let chat_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
+    assert_eq!(chat_env.file_policy.reads, AccessPolicy::Ask);
+    assert_eq!(
+        chat_env.file_policy.writes,
+        AccessPolicy::Sandboxed,
+        "the frame ENABLES `write`/`edit`, so `writes` keeps the configured tier"
+    );
+    assert_eq!(
+        chat_env.file_policy.shell,
+        AccessPolicy::Ask,
+        "the frame ENABLES `bash`, so `shell` keeps the configured tier"
+    );
+
+    let disabled = Settings {
         chat: ChatSettings {
             allow_file_edits: false,
             allow_shell: false,
@@ -483,25 +527,15 @@ async fn push_config_update_keeps_configured_policy_when_a_chat_verb_is_disabled
         },
         ..Settings::default()
     };
-    assert_eq!(env.manager.push_config_update(&next).await, 1);
-
+    assert_eq!(env.manager.push_config_update(&disabled).await, 1);
     let chat_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
     assert_eq!(
-        chat_env.enabled_tools.as_deref().unwrap_or_default(),
-        started_tools.as_slice(),
-        "the push cannot re-narrow the tool set — that is why the axis must not move"
-    );
-    assert_eq!(chat_env.file_policy.reads, AccessPolicy::Ask);
-    assert_eq!(
         chat_env.file_policy.writes,
-        AccessPolicy::Sandboxed,
-        "disabling `allow_file_edits` must not relax the pushed `writes` axis to Allow"
+        AccessPolicy::Allow,
+        "the frame REMOVES the verbs, so the axes relax to `Allow` — no \
+         pre-dispatch prompt can hang on a tool the Worker no longer holds"
     );
-    assert_eq!(
-        chat_env.file_policy.shell,
-        AccessPolicy::Ask,
-        "disabling `allow_shell` must not relax the pushed `shell` axis to Allow"
-    );
+    assert_eq!(chat_env.file_policy.shell, AccessPolicy::Allow);
 
     let _ = env.manager.close_session(&chat_info.session_id).await;
 }
@@ -634,13 +668,18 @@ async fn push_config_update_keeps_inactive_chat_axes_allow_when_verbs_were_not_e
     assert_eq!(chat_env.file_policy.reads, AccessPolicy::Ask);
     assert_eq!(
         chat_env.file_policy.writes,
-        AccessPolicy::Allow,
-        "live worker has no write/edit tools so writes must stay Allow to avoid pre-dispatch prompt hangs"
+        AccessPolicy::Sandboxed,
+        "ADR 0142: `allow_file_edits` is ON in `next`, so the PUSHED allowlist \
+         carries `write`/`edit` and the policy keeps the configured tier. The \
+         old start-time derivation answered `Allow` here only because it never \
+         saw the toggled-on verbs — and the frame simultaneously ENABLED them, \
+         which is the Greptile #281 P1 hazard: a relaxed policy riding in the \
+         same frame as the tool it relaxes."
     );
     assert_eq!(
         chat_env.file_policy.shell,
-        AccessPolicy::Allow,
-        "live worker has no bash tool so shell must stay Allow to avoid pre-dispatch prompt hangs"
+        AccessPolicy::Ask,
+        "same for `bash`: enabled by the same frame, so `shell` keeps its tier"
     );
 
     let _ = env.manager.close_session(&chat_info.session_id).await;
@@ -677,8 +716,10 @@ async fn chat_with_subagents_only_preserves_writes_and_shell_file_policy() {
     assert_eq!(started_env.file_policy.writes, AccessPolicy::Sandboxed);
     assert_eq!(started_env.file_policy.shell, AccessPolicy::Ask);
 
-    // Toggling `allow_subagents` off later cannot remove `subagent` from the
-    // live Worker, so `push_config_update` must still preserve writes & shell.
+    // Toggling `allow_subagents` off later DOES remove `subagent` from the
+    // pushed allowlist now (ADR 0142: the push recomputes the list from
+    // Settings), so the policy follows the pushed list: no active verb keeps
+    // its tier, and an inactive one stays `Allow` — the no-hang rule.
     let toggled_off = Settings {
         chat: ChatSettings {
             allow_file_edits: false,
@@ -690,8 +731,90 @@ async fn chat_with_subagents_only_preserves_writes_and_shell_file_policy() {
     };
     assert_eq!(env.manager.push_config_update(&toggled_off).await, 1);
     let pushed_env = env.wm.test_env_for(&chat_info.session_id).unwrap();
-    assert_eq!(pushed_env.file_policy.writes, AccessPolicy::Sandboxed);
-    assert_eq!(pushed_env.file_policy.shell, AccessPolicy::Ask);
+    assert_eq!(
+        pushed_env.file_policy.writes,
+        AccessPolicy::Allow,
+        "the pushed allowlist no longer carries `subagent`/`write`/`edit`, so \
+         `writes` relaxes to `Allow` — `is_tool_enabled` rejects the verbs \
+         without hanging on a prompt"
+    );
+    assert_eq!(pushed_env.file_policy.shell, AccessPolicy::Allow);
+
+    let _ = env.manager.close_session(&chat_info.session_id).await;
+}
+
+/// THE GREPTILE #281 P1 (Chat cannot enable delegation): the Worker builds
+/// the subagent dispatcher CONDITIONALLY at START (`worker/core.rs`:
+/// `env.subagent_enabled.then(…)`), and the `config-update` frame carries no
+/// field for it — so a Chat session started with `allow_subagents: false` can
+/// never gain delegation live, and the push must stay HONEST about that: the
+/// pushed prompt keeps saying "No subagents" rather than advertising a
+/// delegation route that does not exist. Enabling delegation takes a restart,
+/// which is the documented bound. (The pushed allowlist DOES carry `subagent`
+/// — the engine's `is_tool_enabled` gate refuses the dispatch while no
+/// dispatcher exists, so the verb is advertised-but-refused, never
+/// executable.)
+#[tokio::test]
+async fn a_push_keeps_the_no_subagents_posture_for_a_session_started_without_delegation() {
+    let env = setup_env();
+    // The session's START posture is what the push must stay honest about:
+    // `allow_subagents: false` on disk at start, so no dispatcher exists.
+    let start_settings = Settings {
+        chat: ChatSettings {
+            allow_subagents: false,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    crate::config::write_settings(&env.config_dir, &start_settings).unwrap();
+    let chat_info = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("chat started with the default (no delegation) posture");
+    assert!(
+        !env.wm
+            .test_env_for(&chat_info.session_id)
+            .unwrap()
+            .subagent_enabled,
+        "premise: no dispatcher exists for this session"
+    );
+
+    let next = Settings {
+        chat: ChatSettings {
+            allow_subagents: false,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    };
+    assert_eq!(env.manager.push_config_update(&next).await, 1);
+
+    let chat_ids = {
+        let mut s = std::collections::HashSet::new();
+        s.insert(chat_info.session_id.clone());
+        s
+    };
+    let values = super::super::push_values::push_values_for(
+        &env.manager,
+        &next,
+        &chat_ids,
+        std::slice::from_ref(&chat_info.session_id),
+    )
+    .await
+    .get(&chat_info.session_id)
+    .cloned()
+    .expect("the chat's values");
+    assert!(
+        values
+            .system_prompt
+            .contains("No subagents and no MCP servers"),
+        "the pushed prompt keeps the honest no-delegation posture: {}",
+        &values.system_prompt[..300.min(values.system_prompt.len())]
+    );
+    assert!(
+        !values.system_prompt.contains("Delegate work to subagents"),
+        "and never promises a delegation route the Worker cannot honour"
+    );
 
     let _ = env.manager.close_session(&chat_info.session_id).await;
 }
