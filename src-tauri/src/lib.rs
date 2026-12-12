@@ -1756,8 +1756,8 @@ mod tests {
     /// Reduce both sides of a comparison to their characters in order, dropping
     /// only the two things rustfmt decides: whitespace and the commas it inserts
     /// into a pattern. Everything else — the braces, the field name, the `&`, the
-    /// order — is still matched exactly, so it cannot hide a missing `&`, a
-    /// missing arm or a rerouted call.
+    /// order — is still matched exactly, so it cannot hide a missing `&` or a
+    /// missing arm.
     ///
     /// ⚠ `cfg`-gated WITH its only caller, and the gate is not decoration: the
     /// test above is `#[cfg(target_os = "macos")]`, so on Linux CI this helper has
