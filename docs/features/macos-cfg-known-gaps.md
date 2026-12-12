@@ -457,7 +457,7 @@ predicted:
    `mergeable=MERGEABLE`, **`mergeStateStatus=BLOCKED`**. The merge is refused rather than waved
    through, and the name assertion reddened in the same run. This is the hazard the assertion exists
    for, demonstrated on the real ruleset rather than described.
-3. **A direct push to `main` may be refused — STILL OPEN, and deliberately not answered.**
+3. **A direct push to `main` IS refused — GH013, measured 2026-12-12.**
    Documentation is genuinely split: the rulesets page says required checks gate merges "into the
    branch or tag", Terraform's provider text says a direct push needs the checks to have passed, and
    GitHub's troubleshooting note says an up-to-date, passing PR *can* be merged locally and pushed
@@ -475,6 +475,28 @@ predicted:
    client-side, so there is no server-side merge to gate. **The question therefore stays open**, and
    it stays open honestly rather than by omission: answering it means pushing to `main`, which is a
    human act this run was not asked to perform. Whoever does that first, records it here.
+
+   **RECORDED 2026-12-12 — ANSWERED, and the answer is YES: a direct push is refused.** The v0.20.3
+   release run attempted exactly this (`git push origin main` carrying a version bump on top of
+   `20549bae`, whose CI was already green on all four legs) and GitHub rejected it:
+
+   ```
+   remote: error: GH013: Repository rule violations found for refs/heads/main.
+   remote: - Required status check "Lint, test, and build (macos-latest)" is expected.
+    ! [remote rejected]   main -> main (push declined due to repository rule violations)
+   ```
+
+   Note what it does NOT say: the check was not failing. It had passed — the run was `completed /
+   success`. The rule demands the check be *expected on the pushed ref*, so a client-side commit that
+   no PR ever carried cannot satisfy it even when an identical commit passed CI a moment earlier.
+   That settles the split documentation above in favour of the Terraform reading and against the
+   troubleshooting note's "passing PR can be pushed locally".
+
+   **Consequence for the release ceremony:** the bump commit cannot be pushed to `main` directly, so
+   it goes through a PR merged with `gh pr merge --squash` — the same transport that produced
+   `664127f8` above. The tag is unaffected by this rule: the ruleset's `conditions.ref_name.include`
+   is `~DEFAULT_BRANCH`, so `refs/tags/v*` is not covered and `git push origin v0.20.3` is not
+   gated. Only the commit is.
 
 ### 7.5 Rollback
 
