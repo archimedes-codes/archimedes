@@ -167,10 +167,13 @@ pub fn raise_trace(
 /// The CLOSER precedent is the "caller exists but is platform-gated" family.
 /// MEASURED, `grep -rn 'not(target_os = "linux")' src-tauri/src --include=*.rs`,
 /// re-run 2026-12-12: **21 lines raw, 18 with comment lines excluded** by the
-/// filter above. This paragraph is **three** of those three comment lines — the
-/// command quoted above, the `#[cfg_attr(…)]` form named two lines below, and the
-/// `#[cfg(…)]` form named a line after that — so 18 + 3 = 21 and neither figure
-/// is wrong. A previous revision read **19** here, and 19 was right WHEN IT WAS
+/// filter above. This paragraph quotes **three** of those three comment lines —
+/// the command line quoted above, the `#[cfg_attr(…)]` form further down on
+/// `ReopenAction` itself, and the `#[cfg(…)]` form quoted below — so 18 + 3 = 21
+/// and neither figure is wrong. Each is named by the text it carries, not by an
+/// offset: an insertion above moved all three together, and the distance between
+/// them is no fact a reader here can re-measure. A previous revision read **19**
+/// here, and 19 was right WHEN IT WAS
 /// READ: at `a1909828` the command printed 19 lines, of which one was this doc
 /// quoting the pattern. The same edit that put the figure here then added two
 /// more self-referencing lines — the command line above and the `#[cfg_attr(…)]`
