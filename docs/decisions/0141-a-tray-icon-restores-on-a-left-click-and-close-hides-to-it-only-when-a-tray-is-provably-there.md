@@ -804,7 +804,15 @@ map-without-a-focus-widget path; that residual risk stays where ADR 0056's own a
 ### Instrument
 
 Amendments remain the only sanctioned instrument for changing a merged body; **this ADR carries that
-rule and credits ADR 0140 for it.** ⚠ ADR 0140's file is **not on `main`** at this HEAD (the numbers
-run 0138, 0139, 0141) — it exists only on `feature/adr-archive-fold`, so cite this file for the rule
-and 0140 for the credit. This is the form `0113`'s and `0056`'s existing amendments already use, and
+rule and credits ADR 0140 for it.** ⚠ ADR 0140's file is **on `main`** — it landed with the ADR-archive condensation, PR #272, as
+`0140-the-adr-archive-is-condensed-in-place-and-slug-preserved-replacing-the-append-only-convention.md`
+— so cite this file for the rule and 0140 for the credit. The credit is still correct even though that
+file superficially reads as a contradiction, because its supersession is scoped: ADR 0140 retires the
+append-only convention **for the files its fold touched, and only for that pass** — its own
+*Consequences* section says *"outside this pass, the rule stands, `0125`'s carve-out is unchanged, and
+amendments remain the only sanctioned instrument for changing a merged body."* **ADR 0141 is not one of
+the files that fold touched**: main's copy of this file is **58546** bytes, the pre-amendment body with
+no amendment stack folded in, and neither the condensation commit nor that file's text names `0141`
+anywhere. ADR 0140 is therefore no licence to rewrite ADR 0141's body in place. This is the form `0113`'s
+and `0056`'s existing amendments already use, and
 the body above is unmodified by it.
