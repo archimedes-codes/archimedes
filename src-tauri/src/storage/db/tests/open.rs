@@ -1030,7 +1030,7 @@ fn each_cluster_schema_omits_exactly_one_gated_column() {
     // IS DOCUMENTATION ONLY — the assertion below sorts both sides, so a reordered
     // `gate` call in `db/mod.rs` does not redden this test and a renamed or added
     // column does.
-    const GATED: [(&str, &str); 22] = [
+    const GATED: [(&str, &str); 24] = [
         ("spaces", "trusted"),
         ("sessions", "archived"),
         ("sessions", "context_usage_json"),
@@ -1053,6 +1053,8 @@ fn each_cluster_schema_omits_exactly_one_gated_column() {
         ("stages", "position_y"),
         ("stages", "next_outcomes"),
         ("sessions", "advance_outcome"),
+        ("sessions", "harness_id"),
+        ("sessions", "external_session_id"),
     ];
     let fixtures: [(&str, &str); 19] = [
         ("SCHEMA_WITHOUT_ARCHIVED", SCHEMA_WITHOUT_ARCHIVED),

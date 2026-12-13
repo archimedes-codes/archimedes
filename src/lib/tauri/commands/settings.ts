@@ -15,6 +15,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  ExternalHarnessUsageDto,
   KnownProvider,
   McpServerEntry,
   ModelDto,
@@ -220,4 +221,11 @@ export async function getProviderBudget(
   forceRefresh?: string,
 ): Promise<ProviderBudgetDto[]> {
   return invoke("get_provider_budget", { forceRefresh: forceRefresh ?? null });
+}
+
+/** Fetch account quota / usage-left buckets for an external ACP harness. */
+export async function getExternalHarnessUsage(
+  harnessId: string,
+): Promise<ExternalHarnessUsageDto | null> {
+  return invoke("get_external_harness_usage", { harnessId });
 }

@@ -101,6 +101,10 @@ export type {
   FilePolicy,
   ChatFilePolicy,
   ChatSettings,
+  ExternalHarnessConfig,
+  ExternalHarnessUsageDto,
+  ExternalUsageBucketDto,
+  ExternalUsageGroupDto,
   LinuxSettings,
   WebSettings,
   AppSettings,
@@ -318,6 +322,7 @@ export {
   providerLoginSsoChooseTeam,
   providerLoginPasteToken,
   getProviderBudget,
+  getExternalHarnessUsage,
 } from "./tauri/commands/settings";
 
 export {

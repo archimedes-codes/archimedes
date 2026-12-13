@@ -244,7 +244,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 "
     };
@@ -641,7 +643,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -664,7 +668,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -703,7 +709,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -727,7 +735,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -755,7 +765,9 @@ CREATE TABLE sessions (
     -- fixture that dropped `ready` too would run two gates inside a test about the
     -- parent link (the isolation collapse the cluster pin catches).
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -781,7 +793,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_without_sort_order
@@ -805,7 +819,9 @@ CREATE TABLE sessions (
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
     ready INTEGER,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -834,7 +850,9 @@ CREATE TABLE sessions (
     sort_order INTEGER NOT NULL DEFAULT 0,
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order
@@ -865,7 +883,9 @@ CREATE TABLE sessions (
     sort_order INTEGER NOT NULL DEFAULT 0,
     title_stage INTEGER NOT NULL DEFAULT 0,
     parent_session_id TEXT,
-    ready INTEGER
+    ready INTEGER,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 ",
     spaces_with_sort_order

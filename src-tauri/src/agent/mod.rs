@@ -20,6 +20,7 @@
 /// The `BoardError → TasksError` wire map, extracted from [`errors`] so the
 /// ratchet on that file's code-line count does not block a new storage refusal.
 /// See the module header for why ADR 0063 permits the move.
+pub mod acp;
 pub mod board_error_map;
 pub mod crashlog;
 pub mod errors;

@@ -41,6 +41,7 @@ import {
 } from "./primitives";
 import { Field, TextField } from "./controls";
 import ProviderAuthSection from "./ProviderAuthSection";
+import ExternalHarnessesPanel from "./ExternalHarnessesPanel";
 import { FEATURED_PROVIDER_IDS, ProviderLogo } from "./providerLogos";
 
 /** The props the Models section takes (every piece of state stays in `SettingsPage`). */
@@ -505,6 +506,13 @@ export default function ProviderSection({
           Custom provider
         </Button>
       </div>
+
+      <ExternalHarnessesPanel
+        settings={settings}
+        models={models}
+        onSave={onSave}
+        onRefresh={onRefresh}
+      />
     </div>
   );
 }

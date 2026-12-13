@@ -78,7 +78,9 @@ pub use fulcrum_harness::web::config::WebSettings;
 /// construction, so those fns no longer name it — see that test's docblock for why.
 pub use fulcrum_harness::config_types::{AgentOverrideFields, OidcConfig, ProviderConfig};
 mod settings_types;
-pub use settings_types::{ChatFilePolicy, ChatSettings, FontSettings, LinuxSettings, Settings};
+pub use settings_types::{
+    ChatFilePolicy, ChatSettings, ExternalHarnessConfig, FontSettings, LinuxSettings, Settings,
+};
 
 fn settings_path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
@@ -1449,6 +1451,7 @@ mod tests {
             // clause (e) rather than in the key list below, which does not name
             // every serialized key and has never named `closeToTray` either.
             start_at_login: true,
+            external_harnesses: Vec::new(),
         };
         let json = serde_json::to_string(&settings).unwrap();
         for key in [

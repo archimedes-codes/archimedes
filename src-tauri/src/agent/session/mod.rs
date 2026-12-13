@@ -62,6 +62,8 @@ use crate::types::{ContextUsage, SessionInfo};
 mod builder;
 mod chat_session;
 mod chat_workspace;
+mod config_options;
+mod external;
 mod host_dispatch;
 mod isolation;
 mod mail_session;
@@ -80,6 +82,9 @@ mod single_turn;
 mod task_assistant;
 
 pub use builder::SessionManagerBuilder;
+use config_options::{
+    native_capabilities, resolve_native_model, synthesize_catalog_config_options,
+};
 use overrides::{
     resolve_override_model, resolve_override_thinking_level, ResumeCtx, SessionStartOverrides,
 };
@@ -631,7 +636,15 @@ impl EffectiveCatalog {
         // EVERY configured provider id shadows (regardless of whether its
         // discovery succeeded — a provider that discovered 0 models still
         // replaces the stale base models for its id, ADR 0014).
-        let shadowed: Vec<String> = settings.providers.iter().map(|p| p.id.clone()).collect();
+        let mut shadowed: Vec<String> = settings.providers.iter().map(|p| p.id.clone()).collect();
+        crate::agent::acp::discovery::append_external_harness_models(
+            &settings,
+            force_refresh,
+            &mut cache,
+            &mut user_models,
+            &mut shadowed,
+        )
+        .await;
         merge_catalog(&self.base, &user_models, &shadowed)
     }
 }
@@ -790,6 +803,11 @@ pub struct SessionManager {
     /// `chat_session.rs` (the tenant that owns it), so this file carries the
     /// field and nothing else.
     chat_app_data_dir: Arc<OnceLock<PathBuf>>,
+    /// Supervisor-side manager for live external ACP harness sessions.
+    pub(super) acp_manager: Arc<crate::agent::acp::manager::AcpSessionManager>,
+    /// Sessions that switched harnesses mid-session and need a transcript
+    /// handoff preamble injected on their next user turn.
+    pub(super) pending_handoffs: Arc<StdMutex<HashSet<String>>>,
 }
 
 /// ONE session's Supervisor-side state: the four per-session registries the
@@ -875,6 +893,8 @@ impl SessionManager {
             app_handle: Arc::new(OnceLock::new()),
             mail_service: Arc::new(OnceLock::new()),
             chat_app_data_dir: Arc::new(OnceLock::new()),
+            acp_manager: Arc::new(crate::agent::acp::manager::AcpSessionManager::new()),
+            pending_handoffs: Arc::new(StdMutex::new(HashSet::new())),
         }
     }
 
@@ -1982,6 +2002,9 @@ impl SessionManager {
         let cwd = std::fs::canonicalize(&cwd).map_err(|_| SessionError::FolderMissing {
             path: cwd.display().to_string(),
         })?;
+        if let Some(info) = self.try_start_external_session(&cwd, sink).await? {
+            return Ok(info);
+        }
         self.start_native_session(cwd, sink).await
     }
 
@@ -2012,6 +2035,12 @@ impl SessionManager {
         self.assert_not_task_assistant_session(session_id).await?;
         self.assert_not_chat_session(session_id).await?;
         self.assert_not_scratchpad_session(session_id).await?;
+        if let Some(info) = self
+            .try_resume_external_session(session_id, &cwd, sink)
+            .await?
+        {
+            return Ok(info);
+        }
         self.resume_native_session(session_id, cwd, sink).await
     }
 
@@ -2048,6 +2077,17 @@ impl SessionManager {
         text: String,
         images: Vec<ImagePayload>,
     ) -> Result<StopReason, SessionError> {
+        if let Some(stop) = self
+            .try_send_prompt_external(session_id, &text, &images)
+            .await?
+        {
+            return Ok(stop);
+        }
+        let handoff_prefix = self.prepare_native_after_handoff(session_id).await?;
+        let text = match handoff_prefix {
+            Some(prefix) => format!("{prefix}{text}"),
+            None => text,
+        };
         // The `WorkerManager` (the late-wire) + the per-session coordinator
         // state (the `LiveWorkerSession` — the `pending_turn` / `cancel_requested`
         // moved from the `NativeHandle` here).
@@ -2279,6 +2319,9 @@ impl SessionManager {
     /// the loop's teardown token, which ENDED THE WHOLE SESSION (the driver
     /// tore it down) — a silent asymmetry with the pi `abort`.
     pub async fn cancel_session(&self, session_id: &str) -> Result<(), SessionError> {
+        if self.try_cancel_external(session_id)? {
+            return Ok(());
+        }
         // The `WorkerManager` (the late-wire) + the per-session coordinator
         // state (the `cancel_requested` moved from the `NativeHandle` here).
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
@@ -2368,6 +2411,12 @@ impl SessionManager {
         value: &str,
         sink: &Arc<dyn EventSink>,
     ) -> Result<Vec<Value>, SessionError> {
+        if let Some(options) = self
+            .try_set_config_option_external(session_id, config_id, value, sink)
+            .await?
+        {
+            return Ok(options);
+        }
         // The `WorkerManager` (the late-wire) + the per-session config state
         // (the `NativeConfigState` mirror moved from the `NativeHandle` here —
         // the `set_config_option` re-synthesizer source).
@@ -2905,6 +2954,9 @@ impl SessionManager {
         request_id: &str,
         outcome: permission::PermissionOutcome,
     ) -> Result<bool, SessionError> {
+        if self.try_respond_permission_external(request_id, &outcome)? {
+            return Ok(true);
+        }
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
         })?;
@@ -3091,6 +3143,9 @@ impl SessionManager {
     /// `Cancelled` resolution + the pending-modal cleanup + the live-bookkeeping
     /// removal). A `detach` miss (the session is already gone) is a no-op.
     pub async fn close_session(&self, session_id: &str) -> Result<(), SessionError> {
+        if self.try_close_external(session_id).await {
+            return Ok(());
+        }
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
         })?;
@@ -3181,112 +3236,6 @@ fn remembered_thinking_level(levels: &HashMap<String, String>, model: &Model) ->
         .get(&ModelKey::from(model).to_string())
         .filter(|l| model.supports_thinking_level(l))
         .cloned()
-}
-
-/// Resolve a native session's model (the `Settings.default_model` composed
-/// key — a fresh `load_settings` read → the catalog; the catalog's
-/// `default_model` → the selectable set). Each rung
-/// is tried IN ORDER: an UNRESOLVABLE key at any rung falls through to the
-/// NEXT rung (only when both rungs are absent/unresolvable does it fall to
-/// the set) — a stale configured default degrades rather than a hard error.
-fn resolve_native_model(
-    catalog: &ModelCatalog,
-    settings_default: &Option<String>,
-) -> Result<Model, SessionError> {
-    for key in [
-        settings_default.as_deref(),
-        catalog.default_model.as_deref(),
-    ]
-    .iter()
-    .flatten()
-    {
-        if let Some(model) = resolve_composed_model(catalog, key) {
-            return Ok(model);
-        }
-    }
-    catalog
-        .selectable()
-        .first()
-        .copied()
-        .cloned()
-        .ok_or_else(|| SessionError::Command {
-            error: "no models available for the native session".to_string(),
-        })
-}
-
-/// The capability envelope for a NATIVE session (the item-1 shape minus the
-/// pi keys — there is NO `piSessionFile`: resume is from the
-/// `native_messages` table, so `loadSession` is `true` (the frontend's
-/// Resume button); `image` is `true` (the native `Prompt` carries image
-/// blocks — the provider's `to_wire` sends them as `image_url` parts;
-/// `audio` / `embeddedContext` stay fail-closed `false`).
-fn native_capabilities(model: &Model, thinking_level: Option<&str>) -> Value {
-    let mut caps = json!({
-        "native": true,
-        "model": ModelKey::from(model).to_string(),
-        "loadSession": true,
-        "promptCapabilities": { "image": true, "audio": false, "embeddedContext": false },
-    });
-    if let Some(level) = thinking_level {
-        caps["thinkingLevel"] = Value::String(level.to_string());
-    }
-    caps
-}
-
-/// Synthesize a NATIVE session's config options (the model / thinking-level
-/// selectors) from the `ModelCatalog` (the existing `synthesize_config_options`
-/// shape — the frontend is unchanged; a new `get_models` command driving a
-/// native-only picker would be a UI change, so there is none): model options
-/// are the `selectable()` ids (`"<provider>/<id>"`); the thinking level
-/// is the current model's `thinking_levels` (absent → no selector).
-fn synthesize_catalog_config_options(
-    catalog: &ModelCatalog,
-    current: &Model,
-    thinking_level: Option<&str>,
-) -> Option<Vec<Value>> {
-    let mut out: Vec<Value> = Vec::new();
-    let options: Vec<Value> = catalog
-        .selectable()
-        .iter()
-        .map(|m| {
-            json!({
-                "value": ModelKey::from(*m).to_string(),
-                "name": m.id.clone(),
-            })
-        })
-        .collect();
-    out.push(json!({
-        "id": "model",
-        "name": "Model",
-        "category": "model",
-        "type": "select",
-        "currentValue": ModelKey::from(current).to_string(),
-        "options": options,
-    }));
-    if !current.thinking_levels.is_empty() {
-        let options: Vec<Value> = current
-            .thinking_levels
-            .iter()
-            .map(|s| {
-                // The display name is the capitalized level
-                // (`"medium"` → `"Medium"`).
-                let mut name = s.clone();
-                if let Some(c0) = name.chars().next() {
-                    name = format!("{}{}", c0.to_uppercase(), &name[c0.len_utf8()..]);
-                }
-                json!({ "value": s, "name": name })
-            })
-            .collect();
-        out.push(json!({
-            "id": "thought_level",
-            "name": "Thinking",
-            "category": "thought_level",
-            "type": "select",
-            "currentValue": thinking_level.unwrap_or_default(),
-            "options": options,
-        }));
-    }
-    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]

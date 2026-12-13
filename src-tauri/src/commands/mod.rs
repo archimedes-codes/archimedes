@@ -3,6 +3,7 @@
 // their answers. Alphabetical, below `attention`: the two names share `a`, and
 // index 1 decides — `u` (0x75) is above `t` (0x74), so `autostart_launch` sorts
 // AFTER `attention`. Same reasoning the `chat`/`clipboard` comment below applies.
+pub mod acp;
 pub mod agents;
 pub mod attention;
 pub mod autostart_launch;
