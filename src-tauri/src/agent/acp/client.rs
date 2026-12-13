@@ -424,6 +424,18 @@ impl AcpClient {
                 abort_handle.abort();
             }
         }
+        // Fail any remaining in-flight waiters (e.g. if the reader task timed
+        // out and was aborted before observing stdout EOF) so callers never
+        // hang. Idempotent when the reader task already drained `pending`.
+        let drained: Vec<_> = {
+            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            pending.drain().collect()
+        };
+        for (_, tx) in drained {
+            let _ = tx.send(Err(AcpError::TransportClosed(
+                "ACP client closed".to_string(),
+            )));
+        }
     }
 }
 
@@ -650,6 +662,45 @@ mod tests {
         assert!(
             exited.load(Ordering::SeqCst),
             "close_and_kill must await reader_task completion before returning"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_and_kill_fails_inflight_request_when_stdout_never_closes() {
+        let (client_read, _server_write) = tokio::io::duplex(1024);
+        let (_server_read, client_write) = tokio::io::duplex(1024);
+
+        let client = Arc::new(AcpClient::from_io(
+            client_read,
+            client_write,
+            None,
+            AcpClientCallbacks::default(),
+        ));
+
+        let client_for_req = Arc::clone(&client);
+        let req_task = tokio::spawn(async move {
+            client_for_req
+                .session_prompt(
+                    "ext-sess-1",
+                    vec![AcpContentBlock::Text {
+                        text: "hello".to_string(),
+                    }],
+                )
+                .await
+        });
+
+        // Let the request register in `self.pending` before closing.
+        tokio::task::yield_now().await;
+
+        // `_server_write` stays alive so stdout never reaches EOF; close_and_kill
+        // hits its reader_task timeout, aborts the reader, and must still fail
+        // the in-flight request with TransportClosed.
+        client.close_and_kill(None).await;
+
+        let err = req_task.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, AcpError::TransportClosed(ref msg) if msg.contains("closed")),
+            "expected TransportClosed(\"ACP client closed\"), got {err:?}"
         );
     }
 }
