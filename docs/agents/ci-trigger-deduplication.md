@@ -24,7 +24,7 @@ and that is the only reason it is unenforced here rather than obeyed.
 ## The decision
 
 `on.push.branches` was narrowed from `[main, feature/*]` to `[main]`, on
-**2026-12-13**, by the **repo owner**, on card **(#113)** — the card card **(#112)**
+**2026-12-13**, by the **repo owner**, on card **(#113)** — the card **(#112)**
 filed the duplicate as a decision rather than an edit, because the only shapes that
 collapse it touch `on.push.branches` and card **(#112)**'s plan had explicitly
 forbidden that.
@@ -234,7 +234,14 @@ for a measurement:
 
 ## Observed outcome
 
-> **PLACEHOLDER — NOT YET OBSERVED. Do not read this section as evidence.**
+> **PLACEHOLDER — observation 3 NOT YET OBSERVED. Do not read observation 3 as evidence.**
+>
+> **Status as of 2026-12-13:** observations **1** and **2** are **both observed** — 1 by the
+> probe this block prescribes, 2 partially, on this PR's own head rather than on a
+> purpose-built probe branch — and the record of what was measured is in the dated
+> subsections under this block. Only observation **3** is pending, and it cannot be observed
+> without a human who holds merge rights on `main`. The numbered list below is the
+> **prescription**; where it and a dated record disagree, the record governs.
 >
 > No automated gate can prove this change, so the acceptance evidence is a run observed
 > in Actions, not a green local suite. Nothing in the repo reads `on:` — no assertion on any
@@ -258,13 +265,27 @@ for a measurement:
 >      equal local `git rev-parse HEAD`, and
 >      `gh api "repos/archimedes-codes/archimedes/contents/.github/workflows/ci.yml?ref=<sha>" --jq .content | base64 -d | sed -n '/^on:/,/^  pull_request:/p'`
 >      must show `branches: [main]`;
->    - then **wait** at least two median run-start intervals (≈2 min on this repo; the two
->      legs of a duplicate start a median 4 s apart, so a run that was going to appear has
->      appeared well inside that) before recording a zero. A zero count on its own is not
->      falsifiable — a `feature/*` push with no PR open also produced zero runs before the
->      change, so zero is equally consistent with "the edit did not take effect."
+>    - then **wait** before recording a zero, and size that wait from the **intra-pair spread**
+>      — the gap between the two legs of a duplicate *starting* — because that is the quantity
+>      that decides how long a run which was going to appear takes to show up. Measured on this
+>      repo the intra-pair spread is **3–15 s, median 4 s**. **The gap between successive
+>      *separate* CI runs is a different and much larger quantity — 19–50 minutes on this repo**
+>      (`2026-12-12T15:42:58Z` → `16:02:10Z` → `16:22:00Z`) — and the two must not be confused.
+>      This bullet used to read "at least two median run-start intervals (≈2 min on this repo)",
+>      which was false twice over: two median run-start intervals of a 4 s spread is **8 s**, not
+>      2 min, and two of the 19–50 min inter-run intervals is **~40–100 min**. A zero count on its
+>      own is not falsifiable — what makes it falsifiable is the **measured counterfactual**: a
+>      pre-change `feature/*` push with no PR open is *known* to have fired a `push` run, on three
+>      SHAs with all of their check runs `completed`, so a zero now can only mean the trigger
+>      stopped. See the run ids in *2026-12-13 — observation 1 observed* below. **This bullet's
+>      reason used to be the opposite claim** — that a no-PR `feature/*` push was already silent
+>      before the change, carried in from card **(#113)**'s plan text verbatim and refuted: it
+>      conflated a branch that does not match `feature/*`, which really was silent pre-change,
+>      with one that does.
 >
->    Expected: **0 `ci.yml` runs.** Observed runs: *pending*.
+>    Expected: **0 `ci.yml` runs.** Observed runs: **0**, on probe branch
+>    `feature/ci-duplicate-run-probe` — measured 2026-12-13; see the dated subsection
+>    *observation 1 observed* below.
 >
 > 2. **PR push, PR open.** Open a PR from that branch, push one more trivial commit, and
 >    confirm exactly **ONE** `ci.yml` run for that head SHA with `event: pull_request`:
@@ -286,9 +307,11 @@ for a measurement:
 ### 2026-12-13 — observation 2 observed (partial): one run on PR #289's head, and the same-day pre-change contrast
 
 **PARTIAL — observation 2 of the three, and not the way the block above prescribes it.**
-The block stands as written: observations **1** and **3** are **pending**, so this section
-is still not evidence that the change works end to end, and nothing below is the "when all
-three are observed" replacement for it. The prescribed shape — a probe branch with a PR
+The block stood as written when this subsection was recorded, with observations **1** and **3**
+both **pending**, so nothing below is the "when all three are observed" replacement for it.
+*(Overtaken on observation **1** later the same day — see the subsection below. Observation **3**
+is still pending, so this subsection is still a **partial** record rather than a completed
+observation.)* The prescribed shape — a probe branch with a PR
 open, one more trivial commit pushed — arrived by accident instead: PR **#289** is itself
 opened from a `feature/*` branch, which is exactly the shape the change targets, so its
 head became the first post-change head measured. These observations were made on
@@ -315,8 +338,9 @@ observation is provably the SHA carrying the fix. The same instrument on the bas
 `pull_requests[]` on run `49144298962` names **#289**, so the one run is this PR's.
 
 **The same-day pre-change contrast — what makes the count falsifiable.** A bare "one run"
-is not evidence on its own, because a `feature/*` push also produced zero runs before this
-change, which is exactly why observation 1 needs its two guards. So the pre-change shape
+is not evidence on its own, because before this change a `feature/*` push **fired** a run — the
+counterfactual is a run, not a silence, and the no-PR form of it is measured in the observation-1
+subsection below, which is also why observation 1 needs its two guards. So the pre-change shape
 was measured the same day, same repo: `gh api
 "repos/archimedes-codes/archimedes/actions/runs?per_page=15" --jq '.workflow_runs[] |
 [.id,.event,.head_branch,.head_sha[0:8],.status] | @tsv'` (**branch on exit status** —
@@ -350,10 +374,76 @@ nothing about this change's own `main` leg, which is not exercised until somethi
 The post-merge run of *this* merge is observation **3** and is still pending.
 
 **Still pending, plainly.** Observation **1** — a `feature/*` probe push with **no PR
-open**, expecting **0** runs under the two guards the block above describes — **has not
-been performed**, and nothing above substitutes for it, because this branch has a PR open
-by construction. Observation **3** — the post-merge `main` run after this PR is
-squash-merged, expecting exactly one `push` run — **needs a human with merge rights on
-ruleset `23875921`**; nothing authorises an agent to merge `main`. Until both land, the
-placeholder above stays, and this subsection is a **partial** record rather than the
-completed observation the card asks for.
+open**, expecting **0** runs under the two guards the block above describes — **has been
+discharged since this subsection was written**, on the prescribed probe rather than on a
+stand-in, and the record of it is the subsection below; nothing above substituted for it,
+because this branch has a PR open by construction. Observation **3** — the post-merge `main`
+run after this PR is squash-merged, expecting exactly one `push` run — **still needs a human
+with merge rights on ruleset `23875921`**; nothing authorises an agent to merge `main`. Until
+it lands the placeholder above stays, and this subsection remains a **partial** record rather
+than the completed observation the card asks for.
+
+### 2026-12-13 — observation 1 observed: a probe push with no PR open produced **0** `ci.yml` runs
+
+**Observation 1 of the three, performed in the shape the block above prescribes** — a
+`feature/*` probe push with **no PR ever opened** on it — and the count came back **0** where
+the pre-change shape produced a `push` run on every one of three comparable SHAs. Measured
+**2026-12-13**; the push landed **2026-12-13T18:19:45Z**. Observation **3** is still pending.
+
+**The probe.** Branch `feature/ci-duplicate-run-probe`, created off `origin/main` `cf99998b`
+— the base of this PR — and carrying one trivial commit whose only content is
+`.github/workflows/ci.yml`. **Its SHA is `b0b6db3b74089e47280ac898b99abedf4981916b`**, quoted
+here only as the object the guards and the run query were aimed at; it is deliberately **not**
+a citation anchor, for the reason Guard 2's paragraph gives.
+The branch name is the load-bearing part: it matches the `feature/*` glob the change removed
+from `on.push.branches`, and a scratch branch that does *not* match the glob would have
+been silent before the change too, so it would have "proved" nothing.
+
+**Method note, disclosed because it limits what the branch can carry.** That commit's
+`ci.yml` was **checked out verbatim from `f2145d1f`** (this PR's head), **not** checked out
+from the PR branch: `git diff` between the two touches only `ci.yml`, and the `on:` block is
+byte-identical. So the probe branch is **not** the PR branch, and the guard that verifies the
+remote object is what carries the observation — not the branch's provenance.
+
+**No PR was ever opened on it**, which is the whole point of the shape.
+`gh api "repos/archimedes-codes/archimedes/pulls?state=open&per_page=100"` filtered on
+`head.ref` → **0** matches, and the commit-scoped lookup
+`gh api "repos/archimedes-codes/archimedes/commits/<sha>/pulls"` → **`0`**. Both instruments
+branch on exit status.
+
+**The count: 0 `ci.yml` runs, polled 10 times at 25 s intervals over 250 s after the push**,
+plus a final count at the end of the wait, with
+`gh api "repos/archimedes-codes/archimedes/actions/runs?head_sha=<sha>&per_page=50"`.
+**That instrument was branched on exit status**, so a `0` here is a real zero and not a
+suppressed API error — `gh` writes its error body to stdout, which is the failure mode the
+pre-change contrast above had to branch on too. Expected **0**; observed **0**.
+
+**Guard 1 satisfied — and the plan's instrument for it was itself wrong, so the correction is
+part of the record.** The block above says `gh api …/git/refs/heads/<branch> --jq '.sha'` must
+equal local `git rev-parse HEAD`. **As written that returns EMPTY**: a git *ref* object carries
+its SHA at **`.object.sha`**, not at `.sha`. The empty capture is worse than an error, because
+the follow-up `?ref=` call then silently falls back to the default branch and returns
+`branches: [main, feature/*]` — output that looks exactly like a failed guard. The correct
+instrument is `--jq '.object.sha'`. With it: the remote `object.sha` equals local
+`git rev-parse HEAD` equals `b0b6db3b…`, and `ci.yml` at that SHA shows `branches: [main]`.
+
+**Guard 2 satisfied, and the counterfactual is what makes it falsifiable.** A zero count on its
+own is not evidence, because a `feature/*` push with no PR open **did** fire a `push` run
+before this change. Measured on three pre-change SHAs, each with all of its check runs
+`completed`:
+
+| Pre-change SHA | Branch | Run | Event |
+|---|---|---|---|
+| `ec20c546` | `feature/external-harnesses` | `49104713379` | `push` |
+| `b78cdaf8` | `feature/name-assertion-teeth-proof` | `48950505792` | `push` |
+| `fd368f63` | `feature/name-assertion-teeth-proof` | `48949653494` | `push` |
+
+So **"0 runs now" is not the same observation as "0 runs before"**, and those three run ids are
+the durable evidence for the change having done something. **Cite the run ids, not the probe's
+own hash.** `b0b6db3b…` is deliberately not cited as an anchor anywhere in this file: it is a
+branch-local, PR-less hash, and ADR 0125 §2 forbids a branch-local hash as the citation. **The
+probe branch is deleted once this record is written, so the run ids above and this prose are all
+that survive of it.**
+
+**Observation 3 remains pending** — the post-merge `main` run, which needs a human with merge
+rights on ruleset `23875921`. The placeholder block above therefore stays.

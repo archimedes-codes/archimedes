@@ -515,8 +515,11 @@ Three sentences above go stale, and all three are **left as written on purpose**
 research record, each figure was true when it was measured, and the convention this file's siblings
 use is a dated re-measurement appended at the end rather than an in-place rewrite (precedent:
 `docs/research/board-notes-success-ink-the-three-notes-lose-amber.md`'s 2026-12-12 block, which says
-outright that the sentence above is left as written for exactly this reason). The three sites, in the
-order they appear:
+outright that the sentence above is left as written for exactly this reason). One artifact to
+name: the append's lone diff deletion is that same "no newline at end of file" artifact — the
+base file ended `.` with no trailing newline, so appending re-emits its last line, and the base
+is a **byte-identical 34,791-byte prefix** of this file. The three sites, in the order they
+appear:
 
 1. **§4's mechanism paragraph and its "dominant failure mode" claim.** The mechanism is **confirmed,
    and confirmed at scale**: `on: push: branches: [main, feature/*]` plus a filterless
