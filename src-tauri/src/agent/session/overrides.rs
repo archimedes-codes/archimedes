@@ -63,6 +63,7 @@ pub(super) struct ResumeCtx {
     pub(super) title: Option<String>,
     pub(super) context_usage: Option<ContextUsage>,
     pub(super) cost_usd: Option<f64>,
+    pub(super) pending_handoff: bool,
 }
 
 /// Resolve a fresh session's model, preferring `override_model` (e.g.

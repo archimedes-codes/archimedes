@@ -854,6 +854,9 @@ pub(crate) struct SessionState {
     /// carries no `enabled_tools`), so `push_config_update` consults it when
     /// computing a live Chat session's effective `FilePolicy`.
     pub(super) enabled_tools: Option<Vec<String>>,
+    /// Set when a cross-harness switch parks a session for lazy native resume
+    /// on the next prompt; cleared once resumed or closed.
+    pub(super) parked_native_handoff: bool,
 }
 impl SessionManager {
     /// The configured config directory (useful for tests and diagnostics).
@@ -1466,6 +1469,10 @@ impl SessionManager {
             .context_usage_json
             .as_deref()
             .and_then(|s| serde_json::from_str::<ContextUsage>(s).ok());
+        let pending_handoff = caps
+            .get("pendingHandoff")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.establish_worker_session(
             cwd,
             Some(ResumeCtx {
@@ -1479,6 +1486,7 @@ impl SessionManager {
                 // already typed `REAL`, so (unlike `context_usage_json`)
                 // there is nothing to parse.
                 cost_usd: row.cost_usd,
+                pending_handoff,
             }),
             overrides,
             sink,
@@ -1516,33 +1524,43 @@ impl SessionManager {
         let catalog = self.effective_catalog(None, true).await;
         let settings = load_settings(&self.config_dir);
         let is_resume = resume.is_some();
-        let (session_id, model, stored_level, archived, title, context_usage, cost_usd) =
-            match resume {
-                Some(ctx) => (
-                    ctx.session_id,
-                    ctx.model,
-                    ctx.stored_level,
-                    ctx.archived,
-                    ctx.title,
-                    ctx.context_usage,
-                    ctx.cost_usd,
-                ),
-                None => (
-                    mint_session_id(),
-                    resolve_override_model(
-                        &catalog,
-                        &overrides.default_model,
-                        &settings.default_model,
-                    )?,
-                    None,
-                    false,
-                    None,
-                    None,
-                    // A FRESH session has never had a priced call: `None`,
-                    // which is NOT `Some(0.0)` (D5 / ADR 0082).
-                    None,
-                ),
-            };
+        let (
+            session_id,
+            model,
+            stored_level,
+            archived,
+            title,
+            context_usage,
+            cost_usd,
+            pending_handoff,
+        ) = match resume {
+            Some(ctx) => (
+                ctx.session_id,
+                ctx.model,
+                ctx.stored_level,
+                ctx.archived,
+                ctx.title,
+                ctx.context_usage,
+                ctx.cost_usd,
+                ctx.pending_handoff,
+            ),
+            None => (
+                mint_session_id(),
+                resolve_override_model(
+                    &catalog,
+                    &overrides.default_model,
+                    &settings.default_model,
+                )?,
+                None,
+                false,
+                None,
+                None,
+                // A FRESH session has never had a priced call: `None`,
+                // which is NOT `Some(0.0)` (D5 / ADR 0082).
+                None,
+                false,
+            ),
+        };
         // (live `/v1/models` discovery) Best-effort refresh the model's metadata
         // (the same as before; a failure degrades to the static metadata).
         let model = self.refresh_model_metadata(&model).await;
@@ -1728,7 +1746,7 @@ impl SessionManager {
         // `StartEnv`'s `catalog` is the effective catalog). Block-scoped so the
         // `MutexGuard` (and the `Arc` it borrows through) die BEFORE the `await`
         // below (a `std::sync::MutexGuard` is not `Send`).
-        let info = SessionInfo {
+        let mut info = SessionInfo {
             session_id: session_id.clone(),
             cwd: cwd.clone(),
             capabilities: native_capabilities(&env.model, env.thinking.as_deref()),
@@ -1749,6 +1767,15 @@ impl SessionManager {
             cost_usd,
             is_subagent: false,
         };
+        if pending_handoff {
+            if let Some(obj) = info.capabilities.as_object_mut() {
+                obj.insert("pendingHandoff".to_string(), Value::Bool(true));
+            }
+            self.pending_handoffs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(session_id.clone());
+        }
         // The `sessions` row (the FK source for the Worker's `native_messages`
         // upserts — the `TranscriptPersister`'s `ensure_session_row` is a no-op
         // for a main session; this records it up front) + the `persister`'s
@@ -1772,6 +1799,7 @@ impl SessionManager {
                 thinking_level: env.thinking.clone(),
             });
             row.enabled_tools = env.enabled_tools.clone();
+            row.parked_native_handoff = false;
             row.start_overrides = Some(live_overrides);
             row.live = Some(LiveWorkerSession {
                 cwd: cwd.clone(),

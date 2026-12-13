@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -116,6 +117,7 @@ pub struct AcpClient {
     outbound_tx: mpsc::UnboundedSender<String>,
     pending: PendingMap,
     child: Arc<AsyncMutex<Option<Child>>>,
+    reader_task: Arc<AsyncMutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl AcpClient {
@@ -200,7 +202,7 @@ impl AcpClient {
         // Reader task: reads newline-delimited JSON-RPC messages from stdout.
         let pending_reader = Arc::clone(&pending);
         let outbound_for_resp = outbound_tx.clone();
-        tokio::spawn(async move {
+        let reader_handle = tokio::spawn(async move {
             let mut lines = BufReader::new(reader).lines();
             let exit_reason: Option<String> = loop {
                 match lines.next_line().await {
@@ -264,6 +266,7 @@ impl AcpClient {
             outbound_tx,
             pending,
             child: Arc::new(AsyncMutex::new(child)),
+            reader_task: Arc::new(AsyncMutex::new(Some(reader_handle))),
         }
     }
 
@@ -409,6 +412,17 @@ impl AcpClient {
         if let Some(mut child) = guard.take() {
             let _ = child.kill().await;
             let _ = child.wait().await;
+        }
+        drop(guard);
+        let handle = self.reader_task.lock().await.take();
+        if let Some(handle) = handle {
+            let abort_handle = handle.abort_handle();
+            if tokio::time::timeout(Duration::from_secs(2), handle)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+            }
         }
     }
 }
@@ -603,5 +617,39 @@ mod tests {
         // Give reader task a tick if needed.
         tokio::task::yield_now().await;
         assert!(exited.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn close_and_kill_drains_reader_task_before_returning() {
+        let (client_read, server_write) = tokio::io::duplex(1024);
+        let (_server_read, client_write) = tokio::io::duplex(1024);
+
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_clone = Arc::clone(&exited);
+
+        let client = AcpClient::from_io(
+            client_read,
+            client_write,
+            None,
+            AcpClientCallbacks {
+                on_exit: Arc::new(move |_| {
+                    exited_clone.store(true, Ordering::SeqCst);
+                }),
+                ..Default::default()
+            },
+        );
+
+        // Close the server writer after a short delay so close_and_kill must
+        // actually wait for the reader task to observe EOF and run on_exit.
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            drop(server_write);
+        });
+
+        client.close_and_kill(None).await;
+        assert!(
+            exited.load(Ordering::SeqCst),
+            "close_and_kill must await reader_task completion before returning"
+        );
     }
 }

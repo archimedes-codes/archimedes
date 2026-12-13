@@ -445,14 +445,13 @@ impl SessionManager {
         &self,
         session_id: &str,
     ) -> Result<Option<String>, SessionError> {
-        let is_live_native = self
-            .with_session(session_id, |s| s.live.is_some())
-            .unwrap_or(false);
-        let has_config_state = self
-            .with_session(session_id, |s| s.config_state.is_some())
-            .unwrap_or(false);
+        let (is_live_native, is_parked_native_handoff) = self
+            .with_session(session_id, |s| (s.live.is_some(), s.parked_native_handoff))
+            .unwrap_or((false, false));
 
-        if !is_live_native && has_config_state {
+        if !is_live_native && is_parked_native_handoff {
+            self.assert_unrestricted_for_external_harness(session_id)
+                .await?;
             if let (Some(sink), Some(db)) = (self.sink.get().cloned(), &self.driver.db) {
                 if let Ok(Some(row)) = db.session(session_id) {
                     let is_native = db
@@ -467,6 +466,9 @@ impl SessionManager {
                     }
                 }
             }
+            self.with_session_mut(session_id, |s| {
+                s.parked_native_handoff = false;
+            });
         }
 
         Ok(self.take_handoff_preamble(session_id))
@@ -657,6 +659,8 @@ impl SessionManager {
                         model: target_model.clone(),
                         thinking_level: current_level.clone(),
                     });
+                    state.parked_native_handoff =
+                        current_harness != target_harness && target_harness.is_none();
                 });
 
                 let options = synthesize_catalog_config_options(
@@ -763,20 +767,36 @@ impl SessionManager {
 
     pub(super) async fn try_close_external(&self, session_id: &str) -> bool {
         let closed_live = self.acp_manager.close(session_id).await;
-        let is_live_native = self
-            .with_session(session_id, |s| s.live.is_some())
-            .unwrap_or(false);
+        let (is_live_native, has_config_state, is_parked_native_handoff) = self
+            .with_session(session_id, |s| {
+                (
+                    s.live.is_some(),
+                    s.config_state.is_some(),
+                    s.parked_native_handoff,
+                )
+            })
+            .unwrap_or((false, false, false));
+        let persisted_harness =
+            if !closed_live && !is_live_native && !is_parked_native_handoff && has_config_state {
+                self.driver
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.session_harness(session_id).ok().flatten())
+                    .and_then(|b| b.harness_id)
+            } else {
+                None
+            };
         // Also handle a parked post-switch session (neither Worker nor ACP is
-        // currently running, waiting for the next prompt).
+        // currently running, waiting for the next prompt) without touching
+        // unrelated stopped restricted sessions.
         let is_parked_switch = !closed_live
             && !is_live_native
-            && self
-                .with_session(session_id, |s| s.config_state.is_some())
-                .unwrap_or(false);
+            && (is_parked_native_handoff || persisted_harness.is_some());
 
         if closed_live || is_parked_switch {
             self.with_session_mut(session_id, |s| {
                 s.config_state = None;
+                s.parked_native_handoff = false;
             });
             if let Some(sink) = self.sink.get() {
                 sink.emit(
@@ -787,5 +807,107 @@ impl SessionManager {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::harness::{Model, DEFAULT_CONTEXT_WINDOW};
+    use crate::storage::Db;
+    use tempfile::TempDir;
+
+    fn dummy_model() -> Model {
+        Model {
+            id: "m1".to_string(),
+            provider: "p1".to_string(),
+            base_url: "http://localhost".to_string(),
+            api_key: String::new(),
+            context_window: DEFAULT_CONTEXT_WINDOW,
+            cost_per_mtok_in: 0.0,
+            cost_per_mtok_out: 0.0,
+            supports_tools: true,
+            supports_thinking: false,
+            thinking_levels: vec![],
+            api: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_native_after_handoff_requires_parked_flag_and_rejects_chat() {
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+        let mut mgr = SessionManager::new(dir.path().to_path_buf());
+        mgr.attach_db(Arc::clone(&db));
+
+        // 1. Stopped native session with config_state but parked_native_handoff = false:
+        // must NOT attempt resume_native_session (which would fail without WorkerManager).
+        mgr.with_session_entry("stopped-native", |s| {
+            s.config_state = Some(NativeConfigState {
+                model: dummy_model(),
+                thinking_level: None,
+            });
+            s.parked_native_handoff = false;
+        });
+        assert!(mgr
+            .prepare_native_after_handoff("stopped-native")
+            .await
+            .unwrap()
+            .is_none());
+
+        // 2. Chat session with parked_native_handoff = true: defense-in-depth rejects it.
+        let chat_info = SessionInfo {
+            session_id: "chat-1".to_string(),
+            cwd: dir.path().to_path_buf(),
+            capabilities: json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        };
+        db.record_session(&chat_info).unwrap();
+        db.record_chat_session("chat-1").unwrap();
+        mgr.with_session_entry("chat-1", |s| {
+            s.parked_native_handoff = true;
+        });
+        let err = mgr
+            .prepare_native_after_handoff("chat-1")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Chat sessions"));
+    }
+
+    #[tokio::test]
+    async fn try_close_external_respects_parked_flag_and_ignores_stopped_native() {
+        let dir = TempDir::new().unwrap();
+        let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+        let mut mgr = SessionManager::new(dir.path().to_path_buf());
+        mgr.attach_db(Arc::clone(&db));
+
+        mgr.with_session_entry("stopped-native", |s| {
+            s.config_state = Some(NativeConfigState {
+                model: dummy_model(),
+                thinking_level: None,
+            });
+        });
+        assert!(!mgr.try_close_external("stopped-native").await);
+
+        mgr.with_session_entry("parked-native", |s| {
+            s.config_state = Some(NativeConfigState {
+                model: dummy_model(),
+                thinking_level: None,
+            });
+            s.parked_native_handoff = true;
+        });
+        assert!(mgr.try_close_external("parked-native").await);
+        assert_eq!(
+            mgr.with_session("parked-native", |s| (
+                s.config_state.is_some(),
+                s.parked_native_handoff
+            )),
+            Some((false, false))
+        );
     }
 }

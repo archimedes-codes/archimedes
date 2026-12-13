@@ -374,6 +374,10 @@ const TAURI_PUBLIC_API = [
   "deleteStage",
   "editTask",
   "ensureAgentsDir",
+  "ExternalHarnessConfig",
+  "ExternalHarnessUsageDto",
+  "ExternalUsageBucketDto",
+  "ExternalUsageGroupDto",
   "externalOpen",
   "FilePolicy",
   "FontSettings",
@@ -393,6 +397,7 @@ const TAURI_PUBLIC_API = [
   // (issue #179) The Strict-workflow READ — the Switch seed that must agree with
   // the flag `move_task` enforces. Returns a primitive `boolean`, so no type name.
   "getBoardStrict",
+  "getExternalHarnessUsage",
   "getProviderBudget",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE read — a RUNTIME
   // wrapper, so it is here AND in `TAURI_RUNTIME_API`. The one TYPE name it answers
@@ -786,6 +791,7 @@ const TAURI_RUNTIME_API = [
   "getAutoGuards",
   "getBoard",
   "getBoardStrict",
+  "getExternalHarnessUsage",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key STATE read — a RUNTIME
   // value, so it enters BOTH lists in the same commit as its `generate_handler!` entry
   // and its `src/lib/tauri.ts` re-export line. The one TYPE name it answers with,

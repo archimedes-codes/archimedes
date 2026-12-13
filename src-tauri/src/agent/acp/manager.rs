@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -48,6 +48,7 @@ pub struct AcpStartedSession {
 }
 
 struct LiveAcpSession {
+    instance_id: u64,
     harness_id: String,
     external_session_id: String,
     cwd: PathBuf,
@@ -56,7 +57,7 @@ struct LiveAcpSession {
     thought_option_id: String,
     client: Arc<AcpClient>,
     accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
-    expected_close: Arc<StdMutex<bool>>,
+    expected_close: Arc<AtomicBool>,
 }
 
 struct PendingAcpPermission {
@@ -70,6 +71,7 @@ pub struct AcpSessionManager {
     sessions: Arc<StdMutex<HashMap<String, LiveAcpSession>>>,
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
     next_perm_id: AtomicU64,
+    next_instance_id: AtomicU64,
 }
 
 impl AcpSessionManager {
@@ -118,122 +120,18 @@ impl AcpSessionManager {
         db: Option<Arc<Db>>,
     ) -> Result<AcpStartedSession, SessionError> {
         let accumulator = Arc::new(StdMutex::new(AcpTurnAccumulator::default()));
-        let expected_close = Arc::new(StdMutex::new(false));
+        let expected_close = Arc::new(AtomicBool::new(false));
+        let my_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
 
-        let sid_notif = session_id.to_string();
-        let acc_notif = Arc::clone(&accumulator);
-        let sink_notif = Arc::clone(&sink);
-        let db_notif = db.clone();
-
-        let sid_req = session_id.to_string();
-        let sink_req = Arc::clone(&sink);
-        let perms_req = Arc::clone(&self.pending_permissions);
-        let auto_approve = spec.auto_approve;
-        let next_perm = Arc::new(AtomicU64::new(
-            self.next_perm_id.fetch_add(1000, Ordering::Relaxed) + 1,
-        ));
-
-        let sid_exit = session_id.to_string();
-        let sessions_exit = Arc::clone(&self.sessions);
-        let perms_exit = Arc::clone(&self.pending_permissions);
-        let sink_exit = Arc::clone(&sink);
-        let expected_exit = Arc::clone(&expected_close);
-
-        let callbacks = AcpClientCallbacks {
-            on_notification: Arc::new(move |method, params| {
-                if method != "session/update" {
-                    return;
-                }
-                let Some(update) = params.get("update") else {
-                    return;
-                };
-                let translated = {
-                    let mut guard = acc_notif.lock().unwrap_or_else(|p| p.into_inner());
-                    guard.translate_update(&sid_notif, update)
-                };
-                if let Some(t) = translated {
-                    if let Some(row) = &t.db_row {
-                        if let Some(db) = &db_notif {
-                            let _ = db.record_message(
-                                &sid_notif,
-                                &row.kind,
-                                Some(&row.message_key),
-                                &row.payload_json,
-                            );
-                        }
-                    }
-                    sink_notif.emit("session-update", t.ui_payload);
-                }
-            }),
-            on_request: Arc::new(move |method, params, responder| {
-                if method != "session/request_permission" {
-                    let _ = responder.respond_err(-32601, format!("unsupported method: {method}"));
-                    return;
-                }
-                let Ok(req) = serde_json::from_value::<AcpPermissionRequest>(params) else {
-                    let _ = responder.respond_ok(permission_cancelled_result());
-                    return;
-                };
-                if auto_approve {
-                    let chosen = req
-                        .options
-                        .iter()
-                        .find(|o| o.kind.starts_with("allow"))
-                        .or_else(|| req.options.first());
-                    if let Some(opt) = chosen {
-                        let _ = responder.respond_ok(permission_selected_result(&opt.option_id));
-                    } else {
-                        let _ = responder.respond_ok(permission_cancelled_result());
-                    }
-                    return;
-                }
-                let req_num = next_perm.fetch_add(1, Ordering::Relaxed);
-                let request_id = format!("acp-perm-{sid_req}-{req_num}");
-                let payload = translate_permission_request(&sid_req, &request_id, &req);
-                perms_req.lock().unwrap_or_else(|p| p.into_inner()).insert(
-                    request_id,
-                    PendingAcpPermission {
-                        session_id: sid_req.clone(),
-                        responder,
-                    },
-                );
-                sink_req.emit("permission-request", payload);
-            }),
-            on_exit: Arc::new(move |_reason| {
-                sessions_exit
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&sid_exit);
-
-                // Cancel any pending permission modals belonging to this session.
-                let orphan_ids: Vec<String> = {
-                    let mut guard = perms_exit.lock().unwrap_or_else(|p| p.into_inner());
-                    let ids: Vec<String> = guard
-                        .iter()
-                        .filter(|(_, p)| p.session_id == sid_exit)
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    for id in &ids {
-                        guard.remove(id);
-                    }
-                    ids
-                };
-                for id in orphan_ids {
-                    sink_exit.emit(
-                        "permission-resolved",
-                        json!({ "sessionId": sid_exit, "requestId": id }),
-                    );
-                }
-
-                let was_expected = *expected_exit.lock().unwrap_or_else(|p| p.into_inner());
-                if !was_expected {
-                    sink_exit.emit(
-                        "session-closed",
-                        json!({ "sessionId": sid_exit, "reason": "agent-exited" }),
-                    );
-                }
-            }),
-        };
+        let callbacks = self.build_callbacks(
+            session_id,
+            my_instance_id,
+            spec.auto_approve,
+            Arc::clone(&accumulator),
+            Arc::clone(&expected_close),
+            Arc::clone(&sink),
+            db.clone(),
+        );
 
         let client = Arc::new(
             AcpClient::spawn(&spec.command, &spec.args, &spec.env, cwd, callbacks)
@@ -313,12 +211,12 @@ impl AcpSessionManager {
         ) = match tokio::time::timeout(STARTUP_TIMEOUT, startup).await {
             Ok(Ok(res)) => res,
             Ok(Err(err)) => {
-                *expected_close.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                expected_close.store(true, Ordering::SeqCst);
                 client.close_and_kill(None).await;
                 return Err(err);
             }
             Err(_) => {
-                *expected_close.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                expected_close.store(true, Ordering::SeqCst);
                 client.close_and_kill(None).await;
                 return Err(SessionError::Io(format!(
                     "timed out starting ACP harness '{}'",
@@ -333,6 +231,7 @@ impl AcpSessionManager {
             .insert(
                 session_id.to_string(),
                 LiveAcpSession {
+                    instance_id: my_instance_id,
                     harness_id: spec.harness_id.clone(),
                     external_session_id: external_session_id.clone(),
                     cwd: cwd.to_path_buf(),
@@ -477,10 +376,7 @@ impl AcpSessionManager {
         let Some(live) = live else {
             return false;
         };
-        *live
-            .expected_close
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = true;
+        live.expected_close.store(true, Ordering::SeqCst);
 
         // Clear any pending permissions for this session.
         {
@@ -496,6 +392,137 @@ impl AcpSessionManager {
             .await;
         true
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_callbacks(
+        &self,
+        session_id: &str,
+        my_instance_id: u64,
+        auto_approve: bool,
+        accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
+        expected_close: Arc<AtomicBool>,
+        sink: Arc<dyn EventSink>,
+        db: Option<Arc<Db>>,
+    ) -> AcpClientCallbacks {
+        let sid_notif = session_id.to_string();
+        let acc_notif = Arc::clone(&accumulator);
+        let sink_notif = Arc::clone(&sink);
+        let db_notif = db;
+        let expected_notif = Arc::clone(&expected_close);
+
+        let sid_req = session_id.to_string();
+        let sink_req = Arc::clone(&sink);
+        let perms_req = Arc::clone(&self.pending_permissions);
+        let expected_req = Arc::clone(&expected_close);
+        let next_perm = Arc::new(AtomicU64::new(
+            self.next_perm_id.fetch_add(1000, Ordering::Relaxed) + 1,
+        ));
+
+        let sid_exit = session_id.to_string();
+        let sessions_exit = Arc::clone(&self.sessions);
+        let perms_exit = Arc::clone(&self.pending_permissions);
+        let sink_exit = sink;
+        let expected_exit = expected_close;
+
+        AcpClientCallbacks {
+            on_notification: Arc::new(move |method, params| {
+                if expected_notif.load(Ordering::SeqCst) || method != "session/update" {
+                    return;
+                }
+                let Some(update) = params.get("update") else {
+                    return;
+                };
+                let translated = {
+                    let mut guard = acc_notif.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.translate_update(&sid_notif, update)
+                };
+                if let Some(t) = translated {
+                    if let Some(row) = &t.db_row {
+                        if let Some(db) = &db_notif {
+                            let _ = db.record_message(
+                                &sid_notif,
+                                &row.kind,
+                                Some(&row.message_key),
+                                &row.payload_json,
+                            );
+                        }
+                    }
+                    sink_notif.emit("session-update", t.ui_payload);
+                }
+            }),
+            on_request: Arc::new(move |method, params, responder| {
+                if expected_req.load(Ordering::SeqCst) {
+                    return;
+                }
+                if method != "session/request_permission" {
+                    let _ = responder.respond_err(-32601, format!("unsupported method: {method}"));
+                    return;
+                }
+                let Ok(req) = serde_json::from_value::<AcpPermissionRequest>(params) else {
+                    let _ = responder.respond_ok(permission_cancelled_result());
+                    return;
+                };
+                if auto_approve {
+                    let chosen = req
+                        .options
+                        .iter()
+                        .find(|o| o.kind.starts_with("allow"))
+                        .or_else(|| req.options.first());
+                    if let Some(opt) = chosen {
+                        let _ = responder.respond_ok(permission_selected_result(&opt.option_id));
+                    } else {
+                        let _ = responder.respond_ok(permission_cancelled_result());
+                    }
+                    return;
+                }
+                let req_num = next_perm.fetch_add(1, Ordering::Relaxed);
+                let request_id = format!("acp-perm-{sid_req}-{req_num}");
+                let payload = translate_permission_request(&sid_req, &request_id, &req);
+                perms_req.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                    request_id,
+                    PendingAcpPermission {
+                        session_id: sid_req.clone(),
+                        responder,
+                    },
+                );
+                sink_req.emit("permission-request", payload);
+            }),
+            on_exit: Arc::new(move |_reason| {
+                {
+                    let mut guard = sessions_exit.lock().unwrap_or_else(|p| p.into_inner());
+                    if guard.get(&sid_exit).map(|s| s.instance_id) == Some(my_instance_id) {
+                        guard.remove(&sid_exit);
+                    }
+                }
+
+                if !expected_exit.load(Ordering::SeqCst) {
+                    // Cancel any pending permission modals belonging to this session.
+                    let orphan_ids: Vec<String> = {
+                        let mut guard = perms_exit.lock().unwrap_or_else(|p| p.into_inner());
+                        let ids: Vec<String> = guard
+                            .iter()
+                            .filter(|(_, p)| p.session_id == sid_exit)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for id in &ids {
+                            guard.remove(id);
+                        }
+                        ids
+                    };
+                    for id in orphan_ids {
+                        sink_exit.emit(
+                            "permission-resolved",
+                            json!({ "sessionId": sid_exit, "requestId": id }),
+                        );
+                    }
+                    sink_exit.emit(
+                        "session-closed",
+                        json!({ "sessionId": sid_exit, "reason": "agent-exited" }),
+                    );
+                }
+            }),
+        }
+    }
 }
 
 fn acp_err_to_session(err: AcpError) -> SessionError {
@@ -505,5 +532,78 @@ fn acp_err_to_session(err: AcpError) -> SessionError {
             error: format!("ACP error ({}): {}", rpc.code, rpc.message),
         },
         other => SessionError::Io(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[derive(Default)]
+    struct CaptureSink(StdMutex<Vec<(String, Value)>>);
+
+    impl EventSink for CaptureSink {
+        fn emit(&self, event: &str, payload: Value) {
+            self.0.lock().unwrap().push((event.to_string(), payload));
+        }
+    }
+
+    #[tokio::test]
+    async fn expected_close_suppresses_callbacks_and_scopes_on_exit_by_instance_id() {
+        let mgr = AcpSessionManager::new();
+        let sink = Arc::new(CaptureSink::default());
+        let expected_old = Arc::new(AtomicBool::new(true));
+        let cb_old = mgr.build_callbacks(
+            "sess-1",
+            1,
+            false,
+            Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
+            Arc::clone(&expected_old),
+            sink.clone(),
+            None,
+        );
+
+        // Insert a NEWER instance (instance_id = 2) under the same session_id.
+        let (r1, _w1) = tokio::io::duplex(64);
+        let (_r2, w2) = tokio::io::duplex(64);
+        let client_new = Arc::new(AcpClient::from_io(
+            r1,
+            w2,
+            None,
+            AcpClientCallbacks::default(),
+        ));
+        mgr.sessions.lock().unwrap().insert(
+            "sess-1".to_string(),
+            LiveAcpSession {
+                instance_id: 2,
+                harness_id: "h".to_string(),
+                external_session_id: "ext-2".to_string(),
+                cwd: PathBuf::from("/tmp"),
+                supports_images: false,
+                model_option_id: "model".to_string(),
+                thought_option_id: "thought_level".to_string(),
+                client: client_new,
+                accumulator: Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
+                expected_close: Arc::new(AtomicBool::new(false)),
+            },
+        );
+
+        // Post-close notification from old instance is ignored, and stale on_exit
+        // from old instance (1) does NOT evict newer instance (2) or emit events.
+        (cb_old.on_notification)(
+            "session/update".to_string(),
+            json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "stale" } } }),
+        );
+        (cb_old.on_exit)(None);
+
+        assert!(
+            mgr.is_live("sess-1"),
+            "stale on_exit must not evict newer instance_id"
+        );
+        assert!(
+            sink.0.lock().unwrap().is_empty(),
+            "expected close must suppress session-update and session-closed emits"
+        );
     }
 }
