@@ -282,3 +282,79 @@ for a measurement:
 > date it. **A plan that names a criterion as "observed, not asserted" and then asserts it
 > is the exact failure this card exists to correct** — so if an observation cannot be
 > made, the placeholder stays and the report says `DEVIATION:`.
+
+### 2026-12-14 — observation 2 observed (partial): one run on PR #289's head, and the same-day pre-change contrast
+
+**PARTIAL — observation 2 of the three, and not the way the block above prescribes it.**
+The block stands as written: observations **1** and **3** are **pending**, so this section
+is still not evidence that the change works end to end, and nothing below is the "when all
+three are observed" replacement for it. The prescribed shape — a probe branch with a PR
+open, one more trivial commit pushed — arrived by accident instead: PR **#289** is itself
+opened from a `feature/*` branch, which is exactly the shape the change targets, so its
+head became the first post-change head measured. The heading carries this repo's own date
+convention for the decision (**2026-12-14**, above); the runs themselves are timestamped
+2026-12-13 in UTC.
+
+**Post-change.** Head `f17911b947420b58ac26a8efdfd019b3b982d186`, branch
+`feature/ci-push-filter`, PR **#289** (`state: OPEN`, `mergedAt: null`, `baseRefName:
+main`), counted with `gh api
+"repos/archimedes-codes/archimedes/actions/runs?per_page=100" --jq '[.workflow_runs[] |
+select(.head_sha=="f17911b947420b58ac26a8efdfd019b3b982d186")] | length'`. **Exactly one
+`ci.yml` run: `49144298962`, `event: pull_request`, `path: .github/workflows/ci.yml`,
+`status: in_progress`.** Expected **1**; the pre-change shape measured below produced
+**2**. The count is the number of runs *created* for that SHA, and the run had not
+finished when it was taken — a `pull_request` run is created at PR-open time, so what can
+still move is its conclusion, not the count.
+
+**The guard this file demands is satisfied.** `gh api
+"repos/archimedes-codes/archimedes/contents/.github/workflows/ci.yml?ref=f17911b947420b58ac26a8efdfd019b3b982d186"
+--jq .content | base64 -d | sed -n '/^on:/,/^concurrency:/p' | grep -vE '^ *#'` prints
+`on:` / `push:` / `branches: [main]` / `pull_request:` — so the SHA carrying this
+observation is provably the SHA carrying the fix. The same instrument on the base
+`cf99998b` prints `branches: [main, feature/*]`, so the edit is in the branch and not in
+`main`. `git ls-remote origin refs/heads/feature/ci-push-filter` returns the same SHA, and
+`pull_requests[]` on run `49144298962` names **#289**, so the one run is this PR's.
+
+**The same-day pre-change contrast — what makes the count falsifiable.** A bare "one run"
+is not evidence on its own, because a `feature/*` push also produced zero runs before this
+change, which is exactly why observation 1 needs its two guards. So the pre-change shape
+was measured the same day, same repo: `gh api
+"repos/archimedes-codes/archimedes/actions/runs?per_page=15" --jq '.workflow_runs[] |
+[.id,.event,.head_branch,.head_sha[0:8],.status] | @tsv'` (**branch on exit status** —
+`gh` writes its error body to stdout), then the same full-SHA filter widened over a
+60-run page (2026-12-12T07:20:37Z → 2026-12-13T18:03:02Z):
+
+| Head SHA | Branch | Runs on that SHA (pre-change) |
+|---|---|---|
+| `0bf6af2a` | `feature/ask-card-redesign` | `49138596948` push + `49138603188` pull_request |
+| `106299c5` | `feature/usage-bar-hover-target` | `49138534551` push + `49138538783` pull_request |
+| `36f64070` | `feature/usage-bar-hover-target` | `49136757168` push + `49136784531` pull_request |
+| `4f434f8a` | `feature/ask-card-redesign` | `49135596015` push + `49135602886` pull_request |
+| `4f4733a1` | `feature/external-harnesses` | `49112180217` push + `49112187268` pull_request |
+
+Five SHAs, **10 of 10 runs completed**, the pair on each SHA a median **4 s** apart
+(3–15 s), and all **40** of their jobs — four per run, on both legs — **completed**, so
+every leg ran to a verdict rather than one being queued while the other carried the
+answer. The 60-run page
+widens it to **13** further `feature/*` head SHAs carrying both legs (18 in
+all, the five above included), against three `feature/*` SHAs carrying a single `push` run
+and no `pull_request` run at all — `ec20c546`, `b78cdaf8`, `fd368f63`, each with all of its
+check runs `completed`, so each got a full verdict with no PR leg — which is the no-PR
+shape, observation **1**'s subject, and is not counted here as a duplicate.
+
+**And the `main` leg is untouched — the half of the acceptance criterion that does not
+need a merge to observe.** `cf99998b`, `8f67a5d8` and `aeb2ad04` each produced an
+`event: push` run (`49141212803`, `49141189949`, `49113852325`), one run each,
+`head_branch: main`. **What that does and does not prove:** all three are commits that
+landed on `main` *before* this branch, so they show a `main` push still fires — they say
+nothing about this change's own `main` leg, which is not exercised until something merges.
+The post-merge run of *this* merge is observation **3** and is still pending.
+
+**Still pending, plainly.** Observation **1** — a `feature/*` probe push with **no PR
+open**, expecting **0** runs under the two guards the block above describes — **has not
+been performed**, and nothing above substitutes for it, because this branch has a PR open
+by construction. Observation **3** — the post-merge `main` run after this PR is
+squash-merged, expecting exactly one `push` run — **needs a human with merge rights on
+ruleset `23875921`**; nothing authorises an agent to merge `main`. Until both land, the
+placeholder above stays, and this subsection is a **partial** record rather than the
+completed observation the card asks for.
