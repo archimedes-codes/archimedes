@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import SessionConfigBlock from "./SessionConfigBlock";
 import { useSessions } from "../store/sessions";
 import { useModelCatalog } from "../store/modelCatalog";
@@ -594,5 +594,59 @@ describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () =
     // The row still renders (it is the click target that refreshes), and the
     // missing stamp costs the countdown column only — the label and figure stay.
     expect(document.body.textContent).toContain("5 hours");
+  });
+
+  it("refreshes the reset countdown on tooltip open, ticks while open, and stops on close", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
+    try {
+      const t0 = Date.parse("2026-12-13T12:00:00Z");
+      vi.setSystemTime(t0);
+      // 4h 0m 30s ahead so a few ms of `shouldAdvanceTime` never crosses a minute boundary.
+      const bucket = {
+        ...FIVE_H,
+        resetTime: new Date(t0 + 4 * HOUR + 30_000).toISOString(),
+      };
+      await renderWithUsage([bucket]);
+
+      // (a) Advance 1 hour while the tooltip is closed, then open it — the
+      // countdown must reflect the current clock (3h 0m), not the render-time
+      // snapshot from an hour ago (4h 0m).
+      act(() => {
+        vi.advanceTimersByTime(HOUR);
+      });
+      const row = screen.getByTestId("usage-left-bar");
+      fireEvent.focus(row);
+      const resetNode = await waitFor(() => {
+        const node = document.querySelector(
+          '[data-testid="usage-bucket-reset"]',
+        );
+        expect(node).toBeTruthy();
+        return node as HTMLElement;
+      });
+      expect(resetNode.textContent).toMatch(/^resets in 3h 0m · /);
+
+      // (b) Advance 2 minutes while the tooltip stays open — the 30s interval
+      // refreshes the countdown to 2h 58m.
+      act(() => {
+        vi.advanceTimersByTime(2 * 60_000);
+      });
+      expect(resetNode.textContent).toMatch(/^resets in 2h 58m · /);
+
+      // Closing the tooltip clears the interval and stops updates.
+      const clearsBeforeClose = clearIntervalSpy.mock.calls.length;
+      fireEvent.blur(row);
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-slot="tooltip-content"]'),
+        ).toBeNull();
+      });
+      expect(clearIntervalSpy.mock.calls.length).toBeGreaterThan(
+        clearsBeforeClose,
+      );
+    } finally {
+      clearIntervalSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

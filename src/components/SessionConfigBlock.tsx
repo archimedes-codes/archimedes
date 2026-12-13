@@ -322,6 +322,14 @@ export default function SessionConfigBlock({
   const [externalUsage, setExternalUsage] =
     useState<ExternalHarnessUsageDto | null>(null);
   const [usageRefreshNonce, setUsageRefreshNonce] = useState(0);
+  const [usageTooltipOpen, setUsageTooltipOpen] = useState(false);
+  const [usageNow, setUsageNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!usageTooltipOpen) return;
+    const id = window.setInterval(() => setUsageNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [usageTooltipOpen]);
 
   useEffect(() => {
     if (!activeExternalHarnessId) {
@@ -561,7 +569,13 @@ export default function SessionConfigBlock({
         )}
         {usageLeft && usageLeftRamp && (
           <TooltipProvider>
-            <Tooltip>
+            <Tooltip
+              open={usageTooltipOpen}
+              onOpenChange={(open) => {
+                setUsageTooltipOpen(open);
+                if (open) setUsageNow(Date.now());
+              }}
+            >
               <TooltipTrigger asChild>
                 <button
                   type="button"
@@ -634,7 +648,7 @@ export default function SessionConfigBlock({
                 >
                   {usageLeft.buckets.map((b) => {
                     const percent = Math.round(b.remainingFraction * 100);
-                    const reset = formatBucketReset(b.resetTime);
+                    const reset = formatBucketReset(b.resetTime, usageNow);
                     return (
                       <div
                         key={b.id || b.name}
