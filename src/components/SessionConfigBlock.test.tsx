@@ -5,7 +5,12 @@ import { useSessions } from "../store/sessions";
 import { useModelCatalog } from "../store/modelCatalog";
 import { useSettings } from "../store/settings";
 import { resetStores } from "../test/resetStores";
-import { setSessionConfigOption, type ModelDto } from "../lib/tauri";
+import {
+  getExternalHarnessUsage,
+  setSessionConfigOption,
+  type ExternalHarnessUsageDto,
+  type ModelDto,
+} from "../lib/tauri";
 
 /**
  * `SessionConfigBlock` — the Model / Reasoning / Context LINES.
@@ -44,6 +49,10 @@ vi.mock("../lib/tauri", async () => {
     // missing `window.__TAURI_INTERNALS__`, so the isolation test would be
     // pinning a rejection rather than WHICH SESSION ID was written.
     setSessionConfigOption: vi.fn().mockResolvedValue([]),
+    // The quota read behind the usage-left line, resolved `null` by default so
+    // the existing cases (no external harness configured) are unaffected; the
+    // block's own cases seed a DTO through `mockResolvedValue`.
+    getExternalHarnessUsage: vi.fn(async () => null),
   };
 });
 
@@ -145,6 +154,7 @@ beforeEach(() => {
     settings: { providers: [{ id: CATALOG, name: "acme" }] },
   } as never);
   vi.mocked(setSessionConfigOption).mockClear();
+  vi.mocked(getExternalHarnessUsage).mockImplementation(async () => null);
 });
 
 describe("SessionConfigBlock — the default is the global active Session", () => {
@@ -260,5 +270,178 @@ describe("SessionConfigBlock — sessionId overrides the global selection", () =
         "aria-valuenow",
       ),
     ).toBe("0");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The BAR ROWS as tooltip triggers.
+//
+// The user's complaint: the hover target was the percentage text alone, so
+// reading the token counts meant hunting for a narrow clickable number at the
+// end of a 6px bar. The trigger is now the WHOLE ROW — icon, track, fill and
+// number — and the usage-left line additionally answers the second half of the
+// question a draining quota bar raises: WHEN it comes back. The harness has
+// shipped `reset_time` per bucket all along (`ExternalUsageBucketDto`); nothing
+// rendered it.
+//
+// These live HERE rather than in `SidePane.test.tsx` for the same reason that
+// file's header gives for this file existing: the usage-left line needs a
+// seeded external harness + a mocked quota read, and `SidePane` has neither.
+// ---------------------------------------------------------------------------
+
+const HARNESS = "antigravity";
+const MODEL = "gemini-4-neon";
+const HOUR = 3_600_000;
+
+/** A harness whose id matches the model the session is configured with. */
+function seedHarness(): void {
+  useSettings.setState({
+    settings: {
+      providers: [{ id: CATALOG, name: "acme" }],
+      externalHarnesses: [
+        {
+          id: HARNESS,
+          name: "Antigravity",
+          command: "agy",
+          args: ["acp"],
+          env: {},
+          enabled: true,
+          autoApprove: false,
+          models: [MODEL],
+        },
+      ],
+    },
+  } as never);
+}
+
+/**
+ * Seed the session on the harness model AND arm the quota read, then render and
+ * wait for the usage-left line.
+ *
+ * The `await` is the point. The component fetches inside an effect keyed on the
+ * harness id, so a mock armed after `render` settles a microtask later — and an
+ * assertion that reads the DOM before that lands sees no bar at all and reports
+ * "unable to find", which reads like a component bug rather than a test race.
+ * Rendering here (rather than at each call site) keeps that ordering in ONE
+ * place instead of three.
+ */
+async function renderWithUsage(
+  buckets: ExternalHarnessUsageDto["groups"][number]["buckets"],
+): Promise<ReturnType<typeof render>> {
+  seedHarness();
+  // NON-ZERO `used`: the effect's dependency list includes `contextUsage.used`,
+  // and a 0 would leave it identical across the re-renders below.
+  //
+  // The model option is written DIRECTLY into the store's map, not through
+  // `seedSession`: `findConfigOption` requires `options.length > 0`, and
+  // `seedSession` leaves that array empty on the stored-options path — so the
+  // harness-session cases (the ones that need a model at all) would read no
+  // model and never fetch a quota.
+  seedSession("x1", MODEL, 64_000);
+  useSessions.setState((prev) => ({
+    configOptions: {
+      ...prev.configOptions,
+      x1: [
+        {
+          id: "model",
+          name: "Model",
+          type: "select",
+          currentValue: `${HARNESS}/${MODEL}`,
+          options: [{ value: `${HARNESS}/${MODEL}`, name: MODEL }],
+        },
+      ],
+    },
+  }));
+  useSessions.setState({ activeSessionId: "x1" });
+  vi.mocked(getExternalHarnessUsage).mockImplementation(async () => ({
+    harnessId: HARNESS,
+    groups: [{ name: "Gemini Models", buckets }],
+  }));
+  const rendered = render(<SessionConfigBlock />);
+  // The fetch resolves on a microtask, so the DOM is one tick behind the mock.
+  await vi.waitFor(() =>
+    expect(screen.getByTestId("usage-left-bar")).toBeTruthy(),
+  );
+  return rendered;
+}
+
+const FIVE_H = {
+  id: "gemini-5h",
+  name: "Five Hour Limit Remaining",
+  window: "5h",
+  remainingFraction: 0.805,
+  resetTime: new Date(Date.now() + 4 * HOUR).toISOString(),
+};
+const WEEKLY = {
+  id: "gemini-weekly",
+  name: "Weekly Limit Remaining",
+  window: "weekly",
+  remainingFraction: 0.951,
+  resetTime: new Date(Date.now() + 9 * 24 * HOUR).toISOString(),
+};
+
+describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () => {
+  it("opens the token counts from the TRACK, not only from the percentage", async () => {
+    seedSession("s1", "alpha", 53_760);
+    useSessions.setState({ activeSessionId: "s1" });
+    render(<SessionConfigBlock />);
+
+    const row = await screen.findByTestId("context-usage-bar");
+    expect(row.tagName).toBe("BUTTON");
+    const track = row.querySelector(
+      '[role="progressbar"][aria-label="Context used"]',
+    ) as HTMLElement;
+    expect(track.parentElement).toBe(row);
+    // The number is still the label's text, and still carries the ramp colour.
+    const label = screen.getByTestId("context-usage");
+    expect(label.textContent).toBe("42%");
+    expect(label.className).toContain("text-success");
+
+    // CLOSED at rest — the counts are not inline.
+    expect(document.body.textContent).not.toContain("53,760");
+    // `focus` on the TRACK is the pointer's stand-in: this Radix version opens
+    // the trigger from focus, and focus on a child bubbles to the trigger.
+    fireEvent.focus(track);
+    expect(document.body.textContent).toContain("53,760 / 128,000 tokens");
+  });
+
+  it("the usage-left row is a trigger too, and names WHEN each bucket resets", async () => {
+    await renderWithUsage([FIVE_H, WEEKLY]);
+
+    const row = screen.getByTestId("usage-left-bar");
+    expect(row.tagName).toBe("BUTTON");
+    expect(row.getAttribute("aria-label")).toContain("81% usage left");
+    // The number still reads as before (the most constraining bucket, rounded).
+    expect(screen.getByTestId("usage-left").textContent).toBe("81%");
+
+    expect(document.body.textContent).not.toContain("resets in");
+    fireEvent.focus(row);
+    const body = await waitFor(() => {
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("Gemini Models");
+      return text;
+    });
+    // BOTH buckets, each with its own countdown — the 5h one in hours, the
+    // weekly one in days. This is the half the user asked for.
+    expect(body).toMatch(/Five Hour Limit Remaining: 81%/);
+    expect(body).toMatch(/resets in 3h|resets in 4h/);
+    expect(body).toMatch(/Weekly Limit Remaining: 95%/);
+    // `9d 23h`, not `9d 0h`: the two stamps are built from `Date.now()` a few
+    // milliseconds apart, so the weekly one is a hair under 9×24h by the time
+    // the countdown floors it. Asserting `0h` here would be a race.
+    expect(body).toMatch(/resets in 8d 23h|resets in 9d 0h/);
+  });
+
+  it("a bucket with no reset stamp renders no reset line (never 'undefined')", async () => {
+    await renderWithUsage([{ ...FIVE_H, resetTime: undefined }]);
+
+    fireEvent.focus(screen.getByTestId("usage-left-bar"));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain("Gemini Models"),
+    );
+    expect(document.body.textContent).not.toContain("resets in");
+    expect(document.body.textContent).not.toContain("undefined");
+    // The refresh affordance survives (the row is still a click target).
+    expect(document.body.textContent).toContain("Click to refresh");
   });
 });
