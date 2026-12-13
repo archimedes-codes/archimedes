@@ -508,7 +508,7 @@ ride the same branch; item 1 is a behaviour change with a test, so it wants the 
 
 ---
 
-**Re-measured 2026-12-14 (card #113): item 2 landed — the `on.push` half of it — and the COST it
+**Re-measured 2026-12-13 (card #113): item 2 landed — the `on.push` half of it — and the COST it
 claimed was refuted, though its mechanism was confirmed at scale.**
 
 Three sentences above go stale, and all three are **left as written on purpose**: this is a dated

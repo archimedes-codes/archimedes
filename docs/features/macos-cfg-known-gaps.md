@@ -343,7 +343,7 @@ concurrency:
 
 `on.push.branches` was untouched **when this block shipped**: the glob-not-a-branch-name
 lesson recorded in the comment above `ci.yml`'s `branches:` key still held, and a pinned
-name silently stops matching once that branch finishes. *(Qualified 2026-12-14 by card
+name silently stops matching once that branch finishes. *(Qualified 2026-12-13 by card
 (#113), which narrowed the list to `[main]` — the clause's first half is now false, and the
 comment it cited has been rewritten to carry the discrimination between a pinned FEATURE
 branch and the default branch. Cited by name rather than by line number, per ADR 0125 §2,
@@ -381,7 +381,7 @@ What would actually collapse them is a filter that stops the two triggers firing
 That is a decision for the owner, not a fix invented here: it changes which runs exist, and the plan
 explicitly forbade touching `on.push.branches`.
 
-*(Overtaken 2026-12-14: the owner decided, and it was the `on.push` half of this prediction that was
+*(Overtaken 2026-12-13: the owner decided, and it was the `on.push` half of this prediction that was
 taken — `branches: [main]`. The prediction was right about the mechanism and about who had to decide;
 only its "not yet" has expired.)*
 
@@ -389,12 +389,12 @@ only its "not yet" has expired.)*
 quo the block was written against — so nothing regressed. But the acceptance criterion is recorded as
 NOT MET rather than reinterpreted as met.
 
-*(Contradicted 2026-12-14 by the note appended directly below, which is why it is qualified rather
+*(Contradicted 2026-12-13 by the note appended directly below, which is why it is qualified rather
 than left standing: the two-run behaviour is no longer the status quo. The sentence above stays as
 written — this section is the honest record of what card (#112) shipped, and §7.2's own title is part
 of that record.)*
 
-**2026-12-14 — the criterion above is MET, by a mechanism this block never had, and the observation
+**2026-12-13 — the criterion above is MET, by a mechanism this block never had, and the observation
 that proves it is still pending.** Card (#113) narrowed `on.push.branches` from `[main, feature/*]` to
 **`[main]`**, so a push to a `feature/*` branch no longer matches `on.push` at all and the only
 trigger left that can fire for it is `pull_request`. The duplicate is therefore gone **by

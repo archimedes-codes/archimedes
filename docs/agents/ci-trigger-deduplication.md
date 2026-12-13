@@ -24,7 +24,7 @@ and that is the only reason it is unenforced here rather than obeyed.
 ## The decision
 
 `on.push.branches` was narrowed from `[main, feature/*]` to `[main]`, on
-**2026-12-14**, by the **repo owner**, on card **(#113)** — the card card **(#112)**
+**2026-12-13**, by the **repo owner**, on card **(#113)** — the card card **(#112)**
 filed the duplicate as a decision rather than an edit, because the only shapes that
 collapse it touch `on.push.branches` and card **(#112)**'s plan had explicitly
 forbidden that.
@@ -283,7 +283,7 @@ for a measurement:
 > is the exact failure this card exists to correct** — so if an observation cannot be
 > made, the placeholder stays and the report says `DEVIATION:`.
 
-### 2026-12-14 — observation 2 observed (partial): one run on PR #289's head, and the same-day pre-change contrast
+### 2026-12-13 — observation 2 observed (partial): one run on PR #289's head, and the same-day pre-change contrast
 
 **PARTIAL — observation 2 of the three, and not the way the block above prescribes it.**
 The block stands as written: observations **1** and **3** are **pending**, so this section
@@ -291,9 +291,8 @@ is still not evidence that the change works end to end, and nothing below is the
 three are observed" replacement for it. The prescribed shape — a probe branch with a PR
 open, one more trivial commit pushed — arrived by accident instead: PR **#289** is itself
 opened from a `feature/*` branch, which is exactly the shape the change targets, so its
-head became the first post-change head measured. The heading carries this repo's own date
-convention for the decision (**2026-12-14**, above); the runs themselves are timestamped
-2026-12-13 in UTC.
+head became the first post-change head measured. These observations were made on
+**2026-12-13**, and the runs themselves are timestamped in UTC on that same day.
 
 **Post-change.** Head `f17911b947420b58ac26a8efdfd019b3b982d186`, branch
 `feature/ci-push-filter`, PR **#289** (`state: OPEN`, `mergedAt: null`, `baseRefName:

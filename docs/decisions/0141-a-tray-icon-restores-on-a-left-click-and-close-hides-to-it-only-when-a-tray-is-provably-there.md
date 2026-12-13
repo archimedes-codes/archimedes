@@ -1792,7 +1792,7 @@ All findings in this amendment are comment- and prose-only. No Rust code line ch
 stays at its 795-of-795 baseline and `commands/tray.rs` stays at the 905 code lines §*Instruments*
 above recorded.
 
-## Amendment (2026-12-14) — the `concurrency:` bullet in the required-check amendment is still true as history, but the defect it records is closed, and a reader must not carry it forward as live
+## Amendment (2026-12-13) — the `concurrency:` bullet in the required-check amendment is still true as history, but the defect it records is closed, and a reader must not carry it forward as live
 
 One bullet in the amendment above — the one recording that `Lint, test, and build (macos-latest)` is a
 required status check — closes with a paragraph beginning *"One thing the plan claimed and measurement
@@ -1822,7 +1822,7 @@ cancelling a superseded commit's PR run is a real win and has nothing to do with
 old paragraph can be misread as a live defect or as a stronger claim than it makes:
 
 1. **The duplicate is gone, so the bullet must not be read as "two runs still happen."** It records
-   what card (#112) shipped and what that shipment did not achieve. As of 2026-12-14 there is no
+   what card (#112) shipped and what that shipment did not achieve. As of 2026-12-13 there is no
    second run to have.
 2. **The cost the bullet's neighbours assumed was never real.** Card (#112)'s framing was that "the
    merge waits on both" runs. Measured: **0 of 25** duplicated merged PRs merged while the later leg
