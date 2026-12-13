@@ -261,8 +261,10 @@ for a measurement:
 >    change while testing nothing. One trivial commit, pushed, then **two guards** before
 >    a zero count may be recorded:
 >    - prove the pushed SHA carries the new `on:` block —
->      `gh api "repos/archimedes-codes/archimedes/git/refs/heads/<branch>" --jq '.sha'` must
->      equal local `git rev-parse HEAD`, and
+>      `gh api "repos/archimedes-codes/archimedes/git/refs/heads/<branch>" --jq '.object.sha'`
+>      must equal local `git rev-parse HEAD` (**not** `--jq '.sha'` — a git *ref* object has no
+>      top-level `.sha`, so that form returns an empty string with exit 0 and the `?ref=` call
+>      below then silently falls back to the default branch; see *Guard 1 satisfied* below), and
 >      `gh api "repos/archimedes-codes/archimedes/contents/.github/workflows/ci.yml?ref=<sha>" --jq .content | base64 -d | sed -n '/^on:/,/^  pull_request:/p'`
 >      must show `branches: [main]`;
 >    - then **wait** before recording a zero, and size that wait from the **intra-pair spread**
@@ -419,8 +421,10 @@ suppressed API error — `gh` writes its error body to stdout, which is the fail
 pre-change contrast above had to branch on too. Expected **0**; observed **0**.
 
 **Guard 1 satisfied — and the plan's instrument for it was itself wrong, so the correction is
-part of the record.** The block above says `gh api …/git/refs/heads/<branch> --jq '.sha'` must
-equal local `git rev-parse HEAD`. **As written that returns EMPTY**: a git *ref* object carries
+part of the record.** The block above *originally* said
+`gh api …/git/refs/heads/<branch> --jq '.sha'` must equal local `git rev-parse HEAD`; that is the
+plan's text as it stood when the probe ran, and it has since been **repaired in place** — the
+bullet now prescribes `.object.sha`. **As written that returns EMPTY**: a git *ref* object carries
 its SHA at **`.object.sha`**, not at `.sha`. The empty capture is worse than an error, because
 the follow-up `?ref=` call then silently falls back to the default branch and returns
 `branches: [main, feature/*]` — output that looks exactly like a failed guard. The correct
