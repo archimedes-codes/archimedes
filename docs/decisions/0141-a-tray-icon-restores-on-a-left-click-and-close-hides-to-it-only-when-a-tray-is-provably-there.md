@@ -1791,3 +1791,67 @@ each still reads as written under a swapped pair of names. The doc now says all 
 All findings in this amendment are comment- and prose-only. No Rust code line changed, so `lib.rs`
 stays at its 795-of-795 baseline and `commands/tray.rs` stays at the 905 code lines §*Instruments*
 above recorded.
+
+## Amendment (2026-12-14) — the `concurrency:` bullet in the required-check amendment is still true as history, but the defect it records is closed, and a reader must not carry it forward as live
+
+One bullet in the amendment above — the one recording that `Lint, test, and build (macos-latest)` is a
+required status check — closes with a paragraph beginning *"One thing the plan claimed and measurement
+refuted, recorded here rather than repeated."* It says that card (#112) added a `concurrency:` block
+to `ci.yml` expecting it to collapse the duplicate `push` + `pull_request` runs, that it did **not**,
+and why: `github.ref` differs per event, so both halves of the group key differ and both runs still
+happen. It points at `docs/features/macos-cfg-known-gaps.md` §*7.2* for the measurement.
+
+**Every clause of that bullet is still true, and none of it is edited here.** `docs/decisions/` is
+append-only under **ADR 0093**'s Consequences clause — *"`docs/decisions/` is **append-only — never
+edit a merged decision's body**"* — and ADR 0140's counter-pressure (the archive is condensed in
+place, slug-preserved) overrides that only for files the fold actually touches, and no file in
+`docs/decisions/` has been folded yet. So this is an amendment, not a correction: the bullet is left
+byte-for-byte as written, and the amendment below it says what has since happened.
+
+**What has changed is the second half of the sentence, not the first.** The duplicate is now closed,
+by the trigger filter rather than by the concurrency key: card (#113) narrowed `on.push.branches` from
+`[main, feature/*]` to **`[main]`**, so a push to a `feature/*` branch no longer matches `on.push` at
+all and `pull_request` is the only trigger left that can fire for it. The `main` half is kept — it is
+the post-merge net on the branch this amendment's own required check protects, and a squash-merge
+creates a commit on `main` that no `pull_request` event ever reports on. The `concurrency:` block is
+kept too, keys and all, for its `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` arm:
+cancelling a superseded commit's PR run is a real win and has nothing to do with the duplicate.
+
+**Three corrections a reader of the bullet above should carry with it**, because each one is a way the
+old paragraph can be misread as a live defect or as a stronger claim than it makes:
+
+1. **The duplicate is gone, so the bullet must not be read as "two runs still happen."** It records
+   what card (#112) shipped and what that shipment did not achieve. As of 2026-12-14 there is no
+   second run to have.
+2. **The cost the bullet's neighbours assumed was never real.** Card (#112)'s framing was that "the
+   merge waits on both" runs. Measured: **0 of 25** duplicated merged PRs merged while the later leg
+   was still in flight. The reason is the load-bearing finding of the follow-up research — both legs
+   report on the **same** commit (the PR head SHA) under the **same** check-run name, eight
+   identically named check runs on `4f4733a1`, so GitHub evaluates **one** required context. The
+   required check this amendment records was never at risk from the duplicate, which is why the
+   narrowing could be made without touching it. The real cost was 413 runner-min/day of occupancy and
+   22.9 % of duplicate pairs emitting contradictory verdicts on the one context named above.
+3. **The `concurrency:` mechanism the bullet describes is why no key could have worked, and that part
+   is worth keeping.** A concurrency group can only cancel or queue runs *inside itself*; nothing in
+   GitHub Actions suppresses a run. A key that *does* unify the two legs
+   (`ci-${{ github.head_ref || github.ref_name }}`) is therefore strictly worse: it cancels one leg
+   nondeterministically, and `cancelled` sits outside the success set, so it blocks the merge.
+
+**Not measured, and named as such rather than closed:** what GitHub does when two same-named check
+runs on one commit disagree — the tie-break is undocumented, and this repo never exercised it while
+the ruleset was live (0 of 13 post-ruleset pairs disagreed, all 22 disagreements predating it). No
+design here depends on which leg wins, and a future reintroduction of a second trigger must run the
+probe first. The observed run ids that would close the acceptance criterion are **not recorded yet**:
+the post-merge `main` observation needs a human with merge rights on ruleset `23875921`, and nothing
+authorises an agent to merge.
+
+The durable record — the decision, its date and its one-line reason, the four shapes that do not work
+(job-level `if:`, unified concurrency key, `paths:` filter, `merge_group:`/merge queue), the
+cache-writer argument, and the placeholder for the observation — is
+`docs/agents/ci-trigger-deduplication.md`. The full measurement is
+`docs/research/ci-duplicate-runs-the-merge-gate-hazard-is-untested-not-present.md`, on branch
+`feature/ci-duplicate-runs-research`, unmerged at the time of writing.
+
+This amendment is append-only and changes no line above it: `git diff --numstat` on this file shows
+**0 deletions**. It is not renumbered and the file is not renamed, so every `:LINE` anchor and every
+`ADR 0141` citation into it still resolves.

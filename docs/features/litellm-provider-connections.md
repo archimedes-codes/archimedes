@@ -156,8 +156,17 @@ nothing reddened at T7 — a useful data point on the boundary.
 
 ## 6. The gate — and the wave gate that missed the sixth command
 
-A wave is **not** green on AGENTS.md's five commands alone. CI's `scripts` job
-(`.github/workflows/ci.yml` ~:380-447) runs ten shell checks, including `check-versions.sh`,
+A wave is **not** green on AGENTS.md's five commands alone. CI's `scripts` job — whose job name is
+`Shell scripts`, the last job in `.github/workflows/ci.yml` — runs the repo's shell guards, and the set
+is enumerated by the instrument rather than counted here:
+`sed -n '/^  scripts:/,$p' .github/workflows/ci.yml | grep -oE 'scripts/[a-z0-9.-]+\.sh' | sort -u`.
+No count is written down, because a count is the thing that goes stale: several guards run twice, once
+as a `--self-test` and once on the real checkout, so the invocation count and the distinct-script count
+are different numbers, and this sentence used to carry one of them — a spelled-out total — that was
+already wrong before it was repaired, the same decay `docs/agents/repo-gotchas.md` records of itself
+("This paragraph used to read `7` twice, which was true until card #112's own commit added
+`check-lib-size.test.sh`"). What is
+stable is the shape: `check-versions.sh`,
 **`check-commands.sh`** (every `generate_handler!` entry has a real `invoke("…")` consumer),
 `check-temp-dir-census.sh --self-test`, `check-test-data-dir.test.sh`, plus the `*.test.sh` premise suites
 (`check-versions.test.sh`, `check-temp-dir-census.test.sh`, `check-commands.sh --self-test`,
