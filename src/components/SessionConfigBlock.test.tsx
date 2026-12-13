@@ -411,7 +411,7 @@ describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () =
     const row = screen.getByTestId("usage-left-bar");
     expect(row.tagName).toBe("BUTTON");
     expect(row.getAttribute("aria-label")).toContain("81% usage left");
-    // The number still reads as before (the most constraining bucket, rounded).
+    // The number still reads as before (the immediate bucket, rounded).
     expect(screen.getByTestId("usage-left").textContent).toBe("81%");
 
     expect(document.body.textContent).not.toContain("resets in");
@@ -421,15 +421,165 @@ describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () =
       expect(text).toContain("Gemini Models");
       return text;
     });
-    // BOTH buckets, each with its own countdown — the 5h one in hours, the
-    // weekly one in days. This is the half the user asked for.
-    expect(body).toMatch(/Five Hour Limit Remaining: 81%/);
+    // BOTH buckets, each labelled by its WINDOW and each with its own countdown
+    // — the 5h one in hours, the weekly one in days. This is the half the user
+    // asked for.
+    expect(body).toMatch(/5 hours/);
+    // The week rung has no count to pluralise, so the label is title-cased
+    // (`Weekly`) — not a synthesised `weeklys`, and not the whole
+    // `Weekly Limit Remaining` sentence either.
+    expect(body).toMatch(/Weekly/);
+    expect(body).not.toContain("weeklys");
     expect(body).toMatch(/resets in 3h|resets in 4h/);
-    expect(body).toMatch(/Weekly Limit Remaining: 95%/);
     // `9d 23h`, not `9d 0h`: the two stamps are built from `Date.now()` a few
     // milliseconds apart, so the weekly one is a hair under 9×24h by the time
     // the countdown floors it. Asserting `0h` here would be a race.
     expect(body).toMatch(/resets in 8d 23h|resets in 9d 0h/);
+  });
+
+  // THE CARD'S WIDTHS ARE THE POINT OF THIS CASE. Earlier a fixed `w-72` card
+  // combined with a long `whitespace-nowrap` weekly reset string crushed the
+  // `Weekly` label down to 0px and collided `78%` right on top of `resets in`.
+  // The card must size to fit its grid (`w-fit` + `max-w-md` overriding the
+  // primitive's `max-w-xs`), print no harness prose or redundant "Limit
+  // Remaining" tail, and keep every countdown on one clean line with its
+  // compact local instant (`· <time>` / `· <Mon D, time>`).
+  it("prints compact aligned rows with no prose, no fixed narrow width, and no collisions", async () => {
+    await renderWithUsage([FIVE_H, WEEKLY]);
+
+    fireEvent.focus(screen.getByTestId("usage-left-bar"));
+    const card = await waitFor(() => {
+      const node = document.querySelector('[data-slot="tooltip-content"]');
+      expect(node).toBeTruthy();
+      return node as HTMLElement;
+    });
+
+    // The harness's prose is not printed at all, and the name's "Limit
+    // Remaining" tail is not printed EITHER — both restate what the row already
+    // shows. Scoped to the ROWS on purpose: a bucket whose window is
+    // unrecognisable falls back to the full name by design (see
+    // `bucketWindowLabel`), so a card-wide assertion would pin the fallback out
+    // of existence.
+    expect(card.textContent).not.toContain("You have used some of");
+    const rows = Array.from(
+      card.querySelectorAll('[data-testid="usage-bucket-row"]'),
+    ) as HTMLElement[];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.textContent).not.toContain("Limit Remaining");
+      const countdown = row.querySelector('[data-testid="usage-bucket-reset"]')!;
+      expect(countdown.className).toContain("whitespace-nowrap");
+      expect(countdown.textContent).toMatch(/^resets in .+ · /);
+    }
+    // The group name is still there (it is the only line that says WHOSE quota).
+    expect(card.textContent).toContain("Gemini Models");
+
+    // Auto-sized to fit the grid (never pinned to `w-72` or capped at `max-w-xs`,
+    // which crushed `Weekly` and overlapped the percentage with `resets in`).
+    const cardTokens = card.className.split(/\s+/);
+    expect(cardTokens).toContain("w-fit");
+    expect(cardTokens).toContain("max-w-md");
+    expect(cardTokens).not.toContain("w-72");
+    expect(cardTokens).not.toContain("max-w-xs");
+  });
+
+  // THE REGRESSION GUARD, and the reason it reads the MERGED string rather than
+  // the source: `cn()` is `tailwind-merge`, which resolves same-group tokens
+  // last-wins, so a wall that carries a token the row ALSO spells silently
+  // deletes the row's. That shipped once — `inline-block` in the wall deleted the
+  // row's `flex` (and `p-0` deleted its `px-2 py-1`), which collapsed the bar to
+  // a stub and wrapped the percentage onto its own line. Reading the JSX would
+  // not have caught it: both strings are correct in isolation.
+  it("the trigger row keeps its own display, gap and inset after the wall merges", () => {
+    seedSession("s1", "alpha", 53_760);
+    useSessions.setState({ activeSessionId: "s1" });
+    render(<SessionConfigBlock />);
+
+    const row = screen.getByTestId("context-usage-bar");
+    const tokens = row.className.split(/\s+/);
+    // The row IS a flex container — this is the one that collapsed.
+    expect(tokens).toContain("flex");
+    expect(tokens).not.toContain("inline-block");
+    // Its gap and its inset survive too: `gap-2` separates icon/track/number and
+    // `px-2` aligns the bar with the Model and Thinking lines above it.
+    expect(tokens).toContain("gap-2");
+    expect(tokens).toContain("px-2");
+    expect(tokens).toContain("py-1");
+    expect(tokens).toContain("min-w-0");
+    expect(tokens).toContain("items-center");
+    // No padding-collapse token leaked in from the wall.
+    expect(tokens).not.toContain("p-0");
+    // And the track is still a flex ITEM that can take `flex-1`.
+    const track = row.querySelector(
+      '[role="progressbar"][aria-label="Context used"]',
+    ) as HTMLElement;
+    expect(track.className).toContain("flex-1");
+  });
+
+  // The two layout reports behind this block, pinned as structure rather than as
+  // pixels: jsdom runs no layout, so a class assertion is the only honest
+  // instrument here, and it is the one the repo already uses for this
+  // (`SidePane.test.tsx`'s "no well, no box" case).
+  it("lays the tooltip out as horizontal ROWS, the immediate limit first", async () => {
+    // The weekly bucket is declared FIRST and is the healthier of the two, so
+    // the ordering under test is the window's and not the balance's.
+    await renderWithUsage([WEEKLY, FIVE_H]);
+
+    fireEvent.focus(screen.getByTestId("usage-left-bar"));
+    const card = await waitFor(() => {
+      const node = document.querySelector('[data-slot="tooltip-content"]');
+      expect(node).toBeTruthy();
+      return node as HTMLElement;
+    });
+
+    // ONE ROW PER BUCKET inside a 3-column CSS Grid (`label | percent | reset`)
+    // via `grid-cols-subgrid`, so every column aligns vertically across all
+    // buckets with zero overlap. The tooltip primitive is `inline-flex` (a row
+    // by default), so the card itself spells `flex-col` to stack header + grid.
+    expect(card.className).toContain("flex-col");
+    const grid = card.querySelector('[data-testid="usage-bucket-grid"]') as HTMLElement;
+    expect(grid).toBeTruthy();
+    expect(grid.className).toContain("grid");
+    expect(grid.className).toContain("grid-cols-[auto_auto_1fr]");
+
+    const rows = Array.from(grid.children).filter(
+      (el) =>
+        (el as HTMLElement).getAttribute("data-testid") === "usage-bucket-row",
+    ) as HTMLElement[];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.className).toContain("grid-cols-subgrid");
+      expect(row.className).toContain("col-span-3");
+      const [label, percent, reset] = Array.from(row.children) as HTMLElement[];
+      expect(label).toBeTruthy();
+      expect(percent!.className).toContain("tabular-nums");
+      expect(percent!.className).toContain("text-right");
+      expect(reset!.getAttribute("data-testid")).toBe("usage-bucket-reset");
+      expect(reset!.textContent).toMatch(/^resets in /);
+    }
+    // Shortest window first: the 5h row precedes the weekly one, in the DOM.
+    expect(rows[0]!.textContent).toContain("5 hours");
+    expect(rows[1]!.textContent).toContain("Weekly");
+  });
+
+  // The bar's number is the SAME bucket as the tooltip's first row — the report
+  // was that the bar drew the weekly limit while the immediate one was the
+  // thing about to run out.
+  it("the bar shows the immediate (shortest-window) bucket, not the emptiest", async () => {
+    // Weekly nearly exhausted (35%), the 5h window healthy (81%).
+    await renderWithUsage([
+      { ...WEEKLY, remainingFraction: 0.35 },
+      { ...FIVE_H, remainingFraction: 0.81 },
+    ]);
+
+    expect(screen.getByTestId("usage-left").textContent).toBe("81%");
+    const bar = screen
+      .getByTestId("usage-left-bar")
+      .querySelector('[role="progressbar"][aria-label="Usage left"]') as HTMLElement;
+    expect(bar.getAttribute("aria-valuenow")).toBe("81");
+    expect(bar.getAttribute("aria-valuetext")).toContain(
+      "Five Hour Limit Remaining",
+    );
   });
 
   it("a bucket with no reset stamp renders no reset line (never 'undefined')", async () => {
@@ -441,7 +591,8 @@ describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () =
     );
     expect(document.body.textContent).not.toContain("resets in");
     expect(document.body.textContent).not.toContain("undefined");
-    // The refresh affordance survives (the row is still a click target).
-    expect(document.body.textContent).toContain("Click to refresh");
+    // The row still renders (it is the click target that refreshes), and the
+    // missing stamp costs the countdown column only — the label and figure stay.
+    expect(document.body.textContent).toContain("5 hours");
   });
 });

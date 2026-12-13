@@ -20,6 +20,7 @@ import {
   type SessionConfigOption,
 } from "../lib/tauri";
 import {
+  bucketWindowLabel,
   formatBucketReset,
   pickUsageForModel,
   usageLeftRampFor,
@@ -33,65 +34,31 @@ import {
 } from "../lib/sessionConfig";
 
 /**
- * THE TRIGGER WALL for the bar rows' tooltip trigger.
+ * Shared utility resets for the bar rows' tooltip trigger (`<button type="button">`).
  *
- * The trigger is a BUTTON wrapping the WHOLE ROW — the icon, the track, the fill
- * and the percentage label — because that is the area the pointer belongs to:
- * the bar IS the subject, and hovering a 6px track to read its numbers (or
- * hunting for the narrow percentage text that happens to be clickable) is the
- * affordance the user asked to have removed. Radix's `TooltipTrigger` forwards
- * its pointer handlers onto the `asChild` element, so one `Button` there owns
- * hover, focus and click for every pixel of the row.
+ * Each bar row (Context and external ACP Usage Left) is ONE `<button>` wrapping
+ * the whole row — icon, track, fill, and percentage label — because the bar IS
+ * the subject and hovering anywhere on the row (or tabbing to it) opens the
+ * tooltip. Radix's `TooltipTrigger asChild` forwards pointer/focus handlers onto
+ * that `<button>`, and the ramp colour lives on the trailing percentage `<span>`
+ * so the track/icon stay neutral while palette contrast tests keep grading the
+ * percentage node directly.
  *
- * The button base (`ui/button.tsx:40`, `defaultVariants {variant:"default"}`)
- * would otherwise paint the row on a `bg-primary` plate, centre its contents,
- * cap it at 28px tall and underline it on hover. Both sites name their variant
- * and size explicitly; `link` is the only variant with no hover background, and
- * its `text-primary` loses the text-colour group to the ramp's `text-*` label.
- * What `PERCENT_TRIGGER_WALL` undoes, in order of how much trouble it would
- * cause:
- *  - `h-7` (the size's fixed 28px) — the row is `py-1` around a `h-1.5` bar, so a
- *    fixed height would be the one thing here that moves the layout. `h-auto`.
- *  - `whitespace-nowrap` — inert today (the row's children are a 14px icon, a
- *    `flex-1` track and a percentage) but a nowrap row would widen the pane's
- *    minimum width instead of eliding, so `whitespace-normal` is stated.
- *  - `transition-colors` — a 150ms fade on the ramp colour whenever the band
- *    changes (green → caution → warning → red). The rows change colour instantly.
- *  - `hover:underline` — `link`'s; the row was never underlined and the bar
- *    would read as a hyperlink.
- *  - `select-none` — the percentage is selectable text like any other number.
- *  - `rounded-md` / `px-2` / `gap-1` — the base's plate geometry: the trigger IS
- *    the row now, which already carries its own `px-2` and `gap-2`, so a second
- *    inset or a narrower gap would move the bar.
- *  - `items-center` / `justify-center` — the base centre-distributes its children
- *    inside its own `inline-flex`; the trigger re-declares `flex items-center`
- *    per site instead, and `justify-start` keeps the horizontal intent explicit
- *    rather than leaving it to the default.
- * Inert, and stated as measured rather than assumed — Tailwind v4's preflight
- * (`node_modules/tailwindcss/preflight.css:243-258`) sets `font: inherit`,
- * `letter-spacing: inherit` AND `color: inherit` on `button`, so a bare trigger
- * already inherits the row's text and colour and needs no reset for either; the
- * ramp colour is therefore spelled ONCE, on the row, and the percentage inherits
- * it. `border-transparent` / `bg-clip-padding` have nothing to draw under the
- * trigger's own `border-0`. `outline-none` is forced globally anyway (`base.css`
- * forces `outline: none !important` on every focus, under `forced-colors` too).
- * `disabled:*` / `aria-invalid:*` / `aria-expanded:*` do not apply (a tooltip
- * trigger is none of those — Radix sets `aria-describedby`, never
- * `aria-expanded`). `group/button` is harmless; `has-data-[icon=inline-*]:pr/pl`
- * has no child carrying `data-icon`; and the `[&_svg…]` rules cannot reach the
- * lucide icon, which spells `size-3.5` itself and so is excluded by the
- * `[&_svg:not([class*='size-'])]` guard — the same guard
- * `ToolCallCard.test.tsx`'s copy-button gate relies on.
- * The `data-slot`/`data-variant`/`data-size` attributes are gone with the
- * `Button` import (no test reads them; `SidePane.test.tsx` finds these nodes by
- * `data-testid`).
+ * **`inline-block` and `p-0` MUST NOT appear here.** Both bar rows declare
+ * `flex ... gap-2 px-2 py-1` before merging this string through `cn()`
+ * (`tailwind-merge`, last-wins). An earlier version carried `inline-block` and
+ * `p-0` from when the trigger was a text-only button, which silently deleted the
+ * row's `flex` and `px-2 py-1` — collapsing the `flex-1` track to a stub and
+ * wrapping the percentage onto a new line. Keep this list disjoint from every
+ * display/padding/gap token the row declares; `SessionConfigBlock.test.tsx` pins
+ * the merged class list.
+ *
+ * Tailwind v4's preflight (`node_modules/tailwindcss/preflight.css`) already
+ * sets `font: inherit`, `letter-spacing: inherit`, `color: inherit`, and
+ * `background-color: transparent` on native `button`.
  */
 const PERCENT_TRIGGER_WALL =
-  "inline-block h-auto whitespace-normal select-auto transition-none hover:no-underline justify-start rounded-none border-0 p-0";
-
-/**
- * The session's config LINES — Model, Reasoning, Context — stacked at the
- * BOTTOM of the side pane. Reasoning is the only GATED one: it exists solely
+  "h-auto whitespace-normal select-auto transition-none hover:no-underline justify-start border-0";
 
 /**
  * The session's config LINES — Model, Reasoning, Context — stacked at the
@@ -639,23 +606,59 @@ export default function SessionConfigBlock({
                   </span>
                 </button>
               </TooltipTrigger>
-              <TooltipContent side="top" align="end" className="space-y-1">
+              {/* ONE BUCKET PER HORIZONTAL ROW inside a 3-column CSS Grid
+                  (`label | percent | reset`) via `grid-cols-subgrid`, so every
+                  column aligns vertically across all buckets.
+
+                  WHY NOT `w-72` + `flex`? A fixed `w-72` (288px) card paired
+                  with a `whitespace-nowrap` weekly reset string (`resets in 6d
+                  16h on Dec 20, 2026, 9:44 AM`) crushed the `Weekly` label down
+                  to 0px and overlapped `78%` right on top of `resets in`. Letting
+                  the tooltip size to its grid (`w-fit` inherited from
+                  `TooltipContent`, `max-w-md` overriding the primitive's
+                  `max-w-xs`) plus compact local timestamps (omitting the date on
+                  same-day resets and the year on same-year resets) keeps the card
+                  compact (~320px, matching the side pane) with zero collisions. */}
+              <TooltipContent
+                side="top"
+                align="end"
+                className="max-w-md flex-col items-stretch gap-1.5 py-2"
+              >
                 <div className="font-medium">{usageLeft.groupName}</div>
-                {usageLeft.buckets.map((b) => {
-                  const reset = formatBucketReset(b.resetTime);
-                  return (
-                    <div key={b.id || b.name} className="text-xs">
-                      {b.name}: {Math.round(b.remainingFraction * 100)}%
-                      {b.description ? ` — ${b.description}` : ""}
-                      {/* THE RESET HALF. The harness already ships
-                          `reset_time` per bucket (`ExternalUsageBucketDto`) and
-                          nothing rendered it, so "how much is left" was
-                          answerable and "when does it come back" was not. */}
-                      {reset && <div className="opacity-70">{reset}</div>}
-                    </div>
-                  );
-                })}
-                <div className="text-[11px] opacity-70">Click to refresh</div>
+                {/* `buckets` arrives SHORTEST-WINDOW FIRST (`pickUsageForModel`
+                    orders it), so the immediate limit is the first row — the bar
+                    above draws that same bucket, and the two now agree. */}
+                <div
+                  data-testid="usage-bucket-grid"
+                  className="grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs"
+                >
+                  {usageLeft.buckets.map((b) => {
+                    const percent = Math.round(b.remainingFraction * 100);
+                    const reset = formatBucketReset(b.resetTime);
+                    return (
+                      <div
+                        key={b.id || b.name}
+                        data-testid="usage-bucket-row"
+                        className="col-span-3 grid grid-cols-subgrid items-baseline"
+                      >
+                        <span className="max-w-40 truncate">
+                          {bucketWindowLabel(b)}
+                        </span>
+                        <span className="text-right font-medium tabular-nums">
+                          {percent}%
+                        </span>
+                        {reset && (
+                          <span
+                            data-testid="usage-bucket-reset"
+                            className="whitespace-nowrap opacity-70"
+                          >
+                            {reset}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
