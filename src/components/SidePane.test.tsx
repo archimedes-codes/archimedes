@@ -565,7 +565,11 @@ describe("SidePane (the status panel)", () => {
     // from Send. That premise died with the move — the pane is 240–480px wide
     // and stacks, so the contract is now ORDER and ONE CONTROL PER LINE.
     const lines = Array.from(
-      container.querySelectorAll('[data-testid="session-config-controls"] > div'),
+      // `div, button` — see the note on the two-line case below: the Context
+      // line is a `<button>` (the tooltip trigger) when its counts are known.
+      container.querySelectorAll(
+        '[data-testid="session-config-controls"] > div, [data-testid="session-config-controls"] > button',
+      ),
     ) as HTMLElement[];
     expect(lines).toHaveLength(3);
     // One control per line (a line holding two is the old cluster back again),
@@ -620,10 +624,14 @@ describe("SidePane (the status panel)", () => {
     expect(fill.style.width).toBe("42%");
     expect(fill.className).toContain("bg-success");
     expect(fill.className).not.toContain("bg-caution");
-    // The label sits at the bar's right edge (the reference UI's `61%`).
+    // The label sits at the bar's right edge (the reference UI's `61%`). It
+    // keeps the ramp colour; the ROW around it (icon + track + label) is the
+    // tooltip trigger, so the whole bar reads the counts, not just the number.
     const labelEl = group!.querySelector('[data-testid="context-usage"]') as HTMLElement;
     expect(labelEl.textContent).toBe("42%");
     expect(labelEl.className).toContain("text-success");
+    expect(group!.tagName).toBe("BUTTON");
+    expect(group!.querySelector('[role="progressbar"]')).toBeTruthy();
     // The brain icon cues the bar (the reference UI's `🧠` placement).
     expect(group!.querySelector('[data-testid="context-bar-icon"]')).toBeTruthy();
   });
@@ -663,17 +671,22 @@ describe("SidePane (the status panel)", () => {
     });
     render(<SidePane />);
     const label = screen.getByTestId("context-usage");
+    const row = screen.getByTestId("context-usage-bar");
     // The inline text stays the bare percentage.
     expect(label.textContent).toBe("42%");
     // No native tooltip (the styled Radix one replaces it).
     expect(label.getAttribute("title")).toBeNull();
     // CLOSED until hover — the counts are not in the DOM at rest.
     expect(document.body.textContent).not.toContain("53,760");
+    // The TRACK is inside the trigger, which is the whole point: the hover
+    // target is the bar, not the narrow number at its end.
+    const track = row.querySelector('[role="progressbar"]') as HTMLElement;
+    expect(track.parentElement).toBe(row);
     // Radix `TooltipTrigger` opens on pointer/focus (see the
     // `ToolCallCard` failure-tooltip test — `mouseEnter` does not fire it
     // in this Radix version; `focus` does; `TooltipProvider`'s
     // `delayDuration = 0` mounts the portal synchronously).
-    fireEvent.focus(label);
+    fireEvent.focus(track);
     expect(document.body.textContent).toContain("53,760 / 128,000 tokens");
   });
 
@@ -687,13 +700,15 @@ describe("SidePane (the status panel)", () => {
       contextUsage: { s1: { used: 53760, window: 128000 } },
     });
     render(<SidePane />);
-    const label = screen.getByTestId("context-usage");
-    // A real control in the tab order (a bare `<span>` was not).
-    expect(label.tagName).toBe("BUTTON");
-    expect(label.getAttribute("tabindex")).not.toBe("-1");
+    const row = screen.getByTestId("context-usage-bar");
+    // A real control in the tab order (a bare `<span>` was not) — and it is the
+    // ROW, because the row is the tooltip's trigger: the bar, not just the
+    // number, is what a pointer and a keyboard reach.
+    expect(row.tagName).toBe("BUTTON");
+    expect(row.getAttribute("tabindex")).not.toBe("-1");
     // The accessible name carries the counts (a screen reader hears them
     // without opening the tooltip).
-    expect(label.getAttribute("aria-label")).toBe(
+    expect(row.getAttribute("aria-label")).toBe(
       "Context used: 53,760 of 128,000 tokens (42%)",
     );
     // The progressbar's text alternative carries them too.
@@ -703,8 +718,8 @@ describe("SidePane (the status panel)", () => {
     expect(bar.getAttribute("aria-valuetext")).toBe(
       "53,760 of 128,000 tokens (42%)",
     );
-    // And focus (keyboard) opens the tooltip, as hover does.
-    fireEvent.focus(label);
+    // And focus (keyboard) on the ROW opens the tooltip, as hover does.
+    fireEvent.focus(row);
     expect(document.body.textContent).toContain("53,760 / 128,000 tokens");
   });
 
@@ -1198,7 +1213,12 @@ describe("SidePane (the status panel)", () => {
       '[data-testid="session-config-block"]',
     ) as HTMLElement;
     const lines = Array.from(
-      container.querySelectorAll('[data-testid="session-config-controls"] > div'),
+      // `div, button` — the Context line IS the tooltip trigger, so it is a
+      // `<button>` when the counts are known (see `SessionConfigBlock`). A
+      // `> div` walk would silently drop it and read as "two lines".
+      container.querySelectorAll(
+        '[data-testid="session-config-controls"] > div, [data-testid="session-config-controls"] > button',
+      ),
     ) as HTMLElement[];
     // The ORDER contract survives the missing line: a hidden Reasoning line
     // leaves Model first and the bar last — it never leaves a gap, and it never

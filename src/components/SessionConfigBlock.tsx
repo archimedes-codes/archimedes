@@ -2,68 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Brain, Gauge } from "lucide-react";
 import SessionConfigSelect from "./SessionConfigSelect";
 import { cn } from "./lib/utils";
-import { Button } from "./ui/button";
-import type { ModelPickerItem } from "./ModelPickerDialog";
 import { modelSelectabilityNotice } from "./ModelPickerDialog";
+import type { ModelPickerItem } from "./ModelPickerDialog";
 import { selectModelsByProvider, useModelCatalog } from "../store/modelCatalog";
 import { useSettings } from "../store/settings";
-
-/**
- * C7: the context PERCENTAGE (the hover trigger for the token counts) is a
- * `<Button variant="link" size="default">`, both named explicitly because
- * `ui/button.tsx:40` sets `defaultVariants {variant:"default"}`, which would
- * otherwise paint the number on a `bg-primary` plate. `link` is the variant that
- * matches what this trigger already was — bare text that changes colour — and it
- * is the only variant with no hover background; its `hover:underline` is
- * cancelled by `hover:no-underline`, and its `text-primary` loses the text-colour
- * group to the ramp's `text-*` label. Its `underline-offset-4` DOES survive (the
- * trigger spells no offset of its own) and is inert: with `hover:no-underline`
- * there is never an underline for an offset to move. Measured with the real
- * `cn()`, the rendered utility SET is exactly what this trigger spelled —
- * including `border-0`, `bg-transparent`, `p-0`, `appearance-none` and
- * `text-ui-sm`, all of which the trigger spells itself and which therefore beat
- * or simply coexist with the base. What `PERCENT_TRIGGER_WALL` undoes:
- *  - `inline-block` — the base's `inline-flex` replaces the UA `inline-block` a
- *    bare `<button>` has. Provably inert at THIS site (the trigger is a flex item
- *    of the bar's `flex min-w-0 items-center gap-2` row, and flex items are
- *    blockified: `inline-block` → `block`, `inline-flex` → `flex`), but the
- *    display group is the one thing here that could move the number on the bar's
- *    line, so the original display is restored explicitly rather than argued
- *    away — and with it the base's `items-center`/`justify-center` have no flex
- *    container to distribute in.
- *  - `h-auto` — the size's `h-7` is a fixed 28px, taller than the `h-1.5` bar it
- *    sits beside; the trigger is text-height today.
- *  - `whitespace-normal` — the base's `whitespace-nowrap` (the trigger inherited
- *    `normal`).
- *  - `select-auto` — the base's `select-none` would make the token percentage
- *    unselectable.
- *  - `transition-none` — the base's `transition-colors` would fade the ramp
- *    colour over 150 ms whenever the band changes (green → caution → warning →
- *    red). The trigger changes colour instantly today.
- *  - `hover:no-underline` — `link`'s `hover:underline` would underline the number
- *    on hover, which it never was.
- * Inert here: `border-0` is the trigger's OWN class and the base's
- * `border-transparent` is left with nothing to draw, which also makes
- * `bg-clip-padding` a no-op (zero-width border ⇒ padding-box == border-box) and
- * `rounded-md` irrelevant under the trigger's own `rounded-sm`; `shrink-0` is the
- * trigger's own; `gap-1` (not a flex container once `inline-block` wins);
- * `text-ui-sm` wins the font-size group over both the size's `text-ui-base` and
- * the base's `text-ui-base/relaxed`, so no line-height is declared either — the
- * same `text-ui-*`-versus-colour pairing the site already documents for
- * `mergeUiClasses`; `outline-none` (`base.css:53-57` forces `outline: none
- * !important` on every focus, and again under `forced-colors`, which is also why
- * the trigger's own `focus-visible:outline-none` stays harmless); `disabled:*` /
- * `aria-invalid:*` / `aria-expanded:*` (a tooltip trigger is none of those —
- * Radix's Tooltip sets `aria-describedby`, never `aria-expanded`);
- * `group/button`; `has-data-[icon=inline-*]:pr/pl` (no child carries
- * `data-icon`); and the three `[&_svg…]` rules — the trigger's only child is the
- * text node `42%`, so there is no `<svg>` for the icon-resize hazard to reach.
- * The `data-slot`/`data-variant`/`data-size` attributes are new, and no test
- * reads them here; `SidePane.test.tsx` finds this node by
- * `data-testid="context-usage"` and pins `text-success` on it, which survives.
- */
-const PERCENT_TRIGGER_WALL =
-  "inline-block h-auto whitespace-normal select-auto transition-none hover:no-underline";
 import {
   Tooltip,
   TooltipContent,
@@ -77,7 +19,12 @@ import {
   type ExternalHarnessUsageDto,
   type SessionConfigOption,
 } from "../lib/tauri";
-import { pickUsageForModel, usageLeftRampFor } from "../lib/usageLeft";
+import {
+  bucketWindowLabel,
+  formatBucketReset,
+  pickUsageForModel,
+  usageLeftRampFor,
+} from "../lib/usageLeft";
 import {
   contextPercentOf,
   contextRampFor,
@@ -85,6 +32,33 @@ import {
   findConfigOption,
   sessionConfigOptionsOf,
 } from "../lib/sessionConfig";
+
+/**
+ * Shared utility resets for the bar rows' tooltip trigger (`<button type="button">`).
+ *
+ * Each bar row (Context and external ACP Usage Left) is ONE `<button>` wrapping
+ * the whole row — icon, track, fill, and percentage label — because the bar IS
+ * the subject and hovering anywhere on the row (or tabbing to it) opens the
+ * tooltip. Radix's `TooltipTrigger asChild` forwards pointer/focus handlers onto
+ * that `<button>`, and the ramp colour lives on the trailing percentage `<span>`
+ * so the track/icon stay neutral while palette contrast tests keep grading the
+ * percentage node directly.
+ *
+ * **`inline-block` and `p-0` MUST NOT appear here.** Both bar rows declare
+ * `flex ... gap-2 px-2 py-1` before merging this string through `cn()`
+ * (`tailwind-merge`, last-wins). An earlier version carried `inline-block` and
+ * `p-0` from when the trigger was a text-only button, which silently deleted the
+ * row's `flex` and `px-2 py-1` — collapsing the `flex-1` track to a stub and
+ * wrapping the percentage onto a new line. Keep this list disjoint from every
+ * display/padding/gap token the row declares; `SessionConfigBlock.test.tsx` pins
+ * the merged class list.
+ *
+ * Tailwind v4's preflight (`node_modules/tailwindcss/preflight.css`) already
+ * sets `font: inherit`, `letter-spacing: inherit`, `color: inherit`, and
+ * `background-color: transparent` on native `button`.
+ */
+const PERCENT_TRIGGER_WALL =
+  "h-auto whitespace-normal select-auto transition-none hover:no-underline justify-start border-0";
 
 /**
  * The session's config LINES — Model, Reasoning, Context — stacked at the
@@ -348,6 +322,14 @@ export default function SessionConfigBlock({
   const [externalUsage, setExternalUsage] =
     useState<ExternalHarnessUsageDto | null>(null);
   const [usageRefreshNonce, setUsageRefreshNonce] = useState(0);
+  const [usageTooltipOpen, setUsageTooltipOpen] = useState(false);
+  const [usageNow, setUsageNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!usageTooltipOpen) return;
+    const id = window.setInterval(() => setUsageNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [usageTooltipOpen]);
 
   useEffect(() => {
     if (!activeExternalHarnessId) {
@@ -476,148 +458,224 @@ export default function SessionConfigBlock({
             as the session grows, the label waits for the first frame, and a
             closed session (the context is dropped on close — re-emitted on
             resume) shows the empty 0% track. No well, no rounded box — the bar
-            rides the pane's own plane (see the component note for why). */}
-        <div
-          className="flex min-w-0 items-center gap-2 px-2 py-1"
-          data-testid="context-usage-bar"
-        >
-          <Brain
-            className="size-3.5 shrink-0 text-foreground-subtle"
-            aria-hidden
-            data-testid="context-bar-icon"
-          />
-          {/* The counts ride the progressbar as its TEXT alternative
-              (`aria-valuetext`) — a bare percentage is what the bar draws, but
-              the numbers are the useful part and a progressbar exposes only its
-              value. */}
-          {/* The track is its OWN token (`--color-context-track`), not the
-              subtlest-TEXT token it used to borrow. The bar's whole meaning is
-              the band FILL (green → caution → warning → red) and the track is
-              the only thing separating that fill from the unfilled remainder;
-              under Dracula the borrowed Comment hue measured 3.43 / 4.21 /
-              2.76 / 1.73 against the four fills this component emits, so the red
-              band was almost invisible on the bar it was drawn on. Every palette
-              but Dracula aliases the new token straight back to
-              `foreground-subtlest`, so the default palette renders EXACTLY as it always
-              has. The
-              per-palette ratios (track vs the pane it rides, and each band vs
-              the track) are pinned in the context-bar gate in
-              `paletteCompleteness.test.ts`. */}
-          <div
-            role="progressbar"
-            aria-label="Context used"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={contextPercent ?? 0}
-            aria-valuetext={countsText}
-            className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
-          >
-            <div
-              className={cn(
-                "h-full rounded-full transition-[width] duration-500",
-                contextRamp.fill,
-              )}
-              style={{ width: `${contextPercent ?? 0}%` }}
-            />
-          </div>
-          {contextPercent !== undefined && contextUsage && (
-            <TooltipProvider>
-              <Tooltip>
-                {/* The trigger is a BUTTON, not a `<span>`: Radix opens
-                    the tooltip on focus, so the counts are
-                    keyboard-reachable only if the trigger is a tab stop;
-                    and they ride in the accessible NAME, so they are
-                    heard without opening the tooltip at all. Visuals are
-                    unchanged — the reset classes keep the bare-number
-                    look. */}
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="default"
+            rides the pane's own plane (see the component note for why).
+            The whole ROW is one tooltip trigger (see `PERCENT_TRIGGER_WALL`):
+            the bar is the subject, so hovering the track — not just the narrow
+            percentage text — is what opens the counts. */}
+        {contextPercent !== undefined && contextUsage ? (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="context-usage-bar"
+                  aria-label={countsLabel}
+                  className={cn(
+                    "flex min-w-0 cursor-help items-center gap-2 px-2 py-1 text-left",
+                    PERCENT_TRIGGER_WALL,
+                  )}
+                >
+                  <Brain
+                    className="size-3.5 shrink-0 text-foreground-subtle"
+                    aria-hidden
+                    data-testid="context-bar-icon"
+                  />
+                  {/* The counts ride the progressbar as its TEXT alternative
+                      (`aria-valuetext`) — a bare percentage is what the bar
+                      draws, but the numbers are the useful part and a
+                      progressbar exposes only its value. */}
+                  {/* The track is its OWN token (`--color-context-track`), not
+                      the subtlest-TEXT token it used to borrow. The bar's whole
+                      meaning is the band FILL (green → caution → warning → red)
+                      and the track is the only thing separating that fill from
+                      the unfilled remainder; under Dracula the borrowed Comment
+                      hue measured 3.43 / 4.21 / 2.76 / 1.73 against the four
+                      fills this component emits, so the red band was almost
+                      invisible on the bar it was drawn on. Every palette but
+                      Dracula aliases the new token straight back to
+                      `foreground-subtlest`, so the default palette renders
+                      EXACTLY as it always has. The per-palette ratios (track vs
+                      the pane it rides, and each band vs the track) are pinned
+                      in the context-bar gate in
+                      `paletteCompleteness.test.ts`. */}
+                  <div
+                    role="progressbar"
+                    aria-label="Context used"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={contextPercent ?? 0}
+                    aria-valuetext={countsText}
+                    className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
+                  >
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width] duration-500",
+                        contextRamp.fill,
+                      )}
+                      style={{ width: `${contextPercent ?? 0}%` }}
+                    />
+                  </div>
+                  {/* THE RAMP'S COLOUR HALF LIVES HERE, on the number — which
+                      is where it always was, so the palette gates that grade
+                      `caution` / `warning` as TEXT and `SidePane.test.tsx`'s
+                      per-band pins keep reading the node they read. The row
+                      carries only geometry and the cursor. */}
+                  <span
                     data-testid="context-usage"
-                    aria-label={countsLabel}
                     className={cn(
-                      PERCENT_TRIGGER_WALL,
-                      // The ramp's `label` is a text COLOUR and the base spells
-                      // `text-ui-sm`, a font size: `mergeUiClasses` registers
-                      // `text-ui-*` as its own group precisely so these two do
-                      // not fight. Measured — both survive the merge.
-                      "shrink-0 cursor-help appearance-none rounded-sm border-0 bg-transparent p-0 text-ui-sm tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      "shrink-0 text-ui-sm tabular-nums",
                       contextRamp.label,
                     )}
                   >
                     {contextPercent}%
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="top" align="end">
-                  {contextUsage.used.toLocaleString()} /{" "}
-                  {contextUsage.window.toLocaleString()} tokens ·{" "}
-                  {contextPercent}% of context
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-        </div>
-        {usageLeft && usageLeftRamp && (
+                  </span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top" align="end">
+                {contextUsage.used.toLocaleString()} /{" "}
+                {contextUsage.window.toLocaleString()} tokens · {contextPercent}%
+                of context
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        ) : (
           <div
             className="flex min-w-0 items-center gap-2 px-2 py-1"
-            data-testid="usage-left-bar"
+            data-testid="context-usage-bar"
           >
-            <Gauge
+            <Brain
               className="size-3.5 shrink-0 text-foreground-subtle"
               aria-hidden
-              data-testid="usage-left-icon"
+              data-testid="context-bar-icon"
             />
             <div
               role="progressbar"
-              aria-label="Usage left"
+              aria-label="Context used"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={usageLeft.remainingPercent}
-              aria-valuetext={`${usageLeft.remainingPercent}% remaining (${usageLeft.primaryBucket.name})`}
+              aria-valuenow={contextPercent ?? 0}
+              aria-valuetext={countsText}
               className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
             >
               <div
                 className={cn(
                   "h-full rounded-full transition-[width] duration-500",
-                  usageLeftRamp.fill,
+                  contextRamp.fill,
                 )}
-                style={{ width: `${usageLeft.remainingPercent}%` }}
+                style={{ width: `${contextPercent ?? 0}%` }}
               />
             </div>
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="default"
+          </div>
+        )}
+        {usageLeft && usageLeftRamp && (
+          <TooltipProvider>
+            <Tooltip
+              open={usageTooltipOpen}
+              onOpenChange={(open) => {
+                setUsageTooltipOpen(open);
+                if (open) setUsageNow(Date.now());
+              }}
+            >
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="usage-left-bar"
+                  aria-label={`${usageLeft.remainingPercent}% usage left — click to refresh`}
+                  onClick={() => setUsageRefreshNonce((n) => n + 1)}
+                  className={cn(
+                    "flex min-w-0 cursor-pointer items-center gap-2 px-2 py-1 text-left",
+                    PERCENT_TRIGGER_WALL,
+                  )}
+                >
+                  <Gauge
+                    className="size-3.5 shrink-0 text-foreground-subtle"
+                    aria-hidden
+                    data-testid="usage-left-icon"
+                  />
+                  <div
+                    role="progressbar"
+                    aria-label="Usage left"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={usageLeft.remainingPercent}
+                    aria-valuetext={`${usageLeft.remainingPercent}% remaining (${usageLeft.primaryBucket.name})`}
+                    className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
+                  >
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width] duration-500",
+                        usageLeftRamp.fill,
+                      )}
+                      style={{ width: `${usageLeft.remainingPercent}%` }}
+                    />
+                  </div>
+                  <span
                     data-testid="usage-left"
-                    aria-label={`${usageLeft.remainingPercent}% usage left — click to refresh`}
-                    onClick={() => setUsageRefreshNonce((n) => n + 1)}
                     className={cn(
-                      PERCENT_TRIGGER_WALL,
-                      "shrink-0 cursor-pointer appearance-none rounded-sm border-0 bg-transparent p-0 text-ui-sm tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      "shrink-0 text-ui-sm tabular-nums",
                       usageLeftRamp.label,
                     )}
                   >
                     {usageLeft.remainingPercent}%
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="top" align="end" className="space-y-1">
-                  <div className="font-medium">{usageLeft.groupName}</div>
-                  {usageLeft.buckets.map((b) => (
-                    <div key={b.id || b.name} className="text-xs">
-                      {b.name}: {Math.round(b.remainingFraction * 100)}%
-                      {b.description ? ` — ${b.description}` : ""}
-                    </div>
-                  ))}
-                  <div className="text-[11px] opacity-70">Click to refresh</div>
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          </div>
+                  </span>
+                </button>
+              </TooltipTrigger>
+              {/* ONE BUCKET PER HORIZONTAL ROW inside a 3-column CSS Grid
+                  (`label | percent | reset`) via `grid-cols-subgrid`, so every
+                  column aligns vertically across all buckets.
+
+                  WHY NOT `w-72` + `flex`? A fixed `w-72` (288px) card paired
+                  with a `whitespace-nowrap` weekly reset string (`resets in 6d
+                  16h on Dec 20, 2026, 9:44 AM`) crushed the `Weekly` label down
+                  to 0px and overlapped `78%` right on top of `resets in`. Letting
+                  the tooltip size to its grid (`w-fit` inherited from
+                  `TooltipContent`, `max-w-md` overriding the primitive's
+                  `max-w-xs`) plus compact local timestamps (omitting the date on
+                  same-day resets and the year on same-year resets) keeps the card
+                  compact (~320px, matching the side pane) with zero collisions. */}
+              <TooltipContent
+                side="top"
+                align="end"
+                className="max-w-md flex-col items-stretch gap-1.5 py-2"
+              >
+                <div className="font-medium">{usageLeft.groupName}</div>
+                {/* `buckets` arrives SHORTEST-WINDOW FIRST (`pickUsageForModel`
+                    orders it), so the immediate limit is the first row — the bar
+                    above draws that same bucket, and the two now agree. */}
+                <div
+                  data-testid="usage-bucket-grid"
+                  className="grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs"
+                >
+                  {usageLeft.buckets.map((b) => {
+                    const percent = Math.round(b.remainingFraction * 100);
+                    const reset = formatBucketReset(b.resetTime, usageNow);
+                    return (
+                      <div
+                        key={b.id || b.name}
+                        data-testid="usage-bucket-row"
+                        className="col-span-3 grid grid-cols-subgrid items-baseline"
+                      >
+                        <span className="max-w-40 truncate">
+                          {bucketWindowLabel(b)}
+                        </span>
+                        <span className="text-right font-medium tabular-nums">
+                          {percent}%
+                        </span>
+                        {reset && (
+                          <span
+                            data-testid="usage-bucket-reset"
+                            className="whitespace-nowrap opacity-70"
+                          >
+                            {reset}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         )}
       </div>
     </div>
