@@ -296,13 +296,6 @@ export default function AskQuestionCard({
       return { ...d, other, selected };
     });
 
-  const selectOther = (key: string, multi: boolean) =>
-    updateDraft(key, (d) => ({
-      ...d,
-      other: true,
-      selected: multi ? d.selected : [],
-    }));
-
   const respond = (cancelled: boolean) => {
     const payload: AskResponsePayload = cancelled
       ? { cancelled: true, results: [] }
@@ -384,6 +377,7 @@ export default function AskQuestionCard({
           void respond(false);
         } else if (isMultiQuestion && !isLastStep && currentHasAnswer) {
           e.preventDefault();
+          cardRef.current?.focus({ preventScroll: true });
           setStepIndex((i) => Math.min(questions.length - 1, i + 1));
         }
       }}
@@ -504,7 +498,7 @@ export default function AskQuestionCard({
             );
           })}
 
-          {/* Inline Other row — focusing or typing selects Other with 0px shift. */}
+          {/* Inline Other row — toggling or typing selects Other with 0px shift. */}
           <div
             className={cn(
               "flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors",
@@ -537,11 +531,6 @@ export default function AskQuestionCard({
               type="text"
               disabled={busy}
               value={currentDraft.otherText}
-              onFocus={() => {
-                if (!currentDraft.other) {
-                  selectOther(currentKey, currentMulti);
-                }
-              }}
               onChange={(e) => {
                 const value = e.target.value;
                 updateDraft(currentKey, (d) => ({

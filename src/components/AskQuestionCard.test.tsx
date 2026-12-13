@@ -399,6 +399,27 @@ describe("AskQuestionCard", () => {
     );
   });
 
+  it("keeps the selected preset and note input active when focus passes through the Other input", () => {
+    useInteractive.getState().addRequest("s1", singleRequest);
+    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const redButton = screen.getByRole("button", { name: "Red" });
+    fireEvent.click(redButton);
+    fireEvent.focus(screen.getByPlaceholderText("Other (type your own)..."));
+    expect(redButton.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "Toggle Other option" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Add more info (optional)...",
+        ) as HTMLInputElement
+      ).disabled,
+    ).toBe(false);
+  });
+
   it("sends the per-question note as a 'label - note' entry for single selection", async () => {
     useInteractive.getState().addRequest("s1", singleRequest);
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
@@ -597,6 +618,51 @@ describe("AskQuestionCard", () => {
     fireEvent.click(backBtn);
     // Back unmounted on step 1 -> focus stays inside the card.
     expect(card.contains(document.activeElement)).toBe(true);
+  });
+
+  it("keeps focus inside the card when Enter advances to a step with fewer options so Esc stays live", async () => {
+    useInteractive.getState().addRequest("s1", {
+      requestId: "r1",
+      method: "ask",
+      source: "main",
+      params: {
+        questions: [
+          {
+            id: "q1",
+            question: "Which color?",
+            options: [
+              { label: "Red" },
+              { label: "Blue" },
+              { label: "Green" },
+              { label: "Yellow" },
+            ],
+          },
+          {
+            id: "q2",
+            question: "Which shape?",
+            options: [{ label: "Square" }, { label: "Circle" }],
+          },
+        ],
+      },
+    });
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const card = container.firstElementChild as HTMLElement;
+
+    const fourthOption = screen.getByRole("button", { name: "Yellow" });
+    fireEvent.click(fourthOption);
+    fourthOption.focus();
+    fireEvent.keyDown(fourthOption, { key: "Enter" });
+
+    expect(screen.getByText("Which shape?")).toBeTruthy();
+    expect(card.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() =>
+      expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
+        cancelled: true,
+        results: [],
+      }),
+    );
   });
 
   it("preserves the optional note alongside Other text when multi mode has no preset checked", async () => {
