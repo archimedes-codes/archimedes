@@ -268,15 +268,20 @@ export default function SessionConfigBlock({
   // against (a provider removed in Settings drops its rows reactively, with no
   // re-fetch; `ModelDto` carries no "still configured" flag on the wire).
   const settings = useSettings((s) => s.settings);
+  // Restricted workspaces (Chat / Scratchpad pass `configOptionsOverride`) keep
+  // native-only models so their tool allowlists and file policies are enforced.
+  const allowExternalHarnesses = configOptionsOverride === undefined;
   const configuredProviderIds = useMemo(
     () =>
       new Set([
         ...(settings?.providers.map((p) => p.id) ?? []),
-        ...(settings?.externalHarnesses
-          ?.filter((h) => h.enabled)
-          .map((h) => h.id) ?? []),
+        ...(allowExternalHarnesses
+          ? (settings?.externalHarnesses
+              ?.filter((h) => h.enabled)
+              .map((h) => h.id) ?? [])
+          : []),
       ]),
-    [settings],
+    [settings, allowExternalHarnesses],
   );
   // The picker rows, in the shape `ModelPickerItem` wants: `value` the composed
   // `provider/id` key (what `set_config_option` receives), `name` the BARE model

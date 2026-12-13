@@ -53,6 +53,9 @@ describe("usageLeft", () => {
     expect(claude?.groupName).toBe("Claude and GPT models");
     expect(claude?.remainingPercent).toBe(70);
     expect(claude?.primaryBucket.id).toBe("3p-weekly");
+
+    // Unmatched models must return null rather than displaying another family's quota.
+    expect(pickUsageForModel(SAMPLE_USAGE, "unknown-model-x")).toBeNull();
   });
 
   it("uses an inverted color ramp as usage left drains toward 0%", () => {

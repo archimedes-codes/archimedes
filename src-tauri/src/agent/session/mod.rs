@@ -2084,10 +2084,6 @@ impl SessionManager {
             return Ok(stop);
         }
         let handoff_prefix = self.prepare_native_after_handoff(session_id).await?;
-        let text = match handoff_prefix {
-            Some(prefix) => format!("{prefix}{text}"),
-            None => text,
-        };
         // The `WorkerManager` (the late-wire) + the per-session coordinator
         // state (the `LiveWorkerSession` — the `pending_turn` / `cancel_requested`
         // moved from the `NativeHandle` here).
@@ -2269,8 +2265,12 @@ impl SessionManager {
                 mime_type: img.mime_type.clone(),
             })
             .collect();
+        let worker_text = match handoff_prefix {
+            Some(prefix) => format!("{prefix}{text}"),
+            None => text,
+        };
         let send_error = match wm.handle_for(session_id) {
-            Some(handle) => match handle.send_prompt(&text, &image_refs) {
+            Some(handle) => match handle.send_prompt(&worker_text, &image_refs) {
                 Ok(()) => None,
                 Err(e) => Some(SessionError::Command {
                     error: format!("send the prompt to the session's Worker: {e}"),

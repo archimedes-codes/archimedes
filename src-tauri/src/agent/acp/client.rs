@@ -10,8 +10,10 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
+
+use crate::agent::childproc::command as childproc_command;
 
 use super::protocol::{
     parse_inbound_line, AcpContentBlock, ClientInfo, InboundJsonRpc, InitializeParams,
@@ -125,7 +127,7 @@ impl AcpClient {
         cwd: &Path,
         callbacks: AcpClientCallbacks,
     ) -> Result<Self, AcpError> {
-        let mut cmd = Command::new(command);
+        let mut cmd = childproc_command(command);
         cmd.args(args)
             .current_dir(cwd)
             .envs(env)

@@ -70,34 +70,57 @@ pub fn build_handoff_preamble(messages: &[MessageRow], max_chars: usize) -> Opti
         return None;
     }
 
-    // Keep the most recent entries that fit within `max_chars`.
-    let mut kept: Vec<&str> = Vec::new();
+    const HEADER: &str = "[Context handoff from previous harness in this Archimedes session. \
+                          Continue the conversation seamlessly without repeating prior work.]\n";
+    const TRUNCATED_LINE: &str = "[Earlier turns omitted for length.]\n";
+    const FOOTER: &str = "[End of prior context. New user message follows:]\n\n";
+
+    let wrapper_budget = HEADER.len() + TRUNCATED_LINE.len() + 1 + FOOTER.len();
+    if max_chars <= wrapper_budget {
+        return None;
+    }
+    let body_budget = max_chars - wrapper_budget;
+
+    // Keep the most recent entries that fit within `body_budget`, truncating an
+    // oversized newest entry on a valid UTF-8 char boundary so the total output
+    // never exceeds `max_chars`.
+    let mut kept: Vec<String> = Vec::new();
     let mut used = 0usize;
     let mut truncated = false;
     for entry in entries.iter().rev() {
         let cost = entry.len() + 2;
-        if used + cost > max_chars && !kept.is_empty() {
+        if used + cost > body_budget {
+            if kept.is_empty() {
+                let slice_budget = body_budget.saturating_sub(5); // room for "...\n\n"
+                let mut end = slice_budget.min(entry.len());
+                while end > 0 && !entry.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end > 0 {
+                    kept.push(format!("{}...", &entry[..end]));
+                }
+            }
             truncated = true;
             break;
         }
-        kept.push(entry.as_str());
+        kept.push(entry.clone());
         used += cost;
+    }
+    if kept.is_empty() {
+        return None;
     }
     kept.reverse();
 
-    let mut out = String::from(
-        "[Context handoff from previous harness in this Archimedes session. \
-         Continue the conversation seamlessly without repeating prior work.]\n",
-    );
+    let mut out = String::from(HEADER);
     if truncated {
-        out.push_str("[Earlier turns omitted for length.]\n");
+        out.push_str(TRUNCATED_LINE);
     }
     out.push('\n');
     for line in kept {
-        out.push_str(line);
+        out.push_str(&line);
         out.push_str("\n\n");
     }
-    out.push_str("[End of prior context. New user message follows:]\n\n");
+    out.push_str(FOOTER);
     Some(out)
 }
 
@@ -160,9 +183,20 @@ mod tests {
                 json!({ "content": { "type": "text", "text": "newest reply" } }),
             ),
         ];
-        let preamble = build_handoff_preamble(&rows, 30).unwrap();
+        let preamble = build_handoff_preamble(&rows, 260).unwrap();
+        assert!(preamble.len() <= 260);
         assert!(preamble.contains("[Earlier turns omitted for length.]"));
         assert!(preamble.contains("Assistant: newest reply"));
         assert!(!preamble.contains("oldest turn"));
+
+        // An oversized single entry is also truncated strictly within max_chars.
+        let huge = vec![mk_row(
+            1,
+            "agent-text",
+            json!({ "content": { "type": "text", "text": "x".repeat(500) } }),
+        )];
+        let bounded = build_handoff_preamble(&huge, 300).unwrap();
+        assert!(bounded.len() <= 300);
+        assert!(bounded.contains("..."));
     }
 }

@@ -24,18 +24,22 @@ export function pickUsageForModel(
   if (!usage || usage.groups.length === 0) return null;
   const lower = modelId.toLowerCase();
 
-  const group =
-    usage.groups.find((g) => {
-      const gname = g.name.toLowerCase();
-      const gdesc = (g.description ?? "").toLowerCase();
-      if (lower.includes("gemini") || lower.includes("orchestrator")) {
-        return gname.includes("gemini") || gdesc.includes("gemini");
-      }
-      if (lower.includes("claude") || lower.includes("gpt") || lower.includes("opus") || lower.includes("sonnet")) {
-        return gname.includes("claude") || gname.includes("gpt");
-      }
-      return gdesc.includes(lower);
-    }) ?? usage.groups[0];
+  const group = usage.groups.find((g) => {
+    const gname = g.name.toLowerCase();
+    const gdesc = (g.description ?? "").toLowerCase();
+    if (lower.includes("gemini") || lower.includes("orchestrator")) {
+      return gname.includes("gemini") || gdesc.includes("gemini");
+    }
+    if (
+      lower.includes("claude") ||
+      lower.includes("gpt") ||
+      lower.includes("opus") ||
+      lower.includes("sonnet")
+    ) {
+      return gname.includes("claude") || gname.includes("gpt");
+    }
+    return gdesc.includes(lower);
+  });
 
   if (!group || group.buckets.length === 0) return null;
 

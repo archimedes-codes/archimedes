@@ -3,12 +3,21 @@
 //! `permission-request`) and SQLite `messages` rows.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use fulcrum_harness::clock::now_ms;
 use serde_json::{json, Map, Value};
 
 use crate::agent::session::StopReason;
 
 use super::protocol::AcpPermissionRequest;
+
+static NEXT_INCARNATION: AtomicU64 = AtomicU64::new(1);
+
+fn mint_incarnation() -> String {
+    let seq = NEXT_INCARNATION.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{seq}", now_ms())
+}
 
 /// One row to upsert into SQLite `messages`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +36,11 @@ pub struct TranslatedUpdate {
     pub db_row: Option<PersistedAcpMessage>,
 }
 
-/// Per-session accumulator that assigns stable `messageId`s to streamed ACP
-/// chunks and maintains accumulated payloads for SQLite `messages` upserts.
-#[derive(Debug, Default)]
+/// Per-session accumulator that assigns unique, incarnation-stamped `messageId`s
+/// to streamed ACP chunks so resumed sessions never overwrite saved replies.
+#[derive(Debug)]
 pub struct AcpTurnAccumulator {
+    incarnation: String,
     turn_seq: u64,
     text_seq: u64,
     thought_seq: u64,
@@ -39,6 +49,22 @@ pub struct AcpTurnAccumulator {
     active_thought_id: Option<String>,
     active_thought_buf: String,
     tool_calls: HashMap<String, Value>,
+}
+
+impl Default for AcpTurnAccumulator {
+    fn default() -> Self {
+        Self {
+            incarnation: mint_incarnation(),
+            turn_seq: 0,
+            text_seq: 0,
+            thought_seq: 0,
+            active_text_id: None,
+            active_text_buf: String::new(),
+            active_thought_id: None,
+            active_thought_buf: String::new(),
+            tool_calls: HashMap::new(),
+        }
+    }
 }
 
 impl AcpTurnAccumulator {
@@ -76,7 +102,10 @@ impl AcpTurnAccumulator {
                             existing.clone()
                         } else {
                             self.text_seq += 1;
-                            let id = format!("acp:t{}:m{}", self.turn_seq, self.text_seq);
+                            let id = format!(
+                                "acp:{}:t{}:m{}",
+                                self.incarnation, self.turn_seq, self.text_seq
+                            );
                             self.active_text_id = Some(id.clone());
                             id
                         }
@@ -116,7 +145,10 @@ impl AcpTurnAccumulator {
                             existing.clone()
                         } else {
                             self.thought_seq += 1;
-                            let id = format!("acp:t{}:th{}", self.turn_seq, self.thought_seq);
+                            let id = format!(
+                                "acp:{}:t{}:th{}",
+                                self.incarnation, self.turn_seq, self.thought_seq
+                            );
                             self.active_thought_id = Some(id.clone());
                             id
                         }
@@ -178,15 +210,17 @@ impl AcpTurnAccumulator {
                     }),
                 })
             }
-            "config_option_update" | "context_usage_update" | "compaction_update" => {
-                Some(TranslatedUpdate {
-                    ui_payload: json!({
-                        "sessionId": archimedes_session_id,
-                        "update": raw_update.clone(),
-                    }),
-                    db_row: None,
-                })
-            }
+            // Deliberately do NOT forward raw ACP `config_option_update`: ACP
+            // uses bare model IDs, whereas Archimedes' unified picker and
+            // usage-left indicator expect `<harnessId>/<modelId>` options
+            // synthesized by the Supervisor.
+            "context_usage_update" | "compaction_update" => Some(TranslatedUpdate {
+                ui_payload: json!({
+                    "sessionId": archimedes_session_id,
+                    "update": raw_update.clone(),
+                }),
+                db_row: None,
+            }),
             _ => None,
         }
     }

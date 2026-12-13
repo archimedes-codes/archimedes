@@ -37,6 +37,26 @@ fn spawn_spec_from(cfg: &ExternalHarnessConfig) -> AcpSpawnSpec {
     }
 }
 
+fn with_image_capability(mut caps: Value, supports_images: bool) -> Value {
+    if let Some(prompt_caps) = caps
+        .get_mut("promptCapabilities")
+        .and_then(Value::as_object_mut)
+    {
+        prompt_caps.insert("image".to_string(), Value::Bool(supports_images));
+    }
+    caps
+}
+
+fn set_pending_handoff_flag(caps: &mut Value, pending: bool) {
+    if let Some(obj) = caps.as_object_mut() {
+        if pending {
+            obj.insert("pendingHandoff".to_string(), Value::Bool(true));
+        } else {
+            obj.remove("pendingHandoff");
+        }
+    }
+}
+
 impl SessionManager {
     fn find_external_harness(&self, harness_id: &str) -> Option<ExternalHarnessConfig> {
         let settings = load_settings(&self.config_dir);
@@ -56,13 +76,80 @@ impl SessionManager {
             })
     }
 
-    fn take_handoff_preamble(&self, session_id: &str) -> Option<String> {
-        let had_pending = self
+    /// Reject external ACP harnesses for restricted session tenants (Chat, Mail,
+    /// Task Assistant, Scratchpad) whose tool allowlists / file policies cannot
+    /// be enforced by an external ACP process.
+    async fn assert_unrestricted_for_external_harness(
+        &self,
+        session_id: &str,
+    ) -> Result<(), SessionError> {
+        self.assert_not_chat_session(session_id)
+            .await
+            .map_err(|_| SessionError::Command {
+                error: "external ACP harnesses are not supported in Chat sessions".to_string(),
+            })?;
+        self.assert_not_mail_session(session_id)
+            .await
+            .map_err(|_| SessionError::Command {
+                error: "external ACP harnesses are not supported in Mail sessions".to_string(),
+            })?;
+        self.assert_not_task_assistant_session(session_id)
+            .await
+            .map_err(|_| SessionError::Command {
+                error: "external ACP harnesses are not supported in Task Assistant sessions"
+                    .to_string(),
+            })?;
+        self.assert_not_scratchpad_session(session_id)
+            .await
+            .map_err(|_| SessionError::Command {
+                error: "external ACP harnesses are not supported in Scratchpad sessions"
+                    .to_string(),
+            })?;
+        Ok(())
+    }
+
+    fn mark_pending_handoff(&self, session_id: &str) {
+        self.pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(session_id.to_string());
+        if let Some(db) = &self.driver.db {
+            if let Ok(Some(row)) = db.session(session_id) {
+                let mut caps: Value =
+                    serde_json::from_str(&row.capabilities_json).unwrap_or_else(|_| json!({}));
+                set_pending_handoff_flag(&mut caps, true);
+                let _ = db.update_session_capabilities(session_id, &caps.to_string());
+            }
+        }
+    }
+
+    fn clear_pending_handoff(&self, session_id: &str) -> bool {
+        let had_in_mem = self
             .pending_handoffs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(session_id);
-        if !had_pending {
+        let mut had_persisted = false;
+        if let Some(db) = &self.driver.db {
+            if let Ok(Some(row)) = db.session(session_id) {
+                let mut caps: Value =
+                    serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
+                if caps
+                    .get("pendingHandoff")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    had_persisted = true;
+                    set_pending_handoff_flag(&mut caps, false);
+                    let _ = db.update_session_capabilities(session_id, &caps.to_string());
+                }
+            }
+        }
+        had_in_mem || had_persisted
+    }
+
+    fn take_handoff_preamble(&self, session_id: &str) -> Option<String> {
+        if !self.clear_pending_handoff(session_id) {
             return None;
         }
         let db = self.driver.db.as_ref()?;
@@ -97,7 +184,24 @@ impl SessionManager {
             });
 
         let session_id = mint_session_id();
-        let caps = native_capabilities(&model, thinking_level.as_deref());
+        let started = self
+            .acp_manager
+            .start_session(
+                &session_id,
+                cwd,
+                &spawn_spec_from(&harness),
+                &model.id,
+                thinking_level.as_deref(),
+                None,
+                Arc::clone(sink),
+                self.driver.db.clone(),
+            )
+            .await?;
+
+        let caps = with_image_capability(
+            native_capabilities(&model, thinking_level.as_deref()),
+            started.supports_images,
+        );
         let config_options =
             synthesize_catalog_config_options(&catalog, &model, thinking_level.as_deref());
 
@@ -113,23 +217,9 @@ impl SessionManager {
             is_subagent: false,
         };
 
-        if let Some(db) = &self.driver.db {
-            let _ = db.record_session(&info);
-        }
-
-        let started = self
-            .acp_manager
-            .start_session(
-                &session_id,
-                cwd,
-                &spawn_spec_from(&harness),
-                &model.id,
-                thinking_level.as_deref(),
-                None,
-                Arc::clone(sink),
-                self.driver.db.clone(),
-            )
-            .await?;
+        // Use the shared recording path so the Space row and its trust defaults
+        // are created/touched alongside the session row.
+        self.record_session(&info, false);
 
         if let Some(db) = &self.driver.db {
             let _ = db.set_session_harness(
@@ -214,25 +304,36 @@ impl SessionManager {
             )
             .await?;
 
-        // If the server gave us a fresh external session id (could not load the
-        // old one) and we have prior messages, mark a handoff so context carries over.
+        let mut caps = with_image_capability(
+            native_capabilities(&model, thinking_level.as_deref()),
+            started.supports_images,
+        );
         let reloaded_same =
             binding.external_session_id.as_deref() == Some(started.external_session_id.as_str());
+        let had_pending = stored_caps
+            .get("pendingHandoff")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if !reloaded_same {
             let _ = db.set_session_external_id(session_id, Some(&started.external_session_id));
-            if db
-                .messages_for(session_id)
-                .map(|m| !m.is_empty())
-                .unwrap_or(false)
+            if had_pending
+                || db
+                    .messages_for(session_id)
+                    .map(|m| !m.is_empty())
+                    .unwrap_or(false)
             {
+                set_pending_handoff_flag(&mut caps, true);
                 self.pending_handoffs
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(session_id.to_string());
             }
+        } else if had_pending {
+            set_pending_handoff_flag(&mut caps, true);
         }
 
-        let caps = native_capabilities(&model, thinking_level.as_deref());
+        let _ = db.update_session_capabilities(session_id, &caps.to_string());
+
         let config_options =
             synthesize_catalog_config_options(&catalog, &model, thinking_level.as_deref());
 
@@ -303,6 +404,15 @@ impl SessionManager {
                 .await?;
         }
 
+        // Refuse unsupported image attachments BEFORE saving the user message
+        // rather than silently dropping them.
+        if !images.is_empty() && !self.acp_manager.supports_images(session_id) {
+            return Err(SessionError::InvalidPrompt {
+                reason: "this external ACP harness does not advertise image attachment support"
+                    .to_string(),
+            });
+        }
+
         // Persist the user's clean message in SQLite (never the handoff preamble).
         if let Some(db) = &self.driver.db {
             let payload = user_message_payload(text, images);
@@ -317,50 +427,84 @@ impl SessionManager {
         let mut blocks = vec![AcpContentBlock::Text {
             text: effective_text,
         }];
-        if !images.is_empty() && self.acp_manager.supports_images(session_id) {
-            for img in images {
-                blocks.push(AcpContentBlock::Image {
-                    data: img.data.clone(),
-                    mime_type: img.mime_type.clone(),
-                });
-            }
+        for img in images {
+            blocks.push(AcpContentBlock::Image {
+                data: img.data.clone(),
+                mime_type: img.mime_type.clone(),
+            });
         }
 
         let stop = self.acp_manager.send_prompt(session_id, blocks).await?;
         Ok(Some(stop))
     }
 
-    /// If a session was handed off from an external ACP harness back to native
-    /// Fulcrum, ensure a live native Worker is resumed and return the handoff
-    /// preamble to prepend to the prompt text (while keeping the persisted user
-    /// bubble clean).
+    /// If a session was handed off (or empty-switched) from an external ACP
+    /// harness back to native Fulcrum, ensure a live native Worker is resumed
+    /// and return any handoff preamble to prepend ONLY to the Worker prompt.
     pub(super) async fn prepare_native_after_handoff(
         &self,
         session_id: &str,
     ) -> Result<Option<String>, SessionError> {
-        let has_handoff = self
-            .pending_handoffs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains(session_id);
-        if !has_handoff {
-            return Ok(None);
-        }
-
-        // Ensure a live native Worker exists if the switch closed the old backend.
         let is_live_native = self
             .with_session(session_id, |s| s.live.is_some())
             .unwrap_or(false);
-        if !is_live_native {
+        let has_config_state = self
+            .with_session(session_id, |s| s.config_state.is_some())
+            .unwrap_or(false);
+
+        if !is_live_native && has_config_state {
             if let (Some(sink), Some(db)) = (self.sink.get().cloned(), &self.driver.db) {
                 if let Ok(Some(row)) = db.session(session_id) {
-                    let cwd = PathBuf::from(row.cwd);
-                    let _ = self.resume_native_session(session_id, cwd, &sink).await?;
+                    let is_native = db
+                        .session_harness(session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|b| b.harness_id)
+                        .is_none();
+                    if is_native {
+                        let cwd = PathBuf::from(row.cwd);
+                        let _ = self.resume_native_session(session_id, cwd, &sink).await?;
+                    }
                 }
             }
         }
 
         Ok(self.take_handoff_preamble(session_id))
+    }
+
+    /// Close any live ACP process before a rewind truncates SQLite messages.
+    pub(super) async fn before_rewind_external(&self, session_id: &str) {
+        if self.acp_manager.is_live(session_id) {
+            self.acp_manager.close(session_id).await;
+        }
+    }
+
+    /// After SQLite messages are rewound, clear any external ACP session id so
+    /// the next prompt starts a fresh ACP conversation seeded only from the
+    /// surviving messages.
+    pub(super) fn after_rewind_external(&self, session_id: &str) {
+        let Some(db) = &self.driver.db else {
+            return;
+        };
+        let is_acp = db
+            .session_harness(session_id)
+            .ok()
+            .flatten()
+            .and_then(|b| b.harness_id)
+            .is_some();
+        if !is_acp {
+            return;
+        }
+        let _ = db.set_session_external_id(session_id, None);
+        if db
+            .messages_for(session_id)
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+        {
+            self.mark_pending_handoff(session_id);
+        } else {
+            self.clear_pending_handoff(session_id);
+        }
     }
 
     /// Handle `set_config_option` when either the current session or the target
@@ -418,6 +562,14 @@ impl SessionManager {
                     return Ok(None);
                 }
 
+                // Restricted tenants (Chat, Mail, Task Assistant, Scratchpad)
+                // cannot enforce their tool/file policies through an external
+                // ACP process.
+                if target_harness.is_some() {
+                    self.assert_unrestricted_for_external_harness(session_id)
+                        .await?;
+                }
+
                 let stored_caps: Value =
                     serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
                 let mut current_level = self
@@ -445,6 +597,9 @@ impl SessionManager {
                     }
                 }
 
+                let mut caps = native_capabilities(&target_model, current_level.as_deref());
+                let mut mark_handoff = false;
+
                 if current_harness == target_harness {
                     // Same external ACP harness — forward live if running.
                     if current_live_acp.is_some() {
@@ -452,11 +607,14 @@ impl SessionManager {
                             .set_config_option(session_id, "model", &target_model.id)
                             .await?;
                         if let Some(level) = &current_level {
-                            let _ = self
-                                .acp_manager
+                            self.acp_manager
                                 .set_config_option(session_id, "thought_level", level)
-                                .await;
+                                .await?;
                         }
+                        caps = with_image_capability(
+                            caps,
+                            self.acp_manager.supports_images(session_id),
+                        );
                     }
                 } else {
                     // Cross-harness switch! Tear down the old live backend cleanly
@@ -482,15 +640,18 @@ impl SessionManager {
                         .map(|m| !m.is_empty())
                         .unwrap_or(false);
                     if has_prior_messages {
-                        self.pending_handoffs
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .insert(session_id.to_string());
+                        mark_handoff = true;
+                        set_pending_handoff_flag(&mut caps, true);
                     }
                 }
 
-                let caps = native_capabilities(&target_model, current_level.as_deref());
                 let _ = db.update_session_capabilities(session_id, &caps.to_string());
+                if mark_handoff {
+                    self.pending_handoffs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(session_id.to_string());
+                }
                 self.with_session_entry(session_id, |state| {
                     state.config_state = Some(NativeConfigState {
                         model: target_model.clone(),
@@ -547,7 +708,18 @@ impl SessionManager {
                         id: session_id.to_string(),
                     })?;
 
-                let caps = native_capabilities(&model, Some(value));
+                let mut caps = native_capabilities(&model, Some(value));
+                if current_live_acp.is_some() {
+                    caps =
+                        with_image_capability(caps, self.acp_manager.supports_images(session_id));
+                }
+                if stored_caps
+                    .get("pendingHandoff")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    set_pending_handoff_flag(&mut caps, true);
+                }
                 let _ = db.update_session_capabilities(session_id, &caps.to_string());
                 self.with_session_entry(session_id, |state| {
                     state.config_state = Some(NativeConfigState {
@@ -590,19 +762,30 @@ impl SessionManager {
     }
 
     pub(super) async fn try_close_external(&self, session_id: &str) -> bool {
-        let closed = self.acp_manager.close(session_id).await;
-        if closed {
-            self.pending_handoffs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(session_id);
+        let closed_live = self.acp_manager.close(session_id).await;
+        let is_live_native = self
+            .with_session(session_id, |s| s.live.is_some())
+            .unwrap_or(false);
+        // Also handle a parked post-switch session (neither Worker nor ACP is
+        // currently running, waiting for the next prompt).
+        let is_parked_switch = !closed_live
+            && !is_live_native
+            && self
+                .with_session(session_id, |s| s.config_state.is_some())
+                .unwrap_or(false);
+
+        if closed_live || is_parked_switch {
+            self.with_session_mut(session_id, |s| {
+                s.config_state = None;
+            });
             if let Some(sink) = self.sink.get() {
                 sink.emit(
                     "session-closed",
                     json!({ "sessionId": session_id, "reason": "user" }),
                 );
             }
+            return true;
         }
-        closed
+        false
     }
 }

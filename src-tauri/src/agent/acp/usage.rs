@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::process::Command;
 
+use crate::agent::childproc::command as childproc_command;
 use crate::config::ExternalHarnessConfig;
 
 const USAGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -123,7 +123,7 @@ pub fn parse_usage_json(harness_id: &str, raw: &str) -> Result<ExternalHarnessUs
 pub async fn fetch_acp_usage(
     harness: &ExternalHarnessConfig,
 ) -> Result<ExternalHarnessUsageDto, String> {
-    let mut cmd = Command::new(&harness.command);
+    let mut cmd = childproc_command(&harness.command);
     cmd.args(["usage", "--json"])
         .envs(&harness.env)
         .stdin(Stdio::null())

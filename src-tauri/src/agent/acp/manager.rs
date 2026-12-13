@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 
 use serde_json::json;
 
@@ -49,6 +52,8 @@ struct LiveAcpSession {
     external_session_id: String,
     cwd: PathBuf,
     supports_images: bool,
+    model_option_id: String,
+    thought_option_id: String,
     client: Arc<AcpClient>,
     accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
     expected_close: Arc<StdMutex<bool>>,
@@ -235,47 +240,92 @@ impl AcpSessionManager {
                 .map_err(acp_err_to_session)?,
         );
 
-        let init = client.initialize().await.map_err(acp_err_to_session)?;
-        let supports_images = init.agent_capabilities.prompt_capabilities.image;
+        let startup = async {
+            let init = client.initialize().await.map_err(acp_err_to_session)?;
+            let supports_images = init.agent_capabilities.prompt_capabilities.image;
 
-        let (external_session_id, mut config_options) = if let (Some(ext_id), true) =
-            (resume_external_id, init.agent_capabilities.load_session)
-        {
-            match client.session_load(ext_id, cwd).await {
-                Ok(loaded) => (ext_id.to_string(), loaded.config_options),
-                Err(_) => {
-                    let created = client.session_new(cwd).await.map_err(acp_err_to_session)?;
-                    (created.session_id, created.config_options)
-                }
-            }
-        } else {
-            let created = client.session_new(cwd).await.map_err(acp_err_to_session)?;
-            (created.session_id, created.config_options)
-        };
-
-        // Select the requested model on the external ACP session.
-        if !initial_model_id.is_empty() {
-            if let Ok(updated) = client
-                .session_set_config_option(&external_session_id, "model", initial_model_id)
-                .await
+            let (external_session_id, mut config_options) = if let (Some(ext_id), true) =
+                (resume_external_id, init.agent_capabilities.load_session)
             {
+                match client.session_load(ext_id, cwd).await {
+                    Ok(loaded) => (ext_id.to_string(), loaded.config_options),
+                    Err(_) => {
+                        let created = client.session_new(cwd).await.map_err(acp_err_to_session)?;
+                        (created.session_id, created.config_options)
+                    }
+                }
+            } else {
+                let created = client.session_new(cwd).await.map_err(acp_err_to_session)?;
+                (created.session_id, created.config_options)
+            };
+
+            let model_option_id = config_options
+                .iter()
+                .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+                .map(|o| o.id.clone())
+                .unwrap_or_else(|| "model".to_string());
+            let thought_option_id = config_options
+                .iter()
+                .find(|o| o.id == "thought_level" || o.category.as_deref() == Some("thought_level"))
+                .map(|o| o.id.clone())
+                .unwrap_or_else(|| "thought_level".to_string());
+
+            if !initial_model_id.is_empty() {
+                let updated = client
+                    .session_set_config_option(
+                        &external_session_id,
+                        &model_option_id,
+                        initial_model_id,
+                    )
+                    .await
+                    .map_err(acp_err_to_session)?;
                 if !updated.config_options.is_empty() {
                     config_options = updated.config_options;
                 }
             }
-        }
-        if let Some(level) = initial_thought_level {
-            if !level.is_empty() {
-                if let Ok(updated) = client
-                    .session_set_config_option(&external_session_id, "thought_level", level)
-                    .await
-                {
+            if let Some(level) = initial_thought_level {
+                if !level.is_empty() {
+                    let updated = client
+                        .session_set_config_option(&external_session_id, &thought_option_id, level)
+                        .await
+                        .map_err(acp_err_to_session)?;
                     if !updated.config_options.is_empty() {
                         config_options = updated.config_options;
                     }
                 }
             }
-        }
+
+            Ok::<_, SessionError>((
+                external_session_id,
+                config_options,
+                supports_images,
+                model_option_id,
+                thought_option_id,
+            ))
+        };
+
+        let (
+            external_session_id,
+            config_options,
+            supports_images,
+            model_option_id,
+            thought_option_id,
+        ) = match tokio::time::timeout(STARTUP_TIMEOUT, startup).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(err)) => {
+                *expected_close.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                client.close_and_kill(None).await;
+                return Err(err);
+            }
+            Err(_) => {
+                *expected_close.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                client.close_and_kill(None).await;
+                return Err(SessionError::Io(format!(
+                    "timed out starting ACP harness '{}'",
+                    spec.harness_id
+                )));
+            }
+        };
 
         self.sessions
             .lock()
@@ -287,6 +337,8 @@ impl AcpSessionManager {
                     external_session_id: external_session_id.clone(),
                     cwd: cwd.to_path_buf(),
                     supports_images,
+                    model_option_id,
+                    thought_option_id,
                     client,
                     accumulator,
                     expected_close,
@@ -363,17 +415,26 @@ impl AcpSessionManager {
         config_id: &str,
         value: &str,
     ) -> Result<Vec<AcpConfigOption>, SessionError> {
-        let (client, ext_id) = {
+        let (client, ext_id, actual_config_id) = {
             let guard = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let live = guard
                 .get(session_id)
                 .ok_or_else(|| SessionError::UnknownSession {
                     id: session_id.to_string(),
                 })?;
-            (Arc::clone(&live.client), live.external_session_id.clone())
+            let mapped_id = match config_id {
+                "model" => live.model_option_id.clone(),
+                "thought_level" => live.thought_option_id.clone(),
+                other => other.to_string(),
+            };
+            (
+                Arc::clone(&live.client),
+                live.external_session_id.clone(),
+                mapped_id,
+            )
         };
         let res = client
-            .session_set_config_option(&ext_id, config_id, value)
+            .session_set_config_option(&ext_id, &actual_config_id, value)
             .await
             .map_err(acp_err_to_session)?;
         Ok(res.config_options)

@@ -24,6 +24,66 @@ const ANTIGRAVITY_PRESET: ExternalHarnessConfig = {
   models: [],
 };
 
+export function parseShellArgs(raw: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  let escape = false;
+  let hasToken = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (escape) {
+      cur += ch;
+      escape = false;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escape = true;
+      hasToken = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        out.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  if (hasToken) {
+    out.push(cur);
+  }
+  return out;
+}
+
+export function formatShellArgs(args: string[]): string {
+  return args
+    .map((arg) => {
+      if (arg.length === 0) return '""';
+      if (!/[\s"'\\]/.test(arg)) return arg;
+      return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    })
+    .join(" ");
+}
+
 function makeCustomHarness(existing: ExternalHarnessConfig[]): ExternalHarnessConfig {
   const taken = new Set(existing.map((h) => h.id));
   let idx = 1;
@@ -174,14 +234,11 @@ export default function ExternalHarnessesPanel({
                   <Field label="Arguments">
                     <TextField
                       ariaLabel={`Harness ${idx + 1} args`}
-                      value={harness.args.join(" ")}
+                      value={formatShellArgs(harness.args)}
                       placeholder="acp"
                       onCommit={(raw) =>
                         updateAt(idx, {
-                          args: raw
-                            .split(/\s+/)
-                            .map((s) => s.trim())
-                            .filter(Boolean),
+                          args: parseShellArgs(raw),
                         })
                       }
                     />
