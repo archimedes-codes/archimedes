@@ -876,4 +876,6 @@ stays filterless on purpose** — it is now the only trigger that can fire for a
 branch, and for the 30 non-`feature/*` branches out of the last 100 merged PRs. Second,
 **no local gate can catch a trigger regression**: nothing in the repo reads `on:`, so the
 proof is a run observed in Actions, and `docs/agents/ci-trigger-deduplication.md`'s
-`## Observed outcome` section is where that record goes.
+`## Observed outcome` section is where that record goes. That clause is about *trigger keys*
+specifically, not about workflow files as a class — the files are read (see the scope in
+`docs/agents/ci-trigger-deduplication.md` §*Observed outcome*), just never their `on:`.

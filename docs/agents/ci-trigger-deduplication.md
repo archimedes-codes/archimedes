@@ -237,12 +237,13 @@ for a measurement:
 > **PLACEHOLDER — NOT YET OBSERVED. Do not read this section as evidence.**
 >
 > No automated gate can prove this change, so the acceptance evidence is a run observed
-> in Actions, not a green local suite. Nothing in the repo reads `on:`: the complete set
-> of workflow-file readers is `ci.yml`'s own name-assertion step (anchored on the job-name
-> template at four spaces of indentation), `scripts/check-release-signatures.test.sh`'s
-> assertion that the string `check-release-signatures.test.sh` appears exactly once in
-> `ci.yml`, and two `release.yml` pins inside `scripts/compose-updater-manifest.test.sh`
-> — and none of them can go red on a trigger edit.
+> in Actions, not a green local suite. Nothing in the repo reads `on:` — no assertion on any
+> trigger key exists in `scripts/`, so no local gate can go red on a trigger edit. The
+> workflow files that ARE read are `ci.yml` (twice: the name-assertion step's anchored grep
+> on the job-name template, and `scripts/check-release-signatures.test.sh`'s exactly-once
+> assertion on its own filename) and `release.yml` (read by eight scripts; the two asserted
+> call-site pins live in `scripts/compose-updater-manifest.test.sh`). None of them can go
+> red on a trigger edit.
 >
 > Three observations are required, in this order:
 >

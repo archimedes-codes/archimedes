@@ -1804,8 +1804,9 @@ happen. It points at `docs/features/macos-cfg-known-gaps.md` §*7.2* for the mea
 **Every clause of that bullet is still true, and none of it is edited here.** `docs/decisions/` is
 append-only under **ADR 0093**'s Consequences clause — *"`docs/decisions/` is **append-only — never
 edit a merged decision's body**"* — and ADR 0140's counter-pressure (the archive is condensed in
-place, slug-preserved) overrides that only for files the fold actually touches, and no file in
-`docs/decisions/` has been folded yet. So this is an amendment, not a correction: the bullet is left
+place, slug-preserved) overrides that only for files the fold actually touches; the fold is settled
+and under way (AGENTS.md's `## ADR archive` section), but 0141 has not been folded, so the append-only
+convention governs this file and this is an amendment, not a correction. The bullet is left
 byte-for-byte as written, and the amendment below it says what has since happened.
 
 **What has changed is the second half of the sentence, not the first.** The duplicate is now closed,

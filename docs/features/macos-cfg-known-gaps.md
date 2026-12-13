@@ -416,13 +416,13 @@ occupancy and 22.9 % of duplicate pairs emitting contradictory verdicts on the o
 `main`.
 
 **The run ids that would make this "observed, not asserted" are NOT recorded yet.** No automated gate
-reads `on:` in this repo, so the proof has to be a run observed in Actions: a `feature/*` probe push
-with no PR open (expect **0** runs), then a PR push (expect **1** `pull_request` run where there used
-to be 2), then the post-merge `main` run (expect **1** `push` run). The third needs a human with
-merge rights on ruleset `23875921`, and nothing authorises an agent to merge `main`, so it is left
-open. The placeholder and the exact instruments live in
-`docs/agents/ci-trigger-deduplication.md` §*Observed outcome*, and the measurements, the four shapes
-that do not work, and the cache-writer argument are in that same file.
+reads `on:` in this repo — no assertion on any trigger key exists in `scripts/` — so the proof has to
+be a run observed in Actions: a `feature/*` probe push with no PR open (expect **0** runs), then a PR
+push (expect **1** `pull_request` run where there used to be 2), then the post-merge `main` run
+(expect **1** `push` run). The third needs a human with merge rights on ruleset `23875921`, and
+nothing authorises an agent to merge `main`, so it is left open. The placeholder and the exact
+instruments live in `docs/agents/ci-trigger-deduplication.md` §*Observed outcome*, and the
+measurements, the four shapes that do not work, and the cache-writer argument are in that same file.
 
 ### 7.3 The name assertion, and the three ways the plan's draft of it failed
 
