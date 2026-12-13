@@ -189,7 +189,7 @@ of a `generate_handler!` entry that matters — that someone invokes it — hold
 **Root cause, named:** AGENTS.md's own **Build & Testing** table omits the `scripts` job — its five rows
 (`pnpm test`, `pnpm build`, `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check`) are the exact
 five the wave gate used. **Recommended one-line addition to that table's "What" column** (do it in a touch;
-this doc does not edit AGENTS.md): a row for `bash scripts/check-commands.sh` (or the whole ten-check
+this doc does not edit AGENTS.md): a row for `bash scripts/check-commands.sh` (or the whole
 `scripts` job) with "repo root". The condition "a wave is not green without it" was re-learned at the cost of
 five red waves; the table should not make the next reader re-learn it.
 

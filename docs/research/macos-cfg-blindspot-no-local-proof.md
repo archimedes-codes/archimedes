@@ -569,4 +569,6 @@ of one must run it first); the identity of a `cancelled` step (`gh api …/actio
 **Where the record now lives:** `docs/agents/ci-trigger-deduplication.md` carries the decision, the
 four rejected shapes and the observed-outcome placeholder. The full measurement is
 `docs/research/ci-duplicate-runs-the-merge-gate-hazard-is-untested-not-present.md`, written on branch
-`feature/ci-duplicate-runs-research` and **not merged to `main`** at the time of writing.
+`feature/ci-duplicate-runs-research` and **not merged to `main`** at the time of writing — and it is not in
+this checkout either, so its absence is not evidence against any figure above;
+`docs/agents/ci-trigger-deduplication.md` is the durable copy.
