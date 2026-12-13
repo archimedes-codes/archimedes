@@ -2,49 +2,62 @@ name: CI
 
 on:
   push:
-    # `feature/*`, not a named branch: the merge bar is a per-branch promise,
-    # and a pinned branch name silently stops making it (the entry this
-    # replaced named one finished feature branch and matched nothing after).
-    branches: [main, feature/*]
+    # `main` ALONE, and the glob this replaced is a deliberate narrowing, not a
+    # regression. A push to a `feature/*` branch that also has an open PR matches
+    # `on.pull_request` below as well, so `feature/*` in this list meant every
+    # such push started TWO full runs of this workflow. Dropping it leaves
+    # `pull_request` as the only trigger that can fire for a feature branch, so
+    # the duplicate is gone by construction rather than cancelled after the fact.
+    #
+    # The old comment's lesson still holds and is NOT contradicted here: a PINNED
+    # FEATURE branch name silently stops matching once that branch finishes, which
+    # is exactly how this entry came to be a glob. `main` is not that case — it is
+    # the default branch, it cannot go stale, and the ruleset's own
+    # `ref_name.include` names it as `~DEFAULT_BRANCH` rather than as a literal.
+    # `docs/agents/ci-trigger-deduplication.md` carries the measurements, the
+    # four shapes that do NOT work, and the discrimination between the two kinds
+    # of branch filter.
+    branches: [main]
   pull_request:
 
-# A push to a `feature/*` branch that also has an open PR matches BOTH triggers
-# above, so today that one push starts TWO full runs of this workflow (two jobs,
-# four check runs across the matrix) and whoever merges the first discards the
-# second's verdict. Measured cost, not theory: of 42 merged PRs that matched run
-# data on their head SHA, 9 merged with a RED run on that SHA and 5 merged before
-# their own CI had finished — PR #263 merged 25.7 minutes before its only run
-# concluded. (Rate caveat, carried honestly: only 42 of 99 merged PRs matched run
-# data, so those headline cases are verified by run id individually and the RATE
-# is inference.)
+# WHAT THIS BLOCK WAS BUILT FOR, AND WHAT IT MEASURED — the duplicate it was
+# blamed with is now closed above, by the trigger filter, not by anything in here.
 #
-# TWO THINGS IN HERE ARE LOAD-BEARING, and the second is the one a future
-# "simplification" silently breaks:
+# Card (#112) added this block on the theory that the group key would collapse
+# the duplicate `push` + `pull_request` runs. It did not, and the mechanism is
+# still worth knowing because it is why no concurrency key could ever have done
+# it: `github.ref` is `refs/heads/<branch>` for `push` and `refs/pull/278/merge`
+# for `pull_request`, so BOTH halves of the group key differ, the two runs land in
+# two concurrency groups that cannot see each other, and a group can only cancel
+# or queue runs inside itself. One push at `4e1e0255` produced runs 48948043839
+# (`push`) and 48948048442 (`pull_request`), both success. That measurement is
+# `docs/features/macos-cfg-known-gaps.md` §7.2, and it is honest history rather
+# than a live defect: the criterion it failed is now met by `branches: [main]`.
 #
-#   1. `github.event_name` in the GROUP KEY. A group is one slot, and a group
-#      holds one run: with a bare `ci-${{ github.ref }}`, the `push` run and the
-#      `pull_request` run for the same branch land in the SAME slot, and the
-#      arriving run cancels the one already queued — leaving the branch with NO
-#      run at all, which is the exact failure this block exists to prevent.
-#      Splitting the key by event name gives each trigger its own slot, so the
-#      two no longer compete.
+# TWO THINGS IN HERE ARE LOAD-BEARING. One of them is inverted by its own note,
+# and the inversion is kept visible rather than tidied away:
+#
+#   1. `github.event_name` in the GROUP KEY — the claim as shipped was that
+#      splitting the key stops the `push` run and the `pull_request` run for one
+#      branch cancelling each other, leaving it with NO run at all.
+#      ⚠ INVERTED: the two triggers never competed, because their `github.ref`
+#      values differ anyway, so splitting the key stopped nothing. The key is
+#      still split — it costs nothing and it keeps a `push` leg out of any group a
+#      `pull_request` leg can cancel into — but no design should lean on that.
 #   2. `cancel-in-progress` true ONLY for `pull_request`. A superseded commit's
 #      PR run is then cancelled (the win — it stops burning minutes to produce a
-#      verdict nobody reads), while a `push` run to `main` or `feature/*` always
-#      completes (the safety — a cancelled push run leaves no verdict at all).
+#      verdict nobody reads), while a `push` run to `main` always completes (the
+#      safety — a cancelled push run leaves no verdict at all).
 #
-# ⚠ WHAT THIS BLOCK DID **NOT** DO — `docs/features/macos-cfg-known-gaps.md` §7.2,
-#   written by the same card that added the block, measures it: it does NOT collapse
-#   the duplicate run above. `github.ref` is `refs/heads/<branch>` for `push` and
-#   `refs/pull/278/merge` for `pull_request`, so BOTH halves of the group key differ
-#   and the two runs land in two different concurrency groups, which cannot see each
-#   other — one push at `4e1e0255` produced runs 48948043839 (`push`) and
-#   48948048442 (`pull_request`), both success. Item 1 above is also inverted: the
-#   two triggers never competed, so splitting the key stopped nothing.
-#   The block earns its place for the `cancel-in-progress` half only; collapsing the
-#   duplicate needs `on.push.branches` (or scoping `on.pull_request`), which card
-#   #113 owns — do not delete this block on the strength of the duplicate above, and
-#   do not read §7.2 as a reason to keep it either.
+# Item 2 is what survives of this block, and it is what the block is FOR: it
+# cancels a superseded commit's PR run on the one branch pattern that produces
+# several commits in a row before anyone merges. `main`'s `push` leg is now the
+# only non-`pull_request` run this workflow starts, it is the post-merge net on
+# the branch the ruleset protects, and it is the redundant cache writer the
+# narrowed trigger gave up. What card (#113) was handed — collapse the duplicate —
+# is closed by `branches: [main]` above, so this block is kept for its
+# `cancel-in-progress` half only. Do NOT delete it on the strength of the duplicate
+# being gone: that half is a live win and has nothing to do with the duplicate.
 #
 # ⚠ DO NOT copy release.yml's `cancel-in-progress: false` justification across
 # here. That one is about a half-populated release draft no later run recognises

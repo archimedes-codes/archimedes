@@ -572,8 +572,13 @@ Two rules apply to every entry here:
   **Cite the run IDs and job IDs above, not the head SHAs** — rule #1 of this file. `3406827e` and
   `7964a399` are already reachable from **0 refs** (`git for-each-ref --contains` → `0`); `a970f17d`
   and `6a5e50b8` survive only on their still-open PR branches, which squash-merge will remove.
-  **Durability: the four junit artifacts were retrievable on 2026-12-02 (`expired=false`), but they
-  will not stay that way** — `.github/workflows/ci.yml:362` uploads them with `retention-days: 7`.
+  **Durability: the four junit artifacts were retrievable on 2026-12-02 (`expired=false`), but
+  they will not stay that way** — CI's `Upload the vitest junit report` step in `ci.yml`'s `Lint,
+  test, and build` matrix job uploads them with `retention-days: 7` (the step sits under the
+  `name: vitest-results-${{ matrix.os }}` artifact key). The step name is the anchor and no number
+  is quoted — the anchor this entry carried (`ci.yml:362`) had already moved 46 lines before card
+  (#113), which moved it 13 more, and nothing downstream can count the intermediate moves (ADR
+  0125 §2).
   The durable payload is therefore the **test name plus the run IDs**, not the artifact; the quoted
   assertion above is the part that survives the object.
   **Do NOT cite `46651245879` as an observation of this flake** (it is cited in the originating

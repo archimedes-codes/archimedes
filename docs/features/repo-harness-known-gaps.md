@@ -226,7 +226,11 @@ is a defect in the predicate:
   harness.** `grep -c '\bprev\b' scripts/check-file-size.sh` → **0**: the guard never looks at order
   at all, every `sort` in it ranks freshly-measured data and `read_baseline` treats the ledger as a
   set, so an out-of-order ledger is green to the guard and red only in 18c — which CI's `scripts`
-  job runs (`.github/workflows/ci.yml:405`) and `make check` does not (`Makefile:424-429` is
+  job runs, as its **`Test the file-size ratchet check`** step (`run: bash
+  scripts/check-file-size.test.sh`, in the `Shell scripts` job of `.github/workflows/ci.yml`; the step
+  name is the anchor and no line number is quoted, because the number moves whenever anything above it
+  changes — ADR 0125 §2 ranks file + symbol + test name first and does not rank `file:LINE` at all)
+  and `make check` does not (`Makefile:424-429` is
   `cargo fmt --check`, `clippy`, `cargo test`, `pnpm build`, `pnpm test`). The test ledger gets no
   sortedness assertion at all, which is gap #2 and is the part worth acting on.
 - **18c could be pointed at the TEST ledger too.** That is a RECOMMENDATION, not a defect: nothing is

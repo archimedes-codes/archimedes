@@ -833,3 +833,49 @@ three-row measurement matrix — which cells are ok and which two go exit 101 wi
 `docs/features/repo-harness-known-gaps.md`, **not** here: this file stops at the
 rule. The record also holds the accepted-defect list, so read it before citing
 this paragraph as the source of a cell.
+
+## A pinned FEATURE branch name in `on.push.branches` goes stale; the default branch does not
+
+`ci.yml`'s `on.push.branches` now reads **`[main]`**, and it used to read
+`[main, feature/*]` under a comment that said *"not a named branch: the merge bar is a
+per-branch promise, and a pinned branch name silently stops making it."* That comment is
+the trap, because a reader who now finds a named branch directly below a paragraph
+explaining the danger of naming one will conclude the file contradicts itself. It does
+not, and the discrimination is the whole lesson:
+
+- **A pinned FEATURE branch name silently stops matching once that branch finishes.**
+  Squash-merge the PR, delete the branch, and the filter still reads as though it covers
+  the branch pattern — it now covers nothing. This is not hypothetical: it is how the
+  entry came to be a glob in the first place.
+- **`main` cannot go stale.** It is the default branch, it is not deleted when work
+  lands, and the repo's own ruleset already refuses to name it literally —
+  `conditions.ref_name.include` is `["~DEFAULT_BRANCH"]`, not `["main"]`. A filter that
+  names the default branch is stating a fact about the repository's shape, not a fact
+  about one branch's lifetime.
+
+So the rule is **"name the default branch, never a feature branch"** — not "never name a
+branch". Narrowing `[main, feature/*]` to `[main]` is a *narrowing of the pattern*, which
+carries none of the rot the old comment was warning about; replacing `feature/*` with a
+literal `feature/xyz` would carry all of it.
+
+**The comment that appeared to contradict this was rewritten by the same change, and now
+states this discrimination in place** — it is the comment sitting directly above
+`branches: [main]` in `ci.yml`'s `on:` block (it opened that block before the change; the
+line numbers moved, so cite it by name, not by number). Read it before quoting the old
+one, and read `docs/agents/ci-trigger-deduplication.md` for the measurements the
+narrowing rests on: 96 duplicates in the last 300 `ci.yml` runs (32.0 % of runs, **95.0 %
+of that window's 101 `feature/*` pushes**), 4,197 runner-minutes on the duplicate legs
+= 413 min/day, and the **four shapes that do not work** — a job-level `if:` (a skipped
+job reports `success`, so the required context becomes a zero-work green), a unified
+concurrency key (nothing suppresses a run, `cancelled` blocks the merge), a `paths:`
+filter (a filter-skipped workflow leaves required checks **Pending** and blocks merges),
+and `merge_group:` (a third event class, and this repo has no merge queue).
+
+Two consequences worth knowing before you touch the trigger again. First, **`pull_request:`
+stays filterless on purpose** — it is now the only trigger that can fire for a feature
+branch, and for the 30 non-`feature/*` branches out of the last 100 merged PRs. Second,
+**no local gate can catch a trigger regression**: nothing in the repo reads `on:`, so the
+proof is a run observed in Actions, and `docs/agents/ci-trigger-deduplication.md`'s
+`## Observed outcome` section is where that record goes. That clause is about *trigger keys*
+specifically, not about workflow files as a class — the files are read (see the scope in
+`docs/agents/ci-trigger-deduplication.md` §*Observed outcome*), just never their `on:`.

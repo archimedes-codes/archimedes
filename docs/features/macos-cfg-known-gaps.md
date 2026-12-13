@@ -295,7 +295,8 @@ Card #112 removed the *decision* from behind the cfg. It did not, and cannot, re
 
 Applied to ruleset `23875921` on `archimedes-codes/archimedes` at `2026-12-12T09:31:47+02:00`, after
 the `ci.yml` work was observed green on `feature/macos-cfg-blindspot` (PR #278). This section carries
-the name, the parameters, the double-trigger fix, the two observed proofs, and the rollback.
+the name, the parameters, the narrowing of `on.push.branches` that closed the double trigger card
+(#112)'s `concurrency:` block could not, the two observed proofs, and the rollback.
 
 ### 7.1 What is now required, and to whom it binds
 
@@ -340,8 +341,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 ```
 
-`on.push.branches` is untouched: the glob-not-a-branch-name lesson at `ci.yml:5-7` still holds, and a
-pinned name silently stops matching once that branch finishes.
+`on.push.branches` was untouched **when this block shipped**: the glob-not-a-branch-name
+lesson recorded in the comment above `ci.yml`'s `branches:` key still held, and a pinned
+name silently stops matching once that branch finishes. *(Qualified 2026-12-13 by card
+(#113), which narrowed the list to `[main]` — the clause's first half is now false, and the
+comment it cited has been rewritten to carry the discrimination between a pinned FEATURE
+branch and the default branch. Cited by name rather than by line number, per ADR 0125 §2,
+because the line numbers move; see `docs/agents/ci-trigger-deduplication.md` and the note at
+the end of §7.2.)*
 
 **The plan's stated purpose for this block was not achieved, and the acceptance criterion that
 demanded it is not met.** The plan asked for "exactly ONE workflow run per push while a PR is open"
@@ -374,9 +381,48 @@ What would actually collapse them is a filter that stops the two triggers firing
 That is a decision for the owner, not a fix invented here: it changes which runs exist, and the plan
 explicitly forbade touching `on.push.branches`.
 
+*(Overtaken 2026-12-13: the owner decided, and it was the `on.push` half of this prediction that was
+taken — `branches: [main]`. The prediction was right about the mechanism and about who had to decide;
+only its "not yet" has expired.)*
+
 **Recorded, not fixed.** The two-run behaviour is unchanged from before this task — it was the status
 quo the block was written against — so nothing regressed. But the acceptance criterion is recorded as
 NOT MET rather than reinterpreted as met.
+
+*(Contradicted 2026-12-13 by the note appended directly below, which is why it is qualified rather
+than left standing: the two-run behaviour is no longer the status quo. The sentence above stays as
+written — this section is the honest record of what card (#112) shipped, and §7.2's own title is part
+of that record.)*
+
+**2026-12-13 — the criterion above is MET, by a mechanism this block never had, and the observation
+that proves it is still pending.** Card (#113) narrowed `on.push.branches` from `[main, feature/*]` to
+**`[main]`**, so a push to a `feature/*` branch no longer matches `on.push` at all and the only
+trigger left that can fire for it is `pull_request`. The duplicate is therefore gone **by
+construction** rather than cancelled after the fact — which is the shape 18 upstream repos converged
+on, and the closest analogue (tauri-apps/tauri) has `branches: [dev]` on all 24 of its workflow files
+and no unfiltered `push` anywhere. The `main` half is kept: it is the post-merge net on the branch the
+ruleset protects, and a squash-merge creates a commit on `main` that no `pull_request` event ever
+reports on. `pull_request:` stays **filterless** — it now carries every feature branch *and* the 30
+non-`feature/*` branches out of the last 100 merged PRs.
+
+Two things are deliberately **not** claimed here. The `concurrency:` block is unchanged, keys and all:
+its `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` arm still cancels a superseded
+commit's PR run, which is a real win and has nothing to do with the duplicate — deleting it on the
+strength of the duplicate being gone would silently drop that. And the measured cost of the duplicate
+was **never** the merge latency this section's card assumed: `0` of 25 duplicated merged PRs merged
+while the later leg was in flight, because both legs report on the **same** commit under the **same**
+check-run name, so GitHub evaluates one required context. The real cost was 413 runner-min/day of
+occupancy and 22.9 % of duplicate pairs emitting contradictory verdicts on the one context that gates
+`main`.
+
+**The run ids that would make this "observed, not asserted" are NOT recorded yet.** No automated gate
+reads `on:` in this repo — no assertion on any trigger key exists in `scripts/` — so the proof has to
+be a run observed in Actions: a `feature/*` probe push with no PR open (expect **0** runs), then a PR
+push (expect **1** `pull_request` run where there used to be 2), then the post-merge `main` run
+(expect **1** `push` run). The third needs a human with merge rights on ruleset `23875921`, and
+nothing authorises an agent to merge `main`, so it is left open. The placeholder and the exact
+instruments live in `docs/agents/ci-trigger-deduplication.md` §*Observed outcome*, and the
+measurements, the four shapes that do not work, and the cache-writer argument are in that same file.
 
 ### 7.3 The name assertion, and the three ways the plan's draft of it failed
 

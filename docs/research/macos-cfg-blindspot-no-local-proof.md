@@ -505,3 +505,73 @@ started run reports green, and `gh` fails silently in this sandbox); the CI darw
 **Plan the work from this report, starting with item 1.** Items 2 and 3 are line-scale and could
 ride the same branch; item 1 is a behaviour change with a test, so it wants the `specify` →
 `implement` path from the card.
+
+---
+
+**Re-measured 2026-12-13 (card #113): item 2 landed — the `on.push` half of it — and the COST it
+claimed was refuted, though its mechanism was confirmed at scale.**
+
+Three sentences above go stale, and all three are **left as written on purpose**: this is a dated
+research record, each figure was true when it was measured, and the convention this file's siblings
+use is a dated re-measurement appended at the end rather than an in-place rewrite (precedent:
+`docs/research/board-notes-success-ink-the-three-notes-lose-amber.md`'s 2026-12-12 block, which says
+outright that the sentence above is left as written for exactly this reason). One artifact to
+name: the append's lone diff deletion is that same "no newline at end of file" artifact — the
+base file ended `.` with no trailing newline, so appending re-emits its last line, and the base
+is a **byte-identical 34,791-byte prefix** of this file. The three sites, in the order they
+appear:
+
+1. **§4's mechanism paragraph and its "dominant failure mode" claim.** The mechanism is **confirmed,
+   and confirmed at scale**: `on: push: branches: [main, feature/*]` plus a filterless
+   `on: pull_request` did fire two full runs per push, and measured over the last 300 `ci.yml` runs
+   that was **96 duplicates — 32.0 % of all runs and 95.0 % of that window's 101 `feature/*`
+   pushes**, costing **4,197 runner-minutes on the duplicate legs = 413 min/day**. What did *not*
+   survive is the attribution built on top of it: **"That, not the macOS cfg, is the dominant failure
+   mode — 9 red merges in 42"** is a **rate over 42 of 99 merged PRs**, and this report's own
+   rate-caveat block already called that rate INFERENCE while verifying the three headline cases
+   individually by run id. Measured over a wider window, those merges were **human latency, not the
+   duplicate**: **0 of 25** duplicated merged PRs merged while the later leg was still in flight, the
+   two legs' required-check conclusions land a **median 3.3 min** apart, and human merge lag is a
+   **median 10.2 min** with a **max of 848 min**. PR #263's 25.7-minute head start is real and is a
+   latency case, not a duplicate case.
+2. **The gate-shapes table row "Fix the double-trigger … ~2 YAML lines / the mechanism behind 9/42
+   red merges".** The **cost** column was right — the shipped change is one word inside one list. The
+   **catches** column was the refuted figure, for the reason in (1). And the row's parenthetical
+   alternative, *"or add `concurrency` to cancel the loser"*, is now measured rather than speculated:
+   **no concurrency shape can do it.** `github.ref` differs per event (`refs/heads/<branch>` against
+   `refs/pull/278/merge`), so both halves of any group key differ; a key that *does* unify
+   (`ci-${{ github.head_ref || github.ref_name }}`) still only cancels, queues or pends — nothing
+   suppresses a run — which one leg is cancelled is **not deterministic**, and `cancelled` sits
+   outside the success set, so it **blocks the merge**. Strictly worse than two runs.
+3. **Recommendation item 2 ("Fix the double-trigger in `ci.yml` (~2 lines)").** Done, with the
+   narrowing this report's Option A describes: `on.push.branches: [main]`, `pull_request:` left
+   filterless, no `paths:` filter on either trigger (a filter-skipped workflow leaves required checks
+   **Pending** and blocks merges), and the `concurrency:` block kept untouched for its
+   `cancel-in-progress` half. This report also predicted the other half of item 2 — the required check
+   on `Lint, test, and build (macos-latest)` — **and that part has since landed**: ruleset `23875921`
+   carries it as of `2026-12-12T09:31:47+02:00`, which is what §7.1 of
+   `docs/features/macos-cfg-known-gaps.md` records. The static per-OS job split it demanded was
+   **declined** (card #112), so the name-assertion step inside `ci.yml` is what stands in its place.
+
+**What this report did not have, and what changed the decision.** Both runs' check runs land on the
+**same commit** — the PR head SHA. Verified on head `4f4733a1` (PR #286): eight identically named
+check runs on one commit, four per run. Two same-named check runs on one commit are **one required
+context**, because GitHub's rule is name-only matching (*"Required status checks do not take
+workflow, matrix, or event trigger types into account"*). So there was never a second verdict to wait
+for and never a second gate to satisfy, which is why the merge-latency claim above is refuted rather
+than merely unproven. The genuinely dangerous number is elsewhere: the two legs **disagreed about the
+required context in 22 of 96 pairs (22.9 %)** — same commit, opposite verdicts — though all 22 predate
+the ruleset and **0 of 13 post-ruleset pairs** disagreed.
+
+**Still unmeasured after the change**, named rather than closed: the disagreeing-legs probe (a
+`feature/*` branch with a PR open, one leg engineered red and one green, merge attempted — it is no
+longer a prerequisite, because there is no second leg left to disagree with, and a future reintroduction
+of one must run it first); the identity of a `cancelled` step (`gh api …/actions/jobs/<id>` returns
+`"steps": []` for a cancelled job); and the post-merge `main` run's verdict.
+
+**Where the record now lives:** `docs/agents/ci-trigger-deduplication.md` carries the decision, the
+four rejected shapes and the observed-outcome placeholder. The full measurement is
+`docs/research/ci-duplicate-runs-the-merge-gate-hazard-is-untested-not-present.md`, written on branch
+`feature/ci-duplicate-runs-research` and **not merged to `main`** at the time of writing — and it is not in
+this checkout either, so its absence is not evidence against any figure above;
+`docs/agents/ci-trigger-deduplication.md` is the durable copy.
