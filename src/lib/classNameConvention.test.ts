@@ -301,19 +301,8 @@ const HAND_ROLLED_COMPOSITION = [
 ];
 
 /** The ternary "selection" sites, exempt for the measured reason in the header.
- *  A set, so a NEW ternary-shaped `className` must be added here on purpose.
- *
- *  KNOWN LIMIT OF THE KEY. `AskQuestionCard`'s four ternary sites are TWO
- *  expressions used twice each (the option row and the `Other` row are the same
- *  markup), so their keys collide: the set holds SIX entries for the EIGHT
- *  ternary sites the scanner finds. A set of keys therefore detects a NEW SHAPE
- *  or a NEW FILE, not a second copy of an existing shape in the same file — the
- *  right trade for a convention gate (the convention is "compose through
- *  `cn()`"; this list is about shapes), and stated rather than left for someone
- *  to discover. */
+ *  A set, so a NEW ternary-shaped `className` must be added here on purpose. */
 const STATIC_TERNARY_SECTIONS = [
-  "src/components/AskQuestionCard.tsx className= d.other ? \"text-interaction-ask-foreground\" : \"text-foregrou",
-  "src/components/AskQuestionCard.tsx className= selected ? \"text-interaction-ask-foreground\" : \"text-foregro",
   "src/components/ChangesGroupCard.tsx className= isVisible ? \"inline-flex min-w-0 shrink-0\" : \"pointer-events",
   "src/components/ChecklistPanel.tsx className= item.status === \"completed\" ? \"min-w-0 flex-1 text-ui-base l",
   "src/components/chat/MessageList.tsx className= isEmpty ? \"px-4 pb-4\" : \"px-4 pb-4 pt-3 flex flex-col gap-3\"",
@@ -440,10 +429,10 @@ describe("dynamic className strings go through cn() (finding 15)", () => {
     // SET equality again — a new ternary shape anywhere in `src/` has to be
     // added to `STATIC_TERNARY_SECTIONS` on purpose.
     expect(ternaries).toEqual([...STATIC_TERNARY_SECTIONS].sort());
-    // And the duplicate collapse above is stated in numbers, so it cannot be
-    // quietly widened: 8 sites, 6 distinct shapes, all in the list.
-    expect(found.length).toBe(8);
-    expect(ternaries.length).toBe(6);
+    // One site per distinct shape (AskQuestionCard's four duplicate ternaries
+    // were migrated to `cn()`).
+    expect(found.length).toBe(4);
+    expect(ternaries.length).toBe(4);
   });
 
   it("every allowlisted hand-rolled site carries a comment saying why (no silent exceptions)", () => {

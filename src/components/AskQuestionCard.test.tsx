@@ -34,12 +34,29 @@ const singleRequest = {
   },
 };
 
+const twoQuestionRequest = {
+  requestId: "r1",
+  method: "ask" as const,
+  source: "main",
+  params: {
+    questions: [
+      {
+        id: "q1",
+        question: "Which color?",
+        options: [{ label: "Red" }, { label: "Blue" }],
+      },
+      {
+        id: "q2",
+        question: "Which shape?",
+        options: [{ label: "Square" }, { label: "Circle" }],
+      },
+    ],
+  },
+};
+
 const originalScrollIntoView = Element.prototype.scrollIntoView;
 
 beforeEach(() => {
-  // Every store back to its own initial state. The hand-written version named
-  // three sessions to dismiss (`s1`, `child1` twice); `resetStores` covers those
-  // plus every key this file never thought to clear.
   resetStores();
   mockedRespond.mockReset();
   mockedRespond.mockResolvedValue(undefined);
@@ -60,21 +77,25 @@ afterEach(() => {
 });
 
 describe("AskQuestionCard", () => {
-  it("renders the question and its options", () => {
+  it("renders the question, preset options, inline Other input, and fixed note input up front", () => {
     useInteractive.getState().addRequest("s1", singleRequest);
-    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
     expect(screen.getByText("Which color?")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Red" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Blue" })).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Other (type your own)" }),
+      screen.getByPlaceholderText("Other (type your own)..."),
     ).toBeTruthy();
+    expect(
+      screen.getByPlaceholderText("Add more info (optional)..."),
+    ).toBeTruthy();
+    // Single-question ask renders no step pills.
+    expect(screen.queryByRole("button", { name: /^Question 1/ })).toBeNull();
+    // Both inputs are mounted before any click (zero layout shift on click).
+    expect(container.querySelectorAll("input")).toHaveLength(2);
   });
 
   it("cancels and clears a request it has no questions to draw, instead of stranding the session on an invisible gate", async () => {
-    // The card renders nothing for an empty list, but the request is still a
-    // GATE in the store (the sidebar `?`, a locked composer) and in the
-    // Worker (the turn blocked). Nothing else can answer it, so the card must.
     useInteractive.getState().addRequest("s1", {
       ...singleRequest,
       params: { questions: [] },
@@ -118,11 +139,10 @@ describe("AskQuestionCard", () => {
         results: [{ id: "q1", selectedOptions: ["Red"] }],
       }),
     );
-    // The card collapses: the request is removed from the store.
     expect(useInteractive.getState().requests["s1"]).toHaveLength(0);
   });
 
-  it("collects multiple selections for a multi question", async () => {
+  it("collects multiple selections for a multi question without mounting extra inputs", async () => {
     useInteractive.getState().addRequest("s1", {
       requestId: "r1",
       method: "ask",
@@ -138,9 +158,11 @@ describe("AskQuestionCard", () => {
         ],
       },
     });
-    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const inputsBefore = container.querySelectorAll("input").length;
     fireEvent.click(screen.getByRole("button", { name: "Red" }));
     fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(container.querySelectorAll("input")).toHaveLength(inputsBefore);
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     await waitFor(() =>
       expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
@@ -150,55 +172,66 @@ describe("AskQuestionCard", () => {
     );
   });
 
-  it("renders the ask treatment (tint header, question + options, fill on select)", () => {
+  it("renders the quiet card treatment (clipped surface, ask header tint, normal-ink prose, fill on select)", () => {
     useInteractive.getState().addRequest("s1", singleRequest);
     const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
-    // The `--color-interaction-ask-*` treatment: a `bg-interaction-ask-surface`
-    // tint header with the label in the ask foreground.
-    const header = container.querySelector(
-      ".bg-interaction-ask-surface",
-    )!;
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain("overflow-hidden");
+    expect(root.className).toContain("bg-card");
+    const header = container.querySelector(".bg-interaction-ask-surface")!;
     expect(header).toBeTruthy();
     expect(
-      header.querySelector(".text-interaction-ask-foreground")?.textContent,
+      header.querySelector("span.text-interaction-ask-foreground")?.textContent,
     ).toBe("Agent question");
-    // The option list renders the question + options.
-    expect(screen.getByText("Which color?")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Red" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Blue" })).toBeTruthy();
+    // Question prose uses readable primary ink rather than accent ink.
+    const questionEl = screen.getByText("Which color?");
+    expect(questionEl.className).toContain("text-foreground");
+    expect(questionEl.className).not.toContain("text-interaction-ask-foreground");
     // No option is selected yet: no `bg-interaction-ask-fill`.
     expect(container.querySelector(".bg-interaction-ask-fill")).toBeNull();
-    // Selecting an option gets the ask-fill treatment.
+    // Selecting an option gets the ask-fill treatment without adding inputs.
     fireEvent.click(screen.getByRole("button", { name: "Red" }));
     expect(container.querySelector(".bg-interaction-ask-fill")).toBeTruthy();
+    expect(container.querySelectorAll("input")).toHaveLength(2);
+  });
+
+  it("renders inline markdown in questions, descriptions, and option labels", () => {
+    useInteractive.getState().addRequest("s1", {
+      requestId: "r1",
+      method: "ask",
+      source: "main",
+      params: {
+        questions: [
+          {
+            id: "q1",
+            question: "Narrow `on.push.branches` to `[main]`?",
+            description: "**Note:** preserves `feature/*`\nSecond line",
+            options: [{ label: "Add `merge_group` queue" }],
+          },
+        ],
+      },
+    });
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const codes = [...container.querySelectorAll("code")].map(
+      (el) => el.textContent,
+    );
+    expect(codes).toEqual([
+      "on.push.branches",
+      "[main]",
+      "feature/*",
+      "merge_group",
+    ]);
+    expect(container.querySelector("strong")?.textContent).toBe("Note:");
+    expect(container.querySelectorAll("br")).toHaveLength(1);
   });
 
   it("receives focus on mount when unanchored (Enter/Esc are live)", () => {
     useInteractive.getState().addRequest("s1", singleRequest);
     const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
-    // A `main` ask without a `toolCallId` is unanchored: the card takes
-    // focus on mount so the keyboard shortcuts work immediately (a
-    // `focus-visible` ring is the visible indicator — `outline-none` would
-    // suppress it).
     expect(document.activeElement).toBe(container.firstChild);
   });
 
   it("does NOT take focus on mount with `autoFocus={false}` (a lifted child card)", () => {
-    // A child gate is lifted into its PARENT's transcript (or the overlay), and
-    // it can NEVER anchor: `anchored` needs `source === "main"` AND a
-    // `toolCallId`, and a child's `interactive-request` carries neither — the
-    // backend emits `"native"` for both of its emitters (`ask_flow` in
-    // `src-tauri/src/agent/harness/ask.rs`, and the sudo sub-prompts in
-    // `src-tauri/src/agent/interactive/mod.rs`, which the `AgentLoop`'s
-    // `sudo_exec` arm hands `"native"` too) with `toolCallId: null` on both.
-    // So the unanchored auto-focus above would fire for EVERY child ask —
-    // yanking focus out of the composer mid-keystroke. `autoFocus={false}` is how
-    // both lifted sites opt out; the shortcuts still work once the user clicks
-    // into the card. (Not that `source` could carry that check alone: the only
-    // value the desktop's transport really emits is `native` — `main` and `sudo`
-    // exist only in fixtures, `bin/fake_worker.rs` and the Rust gate fixtures — so
-    // a `subagent:<name>` test value here exercises the store's shape and the
-    // `queued` gate's `isSubagent` arm, not a string the transport sends.)
     useInteractive.getState().addRequest("s1", {
       ...singleRequest,
       source: "subagent:reviewer",
@@ -215,20 +248,6 @@ describe("AskQuestionCard", () => {
   });
 
   it("labels a child's ask by its RESOLVED agent name, never by the transport label", () => {
-    // The label is keyed on the resolved name, NOT on `request.source`.
-    // `source: "native"` is the value production actually emits — every
-    // `interactive-request` the desktop builds carries it (`ask_flow` in
-    // `src-tauri/src/agent/harness/ask.rs`, and the sudo sub-prompts in
-    // `src-tauri/src/agent/interactive/mod.rs`), for a main session and a
-    // Subagent session alike. A child's card is mounted with the CHILD's
-    // session id (`TranscriptFooter` / `SubagentModals` pass
-    // `gate.childSessionId`), which is exactly the key `useSubagents`
-    // entries are stored under, so the name resolves from there.
-    //
-    // This is the ONLY shape that can prove the fix: the old
-    // `"subagent:x"` fixture exercised a branch production never enters
-    // (`isSubagent` needs a `subagent:` prefix no emitter sends), so a test
-    // built on it would stay green even if the label resolved nothing.
     useSubagents.getState().addSession({
       sessionId: "child1",
       parentSessionId: "s1",
@@ -254,17 +273,11 @@ describe("AskQuestionCard", () => {
       <AskQuestionCard sessionId="child1" requestId="r1" autoFocus={false} />,
     );
     expect(screen.getByText("scout")).toBeTruthy();
-    // The transport label is never user-facing copy (`native` is a transport
-    // detail, never a name — CONTEXT.md's Todo board `_Avoid_` list).
     expect(container.textContent).not.toContain("native");
     expect(screen.queryByText("Agent question")).toBeNull();
   });
 
   it("labels the queued placeholder of a child's ask by the resolved name too", () => {
-    // The queued arm (the request arrived before any `tool_call` frame) is a
-    // second label site, and it has the same problem: it rendered
-    // `${request.source} is asking…` behind the dead `isSubagent` gate. A
-    // `native` frame with a `toolCallId` is exactly what reaches it.
     useSubagents.getState().addSession({
       sessionId: "child1",
       parentSessionId: "s1",
@@ -295,11 +308,6 @@ describe("AskQuestionCard", () => {
   });
 
   it("falls back to the generic label when the child has NO agent name (a config-less dispatch)", () => {
-    // `SubagentEntry.agentName` is a required string and the Rust dispatch
-    // writes `""` for an omitted/unknown `agentName`
-    // (`src-tauri/src/agent/harness/dispatch.rs`, `unwrap_or_default()` — a
-    // config-less, label-only dispatch). So a nullish coalesce would render
-    // an EMPTY label between the accent rules; the check must be truthiness.
     useSubagents.getState().addSession({
       sessionId: "child1",
       parentSessionId: "s1",
@@ -329,9 +337,6 @@ describe("AskQuestionCard", () => {
   });
 
   it("falls back to a generic Agent label when no agent name resolves", () => {
-    // A MAIN session's own ask has no `useSubagents` entry under its id, so
-    // nothing resolves and the generic copy renders — the fallback is the
-    // normal path for a main session, not an error state.
     useInteractive.getState().addRequest("s1", {
       requestId: "r1",
       method: "ask",
@@ -364,15 +369,27 @@ describe("AskQuestionCard", () => {
     expect(useInteractive.getState().requests["s1"]).toHaveLength(0);
   });
 
-  it("sends customInput for the Other option", async () => {
+  it("sends customInput when typing directly in the inline Other row, without shifting layout or leaking preset notes", async () => {
     useInteractive.getState().addRequest("s1", singleRequest);
-    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Other (type your own)" }),
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    // Pick a preset and type a note, then switch to Other: the note input stays
+    // mounted (disabled) and the stale preset note must not leak into customInput.
+    fireEvent.click(screen.getByRole("button", { name: "Red" }));
+    fireEvent.change(
+      screen.getByPlaceholderText("Add more info (optional)..."),
+      { target: { value: "stale preset note" } },
     );
-    fireEvent.change(screen.getByPlaceholderText("Type your own answer"), {
-      target: { value: "purple" },
-    });
+    const otherInput = screen.getByPlaceholderText("Other (type your own)...");
+    fireEvent.change(otherInput, { target: { value: "purple" } });
+    // Still exactly 2 inputs (note stays mounted, disabled in Other-only single mode).
+    expect(container.querySelectorAll("input")).toHaveLength(2);
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Using custom answer above",
+        ) as HTMLInputElement
+      ).disabled,
+    ).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     await waitFor(() =>
       expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
@@ -382,13 +399,37 @@ describe("AskQuestionCard", () => {
     );
   });
 
-  it("sends the option note as a 'label - note' entry", async () => {
+  it("keeps the selected preset and note input active when focus passes through the Other input", () => {
+    useInteractive.getState().addRequest("s1", singleRequest);
+    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const redButton = screen.getByRole("button", { name: "Red" });
+    fireEvent.click(redButton);
+    fireEvent.focus(screen.getByPlaceholderText("Other (type your own)..."));
+    expect(redButton.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "Toggle Other option" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Add more info (optional)...",
+        ) as HTMLInputElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it("sends the per-question note as a 'label - note' entry for single selection", async () => {
     useInteractive.getState().addRequest("s1", singleRequest);
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
     fireEvent.click(screen.getByRole("button", { name: "Red" }));
-    fireEvent.change(screen.getByPlaceholderText("note (optional)"), {
-      target: { value: "the warm one" },
-    });
+    fireEvent.change(
+      screen.getByPlaceholderText("Add more info (optional)..."),
+      {
+        target: { value: "the warm one" },
+      },
+    );
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     await waitFor(() =>
       expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
@@ -398,7 +439,47 @@ describe("AskQuestionCard", () => {
     );
   });
 
-  it("shows a (Recommended) suffix on the recommended option", () => {
+  it("sends the per-question note via customInput when multiple options are checked in multi mode", async () => {
+    useInteractive.getState().addRequest("s1", {
+      requestId: "r1",
+      method: "ask",
+      source: "main",
+      params: {
+        questions: [
+          {
+            id: "q1",
+            question: "Pick some",
+            multi: true,
+            options: [{ label: "Red" }, { label: "Blue" }],
+          },
+        ],
+      },
+    });
+    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Red" }));
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    fireEvent.change(
+      screen.getByPlaceholderText("Add more info (optional)..."),
+      {
+        target: { value: "keep it minimal" },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() =>
+      expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
+        cancelled: false,
+        results: [
+          {
+            id: "q1",
+            selectedOptions: ["Red", "Blue"],
+            customInput: "keep it minimal",
+          },
+        ],
+      }),
+    );
+  });
+
+  it("renders a Recommended badge pill on the recommended option", () => {
     useInteractive.getState().addRequest("s1", {
       requestId: "r1",
       method: "ask",
@@ -415,10 +496,131 @@ describe("AskQuestionCard", () => {
       },
     });
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
-    expect(screen.getByText("Red (Recommended)")).toBeTruthy();
+    const redButton = screen.getByRole("button", { name: /Red/ });
+    expect(redButton.textContent).toContain("Recommended");
+    expect(screen.getByText("Recommended")).toBeTruthy();
   });
 
-  it("sends one result per question for a multi-question ask", async () => {
+  it("steps through multi-question asks one at a time, keeps per-question notes, and shows early Submit once all steps are answered", async () => {
+    useInteractive.getState().addRequest("s1", twoQuestionRequest);
+    render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+
+    // Step 1: only Q1 is visible; no duplicate Review wall; Cancel + Next only.
+    expect(screen.getByText("Which color?")).toBeTruthy();
+    expect(screen.queryByText("Which shape?")).toBeNull();
+    expect(screen.queryByText("Review")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Next" })).toBeTruthy();
+
+    // Selecting an option stays on Q1 (no auto-advance) so user can add a note.
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(screen.getByText("Which color?")).toBeTruthy();
+    fireEvent.change(
+      screen.getByPlaceholderText("Add more info (optional)..."),
+      { target: { value: "navy shade" } },
+    );
+
+    // Step forward to Q2.
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Which shape?")).toBeTruthy();
+    expect(screen.queryByText("Which color?")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+    // Q2 has its own clean note input.
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Add more info (optional)...",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("");
+    // Submit is disabled until Q2 is answered.
+    expect(
+      (screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Answer Q2.
+    fireEvent.click(screen.getByRole("button", { name: "Circle" }));
+    expect(
+      (screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    // Navigate back to Q1 via step pill: Q1's note is intact AND Submit is now
+    // available early alongside Next because all questions are answered.
+    fireEvent.click(screen.getByRole("button", { name: "Question 1 (answered)" }));
+    expect(screen.getByText("Which color?")).toBeTruthy();
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Add more info (optional)...",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("navy shade");
+    expect(screen.getByRole("button", { name: "Next" })).toBeTruthy();
+    const earlySubmit = screen.getByRole("button", {
+      name: "Submit",
+    }) as HTMLButtonElement;
+    expect(earlySubmit.disabled).toBe(false);
+
+    fireEvent.click(earlySubmit);
+    await waitFor(() =>
+      expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
+        cancelled: false,
+        results: [
+          { id: "q1", selectedOptions: ["Blue - navy shade"] },
+          { id: "q2", selectedOptions: ["Circle"] },
+        ],
+      }),
+    );
+  });
+
+  it("advances with Enter on an answered earlier step and submits with Enter once all steps are answered", async () => {
+    useInteractive.getState().addRequest("s1", twoQuestionRequest);
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const card = container.firstElementChild as HTMLElement;
+
+    // Answer Q1 and press Enter -> advances to Q2 instead of submitting.
+    fireEvent.click(screen.getByRole("button", { name: "Red" }));
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(screen.getByText("Which shape?")).toBeTruthy();
+    expect(mockedRespond).not.toHaveBeenCalled();
+
+    // Answer Q2 and press Enter -> submits both answers.
+    fireEvent.click(screen.getByRole("button", { name: "Square" }));
+    fireEvent.keyDown(card, { key: "Enter" });
+    await waitFor(() =>
+      expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
+        cancelled: false,
+        results: [
+          { id: "q1", selectedOptions: ["Red"] },
+          { id: "q2", selectedOptions: ["Square"] },
+        ],
+      }),
+    );
+  });
+
+  it("keeps focus inside the card when Next or Back unmounts on step transition so Esc/Enter stay live", () => {
+    useInteractive.getState().addRequest("s1", twoQuestionRequest);
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const card = container.firstElementChild as HTMLElement;
+
+    const nextBtn = screen.getByRole("button", { name: "Next" });
+    nextBtn.focus();
+    fireEvent.click(nextBtn);
+    // Next unmounted on step 2 -> focus stays inside the card (not lost to body).
+    expect(card.contains(document.activeElement)).toBe(true);
+
+    const backBtn = screen.getByRole("button", { name: "Back" });
+    backBtn.focus();
+    fireEvent.click(backBtn);
+    // Back unmounted on step 1 -> focus stays inside the card.
+    expect(card.contains(document.activeElement)).toBe(true);
+  });
+
+  it("keeps focus inside the card when Enter advances to a step with fewer options so Esc stays live", async () => {
     useInteractive.getState().addRequest("s1", {
       requestId: "r1",
       method: "ask",
@@ -428,7 +630,12 @@ describe("AskQuestionCard", () => {
           {
             id: "q1",
             question: "Which color?",
-            options: [{ label: "Red" }, { label: "Blue" }],
+            options: [
+              { label: "Red" },
+              { label: "Blue" },
+              { label: "Green" },
+              { label: "Yellow" },
+            ],
           },
           {
             id: "q2",
@@ -438,16 +645,60 @@ describe("AskQuestionCard", () => {
         ],
       },
     });
+    const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
+    const card = container.firstElementChild as HTMLElement;
+
+    const fourthOption = screen.getByRole("button", { name: "Yellow" });
+    fireEvent.click(fourthOption);
+    fourthOption.focus();
+    fireEvent.keyDown(fourthOption, { key: "Enter" });
+
+    expect(screen.getByText("Which shape?")).toBeTruthy();
+    expect(card.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() =>
+      expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
+        cancelled: true,
+        results: [],
+      }),
+    );
+  });
+
+  it("preserves the optional note alongside Other text when multi mode has no preset checked", async () => {
+    useInteractive.getState().addRequest("s1", {
+      requestId: "r1",
+      method: "ask",
+      source: "main",
+      params: {
+        questions: [
+          {
+            id: "q1",
+            question: "Pick some",
+            multi: true,
+            options: [{ label: "Red" }, { label: "Blue" }],
+          },
+        ],
+      },
+    });
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
-    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
-    fireEvent.click(screen.getByRole("button", { name: "Circle" }));
+    fireEvent.change(screen.getByPlaceholderText("Other (type your own)..."), {
+      target: { value: "Purple" },
+    });
+    fireEvent.change(
+      screen.getByPlaceholderText("Add more info (optional)..."),
+      { target: { value: "muted shade" } },
+    );
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     await waitFor(() =>
       expect(mockedRespond).toHaveBeenCalledWith("s1", "r1", {
         cancelled: false,
         results: [
-          { id: "q1", selectedOptions: ["Blue"] },
-          { id: "q2", selectedOptions: ["Circle"] },
+          {
+            id: "q1",
+            selectedOptions: [],
+            customInput: "Purple — muted shade",
+          },
         ],
       }),
     );
@@ -463,12 +714,12 @@ describe("AskQuestionCard", () => {
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
 
-  it("does not trigger scrollIntoView when 'Other (type your own)' is selected", async () => {
+  it("does not trigger scrollIntoView when focusing or typing in 'Other (type your own)'", async () => {
     useInteractive.getState().addRequest("s1", singleRequest);
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Other (type your own)" }),
-    );
+    const otherInput = screen.getByPlaceholderText("Other (type your own)...");
+    fireEvent.focus(otherInput);
+    fireEvent.change(otherInput, { target: { value: "purple" } });
     await new Promise((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(resolve)),
     );
@@ -479,7 +730,9 @@ describe("AskQuestionCard", () => {
     useInteractive.getState().addRequest("s1", singleRequest);
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
     fireEvent.click(screen.getByRole("button", { name: "Red" }));
-    const noteInput = screen.getByPlaceholderText("note (optional)");
+    const noteInput = screen.getByPlaceholderText(
+      "Add more info (optional)...",
+    );
     fireEvent.change(noteInput, { target: { value: "some note" } });
 
     await new Promise((resolve) =>
@@ -489,9 +742,6 @@ describe("AskQuestionCard", () => {
   });
 
   it("announces a failed submit through role=\"alert\" with the pre-migration classes", async () => {
-    // Task C3 (finding 7): the failure line was a bare `<p>`, so a
-    // screen-reader user who submitted an answer into a dead IPC channel heard
-    // nothing at all.
     useInteractive.getState().addRequest("s1", singleRequest);
     mockedRespond.mockRejectedValueOnce("ask-response failed");
     render(<AskQuestionCard sessionId="s1" requestId="r1" />);
@@ -499,13 +749,9 @@ describe("AskQuestionCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("ask-response failed");
-    // Byte-identical to the hand-written `px-3 pb-2 text-ui-sm text-destructive`
-    // line this replaced, so the card's height and padding do not move.
     expect(alert.getAttribute("class")).toBe(
       "text-ui-sm text-destructive px-3 pb-2",
     );
-    // And a failed answer keeps the card: the request is NOT removed, so the
-    // gate stays answerable (ADR 0040 — a gate rendered nowhere strands the run).
     expect(useInteractive.getState().requests["s1"]).toHaveLength(1);
   });
 
@@ -516,15 +762,6 @@ describe("AskQuestionCard", () => {
   });
 });
 
-/**
- * `isAskRowRenderable` — the ONE emptiness rule shared by this card and
- * `MessageList`'s anchored row (issue #86: a row whose ask had nothing to draw
- * was emitted padded and empty instead of not at all).
- *
- * Tested here, in the component's own file, because the predicate lives in
- * `AskQuestionCard.tsx`. A separate file would have had to mock `../lib/tauri`,
- * and `src/lib/tauriBarrel.test.ts:390` pins how many test files may do that.
- */
 describe("isAskRowRenderable", () => {
   const request = (params: Record<string, unknown>): InteractiveRequestData => ({
     requestId: "r1",
@@ -553,8 +790,6 @@ describe("isAskRowRenderable", () => {
   });
 
   it("agrees with the card: a request it calls unrenderable renders no DOM", () => {
-    // The pairing that matters — card and row must never disagree, which is why
-    // both call this function instead of re-spelling the condition.
     useInteractive.getState().addRequest("s1", request({ questions: [] }));
     const { container } = render(<AskQuestionCard sessionId="s1" requestId="r1" />);
     expect(isAskRowRenderable(useInteractive.getState().requests["s1"]?.[0])).toBe(false);
