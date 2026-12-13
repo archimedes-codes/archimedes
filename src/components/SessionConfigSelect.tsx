@@ -268,13 +268,17 @@ function SessionConfigSelect({
   // Both paths decorate the provider display name (the `tama` key → the
   // configured `Tama`, the raw key when unconfigured). The `null`-option stub
   // above keeps its own `items={[]}` — no data, no persist path.
+  const providerLabels = [
+    ...(settings?.providers ?? []),
+    ...(settings?.externalHarnesses ?? []),
+  ];
   const modelItems =
     items !== undefined
       ? items.map((it) =>
           it.provider
             ? {
                 ...it,
-                provider: displayNameFor(it.provider, settings?.providers ?? []),
+                provider: displayNameFor(it.provider, providerLabels),
               }
             : it,
         )
@@ -282,7 +286,7 @@ function SessionConfigSelect({
           (option.options ?? []).flatMap((opt) =>
             "options" in opt ? opt.options.map((sub) => sub.value) : [opt.value],
           ),
-          settings?.providers ?? [],
+          providerLabels,
         );
 
   const handleValueChange = (val: string) =>

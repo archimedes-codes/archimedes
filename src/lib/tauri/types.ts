@@ -1821,6 +1821,40 @@ export interface AppSettings {
    * drift.
    */
   startAtLogin: boolean;
+  /** Configured external ACP harnesses (e.g. Antigravity via `agy acp`). */
+  externalHarnesses?: ExternalHarnessConfig[];
+}
+
+/** Configuration for an external Agent Client Protocol (ACP) harness. */
+export interface ExternalHarnessConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+  autoApprove: boolean;
+  models: string[];
+}
+
+export interface ExternalUsageBucketDto {
+  id: string;
+  name: string;
+  window: string;
+  remainingFraction: number;
+  resetTime?: string;
+  description?: string;
+}
+
+export interface ExternalUsageGroupDto {
+  name: string;
+  description?: string;
+  buckets: ExternalUsageBucketDto[];
+}
+
+export interface ExternalHarnessUsageDto {
+  harnessId: string;
+  groups: ExternalUsageGroupDto[];
 }
 
 /** Mirror of Rust `LinuxSettings`. Strings are read verbatim by the backend;

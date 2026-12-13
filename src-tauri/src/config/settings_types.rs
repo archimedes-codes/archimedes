@@ -53,6 +53,38 @@ use serde_json::Value;
 
 use super::{AgentOverrideFields, ProviderConfig, WebSettings};
 
+/// Configuration for an external Agent Client Protocol (ACP) harness
+/// (e.g. Antigravity via `agy acp`, Claude Code, Codex, Pi).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalHarnessConfig {
+    /// Stable provider/harness identifier used as the prefix in `ModelKey`
+    /// (`<id>/<modelId>`, e.g. `"antigravity"`).
+    pub id: String,
+    /// Human-readable display name shown in Settings and model labels
+    /// (e.g. `"Antigravity"`).
+    pub name: String,
+    /// Executable name or path (e.g. `"agy"`).
+    pub command: String,
+    /// CLI arguments passed to `command` (e.g. `["acp"]`).
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional extra environment variables passed to the spawned ACP process.
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    /// Whether this harness is active and contributes models to the picker.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// When `true`, ACP `session/request_permission` requests are auto-approved
+    /// without prompting in the UI.
+    #[serde(default)]
+    pub auto_approve: bool,
+    /// Optional static fallback model IDs used if dynamic discovery is skipped
+    /// or fails.
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
 /// Font settings for the UI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -646,6 +678,11 @@ pub struct Settings {
     /// all — parses to OFF, so an upgrade registers nothing by itself.
     #[serde(default)]
     pub start_at_login: bool,
+    /// Configured external ACP harnesses (e.g. Antigravity via `agy acp`).
+    /// Each enabled harness contributes its models into the unified model
+    /// catalog under `<harness.id>/<modelId>`.
+    #[serde(default)]
+    pub external_harnesses: Vec<ExternalHarnessConfig>,
 }
 
 impl Settings {
@@ -721,6 +758,7 @@ impl Default for Settings {
             // whose `true` value writes an artefact OUTSIDE the app's own data —
             // an OS login entry that survives this app. See the field's doc comment.
             start_at_login: false,
+            external_harnesses: Vec::new(),
         }
     }
 }

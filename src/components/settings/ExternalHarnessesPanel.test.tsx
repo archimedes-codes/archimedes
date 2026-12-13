@@ -1,0 +1,85 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import ExternalHarnessesPanel from "./ExternalHarnessesPanel";
+import type { AppSettings, ExternalHarnessConfig } from "@/lib/tauri";
+
+function makeMinimalSettings(externalHarnesses: ExternalHarnessConfig[] = []): AppSettings {
+  return { externalHarnesses } as unknown as AppSettings;
+}
+
+describe("ExternalHarnessesPanel", () => {
+  it("adds the Antigravity (agy acp) preset and triggers model refresh", () => {
+    const onSave = vi.fn();
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ExternalHarnessesPanel
+        settings={makeMinimalSettings([])}
+        models={[]}
+        onSave={onSave}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Antigravity (agy acp)" }));
+
+    expect(onSave).toHaveBeenCalledWith({
+      externalHarnesses: [
+        {
+          id: "antigravity",
+          name: "Antigravity",
+          command: "agy",
+          args: ["acp"],
+          env: {},
+          enabled: true,
+          autoApprove: false,
+          models: [],
+        },
+      ],
+    });
+    expect(onRefresh).toHaveBeenCalledWith("antigravity");
+  });
+
+  it("displays discovered model count and supports removing a harness", () => {
+    const onSave = vi.fn();
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    const harness: ExternalHarnessConfig = {
+      id: "antigravity",
+      name: "Antigravity",
+      command: "agy",
+      args: ["acp"],
+      env: {},
+      enabled: true,
+      autoApprove: false,
+      models: [],
+    };
+
+    render(
+      <ExternalHarnessesPanel
+        settings={makeMinimalSettings([harness])}
+        models={[
+          {
+            id: "gemini-4-neon",
+            provider: "antigravity",
+            contextWindow: 128000,
+            supportsThinking: true,
+            thinkingLevels: ["low", "high"],
+            supportsTools: true,
+            selectable: true,
+          },
+        ]}
+        onSave={onSave}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    expect(screen.getByText("1 model")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Add Antigravity (agy acp)" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Antigravity" }));
+    expect(onSave).toHaveBeenCalledWith({ externalHarnesses: [] });
+  });
+});

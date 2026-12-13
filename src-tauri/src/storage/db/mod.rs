@@ -780,6 +780,17 @@ impl Db {
             tx.execute("ALTER TABLE sessions ADD COLUMN advance_outcome TEXT", [])?;
             Ok(())
         })?;
+        gate(&mut conn, "sessions", "harness_id", |tx| {
+            tx.execute("ALTER TABLE sessions ADD COLUMN harness_id TEXT", [])?;
+            Ok(())
+        })?;
+        gate(&mut conn, "sessions", "external_session_id", |tx| {
+            tx.execute(
+                "ALTER TABLE sessions ADD COLUMN external_session_id TEXT",
+                [],
+            )?;
+            Ok(())
+        })?;
         // One-WAY migration for a database this BRANCH left behind: drop
         // `search_provider_keys.updated_at`. That column shipped with the table and
         // was then dropped from `SCHEMA` because nothing selected it — and
@@ -958,7 +969,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- hold. NO backfill: a pre-existing row never named an edge, and inventing a name
     -- for a claim nobody made would route a card down an edge its owner never chose.
     -- See the `advance_outcome` gate in `Db::open`.
-    advance_outcome TEXT
+    advance_outcome TEXT,
+    harness_id TEXT,
+    external_session_id TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -1360,6 +1373,7 @@ mod chat_sessions;
 // of those verbs ask, and its only caller is `tasks.rs`'s `move_task`.
 mod edges;
 mod errors;
+mod external_harness;
 mod messages;
 mod migrations;
 mod parent_link;

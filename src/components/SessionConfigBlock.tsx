@@ -1,5 +1,5 @@
-import { useCallback, useMemo } from "react";
-import { Brain } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Brain, Gauge } from "lucide-react";
 import SessionConfigSelect from "./SessionConfigSelect";
 import { cn } from "./lib/utils";
 import { Button } from "./ui/button";
@@ -71,7 +71,13 @@ import {
   TooltipTrigger,
 } from "./ui/tooltip";
 import { useSessions } from "../store/sessions";
-import { setSessionConfigOption, type SessionConfigOption } from "../lib/tauri";
+import {
+  getExternalHarnessUsage,
+  setSessionConfigOption,
+  type ExternalHarnessUsageDto,
+  type SessionConfigOption,
+} from "../lib/tauri";
+import { pickUsageForModel, usageLeftRampFor } from "../lib/usageLeft";
 import {
   contextPercentOf,
   contextRampFor,
@@ -262,9 +268,20 @@ export default function SessionConfigBlock({
   // against (a provider removed in Settings drops its rows reactively, with no
   // re-fetch; `ModelDto` carries no "still configured" flag on the wire).
   const settings = useSettings((s) => s.settings);
+  // Restricted workspaces (Chat / Scratchpad pass `configOptionsOverride`) keep
+  // native-only models so their tool allowlists and file policies are enforced.
+  const allowExternalHarnesses = configOptionsOverride === undefined;
   const configuredProviderIds = useMemo(
-    () => new Set(settings?.providers.map((p) => p.id) ?? []),
-    [settings],
+    () =>
+      new Set([
+        ...(settings?.providers.map((p) => p.id) ?? []),
+        ...(allowExternalHarnesses
+          ? (settings?.externalHarnesses
+              ?.filter((h) => h.enabled)
+              .map((h) => h.id) ?? [])
+          : []),
+      ]),
+    [settings, allowExternalHarnesses],
   );
   // The picker rows, in the shape `ModelPickerItem` wants: `value` the composed
   // `provider/id` key (what `set_config_option` receives), `name` the BARE model
@@ -312,6 +329,54 @@ export default function SessionConfigBlock({
     "thought_level",
     "thought_level",
   );
+  // External ACP harness "usage left" quota bar (e.g. `agy usage --json`).
+  // Only fetched when the active model belongs to an enabled external harness.
+  const activeModelParts = useMemo(() => {
+    const raw = effectiveModelOption?.currentValue;
+    if (typeof raw !== "string") return null;
+    const slash = raw.indexOf("/");
+    if (slash <= 0) return null;
+    return { provider: raw.slice(0, slash), modelId: raw.slice(slash + 1) };
+  }, [effectiveModelOption?.currentValue]);
+  const activeExternalHarnessId = useMemo(() => {
+    if (!activeModelParts) return null;
+    const match = settings?.externalHarnesses?.find(
+      (h) => h.enabled && h.id === activeModelParts.provider,
+    );
+    return match ? match.id : null;
+  }, [activeModelParts, settings?.externalHarnesses]);
+  const [externalUsage, setExternalUsage] =
+    useState<ExternalHarnessUsageDto | null>(null);
+  const [usageRefreshNonce, setUsageRefreshNonce] = useState(0);
+
+  useEffect(() => {
+    if (!activeExternalHarnessId) {
+      setExternalUsage(null);
+      return;
+    }
+    let cancelled = false;
+    void getExternalHarnessUsage(activeExternalHarnessId)
+      .then((dto) => {
+        if (!cancelled) setExternalUsage(dto);
+      })
+      .catch(() => {
+        if (!cancelled) setExternalUsage(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeExternalHarnessId, usageRefreshNonce, contextUsage?.used]);
+
+  const usageLeft = useMemo(
+    () =>
+      activeModelParts
+        ? pickUsageForModel(externalUsage, activeModelParts.modelId)
+        : null,
+    [externalUsage, activeModelParts],
+  );
+  const usageLeftRamp = usageLeft
+    ? usageLeftRampFor(usageLeft.remainingPercent)
+    : null;
   const effectiveThinkingOption = useMemo<SessionConfigOption | undefined>(() => {
     if (thinkingOption) return thinkingOption;
     if (!onSetConfigOption || !effectiveModelOption) return undefined;
@@ -494,6 +559,66 @@ export default function SessionConfigBlock({
             </TooltipProvider>
           )}
         </div>
+        {usageLeft && usageLeftRamp && (
+          <div
+            className="flex min-w-0 items-center gap-2 px-2 py-1"
+            data-testid="usage-left-bar"
+          >
+            <Gauge
+              className="size-3.5 shrink-0 text-foreground-subtle"
+              aria-hidden
+              data-testid="usage-left-icon"
+            />
+            <div
+              role="progressbar"
+              aria-label="Usage left"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={usageLeft.remainingPercent}
+              aria-valuetext={`${usageLeft.remainingPercent}% remaining (${usageLeft.primaryBucket.name})`}
+              className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
+            >
+              <div
+                className={cn(
+                  "h-full rounded-full transition-[width] duration-500",
+                  usageLeftRamp.fill,
+                )}
+                style={{ width: `${usageLeft.remainingPercent}%` }}
+              />
+            </div>
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="default"
+                    data-testid="usage-left"
+                    aria-label={`${usageLeft.remainingPercent}% usage left — click to refresh`}
+                    onClick={() => setUsageRefreshNonce((n) => n + 1)}
+                    className={cn(
+                      PERCENT_TRIGGER_WALL,
+                      "shrink-0 cursor-pointer appearance-none rounded-sm border-0 bg-transparent p-0 text-ui-sm tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      usageLeftRamp.label,
+                    )}
+                  >
+                    {usageLeft.remainingPercent}%
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top" align="end" className="space-y-1">
+                  <div className="font-medium">{usageLeft.groupName}</div>
+                  {usageLeft.buckets.map((b) => (
+                    <div key={b.id || b.name} className="text-xs">
+                      {b.name}: {Math.round(b.remainingFraction * 100)}%
+                      {b.description ? ` — ${b.description}` : ""}
+                    </div>
+                  ))}
+                  <div className="text-[11px] opacity-70">Click to refresh</div>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          </div>
+        )}
       </div>
     </div>
   );

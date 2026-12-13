@@ -67,6 +67,8 @@ impl SessionManager {
             });
         }
 
+        self.before_rewind_external(session_id).await;
+
         let live_restart = if let Some(wm) = self.worker_manager.get().cloned() {
             if wm.handle_for(session_id).is_some() {
                 // Clear `row.live` BEFORE detaching so the old Worker's
@@ -102,6 +104,8 @@ impl SessionManager {
         .await
         .map_err(|join| SessionError::Io(join.to_string()))?
         .map_err(|e| SessionError::Io(e.to_string()))?;
+
+        self.after_rewind_external(session_id);
 
         if let Some((cwd, overrides)) = live_restart {
             self.resume_worker_session(session_id, cwd, overrides, sink)
