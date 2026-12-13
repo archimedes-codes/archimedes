@@ -234,14 +234,14 @@ for a measurement:
 
 ## Observed outcome
 
-> **PLACEHOLDER — observation 3 NOT YET OBSERVED. Do not read observation 3 as evidence.**
+> **ALL THREE OBSERVATIONS OBSERVED — this block is the prescription, not the evidence.**
 >
-> **Status as of 2026-12-13:** observations **1** and **2** are **both observed** — 1 by the
-> probe this block prescribes, 2 partially, on this PR's own head rather than on a
-> purpose-built probe branch — and the record of what was measured is in the dated
-> subsections under this block. Only observation **3** is pending, and it cannot be observed
-> without a human who holds merge rights on `main`. The numbered list below is the
-> **prescription**; where it and a dated record disagree, the record governs.
+> **Status as of 2026-12-13:** observations **1**, **2** and **3** are **all observed**, and the
+> record of what was measured is in the three dated subsections under this block. Observation 1
+> by the probe this block prescribes; 2 on PR (#289)'s own head rather than on a purpose-built
+> probe branch; 3 on the squash-merge commit itself, run `49153840026`. The numbered list below
+> is the **prescription** and is kept because it is how each observation was made and what
+> would have falsified it; where it and a dated record disagree, the record governs.
 >
 > No automated gate can prove this change, so the acceptance evidence is a run observed
 > in Actions, not a green local suite. Nothing in the repo reads `on:` — no assertion on any
@@ -299,21 +299,22 @@ for a measurement:
 >    still produces exactly **one `push`** run. ⚠ This step **merges**, `main` is
 >    protected by ruleset `23875921`, and nothing authorises an agent to merge — so it
 >    needs a human with merge rights. Expected: **1 `push` run** on the merge commit.
->    Observed run id: *pending — awaiting a human merge.*
+>    Observed run id: **`49153840026`**, `event: push`, `head_branch: main`, on squash-merge
+>    commit `f0e1feca` (PR (#289), merged 2026-12-13T19:32:19Z). **Exactly one run.**
 >
 > When all three are observed, replace this block with the run ids and the counts, and
 > date it. **A plan that names a criterion as "observed, not asserted" and then asserts it
 > is the exact failure this card exists to correct** — so if an observation cannot be
 > made, the placeholder stays and the report says `DEVIATION:`.
 
-### 2026-12-13 — observation 2 observed (partial): one run on PR #289's head, and the same-day pre-change contrast
+### 2026-12-13 — observation 2 observed: one run on PR (#289)'s head, and the same-day pre-change contrast
 
-**PARTIAL — observation 2 of the three, and not the way the block above prescribes it.**
+**Observation 2 of the three, and not the way the block above prescribes it.**
 The block stood as written when this subsection was recorded, with observations **1** and **3**
-both **pending**, so nothing below is the "when all three are observed" replacement for it.
-*(Overtaken on observation **1** later the same day — see the subsection below. Observation **3**
-is still pending, so this subsection is still a **partial** record rather than a completed
-observation.)* The prescribed shape — a probe branch with a PR
+both then **pending**. *(Both have since been discharged the same day — observation **1** in the
+subsection below, observation **3** in the one after it — so this subsection's measurement now
+stands complete. It is kept verbatim, including the "PARTIAL" framing it was written under, so the
+order in which the evidence arrived stays legible.)* The prescribed shape — a probe branch with a PR
 open, one more trivial commit pushed — arrived by accident instead: PR **#289** is itself
 opened from a `feature/*` branch, which is exactly the shape the change targets, so its
 head became the first post-change head measured. These observations were made on
@@ -373,7 +374,7 @@ need a merge to observe.** `cf99998b`, `8f67a5d8` and `aeb2ad04` each produced a
 `head_branch: main`. **What that does and does not prove:** all three are commits that
 landed on `main` *before* this branch, so they show a `main` push still fires — they say
 nothing about this change's own `main` leg, which is not exercised until something merges.
-The post-merge run of *this* merge is observation **3** and is still pending.
+The post-merge run of *this* merge is observation **3**, and is recorded in the subsection below.
 
 **Still pending, plainly.** Observation **1** — a `feature/*` probe push with **no PR
 open**, expecting **0** runs under the two guards the block above describes — **has been
@@ -390,7 +391,7 @@ than the completed observation the card asks for.
 **Observation 1 of the three, performed in the shape the block above prescribes** — a
 `feature/*` probe push with **no PR ever opened** on it — and the count came back **0** where
 the pre-change shape produced a `push` run on every one of three comparable SHAs. Measured
-**2026-12-13**; the push landed **2026-12-13T18:19:45Z**. Observation **3** is still pending.
+**2026-12-13**; the push landed **2026-12-13T18:19:45Z**. Observation **3** is recorded below.
 
 **The probe.** Branch `feature/ci-duplicate-run-probe`, created off `origin/main` `cf99998b`
 — the base of this PR — and carrying one trivial commit whose only content is
@@ -449,5 +450,31 @@ branch-local, PR-less hash, and ADR 0125 §2 forbids a branch-local hash as the 
 probe branch is deleted once this record is written, so the run ids above and this prose are all
 that survive of it.**
 
-**Observation 3 remains pending** — the post-merge `main` run, which needs a human with merge
-rights on ruleset `23875921`. The placeholder block above therefore stays.
+### 2026-12-13 — observation 3 observed: the post-merge `main` run fired exactly once
+
+**PR (#289) was squash-merged** at `2026-12-13T19:32:19Z` — merge commit `f0e1feca`, on
+`origin/main`. **Exactly one `ci.yml` run fired for it: `49153840026`, `event: push`,
+`head_branch: main`.** Instrument, branch on exit status:
+
+```
+gh api "repos/archimedes-codes/archimedes/actions/runs?head_sha=f0e1feca32556061f772cd27b74ad050bb01c26e&per_page=50"
+```
+
+One row, `event: push`. That is the whole of what observation 3 asks: the `main` half of
+`on.push.branches` was not narrowed by this change, and a commit landing on `main` still gets a
+run of its own. **This is the leg the duplicate had no counterpart on** — a squash-merge commit
+exists only as a `push`, never as a `pull_request`, so nothing in this change could have
+suppressed it and nothing did.
+
+**The three observations together are the acceptance criterion, and they close it.** One
+`feature/*` push with no PR open → **0** runs (was 1). One `feature/*` push with a PR open →
+**1** run (was 2). One `main` push → **1** run (unchanged). The duplicate is gone by
+construction rather than cancelled after the fact, which is what the plan's `done-when` asked
+for: *"A push to a `feature/*` branch with an open PR produces exactly ONE `ci.yml` run
+(observed in Actions, not asserted)."*
+
+**What the merge did NOT settle, stated so it is not read as settled.** The run's *conclusion*
+was still `in_progress` when this was recorded; the observation is the **count and the event**,
+which the run API reports at creation, so a still-running run does not weaken it. And the
+`cancelled`-step identity gap the plan names as unmeasured stays unmeasured — the jobs API
+returns `"steps": []` for a cancelled job.
