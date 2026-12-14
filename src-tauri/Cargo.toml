@@ -94,125 +94,26 @@ default = ["test-doubles"]
 test-doubles = []
 
 [dependencies]
-# T5: the harness core moved out of the desktop binary (S1 = the leaf modules). The
-# desktop depends on the crate (the allowed direction — the crate NEVER depends on
-# `archimedes_lib`; that edge is the package cycle T5's ruling severs), and
-# `agent/mod.rs` re-exports from it so consumers outside `agent/` need zero edits.
+# THE ENGINE LIVES IN THIS REPO. It used to be a crates.io registry pin
+# (`archimedes-codes-harness = "0.12.12"`), published from `archimedes-codes/fulcrum`; the
+# engine has since MOVED IN as workspace members under `crates/archimedes-codes-*`
+# and been renamed with the org prefix. So this is a PATH dependency, and the
+# version number no longer selects anything — cargo resolves it by path.
 #
-# T8b/S8b.4-part-3 moved the crate into its OWN repo (`archimedes-codes/fulcrum`).
-# The crate has since been RENAMED `fulcrum-core` → `fulcrum-harness` (fulcrum#17,
-# commit `12488ee`) and PUBLISHED to crates.io as `fulcrum-harness` 0.1.0 on
-# 2026-11-08, from fulcrum commit `b52ce68`. So this is a REGISTRY VERSION PIN.
-# The engine still lives in `archimedes-codes/fulcrum` and is published FROM that
-# repo — it is not vendored here — and the published tree IS that repo's tree: the
-# `.crate`'s `src/` is byte-identical to `b52ce68`'s `src/` (`diff -rq` clean over
-# the 164 files of `src/`).
+# The name `archimedes-codes-harness` is the UMBRELLA: it re-exports the six
+# sub-crates (core, web, coding, codemode, mcp, worker) behind one name, which is
+# why the ~160 `archimedes_codes_harness::*` call sites in `src/` needed no edits
+# when the engine was split and renamed.
 #
-# ISSUE #180 F2 republished at `0.2.0` (fulcrum tag `v0.2.0`, peeling to `7f21099`
-# — a POST-RENAME commit, so this tag IS pinnable where `v0.1.0` is not; the form
-# below stays the registry because the arguments for it below are untouched, not
-# because the tag became usable). That release is the one carrying F1's Task seam:
-# `seams::TaskStore` + `TaskStoreError` + the DTOs, `TaskCall`,
-# `Outbound::TaskRequest` / `Inbound::TaskResponse`, the seven task tools, and
-# `ToolCtx::task_store` — a BREAKING field on a public struct, which is why this is
-# a minor bump and not a patch. The desktop's `impl TaskStore for Db`
-# (`storage/db.rs`) and the Supervisor's `TaskRequest` router arm
-# (`agent/session/router.rs`) are what make that seam live here, and they landed in
-# THIS pin's commit: the pin and the router arm are ONE commit because `route_event`
-# matches `WorkerInboundEvent` exhaustively with no `_` arm, so the variant arriving
-# is the match stopping to compile.
+# The dependency direction is unchanged and still one-way: the desktop depends on
+# the engine, and the engine NEVER depends on `archimedes_lib` — that edge is the
+# package cycle T5's ruling severs, and `crates/archimedes-codes-harness-coding`'s
+# `childproc` census plus the `boundary` pins police it.
 #
-# PIN FORM — THE REGISTRY, WHERE THIS BLOCK USED TO ARGUE FOR TAG + VERSION. That
-# form was chosen deliberately, and it is now IMPOSSIBLE rather than merely
-# forgone. Measured on this very manifest, `{ git = "https://github.com/
-# archimedes-codes/fulcrum", tag = "v0.1.0", version = "0.1.0" }` fails resolution
-# (exit 101) with
-#     error: no matching package named `fulcrum-harness` found
-#     location searched: Git repository …?tag=v0.1.0
-# because `v0.1.0` is an annotated tag that peels to `ae1fe97`, and
-# `ae1fe97:Cargo.toml` still declares `name = "fulcrum-core"`. `v0.1.0` is simply
-# UN-PINNABLE under the new name. Do NOT "explain" this by claiming the tag holds
-# different ENGINE code — it does not. `ae1fe97`'s `src/` differs from the shipped
-# `.crate` in 20 files / 47 lines and EVERY one of them is the name swap, so the
-# engine a consumer links is identical modulo the name; the residuals are
-# upstream's own `#[cfg(test)]` label literals and its historical comment
-# citations of the deleted `crates/` workspace directory, neither of which
-# reaches a desktop build. The pin
-# moved because the tag cannot RESOLVE, not because the code differs — and a
-# comment that overstates that would be the second wrong argument shipped in this
-# block's name.
-#
-# AND A GREEN `--tag` IS NOT PROOF. Fulcrum's `162bf48` records that its own
-# `check-versions.sh --tag v0.1.0` prints "versions match" and exits 0 over that
-# un-installable tag: a tag whose manifest carries the right VERSION but the wrong
-# NAME passes a version check and still cannot be resolved.
-#
-# WHY NOT `rev`. `{ git = …, rev = "b52ce68" }` DOES resolve today (measured, exit
-# 0). It is still the wrong form: it pins a commit by number, which is exactly
-# what this line gave up in favour of an intent-bearing source, it buys nothing
-# the registry does not already give, and it keeps the desktop reading a repo
-# whose crate has since published itself — so the desktop drifts from every other
-# consumer of the same published artifact for no gain.
-#
-# THE RETURN PATH to tag + version is a NEW fulcrum tag on a POST-RENAME commit —
-# at or past `12488ee` (the rename) and past `b52ce68` (the publishable tree) —
-# and NEVER a re-pointing of `v0.1.0`, which is cited as history in BOTH repos and
-# which the ancestry gate forbids moving.
-#
-# THE IMMUTABILITY STILL COMES FROM THE LOCK, NOT THE MANIFEST — only more
-# strongly. `Cargo.lock` records the pinned `fulcrum-harness` version with
-# `source = "registry+…"` plus a `checksum`: a git tag can be force-pushed, a
-# published release and its checksum cannot. Two consequences, unchanged by the
-# switch of source:
-#   * a CI or release run that must reproduce this exact engine tree needs
-#     `--locked` (`--locked` refuses any lock change, `--offline` also refuses a
-#     fetch); the bare `cargo test` / `cargo clippy` steps in `ci.yml` are NOT
-#     `--locked`, so they resolve FROM the lock but are free to re-resolve if the
-#     lock stops matching this line —
-#   * the requirement below is a CARET requirement, and a caret on a `0.x.y`
-#     pin with a non-zero minor means `>=` that version and `<` the next minor —
-#     it admits later PATCHES within the pinned minor and no minor bump. So a
-#     re-resolve could in principle land on a newer patch of the pinned minor.
-#     What prevents that is the lock plus the checksum, and moving it is a
-#     `cargo update -p fulcrum-harness` — a desktop commit, visible in the diff.
-#     This line does NOT pin a single tree by itself; do not read it as though it
-#     did.
-#
-# Read the `Cargo.lock` diff on every PR that touches it — that file is the review
-# surface now, and the rename is the proof: four lines changed (the package name,
-# its `source`, a new `checksum`, and the `archimedes` dep-list entry) with no
-# graph churn, because the engine's 22 dependencies are identical between the two
-# forms. A lockfile that churns beyond that means something else resolved
-# differently — investigate before committing.
-# 0.5.1 removes the engine's per-prompt round bound — see ADR 0116.
-#
-# 0.6.0 put the frame's ORIGIN id on the Worker's request frame. The desktop must
-# answer a board call at that origin, not at the pump's delivery id (which for a
-# Subagent is the PARENT's id); answering at the delivery id is the 255m55s
-# `get_artifact` hang — see ADR 0117. The frame it named, `Outbound::TaskRequest`,
-# is GONE in 0.8.0; the ORIGIN rule survives it verbatim and now rides
-# `Outbound::HostToolCall`'s `session_id`, which is why `task_reply_target` in
-# `agent/session/router.rs` is vocabulary-free.
-#
-# 0.8.0 is ADR 0102 / issue #183 F3: the crate FORGETS TASKS EXIST. Deleted from
-# its public surface — `seams::{TaskStore, TaskCaller, TaskCall, TaskStoreError}`
-# and the five board DTOs, `ToolCtx::task_store`, `Outbound::TaskRequest` /
-# `Inbound::TaskResponse`, `WorkerInboundEvent::TaskRequest`, and the seven
-# `tool_specs()` entries (26 → 19). What arrives in their place is DATA: the
-# additive `StartEnv::host_tools` (a `Vec<ToolSpec>`, `with_host_tools`) and one
-# generic frame pair, `Outbound::HostToolCall` → `Inbound::HostToolResponse`. The
-# seven board verbs are now the DESKTOP's specs and the DESKTOP's executors — see
-# `agent/host_tools/` — answered through that one arm. `PROTOCOL_VERSION` stays 1:
-# the Worker is a self-exec of the same binary, so Supervisor and Worker are
-# always one build.
-#
-# Working on the crate alongside the desktop? Do NOT edit this line to a path
-# (that would commit a dep that cannot resolve for anyone else). Copy
-# `.cargo/config.toml.example` to `.cargo/config.toml` — the `[patch.crates-io]`
-# there redirects the CRATES.IO source to a sibling checkout and is gitignored, so
-# it can never leak into a commit. `.cargo/config.toml.example` is inert (cargo
-# reads only `config.toml`), which is what makes it safe to ship.
-fulcrum-harness = "0.12.12"
+# A PATH dep inside one workspace also means the two cannot be built at two
+# different versions at once, so there is no second version line to keep in step
+# (the reason the engine's own daemon dep deliberately omitted a version field).
+archimedes-codes-harness = { path = "../crates/archimedes-codes-harness" }
 # `tray-icon` is the feature that compiles `tauri::tray` in at all
 # (`commands/tray.rs`). It is a FEATURE of `tauri`, not a new crate: the
 # `tray-icon` crate is already in the graph through tauri's own dependency, so

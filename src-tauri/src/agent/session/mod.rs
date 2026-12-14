@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
-use fulcrum_harness::seams::FulcrumPersistence;
+use archimedes_codes_harness::seams::FulcrumPersistence;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -91,8 +91,8 @@ use overrides::{
 
 /// The `PermissionOutcome::Selected` option ids the desktop CONSUMES.
 ///
-/// The ids are PRODUCED in `fulcrum-harness` (`permission.rs` — crate-owned;
-/// `agent/mod.rs` re-exports `permission` from `fulcrum_harness`) and the
+/// The ids are PRODUCED in `archimedes-codes-harness` (`permission.rs` — crate-owned;
+/// `agent/mod.rs` re-exports `permission` from `archimedes_codes_harness`) and the
 /// frontend forwards them verbatim, so the desktop cannot constrain them
 /// (`option_id: String`). These two are the only ids with desktop side
 /// effects; a desktop typo here fails
@@ -336,7 +336,7 @@ pub(crate) enum TurnDisposition {
     Truncated,
     /// (issue #193) The engine's OWN turn bound stopped the turn (a run of
     /// identical refused tool batches `MAX_IDENTICAL_REFUSAL_RUNS` — the engine's
-    /// `turn_capped` frame; since `fulcrum-harness 0.5.1` that run is the ONLY
+    /// `turn_capped` frame; since `archimedes-codes-harness 0.5.1` that run is the ONLY
     /// producer, the per-prompt round bound being deleted with ADR 0116). The turn
     /// did not finish and nothing about the provider is at fault.
     Capped,
@@ -726,7 +726,7 @@ pub struct SessionManager {
     crash_log_dir: Arc<OnceLock<PathBuf>>,
     /// The directory the Worker's always-on `diagnostics.log` channel is armed
     /// with — injected onto the `start` envelope as
-    /// [`StartEnv::with_diagnostics_dir`] (fulcrum-harness 0.4.2). Late-wired
+    /// [`StartEnv::with_diagnostics_dir`] (archimedes-codes-harness 0.4.2). Late-wired
     /// (`set_diagnostics_dir`), for the same two reasons `crash_log_dir` is: a
     /// router that resolved `dirs::data_dir()` itself could neither be tested
     /// over a temp dir nor be kept out of the data-dir-resolving business the
@@ -1623,7 +1623,7 @@ impl SessionManager {
             // path passes a definition). The per-agent layer governs CHILDREN.
             None,
         )
-        // (fulcrum-harness 0.4.2) ARM the Worker's always-on `diagnostics.log`
+        // (archimedes-codes-harness 0.4.2) ARM the Worker's always-on `diagnostics.log`
         // channel. THE reason this hop exists: the engine's 0.4.2 lines — the
         // dropped tool-call lines, the settle-without-an-answer line — are
         // `diagnostics::record`ed as well as printed, and `record` goes nowhere
@@ -1716,7 +1716,7 @@ impl SessionManager {
         // read site: `commands/settings.rs::list_tools` composes `tool_specs()` AND this
         // list, so a host tool is never advertised to the model while invisible to the
         // Settings checkboxes that would disable it. THE THIRD read site is the
-        // `narrow` GATE (ADR 0127, `fulcrum-harness` 0.12.0): this envelope's
+        // `narrow` GATE (ADR 0127, `archimedes-codes-harness` 0.12.0): this envelope's
         // `enabled_tools` also intersects a definition's or an override's `tools:`
         // list before a CHILD is dispatched, so an unchecked verb here is a verb a
         // file cannot hand to a child — which is why these nine stay unconditional:
@@ -3230,7 +3230,7 @@ impl SessionManager {
 }
 
 // (T5/S4, plan Step E.3 / edge E4) `resolve_composed_model` MOVED to
-// `fulcrum_harness::catalog`. It was the one crate→desktop edge that a seam would
+// `archimedes_codes_harness::catalog`. It was the one crate→desktop edge that a seam would
 // have been silly for: the body is `ModelKey::parse` plus a `find` over a vec,
 // with zero desktop references in it — so the function moves and the edge
 // disappears rather than being mediated. Its one harness call site is
@@ -3249,7 +3249,7 @@ impl SessionManager {
 // (Step A.3): it was `pub(crate)`, and a package boundary erases that, so the
 // crate declares it `pub`. That widens the CRATE's surface by one pure lookup;
 // the desktop's surface is unchanged, since `session` is a private `mod`.
-pub use fulcrum_harness::catalog::resolve_composed_model;
+pub use archimedes_codes_harness::catalog::resolve_composed_model;
 
 /// The remembered thinking level for a model (ADR 0015): the map entry,
 /// `Some` only when the model's `thinking_levels` is non-empty AND

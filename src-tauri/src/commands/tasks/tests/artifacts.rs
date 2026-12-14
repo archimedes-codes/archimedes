@@ -547,7 +547,7 @@ fn d2_ships_the_artifacts_block_and_the_verbs_that_answer_it_together() {
             registration.as_str(),
             "TaskStore",
             false,
-            "`trait TaskStore` was deleted from `fulcrum-harness` by ADR 0102's F3 and \
+            "`trait TaskStore` was deleted from `archimedes-codes-harness` by ADR 0102's F3 and \
              the Client owns these seven verbs outright, so a CODE-level mention here \
              is a re-introduced seam — a second and dead door to the board (comments \
              are stripped first, so this module's own history prose about the deleted \

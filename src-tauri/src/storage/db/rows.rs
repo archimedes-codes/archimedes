@@ -9,7 +9,7 @@
 //! `#[cfg(test)]`, so no `cargo doc` build can resolve a path to it.)
 //!
 //! `MessageRow` and `SessionRow` are NOT here: they live in
-//! `fulcrum_harness::store_rows` (Step B-bis) and are re-exported by
+//! `archimedes_codes_harness::store_rows` (Step B-bis) and are re-exported by
 //! [`super`] so every existing spelling resolves unchanged.
 //!
 //! ONE upward edge, so "everything is built on this" is not the whole picture:
@@ -24,7 +24,7 @@
 use rusqlite::Row;
 use serde::{Deserialize, Serialize};
 
-use fulcrum_harness::store_rows::{MessageRow, SessionRow};
+use archimedes_codes_harness::store_rows::{MessageRow, SessionRow};
 
 use super::stages::{lenient_next_outcomes, lenient_next_slugs};
 // [`AdvanceAdvice`] below carries the SHARED chain-stop vocabulary rather than a
@@ -602,7 +602,7 @@ pub(super) fn task_number_row_from(row: &Row<'_>) -> rusqlite::Result<TaskNumber
 /// equality over `NaN`). Nothing keys either type in a `HashSet`/`BTreeMap`
 /// (verified: zero hits for `HashSet<StageWithTasks>`/`HashMap<StageWithTasks…`/
 /// `BTreeSet<StageWithTasks`), and `PartialEq` is all `assert_eq!` needs — the
-/// same derive set `fulcrum_harness`'s `DisplayRow` (re-exported by
+/// same derive set `archimedes_codes_harness`'s `DisplayRow` (re-exported by
 /// `agent/harness/mod.rs`) already carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -888,7 +888,7 @@ pub struct MoveOutcome {
 
 // ── The board DTOs the HOST TOOLS answer with (ADR 0102 / issue #183 D1) ──────
 //
-// These three types WERE `fulcrum_harness::seams::{BoardRow, TaskDetail,
+// These three types WERE `archimedes_codes_harness::seams::{BoardRow, TaskDetail,
 // MoveOutcome}`. F3 deleted the crate's knowledge of Tasks, and the parent doc is
 // explicit that the five DTOs are not deleted but MOVE — "they are not deleted,
 // because the answer payload the frontend pins still has to have a name". So they

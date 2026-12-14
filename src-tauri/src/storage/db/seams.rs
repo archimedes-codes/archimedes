@@ -31,8 +31,8 @@
 //! [`space_key`] is NOT part of that move and survives untouched — it was never a
 //! trait item, it just happened to live here. Six subjects outside this file call it.
 
-use fulcrum_harness::clock::now_ms;
-use fulcrum_harness::seams::{FulcrumPersistence, StoreError};
+use archimedes_codes_harness::clock::now_ms;
+use archimedes_codes_harness::seams::{FulcrumPersistence, StoreError};
 
 use crate::types::SessionInfo;
 

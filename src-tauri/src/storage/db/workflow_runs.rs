@@ -35,7 +35,7 @@
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use fulcrum_harness::clock::now_ms;
+use archimedes_codes_harness::clock::now_ms;
 
 use super::auto_guards::{DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS};
 use super::seams::space_key;

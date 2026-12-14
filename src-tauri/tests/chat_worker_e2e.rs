@@ -405,7 +405,7 @@ impl ChatE2e {
     /// The await is load-bearing, not tidiness. `close_session` is DETACH-ONLY: it
     /// hands the Worker to `detach_worker`, which throws the real teardown
     /// (`send_close` → 2 s grace → `kill`) into a `tokio::spawn` NOBODY awaits
-    /// (`fulcrum-harness-0.12.1` `worker/manager/registry.rs:92-99`). Without the
+    /// (`archimedes-codes-harness-0.12.1` `worker/manager/registry.rs:92-99`). Without the
     /// wait below, this test binary can exit while the Worker is still alive; when
     /// that orphan finally dies the stderr pipe's read end closes, its next
     /// `eprintln!` (the harness's own `log_wire`) fails with EPIPE, `eprintln!`

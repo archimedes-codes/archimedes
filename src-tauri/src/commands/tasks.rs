@@ -1734,7 +1734,7 @@ pub async fn workflow_run_close(
 //
 // ADR 0102 / issue #183 D1 has since taken three of those four away by DELETION and
 // supplied the fourth from elsewhere: the trait, the crate's `tool_specs()` entry and
-// the crate's `execute_tool` arm are gone from `fulcrum-harness` 0.8.0, and the seven
+// the crate's `execute_tool` arm are gone from `archimedes-codes-harness` 0.8.0, and the seven
 // model-facing verbs are now the DESKTOP's host tools (`agent/host_tools/`), answered
 // over one generic `HostToolCall` frame. The `<artifacts>` LAUNCH BLOCK is still not
 // shipped and D2 owns it. What is unchanged by all of that is the sentence above:

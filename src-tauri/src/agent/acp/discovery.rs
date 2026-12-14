@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use fulcrum_harness::harness::{DiscoveredMeta, Model, ProviderDiscovery, DEFAULT_CONTEXT_WINDOW};
+use archimedes_codes_harness::harness::{
+    DiscoveredMeta, Model, ProviderDiscovery, DEFAULT_CONTEXT_WINDOW,
+};
 
 use crate::config::{ExternalHarnessConfig, Settings};
 
@@ -22,7 +24,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// `base_url` prefix identifying `Model` rows backed by an external ACP harness.
 ///
 /// We discriminate ACP models by `base_url` rather than `Model.api` because
-/// `fulcrum_harness::Model::is_selectable()` requires a parseable `WireApi`
+/// `archimedes_codes_harness::Model::is_selectable()` requires a parseable `WireApi`
 /// (e.g. `"openai-completions"`). Setting `api` to a valid wire keeps ACP
 /// models selectable in `ModelCatalog::selectable()` and `ModelDto.selectable`.
 pub const ACP_BASE_URL_PREFIX: &str = "acp://";

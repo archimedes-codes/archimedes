@@ -350,7 +350,7 @@ async fn a_relocation_into_a_compact_column_owes_no_compaction() {
 
     // THE FINGERPRINT'S PRECONDITION, and without it the DB-side leg below is a
     // coin-flip: `updated_at` is stamped in MILLISECONDS by the crate's one clock
-    // (`fulcrum-harness`'s `now_ms`), `create_task` writes it once on `INSERT` and a
+    // (`archimedes-codes-harness`'s `now_ms`), `create_task` writes it once on `INSERT` and a
     // per-card `move_task` writes it again — so two cards created and moved inside ONE
     // millisecond would keep an identical `updated_at` either way, and the assertion
     // could not tell a relocation from a per-card move. Nothing in this test orders

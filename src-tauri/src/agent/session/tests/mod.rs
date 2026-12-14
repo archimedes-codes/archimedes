@@ -901,7 +901,7 @@ async fn the_stalled_registry_and_the_stalled_event_agree_on_the_pid_named_log()
     );
 }
 
-// ── The Worker's diagnostics channel (fulcrum-harness 0.4.2) ──────────────
+// ── The Worker's diagnostics channel (archimedes-codes-harness 0.4.2) ──────────────
 //
 // `StartEnv::diagnostics_dir` is the field that ARMS the always-on
 // `diagnostics.log` channel INSIDE the Worker, and it defaults to `None` =
@@ -4463,7 +4463,7 @@ async fn a_stored_session_still_rejects_an_unknown_config_option() {
 }
 
 /// The DRIFT PIN for the `option_id` wire vocabulary (consumer side).
-/// The two ids are PRODUCED in `fulcrum-harness` (`permission.rs`) and forwarded
+/// The two ids are PRODUCED in `archimedes-codes-harness` (`permission.rs`) and forwarded
 /// verbatim by the frontend (`PermissionPrompt.tsx` sends `option.optionId`
 /// back untouched; TS widens to `string`), so a desktop-side pin can only
 /// assert this CONSUMER side — the two compares and the two fixtures share
@@ -4483,7 +4483,7 @@ fn permission_option_id_spellings_are_frozen() {
     assert_eq!(
         spelled,
         vec!["trust-space", "allow-directory"],
-        "the option_id spellings are frozen (consumer side — producers live in fulcrum-harness)"
+        "the option_id spellings are frozen (consumer side — producers live in archimedes-codes-harness)"
     );
     for (expected, constant) in frozen {
         assert_eq!(

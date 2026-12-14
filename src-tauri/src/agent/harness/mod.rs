@@ -9,7 +9,7 @@
 //! # T5/S5b — this directory is now an ALIAS with two staying files
 //!
 //! The whole `harness` module moved to `crates/fulcrum-core/src/harness/`
-//! (`fulcrum_harness::harness`). Two files stayed HERE, and both for the same
+//! (`archimedes_codes_harness::harness`). Two files stayed HERE, and both for the same
 //! reason — they hold a `storage::Db`, and the crate has no `rusqlite` in its
 //! graph (Step B-bis: `DbError` wraps `rusqlite::Error`, so nothing that touches
 //! a `Db` can cross the boundary):
@@ -45,17 +45,17 @@ pub mod trust;
 // `crate::agent::harness::launch::…` and `crate::agent::harness::r#loop::…` are
 // named by files outside `agent/`, and a named-only block leaves every one of
 // them dangling.
-pub use fulcrum_harness::harness::{
+pub use archimedes_codes_harness::harness::{
     ask, catalog, compact, dispatch, launch, prompt, provider, r#loop, retry, tool_specs,
 };
 
 // The two S4-era aliases, now pointing at the crate's own `harness` (they were
-// `pub use fulcrum_harness::{model_key, wire}` — the same aliases, one level up).
+// `pub use archimedes_codes_harness::{model_key, wire}` — the same aliases, one level up).
 // `crate::agent::harness::model_key::ModelKey` (`session/naming.rs:30`) and
 // `crate::agent::harness::WireApi` (the STAYING `config.rs`) both resolve here.
-pub use fulcrum_harness::harness::{model_key, wire};
+pub use archimedes_codes_harness::harness::{model_key, wire};
 
-pub use fulcrum_harness::harness::{
+pub use archimedes_codes_harness::harness::{
     build_child_system_message, build_main_prompt, build_provider, discover_models, merge_catalog,
     AgentLoop, ArgumentDefect, CompactionConfig, InProcessDispatcher, Model, ModelCatalog,
     ModelKey, ModelOptions, ModelRequest, OpenAiCompatibleProvider, Prompt, PromptContext,
@@ -65,7 +65,7 @@ pub use fulcrum_harness::harness::{
 // `ArgumentDefect` (issue #193) joins this block because `ToolCall::defect` is
 // typed by it: a consumer that reads that field cannot name its type without
 // reaching one level deeper than the type it is a field OF. The engine mirrors
-// the list (`fulcrum_harness::harness::ArgumentDefect`) and its own
+// the list (`archimedes_codes_harness::harness::ArgumentDefect`) and its own
 // `harness/mod.rs` test says so by name — "the desktop mirrors this list … and
 // needs the same name added there. That repo is not edited from here."
 // `tool_specs` is NOT named in this block on purpose: the MODULE alias above already
@@ -73,10 +73,12 @@ pub use fulcrum_harness::harness::{
 // `tool_specs()` the crate's own block re-exports), and naming it a second time
 // under the same spelling is E0252. `commands/settings.rs`'s `use …::harness::{tool_specs, Model}` then
 // `tool_specs()` resolves through the alias, exactly as it did pre-move.
-pub use fulcrum_harness::harness::{ChatMessage, ChatRole, FinishReason, MessageContent, WireApi};
+pub use archimedes_codes_harness::harness::{
+    ChatMessage, ChatRole, FinishReason, MessageContent, WireApi,
+};
 // The store SPLIT: the trait + the two crate-side implementations come from the
 // crate, `SessionStore` is the desktop half declared above.
 pub use crate::agent::harness::store::SessionStore;
-pub use fulcrum_harness::harness::store::{DisplayRow, NoopStore, Store};
-pub use fulcrum_harness::trust::{StaticTrustSource, TrustSource};
+pub use archimedes_codes_harness::harness::store::{DisplayRow, NoopStore, Store};
+pub use archimedes_codes_harness::trust::{StaticTrustSource, TrustSource};
 pub use trust::SqliteTrustSource;

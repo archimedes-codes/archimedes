@@ -390,7 +390,7 @@ fn a_compaction_pair_persists_one_card_per_compaction_with_its_summary() {
 /// frame or the in-memory `DisplayRow`; the claim here is about what the
 /// database row says, because that is the only thing that survives a restart.
 ///
-/// # This test is RED against `fulcrum-harness` 0.3.0 BY DESIGN
+/// # This test is RED against `archimedes-codes-harness` 0.3.0 BY DESIGN
 ///
 /// 0.3.0's `agent_message_chunk` arm builds `json!({ "text": entry })` — the
 /// frame `normalize` emits for `turn_truncated` is `unique_system_chunk`,
@@ -504,7 +504,7 @@ fn a_truncated_turn_persists_its_provider_disposition_where_a_client_can_read_it
          also proves the row exists and parses as JSON, so a NULL \
          disposition below means the KEY is absent, not the row)"
     );
-    // THE PIN. Absent on `fulcrum-harness` 0.3.0 (reads SQL `NULL` → `None`);
+    // THE PIN. Absent on `archimedes-codes-harness` 0.3.0 (reads SQL `NULL` → `None`);
     // `'length'` on the 0.3.1 pin bump.
     assert_eq!(
         sql_disposition.as_deref(),
@@ -512,7 +512,7 @@ fn a_truncated_turn_persists_its_provider_disposition_where_a_client_can_read_it
         "`json_extract(payload_json, '$.disposition')` must read 'length' on \
          the persisted truncation notice — this is the machine-queryable form \
          the truncated-turn census and the post-restart `stopReasons` re-seed \
-         both depend on (RED by design on fulcrum-harness 0.3.0)"
+         both depend on (RED by design on archimedes-codes-harness 0.3.0)"
     );
 }
 

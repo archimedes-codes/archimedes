@@ -290,7 +290,7 @@ pub(super) fn backfill_spaces_from_sessions(conn: &Connection) -> Result<(), DbE
     for cwd in cwds {
         if let Ok(c) = std::fs::canonicalize(&cwd) {
             let p = c.display().to_string();
-            let now = fulcrum_harness::clock::now_ms();
+            let now = archimedes_codes_harness::clock::now_ms();
             conn.execute(
                 "INSERT INTO spaces (path, created_at, last_opened_at, sort_order) \
                  VALUES (?1, ?2, ?2, COALESCE((SELECT MAX(sort_order) FROM spaces), -1) + 1)

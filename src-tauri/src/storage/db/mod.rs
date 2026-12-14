@@ -44,9 +44,9 @@ use rusqlite::{params, Connection, Transaction};
 // `MESSAGE_COLUMNS` and the row mappers. Re-imported (desktop→crate, the allowed
 // direction) so `crate::storage::SessionRow` and every other existing spelling
 // resolves unchanged.
-pub use fulcrum_harness::store_rows::{MessageRow, SessionRow};
+pub use archimedes_codes_harness::store_rows::{MessageRow, SessionRow};
 
-use fulcrum_harness::clock::now_ms;
+use archimedes_codes_harness::clock::now_ms;
 
 /// Run `add` inside ONE transaction iff `table.column` is absent (probed via
 /// `pragma_table_info`).
@@ -201,7 +201,7 @@ impl Db {
         // drop-migration and the gates are the expensive writes, and they are
         // the reason an upgrade-first open used to stall the window.
         if let Some(reason) = set_journal_pragmas(&mut conn) {
-            fulcrum_harness::debuglog::log(&format!("db journal degrade: {reason}"));
+            archimedes_codes_harness::debuglog::log(&format!("db journal degrade: {reason}"));
         }
         // One-way migration for pre-rip-out databases (the desktop is
         // native-only now): drop the `sessions.agent_id` column. The
@@ -1152,7 +1152,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_open
 -- The API key of a Search provider that lives on THIS side of the boundary
 -- (ADR 0121: a Search provider is Host-tool territory, so the next one ships in
 -- `agent/host_tools/` and not in the crate). Its credential cannot ride
--- `WebSettings`, because that type is still `fulcrum_harness::web::config::WebSettings`
+-- `WebSettings`, because that type is still `archimedes_codes_harness::web::config::WebSettings`
 -- and a new field on it is the breaking crate release this route exists to avoid —
 -- so the row below IS the carrier, and the verb that needs the key already holds
 -- `db: &Arc<Db>` through `exec::run`, which is why this costs no signature change.
@@ -1449,7 +1449,7 @@ use migrations::{
 // private mapper and const in `rows` to the crate's public surface, and an unused
 // shim of any one of them is an `unused_imports` error under `-D warnings`.
 // `MessageRow` / `SessionRow` are NOT here — they stay behind the
-// `pub use fulcrum_harness::store_rows::{…}` above, which is where they live.
+// `pub use archimedes_codes_harness::store_rows::{…}` above, which is where they live.
 pub use rows::{
     AdvanceAdvice, Artifact, ArtifactMeta, BoardRow, MoveOutcome, MoveToolOutcome, SessionRecency,
     SpaceRow, StageRow, StageWithTasks, TaskCardView, TaskDetail, TaskNumberRow, TaskRow,

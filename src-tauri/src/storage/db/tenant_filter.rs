@@ -19,7 +19,7 @@
 //!
 //! ## The two call sites are NOT symmetric, and that shapes the API
 //!
-//! `list_sessions` filters `fulcrum_harness::store_rows::SessionRow`, which carries
+//! `list_sessions` filters `archimedes_codes_harness::store_rows::SessionRow`, which carries
 //! `id` AND `cwd`. `session_recency_rows_filtered` filters
 //! [`super::rows::SessionRecency`], whose fields are `session_id`,
 //! `last_active_at`, `sort_order` — **no `cwd` at all**. So one
@@ -93,7 +93,7 @@ pub(crate) fn cwd_matches(keys: &[String], cwd: &str) -> bool {
 }
 
 /// Excludes every row a filter claims, for a row type that CARRIES its cwd
-/// (`fulcrum_harness::store_rows::SessionRow`).
+/// (`archimedes_codes_harness::store_rows::SessionRow`).
 ///
 /// A row survives when its id is in no filter's `session_ids` **and** its cwd
 /// matches no filter's `cwd_keys`. Both empty cases are no-ops: an empty `filters`

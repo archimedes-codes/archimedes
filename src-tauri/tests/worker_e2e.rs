@@ -3234,7 +3234,7 @@ async fn the_first_prompt_titles_the_session_before_the_turn_finishes() {
 ///   STEAL a mounted body and starve the turn that needs it.
 /// - The parent's `enabled_tools` is `["subagent", "write_artifact", "list_board"]`,
 ///   and it used to be `["subagent"]`. That is not a widening for its own sake: the
-///   gate added by `fulcrum-harness` 0.12.0 intersects the definition's frontmatter
+///   gate added by `archimedes-codes-harness` 0.12.0 intersects the definition's frontmatter
 ///   list with the user's allowlist and REFUSES a dispatch that empties, so under
 ///   `["subagent"]` this fixture refuses and the addressing pin below never runs.
 ///   `list_board` is then what keeps the child's-set assertion discriminating — see
@@ -3268,12 +3268,12 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     // one below) and its body is the child's system message.
     //
     // `tools: [write_artifact]` IS here, and that is a crate-side change this
-    // fixture gets to make: ADR 0102 / issue #183 F3 asked `fulcrum-harness`
+    // fixture gets to make: ADR 0102 / issue #183 F3 asked `archimedes-codes-harness`
     // whether a frontmatter `tools:` naming a host verb reaches the child's
     // enabled set, and through 0.10.0 the answer was NO — `narrow()` filtered
     // against `tool_specs()`, which does not carry the host verbs, so a host-only
     // list narrowed to nothing and ADR 0067's emptied-means-ABSENT rule handed the
-    // child the PARENT's set instead. `fulcrum-harness` 0.11.0 (ADR 0126) closes
+    // child the PARENT's set instead. `archimedes-codes-harness` 0.11.0 (ADR 0126) closes
     // it: `narrow`'s membership set is now `tool_specs()` ⊎ the caller's
     // `host_tool_names`, threaded from the parent loop's live registry, so the
     // frontmatter leg below is the leg that gives the child its verb.
@@ -3386,7 +3386,7 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
         // THE PARENT'S ALLOWLIST, and it is deliberately WIDER than the child needs.
         //
         // `subagent` is here because the parent cannot make the dispatch without it.
-        // `write_artifact` is here because the gate (ADR 0126, `fulcrum-harness`
+        // `write_artifact` is here because the gate (ADR 0126, `archimedes-codes-harness`
         // 0.12.0) INTERSECTS the definition's frontmatter `tools:` with this list and
         // REFUSES the dispatch when that empties — so a parent that had the verb
         // switched off would refuse, and this test would never reach its addressing
@@ -3474,7 +3474,7 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
         "the CHILD's enabled set is the definition's choice INTERSECTED WITH THE USER'S, \
          NOT the parent's list. The FRONTMATTER leg (`tools: [write_artifact]`, kept by \
          `narrow` over `tool_specs()` ⊎ the parent's `host_tool_names()`, ADR 0126) is \
-         what supplies the verb, and the GATE (ADR 0126, `fulcrum-harness` 0.12.0) is \
+         what supplies the verb, and the GATE (ADR 0126, `archimedes-codes-harness` 0.12.0) is \
          what lets it through: the parent's `enabled_tools` names `write_artifact`, so \
          the intersection is non-empty and the dispatch runs. It is NOT the \
          INHERITED-PARENT leg, and that is what the third name in the parent's list \
@@ -3629,7 +3629,7 @@ async fn a_subagents_task_request_is_answered_in_the_child_and_not_the_parent() 
     }
 }
 
-/// (ADR 0126, `fulcrum-harness` 0.12.0) THE REFUSAL, end to end: a definition
+/// (ADR 0126, `archimedes-codes-harness` 0.12.0) THE REFUSAL, end to end: a definition
 /// whose frontmatter `tools:` names ONLY a verb the user has switched off is
 /// REFUSED at the dispatch, and NO child process is ever started for it.
 ///

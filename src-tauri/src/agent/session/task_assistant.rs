@@ -1,6 +1,6 @@
 //! Per-Space Task Assistant sidecar sessions.
 //!
-//! Task Assistant sessions reuse the existing `fulcrum-harness` Worker process
+//! Task Assistant sessions reuse the existing `archimedes-codes-harness` Worker process
 //! in the Space's canonical directory with:
 //! - a Task Assistant system prompt on `StartMode::Fresh` carrying the Space
 //!   path and a compact read-only board snapshot,

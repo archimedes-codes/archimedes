@@ -11,7 +11,7 @@
 //!
 //! Six of these seven have an INHERENT `Db` method of the same name with a THINNER
 //! shape, and Rust prefers inherent methods — [`super`] carries the full statement of
-//! the rule and of what the move out of `fulcrum-harness` 0.7.0 removed. The short
+//! the rule and of what the move out of `archimedes-codes-harness` 0.7.0 removed. The short
 //! version, because it is the trap at each call site: `db.move_task(…)` binds the
 //! desktop's own `move_task`, whose [`storage::MoveOutcome`] is `{ on_enter }` ALONE,
 //! and `db.get_task(…)` binds the row with no `artifactKeys`. Every arm below runs the

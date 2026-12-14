@@ -2,7 +2,7 @@
 //!
 //! A Chat Session is the THIRD narrowed session tenant — beside the Task Assistant
 //! sidecar and the Mail sidecar — and it reuses their machinery verbatim: the same
-//! `fulcrum-harness` Worker process, the same `SessionStartOverrides` seam, the
+//! `archimedes-codes-harness` Worker process, the same `SessionStartOverrides` seam, the
 //! same marker-row-plus-narrowed-allowlist isolation. What is its own is the
 //! posture: a Chat Session is a conversational surface, not a coding agent, so it
 //! keeps read-only inspection, web, board and mail-READING verbs and carries no

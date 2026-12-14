@@ -92,6 +92,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+
+    env:
+      # Inherited by every process the Rust suite spawns, so the stray-process
+      # census can attribute a live pid to THIS run by value. Must be exported
+      # BEFORE `cargo test`: a child that starts without it is
+      # indistinguishable from somebody else's process and is left alone forever.
+      ARCHIMEDES_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -407,6 +414,38 @@ jobs:
       # log. `pnpm test` is `vitest run`, so the reporter args reach vitest
       # untouched (verified locally, including on a failing run: the report is
       # written and the step still exits non-zero, so `failure()` below fires).
+
+      # The engine's child-process census: no leaked worker or fixture process
+      # outlives the run. ENFORCED ON UNIX ONLY, and the Windows leg is
+      # ADVISORY on purpose — it reports every live match and kills nothing,
+      # because no bash-accessible mechanism there reads another process's
+      # environment to attribute it to this run. The self-test therefore takes
+      # `--allow-skips` on the non-unix legs (setsid is absent there, so two
+      # self-test cases cannot plant a process), while the ubuntu leg runs the
+      # same self-test WITHOUT the flag and proves those paths.
+      - name: Prove the stray-process census can fail (ubuntu, no skip tolerated)
+        if: runner.os == 'linux'
+        run: bash scripts/check-no-stray-processes.sh --self-test
+
+      - name: Prove the stray-process census can fail (macOS and Windows, expected skips tolerated loudly)
+        if: runner.os != 'linux'
+        run: bash scripts/check-no-stray-processes.sh --self-test --allow-skips "setsid absent on macOS and on Git-for-Windows bash, so the self-test cases that plant a process cannot run here; the ubuntu leg runs this same self-test WITHOUT the flag and proves those paths"
+
+      - name: Check for stray worker/fixture processes from this run
+        # `!cancelled()`, not the default success condition: a step with no `if:`
+        # is SKIPPED when an earlier step fails, and the failure case is the only
+        # one worth this guard. A worker orphaned by a panicking or timed-out test
+        # is exactly the leak nobody would otherwise see — the build is already
+        # red, the log is already about the test, and the census would be skipped
+        # instead of naming the process. `cancelled()` (manual cancel) still skips,
+        # which is right: there is no finished test run to attribute anything to.
+        #
+        # Scope note, because it is easy to over-read: a step can only observe
+        # steps BEFORE it, so this cannot report a leak from `pnpm test` below —
+        # the census guards the Rust suite that ran above it.
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-no-stray-processes.sh
+
       - name: pnpm test
         run: pnpm test --reporter=default --reporter=junit --outputFile=vitest-results.xml
 
@@ -447,6 +486,19 @@ jobs:
   scripts:
     name: Shell scripts
     runs-on: ubuntu-latest
+    env:
+      # NOT for a live census — this job runs none any more. The live check moved
+      # into `lint-test-build`, which is the job that runs `cargo test`, and it
+      # could not work here in any case: these jobs run on SEPARATE runners, and a
+      # census can only read the environment of processes on its own machine, so a
+      # marker in this job could never attribute anything spawned over there.
+      #
+      # It stays here so the two `--self-test` invocations below run under the same
+      # contract CI uses: the census REFUSES with exit 2 when this is unexported, so
+      # a self-test that quietly leaned on the developer's shell would prove less
+      # than it claims. (`run_attempt` in the value: a rerun re-scopes instead of
+      # inheriting the previous attempt's processes.)
+      ARCHIMEDES_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -754,3 +806,26 @@ jobs:
       # self-test above pins the claim so a rewiring to the `-p` form reddens.
       - name: Check the rquickjs build graph has no custom allocator
         run: bash scripts/check-rquickjs-allocator.sh
+
+      # ── Guards that came IN with the engine ────────────────────────────────
+      # The agent engine moved into this repo as workspace members under
+      # `crates/`, and it brought two guards with it. They are wired here rather
+      # than left as scripts on disk because an unwired guard is a script nobody
+      # runs: it rots, and its green means nothing.
+
+      # A lock cargo already has is TRUSTED, never re-resolved: `--locked`,
+      # `cargo metadata --locked`, `cargo package --list` and `cargo update
+      # --offline` all exit 0 over a lock pinning a YANKED version, because they
+      # only check that the lock still matches the MANIFESTS. A yanked pin can
+      # only arrive by hand-edit or a bad merge, after which every build path
+      # ships it. This guard reads cargo's own sparse index cache, so it runs
+      # offline — which is why the `cargo fetch` before it is load-bearing: a
+      # cache miss is a refusal (exit 2), never a pass.
+      - name: Fetch the registry index for the yank guard
+        run: cargo fetch
+
+      - name: Prove the lock-yank guard can fail
+        run: bash scripts/check-lock-yanked.sh --self-test
+
+      - name: Check Cargo.lock pins no yanked version
+        run: bash scripts/check-lock-yanked.sh
