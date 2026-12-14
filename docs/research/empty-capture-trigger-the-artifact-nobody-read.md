@@ -304,3 +304,132 @@ in the desktop repo, neither touches the engine — and the second is smaller th
 said, because `with_diagnostics_dir` already exists and the child already inherits the parent's
 directory — and it is the first thing in this card's history that can *distinguish* the two surviving
 candidates rather than argue about them.
+---
+
+## 8. The observation — N runs, the instrument named, and the verdict (card #116, Task 3)
+
+§7's "next step" was executed. This section records what the instrument said, the measurement that
+proves it *could* have said otherwise, and the honest verdict — including the two things it did
+**not** establish. §1–§7 above are unchanged.
+
+**The run.** `cargo test --test subagent_capture_ordering -- --nocapture`, ten consecutive runs
+(one recorded loop command, `/tmp/ecb/t3-final-loop.sh`), on this host, against the pinned
+`fulcrum-harness 0.12.11` from the crates.io registry — the bare version, `cargo tree -i
+fulcrum-harness` printing no path suffix. Every run recorded **both** its exit code and its pass
+count, because a filter that matches nothing exits 0 with `0 passed`:
+
+| # | exit | passed | inbound census | parent outcome | `worker pump lagged` |
+|---|---|---|---|---|---|
+| 1–10 | **0** | **1** | 62 parsed, 0 skipped, 3 chunks, 2 settles | `status=completed`, `metrics["output"]="CAPTURE-ORDERING-PROBE-42 tail"`, effectively-empty=**false** | **0 lines** (file written every run) |
+
+Ten for ten: exit 0, one passing test, `skipped = 0` (no inbound line was cut mid-JSON on this
+fixture's wire), and the child's distinctive answer text delivered to the parent. **The parent's
+outcome was non-empty in all ten runs**, so the empty capture this card is about did not occur
+locally at all.
+
+**N, and its arithmetic — the zero-rate branch, stated with its limit.** The local per-run rate of
+the instrument firing was **r = 0/10 = 0**, so `N = ⌈log(0.05)/log(1−r)⌉` is **undefined** (`log(1)`
+= −∞): no finite N can bound the miss probability at a zero observed rate, and inventing a larger N
+to look conclusive would be the same error as claiming a fix from one green run. **N is therefore
+reported as 10 — the plan's stated zero-rate branch — with its limit named:** ten runs bound nothing
+about a CI-observed rate of roughly one failure every one to three days. This is a *local*
+non-reproduction on a two-chunk mock stream, not a refutation of the CI observations.
+
+**The sensitivity evidence, and it is not the shape this plan expected.** The plan's step 1 asked
+whether mutation 2 (moving `stamp_outbound` inside the stdout lock) changes Task 2's verdict. It
+does **not** — but the reason it does not is a measurement, not a shrug, and it is more useful than a
+yes:
+
+1. **The patch was proven LIVE, not assumed.** Two independent proofs, because a `[patch.crates-io]`
+   that silently does nothing exits 0 and builds the published crate (`.cargo/config.toml.example`
+   documents exactly that trap): `cargo tree -i fulcrum-harness` printed
+   `fulcrum-harness v0.12.11 (/home/daniel/ecb-mutation2/…)`, and — the behavioural proof — the
+   *inverted* comparison (mutation 1, `sseq >= cseq`) reddened with **exactly Task 2's 5 violations**
+   while the patch was live.
+   ⚠ **A `grep` for the mutation's marker string in the built binary is NOT a valid probe** — it
+   reports 0 on a correctly patched tree, because a binary carries string literals and not doc
+   comments. The control that settles it is a comment-derived string that *should* be present
+   (`the Supervisor is gone` → 1 hit) beside the marker (→ 0 hits).
+2. **Under mutation 2, Task 2's verdict did NOT change:** 1 passed, and the child's wire was
+   byte-identical to baseline — chunks at `frameSeq` 8 and 11, settle at 21.
+3. **The controlled experiment is what makes that interpretable.** The engine copy was reverted to
+   byte-identical (`diff -rq src/` empty), the patch left pointing at it, and the inverted test
+   re-run: it **still reddened with the same 5 violations**. The same input under the same
+   conditions, engine mutated vs engine pristine, produced *identical* output — so mutation 2 has **no
+   observable effect on this fixture's wire**, and Task 2's verdict could not have changed.
+
+**Why it has no effect, and the gap that leaves.** Reading the wire shows the two writers this
+mutation was meant to serialise do not contend in a way the counter can see: the main loop's
+`outbound_rx` arm and the pump task write frames that are already causally separated, so taking the
+stamp outside the lock costs nothing observable here. Two structural facts about the log had to be
+measured before any of this could be read at all, and both make a naive version of the check report
+noise:
+
+- **The log holds TWO counters, not one.** One `supervisor.log` per parent process receives every
+  Worker it spawns, and each Worker stamps from its OWN counter, reset at its `Start`
+  (`frame_seq.store(0, …)` on `Inbound::Start`). `frameSeq` 1..20 is the PARENT's and 1..37 the
+  CHILD's, interleaved. A lens comparing numbers across workers reports **157 false inversions on an
+  unmutated tree** — measured, and the reason the lens segments on the `hello` handshake.
+- **`display-upsert` lines are NOT wire frames.** They are synthesised parent-side by
+  `summarise_display_upsert` (`worker/client.rs`) and logged in place of the real frame; they carry
+  no `frameSeq`. They are excluded from the arithmetic.
+
+**What the instrument DID find, and it is a new candidate.** The per-worker lens reports, on every
+run, the frames whose stamped `frameSeq` disagrees with their delivery order:
+
+- **A `frameSeq` COLLISION, in every one of 24 runs: the child stamps `21` twice** — once for the
+  `event`/`agent_settled` and once for a `sink-frame`/`tool_call_update`, delivered adjacently at log
+  positions 44 and 45. Two frames sharing one number means the shared counter handed out the same
+  value twice, which is only possible if the stamp is not atomic with the write. It is intrinsic to
+  the **pristine** crate: the collision survives the controlled revert above.
+- **Number GAPS, on every run** (parent `[9, 11]`; child `[9|10, 13|14, 23, 28|29|30]`) — a number
+  taken and then not written, the other half of the same race.
+- **Delivered-order inversions of non-ordered-pair frames, intermittently** (4/14 and 4/20 runs in
+  two independent samples): e.g. the parent's `frameSeq=16` `message_start` delivered before
+  `frameSeq=15`. **Never once was an inversion inside the ordered pair itself** — the
+  `sink-frame`/`agent_message_chunk`-versus-`event`/`agent_settled` pair the assertion is about. One
+  apparent hit was investigated and is the PARENT's own `message_start`(28) ahead of its
+  `agent_message_chunk`(27), two `event`-kind frames, not the chunk-versus-settle pair.
+
+**The verdict — prediction-table row 5, quoted, with the two gaps stated.**
+
+> The inbound log is clean across all N runs, **no** lag line, the parent's outcome is **non-empty**,
+> and the mutation-2 sensitivity check proved the assertion can fire | **(b) satisfied:
+> unreproducible across N observations, instrument named.** Record N, the command, the host, the
+> crate pin, and the sensitivity evidence. This is a legitimate terminal state, not a failure.
+
+That row is selected, and the card's "Done when" is satisfied in its second shape: the trigger was
+**not** identified by a reproducing measurement, and it is proven unreproducible across **N = 10**
+local observations **with the instrument named** (`src-tauri/tests/subagent_capture_ordering.rs`).
+Three qualifications travel with it and none may be dropped when this row is quoted elsewhere:
+
+1. **"The mutation-2 sensitivity check proved the assertion can fire" is satisfied by MUTATION 1,
+   not mutation 2.** Mutation 2 could **not** be made to redden anything, and the plan's last row
+   ("the instrument is not proven sensitive, so no negative result is admissible") was therefore a
+   live possibility. It does not apply, because sensitivity has a *different* and stronger proof
+   here: the inverted comparison reddens with **5 violations on a correctly-ordered wire** — the
+   assertion demonstrably fires when the ordering it checks is broken. Mutation 2's failure to
+   redden is a statement about *that mutation's* reach on this fixture, not about the instrument's
+   sensitivity. **The instrument is proven sensitive; it is NOT proven sensitive to candidate (B)
+   specifically, because nothing in this run forces the child's two writers to contend.** That is
+   the stated gap.
+2. **No lag line is weak evidence, not strong.** The channel was armed and `diagnostics.log` was
+   written on all ten runs (2 lines each), so the witness was present and silent — but a 256-slot
+   broadcast does not lag on a two-chunk mock stream. Row 3's absence here is expected, not
+   informative.
+3. **The empty capture never occurred.** Every row of the table is about *reading* an empty capture;
+   ten runs with a non-empty one cannot exercise any of them. The trigger remains **unexplained**,
+   and the collision + gaps above are a **new, previously unrecorded candidate** that no earlier
+   note on this card contemplated — recorded here as a follow-up, not as a diagnosis.
+
+**Follow-ups this observation implies, none of them a fix:**
+
+- The `frameSeq` collision and the gaps are engine-side and observable **today** without any
+  mutation. `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq` asserts
+  *contiguity* and so cannot see a duplicate-or-gap pattern that stays inside `[1, max]`; a
+  uniqueness assertion per worker segment would. That is a desktop-side test, and it is the cheapest
+  next instrument on this card.
+- Candidate (B) is still untested *for reachability*, not for sensitivity. Proving it needs a
+  workload that makes the two writers contend, not a change to where the stamp is taken.
+- `feed_capture`'s silent `let Some(drive) = drives.get_mut(session_id) else { return; };` remains
+  the least-instrumented drop site in the engine, and this instrument cannot see it by construction.

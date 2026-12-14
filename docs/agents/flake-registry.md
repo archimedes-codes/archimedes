@@ -384,6 +384,45 @@ Two rules apply to every entry here:
   this rate** — the observed rate is roughly one observation every one to three days, and the newest
   observation here (`48946418032`, 2026-12-12) is two days old on a branch, not on `main`. The bump
   changes WHICH assertion reddens (see the sibling entry's caveat), not whether the capture empties.
+  **THE OBSERVATION (2026-12-14, card #116 Task 3) — the instrument was BUILT and RUN, and the
+  second shape of this entry's "Done when" is the one that happened: the trigger was NOT identified
+  by a reproducing measurement, and it is proven unreproducible across N = 10 local observations with
+  the instrument named. Reproduce it with `cargo test --test subagent_capture_ordering
+  -- --nocapture` (ten consecutive runs, each exit 0 and 1 passed, 62 parsed inbound lines with
+  `skipped = 0`, and `metrics["output"]` non-empty every run), read
+  `docs/research/empty-capture-trigger-the-artifact-nobody-read.md` §8 for the full record, and KEEP
+  THIS ENTRY OPEN — a local non-reproduction on a two-chunk mock stream is not a fix, the observed CI
+  rate is still roughly one every one to three days, and the empty capture never occurred locally, so
+  nothing here exercised the empty-capture path at all.** Three things travel with that sentence and
+  must not be dropped when it is quoted: **(1) the instrument's sensitivity is proven by MUTATION 1,
+  not mutation 2** — inverting the assertion's comparison reddens a correctly-ordered wire with 5
+  violations, so the assertion demonstrably fires when its ordering is broken; mutation 2
+  (`stamp_outbound` moved INSIDE the stdout lock, via a temporary `[patch.crates-io]` over a writable
+  copy of the extract, never by writing the registry extract) could **not** be made to redden
+  anything, and the controlled experiment says why: reverting the engine copy to byte-identical while
+  the patch stayed live left the inverted test reddening with the SAME 5 violations, so that mutation
+  has no observable effect on this fixture's wire. **The instrument is proven sensitive; it is NOT
+  proven sensitive to candidate (B) specifically, because nothing in the run forces the child's two
+  writers to contend** — that is a stated gap, not a result. **(2) The absence of a
+  `worker pump lagged` line is WEAK evidence here, not strong:** the always-on channel WAS armed
+  (`diagnostics::init` + `StartEnv::with_diagnostics_dir`, `diagnostics.log` written on all ten runs)
+  and the witness was silent, but a 256-slot broadcast does not lag on a two-chunk mock stream, so
+  row 3's absence is expected rather than informative. **(3) A NEW candidate, previously
+  unrecorded on this card: the child stamps the SAME `frameSeq` twice.** Every one of 24 runs carries
+  a collision at `frameSeq = 21` — once for `event`/`agent_settled`, once for
+  `sink-frame`/`tool_call_update`, delivered adjacently — plus number GAPS on every run (parent
+  `[9, 11]`, child `[9|10, 13|14, 23, 28|29|30]`). Both are intrinsic to the **pristine** crate and
+  need no mutation to observe. They are consistent with the stamp being taken OUTSIDE the per-line
+  stdout lock, and `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq` asserts
+  CONTIGUITY so it cannot see a duplicate-inside-range pattern. **A per-worker-segment UNIQUENESS
+  assertion is the cheapest next instrument on this card and it is desktop-side.** ⚠ Two traps this
+  run hit, recorded so the next reader does not: the parent's `supervisor.log` holds **TWO**
+  independent `frameSeq` counters (one per Worker, each reset at its `Start`, so `1..20` is the
+  PARENT's and `1..37` the CHILD's — comparing across them yields 157 false inversions on an
+  unmutated tree), and **`display-upsert` lines are synthesised parent-side by
+  `summarise_display_upsert`, are NOT wire frames, and carry no `frameSeq`**. Also: `grep` for a
+  mutation's marker string in a built binary is NOT a valid liveness probe — a binary carries string
+  literals, not doc comments, and the probe reports 0 on a correctly patched tree.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,

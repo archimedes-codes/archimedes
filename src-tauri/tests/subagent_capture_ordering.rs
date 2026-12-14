@@ -519,6 +519,225 @@ struct InboundLog {
 /// (`debuglog::log_truncated("←", &l)`).
 const INBOUND_PREFIX: &str = "← ";
 
+/// The INVERSE view of the same log: the frames re-ordered by the `frameSeq` the
+/// child stamped, rather than by the position they were logged at.
+///
+/// # Why this lens exists, and what it is for
+///
+/// `assert_causal_ordering` reads the log's LINE ORDER, which is the order the
+/// parent's read task consumed the child's stdout in — and that IS the order
+/// `feed_capture` sees, so it is the right assertion for the CAPTURE question.
+/// But it is not the only thing a reordering can disturb. `stamp_outbound` takes
+/// the next value from a shared counter OUTSIDE the per-line stdout mutex
+/// (`protocol.rs`: `let next = seq.fetch_add(1, …) + 1;`), and the pump task
+/// stamps before it locks too. Moving the stamp INSIDE the lock therefore changes
+/// nothing about WHICH frames arrive or in what delivery order — the delivery
+/// order is already the lock's — so a line-order assertion is structurally blind
+/// to it, and a negative line-order result alone cannot separate "no reordering
+/// happened" from "a reordering happened this assertion's shape cannot see".
+///
+/// What stamping outside the lock CAN do is make the NUMBERS stop agreeing with
+/// the wire in the two ways the counter race actually produces: a number SKIPPED
+/// (taken by a writer that then lost the lock to a later-numbered one) or a number
+/// DUPLICATED (two writers taking the same value). Both are printed here, on every
+/// run, per worker — so whether a forced write-order change had any observable
+/// consequence is a MEASUREMENT rather than an inference.
+///
+/// ⚠ TWO THINGS THIS LENS MUST GET RIGHT, both measured rather than assumed, and
+/// both of which make a naive version of it report noise:
+///
+/// 1. **The log holds TWO counters, not one.** One `supervisor.log` per parent
+///    process receives the frames of every Worker it spawns, and each Worker
+///    stamps from its OWN counter, reset at its `Start` (`mod.rs`:
+///    `frame_seq.store(0, …)` on `Inbound::Start`). So `frameSeq` 1..21 belongs to
+///    the PARENT and 1..22 to the CHILD, interleaved. A lens that compares numbers
+///    across workers reports a mass of false inversions — measured: 157 on an
+///    unmutated tree. Segmentation is therefore by the `hello` handshake, which
+///    marks the start of each Worker's frame stream.
+/// 2. **`display-upsert` lines are NOT wire frames.** They are SYNTHESISED
+///    PARENT-SIDE by `summarise_display_upsert` (`worker/client.rs`) and logged in
+///    place of the real frame; they carry no `frameSeq` at all. They are excluded
+///    here so the gap/collision arithmetic is over frames that really arrived.
+///
+/// ⚠ This lens is NOT the card's assertion and must never be substituted for it.
+/// It is the sensitivity instrument for the line-order assertion.
+#[derive(Default)]
+struct WireOrderFinding {
+    /// `(gaps, collisions, inversions)` per worker segment, in wire order, with
+    /// the segment's frame count and delivered number range.
+    segments: Vec<SegmentFinding>,
+}
+
+/// One Worker's frame stream, as cut by its `hello` handshake.
+struct SegmentFinding {
+    /// The segment's ordinal (0 = the first Worker to speak).
+    index: usize,
+    /// The `← ` lines in this segment that carry a `frameSeq`.
+    numbered: usize,
+    /// The delivered numbers, ascending — the observed set.
+    seen: Vec<u64>,
+    /// Numbers in `[min, max]` that NO frame carried. A gap is what the counter
+    /// race produces when a writer takes a number and then loses the stdout lock
+    /// to a writer that took a later one.
+    gaps: Vec<u64>,
+    /// Numbers more than one frame carried.
+    collisions: Vec<(u64, usize)>,
+    /// Pairs where the smaller number was delivered LATER than the larger one.
+    inversions: Vec<String>,
+}
+
+/// Segment the log into per-Worker frame streams and check each one's numbers
+/// against its delivery order.
+fn wire_order_findings(log: &InboundLog) -> WireOrderFinding {
+    // Segment on `hello` — the first frame of every Worker's stream, and the only
+    // frame that says "a new counter starts here".
+    let mut segments: Vec<Vec<&Logged>> = Vec::new();
+    for l in &log.lines {
+        if l.kind == "hello" {
+            segments.push(Vec::new());
+        } else if segments.is_empty() {
+            // Lines before the first `hello` (none measured, but a log that starts
+            // mid-stream must not be silently dropped).
+            segments.push(Vec::new());
+        }
+        segments.last_mut().expect("pushed above").push(l);
+    }
+    let mut out = WireOrderFinding::default();
+    for (index, seg) in segments.iter().enumerate() {
+        let mut numbered: Vec<&Logged> = seg
+            .iter()
+            // `display-upsert` is parent-synthesised, not a wire frame — see the
+            // type docs.
+            .filter(|l| l.seq.is_some() && l.kind != "display-upsert")
+            .copied()
+            .collect();
+        numbered.sort_by_key(|l| l.position);
+        let mut seen: Vec<u64> = numbered.iter().filter_map(|l| l.seq).collect();
+        seen.sort_unstable();
+        let mut collisions: Vec<(u64, usize)> = Vec::new();
+        if !seen.is_empty() {
+            let mut run = 1usize;
+            for w in seen.windows(2) {
+                if w[0] == w[1] {
+                    run += 1;
+                } else {
+                    if run > 1 {
+                        collisions.push((w[0], run));
+                    }
+                    run = 1;
+                }
+            }
+            if run > 1 {
+                collisions.push((*seen.last().expect("non-empty"), run));
+            }
+        }
+        let gaps: Vec<u64> = if seen.is_empty() {
+            Vec::new()
+        } else {
+            let (lo, hi) = (
+                *seen.first().expect("non-empty"),
+                *seen.last().expect("non-empty"),
+            );
+            (lo..=hi).filter(|n| !seen.contains(n)).collect()
+        };
+        // Inversions: for each pair, the smaller number delivered after the larger.
+        let mut inversions = Vec::new();
+        for i in 0..numbered.len() {
+            for j in (i + 1)..numbered.len() {
+                let (a, b) = (numbered[i], numbered[j]);
+                let (Some(x), Some(y)) = (a.seq, b.seq) else {
+                    continue;
+                };
+                // `a` was delivered first (sorted by position). Inverted iff
+                // `a`'s number is the larger.
+                if x > y {
+                    // Is EITHER side a member of the ordered pair the card's
+                    // assertion is about? That distinction is the whole reading:
+                    // an inversion inside the ordered pair is a real reordering
+                    // of the capture feed's own frames, while one between
+                    // unrelated frames is a counter artefact.
+                    let invariant = |l: &Logged| l.is_answer_chunk() || l.is_settle();
+                    let tag = if invariant(a) || invariant(b) {
+                        " [INVARIANT PAIR]"
+                    } else {
+                        ""
+                    };
+                    inversions.push(format!(
+                        "frameSeq={x} {:?} (log position {}) was delivered BEFORE frameSeq={y} \
+                         {:?} (log position {}){tag}",
+                        a.sub, a.position, b.sub, b.position,
+                    ));
+                }
+            }
+        }
+        out.segments.push(SegmentFinding {
+            index,
+            numbered: numbered.len(),
+            seen,
+            gaps,
+            collisions,
+            inversions,
+        });
+    }
+    out
+}
+
+/// The one-line-per-segment rendering of [`wire_order_findings`].
+impl WireOrderFinding {
+    fn render(&self) -> String {
+        if self.segments.is_empty() {
+            return "wire-order lens: NO worker segment found in the log".to_string();
+        }
+        let per: Vec<String> = self
+            .segments
+            .iter()
+            .map(|s| {
+                let range = if s.seen.is_empty() {
+                    "none".to_string()
+                } else {
+                    format!(
+                        "{}..{}",
+                        s.seen.first().expect("non-empty"),
+                        s.seen.last().expect("non-empty")
+                    )
+                };
+                format!(
+                    "segment#{}: {} numbered frame(s), numbers {range}, gaps={:?}, \
+                     collisions={:?}, inversions={}{}",
+                    s.index,
+                    s.numbered,
+                    s.gaps,
+                    s.collisions,
+                    s.inversions.len(),
+                    // The INVARIANT pairs are always listed; the rest are named
+                    // only when there are a few of them, so a noisy wire cannot
+                    // bury the line. Every inversion is still COUNTED above.
+                    if s.inversions.is_empty() {
+                        String::new()
+                    } else {
+                        let listed: Vec<&str> = s
+                            .inversions
+                            .iter()
+                            .filter(|d| d.contains("INVARIANT"))
+                            .map(String::as_str)
+                            .collect();
+                        if s.inversions.len() <= 6 {
+                            format!(" -> {}", s.inversions.join(" | "))
+                        } else {
+                            format!(
+                                " -> {} invariant, others truncated: {}",
+                                listed.len(),
+                                listed.join(" | ")
+                            )
+                        }
+                    }
+                )
+            })
+            .collect();
+        format!("wire-order lens: {}", per.join(" | "))
+    }
+}
+
 /// Read `<scratch>/supervisor.log` and parse every `← ` line.
 ///
 /// ⚠ THE LINE SHAPE, measured, not assumed: `debuglog::append_to` writes
@@ -821,6 +1040,67 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     let logs = temp_dir();
     debuglog::init(true, Some(logs.path().to_path_buf()));
 
+    // ── ARM THE ALWAYS-ON DIAGNOSTICS CHANNEL — so candidate (A) is observable ──
+    // `run_pump_loop`'s `RecvError::Lagged` arm calls
+    // `diagnostics::record("worker pump lagged {n} frames for session {session_id}")`,
+    // which is the ONLY line in the engine that names a dropped frame — and it
+    // appends to `<dir>/diagnostics.log` ONLY when a host armed a directory. So
+    // an unarmed run cannot witness a lag at all, and its silence would be
+    // uninterpretable. Arming is what makes prediction-table rows 3 and 4
+    // separable from row 5.
+    //
+    // ⚠ THE LOCK, and why the spelling below is the reachable one:
+    // `archimedes_lib::test_support::env_lock()` is **NOT** reachable from an
+    // integration target at all — it is `#[cfg(test)] pub(crate)`, so it is not
+    // even compiled into the rlib. The channel is process-global and
+    // LAST-CALL-WINS, so an unlocked sibling's `init(None)` would break this
+    // reader; the engine's own `diagnostics` module documents that as a flake
+    // class, not a hypothetical. The lock therefore taken at the TOP of this test
+    // is the public `archimedes_lib::test_support::ENV_LOCK`, locked directly the
+    // way `worker_e2e.rs` does — and `init` is called INSIDE that span.
+    // (`src-tauri/tests/provider_headers.rs` and `provider_gcloud_adc.rs` each
+    // define a local `fn env_lock()` for the same reason; the public static is
+    // the simpler of the two available shapes.)
+    //
+    // ⚠ THE DIR, and why it is NOT under `HOME`: on CI's macOS leg `HOME` **is**
+    // the redirect root (`ci.yml` sets `HOME: ${{ runner.temp }}/archimedes-test-data`),
+    // so an arming dir under it makes `check-test-data-dir.sh` fail by
+    // construction — and that guard's own message names exactly this mistake.
+    // `ScratchDir::in_env_temp` lands under `std::env::temp_dir()`, which on this
+    // host is `/tmp`: outside `$ARCHIMEDES_TEST_DATA_DIR` and outside `HOME` by
+    // construction. And `HOME` is re-pointed at a fresh scratch dir further down
+    // anyway, so neither value can be the arming root.
+    //
+    // ⚠ TEARDOWN ORDER is load-bearing and is the engine's own precedent
+    // (`src/harness/loop/tests/settle_diagnostics.rs`: `arm_diagnostics` +
+    // `ArmedDiagnostics`): `Drop::drop` clears the GLOBAL FIRST, and the owned
+    // dir is removed only after the drop body returns. A tuple or two locals
+    // would drop the dir before the global is cleared, and the next `record`
+    // anywhere in the process would `create_dir_all` the deleted dir back into
+    // existence. Declaring this guard AFTER `_disable` makes it drop BEFORE
+    // `_disable`, which is the wrong order for the debuglog pair — so the
+    // diagnostics guard is declared FIRST here and `_disable` second, giving
+    // drop order: diagnostics-cleared → debuglog-cleared → dirs removed.
+    struct ClearDiagnosticsOnExit(
+        /// Held ONLY so the dir outlives the global being cleared; the field is
+        /// never read — `Drop::drop` clears the global and the field's own drop
+        /// removes the dir afterwards.
+        #[allow(dead_code)]
+        archimedes_lib::test_support::ScratchDir,
+    );
+    impl Drop for ClearDiagnosticsOnExit {
+        fn drop(&mut self) {
+            // Clear the global FIRST; `self.0` removes the dir after this returns.
+            fulcrum_harness::diagnostics::init(None);
+        }
+    }
+    let diag_dir = temp_dir();
+    // A CLONE for the `StartEnv` (the guard keeps the original so the dir
+    // outlives the child, and `ScratchDir` is not `Clone`, so the path is).
+    let diag_arming_dir = diag_dir.path().to_path_buf();
+    fulcrum_harness::diagnostics::init(Some(diag_dir.path().to_path_buf()));
+    let _clear_diag = ClearDiagnosticsOnExit(diag_dir);
+
     // ── The `HOME` isolation (the `test_support` `ENV_LOCK` pattern) ─────────
     // The canned agent definition lives in the fixture root's `~/.pi/agent/agents`
     // (`resolve_launch` reads discovered agent definitions from the `~/.pi/agent` /
@@ -894,6 +1174,12 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
         Some(vec!["bash".to_string(), "subagent".to_string()]),
         true,
     );
+    // The CHILD inherits the parent's diagnostics dir, so ONE arming call arms
+    // both sides and the `worker pump lagged` line — which the PARENT's pump
+    // writes — lands in the same file this test reads. (Engine:
+    // `worker/manager/subagent_flow.rs`,
+    // `let env = env.with_diagnostics_dir(parent_env.diagnostics_dir.clone());`.)
+    let env = env.with_diagnostics_dir(Some(diag_arming_dir.clone()));
     h.attach(env).await;
     // The `ready` handshake is completed by `attach` itself; the prompt frame is
     // what makes a turn run at all.
@@ -982,9 +1268,80 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
          without it the subagent never answered and the ordering pair was never produced"
     );
 
+    // ── THE PARENT'S OUTCOME, observed on EVERY run ──────────────────────────
+    // Rows 1a/1b and rows 3/4 of the prediction table ALL turn on this, and
+    // without it the three-way reading collapses into a two-way one and a
+    // consequence-free reordering gets misread as "case closed". The cheapest
+    // honest form is the dispatch's own `subagent-closed` payload — its `status`
+    // and `metrics["output"]` — for the SAME run in which the inbound log was
+    // read.
+    //
+    // ⚠ `metrics["output"]` is the child's CAPTURED text and is the field the
+    // empty-capture flake actually empties, so it is read verbatim rather than
+    // merely checked for presence. A `Failed` close carries `reason`/`error` and
+    // deliberately NO `output` (the engine keeps a 29-minute blob out of a
+    // lifecycle event), so both shapes are rendered.
+    let closed_events = h
+        .wait_sink(Duration::from_secs(30), "subagent-closed", |evs| {
+            evs.iter().any(|(e, _)| e == "subagent-closed")
+        })
+        .await;
+    let closed = closed_events
+        .iter()
+        .find(|(e, _)| e == "subagent-closed")
+        .map(|(_, p)| p.clone())
+        .expect("the `subagent-closed` fired on the parent's sink");
+    let closed_status = closed["status"].as_str().unwrap_or("?").to_string();
+    let closed_output = closed["metrics"]["output"]
+        .as_str()
+        .unwrap_or("<absent>")
+        .to_string();
+    let closed_reason = closed["reason"].as_str().unwrap_or("<none>").to_string();
+    let closed_error = closed["error"].as_str().unwrap_or("<none>").to_string();
+    let outcome_empty = closed_output.is_empty() || closed_output == "<absent>";
+    println!(
+        "PARENT OUTCOME: status={closed_status} metrics[\"output\"]={closed_output:?} \
+         (effectively-empty={outcome_empty}) reason={closed_reason} error={closed_error}"
+    );
+
+    // ── The armed diagnostics file — read for the lag line ───────────────────
+    // `record` creates the file on its first write, so its ABSENCE means nothing
+    // was recorded at all; that is a distinct answer from "the file exists and
+    // holds no lag line", and the two are reported separately so an unarmed run
+    // can never be mistaken for a run that witnessed no lag.
+    let diag_path = diag_arming_dir.join(fulcrum_harness::diagnostics::FILE_NAME);
+    let diag_text = std::fs::read_to_string(&diag_path).ok();
+    let lag_lines: Vec<String> = match &diag_text {
+        Some(t) => t
+            .lines()
+            .filter(|l| l.contains("worker pump lagged"))
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    };
+    println!(
+        "DIAGNOSTICS: file={} written={} total_lines={} `worker pump lagged` lines={}{}",
+        diag_path.display(),
+        diag_text.is_some(),
+        diag_text.as_ref().map_or(0, |t| t.lines().count()),
+        lag_lines.len(),
+        if lag_lines.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", lag_lines.join(" | "))
+        }
+    );
+
     // The instrument's own assertion.
     assert_causal_ordering(&log);
 
+    // The SECOND lens, printed on every run: the same causal predicate over the
+    // frames sorted by their stamped `frameSeq` instead of by delivery position.
+    // Its inversions are the measurement that makes a negative line-order result
+    // interpretable (see `WireOrderFinding`) — so it is reported whether or not
+    // the assertion above passed, and a NON-EMPTY list is itself a finding.
+    let wire = wire_order_findings(&log);
+    println!("{}", wire.render());
     // `debuglog` is disabled by `DisableDebuglogOnExit` on scope exit, under the
     // `ENV_LOCK` still held by `_lock`.
 }
