@@ -3,14 +3,24 @@ status: current
 last-verified: 2026-12-14
 verified-by: >-
   Six parallel researcher dispatches read the engine and desktop trees, and the empty-capture
-  claim was then tested against the ONE real CI failure log still reachable from this host
-  (`gh run view 43787599220 --log-failed`, run at head `74e38fa1`), plus a local full-binary
+  claim was then tested against the deny test's real CI failure log — recovered with
+  `gh run view 43787599220 --attempt 1 --log-failed` at head `74e38fa1` — plus a local full-binary
   run (`cargo test --test worker_e2e`, 14 passed, 36.59s). The provenance finding — that the
-  failing run pinned `fulcrum-harness` 0.3.3, not 0.12.11 — was read out of `src-tauri/Cargo.toml`
-  AT THAT SHA via the GitHub contents API, not inferred from `main`. Every engine citation is BY
+  failing run pinned `fulcrum-harness` 0.3.2, not 0.12.11 — was read out of `src-tauri/Cargo.toml`
+  AT THAT SHA (line 121, `git show 74e38fa1:src-tauri/Cargo.toml`) and confirmed against the lock
+  file (`git show 74e38fa1:Cargo.lock`), not inferred from `main`. Every engine citation is BY
   CONTENT (symbol + crate-relative path + test name), never by line number, per this repo's
   locate-by-content rule and ADR 0125's amended anchor rule, and never with a version number inside
   the sentence that names the symbol.
+  Re-verified and corrected 2026-12-14 (card (#116)) with: two `git show` calls against `74e38fa1`
+  for the pin (`:src-tauri/Cargo.toml`, `:Cargo.lock`); `gh run view <id> --attempt 1 --log-failed`
+  byte counts and per-attempt `grep -c` for every cited run; `gh api
+  repos/archimedes-codes/archimedes/actions/runs/<id>/jobs` for the failing legs; a 30-day
+  `created=` window scan of the `CI` workflow with a per-attempt `grep -c`; `grep -c` of the error
+  string across the vendored 0.3.x and 0.12.11 trees; and reads of
+  `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq` and of
+  `StartEnv::with_diagnostics_dir` at the pinned crate. The corrections are marked in place
+  throughout; no section is rewritten that they do not reach.
 task: tsk_02da2b85-b867-4fba-92a9-105fb4ea0cdb
 ---
 
@@ -31,13 +41,29 @@ crate, the one PR #59's deletion shipped in. The failing run the card is *about*
 
 | Fact | How measured |
 |---|---|
-| The only still-reachable failing log is run `43787599220`, **macos-latest** leg | `gh run view 43787599220 --log-failed` → 351,966 bytes; the other three run IDs the registry cites return **0 bytes** (logs expired) |
+| The doc's length, stated once so it is not re-derived wrongly | **186** source lines, last byte `.` (no trailing newline) — `git show c233b988:docs/research/empty-capture-trigger-the-artifact-nobody-read.md \| wc -l` → 186, `tail -c1 \| xxd -p` → `2e`. `git diff --numstat` reports **187** for the same file: git counts the line plus the `"\ No newline at end of file"` marker. Both numbers describe the same file; neither is a second claim about its length |
+| The failing log the registry cites for this card is run `43787599220`, **macos-latest** leg | `gh run view 43787599220 --attempt 1 --log-failed \| wc -c` → **351,966** bytes; the failing step is `cargo test (data dir redirected via HOME)` and its ubuntu / windows legs are both `success` (`gh api …/actions/runs/43787599220/jobs`) |
+| **Every log the registry cites is reachable today — the "logs expired" reading is void** | `gh run view <id> --log-failed` returns the **default (latest) attempt's** log, so a run that went green on re-run yields **0 bytes** without the log having expired at all. All four zero-byte results were green re-runs (`run_attempt: 2`). With the durable form `gh run view <id> --attempt 1 --log-failed`: `43881764169` → **406,911** bytes, `47617838237` → **470,742**, `41280792380` → **533,327**, `43787599220` → **351,966** |
 | That run's head is `74e38fa1`, docs-only: one file, +158 lines | `gh api repos/archimedes-codes/archimedes/commits/74e38fa1…` → `files: ["docs/features/anthropic-output-ceiling-known-gaps.md"]`, `additions: 158` |
-| **Its `src-tauri/Cargo.toml` pins `fulcrum-harness = "0.3.3"`** | GitHub contents API at that exact SHA — `fulcrum-harness = "0.3.3"`, line 121 |
-| **Guard B was ALIVE in 0.3.3** | `grep -c "settled with no output"` in that version's `src/worker/core.rs` → **2**; its `Inbound::SubagentResult` arm reclassifies an effectively-empty `Completed` with **no tool-activity condition** |
+| **Its `src-tauri/Cargo.toml` pins `fulcrum-harness = "0.3.2"`** | cited twice, so it is re-checkable: `git show 74e38fa1:src-tauri/Cargo.toml` at line **121** reads `fulcrum-harness = "0.3.2"`; `git show 74e38fa1:Cargo.lock` resolves `name = "fulcrum-harness"` / `version = "0.3.2"` / `source = "registry+https://github.com/rust-lang/crates.io-index"` |
+| **Guard B was ALIVE in 0.3.2** | `grep -c "settled with no output"` in that version's `src/worker/core.rs` → **2**; its `Inbound::SubagentResult` arm reclassifies an effectively-empty `Completed` with **no tool-activity condition** |
 | Guard A was present with the same string and the same condition | `settled_outcome`: `content_is_effectively_empty(&output) && !capture.saw_tool_activity()` |
-| `captured_text()` was already last-message-id-only in 0.3.3 | read in that version's `src/worker/manager/subagent_flow.rs` |
-| The retry ladder is identical in both versions | `DEFAULT_MAX_ATTEMPTS = 5`, `base_delay = 1s` in `src/harness/retry.rs` of **both** 0.3.3 and 0.12.11 |
+| `captured_text()` was already last-message-id-only in 0.3.2 | read in that version's `src/worker/manager/subagent_flow.rs` |
+| The retry ladder is identical in both versions | `DEFAULT_MAX_ATTEMPTS = 5`, `base_delay = 1s` in `src/harness/retry.rs` of **both** 0.3.2 and 0.12.11 |
+
+**The version string this doc used to carry was wrong by a patch, and the line number was right.**
+An earlier reading of this table quoted the wrong patch on line 121 of that `Cargo.toml`. Re-measured
+above, line 121 is the right line and the pin on it is `0.3.2`; the lock file resolves the same
+version from the crates.io registry, so the reading is confirmed by two independent artifacts rather
+than by one API body. **The conclusion is unaffected, and it is worth stating why:** the guard is
+alive anywhere in the 0.3.x line — `grep -c "settled with no output"` returns **2** in 0.3.2's
+`src/worker/core.rs` *and* 2 in every other 0.3.x release checked, with the same reclassifying
+`Inbound::SubagentResult` arm and no tool-activity condition in either. And **today's** pin
+(`src-tauri/Cargo.toml`, `fulcrum-harness = "0.12.11"`) has
+that arm as a documented pass-through — its comment reads "The inbound edge is a PASS-THROUGH" — with
+**0** occurrences of the error string in `src/worker/core.rs`. So "the failing run executed a crate
+that still contains the deleted guard" holds whatever the patch number is, and only the 0.12.x line
+is free of it.
 
 So the flake's recorded observations were produced by a crate that still contains the guard the
 previous card deleted. **PR #59's deletion is therefore not "unobservable from the desktop" for the
@@ -61,7 +87,7 @@ can.
 The run's panic text is assertion (2)'s verbatim. **Assertion (1) therefore passed** — a test stops
 at its first failed `assert!`, and (1) precedes (2).
 
-Now the ordering that makes this decisive, read in 0.3.3's `subagent_flow.rs`:
+Now the ordering that makes this decisive, read in 0.3.2's `subagent_flow.rs`:
 
 - the `Race::Settled` arm computes `output = capture.captured_text()`, calls `settled_outcome`, and
   passes the resulting `outcome` to `finish_subagent`;
@@ -88,6 +114,19 @@ for the ordering and the emission sites; the conclusion is an **INFERENCE** that
 printed line — CI shows the failure, not the passes in between. It is a sound inference (a
 `assert_eq!` that fails aborts the test body), but it is an inference.
 
+**And one limit on the chain's SCOPE, which is not a limit on its conclusion: the chain is version-
+bound to 0.3.2 and must NOT be replayed against 0.12.11.** Both steps above depend on a crate in which
+guard B existed. On today's pin the same test reddens somewhere else, for a different reason: there,
+guard A — `settled_outcome`'s `content_is_effectively_empty(&output) && !capture.saw_tool_activity()`
+— is the **single** rule, because the second guard is gone, so the inference "assertion (1) passed ⇒
+guard B manufactured the `Failed`" has nothing to conclude from. Concretely, for this test's child,
+which announced `bash` and was refused: an empty capture takes **guard A's tool-activity exemption**
+(the announcement is known to guard A and is *not* known at
+guard B's edge, where `SubagentOutcome::Completed` carries no tool-activity field), so guard A
+returns `Completed { output: "" }`. Guard A's exemption is what keeps it `Completed`, and the deleted
+guard is therefore **no longer available to manufacture the `Failed` the second assertion sees.** Read the chain as a reading of one crate that
+no longer ships, not as a standing rule about the test.
+
 ## 3. What the empty capture still is, and what is now refuted
 
 Guard B explains the **mislabelling**. It does not explain why the capture was empty, and that half
@@ -100,7 +139,7 @@ of the card stands. Six angles enumerated it; four candidates die by code:
 | a cancel lands between the two adjacent emits | **NOT REACHABLE.** `Inbound::Abort` needs a *parent* cancel (neither test issues one); `Inbound::Close` comes only from `detach_worker`/`reap_all`/`finish_subagent`, none of which touch a child's `drives` entry mid-turn; the `Race::Dead` arm is **disabled** while a tool call is in flight and its bound is 30 minutes |
 | `feed_capture`'s missing-`drives` early return, `Dead`/`Cancelled`/`Exited` | **Ruled out** — wrong error strings; the observed string exists only in `settled_outcome`'s `Race::Settled` arm |
 | **`Lagged` on the parent's 256-slot broadcast** | **OPEN.** The only place a frame is discarded in normal operation. Its pin, `lagged_frames_log_continue_and_preserve_partial_salvage`, proves exactly what a lag costs a capture — and nothing observes a lag |
-| **the child's two stdout writers reorder** | **OPEN, and unmeasured.** The loop task writes `SinkFrame`s, a spawned pump task writes `Outbound::Event`s; `stamp_outbound` runs **outside** the per-line mutex and **no reader verifies `frameSeq`**. Enqueue-order ≠ write-order across those two writers. Same-channel order IS guaranteed (one pump task drains in order) |
+| **the child's two stdout writers reorder** | **OPEN, and unmeasured.** The loop task writes `SinkFrame`s, a spawned pump task writes `Outbound::Event`s; `stamp_outbound` runs **outside** the per-line mutex. There is **no ENGINE reader, and no reader that checks ordering against causality** — the one desktop reader, `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq`, reads `frameSeq` off the real wire and asserts only *contiguity* (`seen[0] == 1`, then `pair[1] == pair[0] + 1` over `seen.windows(2)`), which a reordering preserves and which is therefore blind to this candidate. Enqueue-order ≠ write-order across those two writers. Same-channel order IS guaranteed (one pump task drains in order) |
 
 The two survivors are both **feed-side**, and they make opposite predictions about latency — which is
 the discriminator the card needs and nobody has run.
@@ -144,16 +183,49 @@ log for these two tests.** That is the answer to "why did this survive": a frame
 places and the log cannot say which, and the one site with a purpose-built always-on line writes to a
 file nobody opens.
 
+**The instrument that fixes this is not a monotonicity assertion.** §7 gap 2 used to recommend
+asserting `frameSeq` *monotonicity* at the parent's read task, and that recommendation is blind: a
+reordering **preserves** contiguity — writing frames 7 then 8 in either order still yields the set
+{7,8} — so a monotonicity pin cannot see candidate (B) at all, and `worker_smoke.rs` already pins it
+(see §3's last row). What a reordering destroys is *ordering against causality*. The correct
+assertion is **"a causally-preceding chunk's `frameSeq` is less than a later-in-log settle's"**, read
+from the **parent's `supervisor.log`** — armed with `debuglog::init(true, Some(scratch))` — because
+the parent's read task is one sequential loop that logs each inbound line and then `send`s it in read
+order, so the order lines appear in that file **is** the order `feed_capture` sees. Both halves, and
+the reason, are cross-referenced from the flake registry, which now carries the same correction.
+
 ## 6. Two registry defects, and one wrong attribution
 
 | Defect | Evidence |
 |---|---|
-| **`43787599220` is labelled "ubuntu, `push`"; the failing job is `macos-latest`** | the run's jobs: ubuntu `success`, windows `success`, **macos `failure`** — and the panic line carries `Lint, test, and build (macos-latest)` |
-| **the `grep -c` = 0 check is void** | §5 — the artifact that would contain the line is unarmed and deleted with the test's scratch dir |
+| **`43787599220` is labelled "ubuntu, `push`"; the failing job is `macos-latest`** | `gh api repos/archimedes-codes/archimedes/actions/runs/43787599220/jobs` → ubuntu-latest `success`, windows-latest `success`, **macos-latest `failure`** (failing step `cargo test (data dir redirected via HOME)`) — and the run-level `event` really is `push`, so only the OS half of the label was wrong. The panic line carries `Lint, test, and build (macos-latest)` |
+| **the `grep -c` = 0 check is void** | §5 — the artifact that would contain the line is unarmed and deleted with the test's scratch dir. The entry also never names the pattern it greps for, so what that `0` measured cannot be recovered from the docs at all |
 | **the mechanism note's capture witness is wrong for this test** | it says "the capture carries the child's **denied `bash` tool result**". A tool result never becomes an `agent_message_chunk`, and `SubagentCapture` is fed only from the `session-update` stream. The capture's non-empty witness is the child's **final answer**; the note's own closing instruction ("start from the child's FINAL ANSWER") is right and the sentence above it points at a string guard A can never see |
 
 The first two are worth fixing where they stand, because both send the next reader the wrong way:
 one tells them which OS is affected, the other tells them a hypothesis was tested when it was not.
+
+### 6.1 Four of the sibling entry's five observations do not carry the error string
+
+The sibling entry (`subagent_dispatch_end_to_end_real_workers`) records **"Five observations, one per
+OS leg"** and lists five runs. Re-measured per run on attempt 1, **four of the five do not contain the
+registered string at all** — `gh run view <id> --attempt 1 --log-failed | grep -c "the subagent
+settled with no output"` prints **0** for each, on a log that is hundreds of kilobytes long, so these
+are not empty-log artefacts:
+
+| Run | `grep -c` of the string | What the run actually is |
+|---|---|---|
+| `41052924099` | **0** | a **temp-dir-census-only** red. `cargo test` was **GREEN** (`Running tests/worker_e2e.rs` … `test result: ok. 6 passed; 0 failed`, whole suite `1536 passed; 0 failed`) and the job died on `error: the Rust test suite left 1 new directories in /private/var/folders/… — #96's leak is back` |
+| `41228486025` | **0** | the same shape. `Running tests/worker_e2e.rs` → `test result: ok. 6 passed; 0 failed` (suite `1602 passed; 0 failed`), then the same census `error:` line |
+| `41188804029` | **0** | a **different assertion in the same test**. `subagent_dispatch_end_to_end_real_workers` fails `assertion 'left == right' failed: system + user + assistant` with `left: 2 / right: 3` — the recorded request array carries only `system` and `user` |
+| `41054872558` | **0** | a **different assertion in the other test**. `the_definition_permission_deny_refuses_the_child_real_worker` fails `the SubagentDispatch arrives within the bound` |
+
+**Four of those five citations do not evidence what the entry says they evidence.** The run IDs are
+still real observations of *something* — three of them are real reds on real legs — and they are kept
+for that reason, because deleting them would destroy the only record that those runs were ever red.
+The **entry** is corrected in Part B (`docs/agents/flake-registry.md`), where the corrected count is
+recorded beside the IDs. What survives as evidence for this card's string is `41280792380` alone, and
+it is the one the entry itself already singles out as the run that then passed on re-run.
 
 ## 7. Gaps — the handoff
 
@@ -162,26 +234,73 @@ one tells them which OS is affected, the other tells them a hypothesis was teste
 2. **The instrument that would settle it does not exist.** Two changes, neither made:
    - arm the always-on channel in the test process — `diagnostics::init(Some(<the test's temp dir>))`
      in `worker_e2e.rs`'s `E2e::new()` (it already mints a scratch dir that outlives the body), plus
-     `StartEnv::with_diagnostics_dir` so the **child's** `harness:` lines are alive;
-   - assert `frameSeq` monotonicity at the parent's read task. `frameSeq` is already on the wire
-     (`stamp_outbound`), **no reader consumes it today**, and one assertion converts an invisible
-     interleave into a byte-named failure. This is the cheapest instrument that ends the question.
-3. **Only one failing log remains reachable.** Three of the four cited run IDs return 0 bytes; logs
-   expire. The remaining observation is `43787599220`, and §2 reads it. **Any future observation
-   should be archived into the repo on the day it is seen** — the registry's own advice to "cite the
-   run ID" is right about the handle and wrong about its shelf life.
-4. **Whether 0.3.3's guard B is the same shape as the deleted one was checked only for the string
+     `StartEnv::with_diagnostics_dir` so the **child's** `harness:` lines are alive. **Half of this
+     half needs no engine change: `StartEnv::with_diagnostics_dir` ALREADY EXISTS and is `pub`** in
+     the pinned crate (`src/worker_types.rs`), and the child **already inherits the parent's
+     directory** — `worker/manager/subagent_flow.rs` does
+     `let env = env.with_diagnostics_dir(parent_env.diagnostics_dir.clone());`. So one builder call on
+     the parent's env arms both sides and the remaining work is test-side only, which changes the size
+     of it. (Scope note, so nobody over-reads it: the setter is present in the 0.10.0-and-later
+     0.x line; the 0.3.x crate this card's failing run executed predates it — first present in
+     `0.4.1`, absent from the whole 0.3.x line.)
+   - assert a **causal ordering**, not a monotonicity, at the parent's read task. `frameSeq` is
+     already on the wire (`stamp_outbound`). There is **no ENGINE reader, and no reader that checks
+     ordering against causality** — the one desktop reader,
+     `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq`, reads it off the real
+     wire and asserts contiguity (`seen[0] == 1`, then `pair[1] == pair[0] + 1` over
+     `seen.windows(2)`), which a reordering preserves. The assertion to add is therefore *"a
+     causally-preceding chunk's `frameSeq` is less than a later-in-log settle's"*, taken from the
+     **parent's `supervisor.log`** (armed with `debuglog::init(true, Some(scratch))`), whose line
+     order IS the order `feed_capture` sees — the parent's read task is one sequential loop that logs
+     and then `send`s in read order. This is the cheapest instrument that ends the question, and it
+     is the plan's Spec Decision 2 (monotonicity is blind) and Decision 3 (the log's order is the
+     capture feed's order).
+3. **Every cited failing log is reachable today — the "logs expired" inference is void.** What
+   `gh run view <id> --log-failed` returns is the **default (latest) attempt's** failed-job log, so a
+   run that went green on re-run yields **0 bytes** with nothing having expired; all four of the
+   zero-byte results measured here were `run_attempt: 2` re-runs. The durable form is
+   `gh run view <id> --attempt 1 --log-failed`, and it returns `43881764169` → **406,911** bytes,
+   `47617838237` → **470,742**, `41280792380` → **533,327**, `43787599220` → **351,966** — every one
+   carrying the registered string exactly once. **The doc's own advice survives this and should be
+   kept: an observation should be archived into the repo the day it is seen.** What dies is only the
+   inference drawn from a `0` — a `0` from the default attempt means "the latest attempt was green",
+   not "the evidence is gone". Cite the run ID *and* `--attempt 1`.
+4. **Whether the 0.3.2 guard B is the same shape as the deleted one was checked only for the string
    and the condition**, not line-by-line against 0.12.11's deleted arm. The conclusion in §2 does not
    depend on the difference, but a fix does.
-5. **Test 1's five observations were never read against their own pins.** `43787599220` proves the
-   *deny* test's failure was guard B; the sibling test additionally asserts
-   `metrics["output"] == "the answer is 42"`, so an empty capture reddens it even with guard B gone.
-   Its logs are expired, so the same treatment is not available.
+5. **Test 1's observations were never read against their own pins — and §6.1 is the result of reading
+   them.** `43787599220` proves the *deny* test's failure was guard B; the sibling test additionally
+   asserts `metrics["output"] == "the answer is 42"`, so an empty capture reddens it even with guard B
+   gone. **The conclusion survives: an empty capture does redden it.** What does not survive is the
+   mechanism this gap used to imply — on 0.12.11 the guard that would have relabelled the outcome is
+   gone, so `assert_eq!(closed["status"], "completed", …)` is **assertion #1** of that chain and
+   reddens **first**, with the error string riding the payload rather than standing alone at
+   `assert!(!sub_is_error, …)`; the `metrics["output"] == "the answer is 42"` check is **#3**. Read
+   the two tests as reddening at *different* assertions for different reasons on today's pin — which
+   is exactly why §2's inference chain is version-bound and must not be replayed against 0.12.11. The
+   sibling's logs are **not** lost, so the same treatment is available for it: `41280792380` returns
+   533,327 bytes under `--attempt 1` and carries the string (§6.1, gap 3).
 6. **A documentation defect found, not fixed:** `src-tauri/src/bin/fake_worker.rs`'s module header
    claims the `worker_e2e` flake family spawns *that* binary. It does not — both tests spawn the real
    binary via `RealWorkerFactory` / `CARGO_BIN_EXE_archimedes`. Anyone who reaches for `fake_worker`'s
    scripted scenarios is aiming at the wrong process.
+7. **"Rare" means something different than it did a week ago, and the count is what says so.** A
+   30-day window scan of this repo's `CI` workflow — 604 runs, 580 of them `CI` push/pull_request —
+   with a per-attempt `gh run view <id> --attempt 1 --log-failed | grep -c "the subagent settled with
+   no output"` on each finds **26 runs carrying the string, 8 of them dated 2026-12-06 or later, three
+   of those `push` runs on `main`** (`47856715572` 2026-12-07, `48162069460` 2026-12-08,
+   `48194246087` 2026-12-09), and the newest observation two days old on a feature branch
+   (`48946418032`, 2026-12-12). **25 of the 26 are the deny test**; the string has not been observed
+   from the sibling test alone in the whole window. The count, its instrument and its floor are
+   recorded in full in the flake registry's deny entry, which is the file a future reader opens
+   first — the reason it lives there is that the count is an argument about *how to treat the next
+   red*, and the next red is read in the registry. **The limit that must travel with any such count:
+   one green run on `main` after the 0.12.11 pin bump is NOT evidence of absence** — at roughly one
+   observation every one to three days a single clean run is inside the noise, and the pin bump
+   changes which assertion reddens, not whether the capture empties.
 
 **Next step:** plan the instrumentation in gap 2 from this report. It is two small test-side changes
-in the desktop repo, neither touches the engine, and it is the first thing in this card's history
-that can *distinguish* the two surviving candidates rather than argue about them.
+in the desktop repo, neither touches the engine — and the second is smaller than this report first
+said, because `with_diagnostics_dir` already exists and the child already inherits the parent's
+directory — and it is the first thing in this card's history that can *distinguish* the two surviving
+candidates rather than argue about them.
