@@ -405,10 +405,30 @@ run, the frames whose stamped `frameSeq` disagrees with their delivery order:
   taken and then not written, the other half of the same race.
 - **Delivered-order inversions of non-ordered-pair frames, intermittently** (4/14 and 4/20 runs in
   two independent samples): e.g. the parent's `frameSeq=16` `message_start` delivered before
-  `frameSeq=15`. **Never once was an inversion inside the ordered pair itself** — the
-  `sink-frame`/`agent_message_chunk`-versus-`event`/`agent_settled` pair the assertion is about. One
-  apparent hit was investigated and is the PARENT's own `message_start`(28) ahead of its
-  `agent_message_chunk`(27), two `event`-kind frames, not the chunk-versus-settle pair.
+  `frameSeq=15`. One apparent hit was investigated and is the PARENT's own `message_start`(28) ahead of
+  its `agent_message_chunk`(27), two `event`-kind frames, not the chunk-versus-settle pair.
+- **⚠ The claim "never once was an inversion inside the ordered pair" was WEAKLY EVIDENCED when
+  first written, and is now re-measured on a corrected instrument.** The original wording rested on
+  the lens's `[INVARIANT PAIR]` tag, and that tag was computed as
+  `is_answer_chunk(l) || is_settle(l)` over **either** side — an OR across "either side is EITHER
+  member", which does not answer the question it was tagging. A chunk inverted against any unrelated
+  frame satisfies one disjunct through the chunk alone, so such an inversion was tagged as a
+  reordering of the capture feed's own frames. **Measured consequence:** one run tagged an
+  `agent_message_chunk` numbered 12 delivered before an unrelated `message_update` numbered 11 — the
+  misreading in the direction that matters, since `[INVARIANT PAIR]` reads as "candidate (B) reached
+  the capture". So the tag could not have supported a negative claim of the form "no pair inversion
+  ever occurred": it was not detecting the pair.
+  The tag is now `is_invariant_pair_inversion(a, b)`, which requires **one `agent_message_chunk` and
+  one `agent_settled`** — both sides, the two right kinds. Its six unit tests are mutation-proven:
+  restoring the old OR reddens 5 of 6 (the genuine-pair case passes under both shapes, which is why
+  it is not the discriminator), and the run that produced the mislabel is pinned as
+  `a_chunk_inverted_against_an_unrelated_frame_is_not_a_pair_inversion`.
+  **Re-measured on the corrected instrument: 15 runs, 3 carrying an inversion, ZERO tagged** —
+  together with the earlier 25-run sample (8 inversions, of which the only tagged hit is the
+  mislabel above). The conclusion **stands** and is now load-bearing rather than assumed: no inversion
+  inside the ordered pair was observed, and the instrument can now tell that apart from an inversion
+  between unrelated frames. Candidate (B) remains **unreached**, not excluded — the pair is simply
+  never reordered on this fixture, which is the same reachability gap as mutation 2.
 
 **The verdict — prediction-table row 5, quoted, with the two gaps stated.**
 

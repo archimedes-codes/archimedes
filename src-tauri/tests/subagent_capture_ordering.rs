@@ -586,6 +586,113 @@ struct SegmentFinding {
     inversions: Vec<String>,
 }
 
+/// Is this inverted pair a genuine reordering INSIDE the ordered pair the
+/// card's assertion is about — one `agent_message_chunk` and one
+/// `agent_settled`?
+///
+/// ⚠ **Both sides must qualify, and the pair must be the right two KINDS.** An
+/// earlier shape tested `is_answer_chunk(a) || is_settle(a) || is_answer_chunk(b)
+/// || is_settle(b)` — an OR over "either side is EITHER member" — which is not
+/// this question. It tags an inversion between an answer chunk and any other
+/// frame as `[INVARIANT PAIR]`, because the chunk alone satisfies one disjunct.
+/// Measured consequence, on a pristine unmutated tree: an `agent_message_chunk`
+/// numbered 12 delivered before an unrelated `message_update` numbered 11 was
+/// tagged as a reordering of the capture feed's own frames.
+///
+/// That is exactly the misreading this tag exists to prevent, and the docblock
+/// above calls the distinction "the whole reading": an inversion inside the pair
+/// is candidate (B) reaching the capture feed, while one between unrelated frames
+/// is a counter artefact of stamping outside the stdout lock. A tag that cannot
+/// tell them apart turns the instrument's one discriminating output into noise —
+/// and a reader who sees `[INVARIANT PAIR]` on a chunk-versus-`message_update`
+/// inversion will conclude the capture reordered when it did not.
+///
+/// The kinds are checked rather than merely "both are members", so a
+/// chunk-versus-chunk or settle-versus-settle inversion is not tagged either:
+/// the ordered pair is always ONE sink-frame and ONE event line (see
+/// [`Logged::is_settle`]), so neither of those can be a reordering of it.
+fn is_invariant_pair_inversion(a: &Logged, b: &Logged) -> bool {
+    (a.is_answer_chunk() && b.is_settle()) || (a.is_settle() && b.is_answer_chunk())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a one-line log entry. `kind` / `sub` are the two discriminators the
+    /// predicates read, so the fixture exercises the real classification and not
+    /// a stand-in.
+    fn line(seq: u64, kind: &str, sub: &str, position: usize) -> Logged {
+        Logged {
+            seq: Some(seq),
+            kind: kind.to_string(),
+            session: None,
+            sub: sub.to_string(),
+            text: String::new(),
+            position,
+            raw: String::new(),
+        }
+    }
+
+    /// A genuine candidate-(B) reordering: the chunk and the settle the
+    /// assertion orders, with the settle numbered BELOW the chunk.
+    #[test]
+    fn a_chunk_and_its_settle_numbered_out_of_order_is_a_pair_inversion() {
+        let chunk = line(12, "sink-frame", "agent_message_chunk", 34);
+        let settle = line(11, "event", "agent_settled", 35);
+        assert!(is_invariant_pair_inversion(&chunk, &settle));
+        // The ordering is irrelevant: either side may carry the smaller number.
+        assert!(is_invariant_pair_inversion(&settle, &chunk));
+    }
+
+    /// THE regression this predicate exists for. The earlier OR-over-both-sides
+    /// shape tagged this, because the chunk alone satisfies one disjunct — and it
+    /// is a counter artefact, not a reordering of the capture feed.
+    #[test]
+    fn a_chunk_inverted_against_an_unrelated_frame_is_not_a_pair_inversion() {
+        let chunk = line(12, "sink-frame", "agent_message_chunk", 34);
+        let unrelated = line(11, "event", "message_update", 35);
+        assert!(
+            !is_invariant_pair_inversion(&chunk, &unrelated),
+            "a chunk-versus-message_update inversion is a counter artefact; tagging it \
+             [INVARIANT PAIR] is the misreading this predicate forbids"
+        );
+    }
+
+    /// Neither ordered pair: the pair is always ONE sink-frame and ONE event line,
+    /// so a settle-versus-other-event inversion cannot be a reordering of it.
+    #[test]
+    fn two_settles_numbered_out_of_order_is_not_a_pair_inversion() {
+        let a = line(30, "event", "agent_settled", 1);
+        let b = line(29, "event", "agent_settled", 2);
+        assert!(!is_invariant_pair_inversion(&a, &b));
+    }
+
+    /// Same for two chunks — and this is the shape the measured run produced.
+    #[test]
+    fn two_chunks_numbered_out_of_order_is_not_a_pair_inversion() {
+        let a = line(27, "sink-frame", "agent_message_chunk", 1);
+        let b = line(26, "sink-frame", "agent_message_chunk", 2);
+        assert!(!is_invariant_pair_inversion(&a, &b));
+    }
+
+    /// A non-member frame against a member: no side may be the wrong kind.
+    #[test]
+    fn a_non_member_frame_against_a_settle_is_not_a_pair_inversion() {
+        let hello = line(5, "hello", "", 1);
+        let settle = line(4, "event", "agent_settled", 2);
+        assert!(!is_invariant_pair_inversion(&hello, &settle));
+    }
+
+    /// A look-alike `sub` is not a member: the discriminators are exact strings.
+    #[test]
+    fn a_lookalike_sub_is_not_a_member_of_the_ordered_pair() {
+        let chunk = line(12, "sink-frame", "agent_message_chunks", 34);
+        let settle = line(11, "event", "agent_settled", 35);
+        assert!(!is_invariant_pair_inversion(&chunk, &settle));
+    }
+}
+
 /// Segment the log into per-Worker frame streams and check each one's numbers
 /// against its delivery order.
 fn wire_order_findings(log: &InboundLog) -> WireOrderFinding {
@@ -651,13 +758,15 @@ fn wire_order_findings(log: &InboundLog) -> WireOrderFinding {
                 // `a` was delivered first (sorted by position). Inverted iff
                 // `a`'s number is the larger.
                 if x > y {
-                    // Is EITHER side a member of the ordered pair the card's
-                    // assertion is about? That distinction is the whole reading:
-                    // an inversion inside the ordered pair is a real reordering
-                    // of the capture feed's own frames, while one between
-                    // unrelated frames is a counter artefact.
-                    let invariant = |l: &Logged| l.is_answer_chunk() || l.is_settle();
-                    let tag = if invariant(a) || invariant(b) {
+                    // Is this pair a reordering INSIDE the ordered pair the
+                    // card's assertion is about? That distinction is the whole
+                    // reading: an inversion inside the pair is candidate (B)
+                    // reaching the capture feed, while one between unrelated
+                    // frames is a counter artefact of stamping outside the
+                    // stdout lock. See [`is_invariant_pair_inversion`] for the
+                    // misreading the predicate's shape exists to prevent, and
+                    // for the unit tests that pin it.
+                    let tag = if is_invariant_pair_inversion(a, b) {
                         " [INVARIANT PAIR]"
                     } else {
                         ""
