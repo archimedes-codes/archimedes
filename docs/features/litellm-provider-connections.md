@@ -203,17 +203,26 @@ once before investigating; do not edit them to pass.**
 2. `mcp::http::tests::http_sse_response_round_trip` (`mcp/http.rs:553`) — connection-refused flake hit at
    T3b's first run (file untouched by T3b); passed in isolation + rerun — the THIRD named member of the
    "mock/server not ready" family.
-3. `worker_e2e`'s real-worker dispatch tests (e.g. `subagent_dispatch_end_to_end_real_workers`,
-   `tests/worker_e2e.rs:1099`) — a real-worker spawn that settles before its output rendezvous, surfacing
-   as `"the subagent settled with no output"`. **AGENTS.md documents this one with five prior observations
-   and two OSes — match on the TEST NAME, never the line number** (`:1287` and `:1314` were both observed;
-   the assertion's line moves with the file). Cite `gh run view <id>`-style run IDs, never the head SHAs —
-   four of the five observations are unreachable from `main` (squash-orphan trap).
+3. `worker_e2e`'s `subagent_dispatch_end_to_end_real_workers` — a real-worker spawn that settles
+   before its output rendezvous, surfacing as `"the subagent settled with no output"`. **Still OPEN —
+   re-run it, then read the MECHANISM NOTE on its `docs/agents/flake-registry.md` entry.** It is
+   genuinely intermittent, but **it is not documented in `AGENTS.md`** (that file has **zero**
+   `worker_e2e` hits — the registry is **`docs/agents/flake-registry.md`**, which carries five prior
+   observations across **three** OSes, not two). Match on the **TEST NAME, never the line number** —
+   this item used to cite `tests/worker_e2e.rs:1099`, and the registry has observed the assertion at
+   `:1287`, `:1314` and elsewhere, because the line moves with the file. Cite `gh run view <id>`-style
+   run IDs, never the head SHAs — four of the five observations are unreachable from `main`
+   (squash-orphan trap). **The "two #122 guards disagreed" mechanism this item implied is fixed in
+   the engine (`fulcrum-harness` PR (#59)) but measurement showed it is NOT this test's cause** —
+   restoring the deleted guard leaves this test green, because its capture is non-empty. What is open
+   is the unexplained **empty-capture trigger** (card #116); read
+   `docs/research/settled-with-no-output-two-guards-one-rule.md` before touching it.
 4. The macOS temp-dir census guard (the `check-temp-dir-census`-wrapped `cargo test` step) — usually a
    **consequence** of #3, not a second bug: a killed-or-abandoned real-worker spawn leaves its temp dir
    behind, so a red guard on a run that also failed the `worker_e2e` test is one incident, not two. Read the
-   pair together before going looking for a new leak (AGENTS.md names the same mechanism; two of the five
-   `worker_e2e` observations also tripped the guard in the same job).
+   pair together before going looking for a new leak (**`docs/agents/flake-registry.md`, not
+   `AGENTS.md`, records the same mechanism and the two observations that also tripped the guard** —
+   `AGENTS.md` has zero `worker_e2e` hits).
 
 The status file's Gate section calls the first three "members of the same 'mock/server not ready' family
 plus the documented real-worker one" — the family predates this feature and none of its members was touched
