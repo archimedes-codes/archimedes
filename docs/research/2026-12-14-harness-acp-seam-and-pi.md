@@ -30,6 +30,9 @@ Two rulings came out of this, both made by the owner in-session on the evidence 
 1. **Pi is ruled OUT of the ACP seam.**
 2. **Per-Space harness selection is ruled OUT as a feature.** Issue #157 closes.
 
+Both rulings are recorded durably, with the measured tree-side evidence, in
+`docs/features/external-harness-seam-and-per-space-harness.md`; this report is the evidence behind it.
+
 ## Executive Summary
 
 **The card's premise is false.** Issue #157 read as a build question — "explore swappable agent

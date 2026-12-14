@@ -30,6 +30,9 @@ Two questions this file answers, both from card #11 (originally [issue #157](htt
 Read this before proposing a per-Space harness default, and before writing "Claude Code" or "Pi" as
 though one of them were an ACP agent.
 
+The research this ruling rests on — the per-harness measurements, the Pi ruling, and the five client
+defects in §7 — is `docs/research/2026-12-14-harness-acp-seam-and-pi.md`.
+
 ## 1. Ruling: harness selection is per-SESSION, and a Space does not carry a default
 
 **The ruling.** A Space does not get a default harness. Harness selection stays where ADR 0143 put
