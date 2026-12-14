@@ -723,6 +723,15 @@ Two rules apply to every entry here:
   panicking at `mail_ipc.rs:277:5` on exactly that line, target reporting `test result: FAILED. 3
   passed; 1 failed`. Match on the test NAME (rule #2); cite the run and job IDs, not the SHA
   (rule #1).
+  **A SECOND observation, on a dependency pin bump: CI run `49251302602` (`pull_request`, PR #293),
+  ubuntu job `151521786969`, step `cargo test`** — same assertion, same `mail_ipc.rs:277:5`, same
+  `test result: FAILED. 3 passed; 1 failed`. **`gh run rerun --failed` went green on the first
+  attempt** (ubuntu job `151534279214`, `cargo test` success), and windows, macos and Shell scripts
+  were `SUCCESS` at the same commit on the first attempt. The branch's delta is a two-line
+  `fulcrum-harness` pin bump plus three markdown files, so `src-tauri/tests/mail_ipc.rs` and the
+  mail command surface are untouched — the same innocence argument as the first observation, and it
+  now covers a change of a different kind (a registry version bump), which is worth knowing: **a pin
+  bump is not innocent-by-inspection here either, so re-run rather than reasoning about it.**
   **The proof that the commit is innocent is the strongest available: the tree is byte-identical to
   a commit that passed, and the SAME RUN passed this step on its other two attempts.**
   `git rev-parse 478b89b:src-tauri` and `git rev-parse 31beea9:src-tauri` both print
