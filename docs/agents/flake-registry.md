@@ -397,12 +397,15 @@ Two rules apply to every entry here:
   nothing here exercised the empty-capture path at all.** Three things travel with that sentence and
   must not be dropped when it is quoted: **(1) the instrument's sensitivity is proven by MUTATION 1,
   not mutation 2** — inverting the assertion's comparison reddens a correctly-ordered wire with 5
-  violations, so the assertion demonstrably fires when its ordering is broken; mutation 2
+  violations — **all 5 of the 5 ordered pairs the scan `comparisons` count reports (§8: 3 chunks, 2
+  settles, 5 COMPARED)**, not an arbitrary subset — so the assertion demonstrably fires when its
+  ordering is broken; mutation 2
   (`stamp_outbound` moved INSIDE the stdout lock, via a temporary `[patch.crates-io]` over a writable
   copy of the extract, never by writing the registry extract) could **not** be made to redden
   anything, and the controlled experiment says why: reverting the engine copy to byte-identical while
-  the patch stayed live left the inverted test reddening with the SAME 5 violations, so that mutation
-  has no observable effect on this fixture's wire. **The instrument is proven sensitive; it is NOT
+  the patch stayed live left the inverted test reddening with the SAME 5 violations (again 5 of the
+  5 `comparisons`), so that mutation has no observable effect on this fixture's wire.
+  **The instrument is proven sensitive; it is NOT
   proven sensitive to candidate (B) specifically, because nothing in the run forces the child's two
   writers to contend** — that is a stated gap, not a result. **(2) The absence of a
   `worker pump lagged` line is WEAK evidence here, not strong:** the always-on channel WAS armed

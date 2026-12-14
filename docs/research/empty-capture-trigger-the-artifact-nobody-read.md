@@ -323,7 +323,7 @@ count, because a filter that matches nothing exits 0 with `0 passed`:
 
 | # | exit | passed | inbound census | parent outcome | `worker pump lagged` |
 |---|---|---|---|---|---|
-| 1–10 | **0** | **1** | 62 parsed, 0 skipped, 3 chunks, 2 settles | `status=completed`, `metrics["output"]="CAPTURE-ORDERING-PROBE-42 tail"`, effectively-empty=**false** | **0 lines** (file written every run) |
+| 1–10 | **0** | **1** | 62 parsed, 0 skipped, 3 chunks, 2 settles, **5 ordered pairs COMPARED** | `status=completed`, `metrics["output"]="CAPTURE-ORDERING-PROBE-42 tail"`, effectively-empty=**false** | **0 lines** (file written every run) |
 
 Ten for ten: exit 0, one passing test, `skipped = 0` (no inbound line was cut mid-JSON on this
 fixture's wire), and the child's distinctive answer text delivered to the parent. **The parent's
@@ -347,8 +347,14 @@ yes:
    that silently does nothing exits 0 and builds the published crate (`.cargo/config.toml.example`
    documents exactly that trap): `cargo tree -i fulcrum-harness` printed
    `fulcrum-harness v0.12.11 (/home/daniel/ecb-mutation2/…)`, and — the behavioural proof — the
-   *inverted* comparison (mutation 1, `sseq >= cseq`) reddened with **exactly Task 2's 5 violations**
-   while the patch was live.
+   *inverted* comparison (mutation 1, `sseq >= cseq`) reddened with **exactly Task 2's 5 violations
+   while the patch was live.**
+
+   ⚠ **Read "5 violations" with its denominator, or it reads as an arbitrary subset:** the scan
+   `comparisons` count on this fixture's wire is **5** (§8's table: 3 chunks, 2 settles, 5
+   COMPARED), so the inverted predicate fired on **every** comparison the scan ran. That is a
+   stronger sensitivity result than "some frames reordered".
+
    ⚠ **A `grep` for the mutation's marker string in the built binary is NOT a valid probe** — it
    reports 0 on a correctly patched tree, because a binary carries string literals and not doc
    comments. The control that settles it is a comment-derived string that *should* be present
@@ -411,7 +417,8 @@ Three qualifications travel with it and none may be dropped when this row is quo
    not mutation 2.** Mutation 2 could **not** be made to redden anything, and the plan's last row
    ("the instrument is not proven sensitive, so no negative result is admissible") was therefore a
    live possibility. It does not apply, because sensitivity has a *different* and stronger proof
-   here: the inverted comparison reddens with **5 violations on a correctly-ordered wire** — the
+   here: the inverted comparison reddens with **5 violations on a correctly-ordered wire** — which is
+   **all of the `comparisons` count, 5 of 5** (§8's table) — so the
    assertion demonstrably fires when the ordering it checks is broken. Mutation 2's failure to
    redden is a statement about *that mutation's* reach on this fixture, not about the instrument's
    sensitivity. **The instrument is proven sensitive; it is NOT proven sensitive to candidate (B)

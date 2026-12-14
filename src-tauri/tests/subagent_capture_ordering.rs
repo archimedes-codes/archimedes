@@ -1433,7 +1433,9 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     //
     // ⚠ Only the CONJUNCTION is the signal: a NON-clean log with an empty outcome
     // is a different answer (an ordering violation reddens `assert_causal_ordering`
-    // first), so an empty outcome beside a clean log is what pins the loss
+    // — which runs at the top of the assertion block below, after the outcome reads
+    // but before this assert, so a run that has both faults reports the ordering
+    // one), so an empty outcome beside a clean log is what pins the loss
     // downstream of the log. Measured `effectively-empty=false` on all ten
     // recorded runs, so this passes on a correct run — if it reddens, that is a
     // real signal about the fixture (the child captured nothing on this run) and
@@ -1467,6 +1469,24 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
          Worker `hello`, so two means both the parent and the child spoke. {}",
         wire.segments.len(),
         wire.segments.len(),
+        wire.render()
+    );
+    // ⚠ A segment count is NOT a frame count, and the guard above cannot see the
+    // difference: `wire_order_findings` pushes a segment on EVERY `kind == "hello"`
+    // line, so `len() >= 2` is satisfied by a log holding two `hello` lines and no
+    // worker frame at all — while the guard's own message would then claim it
+    // "compared 2 stream(s)", which it did not. That is the exact failure mode the
+    // previous review round's F7 was raised to close: a guard reporting success for
+    // a run that produced no evidence. `numbered` is the per-segment frame count the
+    // lens already computes, so the second half of the invariant is one line.
+    // Measured on the live run: parent 18, child 34 (child `collisions=[(21, 2)]`).
+    assert!(
+        wire.segments.iter().all(|s| s.numbered >= 2),
+        "the wire-order lens saw {} worker segment(s) but their numbered-frame counts are {:?} — a \
+         segment with <2 frames cannot evidence collisions, gaps or inversions, so the lens is \
+         vacuous even though it spoke twice. {}",
+        wire.segments.len(),
+        wire.segments.iter().map(|s| s.numbered).collect::<Vec<_>>(),
         wire.render()
     );
     // `debuglog` is disabled by `DisableDebuglogOnExit` on scope exit, under the
