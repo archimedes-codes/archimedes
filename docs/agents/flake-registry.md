@@ -178,21 +178,27 @@ Two rules apply to every entry here:
      as well as by the deleted child-side one. The string cannot tell you which guard fired.
   2. **Restoring the deleted guard does not redden this test — measured, not argued.** The deleted
      arm was put back in the engine and this worktree rebuilt against it: this test **passes**
-     (exit 0, 1 passed). So does its sibling. Both children have a NON-EMPTY capture
-     (`"refused by the file-access policy"` here; `"the answer is 42"` in the sibling), and the
-     deleted guard only fires on an *empty* `Completed`.
+     (exit 0, 1 passed). So does its sibling. Both children have a NON-EMPTY capture, and the
+     deleted guard only fires on an *empty* `Completed`. Be careful which string is the capture —
+     they are not the same kind of thing in these two tests:
+     - here, the capture carries the child's **denied `bash` tool result** (`"refused by the
+       file-access policy"`, asserted separately); the child's own final streamed answer is
+       `"blocked by the definition"`, and `"all done"` belongs to the **PARENT's** second stream.
+     - in the sibling, `metrics["output"] == "the answer is 42"` is the child's captured **final
+       answer**.
   3. **A test that PASSES cannot separate the two guards.** Guard B's condition is
-     `content_is_effectively_empty(&output)`, and both tests' children stream real text
-     (`"all done"` / `"blocked by the definition"` here, `"the answer is 42"` in the sibling), so the
-     capture is non-empty and guard B is never entered — on the healthy path or the flaking one
-     until the capture empties. The input that separates the guards **is** the flake's input.
+     `content_is_effectively_empty(&output)`, and both tests' captures are non-empty, so guard B is
+     never entered — on the healthy path or the flaking one until the capture empties. The input that
+     separates the guards **is** the flake's input.
   **So: what is actually open here is the EMPTY-CAPTURE TRIGGER — why the capture was empty in the
   first place (card #116).** The fix makes an empty capture surface as a *successful-but-silent*
   child instead of a loud failure, which makes the trigger **harder to see, not gone**. If this test
   reddens again, do NOT re-run and move on believing the guards were the problem: establish why the
-  capture was empty. Note also that guard B sits in the PARENT's `worker/core.rs`
-  (`send_subagent_result` resolves `parent_session_id`), so it is on the ordinary one-level path —
-  nothing about it requires a nested dispatch.
+  capture was empty — and when you do, start from the child's FINAL ANSWER, not its tool output.
+  Note also that guard B sits in the PARENT's `worker/core.rs` (`send_subagent_result` resolves
+  `parent_session_id`), so every one-level subagent dispatch passes through it — it is on the
+  ordinary path and is NOT engine-internal, which is exactly why its unreachability from a green test
+  is a statement about the test and not about the code.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,

@@ -111,23 +111,31 @@ that tree:
 | `subagent_dispatch_end_to_end_real_workers` | **ok** — 1 passed, 0 failed, exit 0 |
 
 Both e2e tests pass on a tree **containing** the bug, because **neither one's child has an empty
-capture** — and guard B only fires on an empty `Completed`:
+capture** — and guard B only fires on an empty `Completed`. What the two tests actually assert is
+**not** the same kind of string, and conflating them sends the next reader to the wrong assertion:
 
 - `the_definition_permission_deny_refuses_the_child_real_worker` asserts the capture **contains**
-  `"refused by the file-access policy"`;
-- `subagent_dispatch_end_to_end_real_workers` asserts `metrics["output"] == "the answer is 42"`.
+  `"refused by the file-access policy"` — that is the child's denied **`bash` tool result**, which it
+  checks separately. The child's own **final streamed answer** is a different string
+  (`"blocked by the definition"`, from its second SSE stream), and the test's own comment says the
+  capture is the refusal's text. `"all done"` is the **PARENT's** second stream, not the child's.
+- `subagent_dispatch_end_to_end_real_workers` asserts `metrics["output"] == "the answer is 42"` —
+  the child's captured **final answer**.
 
-A non-empty capture means `content_is_effectively_empty` is false, so guard B's guard condition is
-never entered and the deletion is invisible to both. **The engine tree was reverted after the
-measurement** (`md5sum` verified byte-identical to the committed `ffbb93c`).
+So the non-empty witness differs per test: for `:129` it is the refusal wording in the capture, for
+`:113` it is the final answer. In both cases it is non-empty, so `content_is_effectively_empty` is
+false, guard B's guard condition is never entered, and the deletion is invisible to both. **The
+engine tree was reverted after the measurement** (`md5sum` verified byte-identical to the committed
+`ffbb93c`).
 
 The deeper reason the mutation is green is worth stating exactly, because the obvious explanation is
 **wrong**. Guard B sits in the **parent's** `worker/core.rs` — `send_subagent_result` resolves
-`parent_session_id` — so it IS on the ordinary one-level subagent path, and no nested/grandchild
-dispatch is needed to reach it. What actually makes the mutation green is that **both tests' children
-stream real text** (`"all done"` and `"blocked by the definition"` in `:129`; `"the answer is 42"` in
-`:113`), so the capture is **non-empty**, so `content_is_effectively_empty` is false and guard B's
-guard condition is never entered.
+`parent_session_id` — so it IS on the ordinary one-level subagent path, and **one-level desktop
+subagents do reach it**: the parent session is itself a worker that dispatched a child, so the
+child's result comes back through the parent's `Inbound::SubagentResult` arm. Nothing about desktop
+dispatch bypasses the guard, and the deletion is **not** confined to engine-internal callers. What
+actually makes the mutation green is only that **both tests' captures are non-empty**, so the
+condition that fires guard B is never met.
 
 That is the whole finding: **on the healthy path guard B never fires, and it can only fire when the
 capture is empty — which is precisely the flake condition.** A test that passes cannot distinguish
@@ -219,14 +227,20 @@ so `cargo tree -i fulcrum-harness` prints a bare version with **no path suffix**
 desktop changes until the crate is published and `src-tauri/Cargo.toml`'s requirement plus the
 **repo-root** `Cargo.lock` move to it.
 
-**Be precise about what that bump delivers, because the guard-B deletion is not it.** Per §3, guard
-B can only fire for a session that itself dispatched a child, so a desktop that dispatches
-one-level subagents has no code path in which the deletion is observable. What the desktop *does*
-gain from the same release is **Half 2 — the `responses_tool_output_wire` shield**, which is
-unconditionally reachable (`WireApi::OpenAiResponses` is a default provider in the desktop's config,
-OpenCode Go/Zen) and is a real behaviour change on the parent's next request. So the bump is worth
-making for the shield, and the deletion is engine-correctness that no desktop test can confirm
-either way.
+**Be precise about what that bump delivers, and equally precise about what it does not.** The guard-B
+deletion **is** reachable from the desktop: guard B lives in the parent's `worker/core.rs`, so
+every one-level subagent dispatch passes through it — a parent that dispatched a child receives the
+child's outcome through that arm. So the deletion changes real desktop behaviour, and a maintainer
+should not dismiss it as engine-internal.
+
+What is true, and is the whole of §3, is narrower: **no test in either repo can prove the deletion**,
+because it only fires on an empty capture and both e2e tests' captures are non-empty. Unproven by a
+green test is not the same as unreachable, and the two claims are easy to slide into each other.
+
+The desktop also gains **Half 2 — the `responses_tool_output_wire` shield**, unconditionally
+reachable (`WireApi::OpenAiResponses` is a default provider in the desktop's config, OpenCode Go/Zen)
+and a real behaviour change on the parent's next request. So the bump delivers both halves; only the
+deletion's *verification* is limited to the unit grain.
 
 **Still open — do not read this card as closing it.** Two things:
 
@@ -264,10 +278,13 @@ either way.
    (`the_definition_permission_deny_refuses_the_child_real_worker` and
    `subagent_dispatch_end_to_end_real_workers`) still pass, exit 0, 1 passed each. (b) **The
    mechanism, read:** guard B's guard condition is `content_is_effectively_empty(&output)`, and both
-   tests' children stream real text, so the capture is non-empty and the condition is never entered.
-   It fires only on the empty-capture flake input. So guard B's split is pinned at the **unit grain
-   only** — `core::tests::an_empty_completed_reaches_the_waiter_unreclassified` — and **no e2e pin
-   exists, in either repo, that this deletion could break.** Do not go looking for one; §3 says why.
+   tests' captures are non-empty (see §3 for WHICH string is the capture in each — the tool result
+   and the final answer are different strings, and only one of them is the capture), so the condition
+   is never entered. It fires only on the empty-capture flake input. So guard B's split is pinned at
+   the **unit grain only** — `core::tests::an_empty_completed_reaches_the_waiter_unreclassified` — and
+   **no e2e pin exists, in either repo, that this deletion could break.** Do not go looking for one;
+   §3 says why. Unreachable from a green test is NOT the same as unreachable in production — the
+   deletion does reach desktop one-level dispatch.
 2. **The only mutation that reddens the exemption's e2e pin** is removing `observe_event`'s
    tool-activity marker — `saw_tool_activity`'s sole production writer. The positive leg is pinned
    by `manager::tests::a_child_that_ran_a_tool_and_settled_empty_is_completed`, which asserts both
