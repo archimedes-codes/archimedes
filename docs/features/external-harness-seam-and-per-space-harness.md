@@ -87,7 +87,7 @@ and `:670`), and that is a real counter-precedent. But the shipped ones were arg
 preference in exactly the shape ADR 0066 rejected.** Building it means either amending that ADR or
 finding a home outside `spaces` (its own Deferred section designed the `settings.json` shape).
 
-### 1.3 The seam exists and is narrow — which is why the ruling costs nothing to reverse
+### 1.3 The seam exists and is narrow — which is why reversing the ruling costs nothing for an unrestricted Session
 
 Had the ruling gone the other way, the work was small and well-localised, and recording that is what
 makes this reversible rather than merely closed. The single fork is `SessionManager::start_session`
@@ -107,18 +107,25 @@ they are exactly the files a per-Space default would touch: `src-tauri/src/agent
 because the obvious reading is wrong: `lib.rs` HAS a baseline row, so `check-lib-size.sh`'s hard-coded
 `800` is a FALLBACK that fires only when the ledger has no entry for the file — the RATCHET is what
 binds, and a new `#[tauri::command]` registration is one line more than a line that file may add. A
-per-Space default needs a new command. The fork is also not on the path of four restricted tenants —
-**Chat, Mail, Task Assistant and Scratchpad** — and that is a shipped refusal, not an open cost:
-`assert_unrestricted_for_external_harness` (`src-tauri/src/agent/session/external/mod.rs`) refuses the
-operation with a per-tenant error ("external ACP harnesses are not supported in Scratchpad sessions" and
-the matching Chat / Mail / Task Assistant strings). It has TWO call sites — that same file's
-`prepare_native_after_handoff`, for a handoff back to native Fulcrum, and `external/config.rs`'s
-cross-harness branch, for a switch toward an ACP target — and **not** `try_start_external_session`, so
-the refusal is exact at those two doors rather than at session start; a per-Space default injected at
-the fork would have to route through the guard itself. Its doc comment states the reason the tenants are
-restricted: their "tool allowlists / file policies cannot be enforced by an external ACP process".
-Scratchpad reaches `establish_worker_session` directly and so never reaches the fork at all. A per-Space
-default would therefore have to decide what those four tenants get — stay native, or have the guard's
+per-Space default needs a new command. The four restricted tenants split the other way — **Chat, Mail,
+Task Assistant and Scratchpad** — and by two different mechanisms, not one:
+`assert_unrestricted_for_external_harness` (`src-tauri/src/agent/session/external/mod.rs`) refuses
+the operation with a per-tenant error ("external ACP harnesses are not supported in Scratchpad
+sessions" and the matching Chat / Mail / Task Assistant strings). It has TWO call sites, and the
+shape of them decides which tenants it can catch — that same file's
+`prepare_native_after_handoff`, for a handoff back to native Fulcrum, and `external/config.rs:80`'s
+cross-harness branch, for a switch toward an ACP target — and **not** `try_start_external_session`,
+so the refusal is exact at those two doors rather than at session start; a per-Space default
+injected at the fork would have to route through the guard itself. Its doc comment states the reason
+the tenants are restricted: their "tool allowlists / file policies cannot be enforced by an external
+ACP process". **Chat, Mail and Task Assistant reach the seam** — their stores call
+`setSessionConfigOption` (`src/store/chat.ts:701`) against a Session of its own,
+`SessionManager::set_config_option` (`src-tauri/src/agent/session/mod.rs:2435`) tries the external
+branch first, and the guard refuses there; the refusal at `external/config.rs:80` is only reachable
+that way. **Scratchpad is the other case** — it reaches `establish_worker_session` directly
+(`src-tauri/src/agent/session/scratchpad.rs:229`, `:590`) and so never reaches the fork at all, and
+the guard's Scratchpad arm can fire only at those same two doors, not at session start. A per-Space default would
+therefore have to decide what those four tenants get — stay native, or have the guard's
 reason re-examined — before the fork change meant anything for them. One item IS an unbuilt cost:
 **subagents never inherit a parent's harness at all**, because child dispatch is
 engine-side and `fulcrum-harness` has no notion of an ACP child.
@@ -138,7 +145,8 @@ are the ones worth writing down.
 | **Google Antigravity** | Yes | `agy acp` — the preset that shipped | — | the shipped `ANTIGRAVITY_PRESET` |
 
 Three consequences a reader should not have to re-derive. The §2 table's Pi row is a routing fact, not an
-open question — see its bullet below for the ruling and the reason it was made.
+open question — the bullet titled "**Pi is ruled OUT of this seam (2026-12-14), not left open**" carries
+the ruling and the reason it was made.
 
 - **The seam already covers a large slice of the market for free.** The ACP Registry
   (`agentclientprotocol.com/get-started/registry`, ~50 entries, release `v2026.12.13-591a3c8`) lists
@@ -194,5 +202,8 @@ open question — see its bullet below for the ruling and the reason it was made
   conformance results from this app. A harness appearing in the registry says it speaks ACP; it does
   not say it speaks *our* subset of it.
 - **Per-Space harness selection is not "impossible", it is answered.** §1.3 records the seam and its
-  cost. Reversing the ruling needs an argument against ADR 0066's placement rule — the picker work is
-  the small half.
+  baselined cost, and the shipped guard a reverser would reuse rather than rebuild. Reversing the
+  ruling needs an argument against ADR 0066's placement rule; the picker work is the small half
+  *for a Session with no tenant in the way*. What §1.3 does NOT price is the other half — what the
+  four restricted tenants get when a Space default reaches them, which is an open question, not a
+  measured cost.

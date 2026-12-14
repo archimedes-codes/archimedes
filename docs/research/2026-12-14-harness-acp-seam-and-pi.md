@@ -85,8 +85,13 @@ rows) → `session/config_options.rs:55-101` → `session/external/config.rs:51-
 → `agent/session/external/mod.rs:31-39` (`spawn_spec_from` copies `command`/`args`/`env` verbatim) →
 `acp/client.rs:132-139`.
 
-`antigravity` appears in `.rs` files **only** in tests and doc comments (`discovery.rs:177`,
-`usage.rs:190`, `external_harness.rs:19,102,108`, `settings_types.rs:57,62,65,681`). The frontend's
+`antigravity` appears in the tracked Rust files **only** in tests and doc comments, measured
+**case-insensitively** (`git ls-files -- '*.rs' | xargs grep -n -i antigravity` → 12 lines, all inside
+`src-tauri/src/`: `discovery.rs:177-178`, `usage.rs:190-191`, `external_harness.rs:19,102,108`,
+`settings_types.rs:57,62,65,681`, `handoff.rs:4`). The rule is stated because the rule changes the
+list: case-**sensitively** `settings_types.rs` yields `62,681` and nothing else — `:57`, `:65` and
+`:681` all carry a capital A — so that file's `57,62,65,681` is complete only case-insensitively, and
+:65` is `(e.g. "Antigravity")`. The frontend's
 `ANTIGRAVITY_PRESET` (`ExternalHarnessesPanel.tsx:16`) is a convenience button only; `makeCustomHarness`
 (`:87-103`) creates a placeholder the user edits.
 
@@ -206,7 +211,7 @@ already the surface that expresses it. **Ruled out; issue #157 closes.**
 | Contested claim | Resolution | Instrument |
 |---|---|---|
 | `pi-acp` is "a weak personal 0.0.x" vs "well maintained" | **Well maintained.** 542k dl/wk, 7 contributors, 54 tests, CI, registry + Zed listed | npm downloads API, GitHub API |
-| `pi-acp` "supports only `loadSession` + `session/list`" | **Wrong** — that read the capability *advertisement*, not the implementations. 11+ handlers incl. `requestPermission` | adapter source at `0f7cafcf` |
+| `pi-acp` "supports only `loadSession` + `session/list`" | **Wrong** — that read the capability *advertisement*, not the implementations. 11+ handlers incl. `requestPermission` | `svkozak/pi-acp` adapter source at `0f7cafcf` — a rev of the adapter's own repo, not of this one |
 | ADR 0143 says `api: Some("acp")`; code says `openai-completions` | **Code is right, ADR was wrong** — now corrected in place (see §Repairs) | `discovery.rs:142` read directly |
 | "Pi has no native MCP client" (retired research doc) | **Stale.** True at 0.87.1, false at 1.10.0 | registry: `pi-mcp` is a direct dep |
 
