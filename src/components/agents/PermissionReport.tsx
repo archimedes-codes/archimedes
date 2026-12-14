@@ -147,7 +147,9 @@ function describeNote(note: AgentFrontmatterNote): string {
       ? "bash pattern rules are parsed but NOT enforced"
       : note.unsupportedUnvalidatedMatcher === "pathPatternRules"
         ? "path pattern rules are parsed but NOT enforced"
-        : `unsupported matcher: ${note.unsupportedUnvalidatedMatcher}`;
+        : note.unsupportedUnvalidatedMatcher === "nonPathToolPatternRules"
+          ? "pattern rules are parsed but NOT enforced — this tool takes no path"
+          : `unsupported matcher: ${note.unsupportedUnvalidatedMatcher}`;
   }
   return `unknown action: ${note.unknownAction}`;
 }

@@ -1380,6 +1380,7 @@ describe("AgentsDialog", () => {
             note("unrecognizedToolKey", "glob"),
             note("unsupportedUnvalidatedMatcher", "bashPatternRules"),
             note("unsupportedUnvalidatedMatcher", "pathPatternRules"),
+            note("unsupportedUnvalidatedMatcher", "nonPathToolPatternRules"),
             note("unknownAction", "maybe"),
           ],
           source: {
@@ -1413,6 +1414,9 @@ describe("AgentsDialog", () => {
     expect(
       within(report).getByText(/path pattern rules are parsed but NOT enforced/),
     ).toBeTruthy();
+    // The third arm rides the ordered `toEqual` below alone: `/pattern rules …/`
+    // is a SUBSTRING of the path arm's sentence, so a `getByText` on it passes
+    // whether the row rendered one line or two, and only the array can tell.
     expect(within(report).getByText("unknown action: maybe")).toBeTruthy();
     // In FILE ORDER, one line per note — the Rust `Vec` order, nothing grouped
     // or deduped.
@@ -1423,6 +1427,7 @@ describe("AgentsDialog", () => {
       "unrecognised tool key: glob",
       "bash pattern rules are parsed but NOT enforced",
       "path pattern rules are parsed but NOT enforced",
+      "pattern rules are parsed but NOT enforced — this tool takes no path",
       "unknown action: maybe",
     ]);
   });

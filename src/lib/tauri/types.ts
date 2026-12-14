@@ -1920,7 +1920,8 @@ export type OverrideSource = "override" | "file" | "parent";
 //   `ToolKey`              `rename_all = "camelCase"`  → `readSkill`, `webSearch`,
 //                                                        `fetchContent`
 //   `UnsupportedReason`    `rename_all = "camelCase"`  → `bashPatternRules`,
-//                                                        `pathPatternRules`
+//                                                        `pathPatternRules`,
+//                                                        `nonPathToolPatternRules`
 //   `FrontmatterNote`      `rename_all = "camelCase"`, EXTERNALLY tagged
 //
 // A `rename_all` on a struct does NOT reach a nested type, which is why
@@ -1941,13 +1942,18 @@ export type OverrideSource = "override" | "file" | "parent";
 export type AgentPermissionAction = "allow" | "ask" | "deny";
 
 /** Why a rule could not be used (the Rust `UnsupportedReason`,
- *  `rename_all = "camelCase"`). Two variants, one per pattern CLASS:
+ *  `rename_all = "camelCase"`). Three variants, one per pattern CLASS:
  *  `bashPatternRules` for opencode `bash`-style patterns over command text,
- *  `pathPatternRules` for a pattern map on a recognised path-taking tool. Both
- *  are parsed and ANNOUNCED, never enforced — by a matcher (command text) or by
- *  a path resolution (path map) that this layer deliberately does not do. A
+ *  `pathPatternRules` for a pattern map on a recognised path-taking tool, and
+ *  `nonPathToolPatternRules` for a pattern map on a tool with no path parameter
+ *  at all, so no path resolution could ever apply to it. All three are parsed
+ *  and ANNOUNCED, never enforced — by a matcher (command text) or by a path
+ *  resolution (path map) that this layer deliberately does not do. A
  *  `ToolKey::Unrecognized` key gets NEITHER variant. */
-export type AgentUnsupportedReason = "bashPatternRules" | "pathPatternRules";
+export type AgentUnsupportedReason =
+  | "bashPatternRules"
+  | "pathPatternRules"
+  | "nonPathToolPatternRules";
 
 /** One rule of a path-taking tool's ORDERED pattern→action map (the Rust
  *  `Rule`; no `rename_all`, so both keys are already lowercase).

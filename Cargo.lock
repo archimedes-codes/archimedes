@@ -1745,9 +1745,9 @@ dependencies = [
 
 [[package]]
 name = "fulcrum-harness"
-version = "0.12.11"
+version = "0.12.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e2bff0644575327e63e17012c517edb0b204b05b40d6e3f3c118035201391e9"
+checksum = "72b0c57d43828913f4e660fba896e00725d37f1f42c5fed489e2ed42015e4335"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
