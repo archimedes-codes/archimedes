@@ -351,9 +351,12 @@ yes:
    while the patch was live.**
 
    ⚠ **Read "5 violations" with its denominator, or it reads as an arbitrary subset:** the scan
-   `comparisons` count on this fixture's wire is **5** (§8's table: 3 chunks, 2 settles, 5
-   COMPARED), so the inverted predicate fired on **every** comparison the scan ran. That is a
-   stronger sensitivity result than "some frames reordered".
+   `comparisons` count on this fixture's wire is **5** (§8's run table above: 3 chunks, 2 settles, 5
+   COMPARED), so the inverted predicate fired on **every** comparison the scan ran — which is
+   **all 5 of them**, but that is a DERIVATION and not a counted violation list: the inverted
+   predicate is total over the comparison set, so on a wire the measurement reports 0 clean
+   violations the figure is 5 by construction. That is a stronger sensitivity result than "some
+   frames reordered".
 
    ⚠ **A `grep` for the mutation's marker string in the built binary is NOT a valid probe** — it
    reports 0 on a correctly patched tree, because a binary carries string literals and not doc
@@ -378,7 +381,13 @@ noise:
   Worker it spawns, and each Worker stamps from its OWN counter, reset at its `Start`
   (`frame_seq.store(0, …)` on `Inbound::Start`). `frameSeq` 1..20 is the PARENT's and 1..37 the
   CHILD's, interleaved. A lens comparing numbers across workers reports **157 false inversions on an
-  unmutated tree** — measured, and the reason the lens segments on the `hello` handshake.
+  unmutated tree** — measured, and the reason the lens segments on the `hello` handshake. Read that
+  157 with its measurement basis: it came from the lens's FIRST shape, which compared every
+  `frameSeq` in one file against every other, and it is a figure of that shape and not of today's.
+  Re-measured on a sibling unmutated run of the same whole-file shape it reads **155**, so it is
+  run-to-run and not a constant. The PER-SEGMENT lens the tree carries today reports **0** on the
+  parent segment on every recorded run and **0–1 intermittent** on the child's. A reader reconciling
+  this line against a current lens output is comparing two different instruments.
 - **`display-upsert` lines are NOT wire frames.** They are synthesised parent-side by
   `summarise_display_upsert` (`worker/client.rs`) and logged in place of the real frame; they carry
   no `frameSeq`. They are excluded from the arithmetic.
@@ -418,8 +427,9 @@ Three qualifications travel with it and none may be dropped when this row is quo
    ("the instrument is not proven sensitive, so no negative result is admissible") was therefore a
    live possibility. It does not apply, because sensitivity has a *different* and stronger proof
    here: the inverted comparison reddens with **5 violations on a correctly-ordered wire** — which is
-   **all of the `comparisons` count, 5 of 5** (§8's table) — so the
-   assertion demonstrably fires when the ordering it checks is broken. Mutation 2's failure to
+   **all of the `comparisons` count — 5 of 5 by construction on a wire with 0 clean violations, a
+   DERIVATION and not a counted list** (§8's run table above) — so the assertion demonstrably fires
+   when the ordering it checks is broken. Mutation 2's failure to
    redden is a statement about *that mutation's* reach on this fixture, not about the instrument's
    sensitivity. **The instrument is proven sensitive; it is NOT proven sensitive to candidate (B)
    specifically, because nothing in this run forces the child's two writers to contend.** That is

@@ -1433,13 +1433,12 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     //
     // ⚠ Only the CONJUNCTION is the signal: a NON-clean log with an empty outcome
     // is a different answer (an ordering violation reddens `assert_causal_ordering`
-    // — which runs at the top of the assertion block below, after the outcome reads
-    // but before this assert, so a run that has both faults reports the ordering
-    // one), so an empty outcome beside a clean log is what pins the loss
-    // downstream of the log. Measured `effectively-empty=false` on all ten
-    // recorded runs, so this passes on a correct run — if it reddens, that is a
-    // real signal about the fixture (the child captured nothing on this run) and
-    // must be reported, not weakened.
+    // — which runs earlier in this function, above the outcome reads, so a run that
+    // has both faults reports the ordering one), so an empty outcome beside a clean
+    // log is what pins the loss downstream of the log. Measured
+    // `effectively-empty=false` on all ten recorded runs, so this passes on a correct
+    // run — if it reddens, that is a real signal about the fixture (the child captured
+    // nothing on this run) and must be reported, not weakened.
     assert!(
         !outcome_empty,
         "the parent's outcome is effectively-empty while the inbound log is clean — this \
@@ -1479,12 +1478,26 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // previous review round's F7 was raised to close: a guard reporting success for
     // a run that produced no evidence. `numbered` is the per-segment frame count the
     // lens already computes, so the second half of the invariant is one line.
-    // Measured on the live run: parent 18, child 34 (child `collisions=[(21, 2)]`).
+    //
+    // THE FLOOR IS A CONSERVATIVE 10 AND NOT THE MEASURED COUNTS, on purpose. Measured
+    // on the live run: parent 18, child 34 (child `collisions=[(21, 2)]`). An exact
+    // census ratchet against `[18, 34]` is REJECTED rather than merely untried: the
+    // gaps this lens prints are NOISY run to run on an otherwise identical tree —
+    // the child's `gaps` read `[10, 14, 23, 28]`, `[9, 13, 23, 28]` and `[10, 14,
+    // 23, 29]` on three consecutive runs — so a ledger of recorded figures would
+    // redden on the wire moving, not on the lens going vacuous, which makes it a flake
+    // generator. 10 sits 1.8× below the smaller segment's 18, so ordinary drift does
+    // not trip it, and it still catches a wire that genuinely thinned out.
     assert!(
-        wire.segments.iter().all(|s| s.numbered >= 2),
-        "the wire-order lens saw {} worker segment(s) but their numbered-frame counts are {:?} — a \
-         segment with <2 frames cannot evidence collisions, gaps or inversions, so the lens is \
-         vacuous even though it spoke twice. {}",
+        wire.segments.iter().all(|s| s.numbered >= 10),
+        "the wire-order lens saw {} worker segment(s) but their numbered-frame counts are {:?} \
+         and the floor this guard enforces is 10 numbered frames per segment — CONSERVATIVE, and \
+         deliberately NOT a census of the recorded counts (see the comment above): a wire that \
+         lost most of a worker's frames must not stay green while every figure the docs record \
+         becomes false. Why 2 was too weak is uneven per finding: fewer than 2 numbered frames \
+         cannot evidence an inversion or a gap, each of which is a relation between numbers, and a \
+         collision needs the same number twice inside the one segment this lens computes \
+         collisions over. {}",
         wire.segments.len(),
         wire.segments.iter().map(|s| s.numbered).collect::<Vec<_>>(),
         wire.render()

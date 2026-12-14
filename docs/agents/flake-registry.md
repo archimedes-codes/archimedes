@@ -397,14 +397,17 @@ Two rules apply to every entry here:
   nothing here exercised the empty-capture path at all.** Three things travel with that sentence and
   must not be dropped when it is quoted: **(1) the instrument's sensitivity is proven by MUTATION 1,
   not mutation 2** — inverting the assertion's comparison reddens a correctly-ordered wire with 5
-  violations — **all 5 of the 5 ordered pairs the scan `comparisons` count reports (§8: 3 chunks, 2
-  settles, 5 COMPARED)**, not an arbitrary subset — so the assertion demonstrably fires when its
-  ordering is broken; mutation 2
+  violations — **every one of the 5 ordered pairs the scan `comparisons` count reports (§8's run
+  table in the research doc: 3 chunks, 2 settles, 5 COMPARED)**, not an arbitrary subset. That
+  "5 of 5" is a DERIVATION and not a measured list of five violations: the inverted predicate is
+  total over the scan's comparison set, so the count is 5 by construction on a wire with 0 clean
+  violations. So the assertion demonstrably fires when its ordering is broken; mutation 2
   (`stamp_outbound` moved INSIDE the stdout lock, via a temporary `[patch.crates-io]` over a writable
   copy of the extract, never by writing the registry extract) could **not** be made to redden
   anything, and the controlled experiment says why: reverting the engine copy to byte-identical while
-  the patch stayed live left the inverted test reddening with the SAME 5 violations (again 5 of the
-  5 `comparisons`), so that mutation has no observable effect on this fixture's wire.
+  the patch stayed live left the inverted test reddening with the SAME 5 violations (again all 5 of
+  the 5 `comparisons`, by the same derivation — the figure is total-over-the-comparison-set, not a
+  second count), so that mutation has no observable effect on this fixture's wire.
   **The instrument is proven sensitive; it is NOT
   proven sensitive to candidate (B) specifically, because nothing in the run forces the child's two
   writers to contend** — that is a stated gap, not a result. **(2) The absence of a
@@ -413,7 +416,7 @@ Two rules apply to every entry here:
   and the witness was silent, but a 256-slot broadcast does not lag on a two-chunk mock stream, so
   row 3's absence is expected rather than informative. **(3) A NEW candidate, previously
   unrecorded on this card: the child stamps the SAME `frameSeq` twice.** All 10 recorded runs
-  (§8's table in the research doc) and both inversion samples (14 and 20 runs) carry
+  (§8's run table in the research doc) and both inversion samples (14 and 20 runs) carry
   a collision at `frameSeq = 21` — once for `event`/`agent_settled`, once for
   `sink-frame`/`tool_call_update`, delivered adjacently — plus number GAPS on every run (parent
   `[9, 11]`, child `[9|10, 13|14, 23, 28|29|30]`). Both are intrinsic to the **pristine** crate and
@@ -424,10 +427,19 @@ Two rules apply to every entry here:
   run hit, recorded so the next reader does not: the parent's `supervisor.log` holds **TWO**
   independent `frameSeq` counters (one per Worker, each reset at its `Start`, so `1..20` is the
   PARENT's and `1..37` the CHILD's — comparing across them yields 157 false inversions on an
-  unmutated tree), and **`display-upsert` lines are synthesised parent-side by
+  unmutated tree, measured on the lens's FIRST whole-file shape, before it segmented by Worker: a
+  sibling unmutated run of that same shape reads 155, so the figure is run-to-run, and the
+  per-segment lens reports 0 on the parent segment on every recorded run and 0–1 intermittent on the
+  child's. Do NOT reconcile the 157 against a current per-segment lens output — they are different
+  instruments), and **`display-upsert` lines are synthesised parent-side by
   `summarise_display_upsert`, are NOT wire frames, and carry no `frameSeq`**. Also: `grep` for a
   mutation's marker string in a built binary is NOT a valid liveness probe — a binary carries string
   literals, not doc comments, and the probe reports 0 on a correctly patched tree.
+
+  A fourth figure in the paragraph above needs the same treatment as the 157: the sensitivity claim
+  that inverting the comparison reddens a correctly-ordered wire with **5 violations** is the same
+  DERIVED figure as (1) above — total over the comparison set, 5 by construction on a wire with 0
+  clean violations — and no run printed a five-entry violation list. None is claimed here.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,
