@@ -134,13 +134,17 @@ engine-side and `fulcrum-harness` has no notion of an ACP child.
 
 The shipped seam drives whatever ACP CLI the user configures (`Settings.external_harnesses`,
 `src-tauri/src/config/settings_types.rs:685`), so most of the original card's list is a
-*configuration* question rather than a build question. It is not all of it, and the two exceptions
-are the ones worth writing down.
+*configuration* question rather than a build question. It is not all of it, and the two exceptions are
+the ones worth writing down — **Claude Code** (no ACP of its own; an adapter speaks for it) and **Pi**
+(ruled out of this seam, below). The **Codex** row is here for the same reason as Claude Code's, and is
+*not* one of the original card's four names: it was added because `settings_types.rs:57` invites the
+reader to configure it (§3).
 
 | Harness | Speaks ACP? | How it enters | Publisher | Version / date |
 |---|---|---|---|---|
 | **OpenCode** | **Yes, first-party** | `opencode acp`, documented in OpenCode's own docs | OpenCode team | v2.5.1, 2026-12-09 |
 | **Claude Code** | **No — via an adapter** | `@agentclientprotocol/claude-agent-acp`, which drives the Claude Agent SDK | **ACP org, NOT Anthropic**; origin `@zed-industries/claude-code-acp`, now deprecated on npm | adapter 0.117.1, 2026-12-11; needs `claude` ≥ 2.1.328 |
+| **Codex** | **No — via an org-hosted adapter** | `npx -y @agentclientprotocol/codex-acp`, which starts Codex's own App Server (`codex app-server`) — a protocol OpenAI labels experimental | **ACP org** (authors OpenAI + JetBrains + Zed) | adapter 2.14.1, 2026-12-13; bundles a compatible `@openai/codex`, override with `CODEX_PATH` |
 | **Pi** | **No** | third-party `svkozak/pi-acp` MVP adapter only — the adapter **spawns `pi --mode rpc`**; Pi's own surface is `pi --mode rpc --no-session` strict JSONL, not ACP | third-party | pi 1.10.0 (~2026-12-12); pi-acp v0.0.36, 2026-12-09 |
 | **Google Antigravity** | Yes | `agy acp` — the preset that shipped | — | the shipped `ANTIGRAVITY_PRESET` |
 
@@ -153,8 +157,10 @@ the ruling and the reason it was made.
   Copilot, Cursor, Gemini CLI, Codex, Kiro, Kimi, Junie, Grok Build, Devin, Factory Droid, Qwen,
   Poolside, goose and Antigravity alongside OpenCode. The highest-leverage follow-up is **not**
   building new ACP integrations — it is discoverability (the registry is published as machine-readable
-  JSON at `cdn.agentclientprotocol.com/registry/v1/latest/registry.json`) and pre-seeding the two
-  adapter cases where "type a command" is wrong.
+  JSON at `cdn.agentclientprotocol.com/registry/v1/latest/registry.json`) and pre-seeding the **three**
+  adapter cases where "type a command" is wrong (Claude Code, Codex and Pi — §2's table names each
+  command). Being in that list is not the same as speaking ACP: the registry mixes first-party entry
+  points and adapters in one array with no field telling them apart (§3's second correction).
 - **Pi is ruled OUT of this seam (2026-12-14), not left open.** Two alternatives were considered and
   declined: accept the 0.0.x third-party adapter `svkozak/pi-acp` — Zed-centric and self-declaredly lossy
   (no `fs/*` or `terminal/*` delegation, MCP servers accepted in params but not wired through,
@@ -186,12 +192,20 @@ the ruling and the reason it was made.
   model, select the harness) shipped; only its mechanism sentence is wrong. ADR 0140's condensation
   convention makes this a fold candidate, not a new ADR.
 - **`src-tauri/src/config/settings_types.rs:57` names harnesses that do not speak ACP natively.** The doc
-  comment reads "(e.g. Antigravity via `agy acp`, Claude Code, Codex, Pi)" — of those four, **two** reach
-  the seam only through third-party adapters: Claude Code via the ACP-org adapter and Pi via
-  `svkozak/pi-acp` (§2). Codex is NOT in that class — the ACP registry lists it natively and its
-  `codex-acp` serves v2 alongside v1 — so the comment is half-right rather than wholly wrong, and the
-  fix worth making is to say *which* of the four need an adapter. Harmless as prose; misleading as an
-  invitation to type `claude acp`.
+  comment reads "(e.g. Antigravity via `agy acp`, Claude Code, Codex, Pi)" — of those four, **three** reach
+  the seam only through an adapter: **Claude Code** via `@agentclientprotocol/claude-agent-acp`, **Codex**
+  via `@agentclientprotocol/codex-acp`, and **Pi** via `svkozak/pi-acp`. Only Antigravity is first-party
+  (`agy acp`). The comment is right that all four are driveable and wrong if read as four ACP speakers, so
+  the fix worth making is to say *which* of the four need an adapter and to name the command for each.
+  Harmless as prose; misleading as an invitation to type `claude acp` or `codex acp`.
+
+  **Being in the ACP registry is not evidence that a harness speaks ACP itself.** The registry is a list of
+  *entry points*, and it puts first-party modes and adapters in one array with no field distinguishing
+  them — `codex-acp`'s own `description` reads "ACP adapter for OpenAI's coding assistant" and its
+  `distribution` is `npx @agentclientprotocol/codex-acp`, yet a reader scanning only the *names* column
+  sees "Codex" next to Cursor and Gemini CLI and infers a native `codex acp` that does not exist. Classify
+  a harness from its registry **description and distribution fields**, never from its presence in the list;
+  the same trap makes `pi-acp`'s entry read as first-party Pi.
 
 ## 4. What is NOT claimed here
 
