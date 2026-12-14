@@ -1361,11 +1361,13 @@ describe("AgentsDialog", () => {
     // recognised keys arrive as. It stays in the block — never dropped — so the
     // row names it too.
     //
-    // BOTH `UnsupportedReason` variants ride here, because the union is a mirror
-    // of the Rust enum and this file is the only place either side's drift is
-    // visible: `bashPatternRules` (patterns over command text) and
-    // `pathPatternRules` (a pattern map on a path-taking tool) are DIFFERENT
-    // sentences on the wire and must not collapse into one generic line.
+    // ALL THREE `UnsupportedReason` variants ride here, because the union is a
+    // mirror of the Rust enum and this file is the only place either side's
+    // drift is visible: `bashPatternRules` (patterns over command text),
+    // `pathPatternRules` (a pattern map on a path-taking tool) and
+    // `nonPathToolPatternRules` (a pattern map on a tool with no path parameter
+    // at all — ADR 0144) are DIFFERENT sentences on the wire and must not
+    // collapse into one generic line.
     openDialog({
       rows: [
         row({
@@ -1380,6 +1382,7 @@ describe("AgentsDialog", () => {
             note("unrecognizedToolKey", "glob"),
             note("unsupportedUnvalidatedMatcher", "bashPatternRules"),
             note("unsupportedUnvalidatedMatcher", "pathPatternRules"),
+            note("unsupportedUnvalidatedMatcher", "nonPathToolPatternRules"),
             note("unknownAction", "maybe"),
           ],
           source: {
@@ -1413,6 +1416,12 @@ describe("AgentsDialog", () => {
     expect(
       within(report).getByText(/path pattern rules are parsed but NOT enforced/),
     ).toBeTruthy();
+    // The third arm rides the ordered `toEqual` below alone. `/pattern rules …/`
+    // is a SUBSTRING of the path arm's sentence, so a `getByText` on it cannot
+    // tell the three apart — and the `toEqual` compares a SIX-entry array of
+    // rendered `<p>` texts, not "one line or two": a wrong arm, a dropped row, or
+    // a duplicated one all show up as a six-entry mismatch, so only the array can
+    // tell.
     expect(within(report).getByText("unknown action: maybe")).toBeTruthy();
     // In FILE ORDER, one line per note — the Rust `Vec` order, nothing grouped
     // or deduped.
@@ -1423,6 +1432,7 @@ describe("AgentsDialog", () => {
       "unrecognised tool key: glob",
       "bash pattern rules are parsed but NOT enforced",
       "path pattern rules are parsed but NOT enforced",
+      "pattern rules are parsed but NOT enforced — this tool takes no path",
       "unknown action: maybe",
     ]);
   });

@@ -233,6 +233,32 @@ from the deleted follow-up note: the modal's per-tool copy — `describeNote` in
   is a TS test that reads the Rust enum's variant names out of the source file, the shape the
   census-style tests in this repo already use.
 
+  **FOLLOW-UP NOTE, DATED 2026-12-14 (card #75, [ADR 0144](../decisions/0144-a-pattern-map-on-a-tool-with-no-path-parameter-announces-its-own-reason-not-the-path-class.md)).** Three
+  sentences ABOVE this one are stale about exactly what that ADR shipped. The old test
+  `pattern_matching_applies_to_path_taking_tools_only` and the "#124 shipped" record above it are
+  left **intact** — renaming a record of what shipped misreports history, the reason ADR 0144
+  gives — but the live claims are corrected here rather than left to mislead:
+
+  - The arm is no longer "`PathPatternRules` for the **ten** path-taking keys". It is
+    **seven** path-taking keys (`edit` / `read` / `write` / `find` / `grep` / `ls` — six
+    worktree paths — plus `read_skill`, whose advertised spec declares an optional `path`)
+    **plus three** keys with no path parameter at all (`ask` / `web_search` / `fetch_content`),
+    which announce the new `NonPathToolPatternRules`. `ToolKey::Unrecognized(_) => None` is
+    unchanged. So ten is still the arm's total membership, but it is now 7 + 3 across two
+    reasons, and only seven of the ten take a path.
+  - Of the two pins the no-parity-test bullet names, the FIRST was RENAMED, not merely updated:
+    it is now `pattern_matching_announces_the_right_reason_per_key_class`
+    (`definition_permission.rs`, measured present in the pinned `fulcrum-harness` 0.12.12), and
+    "enumerate **both** arms" no longer describes it, because it now discriminates all THREE
+    reasons per key. The SECOND still exists under its old name
+    (`a_path_tool_pattern_map_announces_itself_unsupported`,
+    `harness/loop/tests/policy_gate.rs` in the pinned crate), but "enumerate both arms" was
+    already too generous for it — measured, it asserts one positive (`notes.contains(…
+    PathPatternRules)`) and one negative (no `BashPatternRules` among the notes), so it never
+    enumerated a third arm either. That bullet's CONCLUSION is unchanged and this note does not
+    touch it: a renamed or newly added Rust variant still passes the TS union unnoticed, which is
+    why it stays open work.
+
 - **Enforcing path patterns through the shared canonicaliser remains deliberately undone. —
   recorded, not open work** for this run: the owner chose announce-not-enforce, and the
   announcement task was told not to half-build the enforcement (no path resolution in the parse
@@ -259,6 +285,17 @@ from the deleted follow-up note: the modal's per-tool copy — `describeNote` in
     it or breaks it.
 
 ## Where to look first
+
+**Three prose anchors still describe the pre-#75 two-arm `match` — the "ten" figure this note's
+own bullets above quote, and two in a merged ADR — and they are left untouched on purpose, as
+append-only records of what was true when written rather than as live claims:**
+`docs/decisions/0084-*.md:71` ("an exhaustive `match` over `ToolKey::Bash` plus the ten
+path-taking keys"), `docs/decisions/0084-*.md:85` (the same figure inside the *Partial:* note that
+scopes #124), and the older half of `docs/features/permissions-model.md`'s own `verified-by` stamp
+(`:5` — "emits TWO reasons … for the ten recognised path-taking keys"). A merged ADR's body is
+never edited in this repo, and a stamp's older clauses are the dated record of what was read then;
+the card #75 clauses appended AFTER those two in the same `verified-by` block carry the current
+seven-plus-three split. Read the newest clause of a stamp before believing an older one.
 
 `docs/features/permissions-model.md` carries the shipped announcement behaviour and the
 unenforced-class wording; ADR 0084 carries the row-4 ruling and the refusal of a second

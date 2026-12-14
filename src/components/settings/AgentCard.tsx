@@ -35,7 +35,9 @@ function describeNote(note: AgentFrontmatterNote): string {
       ? "Bash pattern rules are parsed but not enforced"
       : note.unsupportedUnvalidatedMatcher === "pathPatternRules"
         ? "Path pattern rules are parsed but not enforced"
-        : `Unsupported matcher: ${note.unsupportedUnvalidatedMatcher}`;
+        : note.unsupportedUnvalidatedMatcher === "nonPathToolPatternRules"
+          ? "Pattern rules are parsed but not enforced — this tool takes no path"
+          : `Unsupported matcher: ${note.unsupportedUnvalidatedMatcher}`;
   }
   return `Unknown permission action: ${note.unknownAction}`;
 }
