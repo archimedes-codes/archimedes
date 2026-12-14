@@ -37,9 +37,9 @@ Both rulings are recorded durably, with the measured tree-side evidence, in
 ## Executive Summary
 
 **The card's premise is false.** Issue #157 read as a build question — "explore swappable agent
-harnesses" — but `aeb2ad04` (PR #286) already made adding a harness a **configuration act**. There is
-no `match` on harness id anywhere in the Rust session path, no hard-coded command, and no per-harness
-capability assumption; an `external_harnesses` row gets discovery → picker → session → prompt → tools →
+harnesses" — but `aeb2ad04` (PR #286) already made adding a harness a **configuration act**. There is no
+`match` on harness id in the Rust session path — no hard-coded command, and no per-harness capability
+assumption; an `external_harnesses` row gets discovery → picker → session → prompt → tools →
 permissions → resume → cross-harness switching with zero Rust changes. So "the other three harnesses"
 is not a build question and needed no research to answer.
 
