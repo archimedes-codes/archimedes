@@ -5,7 +5,7 @@
 // T5/S2 moved `boundary`, `childproc`, `definition_permission`, `policy` and
 // `tools` into `crates/fulcrum-core`; T5/S3 moved `interactive`, `codemode` and
 // `mcp`. Their `pub mod` declarations are GONE and the modules now arrive
-// through the module-level `pub use fulcrum_harness::{…}` below. `web` is the one
+// through the module-level `pub use archimedes_codes_harness::{…}` below. `web` is the one
 // EXCEPTION and keeps its declaration: `web/render.rs` stayed desktop (the Tauri
 // webview), so `agent/web.rs` is a real desktop module that declares `render` and
 // re-exports the moved ones its paths still address. (`provider_auth` is the SAME
@@ -95,26 +95,26 @@ pub mod worker;
 // LaunchConfig, SubagentOutcome, SubagentCancel, SubagentSessionManager}` and
 // `SubagentCancel`'s dispatch variant was renamed with its held type
 // (`Worker` → `Dispatcher`, the E2 re-plumb).
-pub use fulcrum_harness::{
+pub use archimedes_codes_harness::{
     agents, boundary, childproc, debuglog, definition_permission, diagnostics, events, hostenv,
     ids, interactive, mcp, normalize, permission, persist, policy, skills, subagent, todo, tools,
     types,
 };
 
 pub use crate::types::SessionInfo;
+pub use archimedes_codes_harness::events::{EventSink, RpcEvent};
+pub use archimedes_codes_harness::fs_backend::{FsBackend, FsError};
+pub use archimedes_codes_harness::normalize::normalize_capabilities;
+pub use archimedes_codes_harness::persist::TranscriptPersister;
+pub use archimedes_codes_harness::subagent::{
+    AgentNameResolution, LaunchConfig, SubagentCancel, SubagentFailureReason, SubagentMetrics,
+    SubagentOutcome, SubagentSessionManager,
+};
+pub use archimedes_codes_harness::todo::TodoStore;
 pub use definition_permission::{Action, FrontmatterNote, PermissionBlock, Rules, ToolKey};
 pub use errors::{
     AgentsError, FilesError, McpError, SessionError, SettingsError, SpacesError, TasksError,
 };
-pub use fulcrum_harness::events::{EventSink, RpcEvent};
-pub use fulcrum_harness::fs_backend::{FsBackend, FsError};
-pub use fulcrum_harness::normalize::normalize_capabilities;
-pub use fulcrum_harness::persist::TranscriptPersister;
-pub use fulcrum_harness::subagent::{
-    AgentNameResolution, LaunchConfig, SubagentCancel, SubagentFailureReason, SubagentMetrics,
-    SubagentOutcome, SubagentSessionManager,
-};
-pub use fulcrum_harness::todo::TodoStore;
 pub use interactive::PendingInteractive;
 pub use permission::{permission_key, PendingPermissions, PermissionOutcome};
 pub use session::{

@@ -1,10 +1,10 @@
 //! The host-tool executors, run Supervisor-side (ADR 0102 D1).
 //!
-//! These were `fulcrum-harness` 0.7.0's `tools/exec/task_tools.rs` `exec_*` arms.
+//! These were `archimedes-codes-harness` 0.7.0's `tools/exec/task_tools.rs` `exec_*` arms.
 //! They move here because their substance is the desktop's SQLite: the Worker has no
 //! `Db` and cannot have one (ADR 0025 makes this process the sole SQLite writer), so
 //! the answer is computed HERE and shipped back over
-//! [`Inbound::HostToolResponse`](fulcrum_harness::worker::protocol::Inbound::HostToolResponse).
+//! [`Inbound::HostToolResponse`](archimedes_codes_harness::worker::protocol::Inbound::HostToolResponse).
 //!
 //! # The layout of this module
 //!

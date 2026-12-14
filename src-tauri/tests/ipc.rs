@@ -1961,7 +1961,7 @@ fn the_exit_run_event_flushes_the_buffered_rows() {
         .expect("the batching decorator is managed state")
         .inner()
         .clone();
-    use fulcrum_harness::seams::FulcrumPersistence;
+    use archimedes_codes_harness::seams::FulcrumPersistence;
 
     d.record_session(&SessionInfo {
         session_id: "exit-flush-session".to_string(),
@@ -2089,7 +2089,7 @@ fn the_relaunch_teardown_flushes_the_buffered_rows() {
         .expect("the batching decorator is managed state")
         .inner()
         .clone();
-    use fulcrum_harness::seams::FulcrumPersistence;
+    use archimedes_codes_harness::seams::FulcrumPersistence;
 
     d.record_session(&SessionInfo {
         session_id: "relaunch-flush-session".to_string(),
@@ -2190,7 +2190,7 @@ fn a_buffered_row_with_no_flush_point_lands_within_the_interval() {
         .build()
         .expect("a runtime");
     rt.block_on(async {
-        use fulcrum_harness::seams::FulcrumPersistence;
+        use archimedes_codes_harness::seams::FulcrumPersistence;
         let batched = Arc::new(archimedes_lib::storage::BatchingPersistence::new(
             db.clone(),
         ));

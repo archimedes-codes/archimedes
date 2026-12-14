@@ -1,11 +1,46 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri"]
+members = [
+    "src-tauri",
+    "crates/archimedes-codes-harness",
+    "crates/archimedes-codes-harness-core",
+    "crates/archimedes-codes-harness-web",
+    "crates/archimedes-codes-harness-codemode",
+    "crates/archimedes-codes-harness-coding",
+    "crates/archimedes-codes-harness-mcp",
+    "crates/archimedes-codes-harness-worker",
+]
+
+# `default-members` lists every member explicitly, INCLUDING `src-tauri`.
+#
+# This is load-bearing, not decoration. The workspace root is NOT a package here,
+# so cargo's implicit-default rule would otherwise resolve the default set to
+# "all members" only by accident of that rule; naming them keeps a bare
+# `cargo test` / `cargo clippy --all-targets` / `cargo tree -e features` reaching
+# every crate. The engine's own AGENTS.md records the failure this prevents: a
+# member absent from `default-members` is never built by a bare command, so every
+# CI step stays green over a crate that does not compile.
+default-members = [
+    "src-tauri",
+    "crates/archimedes-codes-harness",
+    "crates/archimedes-codes-harness-core",
+    "crates/archimedes-codes-harness-web",
+    "crates/archimedes-codes-harness-codemode",
+    "crates/archimedes-codes-harness-coding",
+    "crates/archimedes-codes-harness-mcp",
+    "crates/archimedes-codes-harness-worker",
+]
 
 # The release profile used to live in `src-tauri/Cargo.toml`; in a workspace the
 # ROOT manifest is authoritative, so these five lines move here verbatim (same
 # values, same comment intent). `panic = "unwind"` is the ADR 0025 consequence
 # and must not change.
+#
+# It is now load-bearing for MORE than the app: the engine's Worker crate lives
+# in this workspace too, and cargo reads profiles from the workspace root ONLY,
+# so a standalone build of the engine silently gets cargo's defaults without it.
+# `panic = "abort"` would take the whole supervisor down with the first worker
+# that panicked.
 [profile.release]
 codegen-units = 1
 lto = true

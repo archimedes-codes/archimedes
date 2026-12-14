@@ -1,6 +1,6 @@
 //! The EIGHTEEN host `ToolSpec`s, as the DESKTOP advertises them.
 //!
-//! Seven of them were `fulcrum-harness` 0.7.0's `harness/tool_specs.rs` entries 20–26.
+//! Seven of them were `archimedes-codes-harness` 0.7.0's `harness/tool_specs.rs` entries 20–26.
 //! F3 deleted them from the crate (`tool_specs()` 26 → 19) and ADR 0102 §2.3 moves the
 //! advertisement to a HOST tool: a spec crosses the boundary as DATA on
 //! `StartEnv::host_tools` and the ENGINE composes `builtins() ++ host_entries`. So

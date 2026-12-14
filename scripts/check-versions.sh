@@ -126,6 +126,114 @@ if ! pkg_version="$(read_version "$pkg_file")"; then exit 1; fi
 if ! cargo_version="$(read_version "$cargo_file")"; then exit 1; fi
 if ! conf_version="$(read_version "$conf_file")"; then exit 1; fi
 
+# ── The engine crates must agree on ONE version ──────────────────────────────
+#
+# The engine moved INTO this repo as workspace members under `crates/`, and
+# nothing in the build ties their versions together: a path dependency inside one
+# workspace resolves by PATH, never by version, so two members that disagree
+# still compile, still pass every test, and still ship. The drift is invisible
+# until something reads one of the numbers out loud. This is that something.
+#
+# It enumerates members from the ROOT manifest rather than hardcoding the seven
+# known paths — a check that names them reads eight manifests and passes green
+# over a ninth nobody added, which is the vacuous-pass shape this repo refuses
+# elsewhere. Fewer than two version-bearing members is a refusal, not a pass.
+#
+# The app's OWN version (package.json / src-tauri / tauri.conf.json) is a
+# SEPARATE line and is deliberately NOT compared to the engine's: the app is at
+# 0.21.0 and the engine family carries its own numbering from when it was a
+# published crate. Comparing them would force two unrelated version histories to
+# move together.
+check_engine_versions_agree() {
+  local root_manifest="$repo_root/Cargo.toml"
+  if [[ ! -f "$root_manifest" ]]; then
+    echo "error: root manifest is missing: Cargo.toml" >&2
+    return 1
+  fi
+
+  # Member DIRECTORY entries, read out of the root `[workspace] members` list.
+  # Multi-line arrays are supported: the list is written across lines here.
+  # The final `grep` keeps only path-shaped entries — it drops the `members=`
+  # key line the awk block emits and any blank/stray token, so a manifest that
+  # fools the section scanner fails LOUD below ("no [workspace] members") rather
+  # than feeding a bogus member name into the loop.
+  local members
+  members="$(awk '
+    /^[[:space:]]*\[workspace\][[:space:]]*$/ { in_ws = 1; next }
+    /^[[:space:]]*\[/ { if (in_ws) in_ws = 0; next }
+    in_ws && /^[[:space:]]*members[[:space:]]*=/ { in_members = 1 }
+    in_members { print }
+    in_members && /\]/ { in_members = 0 }
+  ' "$root_manifest" | tr -d '[]' | tr ',' '\n' | tr -d ' "' | grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*$' || true)"
+
+  if [[ -z "$members" ]]; then
+    echo "error: the root manifest declares no [workspace] members — refusing to pass on an empty set" >&2
+    return 1
+  fi
+
+  local seen=0
+  local first_member="" first_version=""
+  local drift=""
+
+  while IFS= read -r member; do
+    [[ -z "$member" ]] && continue
+    # ONLY the engine family. The app (`src-tauri`) carries its own version line
+    # (0.21.0) that has nothing to do with the engine's, and comparing them would
+    # force two unrelated histories to move together — which is exactly what the
+    # comment above this function says it must not do.
+    if [[ "$member" != crates/* ]]; then
+      continue
+    fi
+    local manifest="$repo_root/$member/Cargo.toml"
+    if [[ ! -f "$manifest" ]]; then
+      echo "error: member '$member' has no Cargo.toml" >&2
+      return 1
+    fi
+    local v
+    v="$(sed -n 's/^version = "\([^\]*\)".*/\1/p' "$manifest" | head -n1 || true)"
+    if [[ -z "$v" ]]; then
+      # A `publish = false` crate legitimately carries no version; skip it, but
+      # only when the manifest actually says so.
+      if grep -q '^publish[[:space:]]*=[[:space:]]*false' "$manifest"; then
+        continue
+      fi
+      echo "error: member '$member' declares no version" >&2
+      return 1
+    fi
+    seen=$((seen + 1))
+    if [[ -z "$first_version" ]]; then
+      first_member="$member"
+      first_version="$v"
+    elif [[ "$v" != "$first_version" ]]; then
+      drift+="  $member: $v (first seen in $first_member: $first_version)\n"
+    fi
+  done <<< "$members"
+
+  if (( seen < 2 )); then
+    echo "error: only $seen version-bearing engine member(s) under crates/ found — refusing to pass on a set this small" >&2
+    return 1
+  fi
+
+  if [[ -n "$drift" ]]; then
+    {
+      echo "error: workspace members disagree on a version"
+      printf '%b' "$drift"
+      echo "  a path dependency resolves by PATH, so nothing in the build catches this:"
+      echo "  the crates still compile and still ship with two different numbers"
+    } >&2
+    return 1
+  fi
+
+  engine_version="$first_version"
+  engine_member_count="$seen"
+  return 0
+}
+
+engine_version=""
+engine_member_count=0
+if ! check_engine_versions_agree; then exit 1; fi
+
+
 if [[ "$pkg_version" == "$cargo_version" && "$cargo_version" == "$conf_version" ]]; then
   agreed_version="$pkg_version"
 

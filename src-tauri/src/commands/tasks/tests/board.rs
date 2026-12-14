@@ -505,7 +505,7 @@ fn a_wrongly_typed_edit_task_field_is_refused_naming_the_key() {
 /// `title` is `NOT NULL`, so a `null` title is REFUSED rather than passed down.
 ///
 /// THE SPLIT, and it is not an inconsistency. The `Clear` refusal does stay HERE:
-/// the seam maps `None → Keep` and `fulcrum-harness`'s `Option<&str>` is a registry
+/// the seam maps `None → Keep` and `archimedes-codes-harness`'s `Option<&str>` is a registry
 /// pin, so no wire value a model can send expresses a clear on title — this state is
 /// reachable only from an IPC body, which makes it genuinely a rule about the wire. The
 /// CLEAN and the EMPTY-REFUSAL have MOVED to `Db::edit_task`, because `tasks` has two

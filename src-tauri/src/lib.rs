@@ -51,7 +51,7 @@ use crate::commands::key_focus::{
     focus_probe_trace, grab_webview_key_focus, key_focus_grab_needed, KeyFocusTrigger,
 };
 use crate::storage::Db;
-use fulcrum_harness::seams::FulcrumPersistence;
+use archimedes_codes_harness::seams::FulcrumPersistence;
 
 /// The provider-credential refresher's start seam: a factory turns the deps
 /// into a live [`SupervisorRefresher`], or into `None` (no loop). A FUNCTION
@@ -401,7 +401,7 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
 }
 
 /// The Worker mode (ADR 0025): the thin desktop shim over the crate's Worker
-/// entry (`fulcrum_harness::worker::run_worker`, which builds the tokio runtime and
+/// entry (`archimedes_codes_harness::worker::run_worker`, which builds the tokio runtime and
 /// runs the stdio JSONL `run_worker_inner`). Checked BEFORE Tauri init in `main`
 /// — the Tauri runtime never starts in a Worker.
 ///
@@ -426,7 +426,7 @@ fn init_dir_deps_with_mail<R: tauri::Runtime>(
 /// The signature stays parameterless — `archimedes_lib::run_worker()` is
 /// `main.rs`'s contract for the `--worker` flag, and `main.rs` is untouched.
 pub fn run_worker() {
-    fulcrum_harness::worker::run_worker(
+    archimedes_codes_harness::worker::run_worker(
         crate::open::desktop_open_requester(),
         Some(std::sync::Arc::new(|dir: std::path::PathBuf| {
             crate::agent::crashlog::install_panic_hook("worker", dir)
@@ -1197,7 +1197,7 @@ mod tests {
 
     /// A live path is handed through untouched. This is every healthy start —
     /// installed builds, and the AppImage case whose `/tmp/.mount_*` path the env
-    /// scrub in `fulcrum_harness::hostenv` depends on.
+    /// scrub in `archimedes_codes_harness::hostenv` depends on.
     #[test]
     fn a_live_exe_path_is_returned_unchanged() {
         let this = std::env::current_exe().expect("a test binary has a path");

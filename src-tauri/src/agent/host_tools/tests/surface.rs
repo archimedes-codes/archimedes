@@ -173,7 +173,7 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
          0.7.0 PLUS the eleven verbs this repo wrote (`mark_done`, `specstream_search`, \
          the six draft-only Mail host tools, the two Tier-2 Space context/link \
          verbs, and `tag_task`). \
-         Those 26 were MEASURED off `fulcrum-harness` 0.7.0's `tool_specs()` (26 \
+         Those 26 were MEASURED off `archimedes-codes-harness` 0.7.0's `tool_specs()` (26 \
          names), not copied from the parent doc — which enumerates a \
          `dispatch_subagent` that is not a production spec there and omits `ls`, which \
          is. `sorted` is deduped, so a name in BOTH halves collapses and shows up as a \
