@@ -420,7 +420,10 @@ cheapest way to settle it.
    cannot be withheld by a definition's `tools:` frontmatter** — only by the parent's `enabled_tools`.
    Card #46. Equally true of board verbs; it is a property of the class, not the subject.
 7. **Host tools land in `ToolKey::Unrecognized`**, so a `permission:` block naming a session verb is
-   "a disclosure, not a control" (`permissions-model.md:115`, `:170`; ADR 0084 `:70`). Card #45.
+   "a disclosure, not a control" (`ADR 0084:70`; `permissions-model.md`, de-coordinated — see ADR
+   0136). Card #45. Scoped by ADR 0136: true of `ToolKey::Unrecognized` (`task` / `glob` / `lsp`)
+   ONLY; the four recognised-unpoliced keys (`ask` / `read_skill` / `web_search` / `fetch_content`)
+   are a capability control, not a disclosure.
 8. **No `CONTEXT.md` glossary entry** for the ready marker, so ADR 0086's naming rule has no term to
    govern either the retirement or the replacement.
 
