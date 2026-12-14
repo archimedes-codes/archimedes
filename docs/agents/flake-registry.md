@@ -363,9 +363,10 @@ Two rules apply to every entry here:
   **351,966** — each carrying the registered string exactly once. **The advice that survives, and
   should be followed: archive any observation into the repo the day it is seen.** What dies is only
   the inference from a `0`: a `0` from the default attempt means "the latest attempt was green".
-  **⚠ And the string is NOT rare enough to treat one green run as a fix. Eight runs in the last 30
-  days carry it, three of them `push` runs on `main`.** Measured 2026-12-14 by scanning this repo's
-  `CI` workflow over a 30-day `created=` window (`gh api
+  **⚠ And the string is NOT rare enough to treat one green run as a fix. **Eight runs since
+  2026-12-06 (26 in the full 30-day window) carry it, three of them `push` runs on `main`.**
+  Measured 2026-12-14 by scanning this repo's `CI` workflow over a 30-day `created=` window
+  (`gh api
   "repos/archimedes-codes/archimedes/actions/runs?created=>=<30-days-ago>&per_page=100" --paginate`
   → **604** runs, **580** of them `CI` push/pull_request), then a per-attempt
   `gh run view <id> --attempt 1 --log-failed | grep -c "the subagent settled with no output"` on
@@ -408,7 +409,8 @@ Two rules apply to every entry here:
   (`diagnostics::init` + `StartEnv::with_diagnostics_dir`, `diagnostics.log` written on all ten runs)
   and the witness was silent, but a 256-slot broadcast does not lag on a two-chunk mock stream, so
   row 3's absence is expected rather than informative. **(3) A NEW candidate, previously
-  unrecorded on this card: the child stamps the SAME `frameSeq` twice.** Every one of 24 runs carries
+  unrecorded on this card: the child stamps the SAME `frameSeq` twice.** All 10 recorded runs
+  (§8's table in the research doc) and both inversion samples (14 and 20 runs) carry
   a collision at `frameSeq = 21` — once for `event`/`agent_settled`, once for
   `sink-frame`/`tool_call_update`, delivered adjacently — plus number GAPS on every run (parent
   `[9, 11]`, child `[9|10, 13|14, 23, 28|29|30]`). Both are intrinsic to the **pristine** crate and

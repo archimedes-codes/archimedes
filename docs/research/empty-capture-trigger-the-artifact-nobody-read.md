@@ -241,8 +241,11 @@ it is the one the entry itself already singles out as the run that then passed o
      `let env = env.with_diagnostics_dir(parent_env.diagnostics_dir.clone());`. So one builder call on
      the parent's env arms both sides and the remaining work is test-side only, which changes the size
      of it. (Scope note, so nobody over-reads it: the setter is present in the 0.10.0-and-later
-     0.x line; the 0.3.x crate this card's failing run executed predates it — first present in
-     `0.4.1`, absent from the whole 0.3.x line.)
+     0.x line; the 0.3.x crate this card's failing run executed predates it — **first present in
+     `0.4.2`**, absent from `0.4.1` and from the whole 0.3.x line. Measured across every cached
+     `.crate`: absent at 0.3.0–0.3.3 and at 0.4.1, present from 0.4.2 (`src/worker_types.rs:520`),
+     present at 0.10.0 (`:595`). The 0.10.0-and-later range is simply the range this branch's
+     `StartEnv` uses.)
    - assert a **causal ordering**, not a monotonicity, at the parent's read task. `frameSeq` is
      already on the wire (`stamp_outbound`). There is **no ENGINE reader, and no reader that checks
      ordering against causality** — the one desktop reader,
@@ -377,7 +380,8 @@ noise:
 **What the instrument DID find, and it is a new candidate.** The per-worker lens reports, on every
 run, the frames whose stamped `frameSeq` disagrees with their delivery order:
 
-- **A `frameSeq` COLLISION, in every one of 24 runs: the child stamps `21` twice** — once for the
+- **A `frameSeq` COLLISION, in all 10 recorded runs (§8's table above) and in both inversion samples
+  (14 and 20 runs): the child stamps `21` twice** — once for the
   `event`/`agent_settled` and once for a `sink-frame`/`tool_call_update`, delivered adjacently at log
   positions 44 and 45. Two frames sharing one number means the shared counter handed out the same
   value twice, which is only possible if the stamp is not atomic with the write. It is intrinsic to

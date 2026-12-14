@@ -239,6 +239,17 @@ crashlog-test-	src-tauri/src/agent/crashlog.rs
 # "NEW, which is exactly what this guard is for" — and a correctly-guarded dir
 # would read as a leak.
 chat-session-	src-tauri/src/agent/session/chat_workspace.rs
+# Card #116's causal-ordering instrument (the empty-capture trigger) mints its
+# scratch dirs through `temp_dir()` → `ScratchDir::in_env_temp("capture-ordering-", "scratch")`,
+# ONE row for all of them (every dir the test mints — the debuglog dir, the
+# diagnostics arming dir, the `HOME` fixture and the cwd — shares the prefix).
+# The row ships with the test rather than after its first leak, for the same
+# reason the `chat-session-` row did: the census is a whole-temp-dir DELTA and a
+# NEW prefix is exactly what it catches, so a correctly-guarded
+# `capture-ordering-*` dir would otherwise report UNATTRIBUTED — which this header
+# defines as "NEW, which is exactly what this guard is for" — and a guarded dir
+# would read as a leak.
+capture-ordering-	src-tauri/tests/subagent_capture_ordering.rs
 # (T8b/S8b.4-part-3) `debuglog-test-` row removed — `debuglog.rs` moved to
 # `archimedes-codes/fulcrum` and the desktop mints no `debuglog-test-*` dir.
 # T5/S5a: TWO rows repointed because the MINTER moved, not the prefix.

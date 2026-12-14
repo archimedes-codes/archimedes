@@ -860,8 +860,13 @@ fn census(log: &InboundLog) -> String {
             .entry(key)
             .or_default() += 1;
     }
-    let chunks = log.lines.iter().filter(|l| l.is_answer_chunk()).count();
-    let settles = log.lines.iter().filter(|l| l.is_settle()).count();
+    let chunk_count = log.lines.iter().filter(|l| l.is_answer_chunk()).count();
+    let settle_count = log.lines.iter().filter(|l| l.is_settle()).count();
+    // HOW MUCH the ordering assertion actually compared, printed on EVERY run and
+    // not only inside a failure. `comparisons = 0` is a vacuous run wearing green
+    // clothing; the two `unordered` counts say whether it went quiet because every
+    // line lost its `frameSeq` or because no settle follows any chunk.
+    let scan = scan_causal_ordering(log);
     // The ordered pairs themselves — `frameSeq` + log position + session for
     // every chunk and every settle. This is the evidence that the instrument saw
     // the CHILD's pair and not the parent's, and it is what makes a failure
@@ -883,16 +888,95 @@ fn census(log: &InboundLog) -> String {
             .join(", ")
     };
     format!(
-        "inbound census: {} parsed `← ` line(s); skipped {} unparseable ({} cut mid-JSON at \
-         MAX_LINE_BYTES=2048); answer chunks (sink-frame/agent_message_chunk) = {chunks}; \
-         settles (event/agent_settled) = {settles}; kinds = {kinds:?}; by session = \
-         {by_session:?}; chunks [{}]; settles [{}]",
-        log.lines.len(),
-        log.skipped,
-        log.truncated,
-        detail(Logged::is_answer_chunk),
-        detail(Logged::is_settle),
+        "inbound census: {parsed} parsed `← ` line(s); skipped {skipped} unparseable \
+         ({truncated} cut mid-JSON at MAX_LINE_BYTES=2048); answer chunks \
+         (sink-frame/agent_message_chunk) = {chunks}; settles (event/agent_settled) = \
+         {settles}; ordered pairs COMPARED = {cmp} (unordered: {unordered_chunks} chunk(s), \
+         {unordered_settles} settle(s) with no `frameSeq`); kinds = {kinds:?}; by session = \
+         {by_session:?}; chunks [{chunks_list}]; settles [{settles_list}]",
+        parsed = log.lines.len(),
+        skipped = log.skipped,
+        truncated = log.truncated,
+        chunks = chunk_count,
+        settles = settle_count,
+        cmp = scan.comparisons,
+        unordered_chunks = scan.unordered_chunks,
+        unordered_settles = scan.unordered_settles,
+        chunks_list = detail(Logged::is_answer_chunk),
+        settles_list = detail(Logged::is_settle),
     )
+}
+
+/// The result of [`scan_causal_ordering`]: the violations it found PLUS the three
+/// counts that decide whether the scan SPEAKED AT ALL.
+///
+/// A zero here is not a clean run, it is a SILENT one, and every count exists to
+/// make that visible. `assert_causal_ordering` turns each zero into a named
+/// vacuity failure, and [`census`] prints all three on every run.
+struct OrderScan {
+    /// Ordered pairs whose `frameSeq` comparison actually ran — the headline
+    /// count. ZERO means the assertion compared nothing and is therefore vacuous,
+    /// no matter how many chunks and settles were present.
+    comparisons: usize,
+    /// Answer-chunk lines carrying no `frameSeq`, so the scan `continue`d past
+    /// them without counting a comparison. A chunk with no cursor cannot be
+    /// ordered — it is not evidence — but a NON-ZERO count means the run's
+    /// evidence base is thinner than its chunk count claims.
+    unordered_chunks: usize,
+    /// Settles sitting after at least one chunk that carry no `frameSeq`, so the
+    /// scan `continue`d past them too. Same reading as [`Self::unordered_chunks`].
+    unordered_settles: usize,
+    violations: Vec<String>,
+}
+
+/// Scan the log for the causal-ordering invariant and REPORT WHAT IT COULD
+/// ORDER.
+///
+/// Separated from [`assert_causal_ordering`] so the census can print the counts
+/// on a GREEN run too, not only inside a failure message — a vacuity guard that
+/// only ever speaks on failure leaves a passing run looking identical to a
+/// run that compared nothing.
+///
+/// The predicate's comparison logic is unchanged: for every answer chunk, every
+/// settle LATER IN THE LOG whose `frameSeq` is comparable must not be numbered
+/// BELOW the chunk's.
+fn scan_causal_ordering(log: &InboundLog) -> OrderScan {
+    let chunks: Vec<&Logged> = log.lines.iter().filter(|l| l.is_answer_chunk()).collect();
+    let settles: Vec<&Logged> = log.lines.iter().filter(|l| l.is_settle()).collect();
+    let mut violations: Vec<String> = Vec::new();
+    let mut comparisons = 0usize;
+    let mut unordered_chunks = 0usize;
+    let mut unordered_settles = 0usize;
+    for chunk in &chunks {
+        let Some(cseq) = chunk.seq else {
+            // A chunk with no cursor cannot be ordered — it is not evidence —
+            // but it IS counted, so a run that ordered nothing says why.
+            unordered_chunks += 1;
+            continue;
+        };
+        for settle in settles.iter().filter(|s| s.position > chunk.position) {
+            let Some(sseq) = settle.seq else {
+                unordered_settles += 1;
+                continue;
+            };
+            comparisons += 1;
+            if sseq < cseq {
+                violations.push(format!(
+                    "answer chunk frameSeq={cseq} at log position {} ({}) was logged BEFORE \
+                     agent_settled frameSeq={sseq} at log position {} ({}), so the settle was \
+                     NUMBERED AFTER the chunk but WRITTEN BEFORE it — the child's two stdout \
+                     writers reordered (candidate B)",
+                    chunk.position, chunk.raw, settle.position, settle.raw
+                ));
+            }
+        }
+    }
+    OrderScan {
+        comparisons,
+        unordered_chunks,
+        unordered_settles,
+        violations,
+    }
 }
 
 /// A readable one-line description of a routed frame, for a failure message that
@@ -950,6 +1034,15 @@ fn is_causally_preceding(e: &WorkerInboundEvent) -> bool {
 /// line appears LATER IN THE LOG, that settle's `frameSeq` must be GREATER than
 /// the chunk's. A violation means the settle was numbered after the chunk but
 /// written before it — candidate (B), named by frame number on the wire.
+///
+/// ⚠ FOUR guards, not one, and three of them are about VACUITY rather than about
+/// the wire. The invariant above can be satisfied by comparing NOTHING: zero
+/// chunks, zero settles, and — the one that needs its own guard — zero COMPARISONS
+/// (every settle preceding every chunk, or every line carrying no `frameSeq`). The
+/// scan counts what it compared ([`scan_causal_ordering`]) and this function turns
+/// each zero into a failure that says "report this as vacuous, NOT green". Without
+/// the third guard a future engine change moving `frameSeq` off the chunk frame
+/// would leave this assertion permanently green while asserting nothing.
 fn assert_causal_ordering(log: &InboundLog) {
     let chunks: Vec<&Logged> = log.lines.iter().filter(|l| l.is_answer_chunk()).collect();
     let settles: Vec<&Logged> = log.lines.iter().filter(|l| l.is_settle()).collect();
@@ -968,31 +1061,26 @@ fn assert_causal_ordering(log: &InboundLog) {
          settle to order the chunks against. Report this as vacuous, NOT green.\n{}",
         census(log)
     );
-    let mut violations: Vec<String> = Vec::new();
-    for chunk in &chunks {
-        let Some(cseq) = chunk.seq else {
-            continue; // a chunk with no cursor cannot be ordered — it is not evidence.
-        };
-        for settle in settles.iter().filter(|s| s.position > chunk.position) {
-            let Some(sseq) = settle.seq else {
-                continue;
-            };
-            if sseq < cseq {
-                violations.push(format!(
-                    "answer chunk frameSeq={cseq} at log position {} ({}) was logged BEFORE \
-                     agent_settled frameSeq={sseq} at log position {} ({}), so the settle was \
-                     NUMBERED AFTER the chunk but WRITTEN BEFORE it — the child's two stdout \
-                     writers reordered (candidate B)",
-                    chunk.position, chunk.raw, settle.position, settle.raw
-                ));
-            }
-        }
-    }
+    let scan = scan_causal_ordering(log);
+    // The THIRD vacuity guard, and the one that survives the other two: the
+    // invariant held because nothing was compared. `unordered_chunks` /
+    // `unordered_settles` are named because the overwhelmingly likely cause is a
+    // `frameSeq` that no longer rides the frames this predicate reads — the file's
+    // own named trap — not a wire that happens to be well ordered.
     assert!(
-        violations.is_empty(),
+        scan.comparisons > 0,
+        "VACUOUS RUN — ZERO ordered pairs were compared ({} chunk(s) and \
+         {} settle(s) carried no `frameSeq`, or no settle follows any chunk), so the ordering \
+         assertion compared nothing and proves nothing. Report this as vacuous, NOT green.\n{}",
+        scan.unordered_chunks,
+        scan.unordered_settles,
+        census(log)
+    );
+    assert!(
+        scan.violations.is_empty(),
         "the causal-ordering invariant is violated: {} occurrence(s)\n{}\ncensus: {}",
-        violations.len(),
-        violations.join("\n"),
+        scan.violations.len(),
+        scan.violations.join("\n"),
         census(log)
     );
 }
@@ -1036,7 +1124,9 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // by construction. This dir is under `std::env::temp_dir()` and nothing is
     // armed inside the redirect root. (`supervisor.log` is the file
     // `check-test-data-dir.sh` deliberately does NOT match — it matches
-    // `crash-*.log` and `diagnostics.log`, and this test arms neither.)
+    // `crash-*.log` and `diagnostics.log`, and this test arms `diagnostics.log` in
+    // a scratch dir under `std::env::temp_dir()`, outside the redirect root (see
+    // below).)
     let logs = temp_dir();
     debuglog::init(true, Some(logs.path().to_path_buf()));
 
@@ -1077,10 +1167,9 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // dir is removed only after the drop body returns. A tuple or two locals
     // would drop the dir before the global is cleared, and the next `record`
     // anywhere in the process would `create_dir_all` the deleted dir back into
-    // existence. Declaring this guard AFTER `_disable` makes it drop BEFORE
-    // `_disable`, which is the wrong order for the debuglog pair — so the
-    // diagnostics guard is declared FIRST here and `_disable` second, giving
-    // drop order: diagnostics-cleared → debuglog-cleared → dirs removed.
+    // existence. The diagnostics guard is declared **AFTER** `_disable` and its
+    // `ScratchDir` field **BEFORE** the log dir's, giving drop order:
+    // diagnostics-cleared → debuglog-cleared → dirs removed.
     struct ClearDiagnosticsOnExit(
         /// Held ONLY so the dir outlives the global being cleared; the field is
         /// never read — `Drop::drop` clears the global and the field's own drop
@@ -1335,6 +1424,28 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // The instrument's own assertion.
     assert_causal_ordering(&log);
 
+    // THE PARENT'S OUTCOME IS ASSERTED, not merely printed. The instrument's
+    // stated value is a CONJUNCTION — a clean inbound log paired with an EMPTY
+    // parent outcome localises the loss inside the parent, past the log point
+    // (see the file header's "honest blind spot") — and a conjunction living in
+    // two `println!`s is enforced by nothing. So the half this file can
+    // discriminate is asserted here, against the same run's log reading above.
+    //
+    // ⚠ Only the CONJUNCTION is the signal: a NON-clean log with an empty outcome
+    // is a different answer (an ordering violation reddens `assert_causal_ordering`
+    // first), so an empty outcome beside a clean log is what pins the loss
+    // downstream of the log. Measured `effectively-empty=false` on all ten
+    // recorded runs, so this passes on a correct run — if it reddens, that is a
+    // real signal about the fixture (the child captured nothing on this run) and
+    // must be reported, not weakened.
+    assert!(
+        !outcome_empty,
+        "the parent's outcome is effectively-empty while the inbound log is clean — this \
+         localises the loss inside the parent, past the log point. status={closed_status} \
+         reason={closed_reason} error={closed_error}\ncensus: {}",
+        census(&log)
+    );
+
     // The SECOND lens, printed on every run: the same causal predicate over the
     // frames sorted by their stamped `frameSeq` instead of by delivery position.
     // Its inversions are the measurement that makes a negative line-order result
@@ -1342,6 +1453,22 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // the assertion above passed, and a NON-EMPTY list is itself a finding.
     let wire = wire_order_findings(&log);
     println!("{}", wire.render());
+    // ⚠ The lens is load-bearing for reading a NEGATIVE result above (the card's
+    // new-candidate finding came entirely from it), so it must never go silently
+    // vacuous — and `collisions` is deliberately NOT asserted: a collision is
+    // reported on every run today, which is a routed follow-up on the card, not a
+    // defect this instrument exists to fix. Only the STRUCTURAL invariant is
+    // asserted: two Worker segments means BOTH workers emitted frames, so the
+    // lens compared two real frame streams rather than one, or none.
+    assert!(
+        wire.segments.len() >= 2,
+        "the wire-order lens found {} worker segment(s), so it compared {} stream(s) and cannot \
+         be read as evidence about either worker's frame numbering — a segment is cut on each \
+         Worker `hello`, so two means both the parent and the child spoke. {}",
+        wire.segments.len(),
+        wire.segments.len(),
+        wire.render()
+    );
     // `debuglog` is disabled by `DisableDebuglogOnExit` on scope exit, under the
     // `ENV_LOCK` still held by `_lock`.
 }
