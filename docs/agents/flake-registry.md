@@ -6,7 +6,12 @@ instruction to **re-run before investigating**. None of these is a drive-by fix.
 ## Status: some of these are FIXED, and reading an entry no longer means re-running
 
 The opening rule below is right for an OPEN entry and wrong for a closed one, so
-each entry now says which it is. **Four entries were closed on 2026-12-10** —
+each entry now says which it is. **Neither `worker_e2e` entry below is one of them** — both stay
+OPEN as of 2026-12-14: a real engine defect behind their error string was found and fixed
+(`fulcrum-harness` PR (#59)), but measurement showed that fix does not reach either test, so what
+remains is the unexplained empty-capture trigger (card #116). Their entries carry a MECHANISM NOTE
+saying so; **do not read "a real bug was fixed here" as "this entry is closed".**
+**Four entries were closed on 2026-12-10** —
 three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
 engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
 below because its entry is still here, but its test does not run from this
@@ -111,7 +116,9 @@ Two rules apply to every entry here:
   path. Pre-existing, unrelated to whatever you just changed: if it fails once,
   re-run before investigating. It needs an owner, not a drive-by fix.
 - **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` flakes, is
-  undocumented elsewhere, and needs an owner — not a drive-by fix.** It intermittently fails
+  undocumented elsewhere, and needs an owner — not a drive-by fix. STILL OPEN: the #122 guard
+  contradiction fixed in the engine does NOT close this entry (see the MECHANISM NOTE on the entry
+  below), because this test additionally asserts on CAPTURED TEXT.** It intermittently fails
   `the subagent dispatch Completed (not Failed), got {"isError": true, "text": "subagent failed:
   the subagent settled with no output"}` — a real-worker spawn that settles before its output
   rendezvous. **Five observations, one per OS leg** — CI runs `41052924099` (macOS), `41188804029`
@@ -125,9 +132,15 @@ Two rules apply to every entry here:
   So re-run the job before
   investigating, and do not go hunting for a Rust fix when the diff is TypeScript. Note the
   assertion's line number moves with the file (`:1287` and `:1314` were both observed) — match on
-  the test name, never the line.
+  the test name, never the line. **An empty capture reddens this test EVEN WITH the #122 guard
+  contradiction gone** — it asserts `metrics["output"] == "the answer is 42"`, so the trigger behind
+  it (card #116, `docs/research/settled-with-no-output-two-guards-one-rule.md` §7) is the thing that
+  is still open here, not the two guards.
 - **`src-tauri/tests/worker_e2e.rs::the_definition_permission_deny_refuses_the_child_real_worker`
-  flakes too — a SECOND test in that file, distinct from the one above, and it needs an owner.**
+  — STILL OPEN, and this entry's ORIGINAL DIAGNOSIS WAS WRONG. It is a load flake, but the mechanism
+  it was filed under is refuted; the real one is unexplained (card #116).** Read the mechanism note
+  at the bottom of this entry BEFORE re-running or investigating. **KEEP RE-RUNNING IT** — the
+  flakiness is real and unresolved; what changes is what you do after the re-run goes green.
   It fails at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
   got {sub_result:?}")` — the same real-worker rendezvous shape as `subagent_dispatch_end_to_end_real_workers`,
   in a different test, so the file has TWO flaky real-worker dispatch tests and fixing one will not
@@ -155,6 +168,31 @@ Two rules apply to every entry here:
   (75 files) does not contain `src-tauri/tests/worker_e2e.rs` — it adds a *sibling* integration test
   file, so the file that redded is untouched. `gh run rerun 47617838237 --failed` went green on the
   first attempt (new macOS job `145987482828`), third time, first attempt each time.
+  **MECHANISM NOTE (2026-12-14) — the "two #122 guards" diagnosis for this entry does not hold, and
+  the fix that shipped does NOT close it.** The guard contradiction was real and is fixed in the
+  engine (`fulcrum-harness`, PR (#59)) — see
+  `docs/research/settled-with-no-output-two-guards-one-rule.md` for the full mechanism. But three
+  measurements say it is not this entry's cause:
+  1. **The error string does not identify a guard.** `"the subagent settled with no output"` is
+     produced by `settled_outcome` — the SUPERVISOR-side guard, which the fix does **not** touch —
+     as well as by the deleted child-side one. The string cannot tell you which guard fired.
+  2. **Restoring the deleted guard does not redden this test — measured, not argued.** The deleted
+     arm was put back in the engine and this worktree rebuilt against it: this test **passes**
+     (exit 0, 1 passed). So does its sibling. Both children have a NON-EMPTY capture
+     (`"refused by the file-access policy"` here; `"the answer is 42"` in the sibling), and the
+     deleted guard only fires on an *empty* `Completed`.
+  3. **A test that PASSES cannot separate the two guards.** Guard B's condition is
+     `content_is_effectively_empty(&output)`, and both tests' children stream real text
+     (`"all done"` / `"blocked by the definition"` here, `"the answer is 42"` in the sibling), so the
+     capture is non-empty and guard B is never entered — on the healthy path or the flaking one
+     until the capture empties. The input that separates the guards **is** the flake's input.
+  **So: what is actually open here is the EMPTY-CAPTURE TRIGGER — why the capture was empty in the
+  first place (card #116).** The fix makes an empty capture surface as a *successful-but-silent*
+  child instead of a loud failure, which makes the trigger **harder to see, not gone**. If this test
+  reddens again, do NOT re-run and move on believing the guards were the problem: establish why the
+  capture was empty. Note also that guard B sits in the PARENT's `worker/core.rs`
+  (`send_subagent_result` resolves `parent_session_id`), so it is on the ordinary one-level path —
+  nothing about it requires a nested dispatch.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,
