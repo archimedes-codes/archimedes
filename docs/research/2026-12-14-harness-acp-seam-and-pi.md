@@ -10,7 +10,8 @@ verified-by: >-
   main agent directly (`manager.rs` auto_approve branch, `client.rs:331`
   `clientCapabilities`, `protocol.rs:11` version pin, `discovery.rs:142` api
   field, `translate.rs:217` update arms, `usage.rs:127` hard-coded subcommand,
-  `AGENTS.md:5` posture line, ADR 0143 line 14). The two contested claims between
+  `AGENTS.md`'s posture line ("the desktop's own Rust runtime is the **default** Agent harness"), ADR
+  0143's decision item 2, **Model-driven routing**). The two contested claims between
   angles were settled with external measurement, not judgement — `pi-acp` at
   542,058 downloads/week vs `@agentclientprotocol/claude-agent-acp` at 1,662,729,
   and `@earendil-works/pi-coding-agent@1.10.0` carrying `@earendil-works/pi-mcp`
@@ -85,7 +86,7 @@ rows) → `session/config_options.rs:55-101` → `session/external/config.rs:51-
 `acp/client.rs:132-139`.
 
 `antigravity` appears in `.rs` files **only** in tests and doc comments (`discovery.rs:177`,
-`usage.rs:190`, `external_harness.rs:19,102,108`, `settings_types.rs:57,62,65,67,681`). The frontend's
+`usage.rs:190`, `external_harness.rs:19,102,108`, `settings_types.rs:57,62,65,681`). The frontend's
 `ANTIGRAVITY_PRESET` (`ExternalHarnessesPanel.tsx:16`) is a convenience button only; `makeCustomHarness`
 (`:87-103`) creates a placeholder the user edits.
 
@@ -190,8 +191,12 @@ Two consequences worth stating precisely:
 ### 5. Per-Space harness selection — ruled out
 
 ADR 0143 routes through the unified model picker: `external_harnesses` is a **global settings** field
-and the picker is reached from `SessionConfigBlock`, i.e. **per Session**. The word "Space" appears
-nowhere in the ADR. Per-Space selection would mean a Space carrying a default harness that Sessions
+and the picker is reached from `SessionConfigBlock`, i.e. **per Session**. ADR 0143's **routing** text is
+silent on Space: its decision routes per Session and nowhere says a Space carries a harness. Its only
+occurrence of the word today is the Consequences bullet added on this branch recording that per-Space
+harness selection is ruled **out** — so `grep -ci "space"` over the ADR reads **1** here and read **0**
+at `6e34d5a7`; scope that instrument to a rev or read the hit, or it will look like the ruling was never
+written down. Per-Space selection would mean a Space carrying a default harness that Sessions
 inherit — a layer nothing in the shipped design anticipates, and one the ecosystem evidence gives no
 pressure toward: the harness choice is a property of *which model you want*, and the model picker is
 already the surface that expresses it. **Ruled out; issue #157 closes.**
@@ -235,7 +240,7 @@ Ranked by what a real user would notice. All verified in code, not inferred.
 5. **`context_usage_update` is not a spec variant.** `translate.rs:217` handles
    `"context_usage_update" | "compaction_update"`; the spec's stabilised name is **`usage_update`**, and
    the payload differs (`{used, size, cost}` vs this repo's `{usedTokens, windowTokens}` at
-   `types.ts:1113-1119`). `compaction_update`'s forwarded frame carries `compactionId`/`status` and no
+   `src/lib/tauri/types.ts:1113-1119`). `compaction_update`'s forwarded frame carries `compactionId`/`status` and no
    `active`, which is what `store/sessions.ts:2754` reads. **Neither arm can fire correctly for either
    name** — dead code that reads as working functionality. 14 further spec variants fall through
    `_ => None` (`translate.rs:224`), including `plan` checklists and `user_message_chunk` (so a resumed
@@ -300,13 +305,13 @@ numbers and filenames byte-identical.
 2. **ADR 0143 Consequences extended** with two facts the ADR omitted: that adding a harness is
    configuration (with the usage-left exception), and the per-vendor contract-owner distinction that
    governs which CLI can safely use the seam — including this report's two rulings, linked.
-3. **`AGENTS.md:5` repaired.** It read "the desktop's own Rust runtime is the **only** Agent harness (a
-   native session, ADR 0022)", citing 0022 as authority for banning external harnesses — stale since
-   `aeb2ad04`, and actively misleading on precisely this question. Now reads "**default** Agent
-   harness … external harnesses enter only as user-configured ACP processes (ADR 0143)".
+3. **`AGENTS.md`'s opening posture line repaired.** It read "the desktop's own Rust runtime is the
+   **only** Agent harness (a native session, ADR 0022)", citing 0022 as authority for banning external
+   harnesses — stale since `aeb2ad04`, and actively misleading on precisely this question. Now reads
+   "**default** Agent harness … external harnesses enter only as user-configured ACP processes (ADR 0143)".
 
-**Not repaired, flagged instead:** `CONTEXT.md:16` carries the *identical* stale claim — "the desktop's
-own Rust runtime is the **only** harness (ADR 0022)". It was outside the two repairs the owner
+**Not repaired, flagged instead:** `CONTEXT.md`'s **Agent harness** entry carries the *identical* stale
+claim — "the desktop's own Rust runtime is the **only** harness (ADR 0022)". It was outside the two repairs the owner
 selected, so it is recorded here rather than edited. It should be fixed alongside the next touch of
 that glossary.
 

@@ -2,12 +2,15 @@
 status: live
 last-verified: 2026-12-14
 verified-by: >-
-  Ruled on the task board (card #11, re-scoped from issue (#157)) and every claim below re-measured on
-  this tree at `106299c5` rather than inherited from the card body or from ADR 0143's prose. Tree-side
-  instruments, each run at the sitting: `grep -rn "default_harness|defaultHarness|spaceHarness|space_harness"
+  Ruled on the task board (card #11, re-scoped from issue (#157)) and every claim below re-measured on this
+  tree at `6e34d5a7` (`origin/main`) rather than inherited from the card body or from ADR 0143's prose.
+  Tree-side instruments, each run at the sitting: `grep -rn "default_harness|defaultHarness|spaceHarness|space_harness"
   src/ src-tauri/src/` gives **0**; `grep -rn 'api: Some("acp")' src-tauri/src/` gives **0**;
-  `grep -ci "space" docs/decisions/0143-external-acp-harnesses-through-unified-model-picker.md` gives
-  **0**; `DELETE FROM spaces` is at `src-tauri/src/storage/db/spaces.rs:118`; `SessionConfigBlock` has
+  `grep -ci "space" docs/decisions/0143-external-acp-harnesses-through-unified-model-picker.md` gives **0** at that
+  same rev — scoped to `6e34d5a7` on purpose, because ADR 0143's Consequences bullet added later on this branch now
+  contains the word "Space" (recording that per-Space was ruled **out**), so the bare instrument answers **1** at
+  HEAD and reads as a contradiction of the very bullet it exists to police; `DELETE FROM spaces` is at
+  `src-tauri/src/storage/db/spaces.rs:118`; `SessionConfigBlock` has
   exactly ONE non-test mount site (`src/components/SidePane.tsx:345`) and is pinned absent from the New
   Task dialog by `src/components/NewTaskDialog.test.tsx:311`; `startSession` carries `{ cwd }` and
   nothing else (`src/lib/tauri/commands/sessions.ts`); the single harness fork is
@@ -104,10 +107,20 @@ they are exactly the files a per-Space default would touch: `src-tauri/src/agent
 because the obvious reading is wrong: `lib.rs` HAS a baseline row, so `check-lib-size.sh`'s hard-coded
 `800` is a FALLBACK that fires only when the ledger has no entry for the file — the RATCHET is what
 binds, and a new `#[tauri::command]` registration is one line more than a line that file may add. A
-per-Space default needs a new command. Per-Space also has three holes that would each need their own
-answer — Space Scratchpads call
-`establish_worker_session` directly and never reach the fork; Chat and Mail sessions belong to no
-Space; and **subagents never inherit a parent's harness at all**, because child dispatch is
+per-Space default needs a new command. The fork is also not on the path of four restricted tenants —
+**Chat, Mail, Task Assistant and Scratchpad** — and that is a shipped refusal, not an open cost:
+`assert_unrestricted_for_external_harness` (`src-tauri/src/agent/session/external/mod.rs`) refuses the
+operation with a per-tenant error ("external ACP harnesses are not supported in Scratchpad sessions" and
+the matching Chat / Mail / Task Assistant strings). It has TWO call sites — that same file's
+`prepare_native_after_handoff`, for a handoff back to native Fulcrum, and `external/config.rs`'s
+cross-harness branch, for a switch toward an ACP target — and **not** `try_start_external_session`, so
+the refusal is exact at those two doors rather than at session start; a per-Space default injected at
+the fork would have to route through the guard itself. Its doc comment states the reason the tenants are
+restricted: their "tool allowlists / file policies cannot be enforced by an external ACP process".
+Scratchpad reaches `establish_worker_session` directly and so never reaches the fork at all. A per-Space
+default would therefore have to decide what those four tenants get — stay native, or have the guard's
+reason re-examined — before the fork change meant anything for them. One item IS an unbuilt cost:
+**subagents never inherit a parent's harness at all**, because child dispatch is
 engine-side and `fulcrum-harness` has no notion of an ACP child.
 
 ## 2. Which harnesses speak ACP (verified 2026-12-14 — WEB claims, dated)
@@ -121,10 +134,11 @@ are the ones worth writing down.
 |---|---|---|---|---|
 | **OpenCode** | **Yes, first-party** | `opencode acp`, documented in OpenCode's own docs | OpenCode team | v2.5.1, 2026-12-09 |
 | **Claude Code** | **No — via an adapter** | `@agentclientprotocol/claude-agent-acp`, which drives the Claude Agent SDK | **ACP org, NOT Anthropic**; origin `@zed-industries/claude-code-acp`, now deprecated on npm | adapter 0.117.1, 2026-12-11; needs `claude` ≥ 2.1.328 |
-| **Pi** | **No** | third-party `svkozak/pi-acp` MVP adapter only; Pi's own surface is `pi --mode rpc --no-session` strict JSONL, not ACP | third-party | pi 1.10.0 (~2026-12-12); pi-acp v0.0.36, 2026-12-09 |
+| **Pi** | **No** | third-party `svkozak/pi-acp` MVP adapter only — the adapter **spawns `pi --mode rpc`**; Pi's own surface is `pi --mode rpc --no-session` strict JSONL, not ACP | third-party | pi 1.10.0 (~2026-12-12); pi-acp v0.0.36, 2026-12-09 |
 | **Google Antigravity** | Yes | `agy acp` — the preset that shipped | — | the shipped `ANTIGRAVITY_PRESET` |
 
-Three consequences a reader should not have to re-derive:
+Three consequences a reader should not have to re-derive. The §2 table's Pi row is a routing fact, not an
+open question — see its bullet below for the ruling and the reason it was made.
 
 - **The seam already covers a large slice of the market for free.** The ACP Registry
   (`agentclientprotocol.com/get-started/registry`, ~50 entries, release `v2026.12.13-591a3c8`) lists
@@ -133,14 +147,19 @@ Three consequences a reader should not have to re-derive:
   building new ACP integrations — it is discoverability (the registry is published as machine-readable
   JSON at `cdn.agentclientprotocol.com/registry/v1/latest/registry.json`) and pre-seeding the two
   adapter cases where "type a command" is wrong.
-- **Pi needs a decision, not a config line.** Either accept a 0.0.x third-party adapter that is
-  Zed-centric and self-declaredly lossy (no `fs/*` or `terminal/*` delegation, MCP servers accepted in
-  params but not wired through, extension-UI dialogs cancelled), or give Pi its own integration on
-  `pi --mode rpc --no-session` — documented, version-stable, and explicitly "for language-independent
-  integrations, process isolation, IDEs, and custom user interfaces". Our own earlier report
-  (`docs/research/pi-rpc-replaces-acp.md`, `status: retired`, 2026-09-24) maps that surface onto the
-  session model in detail and its pi-version figure is now stale (0.87.1 then, 1.10.0 now); its
-  protocol findings were re-confirmed unchanged at 1.10.0.
+- **Pi is ruled OUT of this seam (2026-12-14), not left open.** Two alternatives were considered and
+  declined: accept the 0.0.x third-party adapter `svkozak/pi-acp` — Zed-centric and self-declaredly lossy
+  (no `fs/*` or `terminal/*` delegation, MCP servers accepted in params but not wired through,
+  extension-UI dialogs cancelled) — or give Pi its own integration on `pi --mode rpc --no-session`,
+  documented, version-stable, and explicitly "for language-independent integrations, process isolation,
+  IDEs, and custom user interfaces". The decisive reason was neither one's quality: `pi-acp` accepts
+  `mcpServers` on `session/new` and stores them **without wiring them through**, while Pi 1.10.0 carries
+  `@earendil-works/pi-mcp` as a direct dependency — so hosting Pi behind ACP is a **capability
+  regression**, it removes a capability Pi has today (research report §3(c)). The reasoning is
+  `docs/research/2026-12-14-harness-acp-seam-and-pi.md` §3; the earlier mapping of the RPC surface onto
+  the session model (`docs/research/pi-rpc-replaces-acp.md`, `status: retired`, 2026-09-24) still holds
+  structurally, though its pi-version figure is stale (0.87.1 then, 1.10.0 now) and its protocol findings
+  were re-confirmed unchanged at 1.10.0.
 - **Do not bump the protocol.** `protocolVersion: 1` is the stable major; v2 reached Preview
   2026-11-20 and is explicitly *not frozen*, and v2 exists to be negotiated down to a v1 peer. The
   correct follow-up on the wire is a **capability-advertising audit**, not a version bump — under-
