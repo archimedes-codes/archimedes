@@ -432,6 +432,18 @@ jobs:
         run: bash scripts/check-no-stray-processes.sh --self-test --allow-skips "setsid absent on macOS and on Git-for-Windows bash, so the self-test cases that plant a process cannot run here; the ubuntu leg runs this same self-test WITHOUT the flag and proves those paths"
 
       - name: Check for stray worker/fixture processes from this run
+        # `!cancelled()`, not the default success condition: a step with no `if:`
+        # is SKIPPED when an earlier step fails, and the failure case is the only
+        # one worth this guard. A worker orphaned by a panicking or timed-out test
+        # is exactly the leak nobody would otherwise see — the build is already
+        # red, the log is already about the test, and the census would be skipped
+        # instead of naming the process. `cancelled()` (manual cancel) still skips,
+        # which is right: there is no finished test run to attribute anything to.
+        #
+        # Scope note, because it is easy to over-read: a step can only observe
+        # steps BEFORE it, so this cannot report a leak from `pnpm test` below —
+        # the census guards the Rust suite that ran above it.
+        if: ${{ !cancelled() }}
         run: bash scripts/check-no-stray-processes.sh
 
       - name: pnpm test
