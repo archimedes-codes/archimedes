@@ -2,7 +2,8 @@
 
 Archimedes Desktop — a cross-platform (Windows / macOS / Linux) Tauri 2 app
 that runs coding agents in-process — the desktop's own Rust runtime is the
-only Agent harness (a native session, ADR 0022). Rust backend (`src-tauri/`)
+**default** Agent harness (a native session, ADR 0022); external harnesses enter
+only as user-configured ACP processes (ADR 0143). Rust backend (`src-tauri/`)
 + React 19 / TypeScript frontend (`src/`). See `CONTEXT.md` for terminology
 and `docs/decisions/` for ADRs.
 
