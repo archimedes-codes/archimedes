@@ -359,8 +359,27 @@ refuse_self_test_only_env_seams() {
 
 # The images the census watches, in FULL (see the header: matched against ps's
 # untruncated argv, never against the 15-char comm).
-MATCH_IMAGES=(fake_worker_core fake_mcp_stdio_core)
-MATCH_IMAGES_WINDOWS=(fake_worker_core.exe fake_mcp_stdio_core.exe)
+MATCH_IMAGES=(
+  fake_worker_core fake_mcp_stdio_core
+  # The DESKTOP's own fixture binaries, `src-tauri/src/bin/{fake_worker,fake_mcp_stdio}.rs`,
+  # declared `[[bin]]` in `src-tauri/Cargo.toml`. They were missing until this list
+  # gained them, and the omission was total: `is_watched_image` compares with `==`, so a
+  # 10-char name is not a prefix of a 17-char watched one either. Seven desktop tests
+  # spawn these through `env!("CARGO_BIN_EXE_fake_worker")` (`ipc.rs`,
+  # `session_native.rs`, `worker_stderr.rs`, `harness_dispatch_native.rs`,
+  # `harness_loop_subagents_db.rs`, `harness_subagent_dispatch.rs`,
+  # `harness_subagent_worker.rs`), so a leak from the suite that polices THIS repo was
+  # invisible to a census moved here from the engine — where those binaries do not exist
+  # and the omission was therefore correct. Watched images are matched on argv's
+  # untruncated basename, never on the 15-char `comm`, which is what makes adding these
+  # two safe: `fake_worker` and `fake_worker_core` share `comm=fake_worker_cor`, and a
+  # census classifying on comm could not tell them apart.
+  fake_worker fake_mcp_stdio
+)
+MATCH_IMAGES_WINDOWS=(
+  fake_worker_core.exe fake_mcp_stdio_core.exe
+  fake_worker.exe fake_mcp_stdio.exe
+)
 
 # The discriminator's NAME. The value is this run's secret, the name is public.
 # Kept in one place so the CI workflow and this script cannot drift apart silently.
@@ -2604,6 +2623,24 @@ run_self_test() {
   expect_exit "B  a worker carrying this run's marker is a leak" 1 \
     env CENSUS_MODE=fixture CENSUS_PLATFORM=linux CENSUS_FIXTURE_DIR="$d" bash "$script" --self-test --census
   expect_output_has "B  names the leak" "leak: 4100 fake_worker_core"
+
+  # ---- Case B1: the DESKTOP fixture image is watched too ----------------------
+  # `fake_worker` is the DESKTOP's own `[[bin]]`, spawned by seven `src-tauri`
+  # tests, and it was NOT in `MATCH_IMAGES` until this case existed. The case is
+  # written as a fixture table on purpose: the omission it pins is a LIST MEMBERSHIP
+  # fact, and a fixture answers that question with no capability probe, no `setsid`,
+  # and no dependency on a binary copy — so it runs on every leg, where a live-plant
+  # case would skip on the macOS and Windows legs and prove nothing there.
+  #
+  # Discriminating in the direction that matters: with `fake_worker` absent from the
+  # list this process is not a candidate at all, the census reports 0 candidates and
+  # exits 0 — the unearned green this whole file exists to refuse.
+  d="$(new_fixture desktop-fixture-leak)"
+  printf '%s\n' '4150 1 S /tmp/build/fake_worker --worker' >"$d/stream.txt"
+  printf '%s\n' "4150 $MARKER_NAME=$marker" >"$d/env.txt"
+  expect_exit "B1 the DESKTOP fake_worker carrying this run's marker is a leak" 1 \
+    env CENSUS_MODE=fixture CENSUS_PLATFORM=linux CENSUS_FIXTURE_DIR="$d" bash "$script" --self-test --census
+  expect_output_has "B1 names the desktop fixture leak" "leak: 4150 fake_worker"
 
   # ---- Case B2: the TRUNCATION PIN — a 19-char image name must be caught -----
   # This case is unrepresentable in a census that classifies on comm or uses
