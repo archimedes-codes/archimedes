@@ -17,7 +17,7 @@
 # (T1 defines this precedent. Nothing else in this repo reads CI context, and this
 # script deliberately reads no GITHUB_*/RUNNER_* variable — only its own marker)
 # ─────────────────────────────────────────────────────────────────────────────
-# The CI job exports `FULCRUM_CI_RUN_MARKER` — a value derived from
+# The CI job exports `ARCHIMEDES_CI_RUN_MARKER` — a value derived from
 # `github.run_id` + `github.run_attempt` — into the environment shared by every
 # step of the leg, BEFORE `cargo test` runs. The marker is inherited by every
 # process the suite spawns:
@@ -31,7 +31,7 @@
 # in `src/tools/exec/tests/bash_hostenv.rs` — neither on a worker/fixture spawn path.
 #
 #   A process belongs to THIS run iff its own environment contains the line
-#   `FULCRUM_CI_RUN_MARKER=<this run's exact value>`.
+#   `ARCHIMEDES_CI_RUN_MARKER=<this run's exact value>`.
 #
 # The VALUE match (not mere presence) is what makes a locally-exported marker
 # useless to somebody else's process, and it is why an unrelated fixture process on
@@ -197,7 +197,7 @@
 #      or a self-test-only FLAG was used outside `--self-test` (which includes
 #      `--allow-skips`, and `--allow-skips` with an empty reason), or a self-test
 #      under CI=true recorded a skip that `--allow-skips <reason>` did not tolerate
-#   2  the census could not answer honestly: no FULCRUM_CI_RUN_MARKER, no `ps` / no
+#   2  the census could not answer honestly: no ARCHIMEDES_CI_RUN_MARKER, no `ps` / no
 #      `tasklist`, an enumeration it could not parse, a candidate whose PROVENANCE
 #      COULD NOT BE READ, a table whose candidates ALL vanished before they could be
 #      classified, or a LIVE census whose environment set a harness seam
@@ -313,7 +313,7 @@ usage() {
 # read CENSUS_MODE / CENSUS_FIXTURE_DIR / CENSUS_INPUT / CENSUS_PLATFORM straight out
 # of the environment, so the LIVE census stayed reachable through a mock. Measured
 # before this gate existed:
-#   FULCRUM_CI_RUN_MARKER=x CENSUS_MODE=fixture CENSUS_FIXTURE_DIR=<an empty dir> \
+#   ARCHIMEDES_CI_RUN_MARKER=x CENSUS_MODE=fixture CENSUS_FIXTURE_DIR=<an empty dir> \
 #     CENSUS_PLATFORM=linux  bash scripts/check-no-stray-processes.sh
 #     → clean: the process table was read; 0 candidate(s) …        exit 0
 # i.e. a census printing "the process table was read" about a table that does not
@@ -364,7 +364,7 @@ MATCH_IMAGES_WINDOWS=(fake_worker_core.exe fake_mcp_stdio_core.exe)
 
 # The discriminator's NAME. The value is this run's secret, the name is public.
 # Kept in one place so the CI workflow and this script cannot drift apart silently.
-MARKER_NAME="FULCRUM_CI_RUN_MARKER"
+MARKER_NAME="ARCHIMEDES_CI_RUN_MARKER"
 
 # The census's own lineage, resolved once.
 #
@@ -406,7 +406,7 @@ marker_from_env() {
       echo "  this run (its own environment must carry this run's exact value), so without a"
       echo "  marker there is no question to ask — reporting 'clean' here would be a census"
       echo "  certifying a table it was never allowed to read."
-      echo "  in CI: the job exports FULCRUM_CI_RUN_MARKER before 'cargo test', so every"
+      echo "  in CI: the job exports ARCHIMEDES_CI_RUN_MARKER before 'cargo test', so every"
       echo "         process the suite spawns inherits it and this step can attribute."
       echo "  locally: export $MARKER_NAME=\$(date +%s)-\$\$   (a per-run value you choose)"
       echo "           — or run  bash $(basename "$0") --self-test  to see the guard fail on"
@@ -704,7 +704,7 @@ ENV_PS_MAX_VARS=4096
 #     command line) is picked up as an env entry, exactly as the old single-match form
 #     picked it up when that token came first. So multi-extraction does not widen THIS
 #     risk — it widens the list, not the rule. The one way it could matter is a process
-#     whose argv spells out `FULCRUM_CI_RUN_MARKER=<this run's exact value>`: it would
+#     whose argv spells out `ARCHIMEDES_CI_RUN_MARKER=<this run's exact value>`: it would
 #     be treated as ours. That was already true whenever such a token came first, and a
 #     process holding this run's marker value in its command line is not obviously
 #     somebody else's — but if a spawn path ever builds such a command line, the census
@@ -1582,11 +1582,11 @@ setsid_supports_w() {
 plant_blocking() {
   local image="$1" fifo="$2" token="$3" marker="$4" via_setsid="$5" out="${6-/dev/null}"
   if [[ "$via_setsid" == 1 ]] && setsid_supports_w; then
-    FULCRUM_CI_RUN_MARKER="$marker" setsid -w "$image" \
+    ARCHIMEDES_CI_RUN_MARKER="$marker" setsid -w "$image" \
       -c 'exec 3<>"$1"; read -r plant_wait <&3' fake_worker "$fifo" "$token" \
       </dev/null >"$out" 2>&1
   else
-    FULCRUM_CI_RUN_MARKER="$marker" "$image" \
+    ARCHIMEDES_CI_RUN_MARKER="$marker" "$image" \
       -c 'exec 3<>"$1"; read -r plant_wait <&3' fake_worker "$fifo" "$token" \
       </dev/null >"$out" 2>&1
   fi
@@ -2034,7 +2034,7 @@ live_census_can_answer() {
   while ((attempt <= LIVE_CENSUS_ATTEMPTS)); do
     rc=0
     out="$(env -u CENSUS_MODE -u CENSUS_FIXTURE_DIR -u CENSUS_INPUT -u CENSUS_PLATFORM \
-      FULCRUM_CI_RUN_MARKER="$probe_marker" bash "$script" 2>&1)" || rc=$?
+      ARCHIMEDES_CI_RUN_MARKER="$probe_marker" bash "$script" 2>&1)" || rc=$?
     if ((rc == 0)); then
       return 0
     fi
@@ -2231,10 +2231,10 @@ capture_live_census() {
     got=0
     if [[ -n "$mode" ]]; then
       output="$(env -u CENSUS_FIXTURE_DIR -u CENSUS_INPUT -u CENSUS_PLATFORM \
-        CENSUS_MODE="$mode" FULCRUM_CI_RUN_MARKER="$marker" bash "$script" 2>&1)" || got=$?
+        CENSUS_MODE="$mode" ARCHIMEDES_CI_RUN_MARKER="$marker" bash "$script" 2>&1)" || got=$?
     else
       output="$(env -u CENSUS_MODE -u CENSUS_FIXTURE_DIR -u CENSUS_INPUT -u CENSUS_PLATFORM \
-        FULCRUM_CI_RUN_MARKER="$marker" bash "$script" 2>&1)" || got=$?
+        ARCHIMEDES_CI_RUN_MARKER="$marker" bash "$script" 2>&1)" || got=$?
     fi
     if ((got != 2)) || ((attempt >= LIVE_CENSUS_ATTEMPTS)) \
         || ! census_refusal_is_a_foreign_transient "$output"; then
@@ -2420,7 +2420,7 @@ run_self_test() {
   trap self_test_cleanup EXIT
 
   local marker="selftest-run-$$-$RANDOM"
-  export FULCRUM_CI_RUN_MARKER="$marker"
+  export ARCHIMEDES_CI_RUN_MARKER="$marker"
 
   # ── CAPABILITY PROBES, run FIRST, before any case ──────────────────────────
   # These are hoisted above every case because the need is not limited to the live
@@ -3536,7 +3536,7 @@ QLEVEL
     local lineage_rc=0
     # The parent is really named `fake_worker_core`; its child is the census. No seam
     # variable may be set — this census runs on the live path.
-    FULCRUM_CI_RUN_MARKER="$lineage_marker" \
+    ARCHIMEDES_CI_RUN_MARKER="$lineage_marker" \
       env -u CENSUS_MODE -u CENSUS_FIXTURE_DIR -u CENSUS_INPUT -u CENSUS_PLATFORM \
       "$live/lineage/fake_worker_core" -c "bash '$script' >'$lineage_out' 2>&1; echo \$? >'$lineage_out.rc'" </dev/null >/dev/null 2>&1 || true
     local got_lineage=0
@@ -3577,7 +3577,7 @@ QLEVEL
     local r_marker="selftest-lineage-ps-$$-$RANDOM"
     local r_out="$self_test_root/lineage-ps.txt"
     local r_rc=0
-    FULCRUM_CI_RUN_MARKER="$r_marker" \
+    ARCHIMEDES_CI_RUN_MARKER="$r_marker" \
       "$live/lineage/fake_worker_core" -c "bash '$script' --self-test --census --lineage-arm-ps --platform linux >'$r_out' 2>&1; echo \$? >'$r_out.rc'" </dev/null >/dev/null 2>&1 || true
     local got_r=0
     [[ -r "$r_out.rc" ]] && got_r="$(cat "$r_out.rc")"
@@ -3634,7 +3634,7 @@ PYEOF
     cp "$live/fake_worker_core" "$z_parent"
     # `( … & )` — a subshell — so the parent is not a job of THIS shell: killing it
     # then produces no "Killed" job-control line in the self-test output.
-    ( FULCRUM_CI_RUN_MARKER="$z_marker" setsid python3 "$live/mkzombie.py" "$live/fake_worker_core" 120 \
+    ( ARCHIMEDES_CI_RUN_MARKER="$z_marker" setsid python3 "$live/mkzombie.py" "$live/fake_worker_core" 120 \
         </dev/null >/dev/null 2>&1 & )
     sleep 1.2
     # The zombie is the child of the python parent; find it by ppid from ps rather
@@ -3655,7 +3655,7 @@ PYEOF
       printf 'ok   M  planted a real zombie (pid %s, parent %s) and OBSERVED it in the table\n' "$z_pid" "$z_parent_pid"
       expect_exit "M  the census catches the ZOMBIE of a watched image via its parent's marker" 1 \
         env -u CENSUS_MODE -u CENSUS_FIXTURE_DIR -u CENSUS_INPUT -u CENSUS_PLATFORM \
-        FULCRUM_CI_RUN_MARKER="$z_marker" bash "$script"
+        ARCHIMEDES_CI_RUN_MARKER="$z_marker" bash "$script"
       expect_output_has "M  the zombie is named as a leak" "leak: $z_pid"
       expect_output_has "M  the report says ZOMBIE and names the parent" "ZOMBIE"
       # Killing the parent is the ONLY way a zombie is reaped. Do it through the tree

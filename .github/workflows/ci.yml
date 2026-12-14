@@ -98,7 +98,7 @@ jobs:
       # census can attribute a live pid to THIS run by value. Must be exported
       # BEFORE `cargo test`: a child that starts without it is
       # indistinguishable from somebody else's process and is left alone forever.
-      FULCRUM_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
+      ARCHIMEDES_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -454,6 +454,16 @@ jobs:
   scripts:
     name: Shell scripts
     runs-on: ubuntu-latest
+    env:
+      # Job-level, NOT step-level, and NOT absent: `check-no-stray-processes.sh`
+      # REFUSES with exit 2 when this is unexported — a census with no marker
+      # cannot attribute a candidate to this run, and refusal is not a pass.
+      # The engine's CI keeps the live census inside the job that runs
+      # `cargo test`; here it is a step in THIS job, so this job needs the
+      # marker too. Same value as the `lint-test-build` job above, and the same
+      # reasoning for `run_attempt` (a rerun re-scopes instead of inheriting the
+      # previous attempt's processes).
+      ARCHIMEDES_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
