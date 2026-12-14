@@ -11,6 +11,13 @@ OPEN as of 2026-12-14: a real engine defect behind their error string was found 
 (`fulcrum-harness` PR (#59)), but measurement showed that fix does not reach either test, so what
 remains is the unexplained empty-capture trigger (card #116). Their entries carry a MECHANISM NOTE
 saying so; **do not read "a real bug was fixed here" as "this entry is closed".**
+⚠ **A SECOND mechanism note, dated the same day, revises the first one for the deny entry — read
+`docs/research/empty-capture-trigger-the-artifact-nobody-read.md` first.** It reads the one real CI
+failure log still reachable (`43787599220`) and finds that its head pinned a crate with BOTH #122
+guards alive, so the guard contradiction IS that entry's cause — while WHY its capture was empty stays
+open. That note also corrects two instruments in the entries below: the deny entry's failing leg is
+**macos-latest**, not ubuntu, and its `grep -c` check was void because the line it greps for goes to
+an unarmed file.
 **Four entries were closed on 2026-12-10** —
 three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
 engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
@@ -199,6 +206,41 @@ Two rules apply to every entry here:
   `parent_session_id`), so every one-level subagent dispatch passes through it — it is on the
   ordinary path and is NOT engine-internal, which is exactly why its unreachability from a green test
   is a statement about the test and not about the code.
+  **MECHANISM NOTE (2026-12-14, SECOND) — the guard contradiction IS this entry's cause, and the
+  artifact that proves it had not been read. Read
+  `docs/research/empty-capture-trigger-the-artifact-nobody-read.md` before re-running.** The first
+  mechanism note above is right that the error STRING cannot identify a guard, but it was never
+  tested against the assertion three lines EARLIER in the same test, which can. Three measurements:
+  1. **This entry's failing run executed a crate with BOTH guards alive.** Run `43787599220`'s head
+     `74e38fa1` pins `fulcrum-harness = "0.3.3"` (read at that SHA via the contents API), and guard B
+     was ALIVE in 0.3.3 — its `Inbound::SubagentResult` arm reclassifies an effectively-empty
+     `Completed` with no tool-activity condition. Every observation on card (#116) was filed against
+     the 0.12.11 reading; PR (#59)'s deletion is a change to the code that PRODUCED them.
+  2. **The sibling assertion in the same run identifies the guard.** The test asserts
+     `closed["status"] == "completed"` BEFORE `assert!(!sub_is_error, …)`, and libtest stops at the
+     first failure — so the status assert PASSED. `finish_subagent` writes that status from the
+     outcome guard A produced, and only THEN calls `sink.deliver`; guard B is downstream of `deliver`.
+     A `Completed` reaching assertion (2) as `isError: true` therefore means **guard B manufactured
+     the `Failed` after the close event**. The two-channel disagreement is the mechanism, measured.
+     (Limit: "assertion (1) passed" is an inference from libtest's fail-fast, not a printed line.)
+  3. **Two of this entry's own instruments are wrong.** It labels `43787599220` "ubuntu, `push`" —
+     the FAILING job is **macos-latest** (ubuntu and windows both `success` on that run). And its
+     `grep -c` = 0 check is VOID: `worker pump lagged` goes to `diagnostics::record`, a FILE that is
+     UNARMED on both sides here (`StartEnv::from_parts` passes `diagnostics_dir: None`; the test
+     process never calls `diagnostics::init`), so the log never had the line available. Of eleven
+     frame-loss sites between the child's stdout and `feed_capture`, **none** is observable in a CI
+     log for these two tests — which is why this flake survived.
+  **What is STILL open, and this note does not close it: WHY the capture was empty.** Four candidate
+  mechanisms are refuted by code (a two-message-id capture, `is_bookkeeping_message_id` — which is
+  exact-field-equality and unreachable because no wire carries a `messageId`, a cancel, and the
+  salvage races). Two survive, both feed-side and making OPPOSITE latency predictions: `Lagged` on
+  the parent's 256-slot broadcast, and the child's two stdout writers reordering (`frameSeq` is
+  stamped OUTSIDE the per-line mutex and no reader verifies it). The forced reproduction's 15 s is
+  the retry ladder (1+2+4+8 s), so it discriminates nothing. **The instrument that would settle it
+  does not exist yet** — arm `diagnostics::init` in the test process and assert `frameSeq`
+  monotonicity at the parent's read task. Neither change is in the engine.
+  ⚠ Only ONE failing log is still reachable: `43881764169`, `47617838237` and the sibling entry's
+  runs return 0 bytes. Archive any future observation into the repo the day it is seen.
 - **The `cargo test` temp-dir guard (`the Rust test suite left N new directories in … — #96's leak
   is back`) is often a CONSEQUENCE of the `worker_e2e` flake above, not a second failure.** Seven
   observations (runs `41052924099`, `41187113475`, `41188776833`, `41192896331`, `41195614333`,
