@@ -29,12 +29,19 @@
 //! lag *discards* a frame (it is absent from the parent's feed), while a
 //! reordering *preserves every frame but changes their order* — the answer frame
 //! is present, and numbered *after* the settle frame. No existing test can see
-//! either: the monotonicity pin in `worker_smoke.rs`
-//! (`every_frame_after_start_carries_a_monotonic_frame_seq`) asserts contiguity,
-//! which a reordering preserves (writing 7 then 8 in either order still yields the
-//! set {7,8}), and nothing at all asserts that a causally-preceding frame precedes
-//! its successor on the wire. **So this file must not assert contiguity as its
-//! headline** — that would be a duplicate pin proving nothing.
+//! either, and **the reason is narrower than "contiguity is blind to reordering"** —
+//! an earlier version of this docblock claimed that, and it is wrong:
+//! `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq`
+//! asserts `pair[1] == pair[0] + 1` over `seen.windows(2)`, and a two-frame
+//! reversal `[8, 7]` **does** trip it. What that pin cannot see is that it never
+//! observes the frames this candidate is about: it reads the **first three stamped
+//! frames** of a startup-only session (`subagentEnabled: false`,
+//! `enabledTools: ["bash"]`, and **no `prompt` frame**, so no turn runs), so no
+//! answer-chunk-versus-settle pair exists in what it reads. Neither prediction is
+//! covered: nothing asserts that a causally-preceding frame precedes its successor
+//! on the wire, and nothing observes the pair on a live subagent turn.
+//! **So this file must not assert contiguity as its headline** — on the frames it
+//! reads that would be a duplicate pin proving nothing.
 //!
 //! # Why the vantage point is the PARENT's inbound log, not a reader on the
 //! child's stdout
@@ -613,84 +620,6 @@ struct SegmentFinding {
 /// [`Logged::is_settle`]), so neither of those can be a reordering of it.
 fn is_invariant_pair_inversion(a: &Logged, b: &Logged) -> bool {
     (a.is_answer_chunk() && b.is_settle()) || (a.is_settle() && b.is_answer_chunk())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Build a one-line log entry. `kind` / `sub` are the two discriminators the
-    /// predicates read, so the fixture exercises the real classification and not
-    /// a stand-in.
-    fn line(seq: u64, kind: &str, sub: &str, position: usize) -> Logged {
-        Logged {
-            seq: Some(seq),
-            kind: kind.to_string(),
-            session: None,
-            sub: sub.to_string(),
-            text: String::new(),
-            position,
-            raw: String::new(),
-        }
-    }
-
-    /// A genuine candidate-(B) reordering: the chunk and the settle the
-    /// assertion orders, with the settle numbered BELOW the chunk.
-    #[test]
-    fn a_chunk_and_its_settle_numbered_out_of_order_is_a_pair_inversion() {
-        let chunk = line(12, "sink-frame", "agent_message_chunk", 34);
-        let settle = line(11, "event", "agent_settled", 35);
-        assert!(is_invariant_pair_inversion(&chunk, &settle));
-        // The ordering is irrelevant: either side may carry the smaller number.
-        assert!(is_invariant_pair_inversion(&settle, &chunk));
-    }
-
-    /// THE regression this predicate exists for. The earlier OR-over-both-sides
-    /// shape tagged this, because the chunk alone satisfies one disjunct — and it
-    /// is a counter artefact, not a reordering of the capture feed.
-    #[test]
-    fn a_chunk_inverted_against_an_unrelated_frame_is_not_a_pair_inversion() {
-        let chunk = line(12, "sink-frame", "agent_message_chunk", 34);
-        let unrelated = line(11, "event", "message_update", 35);
-        assert!(
-            !is_invariant_pair_inversion(&chunk, &unrelated),
-            "a chunk-versus-message_update inversion is a counter artefact; tagging it \
-             [INVARIANT PAIR] is the misreading this predicate forbids"
-        );
-    }
-
-    /// Neither ordered pair: the pair is always ONE sink-frame and ONE event line,
-    /// so a settle-versus-other-event inversion cannot be a reordering of it.
-    #[test]
-    fn two_settles_numbered_out_of_order_is_not_a_pair_inversion() {
-        let a = line(30, "event", "agent_settled", 1);
-        let b = line(29, "event", "agent_settled", 2);
-        assert!(!is_invariant_pair_inversion(&a, &b));
-    }
-
-    /// Same for two chunks — and this is the shape the measured run produced.
-    #[test]
-    fn two_chunks_numbered_out_of_order_is_not_a_pair_inversion() {
-        let a = line(27, "sink-frame", "agent_message_chunk", 1);
-        let b = line(26, "sink-frame", "agent_message_chunk", 2);
-        assert!(!is_invariant_pair_inversion(&a, &b));
-    }
-
-    /// A non-member frame against a member: no side may be the wrong kind.
-    #[test]
-    fn a_non_member_frame_against_a_settle_is_not_a_pair_inversion() {
-        let hello = line(5, "hello", "", 1);
-        let settle = line(4, "event", "agent_settled", 2);
-        assert!(!is_invariant_pair_inversion(&hello, &settle));
-    }
-
-    /// A look-alike `sub` is not a member: the discriminators are exact strings.
-    #[test]
-    fn a_lookalike_sub_is_not_a_member_of_the_ordered_pair() {
-        let chunk = line(12, "sink-frame", "agent_message_chunks", 34);
-        let settle = line(11, "event", "agent_settled", 35);
-        assert!(!is_invariant_pair_inversion(&chunk, &settle));
-    }
 }
 
 /// Segment the log into per-Worker frame streams and check each one's numbers
@@ -1613,4 +1542,82 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     );
     // `debuglog` is disabled by `DisableDebuglogOnExit` on scope exit, under the
     // `ENV_LOCK` still held by `_lock`.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a one-line log entry. `kind` / `sub` are the two discriminators the
+    /// predicates read, so the fixture exercises the real classification and not
+    /// a stand-in.
+    fn line(seq: u64, kind: &str, sub: &str, position: usize) -> Logged {
+        Logged {
+            seq: Some(seq),
+            kind: kind.to_string(),
+            session: None,
+            sub: sub.to_string(),
+            text: String::new(),
+            position,
+            raw: String::new(),
+        }
+    }
+
+    /// A genuine candidate-(B) reordering: the chunk and the settle the
+    /// assertion orders, with the settle numbered BELOW the chunk.
+    #[test]
+    fn a_chunk_and_its_settle_numbered_out_of_order_is_a_pair_inversion() {
+        let chunk = line(12, "sink-frame", "agent_message_chunk", 34);
+        let settle = line(11, "event", "agent_settled", 35);
+        assert!(is_invariant_pair_inversion(&chunk, &settle));
+        // The ordering is irrelevant: either side may carry the smaller number.
+        assert!(is_invariant_pair_inversion(&settle, &chunk));
+    }
+
+    /// THE regression this predicate exists for. The earlier OR-over-both-sides
+    /// shape tagged this, because the chunk alone satisfies one disjunct — and it
+    /// is a counter artefact, not a reordering of the capture feed.
+    #[test]
+    fn a_chunk_inverted_against_an_unrelated_frame_is_not_a_pair_inversion() {
+        let chunk = line(12, "sink-frame", "agent_message_chunk", 34);
+        let unrelated = line(11, "event", "message_update", 35);
+        assert!(
+            !is_invariant_pair_inversion(&chunk, &unrelated),
+            "a chunk-versus-message_update inversion is a counter artefact; tagging it \
+             [INVARIANT PAIR] is the misreading this predicate forbids"
+        );
+    }
+
+    /// Neither ordered pair: the pair is always ONE sink-frame and ONE event line,
+    /// so a settle-versus-other-event inversion cannot be a reordering of it.
+    #[test]
+    fn two_settles_numbered_out_of_order_is_not_a_pair_inversion() {
+        let a = line(30, "event", "agent_settled", 1);
+        let b = line(29, "event", "agent_settled", 2);
+        assert!(!is_invariant_pair_inversion(&a, &b));
+    }
+
+    /// Same for two chunks — and this is the shape the measured run produced.
+    #[test]
+    fn two_chunks_numbered_out_of_order_is_not_a_pair_inversion() {
+        let a = line(27, "sink-frame", "agent_message_chunk", 1);
+        let b = line(26, "sink-frame", "agent_message_chunk", 2);
+        assert!(!is_invariant_pair_inversion(&a, &b));
+    }
+
+    /// A non-member frame against a member: no side may be the wrong kind.
+    #[test]
+    fn a_non_member_frame_against_a_settle_is_not_a_pair_inversion() {
+        let hello = line(5, "hello", "", 1);
+        let settle = line(4, "event", "agent_settled", 2);
+        assert!(!is_invariant_pair_inversion(&hello, &settle));
+    }
+
+    /// A look-alike `sub` is not a member: the discriminators are exact strings.
+    #[test]
+    fn a_lookalike_sub_is_not_a_member_of_the_ordered_pair() {
+        let chunk = line(12, "sink-frame", "agent_message_chunks", 34);
+        let settle = line(11, "event", "agent_settled", 35);
+        assert!(!is_invariant_pair_inversion(&chunk, &settle));
+    }
 }

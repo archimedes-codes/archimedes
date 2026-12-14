@@ -139,7 +139,7 @@ of the card stands. Six angles enumerated it; four candidates die by code:
 | a cancel lands between the two adjacent emits | **NOT REACHABLE.** `Inbound::Abort` needs a *parent* cancel (neither test issues one); `Inbound::Close` comes only from `detach_worker`/`reap_all`/`finish_subagent`, none of which touch a child's `drives` entry mid-turn; the `Race::Dead` arm is **disabled** while a tool call is in flight and its bound is 30 minutes |
 | `feed_capture`'s missing-`drives` early return, `Dead`/`Cancelled`/`Exited` | **Ruled out** — wrong error strings; the observed string exists only in `settled_outcome`'s `Race::Settled` arm |
 | **`Lagged` on the parent's 256-slot broadcast** | **OPEN.** The only place a frame is discarded in normal operation. Its pin, `lagged_frames_log_continue_and_preserve_partial_salvage`, proves exactly what a lag costs a capture — and nothing observes a lag |
-| **the child's two stdout writers reorder** | **OPEN, and unmeasured.** The loop task writes `SinkFrame`s, a spawned pump task writes `Outbound::Event`s; `stamp_outbound` runs **outside** the per-line mutex. There is **no ENGINE reader, and no reader that checks ordering against causality** — the one desktop reader, `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq`, reads `frameSeq` off the real wire and asserts only *contiguity* (`seen[0] == 1`, then `pair[1] == pair[0] + 1` over `seen.windows(2)`), which a reordering preserves and which is therefore blind to this candidate. Enqueue-order ≠ write-order across those two writers. Same-channel order IS guaranteed (one pump task drains in order) |
+| **the child's two stdout writers reorder** | **OPEN, and unmeasured.** The loop task writes `SinkFrame`s, a spawned pump task writes `Outbound::Event`s; `stamp_outbound` runs **outside** the per-line mutex. There is **no ENGINE reader, and no reader that observes the chunk-versus-settle pair** — the one desktop reader, `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq`, reads `frameSeq` off the real wire and asserts *contiguity* (`seen[0] == 1`, then `pair[1] == pair[0] + 1` over `seen.windows(2)`). ⚠ **An earlier version of this row called that assertion "blind to reordering", which is WRONG**: a two-frame reversal `[8, 7]` trips `pair[1] == pair[0] + 1`. Its real limitation is scope — it reads the **first three stamped frames** of a startup-only session (`subagentEnabled: false`, `enabledTools: ["bash"]`, no `prompt` frame, so no turn runs), so no answer-chunk-versus-settle pair exists in what it observes. Enqueue-order ≠ write-order across those two writers. Same-channel order IS guaranteed (one pump task drains in order) |
 
 The two survivors are both **feed-side**, and they make opposite predictions about latency — which is
 the discriminator the card needs and nobody has run.
@@ -247,11 +247,14 @@ it is the one the entry itself already singles out as the run that then passed o
      present at 0.10.0 (`:595`). The 0.10.0-and-later range is simply the range this branch's
      `StartEnv` uses.)
    - assert a **causal ordering**, not a monotonicity, at the parent's read task. `frameSeq` is
-     already on the wire (`stamp_outbound`). There is **no ENGINE reader, and no reader that checks
-     ordering against causality** — the one desktop reader,
+     already on the wire (`stamp_outbound`). There is **no ENGINE reader, and no reader that observes
+     the chunk-versus-settle pair** — the one desktop reader,
      `worker_smoke.rs::every_frame_after_start_carries_a_monotonic_frame_seq`, reads it off the real
      wire and asserts contiguity (`seen[0] == 1`, then `pair[1] == pair[0] + 1` over
-     `seen.windows(2)`), which a reordering preserves. The assertion to add is therefore *"a
+     `seen.windows(2)`). ⚠ That assertion is **NOT** "blind to reordering" as this section used to say:
+     a two-frame reversal `[8, 7]` trips it. Its limitation is **scope** — it reads only the first
+     three stamped frames of a startup-only session (`subagentEnabled: false`, no `prompt` frame), so
+     the pair this candidate is about is never in what it reads. The assertion to add is therefore *"a
      causally-preceding chunk's `frameSeq` is less than a later-in-log settle's"*, taken from the
      **parent's `supervisor.log`** (armed with `debuglog::init(true, Some(scratch))`), whose line
      order IS the order `feed_capture` sees — the parent's read task is one sequential loop that logs
@@ -462,6 +465,44 @@ Three qualifications travel with it and none may be dropped when this row is quo
    ten runs with a non-empty one cannot exercise any of them. The trigger remains **unexplained**,
    and the collision + gaps above are a **new, previously unrecorded candidate** that no earlier
    note on this card contemplated — recorded here as a follow-up, not as a diagnosis.
+
+### ⚠ A NEW LEAD, found 2026-12-15 while reviewing the instrument — and it names a mechanism
+
+Two independent findings, both measured, that together point at a mechanism nobody had proposed:
+
+1. **The engine documents, in its own words, a window in which `feed_capture` becomes a permanent
+   no-op.** `src/worker/manager/subagent_flow.rs` (~1748-1760, `fulcrum-harness 0.12.11`) describes
+   the teardown's `drives` clear and the `drives.remove` at the end of `finish_subagent`, and says
+   the window between them is **"WIDE, not narrow"**: `reap_worker` sits between them and awaits the
+   child's exit with **up to TWO SECONDS** of grace. The pump is live for all of that — *"it stops
+   only when the process dies"* — so a frame landing in those ~2 s is fed to a `drives` entry that
+   has already been drained. The comment's own conclusion: **"once `drives.remove` lands NOTHING can
+   ever repair it: `feed_capture` becomes a permanent no-op for this child."**
+
+   **That is candidate (A)'s drop site, and it is not a `Lagged`.** It is the silent
+   `let Some(drive) = drives.get_mut(session_id) else { return; };`, and the engine has already
+   characterised the race that reaches it. The card's two candidates were both feed-*side*
+   mechanisms; this one is a **teardown-ordering** mechanism with a named ~2 s window and a named
+   consequence (an unrecoverable row). It is consistent with every observation on this card: the
+   inbound log stays **clean** (the frames really did arrive and really were in order — the lens
+   agrees), and the capture is empty because the frames were fed to a drained entry.
+
+2. **The instrument's own scan cannot see a chunk that precedes its settle in the log.**
+   `scan_causal_ordering` filters `settles.iter().filter(|s| s.position > chunk.position)`, so a
+   settle logged BEFORE its chunk is never compared — measured directly: a synthetic wire with
+   settle@10/seq 11 and chunk@11/seq 12 yields **`comparisons = 0, violation = false`** under the
+   current predicate. The existing `comparisons > 0` vacuity guard is satisfied by the PARENT's later
+   pairs, so the run still reads green. (An automated review raised this as "pair them regardless of
+   position"; that remedy is **wrong as stated** — on a healthy wire every settle is logged after
+   every chunk of the same turn, so dropping the position filter compares cross-turn pairs and
+   manufactures violations. The honest form is to compare a chunk against a settle **in the same
+   worker segment regardless of position**, and to count a settle-before-chunk pair as its own
+   reported category rather than as a violation.)
+
+Neither is a fix, and neither is a diagnosis: (1) is a mechanism that fits the evidence and has never
+been observed emptying a capture on this fixture, and (2) is a coverage hole in the new instrument.
+Both belong with the follow-up that arms the silent `else` — which is now clearly the highest-value
+item on this card, because it is the only one that can observe (1) directly.
 
 **Follow-ups this observation implies, none of them a fix:**
 

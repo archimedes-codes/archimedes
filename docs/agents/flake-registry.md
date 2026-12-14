@@ -18,8 +18,8 @@ crate with BOTH #122 guards alive, so the guard contradiction IS that entry's ca
 capture was empty stays open. That note also corrects three instruments in the entries below: the deny
 entry's failing leg is **macos-latest** (`43787599220` only — `43881764169`'s ubuntu label is
 correct and stands), its `grep -c` check was void because the line it greps for goes to an unarmed
-file, and the instrument it recommended (a `frameSeq` monotonicity assertion) is **blind** to the
-defect it was proposed for.
+file, and the instrument it recommended (a `frameSeq` monotonicity assertion) does not observe the
+defect it was proposed for — see the corrected reason at the instrument paragraph below.
 **Four entries were closed on 2026-12-10** —
 three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
 engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
@@ -328,11 +328,16 @@ Two rules apply to every entry here:
   the retry ladder (1+2+4+8 s), so it discriminates nothing.
   **THE INSTRUMENT — and the version this note first shipped recommended the wrong one, so read this
   paragraph and not the sentence it replaces.** An earlier draft of this note said "assert `frameSeq`
-  monotonicity at the parent's read task". **Monotonicity is the wrong assertion and is BLIND to the
-  defect**: a reordering PRESERVES contiguity — frames 7 and 8 written in either order are still the
-  set {7,8} — so a monotonicity pin cannot see the reordering candidate at all, and `worker_smoke.rs`
-  already pins contiguity anyway (named above), so it would also add nothing new. What a reordering
-  destroys is ordering against causality, so the recommendation is replaced with BOTH of its halves:
+  monotonicity at the parent's read task". **Monotonicity is the wrong assertion, but NOT for the
+  reason this note first gave — corrected 2026-12-15, and the correction matters because it changes
+  what the replacement has to buy.** The note claimed a reordering PRESERVES contiguity, since frames
+  7 and 8 written in either order are still the set {7,8}. That reasoning is wrong about the
+  assertion as written: `worker_smoke.rs` pins `pair[1] == pair[0] + 1` over *adjacent* frames, and a
+  two-frame reversal `[8, 7]` **does** trip it. The real defect of the recommendation is **scope**,
+  not blindness: that pin reads only the first three stamped frames of a startup-only session
+  (`subagentEnabled: false`, no `prompt` frame, so no turn runs), so the answer-chunk-versus-settle
+  pair this candidate is about is never in what it observes — and no other reader observes it either.
+  So the recommendation is replaced with BOTH of its halves, which together close the scope gap:
   - **The assertion:** "a causally-preceding chunk's `frameSeq` is **LESS THAN** a later-in-log
     settle's" — a causal-ordering invariant over `frameSeq`, not a monotonicity/contiguity pin.
   - **The vantage point:** the **parent's `supervisor.log`**, armed with
@@ -340,8 +345,9 @@ Two rules apply to every entry here:
     logs every inbound line and then `send`s it, in read order, so **the order lines appear in that
     file IS the order `feed_capture` sees** — an ordering violation there is an ordering violation in
     the capture feed.
-  Both halves are this plan's Spec **Decision 2** (monotonicity is blind; the discriminator is a
-  causal-ordering assertion) and **Decision 3** (the log's line order is the capture feed's order),
+  Both halves are this plan's Spec **Decision 2** (the discriminator is a causal-ordering assertion;
+  the existing pin's limitation is scope, not blindness — see the correction above) and **Decision 3**
+  (the log's line order is the capture feed's order),
   and neither needs an engine change: `debuglog::init` is `pub`, and — smaller than the note first
   said — `StartEnv::with_diagnostics_dir` **already exists and is `pub`** in the pinned crate
   (`src/worker_types.rs`), with the child **already inheriting the parent's directory**
