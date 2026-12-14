@@ -146,6 +146,17 @@ if ! conf_version="$(read_version "$conf_file")"; then exit 1; fi
 # move together.
 check_engine_versions_agree() {
   local root_manifest="$repo_root/Cargo.toml"
+
+  # No root manifest AND no `crates/` directory means this is a checkout with no
+  # engine in it — the shape this repo's own test fixtures build, and the shape a
+  # standalone `src-tauri` checkout has. Nothing to agree on, so say so and pass:
+  # a refusal here would break `check-versions.test.sh`, whose fixtures are a
+  # three-file tree with no workspace. The real repo always has both, and the
+  # `seen < 2` refusal below is what catches a workspace that LOST its members.
+  if [[ ! -f "$root_manifest" && ! -d "$repo_root/crates" ]]; then
+    engine_member_count=0
+    return 0
+  fi
   if [[ ! -f "$root_manifest" ]]; then
     echo "error: root manifest is missing: Cargo.toml" >&2
     return 1

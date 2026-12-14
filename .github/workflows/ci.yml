@@ -92,6 +92,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+
+    env:
+      # Inherited by every process the Rust suite spawns, so the stray-process
+      # census can attribute a live pid to THIS run by value. Must be exported
+      # BEFORE `cargo test`: a child that starts without it is
+      # indistinguishable from somebody else's process and is left alone forever.
+      FULCRUM_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -754,3 +761,45 @@ jobs:
       # self-test above pins the claim so a rewiring to the `-p` form reddens.
       - name: Check the rquickjs build graph has no custom allocator
         run: bash scripts/check-rquickjs-allocator.sh
+
+      # ── Guards that came IN with the engine ────────────────────────────────
+      # The agent engine moved into this repo as workspace members under
+      # `crates/`, and it brought two guards with it. They are wired here rather
+      # than left as scripts on disk because an unwired guard is a script nobody
+      # runs: it rots, and its green means nothing.
+
+      # A lock cargo already has is TRUSTED, never re-resolved: `--locked`,
+      # `cargo metadata --locked`, `cargo package --list` and `cargo update
+      # --offline` all exit 0 over a lock pinning a YANKED version, because they
+      # only check that the lock still matches the MANIFESTS. A yanked pin can
+      # only arrive by hand-edit or a bad merge, after which every build path
+      # ships it. This guard reads cargo's own sparse index cache, so it runs
+      # offline — which is why the `cargo fetch` before it is load-bearing: a
+      # cache miss is a refusal (exit 2), never a pass.
+      - name: Fetch the registry index for the yank guard
+        run: cargo fetch
+
+      - name: Prove the lock-yank guard can fail
+        run: bash scripts/check-lock-yanked.sh --self-test
+
+      - name: Check Cargo.lock pins no yanked version
+        run: bash scripts/check-lock-yanked.sh
+
+      # The engine's child-process census: no leaked worker or fixture process
+      # outlives the run. ENFORCED ON UNIX ONLY, and the Windows leg is
+      # ADVISORY on purpose — it reports every live match and kills nothing,
+      # because no bash-accessible mechanism there reads another process's
+      # environment to attribute it to this run. The self-test therefore takes
+      # `--allow-skips` on the non-unix legs (setsid is absent there, so two
+      # self-test cases cannot plant a process), while the ubuntu leg runs the
+      # same self-test WITHOUT the flag and proves those paths.
+      - name: Prove the stray-process census can fail (ubuntu, no skip tolerated)
+        if: runner.os == 'linux'
+        run: bash scripts/check-no-stray-processes.sh --self-test
+
+      - name: Prove the stray-process census can fail (macOS and Windows, expected skips tolerated loudly)
+        if: runner.os != 'linux'
+        run: bash scripts/check-no-stray-processes.sh --self-test --allow-skips "setsid absent on macOS and on Git-for-Windows bash, so the self-test cases that plant a process cannot run here; the ubuntu leg runs this same self-test WITHOUT the flag and proves those paths"
+
+      - name: Check for stray worker/fixture processes from this run
+        run: bash scripts/check-no-stray-processes.sh
