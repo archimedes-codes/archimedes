@@ -203,13 +203,13 @@ for the test book (item 1) — just not where a reader would look. The
 authoritative spelling is
 `LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`: figure numeric-descending, ties broken
 by path, and it is what `--update` writes every ledger with
-(`update_class_ledger`, `scripts/check-file-size.sh:664`; a second and a third
-ranking of freshly-measured data at `:798` and `:968` use the same shape). Five things follow from it.
+(`update_class_ledger`, `scripts/check-file-size.sh:665`; a second and a third
+ranking of freshly-measured data at `:799` and `:969` use the same shape). Five things follow from it.
 
 1. **The order is numeric-descending, and the guard never checks it — only one
    harness does, and only for one book.** Every `sort` in `check-file-size.sh`
-   ranks *freshly-measured* data (`:525` sorts the walk, `:664` and `:798` and
-   `:968` rank measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
+   ranks *freshly-measured* data (`:526` sorts the walk, `:665` and `:799` and
+   `:969` rank measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
    at `69d922ea` — the script has no ordering variable at all — and
    `read_baseline` (`:567`) parses the ledger as a set — malformed lines refused —
 and never compares a row to the one above it. A hand-spliced or out-of-order ledger gets a perfectly green guard.
@@ -597,7 +597,7 @@ shape it wants — `## What refutes this` occurs four times (once in each of
    this file is the proof. `git show bd3650dc -- scripts/file-size-baseline.txt`
    contains `+721⇥src-tauri/src/commands/tasks.rs`, a first ledger entry, and
    nobody acted on it. (Read that precisely, because the easy wrong lesson is "the tool did it behind my back":
-   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:694-713`) and a plain check
+   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:695-714`) and a plain check
    leaves it byte-identical, so that `+721` line is a deliberate run's output that was committed unread — the
    visibility was there, the decision was not.) So the asymmetry to design around is real: a **rise** past
    an existing entry reddens CI and does bite; a **first** entry is only a diff

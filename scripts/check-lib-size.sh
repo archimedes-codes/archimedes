@@ -59,11 +59,14 @@
 #
 # THE TWO GATES, AND WHICH ONE BINDS `lib.rs` — do not confuse them:
 #
-#   - `HARD_GATE=800` (`check-file-size.sh:252`) fires ONLY for a file with no
-#     baseline entry (`check-file-size.sh:876-883`). `lib.rs` HAS an entry, so
-#     that gate does not apply to it. The script's DEFAULT is that gate, kept for
-#     the case where the ledger has no row — see FALLBACK below.
-#   - The BASELINE rule (`check-file-size.sh:886-890`) refuses
+#   - `HARD_GATE=800` — the `HARD_GATE` constant in `check-file-size.sh`'s THE
+#     NUMBERS block, read by `class_gate`'s production arm — fires ONLY for a file
+#     with no baseline entry (`verdict_class`'s no-ledger-row arm, the
+#     `[[ -z "$baseline_count" ]]` test). `lib.rs` HAS an entry, so that gate does
+#     not apply to it. The script's DEFAULT is that gate, kept for the case where
+#     the ledger has no row — see FALLBACK below.
+#   - The BASELINE rule (`verdict_class`'s baseline arm, the
+#     `((measured_count > baseline_count))` comparison) refuses
 #     `measured_count > baseline_count`, and AGENTS.md states it as "a baselined
 #     file may not grow by even ONE code line". THIS is the binding constraint,
 #     and it is what `--code-lines N` asserts.
@@ -111,7 +114,7 @@
 set -euo pipefail
 
 # THE INSTRUMENT — copied VERBATIM from `check-file-size.sh`'s `code_lines`
-# (`check-file-size.sh:382`) so the two can never disagree about what a code line
+# function so the two can never disagree about what a code line
 # is. Drops blank lines, whole-line `//`, block-comment continuation lines starting
 # `*`, and lines starting `/*`.
 #
@@ -366,8 +369,8 @@ ledger="$root/scripts/file-size-baseline.txt"
 # `grep -vc` on an absent file exits 2 and prints no count, so `${n:-0}` would
 # yield 0 — and 0 is within every budget, so a guard pointed at a typo'd root, a
 # deleted file or a renamed subject would report "0 code lines, green" forever.
-# That is exactly the blind walk `check-file-size.sh:1080` refuses for the whole
-# census, and this script must not repeat it in miniature.
+# That is exactly the blind walk `run_guard`'s `FLOOR_FILES` refusal refuses for
+# the whole census, and this script must not repeat it in miniature.
 if [[ ! -f "$path" ]]; then
   echo "RED: $subject is MISSING under $root — refusing rather than reporting green." >&2
   echo "     A guard that walks nothing measures nothing, and a missing count would" >&2
