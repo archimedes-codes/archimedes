@@ -1,0 +1,309 @@
+---
+status: accepted
+date: 2026-12-16
+superseded-by:
+---
+
+# The lever client fixes TWO conventions it inherits from a server that fixes neither — the `record_id` delimiter and the payload's `v` byte — and both are irreversible, because lever has no delete verb and no GC
+
+## Status
+
+Accepted. Written BEFORE the first record is pushed, which is not ceremony: the two conventions this
+file settles are the two that cannot be changed later without leaving rows nothing can read.
+
+## Scope
+
+This ADR covers the lever client's record **identity** (what string goes in lever's `record_id`
+column) and record **payload** (what goes inside the sealed blob). It covers neither the crypto (the
+vault key, the AAD layout and the seal are lever's `internal/sync` and out of scope here) nor the
+sync loop.
+
+The code that encodes the two decisions is
+`src-tauri/src/lever/ids.rs` (identity) and `src-tauri/src/lever/schema.rs` (payload), reachable only
+through the one line this feature added to the crate root: `pub mod lever;` in `src-tauri/src/lib.rs`.
+
+## Why these two, and not the others
+
+Two decisions in this integration are irreversible, so both had to be settled before the first
+record was pushed. Everything else about the client — page size, retry policy, where the vault key
+lives — can be changed later at the cost of a release.
+
+1. **The `record_id` encoding.** lever binds the record id into the *authenticated* AAD, so the
+   string is not a label the server stores and ignores: it is part of the ciphertext's authentication.
+2. **The payload schema.** lever has no `kind` column by decision and specifies no discriminator, no
+   version field and no field list, so the client invents the whole envelope. Nothing server-side
+   constrains it, which also means nothing server-side *rescues* it: a format change with no version
+   byte orphans the corpus by convention instead of by version.
+
+The irreversibility is the same in both cases and comes from the same place, so it is stated once:
+
+> **This is irreversible.** The `record_id` is bound into the AAD, the AAD is authenticated, and
+> **lever has no delete verb and no GC**. A row whose id convention changes later is not "stale": it
+> is a row that still occupies its `(user_id, record_id)` slot, still counts against the pull's byte
+> bound, and can no longer be decrypted by the client that wrote it — and it can never be removed
+> through the API, because there is no verb to remove it with. The same is true of a payload whose
+> `v` byte moves: old rows stay in the corpus, keep being delivered to every device, and are
+> undecryptable-as-data the moment the reader stops recognising them. So the two conventions below
+> are fixed for the life of the corpus, not for the life of the client.
+
+## 1. The `record_id` is authenticated data, proven before any hash is cited
+
+The claim this section rests on is a behaviour, not a description, and it is pinned by a lever test
+whose source is quoted verbatim. `internal/sync/wire_vector_test.go` flips one bit of the AAD and
+demands the open be refused:
+
+```go
+	wrongAAD := append([]byte{}, buildRecordAAD(wireVectorUserID, wireVectorRecordID)...)
+	wrongAAD[len(wrongAAD)-1] ^= 0x01
+	if _, err := Open(key, wireVectorNonce, wrongAAD, blob); !errors.Is(err, ErrUnopenable) {
+		t.Errorf("Open() under a one-byte-changed AAD returned %v, want ErrUnopenable: the AAD is "+
+			"authenticated, so this is the failure a framing disagreement produces on both sides", err)
+	}
+```
+
+One byte of the AAD, flipped, and the stored blob is **permanently undecryptable** by that client.
+The test's own comment names the consequence for exactly our situation: *"the failure a framing
+disagreement produces on both sides"*. A change to the record-id convention is a framing
+disagreement, arriving on every device at once.
+
+The AAD's layout is what makes the `record_id` — and only the `record_id` — the client's problem.
+`buildRecordAAD` at `internal/sync/vault.go:511-519` appends:
+
+```go
+	aad = append(aad, formatVersion)
+	aad = binary.BigEndian.AppendUint32(aad, uint32(len(userID)))
+	aad = append(aad, userID...)
+	aad = binary.BigEndian.AppendUint32(aad, uint32(len(recordID)))
+	return append(aad, recordID...)
+```
+
+`formatVersion(1) ‖ uint32-be(len(userID)) ‖ userID ‖ uint32-be(len(recordID)) ‖ recordID`. The
+two length prefixes are mandatory on lever's side, and the reason it gives is the same reason a
+delimiter is needed on ours: *"without the prefixes ("ab", "c") and ("a", "bc") concatenate to the
+same bytes and two different records authenticate under one AAD."* lever solves that ambiguity for
+its own two strings with length prefixes; it defines **no** delimiter, escaping or character set
+*inside* `recordID`, because that string is the client's natural key and lever refuses to choose one.
+That choice is therefore ours to make, and this ADR makes it.
+
+The hash citation for the same property (AES-GCM's authentication tag covering the AAD) is
+deliberately SECOND and deliberately not load-bearing: a hash function's guarantee is a fact about
+cryptography, whereas the quoted test is a fact about *this* server's behaviour under *this*
+framing disagreement, and only the second one can tell us what happens to our rows.
+
+### What lever actually enforces about the string
+
+`docs/api-v1.md:489-492` says the id is *"the client's own natural key"* and *"must be 1 to 256
+characters (`maxSyncRecordIDLen`); empty and over-length are both 400"*.
+
+⚠ **The word "characters" is wrong, and the discrepancy is recorded rather than harmonised.** The
+bound is on BYTES: `internal/server/handlers_sync.go:131` declares `maxSyncRecordIDLen = 256` and
+`:532` tests it with `len(item.RecordID)`, which in Go is the length of a `string` — its byte
+length. Its own comment (`:126-130`) compounds the error by saying *"in characters"*. A client that
+counted `chars()` would accept a 256-character id carrying multi-byte UTF-8 and get a 400 for it.
+`ids.rs` therefore enforces `s.len()` on the assembled UTF-8 string, i.e. its UTF-8 byte length,
+and the inline tests build a multi-byte fixture so the distinction is exercised rather than
+asserted.
+
+Per-user uniqueness is also lever's, not ours: `record_id` is the second half of the
+`(user_id, record_id)` primary key, so *"re-pushing an id REPLACES that record"*. That is what makes
+the convention irreversible in a second way — an id that collides silently overwrites, and there is
+no verb to undo it.
+
+## 2. The convention: `<kind> SOH <subject> SOH <component>[ SOH <component2>]`
+
+```
+<kind> U+0001 <subject> U+0001 <component>[ U+0001 <component2>]
+```
+
+`U+0001` (SOH, start of heading) is the delimiter. `parts[0]` is the **subject** and
+`parts[1..]` are the key **components**, so the form is variadic: three parts minimum, four when a
+table's own unique key has three columns.
+
+`record_id(kind, parts)` lives in `src-tauri/src/lever/ids.rs`, with
+`split_record_id(id) -> Result<RecordIdParts, RecordIdError>` as its inverse and
+`RecordIdParts { kind, subject, components }` as its answer.
+
+### The subject is per-kind, and the table is the contract
+
+There is no `session_id` in half the schema, so the convention takes a **subject** and not a session
+id. The subject is the row's **scoping key**: the thing that makes the components unique for a user.
+Its meaning is per-kind, and because it is AAD-bound and irreversible it is tabulated here rather
+than left to be inferred from a caller:
+
+| kind | table | `subject` | `component`(s) | why |
+|---|---|---|---|---|
+| `session` | `sessions` | *(empty)* | `id` | the id IS the subject; an empty first part keeps the arity at three-or-four |
+| `message` | `messages` | `session_id` | `kind`, `message_key` | the table's own `UNIQUE(session_id, kind, message_key)` |
+| `native_message` | `native_messages` | `session_id` | `seq` | `UNIQUE(session_id, seq)` |
+| `task` | `tasks` | `space_path` | `id` (`tsk_<uuid>`) | the table has **no** `session_id`; `space_path` is what scopes a card, and `id` alone is not reconstructible by a second device without it |
+| `task_artifact` | `task_artifacts` | `space_path` | `task_id`, `key` | **composite PK `(task_id, key)`** — needs TWO components |
+| `stage` | `stages` | *(empty)* | `space_path`, `slug` | **composite PK `(space_path, slug)`** — put both in `component` and leave `subject` empty |
+
+The tables are read from `src-tauri/src/storage/db/mod.rs`'s `SCHEMA` batch (`sessions` :933,
+`messages` :976, `native_messages` :986, `stages` :1010, `tasks` :1032, `task_artifacts` :1080),
+not from a plan.
+
+### The arity rule, and why it is not a fixed 3
+
+`messages` carries three columns in its unique key, so its id has four parts. `task_artifacts` and
+`stages` carry composite primary keys, so they also need four. A three-argument
+`record_id(kind, session_id, component)` therefore **cannot encode four of the six kinds** —
+`tasks`, `stages` and `task_artifacts` have no `session_id` at all, and two of those three have
+composite keys. Whatever an agent invented to fill that hole would become a permanent AAD-bound wire
+value, which is the failure this ADR exists to prevent.
+
+The variadic form is what makes the two empty-subject kinds (`session`, `stage`) and the two
+two-component kinds (`message`, `task_artifact`) expressible with ONE rule instead of two: a part is
+empty when the table has no scoping key for that kind, and there is one or two components when the
+table's unique key has one or two columns besides it. `split_record_id` enforces the arity that
+survives the join (`Malformed` below three parts), and `split_record_id ∘ record_id` round-trips for
+all six kinds — pinned inline, one case per row of the table above, because a three-part-only
+implementation passes a `session` test and fails three of the six.
+
+### The delimiter: U+0001, and why `:`, `|` and `/` were rejected
+
+**No Archimedes key alphabet contains a control character**, and that is not luck — it is the
+property that has to hold for every part the delimiter can meet:
+
+- Session ids are minted as `format!("arch_{}", uuid::Uuid::new_v4())`
+  (`crates/archimedes-codes-harness-core/src/ids.rs:19`) or as `uuid::Uuid::new_v4().simple()`
+  (`crates/archimedes-codes-harness-core/src/types.rs:23`): hex, hyphens and underscores.
+- Task ids are `format!("tsk_{}", uuid::Uuid::new_v4())` (`src-tauri/src/storage/db/tasks.rs:194`).
+- Stage slugs, artifact keys, `sessions.id`, `native_messages.seq` and `messages.kind` are all
+  constrained words or numbers.
+
+But two parts are **not** constrained to that alphabet, and both reach the wire:
+
+- **`message_key` is engine-supplied with no schema constraint.** `messages.message_key` is a
+  `TEXT` column with no check, no grammar and no length bound (`db/mod.rs:976-985`).
+- **`space_path` is an arbitrary user path.** It is `spaces.path`, a `TEXT PRIMARY KEY` holding an
+  absolute filesystem path, so it can contain **any byte a filesystem allows** — including `#`,
+  spaces, and on the parts that are user-chosen directory names, punctuation of every kind.
+
+A **control character** is the only delimiter that cannot appear in either. `U+0001` is chosen
+because it is the first such character and because it renders as nothing in a log line rather than
+as a replacement glyph. The three obvious candidates are rejected on the evidence, not on taste:
+
+- **`:`** appears in a Windows absolute path (`C:\Users\…`), which on the parts that are user-chosen
+  directory names is exactly the input `space_path` carries.
+- **`|`** is legal in a POSIX filename, and Archimedes paths are user-chosen.
+- **`/`** is the path separator itself: `space_path` contains it many times over.
+
+Rejection is not a style preference here. A delimiter that can appear inside a part produces two
+ids for one row, or one id for two rows — and the second is the collision lever's own length-prefix
+comment describes ("two different records authenticate under one AAD"), arriving through our choice
+instead of ours being safe. The inline
+tests carry the counter-example rather than the claim: a `message_key` containing `:`, `|`, `/`,
+`-`, `_` and a space, and a `space_path` containing a `#` and a space, both round-trip.
+
+### The 256-byte bound is the one most likely to bite
+
+`space_path` is an absolute filesystem path, so of the six kinds this is the one where the bound is
+reachable by ordinary data rather than by a bug: a path over ~200 bytes plus a `tsk_<uuid>` task id
+(40 bytes) plus two delimiters plus the kind exceeds 256. The bound is enforced in BYTES, as §1
+records, and `record_id` returns `RecordIdError::TooLong(usize)` rather than panicking: an
+over-long id is a 400 from lever, and a caller that can recover beats a caller that crashes a sync
+loop. Both sides of the boundary are pinned inline, on a multi-byte fixture.
+
+## 3. The payload: one JSON object per record, `v` first
+
+```json
+{"v":1,"kind":"message","session_id":"…","row":{ …the row's own fields… }}
+```
+
+`src-tauri/src/lever/schema.rs` fixes this as `PayloadEnvelope { v, kind, session_id, row }`, with
+`PAYLOAD_SCHEMA_VERSION: u8 = 1` and `RecordKind` as exactly six snake_case strings:
+`"session"`, `"message"`, `"native_message"`, `"task"`, `"task_artifact"`, `"stage"` — the same six
+kinds, in the same order, as §2's table.
+
+**`v` is the schema version, and the reader MUST branch on it and refuse a version it does not know
+rather than guessing.** Guessing is what turns a format change into silent data loss: a field whose
+meaning moved would be read as the old meaning and written back to the local database. Refusing is
+loud, bounded, and costs one row until a reader catches up.
+
+`v` is the **client's own insurance and nothing server-side provides or requires it.** lever stores
+`payload` as opaque bytes (`docs/api-v1.md:493-498`: *"lever does not open it — it has no key, no
+password and nothing to derive one with"*), and its `sync_record_versions` table has a `version`
+column that means something else entirely: the sync *counter* a pull pages on, not a schema version.
+Two version fields with different meanings in one row is exactly why the schema version travels
+INSIDE the ciphertext and is named `v` and not `version`.
+
+`v` is **FIRST in the serialised order**, and that is asserted on the raw JSON string's first two
+characters rather than on a parsed map: `serde_json` preserves declaration order for structs, and a
+map's iteration order proves nothing about the wire. First is not decoration. It is the one byte
+position a reader can check before it commits to parsing the rest, and it is the position a
+future tool that has to classify unknown blobs by hand will look at.
+
+## 4. Deletion is a tombstone, and the JSON spelling below is NOT authority
+
+lever has no delete verb — ADR 0007 Decision 7 (`docs/decisions/0007-total-sync-e2ee.md:119-124`)
+says so and gives the reason: *"lever has no delete verb, because a delete lever could see would be
+a delete lever could run."* A delete therefore travels as a RECORD whose payload says it is deleted,
+and `schema::tombstone(kind, session_id)` builds it: `row` is the single-key object
+`{"deleted": true}`.
+
+⚠ **That spelling is a client-side convention and NOT authority.** It comes from
+`lever:docs/research/total-sync-design.md` (~line 186): *"`_createTombstone(id)` sets
+`tombstone.deleted = true` and it travels *inside* the encrypted payload, which is what lets other
+clients learn about a delete on their next poll."* That is a **research document**, and it is a
+document lever's own ADR 0007 corrects three other claims against. ADR 0007 Decision 7 itself says
+only *"Deletion is a tombstone INSIDE the encrypted payload"* and does **not** fix the JSON
+spelling; the `tombstone.deleted` shape above is Firefox Sync's, quoted second-hand.
+
+The research doc's own hedge is the load-bearing sentence, and it is what makes the choice safe
+rather than merely plausible: *"Deletion-as-record is a client-side convention on a payload-agnostic
+server, not a protocol feature."* lever is payload-agnostic — it cannot open the blob to check its
+shape — so ANY spelling works between our own readers and writers, and the spelling is ours to
+change while `v` still discriminates. What is NOT ours to change is the requirement that a delete
+travels as a record at all: the server never learns a row is gone except by receiving a record that
+says so.
+
+## Consequences
+
+- **The `record_id` never travels in the payload envelope.** `PayloadEnvelope` carries `kind`,
+  `session_id` and `row`, and the record id is NOT among them — lever already has it as the row's
+  primary-key column, so a second copy inside the ciphertext would be a second source of truth for
+  the one value that is irreversible. A reader reconstructs the id from the row through §2's table.
+- **The kind strings are spelled twice, deliberately, and a test pins the two together.**
+  `schema::RecordKind`'s serde form and `ids::kind_as_str`'s match are the same six strings, and
+  `the_kind_spellings_cannot_drift_from_serdes` asserts they agree for all six. The duplication buys
+  keeping the record id out of the JSON layer — no serializer, no allocation and no `Result` on the
+  one function every record pays for — and the test is what makes it safe. The drift it would catch
+  is AAD-bound.
+- **`split_record_id` enforces ARITY, not the per-kind emptiness rules.** `RecordIdParts` carries
+  only `kind` / `subject` / `components`, so it cannot tell a `session` (empty subject legal) from a
+  `message` (empty subject illegal) without a field naming the row's table; a caller that knows its
+  kind asserts the table's rule. Adding that field later changes what a decoded id answers with, so
+  it is recorded as a limit here rather than discovered by a caller that trusted the round trip.
+
+- **`ids.rs` imports `schema.rs`, and `schema.rs` never imports `ids.rs`.** `RecordKind` is part of
+  the payload envelope, so it is declared in `schema.rs`, while `record_id`'s signature needs it —
+  so the edge points from `ids` to `schema`. The reverse edge is a module cycle, which is a compile
+  error with no obvious fix. Stated because the natural instinct is the other way round.
+- **There is no `adr.rs` mirroring this file.** A constants file restating these numbers would be a
+  second home for the same decisions, and the two would drift. The ADR is the prose; `ids.rs` and
+  `schema.rs` are the code; nothing is a copy of both.
+- **`src-tauri/src/lever/mod.rs` declares EXACTLY four modules** — `crypto`, `ids`, `schema`,
+  `store` — alphabetically, and the comment above the list states the rule that a `pub mod` is
+  written by the task that CREATES its file. Writing all six up front is unsound: a module declared
+  before the wave that creates it does not build at fan-in. `client`, `sync`, `settings` and
+  `sync_loop` are declared by later tasks in later waves.
+- **`loop.rs` cannot exist.** `loop` is a Rust keyword (`rustc` rejects `pub mod loop;` with
+  "expected identifier, found keyword"), so the sync-loop module is `sync_loop.rs`. Recorded here
+  because a plan naming it `loop.rs` will be written back to disk by an agent that does not check.
+- **The tests are inline, and there is deliberately no `lever/tests/` tree.** ADR 0113 gives a
+  *split* production unit a mirror `tests/` tree; nothing here is split, and a shared
+  `tests/mod.rs` would be the one file every wave-1 sibling has to edit — which breaks the wave.
+  Inline `#[cfg(test)] mod tests` is also the house pattern for this layer. It counts toward the
+  file's code lines (`scripts/check-file-size.sh`), so each module stays well under the 800-line
+  production gate with its tests included; split by subject rather than adding a baseline entry if
+  one grows.
+- **The byte/character discrepancy is accepted, not harmonised.** lever's docs say "characters" and
+  its code says bytes. The client counts bytes, and the ADR records the gap so a future reader
+  reconciling the two docs knows which side this code follows and why.
+- **A tombstone never reaches lever's `record_id` namespace.** `schema::tombstone` takes
+  `(kind, session_id)` and carries NO task, artifact or stage kind, so a delete of a Board row is
+  local-only and pushes nothing — which is the one honest consequence of §2's table, since
+  `task_artifact` and `stage` take `space_path` as their subject and the function has no such
+  parameter. Extending it means widening its signature, and that is a decision for the task that
+  needs a Board delete, not an accident to be discovered from a missing row.

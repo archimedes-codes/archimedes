@@ -20,6 +20,11 @@ pub mod commands;
 pub use commands::key_focus::ProductionWorkerFactory;
 pub mod config;
 pub mod linux_env;
+// Alphabetical: `li` < `na`. `rustfmt` re-sorts the `pub mod` block on every run,
+// so the position is not fragile — the comment is what stops a later reader
+// reading the file as if `lever` had been added out of order, or "tidying" it by
+// moving the line. See ADR 0147.
+pub mod lever;
 pub mod navigation_guard;
 pub mod open;
 pub use agent::skills;
