@@ -73,7 +73,7 @@ impl SessionManager {
                     return Ok(None);
                 }
 
-                // Restricted tenants (Chat, Mail, Task Assistant, Scratchpad)
+                // Restricted tenants (Chat, Task Assistant, Scratchpad)
                 // cannot enforce their tool/file policies through an external
                 // ACP process.
                 if target_harness.is_some() {

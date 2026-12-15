@@ -49,9 +49,14 @@
 //! * `about:blank` — the webview boots on it and that load passes through
 //!   `on_navigation`.
 //! * `about:srcdoc` — `<iframe sandbox="allow-same-origin" srcDoc>` (no
-//!   `allow-scripts`, used for sanitized HTML email rendering) triggers
-//!   `about:srcdoc` in platform webviews, and `about:srcdoc` cannot be targeted
-//!   by an external anchor click.
+//!   `allow-scripts`) navigates a platform webview to `about:srcdoc`, and
+//!   `about:srcdoc` cannot be targeted by an external anchor click. **No
+//!   `srcDoc`/`iframe` producer remains in `src/` since the email strip removed
+//!   the sanitized-HTML renderer this arm was written for** (verified: zero hits
+//!   under `src/`); the arm is kept because the allowlist's job is to refuse
+//!   everything that is NOT on this list, so deleting a URL a webview can reach
+//!   would make the rule depend on today's DOM rather than on the scheme. If an
+//!   `srcDoc` producer is ever added it lands here already covered.
 //!
 //! Everything else — every real website, `file:`, `javascript:`, `data:`,
 //! `slack:` — is refused. (Real links reach the OS through `crate::open` /
@@ -130,9 +135,11 @@ pub fn is_app_url(url: &Url, dev_host: Option<&str>) -> bool {
             .host_str()
             .is_some_and(|host| LOOPBACK_HOSTS.contains(&host) || is_dev_host(host, dev_host)),
         // `about:blank` is the page the webview boots on; `about:srcdoc` is
-        // triggered in platform webviews by `<iframe sandbox="allow-same-origin"
-        // srcDoc>` (no `allow-scripts`) for sanitized email rendering and cannot
-        // be targeted by an external anchor click. Not the whole `about:` scheme.
+        // triggered in platform webviews by a sandboxed `<iframe … srcDoc>` (no
+        // `allow-scripts`) and cannot be targeted by an external anchor click.
+        // No such producer exists in `src/` today — the arm is kept so the rule
+        // stays a scheme allowlist and not a snapshot of the current DOM (the
+        // header states the full reason). Not the whole `about:` scheme.
         "about" => matches!(url.path(), "blank" | "srcdoc") && url.query().is_none(),
         _ => false,
     }
@@ -323,8 +330,10 @@ mod tests {
     }
 
     /// `about:` is not a blanket allow — only `about:blank` (initial webview
-    /// boot) and `about:srcdoc` (sandboxed `<iframe srcDoc>` for sanitized
-    /// email rendering; cannot be targeted by an external anchor click).
+    /// boot) and `about:srcdoc` (a sandboxed `<iframe srcDoc>` target, which no
+    /// external anchor click can reach; no producer of one exists in `src/`
+    /// today, and the arm is kept as a scheme allowlist rather than a DOM
+    /// snapshot — see this file's header).
     #[test]
     fn refuses_about_pages_that_are_not_blank() {
         check(&[

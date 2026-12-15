@@ -1,6 +1,6 @@
 //! Per-start session overrides (`SessionStartOverrides`) and model/thinking
-//! resolution helpers shared by the coding surface and narrowed tenants
-//! (Mail, Task Assistant, Chat).
+//! resolution helpers shared by the coding surface and the narrowed tenants
+//! (Task Assistant, Chat, Scratchpad).
 
 use std::collections::HashMap;
 
@@ -11,10 +11,10 @@ use crate::types::ContextUsage;
 
 use super::{remembered_thinking_level, resolve_composed_model, resolve_native_model};
 
-/// Per-start overrides allowing isolated tenants (Mail, Task Assistant, Chat)
-/// to reuse `establish_worker_session` with a custom system prompt, narrowed
-/// or opt-in tool allowlist, subagent/MCP switches, dedicated file policy,
-/// model/thinking defaults, and zero Space registration.
+/// Per-start overrides allowing the isolated tenants (Task Assistant, Chat,
+/// Scratchpad) to reuse `establish_worker_session` with a custom system prompt,
+/// narrowed or opt-in tool allowlist, subagent/MCP switches, dedicated file
+/// policy, model/thinking defaults, and zero Space registration.
 #[derive(Clone)]
 pub(super) struct SessionStartOverrides {
     pub(super) system_prompt: Option<String>,
