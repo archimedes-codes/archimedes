@@ -51,15 +51,25 @@ const MENTION_RE = /\$([a-z0-9]+(?:-[a-z0-9]+)*)/g;
  * and an anchored scan is a different question from a search. Keep the two
  * grammars in step.
  *
- * MATCHED PAIR: the Rust side is `crate::skills::is_mentionable_name`
- * (`src-tauri/src/skills.rs`) — the predicate the `@` / `#` picker catalogs
- * filter on and the one `read_skill`'s model-hidden refusal branches on. Both
+ * MATCHED PAIR: the Rust side is `crate::skills::is_mentionable_name` —
+ * the predicate the `@` / `#` picker catalogs filter on and the one
+ * `read_skill`'s model-hidden refusal branches on. Both
  * sides carry
  * tests over the same name set (`scout` / `fast-recon` / mixed case IN;
  * `has space`, `a_b`, `a.b`, `café`, `a--b`, `-lead`, `trail-` OUT); change
  * one, the other moves with it. (The Rust side is ASCII-strict, so a name
  * carrying U+212A is rejected there yet matches here — the accepted,
  * tag-safe divergence documented on both.)
+ *
+ * Naming the Rust side by SYMBOL, never by a `src-tauri/src/…` path: that
+ * basename does not exist here, and it resolves only because the symbol is
+ * defined in `crates/archimedes-codes-harness-core/src/core_types.rs`
+ * (`pub fn is_mentionable_name`) and then re-exported step by step —
+ * `crates/archimedes-codes-harness-coding/src/skills.rs` (which only RE-EXPORTS
+ * it; it is not the definition site), `crates/archimedes-codes-harness/src/lib.rs`,
+ * `src-tauri/src/agent/mod.rs` — up to `pub use agent::skills;` in
+ * `src-tauri/src/lib.rs`, which is what puts `skills` at `src-tauri`'s crate root
+ * and makes `crate::skills::is_mentionable_name` the correct in-repo spelling.
  */
 export function isMentionableSkillName(name: string): boolean {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name.toLowerCase());

@@ -1785,7 +1785,10 @@ describe("splitMentionBlocks — the two real block literals still round-trip (A
 
 describe("isMentionableSkillName — can a `$` token ever carry this name?", () => {
   // The TS half of the MATCHED PAIR whose Rust half is
-  // `crate::skills::is_mentionable_name` (`src-tauri/src/skills.rs`): both test
+  // `crate::skills::is_mentionable_name` — defined in
+  // `crates/archimedes-codes-harness-core/src/core_types.rs` and re-exported up
+  // to `src-tauri/src/lib.rs`'s crate root by `pub use agent::skills;`, so it is
+  // named by SYMBOL here, never by a `src-tauri/src/…` path: both test
   // a name against the `$` token grammar `[a-z0-9]+(?:-[a-z0-9]+)*` up to case,
   // and any UI that OFFERS a `$name` route must filter on it — a name outside
   // the grammar expands NOTHING, so the offer is a silent dead end (ADR 0031).
