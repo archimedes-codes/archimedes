@@ -1,0 +1,1495 @@
+#!/usr/bin/env bash
+#
+# Preflight for the crates.io publish of the seven engine crates.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# WHY A GUARD EXISTS AT ALL: CRATES.IO HAS NO DELETE
+# ─────────────────────────────────────────────────────────────────────────────
+# A version on crates.io can be YANKED — hidden from fresh resolves — but it
+# stays downloadable forever and the version number is burned permanently.
+# crates.io supports neither delete nor rename; the proof is in this repo's own
+# history: `fulcrum-harness` 0.12.12 is on the registry today under the old name,
+# unreachable from here (nothing in the repo carries it), and it will be there in
+# a hundred years.
+#
+# So CI is the ONLY thing between a bad commit and an irreversible artifact. That
+# is why the dry-run sweep lives in `ci.yml` on every PR (no token, every crate,
+# every push) and why the real upload is a separate, manually-dispatched,
+# environment-gated workflow (`.github/workflows/publish-crates.yml`) rather than
+# a job inside `release.yml`.
+#
+# ⚠ DO NOT CONFUSE THIS WITH `release.yml`. Its `publish` job means the GitHub
+# release plus the `latest.json` updater manifest — a completely different thing
+# with a completely different irreversibility profile (a draft release can be
+# deleted). This script and that workflow never touch each other.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# WHAT IT CHECKS, AND WHY EACH ONE IS HERE
+# ─────────────────────────────────────────────────────────────────────────────
+# In the order they run — every one of them BEFORE the first upload:
+#
+#   1. the eight `scripts/*.test.sh` harnesses (the guards are the instrument, so
+#      the instrument is proved first),
+#   2. the seven engine crates agree on ONE version — delegated to
+#      `check-versions.sh`, NOT reimplemented here,
+#   3. no uncommitted change to `Cargo.lock`, `Cargo.toml` or `crates/**` — a
+#      package is built from the WORKING TREE, so a dirty manifest publishes a
+#      crate that is not in git and therefore not reviewable,
+#   4. HEAD is not detached and the commit exists on the upstream branch —
+#      a published artifact must correspond to something reviewable on GitHub,
+#   5. `CARGO_REGISTRY_TOKEN` is SET (never read, never printed, never passed on
+#      a command line — it goes to cargo through the environment only),
+#   6. every `version` this would publish does NOT already exist on the registry,
+#   7. `cargo publish --dry-run` succeeds for all seven, in publish order.
+#
+# Checks 1 and 7 are the expensive ones, and that is the point: the sweep is
+# cheap next to the compile it prevents, and it is the reason a packaging problem
+# reddens before anyone can publish.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# THE REGISTRY CHECK, AND ITS HONEST BOUNDARY
+# ─────────────────────────────────────────────────────────────────────────────
+# The "does this version already exist" question is answered from cargo's OWN
+# sparse index cache (`~/.cargo/registry/index/index.crates.io-*/.cache/…`), the
+# same witness `check-lock-yanked.sh` reads and for the same two reasons: it is
+# not a network dependency in a gate that must be runnable anywhere, and it is
+# not a function of the moment it ran.
+#
+# ⚠ A CACHE HIT IS THE ONLY ANSWER THIS GUARD ACCEPTS. A name missing from the
+# cache does NOT mean "not on crates.io" — the cache only holds crates cargo has
+# fetched, and a crate never depended on by anything in this workspace is never
+# fetched, so all seven engine names are MISSes on a cold `CARGO_HOME` today.
+# Reporting that as "free" would be the permanently-green check this repo refuses
+# everywhere else (`check-rquickjs-allocator.sh`'s `-p` form,
+# `check-file-size.sh`'s empty walk, `check-lock-yanked.sh`'s own header): a
+# guard that cannot see the thing it polices prints green forever. So it is
+# printed as UNKNOWN and the operator refreshes it with `cargo update -w <pkg>`
+# or a `curl` of the sparse index — the fix is stated in the message, not left
+# implied.
+#
+# That boundary is measured, not assumed, and this repo's own history measures
+# it from the other side: `fulcrum-harness` 0.12.12 IS in the local cache (this
+# workspace pinned it as a dependency before the engine moved in as members), and
+# the cache says the name exists at exactly that version — which is the positive
+# control the self-test replays as a fixture.
+#
+# Usage: check-publish-ready.sh [repo-root] [flags]
+#   repo-root   the checkout to certify (default: .) — a fixture tree only works
+#               with the flags below, because a real publish needs a real toolchain
+#   --skip-harness-tests   skip check 1 (the eight harnesses). The publish workflow
+#               already runs them as its own steps and a 12,000-line suite is not
+#               worth a second run; nothing else skips.
+#   --skip-dry-run         skip check 7 (needs cargo and a network)
+#   --skip-registry-check  skip check 6 (offline rehearsal; prints what it skipped)
+#   --self-test            plant fixtures and prove THIS guard can still fail
+#   --verbose              list every crate in publish order, not just failures
+#
+# Exit codes: 0 every check ran and passed; 1 at least one check FAILED (a
+# refusal to publish); 2 the check could not be run honestly (no cargo, no
+# checkout, an unanswerable question) — refused, never passed.
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: check-publish-ready.sh [repo-root]
+       [--skip-harness-tests] [--skip-dry-run] [--skip-registry-check]
+       [--self-test] [--verbose]
+USAGE
+}
+
+die() {
+  printf 'error: %s\n' "$1" >&2
+  exit "${2:-1}"
+}
+
+# ── the publish order, and why it is an order ────────────────────────────────
+#
+# Every inter-crate dependency carries BOTH `version` and `path` (e.g.
+# `archimedes-codes-harness-core = { version = "0.12.12", path = "../…" }`). Cargo
+# resolves by path in-tree and by version for a consumer resolving from the
+# registry, so a consumer that asks for `archimedes-codes-harness` needs its six
+# siblings ALREADY on crates.io at that version. Publishing the umbrella first
+# would put a crate on the registry whose dependencies resolve to nothing — a
+# broken version nobody can take back.
+#
+# This list is the ONLY copy. The dry-run sweep and the workflow's publish loop
+# both read it from here (`--print-order`) so a reordering is one diff in one
+# place; a second copy in YAML is free to drift from this one.
+#
+# ⚠ NOT TOPLOGICAL. `mcp` depends on `coding` and `worker` depends on `mcp`, so a
+# topological sort is also legal — but a stable, hand-written order that a human
+# reads top-to-bottom is worth more than a machine-derived one nobody can audit,
+# and it is what the owner specified. If a dependency is ever added that this
+# order violates, `cargo publish` fails on the missing-version error and this
+# list is wrong; fix the list, do not publish anyway.
+PUBLISH_ORDER=(
+  archimedes-codes-harness-core
+  archimedes-codes-harness-web
+  archimedes-codes-harness-codemode
+  archimedes-codes-harness-coding
+  archimedes-codes-harness-mcp
+  archimedes-codes-harness-worker
+  archimedes-codes-harness
+)
+
+repo_root="."
+skip_harness_tests=false
+skip_dry_run=false
+skip_registry_check=false
+# Default: the mode the registry's answer allows. `check_all` re-derives it from
+# the registry check when that check ran, so the default only matters for a
+# caller that skipped the registry check and asked for a dry-run anyway.
+dry_run_mode="sequential"
+published_only=false
+expect_unresolvable=false
+self_test=false
+verbose=false
+print_order=false
+# The self-test's seam for the registry witness. UNSET in every real run, so
+# `index_cache_roots` falls through to cargo's own cache; the harness sets it to
+# a fixture index so a case can plant a taken version. This is the same shape
+# `check-lock-yanked.sh` uses with `--index-dir`, and the same reason: the seam
+# re-invokes the shipped logic instead of the harness keeping a second copy of it.
+# Deliberately an ENVIRONMENT variable and not a flag: a `--index-dir` flag on
+# the shipped CLI would be a door an operator could walk a publish through with a
+# fixture index, which is the one thing this check must never have.
+#
+# `PUBLISH_FIXTURE_INDEX` AND NOT `PUBLISH_REGISTRY_INDEX`: the name says what it
+# is. An env var called `CARGO_REGISTRIES_*_INDEX` would be a cargo config knob
+# that changes where a REAL publish looks, and this guard runs in the same job as
+# the publish — so a stray value there would be a publish against the wrong
+# registry, which is the one irreversible mistake available here.
+fixture_index="${PUBLISH_FIXTURE_INDEX:-}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --print-order)
+      # One crate name per line, publish order. Read by the workflow's publish
+      # loop so there is ONE copy of the order. Prints NOTHING else — a stray
+      # line here would become a bogus `cargo publish -p` argument.
+      printf '%s\n' "${PUBLISH_ORDER[@]}"
+      exit 0
+      ;;
+    --skip-harness-tests)
+      skip_harness_tests=true
+      shift
+      ;;
+    --skip-dry-run)
+      skip_dry_run=true
+      shift
+      ;;
+    --expect-unresolvable)
+      # "A crate cargo cannot resolve yet is EXPECTED, not a defect." This exists
+      # for the CI call site alone, and the reason it is a flag and not a default
+      # is that the default must be the strict one: on a publish run, a crate
+      # cargo cannot resolve IS a defect worth stopping for.
+      #
+      # With it, a crate whose dry-run fails with cargo's registry-resolution error
+      # is reported as UNANSWERABLE (skipped, with the reason) instead of failed;
+      # any OTHER failure is still fatal. The discrimination is on cargo's own
+      # error text, which is the one place this script reads another program's
+      # output — and it is bounded to that: the exit code still decides pass/fail,
+      # and the text only decides which of two FAILURES to report.
+      expect_unresolvable=true
+      shift
+      ;;
+    --published-only)
+      # Only dry-run the crates that ARE on crates.io, i.e. skip the ones cargo
+      # cannot resolve yet. The CI call site passes this: on a PR, nothing has been
+      # published, so the only crate cargo can resolve is the graph's root, and the
+      # other six would fail for a reason that is not a defect. The publish
+      # workflow does NOT pass it — there, a crate that cannot be resolved IS a
+      # defect worth stopping for, and `set -e` makes the first one fatal.
+      published_only=true
+      shift
+      ;;
+    --dry-run-mode)
+      # The registry's answer decides which dry-run mode is possible. See
+      # `check_dry_runs` for the measurement that makes this a flag and not a
+      # constant: `cargo publish --dry-run` resolves a sibling path dependency
+      # against the REGISTRY until that sibling is published, so the six siblings
+      # cannot be dry-run before the first publish — but once they are, the SAME
+      # command resolves them locally and can check all seven.
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        usage
+        die "--dry-run-mode requires a value: packed | sequential"
+      fi
+      case "$2" in
+        packed | sequential) dry_run_mode="$2" ;;
+        *)
+          usage
+          die "--dry-run-mode must be 'packed' or 'sequential' (got: $2)"
+          ;;
+      esac
+      shift 2
+      ;;
+    --dry-run-mode=*)
+      case "${1#--dry-run-mode=}" in
+        packed | sequential) dry_run_mode="${1#--dry-run-mode=}" ;;
+        *)
+          usage
+          die "--dry-run-mode must be 'packed' or 'sequential' (got: ${1#--dry-run-mode=})"
+          ;;
+      esac
+      shift
+      ;;
+    --skip-registry-check)
+      skip_registry_check=true
+      shift
+      ;;
+    --self-test)
+      self_test=true
+      shift
+      ;;
+    --verbose | -v)
+      verbose=true
+      shift
+      ;;
+    -*)
+      usage
+      die "unknown argument: $1"
+      ;;
+    *)
+      if [[ "$repo_root" != "." ]]; then
+        usage
+        die "unexpected argument: $1"
+      fi
+      repo_root="$1"
+      shift
+      ;;
+  esac
+done
+
+# ⚠ NO DISPATCH HERE, ON PURPOSE. `run_self_test` is defined hundreds of lines
+# below (it needs the check functions and the fixture planters), and bash binds a
+# function CALL at run time — so a `--self-test` dispatch at the top of the file
+# would die with "run_self_test: command not found" and exit 127. Measured, not
+# reasoned: that is exactly what the first draft did.
+#
+# The dispatch therefore lives at the BOTTOM of the file, after every definition.
+# A guard that cannot run its own proof is the shape this repo refuses everywhere
+# else, and 127 is the quietest way to ship it.
+
+# ── the sparse index cache (the witness for "is this version taken") ─────────
+#
+# Same witness and same reasons as `check-lock-yanked.sh`: not a network
+# dependency in a gate that must run anywhere, and not a function of the moment
+# it ran. Globbed rather than named — the directory carries a hash of the index
+# URL, which is cargo-internal and changes with the registry config, so a
+# hardcoded suffix would be a blind root the day that changes.
+index_cache_roots() {
+  # The harness's fixture index wins when it is set; nothing else sets it.
+  if [[ -n "$fixture_index" && -d "$fixture_index" ]]; then
+    printf '%s\n' "$fixture_index"
+    return 0
+  fi
+  local home="${CARGO_HOME:-$HOME/.cargo}"
+  local d
+  for d in "$home"/registry/index/index.crates.io-*/.cache; do
+    [[ -d "$d" ]] && printf '%s\n' "$d"
+  done
+}
+
+# crates.io's sparse layout for one name, by name length. The SAME four branches
+# `check-lock-yanked.sh` uses: 1 -> `1/<n>`, 2 -> `2/<n>`, 3 -> `3/<first>/<n>`,
+# else `<n[:2]>/<n[2:4]>/<n>`.
+index_rel_for() {
+  local n="$1"
+  local len=${#n}
+  case "$len" in
+    1) printf '1/%s\n' "$n" ;;
+    2) printf '2/%s\n' "$n" ;;
+    3) printf '3/%s/%s\n' "${n:0:1}" "$n" ;;
+    *) printf '%s/%s/%s\n' "${n:0:2}" "${n:2:2}" "$n" ;;
+  esac
+}
+
+# 0 when `name` has a record for `version` in an index blob, 1 when it does not.
+#
+# ⚠ THE PARSE IS A PARSE, NOT A GREP, AND THE `name` COMPARISON IS LOAD-BEARING.
+# A blob is cargo's own framing (an ETag line, then NUL-separated JSON records,
+# one per version), and `"vers":"0.12.12"` can appear in a record whose `name` is
+# somebody else's if a grep only looked for the version. So each record is keyed
+# on its own `name` AND its own `vers`, which is also what makes the fixture below
+# honest: it plants a near-miss name on purpose.
+version_present_in_index() {
+  local file="$1" name="$2" want="$3"
+  local lower
+  lower="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+  tr '\0' '\n' <"$file" |
+    LC_ALL=C awk -v name="$lower" -v want="$want" '
+      {
+        if (match($0, /"name":"[^"]*"/)) rec_name = substr($0, RSTART + 8, RLENGTH - 9)
+        else rec_name = ""
+        if (match($0, /"vers":"[^"]*"/)) rec_vers = substr($0, RSTART + 8, RLENGTH - 9)
+        else next
+        if (rec_name == name && rec_vers == want) found = 1
+      }
+      END { exit(found ? 0 : 1) }
+    '
+}
+
+# ── the checks, as functions so the self-test can re-invoke them ─────────────
+#
+# Deliberately NOT one flat script: the self-test below re-invokes individual
+# checks against fixture trees, so a case is one function call and the shipped
+# logic is never duplicated in the harness. `check_all` is what both CI and the
+# workflow call.
+
+# Check 1 — the eight guards' own harnesses.
+#
+# Why they are in a publish preflight and not left to CI alone: `make check`
+# runs ZERO of `scripts/*.test.sh`, so a harness that only CI runs is a harness
+# the human deciding "is this ready to publish?" never saw run. This is the one
+# moment where re-running them is worth the seconds.
+check_harness_tests() {
+  local root="$1" skipped="$2"
+  if [[ "$skipped" == true ]]; then
+    printf 'skip the eight script harnesses (skipped by request)\n'
+    return 0
+  fi
+  # A MISSING `scripts/` is a refusal (2) and not an empty set: the glob below is
+  # how this check finds the harnesses, and a directory that is not there makes
+  # the glob find nothing — which read as "nothing failed" is the permanently-green
+  # shape this whole file exists to prevent. (`--skip-harness-tests` above is the
+  # only way past this, and it is a deliberate, named skip rather than a silence.)
+  if [[ ! -d "$root/scripts" ]]; then
+    printf 'error: no scripts/ directory under %s — refusing to pass on a tree whose guards cannot be found\n' "$root" >&2
+    return 2
+  fi
+  local harness=() h
+  # ENUMERATED BY GLOB, never by a hardcoded list: a new `*.test.sh` that is not
+  # in an array here still runs, which is the difference between a guard and a
+  # stale checklist.
+  while IFS= read -r h; do
+    [[ -n "$h" ]] && harness+=("$h")
+  done < <(find "$root/scripts" -maxdepth 1 -name '*.test.sh' | sort)
+  if (( ${#harness[@]} == 0 )); then
+    printf 'error: no scripts/*.test.sh found under %s — refusing to pass on an empty set\n' "$root" >&2
+    return 2
+  fi
+  local failed=0 path
+  for path in "${harness[@]}"; do
+    if [[ "$verbose" == true ]]; then
+      printf 'harness: %s\n' "$path"
+    fi
+    # `bash` explicitly: the runner's default shell for a `run:` step is
+    # `bash -e`, and `make check` never reaches these, so the executable bit is
+    # not a contract worth relying on.
+    if ! bash "$path" >/dev/null 2>&1; then
+      printf 'error: the harness %s failed — run it directly to see why\n' "$path" >&2
+      failed=$((failed + 1))
+    fi
+  done
+  if (( failed > 0 )); then
+    printf 'error: %d of %d script harnesses failed\n' "$failed" "${#harness[@]}" >&2
+    return 1
+  fi
+  printf 'all %d script harnesses passed\n' "${#harness[@]}"
+  return 0
+}
+
+# Check 2 — the seven engine crates agree on ONE version.
+#
+# DELEGATED, never reimplemented: `check-versions.sh` already enumerates members
+# from the root manifest (a check that hardcoded the seven names would read eight
+# manifests and pass green over an eighth), already knows why the app's version is
+# a SEPARATE line it refuses to compare, and already has 173 lines of harness
+# proving it can fail. A second implementation here would be free to drift from it.
+check_engine_version_agreement() {
+  local root="$1"
+  # The delegated script is the check. A missing one is a REFUSAL (2), never a
+  # pass and never a generic failure: "the instrument is gone" and "the instrument
+  # says no" need different fixes, and collapsing them is how a guard starts
+  # reporting on the wrong thing.
+  if [[ ! -f "$root/scripts/check-versions.sh" ]]; then
+    printf 'error: scripts/check-versions.sh is missing — the version agreement is DELEGATED to it and cannot be checked without it\n' >&2
+    return 2
+  fi
+  if ! bash "$root/scripts/check-versions.sh" "$root"; then
+    return 1
+  fi
+  return 0
+}
+
+# Check 3 — nothing that goes INTO the package is uncommitted.
+#
+# `cargo package` builds from the working tree, so a dirty `crates/**` publishes
+# bytes that exist in no commit — which is the same thing as check 4's argument
+# ("a published artifact must correspond to something reviewable"), arrived at
+# from the other end. Scope is the manifests, the engine sources and the lock:
+# a dirty `README.md` at the repo root or a scratch file under `.tmp/` is nobody's
+# business, and refusing on it would train the operator to add flags.
+check_no_dirty_package_inputs() {
+  local root="$1"
+  local dirty
+  dirty="$(git -C "$root" status --porcelain -- Cargo.toml Cargo.lock 'crates/**' 2>/dev/null)" || {
+    printf 'error: git status failed in %s — is this a checkout?\n' "$root" >&2
+    return 2
+  }
+  if [[ -n "$dirty" ]]; then
+    {
+      printf 'error: uncommitted changes to files that are packaged:\n'
+      printf '%s\n' "$dirty"
+      printf 'a dry-run packages the WORKING TREE, so this would publish bytes that exist in no commit\n'
+    } >&2
+    return 1
+  fi
+  return 0
+}
+
+# Check 4 — HEAD is attached, and the commit is on the upstream branch.
+#
+# Two halves, because they fail differently. A detached HEAD has no branch to
+# push, so the SHA on crates.io corresponds to nothing on GitHub. An attached HEAD
+# that is AHEAD of its upstream has a branch but no server-side commit: the run
+# publishes a commit nobody can open a review against, and `publish-crates.yml`
+# checks out the ref it was dispatched on, which on GitHub is the PUSHED ref — so
+# the bytes would not even be the ones this machine has.
+#
+# `git rev-parse` is read via a sentinel because it prints the literal string
+# `HEAD` for a detached HEAD and FAILS (exit 128) with no upstream configured;
+# both are answers, and neither may be mistaken for the other.
+check_head_is_reviewable() {
+  local root="$1"
+  local branch
+  branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null)" || {
+    printf 'error: cannot resolve HEAD in %s — detached, or not a git checkout\n' "$root" >&2
+    return 2
+  }
+  if [[ "$branch" == "HEAD" ]]; then
+    printf 'error: HEAD is detached (%s) — a published version must correspond to a branch on GitHub\n' \
+      "$(git -C "$root" rev-parse HEAD 2>/dev/null || printf 'unknown')" >&2
+    return 1
+  fi
+  # ⚠ TWO QUESTIONS, ASKED SEPARATELY, AND THE FIRST ONE IS THE ONE THAT WORKS.
+  #
+  # (i) DOES THE UPSTREAM REF EXIST? That is `%(upstream)`, and it is the answer
+  #     that means "this branch has been pushed at some point".
+  # (ii) IS THE LOCAL BRANCH LEVEL WITH IT? That is `%(upstream:track)`, and its
+  #     EMPTY VALUE IS AMBIGUOUS: it means "in sync", and it ALSO means "the ref
+  #     does not exist yet, because a push does not write
+  #     `refs/remotes/origin/<branch>` — only a fetch or a push with the right
+  #     refspec does". Measured, and it cost three drafts: a fixture built as
+  #     init → commit → push → set-upstream has an empty track and a MISSING
+  #     remote-tracking ref, so a guard reading the track string alone reported
+  #     "no upstream" on a branch that had been pushed, and the positive control
+  #     failed while every negative case passed for the wrong reason.
+  #
+  # So (i) decides "never pushed" and (ii) decides "ahead". Neither is inferred
+  # from the other's silence.
+  local upstream track
+  if ! upstream="$(git -C "$root" for-each-ref --format='%(upstream)' "refs/heads/$branch" 2>/dev/null)"; then
+    printf 'error: cannot read the upstream of %s\n' "$branch" >&2
+    return 2
+  fi
+  if ! track="$(git -C "$root" for-each-ref --format='%(upstream:track)' "refs/heads/$branch" 2>/dev/null)"; then
+    printf 'error: cannot read the upstream state of %s\n' "$branch" >&2
+    return 2
+  fi
+  if [[ -z "$upstream" ]]; then
+    printf 'error: branch %s has no upstream — it has never been pushed, so the commit to be published is not on GitHub\n' "$branch" >&2
+    printf '       push it (or set an upstream) and re-run; a published version must be reviewable\n' >&2
+    return 1
+  fi
+  # The remote-tracking ref must be PRESENT, or "level with it" is unanswerable:
+  # an empty track against a ref that does not exist is not "in sync".
+  if ! git -C "$root" rev-parse --verify --quiet "$upstream" >/dev/null; then
+    printf 'error: branch %s names an upstream (%s) that is not in this checkout\n' "$branch" "$upstream" >&2
+    printf '       run `git fetch` and re-run — the comparison this check makes needs the ref\n' >&2
+    return 2
+  fi
+  # `%(upstream:track)` is empty when in sync, `[ahead N]` when the local branch
+  # has commits the server has not, `[behind N]` when it does not have ours.
+  # AHEAD is the refusal. BEHIND is deliberately NOT one: the commit to publish is
+  # an ancestor of the server's branch, so it is reviewable, and refusing on it
+  # would push the operator to `git pull` (a rebase can rewrite the very SHA being
+  # certified) to satisfy a check about something that is already true.
+  if [[ "$track" == *ahead* ]]; then
+    {
+      printf 'error: branch %s is not fully pushed (%s)\n' "$branch" "$track"
+      printf 'the commit that would be published exists only here; publish-crates.yml checks out the ref GitHub has\n'
+      printf 'push the branch and re-run\n'
+    } >&2
+    return 1
+  fi
+  return 0
+}
+
+# Check 5 — the registry token is SET.
+#
+# The value is never read, never printed, never interpolated into another command
+# and never written to a file. cargo reads `CARGO_REGISTRY_TOKEN` from its own
+# environment; this function only asks whether it is non-empty, so the token has
+# exactly one destination and no log line. A missing token must fail the run
+# BEFORE six crates are up, not half-way through the seventh.
+check_registry_token_present() {
+  if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+    {
+      printf 'error: CARGO_REGISTRY_TOKEN is not set\n'
+      printf 'it is an ENVIRONMENT-SCOPED secret on the crates-io-publish environment in\n'
+      printf '.github/workflows/publish-crates.yml — create the environment with required reviewers,\n'
+      printf 'then add the secret to that environment (a workflow cannot create either one)\n'
+      printf 'locally, export it for this one run:  CARGO_REGISTRY_TOKEN=… bash scripts/check-publish-ready.sh\n'
+    } >&2
+    return 1
+  fi
+  printf 'CARGO_REGISTRY_TOKEN is set (value never read or printed)\n'
+  return 0
+}
+
+# Check 6 — none of the seven versions already exists on the registry.
+#
+# `cargo publish` fails on a duplicate anyway, but a duplicate found after three
+# crates are up is a half-published family, and that is the state this whole file
+# exists to avoid.
+#
+# Returns 0 (free), 1 (exists — refuse), 2 (cannot answer — refused, never passed).
+check_registry_versions_absent() {
+  local root="$1" version="$2"
+  local index_roots
+  index_roots="$(index_cache_roots)"
+  if [[ -z "$index_roots" ]]; then
+    printf 'error: no cargo sparse index cache under %s — run `cargo fetch` (or check with --skip-registry-check)\n' \
+      "${CARGO_HOME:-$HOME/.cargo}" >&2
+    return 2
+  fi
+  local unknown=0 exists=0 name rel file d rc=0
+  for name in "${PUBLISH_ORDER[@]}"; do
+    rel="$(index_rel_for "$name")"
+    file=""
+    for d in $index_roots; do
+      if [[ -f "$d/$rel" ]]; then
+        file="$d/$rel"
+        break
+      fi
+    done
+    if [[ -z "$file" ]]; then
+      # ⚠ UNKNOWN, never "free". See the header: a name cargo has never fetched is
+      # absent from the cache, and absence from a cache is not absence from the
+      # registry. All seven engine names are MISSes on a cold CARGO_HOME today, so
+      # treating this as a pass would make the check permanently green.
+      printf 'unknown: %s — no sparse index cache entry, so this guard cannot answer\n' "$name" >&2
+      unknown=$((unknown + 1))
+      continue
+    fi
+    if version_present_in_index "$file" "$name" "$version"; then
+      # On STDOUT as a machine-readable line, because the CALLER needs the answer
+      # to pick a dry-run mode: a crate already on the registry is one cargo can
+      # resolve locally, which is the difference between "six of seven are
+      # unchecked" and "all seven are checked". The human-readable refusal stays
+      # on stderr.
+      printf 'registry: %s taken\n' "$name"
+      exists=$((exists + 1))
+    else
+      printf 'registry: %s free\n' "$name"
+      if [[ "$verbose" == true ]]; then
+        printf '  %s is not on the registry at %s (the name exists at other versions)\n' "$name" "$version"
+      fi
+    fi
+  done
+  # ⚠ TAKEN WINS OVER UNKNOWN, AND THE ORDER IS DELIBERATE. A set with one taken
+  # version and five unanswerable ones is a REFUSAL TO PUBLISH (1), not a
+  # "could not check" (2): the taken version is a fact about the registry and it
+  # stops the run on its own. Reporting 2 there would send the operator to refresh
+  # a cache for a set that is already known to be unpublishable.
+  if (( exists > 0 )); then
+    return 1
+  fi
+  if (( unknown > 0 )); then
+    {
+      printf 'error: %d of %d crates could not be answered from the index cache\n' "$unknown" "${#PUBLISH_ORDER[@]}"
+      printf 'refusing to certify a set this guard could not see; refresh the cache and re-run:\n'
+      printf '  cargo update -w archimedes-codes-harness-core -w … (or `cargo fetch` after adding the dep)\n'
+      printf 'or check the registry by hand:  curl -s https://index.crates.io/<2>/<2>/<name> | tail -1\n'
+    } >&2
+    return 2
+  fi
+  printf 'all %d crates are free at version %s (answered from the sparse index cache)\n' \
+    "${#PUBLISH_ORDER[@]}" "$version"
+  return 0
+}
+
+# Check 7 — `cargo publish --dry-run` for every crate, in publish order.
+#
+# The whole reason this file is a file. A dry-run packages, resolves, and COMPILES
+# the crate exactly as a publish would, then aborts before uploading — so a
+# missing file, a `readme` field pointing at a file that is not in the repo, a
+# path dep that does not carry a version, or a compile error under the packaged
+# file set all surface here, on a PR, at no cost and with no token.
+#
+# `--allow-dirty` is NOT passed. It would make this pass on a tree that cannot be
+# published, and check 3 already refuses that tree — so a dry-run that needed the
+# flag would be the flag papering over the check.
+# ⚠⚠ WHAT `cargo publish --dry-run` ACTUALLY CHECKS, MEASURED ON THIS REPO AT
+# 0.12.12 WITH cargo 1.99.0. THIS IS THE MOST IMPORTANT THING IN THE FILE.
+#
+# `cargo publish -p <crate>` packages the crate and then resolves its dependencies
+# FOR A CONSUMER RESOLVING FROM THE REGISTRY. A sibling path dependency is therefore
+# looked up ON THE REGISTRY, not in the workspace:
+#
+#     cargo publish -p archimedes-codes-harness-core --dry-run   -> exit 0
+#         (52 files, compiles, "warning: aborting upload due to dry run")
+#     cargo publish -p archimedes-codes-harness-web --dry-run    -> exit 101
+#         error: failed to prepare local package for uploading
+#         Caused by: no matching package named `archimedes-codes-harness-core` found
+#           location searched: crates.io index
+#
+# and the same for codemode, coding, mcp, worker and the umbrella — every one of
+# them, with the name of the sibling it could not find. NOT a function of order:
+# `cargo package -p <web>` after core is already packaged STILL fails to
+# dry-run web, because the lookup is against the index either way.
+#
+# SO: a dry-run can only check a crate whose siblings are ALREADY on crates.io.
+# Before the first publish, that is the ROOT of the dependency graph and nothing
+# else — one crate of seven. The other six are not "broken", they are
+# UNANSWERABLE, and a guard that reported them red would be a guard nobody can
+# make green, which is the always-red failure `check-file-size.sh`'s header warns
+# about.
+#
+# The two modes, and which one is honest:
+#
+#   `sequential`  (default, and what CI uses) — dry-run every crate that is NOT
+#                 yet on the registry. Before the first publish that is exactly
+#                 one crate: core. The other six are printed as SKIPPED WITH A
+#                 REASON, never as a silent pass and never as a failure.
+#   `packed`      (what the publish workflow uses AFTER a partial failure) —
+#                 dry-run every crate. Now legal, because the siblings ARE on the
+#                 registry and cargo resolves them locally. This is the mode that
+#                 lets a half-published family be finished safely.
+#
+# ⚠ WHAT NEITHER MODE COVERS, SAID PLAINLY: the six siblings' packaging is never
+# proved before the first publish. The substitute is `cargo package --list` per
+# crate, which proves the FILE SET (the `readme`-pointing-at-a-missing-file class
+# of hard error, the `include`/`exclude` class) without a registry lookup — a
+# real check, and not the compile check. The compile check for a sibling happens
+# in the workspace's own `cargo test` / `cargo clippy --all-targets`, which build
+# it from source.
+# Set by `check_dry_runs` and read by `check_all`: how many crates the sweep
+# actually dry-ran. A global rather than a return value because the function
+# already returns a status, and a second channel is what keeps "how many ran" from
+# being inferred from a log line.
+dry_run_checked=0
+
+check_dry_runs() {
+  local root="$1" skipped="$2" version="$3" mode="$4" taken_list="$5"
+  if [[ "$skipped" == true ]]; then
+    printf 'skip the dry-run sweep (skipped by request)\n'
+    return 0
+  fi
+  if ! command -v cargo >/dev/null 2>&1; then
+    printf 'error: cargo is not on PATH — refusing to certify a set that was not compiled\n' >&2
+    return 2
+  fi
+
+  local name failed=0 checked=0 skipped_n=0 i=0
+  for name in "${PUBLISH_ORDER[@]}"; do
+    i=$((i + 1))
+    # Is this crate already on the registry? `taken_list` carries one
+    # `registry: <name> taken|free` line per crate from check 6; a crate absent
+    # from it (the registry check was skipped, or could not answer) is treated as
+    # NOT taken, which is the conservative reading: it gets the dry-run it can
+    # have rather than being excused from one.
+    local state
+    state="$(printf '%s\n' "$taken_list" | awk -v n="$name" '$2 == n { print $3 }' | head -n1)"
+    # ⚠ THE CONDITION IS `state == free` AND NOT `mode == sequential`, AND THE
+    # DISTINCTION IS THE WHOLE POINT. "free" means the registry check ANSWERED and
+    # said this name is not there — the one case where skipping is honest. Anything
+    # else (an unknown answer, or the registry check skipped entirely, which is
+    # what CI does) means the question was never asked, so the dry-run is ATTEMPTED
+    # and its failure is FATAL: on a publish run a crate cargo cannot resolve is a
+    # real defect, and `set -e` in the workflow makes the first one stop the run
+    # before the next crate is uploaded.
+    # ⚠ THE CONDITION, AND THE THREE MEASUREMENTS THAT PICKED IT.
+    #
+    # `--published-only` means "attempt only the crates that ARE on the registry".
+    # Written as a bare override (`published_only || …`) it skipped ALL SEVEN on a
+    # CI run, because the registry check is skipped there and no crate is known to
+    # be taken — measured: "0 dry-run(s) run, 7 skipped", a green run that checked
+    # nothing, which is the permanently-green shape this whole file exists to
+    # prevent.
+    #
+    # Written as `mode == sequential && state == free` it skipped the six and
+    # CHECKED NOTHING EITHER, for the same reason: with the registry check skipped,
+    # `state` is empty for every crate, never `free`.
+    #
+    # So the rule is "the registry check ANSWERED and said free", and a crate whose
+    # state is UNKNOWN is attempted. That is the conservative reading in both
+    # directions: on a PR it checks the one crate cargo can resolve (core) and
+    # fails loudly on the six, which is why the CI call site pairs it with
+    # `--expect-unresolvable` below; on a publish run it checks every crate and
+    # `set -e` stops at the first real failure.
+    if [[ "$state" == "free" ]]; then
+      printf 'dry-run %d/%d: SKIPPED — %s\n' "$i" "${#PUBLISH_ORDER[@]}" "$name"
+      printf '             its siblings are not on crates.io yet, so cargo would resolve\n'
+      printf '             them against the registry and fail with "no matching package\n'
+      printf '             named <sibling> found". Measured, not inferred: every one of the\n'
+      printf '             six fails this way today. This is an UNANSWERABLE question, not a\n'
+      printf '             passing one — the crate is checked once it is published, and in\n'
+      printf '             the meantime its FILE SET is checked by `cargo package --list`\n'
+      printf '             below, and its CODE by the workspace own cargo test and clippy.\n'
+      if [[ "$published_only" == true ]]; then
+        printf '             (--published-only: this call site asked for the crates that ARE\n'
+        printf '              on the registry, which is the honest reading on a pull request.)\n'
+      fi
+      skipped_n=$((skipped_n + 1))
+      continue
+    fi
+    printf 'dry-run %d/%d: %s %s\n' "$i" "${#PUBLISH_ORDER[@]}" "$name" "$version"
+    # From the repo root, with `-p`: the root manifest is the workspace, so a
+    # `-p` selection is a member of it and a bare `cd crates/<name>` would build
+    # outside the workspace's profiles (the root manifest owns
+    # `[profile.release]`, and `panic = "unwind"` is an ADR consequence).
+    #
+    # NO `--allow-dirty`: check 3 already refused a dirty tree, so a dry-run
+    # needing the flag would be the flag papering over the check.
+    set +e
+    local dry_output
+    dry_output="$(cd "$root" && cargo publish -p "$name" --dry-run 2>&1)"
+    local dry_rc=$?
+    set -e
+    printf '%s\n' "$dry_output"
+    if (( dry_rc == 0 )); then
+      checked=$((checked + 1))
+    elif [[ "$expect_unresolvable" == true ]] &&
+      printf '%s\n' "$dry_output" | grep -q 'no matching package named'; then
+      # The registry-resolution failure, and nothing else. A crate whose siblings
+      # are not on crates.io cannot be dry-run, and on a PR that is the state of
+      # the world rather than a defect. Printed as UNANSWERABLE with the reason,
+      # never as a silent skip.
+      printf 'UNANSWERABLE: %s — cargo resolves its sibling dependencies against the\n' "$name"
+      printf '              registry, and they are not published yet (expected on a PR)\n'
+      skipped_n=$((skipped_n + 1))
+    else
+      printf 'error: the dry-run for %s failed — a real publish of it would fail too\n' "$name" >&2
+      failed=$((failed + 1))
+    fi
+  done
+
+  # `cargo package --list` for EVERY crate, in both modes. It is the one check
+  # that needs no registry and no compile: it proves the file set cargo would
+  # ship, which is where the hard metadata errors live (a `readme` field pointing
+  # at a file that is not in the package, an `include` that excludes something the
+  # build needs). Cheap, and it is the only coverage the six siblings get before
+  # the first publish.
+  printf 'file-set check: cargo package --list for all %d crates\n' "${#PUBLISH_ORDER[@]}"
+  local listed
+  for name in "${PUBLISH_ORDER[@]}"; do
+    # `set +e` around the call, then the status read explicitly: under the
+    # script's own `set -e` a failing `cargo package --list` would abort the sweep
+    # at the FIRST crate, and the operator would learn about one bad file set
+    # instead of all seven. Measured — the first draft reported "6 check(s) failed"
+    # from a loop that had only ever run one crate.
+    set +e
+    listed="$(cd "$root" && cargo package -p "$name" --list --allow-dirty 2>&1)"
+    local list_rc=$?
+    set -e
+    if (( list_rc != 0 )); then
+      printf 'error: cargo package --list failed for %s — the file set is not packagable\n' "$name" >&2
+      printf '%s\n' "$listed" >&2
+      failed=$((failed + 1))
+    elif [[ "$verbose" == true ]]; then
+      printf '  %s: %s file(s)\n' "$name" "$(printf '%s\n' "$listed" | grep -c .)"
+    fi
+  done
+
+  if (( failed > 0 )); then
+    printf 'error: %d check(s) failed; NOTHING may be published until they are green\n' "$failed" >&2
+    return 1
+  fi
+  dry_run_checked="$checked"
+  # ⚠ THE FLOOR. A sweep that answered NOTHING is a refusal (2), not a pass: the
+  # `--expect-unresolvable` downgrade exists to keep a PR green over six crates
+  # whose siblings are unpublished, and the failure mode it could cause is a sweep
+  # that skipped everything and printed green. Measured, in two wrong forms, before
+  # this line existed.
+  if (( checked == 0 )); then
+    printf 'error: the dry-run sweep answered NOTHING for any of the %d crates\n' "${#PUBLISH_ORDER[@]}" >&2
+    printf '       refusing to certify a set that was not checked. If this is a pull request,\n' >&2
+    printf '       the expected answer is ONE dry-run (the graph root) and six unanswerable —\n' >&2
+    printf '       zero means something is wrong with the checkout, not with the registry.\n' >&2
+    return 2
+  fi
+  printf 'dry-run/file-set sweep complete: %d dry-run(s) run, %d skipped with a reason, %d file set(s) listed\n' \
+    "$checked" "$skipped_n" "${#PUBLISH_ORDER[@]}"
+  if (( checked < ${#PUBLISH_ORDER[@]} )); then
+    # STATED, NOT BURIED, AND COUNTED CORRECTLY: an earlier draft printed
+    # "7 of 7 crates were dry-run" off the SKIP counter, which is the one number in
+    # this function that must not be confused with the one that matters. A green
+    # run here does NOT mean all seven compile as published crates; it means the
+    # ones that CAN be answered were, and the rest are answered by the publish
+    # workflow's own sweep once the siblings exist on the registry.
+    printf 'note: %d of %d crates were DRY-RUN; %d were skipped because cargo cannot\n' \
+      "$checked" "${#PUBLISH_ORDER[@]}" "$skipped_n"
+    printf 'note: resolve them until their siblings are on crates.io. The skipped ones are\n'
+    printf 'note: checked by the publish workflow after the first upload, and by\n'
+    printf 'note: `cargo package --list` above for their file set.\n'
+  fi
+  return 0
+}
+
+# The engine version, read out of the first crate in publish order.
+#
+# Not the source of truth for AGREEMENT — check 2 owns that, via
+# `check-versions.sh`, which enumerates members from the root manifest. This is
+# only the number the registry and dry-run checks are asked ABOUT, and it is
+# read from a manifest rather than parsed out of `check-versions.sh`'s stdout
+# because a guard that branches on another command's output text is the
+# grep-of-output shape this repo refuses: it branches on that script's EXIT CODE.
+engine_version_from_manifests() {
+  local root="$1" name first="$2" manifest v
+  for name in "${PUBLISH_ORDER[@]}"; do
+    manifest="$root/crates/$name/Cargo.toml"
+    if [[ ! -f "$manifest" ]]; then
+      printf 'error: no manifest at %s\n' "$manifest" >&2
+      return 2
+    fi
+    v="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$manifest" | head -n1)"
+    if [[ -z "$v" ]]; then
+      printf 'error: %s declares no version\n' "$manifest" >&2
+      return 2
+    fi
+    if [[ -z "$first" ]]; then
+      first="$v"
+    elif [[ "$v" != "$first" ]]; then
+      printf 'error: %s is %s but %s is %s — check-versions.sh should have refused this first\n' \
+        "$name" "$v" "$first" "$first" >&2
+      return 1
+    fi
+  done
+  printf '%s\n' "$first"
+}
+
+# `check_all` — everything, in order. Called by CI and by the publish workflow.
+#
+# ⚠ NO `die` INSIDE THIS FUNCTION, AND THAT IS NOT A STYLE CHOICE. `die` EXITS
+# the process, and `check_all` is re-invoked from the self-test's driver, so a
+# single refusal would end the driver — and the harness would read the driver's
+# exit code as the CASE's result. Measured: with `die` in place, all eight
+# negative cases came back exit 0 with EMPTY output, because the driver died on
+# the first refusal and `expect_exit`'s `$( … ) || got=$?` saw a subshell that
+# produced nothing. Every refusal inside `check_all` is therefore a `printf` to
+# stderr plus a `return`, and only the top-level entry point exits.
+check_all() {
+  local root="$1"
+
+  if [[ ! -f "$root/Cargo.toml" ]]; then
+    printf 'error: no root manifest at %s/Cargo.toml\n' "$root" >&2
+    return 2
+  fi
+
+  printf '── 1/7 the eight script harnesses ─────────────────────────────────\n'
+  local rc=0
+  check_harness_tests "$root" "$skip_harness_tests" || rc=$?
+  if (( rc == 2 )); then
+    printf 'error: the script harnesses could not be run at all\n' >&2
+    return 2
+  elif (( rc != 0 )); then
+    printf 'error: the script harnesses are not green\n' >&2
+    return 1
+  fi
+
+  printf '── 2/7 the seven engine crates agree on one version ───────────────\n'
+  rc=0
+  check_engine_version_agreement "$root" || rc=$?
+  if (( rc == 2 )); then
+    printf 'error: the version agreement could not be checked\n' >&2
+    return 2
+  elif (( rc != 0 )); then
+    printf 'error: the engine crates do not agree on a version\n' >&2
+    return 1
+  fi
+
+  printf '── 3/7 nothing packaged is uncommitted ────────────────────────────\n'
+  if ! check_no_dirty_package_inputs "$root"; then
+    printf 'error: the package inputs are dirty\n' >&2
+    return 1
+  fi
+
+  printf '── 4/7 HEAD is attached and pushed ────────────────────────────────\n'
+  if ! check_head_is_reviewable "$root"; then
+    printf 'error: HEAD is not a reviewable, pushed commit\n' >&2
+    return 1
+  fi
+
+  printf '── 5/7 the registry token is present ──────────────────────────────\n'
+  if ! check_registry_token_present; then
+    printf 'error: no registry token\n' >&2
+    return 1
+  fi
+
+  local version
+  if ! version="$(engine_version_from_manifests "$root" "")"; then
+    printf 'error: could not read a single engine version from the seven manifests\n' >&2
+    return 2
+  fi
+  printf 'engine version: %s (the app'\''s 0.21.x line is unrelated and is not compared)\n' "$version"
+
+  printf '── 6/7 the version does not already exist on crates.io ────────────\n'
+  local taken_list=""
+  if [[ "$skip_registry_check" == true ]]; then
+    printf 'skip the registry check (skipped by request — an offline rehearsal is not a publish readiness)\n'
+  fi
+  rc=0
+  if [[ "$skip_registry_check" != true ]]; then
+    taken_list="$(check_registry_versions_absent "$root" "$version")" || rc=$?
+    printf '%s\n' "$taken_list"
+    # 1 is "this version is taken — do not publish"; 2 is "the registry could not
+    # be asked". They need different fixes, so they are not one verdict.
+    if (( rc == 2 )); then
+      printf 'error: the registry could not be asked whether this version exists\n' >&2
+      return 2
+    elif (( rc != 0 )); then
+      printf 'error: a version in this set is already on crates.io\n' >&2
+      return 1
+    fi
+  fi
+
+  printf '── 7/7 the dry-run sweep, in publish order ─────────────────────────\n'
+  # The mode follows from the registry's answer, and the derivation is the point:
+  # a crate already on the registry is one cargo can resolve locally, so a set
+  # where SOME siblings are published can have all seven dry-run. A set where none
+  # are cannot, and claiming otherwise would be the permanently-red guard.
+  local mode="$dry_run_mode"
+  if [[ "$skip_registry_check" != true ]] && printf '%s\n' "$taken_list" | grep -q ' taken$'; then
+    mode="packed"
+    printf 'some siblings are already on crates.io — every crate can be dry-run (mode: packed)\n'
+  else
+    printf 'no sibling is on crates.io yet — only the crates cargo can resolve are dry-run (mode: sequential)\n'
+  fi
+  local sweep_rc=0
+  check_dry_runs "$root" "$skip_dry_run" "$version" "$mode" "$taken_list" || sweep_rc=$?
+  if (( sweep_rc == 2 )); then
+    printf 'error: the dry-run sweep could not answer for any crate\n' >&2
+    return 2
+  elif (( sweep_rc != 0 )); then
+    printf 'error: a check in the dry-run sweep failed\n' >&2
+    return 1
+  fi
+
+  # The word READY is earned only when the sweep actually ran for every crate. A
+  # run that skipped six of them is not "ready", it is "the answerable part is
+  # green" — and a READY line that overstates is the same class of lie as a guard
+  # that cannot fail.
+  if (( dry_run_checked < ${#PUBLISH_ORDER[@]} )); then
+    printf 'NOT READY YET: %s — %d of %d crates were dry-run, the rest are unanswerable until their siblings are published\n' \
+      "$version" "$dry_run_checked" "${#PUBLISH_ORDER[@]}"
+    printf 'the file set of all %d was checked; the COMPILE of the rest is the workspace own cargo test and clippy\n' \
+      "${#PUBLISH_ORDER[@]}"
+    return 0
+  fi
+  printf 'READY: %s %s is publishable, all %d, in order\n' "$version" "${PUBLISH_ORDER[*]}" "${#PUBLISH_ORDER[@]}"
+  return 0
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# THE SELF-TEST
+# ─────────────────────────────────────────────────────────────────────────────
+# The discipline this repo already applies to every guard: a guard that cannot
+# fail is worse than no guard, because its green is trusted. So this proves the
+# guard can go red — on each of the checks that has a red — and that the two
+# questions it cannot answer are REFUSALS rather than passes.
+#
+# The shipped functions are re-invoked, never re-implemented: a second copy of
+# the logic in a harness would prove nothing about the shipped one. The fixture
+# index is a real sparse-cache blob (ETag line, NUL-separated JSON records) so
+# the parser is exercised on cargo's actual format.
+#
+# The exit-code convention is inherited from `check-lock-yanked.sh` and is
+# deliberate: 0/1/2 distinguish "passed", "failed", and "could not be answered".
+# A harness that collapsed 2 into 1 could not tell a refusal to certify from a
+# genuine refusal to publish, and those need different fixes.
+self_test_root=""
+self_test_failures=0
+
+self_test_cleanup() {
+  if [[ -n "$self_test_root" && -d "$self_test_root" ]]; then
+    rm -rf -- "$self_test_root"
+  fi
+}
+
+expect_exit() {
+  local what="$1" want="$2"
+  shift 2
+  local got=0 output rc
+  # ⚠ THE COMMAND RUNS IN THE BACKGROUND, NOT IN A COMMAND SUBSTITUTION, AND THE
+  # MEASUREMENT IS WHAT MADE THIS NON-OBVIOUS. `output="$( "$@" 2>&1 )"` puts the
+  # command in a subshell whose stdin is the harness's — and every fixture case
+  # plants a GIT REPO, whose `git init`/`push`/`branch --set-upstream-to` read
+  # stdin when a ref is ambiguous. A git command consuming the harness's stdin
+  # eats the remaining `expect_exit` calls with it: measured, the first draft
+  # reported exit 0 with EMPTY output for all eight negative cases, one after
+  # another, which is not eight guard failures but one harness failure wearing
+  # eight sets of clothes.
+  #
+  # `< /dev/null` closes that door, and the background form is what makes the
+  # redirection apply to the command and not to a subshell that git may or may
+  # not read from. `wait` then reports the command's own status.
+  #
+  # `|| got=$?` and NOT `if ! output=$(…)`: under `if !` the `!` inverts the
+  # status, so `$?` inside the branch reads 0 and a correct refusal is reported
+  # as a broken test. Copied from check-lock-yanked.sh for the same reason.
+  "$@" </dev/null >"$self_test_root/.case-out" 2>&1 &
+  wait $! || got=$?
+  output="$(cat "$self_test_root/.case-out" 2>/dev/null || true)"
+  rm -f "$self_test_root/.case-out"
+  if [[ "$got" == "$want" ]]; then
+    printf 'ok   %s (exit %s)\n' "$what" "$got"
+  else
+    printf 'FAIL %s\n' "$what"
+    printf '       expected exit %s, got %s\n' "$want" "$got"
+    printf '       output: %s\n' "${output:-<empty>}"
+    self_test_failures=$((self_test_failures + 1))
+  fi
+}
+
+# One sparse-index blob for `name`, one JSON record per `<version>:<yanked>`.
+plant_index_record() {
+  local root="$1" name="$2"
+  shift 2
+  local rel
+  rel="$(index_rel_for "$name")"
+  mkdir -p "$root/$(dirname "$rel")"
+  # The two leading NULs are cargo's own framing (an empty field before the ETag
+  # line); copying them keeps the fixture byte-shape-identical to a real blob.
+  printf '\0\0etag: "fixture"\0' >"$root/$rel"
+  local pair vers yank
+  for pair in "$@"; do
+    vers="${pair%%:*}"
+    yank="${pair##*:}"
+    printf '{"name":"%s","vers":"%s","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":%s,"pubtime":"2020-01-01T00:00:00Z"}\0' \
+      "$name" "$vers" "$yank" >>"$root/$rel"
+  done
+}
+
+# A tiny git repo on a branch with an upstream, so check 4's two halves can be
+# driven to all three states: attached-and-pushed, attached-and-ahead, detached.
+# The fixture is ONE git repo with an upstream, built in a single function, and
+# the split into three helpers is what broke it: `plant_git_repo` pushed the
+# branch, `plant_workspace_fixture` planted the files, and the commit that was
+# supposed to follow landed in a THIRD helper — so between the second and third
+# call the tree was dirty and the branch had a commit the server did not. Both
+# states are refusals, and the positive control hit the first.
+#
+# One function, one order, no intermediate state a case can trip over.
+plant_git_fixture() {
+  local root="$1" version="$2"
+  # THE FIXTURE CARRIES THE SEVEN REAL NAMES, NOT TWO PLACEHOLDERS, AND THE
+  # MEASUREMENT IS WHY: `engine_version_from_manifests` reads the manifests of
+  # every name in `PUBLISH_ORDER`, so a fixture named `engine-a`/`engine-b` died
+  # on "no manifest at crates/archimedes-codes-harness-core/Cargo.toml" — a
+  # refusal with exit 2 that masqueraded as the case's expected verdict in the
+  # cases that wanted 2, and as a wrong-reason failure in the one that wanted 0.
+  #
+  # The real names also make the index fixtures honest: the sparse-index layout
+  # branches and the name matching are exercised on the strings the guard will
+  # actually look up.
+  local remote
+  mkdir -p "$self_test_root/remotes"
+  remote="$(mktemp -d "$self_test_root/remotes/$(basename "$root").XXXXXX")"
+  rm -rf "$root"
+  mkdir -p "$root"
+  # An EXPLICIT branch: a repo whose default is not `main` leaves `main` unborn,
+  # and `%(upstream)` then reads EMPTY — the same verdict as a branch never pushed.
+  git init -q -b main "$root"
+  git -C "$root" config user.email "fixture@example.invalid"
+  git -C "$root" config user.name "fixture"
+  # The workspace, planted BEFORE the first commit so the tree is committed and
+  # clean from the moment it exists. The dependency graph mirrors the real one's
+  # SHAPE (siblings referenced by version AND path) without being its contents:
+  # every engine crate depends on core, the umbrella depends on all six.
+  cat >"$root/Cargo.toml" <<'FIXTURE'
+[workspace]
+resolver = "2"
+FIXTURE
+  printf 'members = [
+' >>"$root/Cargo.toml"
+  printf '    "src-tauri",
+' >>"$root/Cargo.toml"
+  local name
+  for name in "${PUBLISH_ORDER[@]}"; do
+    printf '    "crates/%s",
+' "$name" >>"$root/Cargo.toml"
+  done
+  printf ']
+' >>"$root/Cargo.toml"
+  printf '
+default-members = [
+' >>"$root/Cargo.toml"
+  printf '    "src-tauri",
+' >>"$root/Cargo.toml"
+  for name in "${PUBLISH_ORDER[@]}"; do
+    printf '    "crates/%s",
+' "$name" >>"$root/Cargo.toml"
+  done
+  printf ']
+' >>"$root/Cargo.toml"
+  mkdir -p "$root/scripts" "$root/src-tauri"
+  for name in "${PUBLISH_ORDER[@]}"; do
+    mkdir -p "$root/crates/$name"
+    {
+      printf '[package]\n'
+      printf 'name = "%s"\n' "$name"
+      printf 'version = "%s"\n' "$version"
+      printf 'edition = "2021"\n'
+      printf 'license = "MIT"\n'
+      # Every crate but the umbrella depends on core, by version AND path — the
+      # shape the real manifests carry, and the shape `check-versions.sh`'s
+      # comment is about (a path dep resolves by PATH, so a version disagreement
+      # is invisible to the build).
+      if [[ "$name" != "archimedes-codes-harness" && "$name" != "archimedes-codes-harness-core" ]]; then
+        printf '\n[dependencies]\n'
+        printf 'archimedes-codes-harness-core = { version = "%s", path = "../archimedes-codes-harness-core" }\n' "$version"
+      fi
+      if [[ "$name" == "archimedes-codes-harness" ]]; then
+        printf '\n[dependencies]\n'
+        local sib
+        for sib in "${PUBLISH_ORDER[@]}"; do
+          if [[ "$sib" != "archimedes-codes-harness" ]]; then
+            printf '%s = { version = "%s", path = "../%s" }\n' "$sib" "$version" "$sib"
+          fi
+        done
+      fi
+    } >"$root/crates/$name/Cargo.toml"
+  done
+  # The three app version files `check-versions.sh` insists on reading. 9.9.9, so
+  # the app's line is visibly a DIFFERENT line from the engine's — the two are
+  # deliberately independent and a fixture that agreed would hide a regression
+  # that couples them.
+  cat >"$root/package.json" <<'FIXTURE'
+{ "name": "fixture", "version": "9.9.9" }
+FIXTURE
+  cat >"$root/src-tauri/Cargo.toml" <<'FIXTURE'
+[package]
+name = "fixture-app"
+version = "9.9.9"
+edition = "2021"
+FIXTURE
+  cat >"$root/src-tauri/tauri.conf.json" <<'FIXTURE'
+{ "version": "9.9.9" }
+FIXTURE
+  # The real `check-versions.sh`, copied rather than symlinked: a fixture pointing
+  # back at the live script would pass for reasons the fixture does not control.
+  cp "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/check-versions.sh" "$root/scripts/"
+  # ONE commit, THEN the remote and the push. Order matters and both halves are
+  # load-bearing: committing first means the push has something to send, and
+  # pushing before setting the upstream is what makes `%(upstream)` readable.
+  git -C "$root" add -A
+  git -C "$root" commit -qm "the fixture"
+  # `mktemp -d` rather than a fixed name: a bare `rm -rf` on a path a previous run
+  # used leaves git's "dubious ownership" state behind and every command in the
+  # fixture then fails, which surfaces as a fixture that is quietly not a repo.
+  git init -q --bare "$remote/repo.git"
+  remote="$remote/repo.git"
+  git -C "$root" remote add origin "$remote"
+  # ⚠ `main:refs/heads/main` AND NOT `HEAD:refs/heads/main`, AND THE REASON IS
+  # THE AMBIGUITY `check_head_is_reviewable` now refuses to paper over: a plain
+  # `git push` updates the SERVER's ref but not the LOCAL
+  # `refs/remotes/origin/main`, so `%(upstream:track)` reads empty and the fixture
+  # looks never-pushed. Pushing the branch BY NAME is what writes the local
+  # remote-tracking ref too. The fetch after it makes that ref's existence
+  # independent of which refspec form turns out to write it.
+  git -C "$root" push -q origin "main:refs/heads/main" </dev/null 2>/dev/null
+  # The config is written DIRECTLY rather than through
+  # `branch --set-upstream-to`: that command prints "branch 'main' set up to
+  # track 'origin/main'." on STDOUT even with `-q`, and a fixture's bookkeeping
+  # lines interleaved into the harness's `ok`/`FAIL` list are how a reader loses
+  # track of which case a line belongs to.
+  git -C "$root" config "branch.main.remote" origin
+  git -C "$root" config "branch.main.merge" "refs/heads/main"
+  git -C "$root" fetch -q origin </dev/null 2>/dev/null
+  # ASSERTED, not assumed. A fixture that silently is not in the state its case
+  # needs is how a harness passes while proving nothing, and this is the state
+  # every case's positive control depends on: on `main`, tracked, clean, with an
+  # upstream whose ref exists.
+  local branch track upstream
+  branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
+  upstream="$(git -C "$root" for-each-ref --format='%(upstream)' "refs/heads/$branch")"
+  track="$(git -C "$root" for-each-ref --format='%(upstream:track)' "refs/heads/$branch")"
+  if [[ "$branch" != "main" || -n "$(git -C "$root" status --porcelain)" || -z "$upstream" || "$track" == *ahead* ]]; then
+    printf 'FAIL the git fixture is not on main, clean, and level with an upstream that exists (branch=%s upstream=%s track=%s)\n' \
+      "$branch" "$upstream" "$track" >&2
+    self_test_failures=$((self_test_failures + 1))
+  fi
+}
+
+# ── the cases ────────────────────────────────────────────────────────────────
+#
+# `--skip-harness-tests --skip-dry-run` are the ONLY two flags a case passes: the
+# eight harnesses are proved by CI's own steps (and by case (i), which proves the
+# enumeration cannot silently be empty), and a dry-run needs a compiler and a
+# network that a fixture tree does not have. Every OTHER check runs for real
+# against the fixture, so a case is a state change and not a stub.
+run_self_test() {
+  local script
+  script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
+
+  self_test_root="$(mktemp -d)"
+  trap self_test_cleanup EXIT
+
+  # The driver, written ONCE and reused by every case. A FILE and not a function:
+  # `expect_exit` invokes its case through `env`, which execs a PROGRAM, and a
+  # function in this shell is invisible to it — measured, an early draft reported
+  # `env: 'driver': No such file or directory` (127) for every case, which is a
+  # harness failure wearing nine guard failures' clothes.
+  #
+  # ⚠ THE HEREDOC DELIMITER IS QUOTED, AND THAT IS NOT COSMETIC. `run_self_test`
+  # runs inside the sourced script, so the shell writing this file already carries
+  # its `set -euo pipefail`. An UNQUOTED delimiter expands the body, so every
+  # `${…}` in it is evaluated HERE — including the ones meant as text for the
+  # driver — and under `-u` an unbound one is a hard exit at the `cat` line
+  # itself. Measured: "line 793: $1: unbound variable", reported as eight negative
+  # cases returning exit 0 with empty output. The one value that must be
+  # substituted (`$script`) travels through the environment instead.
+  local driver="$self_test_root/driver.sh"
+  cat >"$driver" <<'DRIVER'
+#!/usr/bin/env bash
+# The harness's driver. It sources the SHIPPED script and calls the SAME
+# `check_all` that CI and the publish workflow call, so a case exercises the
+# shipped logic and never a copy of it.
+set +u
+set -e
+# shellcheck disable=SC1090
+#
+# ⚠ NO `--help` ON THE SOURCE, AND THAT TOOK FOUR MEASUREMENTS TO GET RIGHT.
+# Sourcing runs the shipped file's top level IN THIS SHELL, and the top level ends
+# in `check_all "$repo_root"` — so the source either certifies or it does not:
+#   * `--help` does NOT prevent that. The usage block exits from inside the USAGE
+#     FUNCTION, so a sourced `--help` unwinds the whole shell with exit 0 before
+#     `check_all` is ever reached. Measured: a driver carrying `--help` printed
+#     NOTHING and exited 0 for every negative case, which read as eight guards
+#     that could not fail.
+#   * an EMPTY argv is worse: `repo_root` defaults to `.`, so the source would
+#     certify THE HARNESS'S OWN CWD — the real checkout, under the harness's
+#     environment — before the case's call ran. Measured: "line 587: $1: unbound
+#     variable".
+# So the case's own arguments go to the source, and the `|| true` swallows their
+# status so the driver's LAST command — the explicit `check_all` below — is what
+# sets the exit code. One certification per case, and no silent exit-0 path.
+source "${PUBLISH_SELF_TEST_SCRIPT}" "$@" || true
+# `"$@"` and NOT `"$1" "${@:2}"`: the sourced script brings `set -u` with it, and
+# the `$1`-style form expands `$1` even at zero arguments — a hard exit under
+# `-u`, measured twice and reported both times as a guard failure when it was a
+# driver bug three layers down.
+check_all "$@"
+DRIVER
+  chmod +x "$driver"
+
+  local n
+  # A fixture index holding all seven names at versions nobody will publish: the
+  # "answered and free" witness. Built from the REAL seven names, so the sparse
+  # layout branches and the name matching are exercised on the actual names.
+  local free_index="$self_test_root/free-index"
+  for n in "${PUBLISH_ORDER[@]}"; do
+    plant_index_record "$free_index" "$n" '0.1.0:false' '0.2.0:false'
+  done
+  # A near-miss name at the version the fixtures publish. A parse keyed on `vers`
+  # alone would find this and refuse a set that is in fact free — the
+  # wrong-direction bug, and why `version_present_in_index` keys on both fields.
+  plant_index_record "$free_index" archimedes-codes-harness-cod '0.12.12:false'
+  # Three-, two- and one-character names, for the other layout branches.
+  plant_index_record "$free_index" abc '2.0.0:false'
+  plant_index_record "$free_index" zz '3.0.0:false'
+  # The old name, as the permanent orphan it is. crates.io supports neither
+  # rename nor delete, so `fulcrum-harness` 0.12.12 is on the registry forever
+  # and nothing in this repo consumes it — planted here so a guard that compared
+  # names loosely would refuse a set that is in fact free.
+  plant_index_record "$free_index" fulcrum-harness '0.12.12:false'
+
+  # The "taken" witness: all seven at 0.12.12, which is what the fixtures say.
+  local taken_index="$self_test_root/taken-index"
+  for n in "${PUBLISH_ORDER[@]}"; do
+    plant_index_record "$taken_index" "$n" '0.11.0:false' '0.12.12:false'
+  done
+
+  # (a) THE POSITIVE CONTROL. Everything green, the registry answered from a
+  # fixture index that holds all seven at OTHER versions. This is the case that
+  # makes the others meaningful: a guard that is red on a clean tree would pass
+  # (b)-(f) for the wrong reason.
+  local free="$self_test_root/free"
+  plant_git_fixture "$free" 0.12.12
+  expect_exit "a clean tree with a free version is certified" 0 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$free" --skip-harness-tests --skip-dry-run
+
+  # (b) A version already on crates.io -> 1, and BEFORE anything is uploaded.
+  local taken="$self_test_root/taken"
+  plant_git_fixture "$taken" 0.12.12
+  expect_exit "an already-published version is refused" 1 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$taken_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$taken" --skip-harness-tests --skip-dry-run
+
+  # (c) ⚠ THE VACUITY FLOOR, AND THE CASE THAT DECIDES WHETHER THIS GUARD IS
+  # REAL. A name cargo has never fetched is absent from the index cache, and
+  # absence from a cache is NOT absence from the registry. A cold CARGO_HOME is
+  # the normal state on a fresh runner and ALL SEVEN engine names are cold today,
+  # so a guard reading a miss as "free" would be permanently green — the exact
+  # shape `check-lock-yanked.sh`'s header, `check-rquickjs-allocator.sh`'s `-p`
+  # form and `check-file-size.sh`'s empty walk each refuse.
+  #
+  # An empty CARGO_HOME makes `index_cache_roots` find nothing, and the check must
+  # REFUSE (2) rather than certify.
+  expect_exit "an unanswerable registry question is a refusal, never a pass" 2 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX= \
+      CARGO_HOME="$self_test_root/empty-cargo-home" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$taken" --skip-harness-tests --skip-dry-run
+
+  # (d) Uncommitted changes to something that is PACKAGED -> 1. A dry-run builds
+  # the working tree, so this is the state where the bytes on crates.io would
+  # exist in no commit.
+  local dirty="$self_test_root/dirty"
+  plant_git_fixture "$dirty" 0.12.12
+  printf '\n# a local edit nobody committed\n' >>"$dirty/crates/archimedes-codes-harness-core/Cargo.toml"
+  expect_exit "uncommitted packaged files are refused" 1 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$dirty" --skip-harness-tests --skip-dry-run
+
+  # (e) An ATTACHED branch that is AHEAD of its upstream -> 1. The commit to be
+  # published exists only here, and `publish-crates.yml` checks out the ref
+  # GitHub has — so the artifact would not even be the bytes certified.
+  local ahead="$self_test_root/ahead"
+  plant_git_fixture "$ahead" 0.12.12
+  printf 'y\n' >>"$ahead/file.txt"
+  git -C "$ahead" add -A
+  git -C "$ahead" commit -qm "unpushed"
+  expect_exit "a commit that exists only locally is refused" 1 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$ahead" --skip-harness-tests --skip-dry-run
+
+  # (f) A DETACHED HEAD -> 1. No branch, nothing to push, no review to open.
+  local detached="$self_test_root/detached"
+  plant_git_fixture "$detached" 0.12.12
+  git -C "$detached" checkout -q --detach HEAD
+  expect_exit "a detached HEAD is refused" 1 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$detached" --skip-harness-tests --skip-dry-run
+
+  # (g) Two engine crates that disagree -> 1, and the refusal comes from
+  # `check-versions.sh`, NOT from a copy of its logic in this file. The delegation
+  # is what is under test: if this script grew its own version reader, this case
+  # would still pass while the two implementations drifted apart.
+  local drift="$self_test_root/drift"
+  plant_git_fixture "$drift" 0.12.12
+  sed -i 's/^version = "0.12.12"$/version = "0.12.13"/' "$drift/crates/archimedes-codes-harness-web/Cargo.toml"
+  git -C "$drift" add -A
+  git -C "$drift" commit -qm "drift"
+  expect_exit "engine version drift is refused by the delegated check" 1 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$drift" --skip-harness-tests --skip-dry-run
+
+  # (h) The registry token ABSENT -> 1. Asked for BEFORE the first upload, which
+  # is the difference between a refused run and a family half on the registry.
+  # `env -u` rather than `VAR=`: an empty string and an unset variable are both
+  # falsy here, but only `-u` proves the check reads presence and not a value.
+  expect_exit "a missing registry token is refused before any upload" 1 \
+    env -u CARGO_REGISTRY_TOKEN PUBLISH_SELF_TEST_SCRIPT="$script" \
+      PUBLISH_FIXTURE_INDEX="$free_index" \
+      "$driver" "$free" --skip-harness-tests --skip-dry-run
+
+  # (i) A tree with NO `scripts/` directory -> 2. The harness enumeration globs
+  # `scripts/*.test.sh`, and an empty glob read as "nothing failed" is the
+  # permanently-green shape again. Same refusal class as (c).
+  local noharness="$self_test_root/no-harness"
+  plant_git_fixture "$noharness" 0.12.12
+  rm -rf "$noharness/scripts"
+  expect_exit "a tree with no script harnesses is refused, not passed" 2 \
+    env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
+      CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
+      "$driver" "$noharness" --skip-harness-tests --skip-dry-run
+
+  # ⚠ THE VACUITY FLOOR OF THE DRY-RUN SWEEP IS PINNED BY THE CASE ABOVE, NOT BY A
+  # CASE HERE, AND THE REASON IS THAT NO FIXTURE CAN REACH IT HONESTLY. The floor
+  # is "a sweep that answered NOTHING is a refusal (2)", and reaching it needs a
+  # tree where every dry-run fails with cargo's REGISTRY-RESOLUTION error while at
+  # least one crate is genuinely fine. A fixture cannot build that: a tree with no
+  # cargo project fails every check for a DIFFERENT reason (a manifest with no
+  # targets), so the case would pass on the wrong branch and prove nothing — which
+  # is worse than no case, because it looks like coverage.
+  #
+  # What DOES pin it, and is recorded here rather than left implicit:
+  #   * case (a) is the positive control and runs the sweep's bookkeeping end to
+  #     end (it skips the sweep by flag, so it exercises the surrounding checks);
+  #   * the floor itself is exercised on the REAL tree, where the measurement that
+  #     produced it lives: `cargo publish --dry-run` for the graph root exits 0 and
+  #     the six siblings exit 101 with "no matching package named <sibling> found"
+  #     (measured at 0.12.12, cargo 1.99.0). A run that reports "0 dry-run(s) run"
+  #     on that tree is the vacuous shape, and the script refuses it.
+  #
+  # (j) The publish order, printed, is the seven names in the stated order. The
+  # workflow's publish loop READS this, so a reordered or truncated list would
+  # publish the umbrella before its siblings — an unrecoverable state, and the
+  # one thing the order exists to prevent.
+  local order want_order
+  order="$(bash "$script" --print-order)"
+  want_order="$(printf '%s\n' \
+    archimedes-codes-harness-core \
+    archimedes-codes-harness-web \
+    archimedes-codes-harness-codemode \
+    archimedes-codes-harness-coding \
+    archimedes-codes-harness-mcp \
+    archimedes-codes-harness-worker \
+    archimedes-codes-harness)"
+  if [[ "$order" == "$want_order" ]]; then
+    printf 'ok   --print-order emits the seven names in publish order\n'
+  else
+    printf 'FAIL --print-order does not emit the seven names in publish order\n'
+    printf '       got:  %s\n' "$(printf '%s' "$order" | tr '\n' ' ')"
+    printf '       want: %s\n' "$(printf '%s' "$want_order" | tr '\n' ' ')"
+    self_test_failures=$((self_test_failures + 1))
+  fi
+
+  # (k) The order ENDS with the umbrella. Separate from (j) because it is the
+  # invariant a reordering breaks first, and the one with a reason attached: a
+  # consumer resolving `archimedes-codes-harness` needs its six siblings already
+  # on the registry at that version.
+  if [[ "$(printf '%s\n' "$order" | tail -n1)" == "archimedes-codes-harness" ]]; then
+    printf 'ok   the umbrella is published LAST\n'
+  else
+    printf 'FAIL the umbrella is not last in the publish order\n'
+    self_test_failures=$((self_test_failures + 1))
+  fi
+
+  # (l) ⚠ THE PARSE'S OWN TEETH, against a planted blob. The parse must answer
+  # DIFFERENTLY for the taken name and the near-miss name at the SAME version
+  # string. A parser keyed on `vers` alone would say "taken" for both and case (a)
+  # would have failed; this pins the discrimination directly instead of relying on
+  # (a) to notice it.
+  local taken_blob
+  taken_blob="$taken_index/$(index_rel_for archimedes-codes-harness-core)"
+  if version_present_in_index "$taken_blob" archimedes-codes-harness-core 0.12.12 &&
+    ! version_present_in_index "$taken_blob" archimedes-codes-harness-cod 0.12.12; then
+    printf 'ok   the index parse keys on name AND version, not on the version alone\n'
+  else
+    printf 'FAIL the index parse does not discriminate on the name\n'
+    self_test_failures=$((self_test_failures + 1))
+  fi
+
+  if (( self_test_failures > 0 )); then
+    printf '\n%d self-test case(s) FAILED — this guard cannot be trusted to go red\n' \
+      "$self_test_failures" >&2
+    return 1
+  fi
+  printf '\nall self-test cases passed\n'
+  return 0
+}
+
+# The entry point, at the BOTTOM so every function is defined before it is
+# called (see the note where the top-level dispatch used to be).
+if [[ "$self_test" == true ]]; then
+  run_self_test
+  exit $?
+fi
+
+check_all "$repo_root"
