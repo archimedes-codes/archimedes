@@ -60,9 +60,10 @@
 #      unreadable one, which `-f` says nothing about.
 #   8. the LEDGER is unreadable                     -> RED, and 8b/8c are the
 #      controls that keep it honest: unreadable means REFUSE, while absent or
-#      row-less still means the documented fallback. The reproduced hole was a
-#      ledger recording N silently falling through to 800 — the guard widening
-#      its own budget because it could not read its own budget.
+#      row-less still means the documented fallback — which is a CEILING, so
+#      those two fixtures are built at fallback - 1, never at N + 1. The
+#      reproduced hole was a ledger recording N silently falling through to 800 —
+#      the guard widening its own budget because it could not read its own budget.
 #   9. a leading-ZERO limit                         -> RED. `08` satisfies
 #      `^[0-9]+$`, then `((code > limit))` rejects it as invalid octal; the
 #      error lands inside an `if` CONDITION, where `set -e` does not fire, so the
@@ -144,13 +145,49 @@ assert_no_ok_line() {
 }
 
 # ---------------------------------------------------------------------------
-# N, read the SAME way the guard reads it.
+# THE TWO BUDGETS, READ THE SAME WAY THE GUARD READS THEM.
 #
-# Deliberately NOT hard-coded here: if the guard falls back to its stamped figure
-# while the ledger says something else, cases 1 and 2 would pin the wrong number
-# and pass for the wrong reason. This mirrors the guard's precedence exactly —
-# ledger row if the fixture has one, otherwise the same fallback the guard uses
-# when it runs from a root with no ledger.
+# `N` is deliberately NOT hard-coded here: if the guard falls back to its stamped
+# figure while the ledger says something else, cases 1 and 2 would pin the wrong
+# number and pass for the wrong reason. `recorded` mirrors the guard's precedence
+# exactly — ledger row if the fixture has one, otherwise the fallback.
+#
+# THE FALLBACK IS AN ASSUMPTION, AND THIS IS WHERE IT IS NAMED. `FALLBACK` is the
+# figure the guard stamps for a root with no usable ledger row, and it is the
+# ceiling cases 8b/8c have to fit UNDER. Every other case emits a fixture at
+# `N + 1` and expects RED, which is sound at any `N` — a fixture over any budget
+# goes red. 8b/8c emit a fixture and expect GREEN, which is sound only while that
+# fixture fits under `FALLBACK`. Keeping the two apart is the whole fix: `N` is
+# the budget the fixture's OWN ledger records, `FALLBACK` is the budget the guard
+# reaches for when there is none.
+#
+# WHY THIS BIT, AND WHY IT BIT ONLY NOW. It did not bit while `lib.rs` carried a
+# ledger row at 796: `N` was then that row, 4 lines of headroom separated it from
+# the fallback, and `N + 1` happened to fit. The email strip took `lib.rs` to 671
+# code lines — under the ratchet's 700 seed — so it correctly LOST its row, and
+# with the row gone the fallback became `N` for every case in this file. `N + 1`
+# was then one line OVER the fallback, and 8b/8c asserted a green the guard was
+# right to refuse. The harness failed on arithmetic of its own making.
+#
+# `LIB_SIZE_FALLBACK` used to let that number be overridden from outside, and it
+# has been REMOVED rather than kept: nothing in this repo, in CI or in the Makefile
+# sets it, and the guard hard-codes 800 in both of its no-row arms, so an exported
+# value would move this harness's fixtures and leave the guard where it was — the
+# exact "a harness that pins a number the guard does not use tests nothing"
+# failure the note below warns about, arrived at from the other direction. If the
+# guard's figure moves, move it here with it; 8b/8c then re-derive and go red if
+# the two disagree.
+#
+# THE ROW IS NOT DEAD WEIGHT ON A TREE WITH NO ROW. `N` still comes from the real
+# ledger, and on this tree that means 800 — the same number as the fallback — but
+# it is READ, and pinning it here instead would make cases 1 and 2 pass on any
+# tree: they build their own fixture and record their own budget, so a hard-coded
+# `N` satisfies them by construction and stops testing the precedence this comment
+# block is about. Case 6 is the case that notices a row the ratchet DOES have:
+# point it at a tree whose ledger records a shrunk `lib.rs` (a legal `--update`
+# lag — the ratchet refuses only growth) and the real harness reddens on it, while
+# a harness with `N` written in passes. That is the measured difference between
+# the two spellings, so the read stays.
 recorded() {
   local ledger="$1"
   if [[ -f "$ledger" ]]; then
@@ -161,9 +198,14 @@ recorded() {
       return
     fi
   fi
-  # The guard's own fallback, re-stated here. If you change one, change the other:
-  # a harness that pins a number the guard does not use tests nothing.
-  printf '%s\n' "${LIB_SIZE_FALLBACK:-800}"
+  recorded_fallback
+}
+
+# The guard's stamped fallback, re-stated here. If you change one, change the
+# other: a harness that pins a number the guard does not use tests nothing. The
+# two hard-coded 800s live in `check-lib-size.sh`, in the `absent` and `none` arms.
+recorded_fallback() {
+  printf '%s\n' 800
 }
 
 # A fixture repo: `src-tauri/src/lib.rs` plus a ledger recording N for it.
@@ -193,6 +235,26 @@ emit_code() {
 
 N="$(recorded "$repo_root/scripts/file-size-baseline.txt")"
 echo "# default N = $N (ledger row, or the guard's fallback if the ledger has none)"
+
+# THE BUDGET CASES 8b/8c CAN ACTUALLY BUILD A GREEN FIXTURE AGAINST.
+#
+# Cases 1-7 and 9 all assert RED, so their fixture can be `N + 1` whatever `N` is:
+# a fixture over any budget goes red. Cases 8b/8c assert GREEN, and a green
+# fixture has to fit UNDER the budget the guard will reach for — the stamped
+# fallback, because these are precisely the two cases with no row to reach for.
+# `N` is NOT that budget on a tree where the subject has no ledger row, and
+# treating it as one is what reddened 8b/8c: `N` and the fallback collapsed onto
+# the same 800 the moment `lib.rs` lost its row, so "N + 1" was over the guard's
+# budget rather than one line over a row.
+#
+# Derived at run time from `recorded_fallback` rather than written as a literal, so
+# it cannot drift from the figure the guard stamps. The guard's own figure is not a
+# harness input and cannot be made one: `--code-lines` would override the ledger and
+# the fallback alike, so there is no way to reach the fallback at a budget of this
+# harness's choosing without editing the guard.
+FALLBACK="$(recorded_fallback)"
+FALLBACK_FIT=$((FALLBACK - 1))
+echo "# fallback budget = $FALLBACK; fixtures that must go GREEN are built at $FALLBACK_FIT"
 
 fixture at-n "$N"
 emit_code "$N" >"$root/src-tauri/src/lib.rs"
@@ -367,9 +429,22 @@ assert_contains "case 7: names the file" "src-tauri/src/lib.rs" "$output"
 # for, and it must stay green. Without 8b, "refuse every ledger problem" would
 # pass 8a and destroy the documented no-row path.
 #
+# THE FIXTURE SIZE IN 8b/8c IS THE FALLBACK'S, NOT N's. Both are green
+# assertions, so the fixture has to sit INSIDE the budget the guard will reach
+# for — and the budget it reaches for in these two cases is the stamped fallback,
+# never a ledger row, because a row-less or absent ledger has none. Sizing these
+# fixtures `N + 1` (as this suite sizes every RED case) is only sound while `N` is
+# a row that sits below the fallback; on a tree where the subject has NO row the
+# two are the same number and `N + 1` is one line OVER it. That is exactly how
+# 8b/8c went red on `feature/strip-email`: `lib.rs` fell to 671 code lines, lost
+# its row under the 700 seed, `N` became 800, and the guard correctly refused the
+# 801-line fixture the harness told it to expect green from. See `FALLBACK_FIT`.
+#
 # Neither sub-case asserts on the ledger's message, because the two refusals
 # (unreadable, absent) are deliberately allowed to differ; the exit code and the
-# absence of a green line are the contract.
+# absence of a green line are the contract. 8b/8c DO name their budget source,
+# which is a different claim: that the number came from the FALLBACK and not from
+# something the fixture happened to record.
 
 fixture ledger-unreadable "$N"
 emit_code "$((N + 1))" >"$root/src-tauri/src/lib.rs"
@@ -382,21 +457,32 @@ assert_no_ok_line "case 8a: an unreadable ledger prints no green line" "$output"
 assert_contains "case 8a: names the ledger it could not read" "file-size-baseline.txt" "$output"
 chmod 644 "$root/scripts/file-size-baseline.txt"
 
+# The row is recorded for ANOTHER file, and the fixture is built to fit UNDER the
+# fallback rather than over `N` — see the block above. The greps below name the
+# budget's SOURCE, which is the part the exit code cannot carry: a green here would
+# also be produced by a guard that read some other row, or one that widened its
+# budget to a figure nobody stamped. The verdict is still the exit code; these
+# say which number produced it.
 fixture ledger-no-row "$N"
-emit_code "$((N + 1))" >"$root/src-tauri/src/lib.rs"
+emit_code "$FALLBACK_FIT" >"$root/src-tauri/src/lib.rs"
 printf '# Size ratchet baseline.\n%s\tsome-other/file.rs\n' "$N" >"$root/scripts/file-size-baseline.txt"
 run_check "$root"
-assert_eq "case 8b: a ledger with NO row for the subject still uses the fallback and exits 0" "0" "$status"
+assert_eq "case 8b: a ledger with NO row for the subject uses the fallback and exits 0 at $FALLBACK_FIT <= $FALLBACK" "0" "$status"
+assert_contains "case 8b: the budget is the stamped fallback ($FALLBACK), not something wider" "within $FALLBACK (" "$output"
+assert_contains "case 8b: names the fallback as the budget's source" "the fallback stamped in this script's header" "$output"
+assert_contains "case 8b: says NO LEDGER ROW (the state 8c's absent ledger must not borrow)" "no ledger row" "$output"
 
 # The same contract for a ledger that is simply ABSENT — and this is the one
 # sub-case whose MESSAGE is load-bearing: "no ledger row" was the sentence the
 # unreadable case printed too, which is what made the widening invisible.
 fixture ledger-absent "$N"
-emit_code "$((N + 1))" >"$root/src-tauri/src/lib.rs"
+emit_code "$FALLBACK_FIT" >"$root/src-tauri/src/lib.rs"
 rm "$root/scripts/file-size-baseline.txt"
 run_check "$root"
-assert_eq "case 8c: an ABSENT ledger uses the fallback and exits 0 at N + 1 <= 800" "0" "$status"
+assert_eq "case 8c: an ABSENT ledger uses the fallback and exits 0 at $FALLBACK_FIT <= $FALLBACK" "0" "$status"
 assert_contains "case 8c: an absent ledger says no ledger FILE (not 'no ledger row')" "no ledger file" "$output"
+assert_contains "case 8c: the budget is the stamped fallback ($FALLBACK), not something wider" "within $FALLBACK (" "$output"
+assert_contains "case 8c: names the fallback as the budget's source" "the fallback stamped in this script's header" "$output"
 
 # ---------------------------------------------------------------------------
 # Case 9: a leading-zero limit fails the arithmetic open. `08` satisfies
