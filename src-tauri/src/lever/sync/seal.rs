@@ -112,39 +112,38 @@ impl CorpusRow {
     /// The row's subject, per ADR 0147 §2's table — a property OF THE KIND rather
     /// than a value a caller supplies.
     ///
-    /// Empty for `session` and `stage` (the empty first part that keeps their arity
-    /// at three-or-four), the session id for `message` / `native_message`, and the
-    /// scoping column for the two Board kinds. A MISSING column is a refusal and not
-    /// an empty string: an empty subject is legal for two kinds and a lost value for
-    /// the other four, and the honest reading of "the column is absent" is that this
-    /// row is not the row its kind claims.
+    /// Empty for `session`, `task_artifact` and `stage`, the session id for
+    /// `message` / `native_message`, and `space_path` for `task`. A MISSING column
+    /// is a refusal and not an empty string: an empty subject is legal for three
+    /// kinds and a lost value for the other three, and the honest reading of "the
+    /// column is absent" is that this row is not the row its kind claims.
     ///
-    /// ⚠ `task_artifact`'s SUBJECT IS `task_id`, ITS OWN COMPOSITE KEY'S LEADING
-    /// COLUMN, AND NOT A `space_path`. `task_artifacts` HAS NO `space_path` COLUMN —
-    /// its DDL is `(task_id, key, markdown, created_at, updated_at)` — so the first
-    /// spelling of this match asked for a column the table does not hold, and every
-    /// artifact in the corpus was refused with `UnknownSchemaVersion(255)`. The
-    /// subject being a per-kind PROPERTY of the table rather than a field of the
-    /// convention is what makes that recoverable: the id is still
-    /// `task_artifact ␁ task_id ␁ task_id ␁ key`, four parts, and the pair is unique
-    /// per user exactly as `(task_id, key)` is unique per task.
+    /// ⚠ THE RULE IS ONE SENTENCE, and `task_artifact` is the row that made it one:
+    /// a table whose unique key is COMPOSITE and which has NO separate scoping column
+    /// puts every key column in `components` and leaves the SUBJECT empty. `stage`
+    /// `(space_path, slug)` and `task_artifact` `(task_id, key)` both read that way,
+    /// so three kinds — `session`, `task_artifact`, `stage` — share the empty arm and
+    /// no kind duplicates a column to fill a subject slot.
     ///
-    /// ADR 0147 §2's table says "subject `space_path`" for this row, and that is a
-    /// DEVIATION recorded here rather than adapted to: the alternative readings are
-    /// (a) join through `tasks` to fetch a column this kind's row does not carry, and
-    /// (b) an empty subject, which would put the artifact's identity in its components
-    /// alone. (a) is a second query per artifact on the seed path and a second source
-    /// of truth for a fact the row already has; (b) loses the scoping key the subject
-    /// exists to carry. The id is AAD-bound and irreversible, so the choice is
-    /// recorded in ADR 0147's Consequences rather than left in a match arm.
+    /// `task_artifacts` HAS NO `space_path` COLUMN — its DDL is `(task_id, key,
+    /// markdown, created_at, updated_at)`, `storage/db/mod.rs:1080` — which is why an
+    /// earlier reading of ADR 0147 §2 put it here at all. That row named a column the
+    /// table does not have; implemented literally it asked for a cell that is never
+    /// there and refused every artifact in the corpus, and the divergence it produced
+    /// repeated `task_id` in the subject slot (`task_artifact ␁ task_id ␁ task_id ␁
+    /// key`) — a duplicated column, not a scoping key. ADR 0147 §2's amendment note
+    /// records the correction, and it is free only because nothing has been pushed:
+    /// this id is AAD-bound, and AFTER a first push the same fix would orphan every
+    /// sealed artifact permanently (lever has no delete verb and no GC).
+    /// `every_column_the_adrs_table_names_is_a_real_column` below is the test that
+    /// keeps a subject from naming a column its table lacks.
     fn subject(&self) -> Result<&str, SealError> {
         match self.kind {
-            RecordKind::Session | RecordKind::Stage => Ok(""),
+            RecordKind::Session | RecordKind::TaskArtifact | RecordKind::Stage => Ok(""),
             RecordKind::Message | RecordKind::NativeMessage => {
                 text_cell(&self.cells, "session_id", self.kind)
             }
             RecordKind::Task => text_cell(&self.cells, "space_path", self.kind),
-            RecordKind::TaskArtifact => text_cell(&self.cells, "task_id", self.kind),
         }
     }
 
@@ -399,10 +398,12 @@ pub fn open_payload(
 #[cfg(test)]
 mod tests {
     //! The SEAL's tests: the four-part record id, the completeness of a `sessions`
-    //! row, the round trip, the nonce, the KDF count, the vault write's required keys
-    //! and the schema-version refusal.
+    //! row, the round trip, the nonce, the KDF count, the vault write's required keys,
+    //! the schema-version refusal, and the two that check ADR 0147 §2's per-kind table
+    //! against the LIVE schema.
     use super::*;
     use crate::lever::crypto::VAULT_KEY_SIZE;
+    use crate::storage::Db;
     use std::collections::HashSet;
 
     const USER: &str = "user-0123456789abcdef";
@@ -465,7 +466,7 @@ mod tests {
         // … and the same variadic call carries the THREE other shapes, because a
         // four-part-only fix would break them: `native_message` (one component),
         // `task` (a `space_path` subject) and `stage` (an EMPTY subject plus two
-        // components).
+        // components — the shape `task_artifact` now shares, see below).
         let native = CorpusRow::of(
             RecordKind::NativeMessage,
             vec!["7".into()],
@@ -494,12 +495,17 @@ mod tests {
             ids::record_id(RecordKind::Task, &["/space", "tsk_1"]).expect("legal")
         );
 
-        // ⚠ `task_artifact`'s SUBJECT IS ITS OWN COMPOSITE KEY'S LEADING COLUMN, and
-        // this is the arm that caught it: `task_artifacts` has NO `space_path` column,
-        // so a subject read off one is a refusal of every artifact in the corpus. The
-        // id is `task_artifact ␁ task_id ␁ task_id ␁ key` — four parts, and the pair is
-        // unique per user exactly as the table's PRIMARY KEY is unique per task. See
-        // [`CorpusRow::subject`] for the deviation this records against ADR 0147 §2.
+        // ⚠ `task_artifact`'s SUBJECT IS EMPTY and its composite PK `(task_id, key)`
+        // travels whole in `components`, which is the ONE rule ADR 0147 §2 states for
+        // a composite-PK table with no separate scoping column — the same reading
+        // `stage` above takes. This is the row that was wrong: the table has NO
+        // `space_path` column (`storage/db/mod.rs:1080`), so the id is NOT
+        // `task_artifact ␁ space_path ␁ task_id ␁ key` and NOT the duplicated-column
+        // `task_artifact ␁ task_id ␁ task_id ␁ key` either. Both would be AAD-bound
+        // wire values, and the correction is free only because nothing has been pushed
+        // yet. The exact string is asserted below, not just re-derived from
+        // `record_id` — a fixture that calls the function it tests pins the call and
+        // not the convention.
         let artifact = CorpusRow::of(
             RecordKind::TaskArtifact,
             vec!["tsk_1".into(), "plan".into()],
@@ -511,17 +517,32 @@ mod tests {
         let artifact_id = artifact.record_id().expect("an artifact row yields an id");
         assert_eq!(
             artifact_id,
-            ids::record_id(RecordKind::TaskArtifact, &["tsk_1", "tsk_1", "plan"]).expect("legal")
+            format!(
+                "task_artifact{D}{D}tsk_1{D}plan",
+                D = ids::RECORD_ID_DELIMITER
+            ),
+            "the artifact id is `<kind> ␁ (empty subject) ␁ task_id ␁ key`"
         );
         assert_eq!(
             artifact_id.matches(ids::RECORD_ID_DELIMITER).count(),
             3,
             "four parts: {artifact_id:?}"
         );
+        let decoded = ids::split_record_id(&artifact_id).expect("and it reads back");
+        assert_eq!(
+            decoded.subject, "",
+            "the subject is EMPTY — `task_artifacts` has no scoping column to fill it with"
+        );
+        assert_eq!(
+            decoded.components,
+            vec!["tsk_1".to_string(), "plan".to_string()],
+            "both PK columns are components, and NEITHER is repeated as the subject"
+        );
     }
 
     /// A row whose subject column is ABSENT is refused, not sealed under an invented
-    /// empty subject — an empty subject is legal for `session` and `stage` and a lost
+    /// empty subject — an empty subject is legal for `session`, `task_artifact` and
+    /// `stage` and a lost value for the other three kinds.
     #[test]
     fn a_row_with_no_subject_column_is_refused() {
         let orphan = CorpusRow::of(
@@ -536,8 +557,10 @@ mod tests {
             ),
             "a `message` row with no `session_id` is not a message row"
         );
-        // … and the two empty-subject kinds are NOT refused by the same rule, because
-        // their subject is empty by design and needs no column.
+        // … and the empty-subject kinds are NOT refused by the same rule, because
+        // their subject is empty by design and needs no column — `task_artifact`
+        // included, which is the kind that used to be looked up here under a column
+        // `task_artifacts` does not have.
         let stage = CorpusRow::of(
             RecordKind::Stage,
             vec!["/space".into(), "doing".into()],
@@ -546,6 +569,16 @@ mod tests {
         assert!(
             stage.record_id().is_ok(),
             "… while a `stage` row needs no column"
+        );
+        let artifact = CorpusRow::of(
+            RecordKind::TaskArtifact,
+            vec!["tsk_1".into(), "plan".into()],
+            vec![],
+        );
+        assert!(
+            artifact.record_id().is_ok(),
+            "… and neither does a `task_artifact` row: its subject is EMPTY, so a row \
+             with no cells still yields the right id"
         );
     }
 
@@ -774,6 +807,283 @@ mod tests {
                 .version,
             PAYLOAD_SCHEMA_VERSION
         );
+    }
+
+    // ── the ADR's table, checked against the live schema ──────────────────────
+
+    /// THE MISSING TEST, and the one whose absence let a nonexistent column into an
+    /// irreversible convention.
+    ///
+    /// ADR 0147 §2's per-kind table said `task_artifact`'s subject was `space_path`.
+    /// `task_artifacts` has no `space_path` column. Every other test in the lever
+    /// layer passed: the encoding round-tripped, the arity held, the seal opened under
+    /// its own AAD — because a record id is built from NAMES the row hands it and
+    /// nothing asks whether the row's table holds them. A name that is not there is
+    /// silent on the write path and refuses every row of the kind on the read path,
+    /// and by then the convention is AAD-bound and lever has no delete verb.
+    ///
+    /// So the claim is checked HERE, against a REAL database: the subject and component
+    /// NAMES are transcribed from ADR §2's table below, and the columns are read out of
+    /// `pragma_table_info` on a database `Db::open` built from `SCHEMA`. No cell value
+    /// is involved, so nothing here restates an id or a constant — this is the only
+    /// test that asks the schema a question.
+    ///
+    /// WHAT IT COVERS AND WHAT IT DOES NOT. It covers the NAMES: a subject or component
+    /// that names a column its table lacks reddens here, which is the exact defect. It
+    /// does NOT cover a subject that is a column the table HAS but that is not the row's
+    /// scoping key — `task_id` is a real column of `task_artifacts`, so a row reading
+    /// `subject = task_id` passes every name check and is still wrong. That half is
+    /// carried by the transcription below (the `task_artifact` row's subject is EMPTY)
+    /// and by `a_message_rows_record_id_is_the_four_part_form`, which pins the assembled
+    /// string. Stated rather than implied, because a test that looks total is worse than
+    /// one that names its gap.
+    ///
+    /// WHY IT IS NOT IN `ids.rs`: `ids.rs` is the encoding and holds no name of any
+    /// table — its fixtures are values (`"tsk_1"`, `"notes"`), and a value cannot be
+    /// wrong about a column. The names live here, next to the match in
+    /// [`CorpusRow::subject`] that turns a kind into a cell lookup, which is where a
+    /// row's columns actually arrive. ADR 0147 §2's amendment note names this test.
+    ///
+    /// It also does not re-derive the row from the corpus reader: `Db` is only re-exported
+    /// as `crate::storage::Db` and its per-table column lists are private to `storage::db`,
+    /// so this test reads the SCHEMA through the database rather than through those
+    /// constants. That is the stronger reading anyway — a constant and the table it names
+    /// can both be wrong in the same direction, and `pragma_table_info` cannot.
+    #[test]
+    fn every_column_the_adrs_table_names_is_a_real_column() {
+        /// ADR 0147 §2's table, transcribed: kind → (its table, subject column,
+        /// component columns). An EMPTY subject is an EMPTY slice, and an empty slice
+        /// is not a column — it is the statement that the kind has no scoping column
+        /// to read, which is exactly what the `task_artifact` row got wrong the first
+        /// time.
+        ///
+        /// Transcribed from the ADR by hand and deliberately so: the alternative — a
+        /// fixture that quotes the ADR — would pass whatever the ADR said, which is
+        /// the failure being guarded against. The transcription is the claim.
+        const ADR_TABLE: &[(RecordKind, &str, &[&str], &[&str])] = &[
+            (RecordKind::Session, "sessions", &["id"], &[]),
+            (
+                RecordKind::Message,
+                "messages",
+                &["session_id"],
+                &["kind", "message_key"],
+            ),
+            (
+                RecordKind::NativeMessage,
+                "native_messages",
+                &["session_id"],
+                &["seq"],
+            ),
+            (RecordKind::Task, "tasks", &["space_path"], &["id"]),
+            // ⚠ THE ROW THAT WAS WRONG. Empty subject, both composite-PK columns in
+            // `components` — and `space_path` is in NO position of this row, because
+            // `task_artifacts` does not have it.
+            (
+                RecordKind::TaskArtifact,
+                "task_artifacts",
+                &[],
+                &["task_id", "key"],
+            ),
+            (RecordKind::Stage, "stages", &[], &["space_path", "slug"]),
+        ];
+
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let db_path = dir.path().join("t.db");
+        let _db = Db::open(&db_path).expect("a fresh db opens");
+        // A SECOND connection to the SAME file, and not `Db`'s own: `Db`'s `conn` is
+        // private to `storage::db` (whose module is private too — `storage` re-exports
+        // only `Db` itself), so there is no accessor to borrow, and adding one for a
+        // test would mean editing a file this change does not own. Opening the file
+        // `Db::open` just built reads the schema the code ships, which is the premise.
+        let probe =
+            rusqlite::Connection::open(&db_path).expect("the database `Db::open` built opens");
+
+        // THE PREMISE, first: that database has to expose SOME tables, or the loop
+        // below is vacuously green. Same discipline
+        // `scripts/check-file-size.sh` holds itself to (its vacuity floor: "a metric
+        // that read no file must not read as green"), and it costs one query.
+        assert!(
+            table_names(&probe).len() > 6,
+            "the fixture db exposes its schema — a check that read no table proves nothing"
+        );
+
+        for (kind, table, subject, components) in ADR_TABLE {
+            let real = columns_of(&probe, table);
+            // The ADR names a table that is not in `SCHEMA` at all. A pragma for an
+            // unknown table is EMPTY rather than an error, so the loop below would
+            // otherwise "pass" by finding no columns and no names — say that case
+            // first instead of letting it look like a clean run.
+            assert!(
+                !real.is_empty(),
+                "ADR §2 names `{table}` for {kind:?}, and no such table exists — an empty \
+                 pragma is not a passing check"
+            );
+
+            for name in subject.iter().chain(components.iter()) {
+                assert!(
+                    real.iter().any(|column| column == name),
+                    "ADR §2's `{kind:?}` row names `{table}.{name}`, and `{table}` HAS NO SUCH \
+                     COLUMN — it holds {real:?}. A subject or component that is not a column is \
+                     silent on the write path and refuses every row of the kind on the read \
+                     path, and the id it would have produced is AAD-bound (ADR 0147 §1)"
+                );
+            }
+        }
+
+        // THE ARITY, and the half of the defect that is not a name: `task_artifact` is
+        // four parts on the wire with an EMPTY subject, so its row yields three columns
+        // and not two.
+        let artifact_parts = ["", "tsk_1", "plan"];
+        let artifact_id = ids::record_id(RecordKind::TaskArtifact, &artifact_parts)
+            .expect("the corrected row encodes");
+        let decoded = ids::split_record_id(&artifact_id).expect("and reads back");
+        assert_eq!(decoded.subject, "");
+        assert_eq!(
+            decoded.components.len(),
+            artifact_parts.len() - 1,
+            "three parts after the kind: subject, `task_id`, `key`"
+        );
+        assert_eq!(
+            decoded.components,
+            vec!["tsk_1".to_string(), "plan".to_string()],
+            "both PK columns are components and NEITHER is repeated as the subject — the shape \
+             the pre-fix arm produced was `task_artifact ␁ task_id ␁ task_id ␁ key`, one column \
+             read twice"
+        );
+
+        // And the kind the amendment is about, named individually, because a generic
+        // loop over six rows can be satisfied by a transcription error that drops a row
+        // entirely — a missing row is a green this test cannot see.
+        let artifact_columns = columns_of(&probe, "task_artifacts");
+        assert_eq!(
+            artifact_columns,
+            vec![
+                "task_id".to_string(),
+                "key".to_string(),
+                "markdown".to_string(),
+                "created_at".to_string(),
+                "updated_at".to_string()
+            ],
+            "`task_artifacts` holds EXACTLY these five columns — the measurement ADR 0147 §2's \
+             amendment was taken against"
+        );
+        assert!(
+            !artifact_columns.iter().any(|c| c == "space_path"),
+            "and `space_path` is not among them, which is the whole defect"
+        );
+        // … while the two board-shaped kinds the same paragraph cleared DO have it, so
+        // the defect was one row of six and not a family of them.
+        for table in ["tasks", "stages"] {
+            assert!(
+                columns_of(&probe, table).iter().any(|c| c == "space_path"),
+                "`{table}` DOES have `space_path`"
+            );
+        }
+    }
+
+    /// THE READ PATH OF THE SAME DEFECT, on the same database.
+    ///
+    /// The name check above proves the ADR's row is about columns that exist. This
+    /// proves the ROW ITSELF survives the arm that builds it: a real `task_artifacts`
+    /// row — real columns, real values, read back out of a real database — seals, and
+    /// its id is `<kind> ␁ ␁ task_id ␁ key` with an EMPTY subject.
+    ///
+    /// It is a separate test because it fails differently. With the pre-fix arm, the
+    /// `space_path` spelling reddens the NAME test above but not this one — a row
+    /// carrying a `task_id` cell seals fine and produces a duplicated-column id — so
+    /// this test pins the shape and the other pins the names, and neither is a
+    /// substitute.
+    #[test]
+    fn a_real_artifact_row_seals_under_an_empty_subject_id() {
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let path = dir.path().join("t.db");
+        let db = Db::open(&path).expect("a fresh db opens");
+        let space = "/board-space/lever-seal-fixture";
+        db.upsert_space(space, true).expect("upsert_space");
+        let card = db
+            .create_task(space, "One card", None, None)
+            .expect("create_task");
+        db.write_artifact(&card.id, "plan", "# Plan")
+            .expect("write_artifact");
+
+        // The reader's OWN page, so the cells and the key pair are what the walk hands
+        // the sealer rather than a fixture this test invented.
+        let page = db
+            .task_artifacts_page_for_sync("", "", 10)
+            .expect("task_artifacts_page_for_sync");
+        assert_eq!(page.len(), 1, "the fixture wrote exactly one artifact");
+        let ((task_id, key), cells) = &page[0];
+        assert_eq!((task_id, key), (&card.id, &"plan".to_string()));
+
+        let row = CorpusRow::of(
+            RecordKind::TaskArtifact,
+            vec![task_id.clone(), key.clone()],
+            cells.clone(),
+        );
+        let record_id = row.record_id().expect("an artifact row yields an id");
+        let parts = ids::split_record_id(&record_id).expect("and it reads back");
+        assert_eq!(
+            parts.subject, "",
+            "the subject is EMPTY on a real row, not a `task_id` read twice and not a \
+             `space_path` the table does not have"
+        );
+        assert_eq!(
+            record_id,
+            format!(
+                "task_artifact{D}{D}{task_id}{D}plan",
+                D = ids::RECORD_ID_DELIMITER
+            ),
+            "the id is `<kind> ␁ (empty) ␁ task_id ␁ key`, built from the row's own columns"
+        );
+        assert_eq!(
+            record_id.matches(ids::RECORD_ID_DELIMITER).count(),
+            3,
+            "four parts: {record_id:?}"
+        );
+        // The Space path is in the database — the card it belongs to carries it — and
+        // it is in NO part of this id. That is the property the ADR's row now states,
+        // checked on a real row rather than on a fixture.
+        assert!(
+            !record_id.contains(space),
+            "the id carries no Space path at all: {record_id:?} vs {space:?}"
+        );
+
+        // … and it seals and opens under its own AAD, so the corrected id is a working
+        // wire value and not merely a string this test likes.
+        let mut key_bytes = [0u8; VAULT_KEY_SIZE];
+        rand::rng().fill(&mut key_bytes);
+        let blob = row.seal(USER, &key_bytes).expect("the seal works");
+        let opened = open_payload(USER, &record_id, &key_bytes, &blob)
+            .expect("a record opens under the id it was sealed under");
+        assert_eq!(opened.version, PAYLOAD_SCHEMA_VERSION);
+    }
+
+    /// One table's column names, in `pragma_table_info`'s order, from a REAL database.
+    ///
+    /// A pragma for a table that does not exist yields NO rows rather than an error, so
+    /// a caller that wants to tell "no such table" from "these are its columns" reads
+    /// the emptiness itself — the assertion in the test above does.
+    fn columns_of(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
+        query_strings(
+            conn,
+            &format!("SELECT name FROM pragma_table_info('{table}')"),
+        )
+    }
+
+    /// Every table name the schema created, so the premise "this database has a
+    /// schema" is checked rather than assumed.
+    fn table_names(conn: &rusqlite::Connection) -> Vec<String> {
+        query_strings(conn, "SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+
+    /// One column of text out of a prepared statement, every row unwrapped.
+    fn query_strings(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
+        conn.prepare(sql)
+            .expect("the query is valid SQL")
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("it reads")
+            .map(|row| row.expect("a column name is not NULL"))
+            .collect()
     }
 
     // ── the corpus walk ───────────────────────────────────────────────────────

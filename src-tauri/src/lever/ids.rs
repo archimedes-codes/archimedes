@@ -70,15 +70,15 @@ pub struct RecordIdParts {
 }
 
 /// Build the `record_id` for one sync record. `parts[0]` is the subject (an EMPTY
-/// string is its legal value for `session` and `stage`), `parts[1..]` the key
-/// components. Returns `TooLong` rather than panicking: an over-long id is a 400
-/// from lever, and a caller that can recover beats a caller that crashes a sync
-/// loop.
+/// string is its legal value for `session`, `task_artifact` and `stage`),
+/// `parts[1..]` the key components. Returns `TooLong` rather than panicking: an
+/// over-long id is a 400 from lever, and a caller that can recover beats a caller
+/// that crashes a sync loop.
 ///
 /// The form is `<kind> SOH <subject> SOH <component>[ SOH <component2>]`, so the
 /// arity is three-or-four and NOT a fixed three: `message` (subject + `kind` +
-/// `message_key`), `task_artifact` (subject + `task_id` + `key`) and `stage` (empty
-/// subject + `space_path` + `slug`) all need four. A three-argument
+/// `message_key`), `task_artifact` (EMPTY subject + `task_id` + `key`) and `stage`
+/// (empty subject + `space_path` + `slug`) all need four. A three-argument
 /// `record_id(kind, session_id, component)` cannot encode any of the four kinds
 /// that have no `session_id` — and whatever filled that hole in its place would
 /// have become a permanent AAD-bound wire value.
@@ -90,8 +90,9 @@ pub struct RecordIdParts {
 /// `parts = ["", id]`: TWO elements, the first empty, and that empty first part is
 /// what keeps the arity at three (ADR §2's `session` row). Enforcing a minimum arity
 /// here would be wrong, not merely strict: it would refuse the empty-subject kinds
-/// `session` and `stage` by design. The one refusal below is the empty call, which
-/// cannot be a record id under any kind — see [`RecordIdError::Malformed`].
+/// `session`, `task_artifact` and `stage` by design. The one refusal below is the
+/// empty call, which cannot be a record id under any kind — see
+/// [`RecordIdError::Malformed`].
 ///
 /// [`split_record_id`] is the mirror and it DOES enforce the floor: an id with fewer
 /// than three parts is `Malformed`, which is the same three-or-four the doc comment
@@ -150,10 +151,10 @@ pub fn record_id(kind: RecordKind, parts: &[&str]) -> Result<String, RecordIdErr
 /// and would have been a bug to "fix" toward it. `record_id` emits the kind prefix
 /// and then ONE delimiter per element of `parts`, so a legal `session` id is
 /// `parts = ["", id]` and reads back as `session SOH SOH id` → kind `session`,
-/// subject `""`, components `[id]`. A floor of three would reject every `session`
-/// and `stage` id this build can produce, which is the opposite of the round-trip
-/// ADR 0147 §2 promises. What the floor DOES reject is an id with no subject at all
-/// — a bare kind prefix — and that is a truncation, never a row.
+/// subject `""`, components `[id]`. A floor of three would reject every `session`,
+/// `task_artifact` and `stage` id this build can produce, which is the opposite of
+/// the round-trip ADR 0147 §2 promises. What the floor DOES reject is an id with no
+/// subject at all — a bare kind prefix — and that is a truncation, never a row.
 ///
 /// The per-kind emptiness rules are NOT enforced, and that is a deliberate
 /// limit rather than an oversight: [`RecordIdParts`] carries only
@@ -271,6 +272,15 @@ mod tests {
     /// exactly the "empty first part" ADR §2 names for `session`, and it is what
     /// keeps the arity at three; `record_id` emits the kind prefix and then one
     /// delimiter per element, so `["", id]` builds `session SOH SOH id`.
+    ///
+    /// ⚠ THE `task_artifact` ROW'S SUBJECT IS EMPTY, like `session`'s and `stage`'s,
+    /// and its `parts` are `["", task_id, key]`. That is ADR 0147 §2 after its
+    /// amendment: `task_artifacts` has no `space_path` column, so a composite-PK table
+    /// with no separate scoping column puts every key column in `components`. This
+    /// fixture used to spell a `space_path` subject here — a column the table does not
+    /// have — and `seal.rs`'s
+    /// `every_column_the_adrs_table_names_is_a_real_column` is what checks the NAMES
+    /// against the live schema; this fixture can only check that the shape round-trips.
     const TABLE: &[(RecordKind, &[&str], &str, &[&str])] = &[
         // kind | parts (= [subject] ++ components) | subject | components
         (RecordKind::Session, &["", "arch_0d9f"], "", &["arch_0d9f"]),
@@ -294,8 +304,8 @@ mod tests {
         ),
         (
             RecordKind::TaskArtifact,
-            &["/home/daniel/Coding/Archimedes", "tsk_1111", "notes"],
-            "/home/daniel/Coding/Archimedes",
+            &["", "tsk_1111", "notes"],
+            "",
             &["tsk_1111", "notes"],
         ),
         (
@@ -312,7 +322,7 @@ mod tests {
     /// This is the test that catches a kind the encoding cannot express. A
     /// three-part-only implementation passes `session`, `message`,
     /// `native_message` and `task` and fails the three below it: `task_artifact`
-    /// and `stage` need a second component, and `stage` needs an EMPTY subject to
+    /// and `stage` need a second component, and BOTH need an EMPTY subject to
     /// survive the join.
     #[test]
     fn every_kind_in_the_adrs_table_round_trips() {
@@ -345,8 +355,9 @@ mod tests {
     }
 
     /// The four-part arity ACTUALLY OCCURS: `message` (subject + `kind` +
-    /// `message_key`) and `task_artifact` (subject + `task_id` + `key`) both carry
-    /// TWO components, and `session` / `stage` both carry an EMPTY subject.
+    /// `message_key`), `task_artifact` (EMPTY subject + `task_id` + `key`) and
+    /// `stage` (empty subject + `space_path` + `slug`) all carry TWO components, and
+    /// `session` / `task_artifact` / `stage` all carry an EMPTY subject.
     ///
     /// Asserted on the assembled string's delimiter count rather than on the
     /// round-trip alone, because a round-trip can be satisfied by an encoding that
@@ -361,17 +372,26 @@ mod tests {
         );
         assert_eq!(split_record_id(&message).unwrap().components.len(), 2);
 
-        let artifact = record_id(RecordKind::TaskArtifact, &["/space", "tsk_1", "plan"]).unwrap();
+        // `task_artifact` is four parts WITH AN EMPTY SUBJECT: the empty first part is
+        // what keeps a composite-PK kind with no scoping column at the same arity as a
+        // three-column unique key. `task_artifacts` has no `space_path` (ADR 0147 §2's
+        // amendment), so the subject cannot be filled from the row.
+        let artifact = record_id(RecordKind::TaskArtifact, &["", "tsk_1", "plan"]).unwrap();
         assert_eq!(
             artifact.matches(RECORD_ID_DELIMITER).count(),
             3,
             "`task_artifact` has a composite PK, so four parts: {artifact:?}"
         );
-        assert_eq!(split_record_id(&artifact).unwrap().components.len(), 2);
+        let artifact_parts = split_record_id(&artifact).unwrap();
+        assert_eq!(artifact_parts.components.len(), 2);
+        assert_eq!(
+            artifact_parts.subject, "",
+            "… and the first part is EMPTY, not a `space_path` the table does not have"
+        );
 
-        // The two empty-subject kinds. `stage` puts BOTH of its composite PK
-        // columns in `component`, which is why its subject is empty and the arity
-        // is still four.
+        // The three empty-subject kinds. `stage` and `task_artifact` each put BOTH of
+        // their composite PK columns in `component`, which is why their subject is
+        // empty and the arity is still four — ONE rule for both, ADR 0147 §2.
         //
         // ⚠ A `session` id has an EMPTY subject and its session id travels as the
         // sole component, so `parts` is `["", SESSION]` — the empty subject first,
@@ -511,51 +531,109 @@ mod tests {
         }
     }
 
-    /// THE CASE THE BOUND ACTUALLY HITS: a long `space_path` plus a long `task_id`.
+    /// THE CASE THE BOUND ACTUALLY HITS: a long `space_path` on the `task` kind, and a
+    /// long `task_id` plus key on the `task_artifact` kind.
     ///
     /// `space_path` is an absolute filesystem path, so this is the shape real data
     /// takes — and no session-id-shaped fixture would ever approach 256 bytes. A
-    /// 189-byte path plus a `tsk_<uuid>` (40 bytes) plus the kind and three
-    /// delimiters is over the bound on data a user could actually create.
+    /// 235-byte path plus a `tsk_<uuid>` (40 bytes) plus the kind and its two
+    /// delimiters is 281, over the bound on data a user could actually create.
+    ///
+    /// ⚠ The `task` rows carry `space_path` BECAUSE `tasks` HAS that column
+    /// (`storage/db/mod.rs:1032`). The `task_artifact` rows carry an EMPTY subject and
+    /// their two PK columns instead, because `task_artifacts` does NOT — see ADR 0147
+    /// §2's amendment. The long-path case is therefore pinned on `task`, the kind that
+    /// really has the column, and `task_artifact` is pinned for the shape that kind
+    /// actually has; a fixture that put a path in the artifact's subject would be
+    /// building an id no row can produce.
     #[test]
     fn a_long_space_path_plus_a_long_task_id_is_refused() {
-        // `/home` (5) + a 46-byte directory repeated 4× (184) = 189 ASCII bytes: what
+        // ⚠ THE FIGURES ARE MEASURED, NOT GUESSED, and that is not ceremony: the fixture
+        // this test used to carry claimed a 189-byte path plus a 40-byte task id went
+        // over the bound, and that claim only held for the FOUR-part shape it was
+        // written against. 4 (kind) + 189 (path) + 40 (task id) + 2 delimiters is 235,
+        // which is UNDER 256 — the `task` kind has three parts and so needs a longer
+        // path than the artifact kind did. A bound fixture whose arithmetic is typed by
+        // hand is a fixture that can be green for the wrong reason, so both figures
+        // below are derived and asserted before they are relied on.
+        //
+        // `/home` (5) + a 46-byte directory repeated 5× (230) = 235 ASCII bytes: what
         // a deep checkout plus a long directory name looks like.
         let deep = format!(
             "/home{}",
-            "/projects/2026-q1-archimedes-lever-integration".repeat(4)
+            "/projects/2026-q1-archimedes-lever-integration".repeat(5)
         );
         assert_eq!(
             deep.len(),
-            189,
+            235,
             "the fixture's path length is stated, not guessed — the figure the \
              TooLong assertion below is read against"
-        );
-        assert!(
-            deep.len() > 180,
-            "and it is a real-length path: {}",
-            deep.len()
         );
         let task_id = format!("tsk_{}", "0d9f5a4e-1111-4222-8333-444455556666");
         assert_eq!(task_id.len(), 4 + 36);
 
-        let err = record_id(
-            RecordKind::TaskArtifact,
-            &[&deep, &task_id, "plan-research"],
-        )
-        .expect_err("a deep path plus a task id plus an artifact key is over 256 bytes");
+        // `task` is kind (4) + one delimiter + the path + one delimiter + the id.
+        assert_eq!(
+            4 + 1 + deep.len() + 1 + task_id.len(),
+            281,
+            "the arithmetic is stated before it is relied on: 281 > 256"
+        );
+        let err = record_id(RecordKind::Task, &[&deep, &task_id])
+            .expect_err("a deep path plus a task id is over 256 bytes");
         assert!(
-            matches!(err, RecordIdError::TooLong(n) if n > RECORD_ID_MAX_BYTES),
-            "refused as TooLong, carrying the length: {err:?}"
+            matches!(err, RecordIdError::TooLong(n) if n == 281),
+            "refused as TooLong, carrying the exact length it came to: {err:?}"
         );
 
         // … and the SAME shape with a path a user would plausibly have is fine, so
         // the refusal above is the bound and not the fixture being absurd.
         let ok = record_id(
-            RecordKind::TaskArtifact,
-            &["/home/daniel/Coding/Archimedes", &task_id, "plan-research"],
+            RecordKind::Task,
+            &["/home/daniel/Coding/Archimedes", &task_id],
         )
         .expect("a normal Space path is nowhere near the bound");
+        assert!(ok.len() < 100);
+
+        // The artifact kind reaches the bound the same way — a long `task_id` plus a
+        // long artifact `key`, under an EMPTY subject. Both columns the row has are
+        // components, so neither is a path and the over-long part has to come from the
+        // two columns the table really holds. The `task` rows above cannot be the
+        // fixture for this, because `tasks` really does carry `space_path` and this
+        // kind does not.
+        //
+        // The key is sized from the KIND'S OWN BUDGET rather than hardcoded: kind (13) +
+        // a delimiter + the EMPTY subject + a delimiter + the task id (40) + a
+        // delimiter leaves 200 bytes for the two components, so a key of exactly the
+        // budget comes to 256 — accepted, one under the bound — and one byte more is
+        // refused. Both sides are asserted, because a fixture that only proves the
+        // refusal cannot tell the bound from an arbitrary cut.
+        let artifact_budget =
+            RECORD_ID_MAX_BYTES - (kind_as_str(RecordKind::TaskArtifact).len() + 3 + task_id.len());
+        assert_eq!(
+            artifact_budget, 200,
+            "the artifact kind's byte budget for its two components, stated"
+        );
+        let at_budget = record_id(
+            RecordKind::TaskArtifact,
+            &["", &task_id, &"k".repeat(artifact_budget)],
+        )
+        .expect("exactly the budget is 256 bytes and is accepted");
+        assert_eq!(
+            at_budget.len(),
+            RECORD_ID_MAX_BYTES,
+            "… 256, the bound itself"
+        );
+        let err = record_id(
+            RecordKind::TaskArtifact,
+            &["", &task_id, &"k".repeat(artifact_budget + 1)],
+        )
+        .expect_err("one byte over the budget is over 256 bytes");
+        assert!(
+            matches!(err, RecordIdError::TooLong(n) if n == RECORD_ID_MAX_BYTES + 1),
+            "refused as TooLong, carrying the length: {err:?}"
+        );
+        let ok = record_id(RecordKind::TaskArtifact, &["", &task_id, "plan-research"])
+            .expect("a normal artifact key is nowhere near the bound");
         assert!(ok.len() < 100);
     }
 

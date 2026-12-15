@@ -11,6 +11,11 @@ superseded-by:
 Accepted. Written BEFORE the first record is pushed, which is not ceremony: the two conventions this
 file settles are the two that cannot be changed later without leaving rows nothing can read.
 
+**Amended once, in §2:** `task_artifact`'s subject was `space_path`, a column `task_artifacts` does
+not have; it is now *(empty)*, with both composite-PK columns in `components`. The correction is
+still free for the same reason the file was written when it was — nothing has been pushed — and
+§2's amendment note records what it would cost after a first push.
+
 ## Scope
 
 This ADR covers the lever client's record **identity** (what string goes in lever's `record_id`
@@ -136,12 +141,78 @@ than left to be inferred from a caller:
 | `message` | `messages` | `session_id` | `kind`, `message_key` | the table's own `UNIQUE(session_id, kind, message_key)` |
 | `native_message` | `native_messages` | `session_id` | `seq` | `UNIQUE(session_id, seq)` |
 | `task` | `tasks` | `space_path` | `id` (`tsk_<uuid>`) | the table has **no** `session_id`; `space_path` is what scopes a card, and `id` alone is not reconstructible by a second device without it |
-| `task_artifact` | `task_artifacts` | `space_path` | `task_id`, `key` | **composite PK `(task_id, key)`** — needs TWO components |
+| `task_artifact` | `task_artifacts` | *(empty)* | `task_id`, `key` | **composite PK `(task_id, key)`**, and the table has **no separate scoping column** — `task_artifacts` is `(task_id, key, markdown, created_at, updated_at)`, so there is NO `space_path` for a subject to carry. Both key columns go in `component` and the `subject` is empty, which is the SAME reading `stage`'s row already takes |
 | `stage` | `stages` | *(empty)* | `space_path`, `slug` | **composite PK `(space_path, slug)`** — put both in `component` and leave `subject` empty |
 
 The tables are read from `src-tauri/src/storage/db/mod.rs`'s `SCHEMA` batch (`sessions` :933,
 `messages` :976, `native_messages` :986, `stages` :1010, `tasks` :1032, `task_artifacts` :1080),
 not from a plan.
+
+#### The rule the six rows reduce to, and the one row that had to be fixed to make it one rule
+
+Read the six rows as a procedure and they are not six cases. A kind's subject is the table's
+**scoping** key and its components are the rest of the table's unique key — and the special case is
+narrow enough to be one sentence:
+
+> A table whose unique key is **composite** and which has **no separate scoping column** puts
+> **every** key column in `components` and leaves the **subject empty**.
+
+That sentence covers `stage` — `(space_path, slug)`, both in `components` — and it covers
+`task_artifact` under this ADR's correction: `(task_id, key)`, both in `components`, subject empty.
+So the two composite-PK kinds now read the same way, and the convention is one rule rather than two.
+
+The alternative that was written here first — subject `space_path`, components `task_id`, `key` — is
+not merely wrong about the schema, it is wrong about the shape. It names a column
+`task_artifacts` does not have (the DDL is `(task_id, key, markdown, created_at, updated_at)`; the
+other two Board-shaped kinds `tasks` and `stages` DO have `space_path`, which is why the error was
+easy to miss — it is one row out of six, and the two rows next to it are right). Implemented
+literally it asks for a cell that is never there, so every artifact in the corpus is refused; the
+divergence it actually produced was worse in a quieter way, filling the subject slot by repeating a
+column the table does have (`task_artifact ␁ task_id ␁ task_id ␁ key`) — one component reading two
+times, which is a duplicated column, not a scoping key. Neither variant is the rule above, and a
+convention whose rows cannot all be derived from one sentence is a convention with a hole in it.
+
+#### ⚠ Amendment — `task_artifact`'s subject was `space_path`, and that row named a column the table does not have
+
+**What was wrong.** This table's `task_artifact` row read `subject = space_path`. `task_artifacts`
+has no such column.
+
+**How it was measured.** Against the DDL, not against prose: `CREATE TABLE IF NOT EXISTS
+task_artifacts` at `src-tauri/src/storage/db/mod.rs:1080` is `(task_id TEXT, key TEXT,
+markdown TEXT, created_at INTEGER, updated_at INTEGER, PRIMARY KEY (task_id, key))` — five columns
+and no `space_path`. The other two Board-shaped rows were checked in the same pass and are correct:
+`tasks` (`:1032`) and `stages` (`:1010`) each DO have `space_path`. The defect is therefore exactly
+one row of six, and the measurement that caught it is the same one `every_column_the_adrs_table_names_is_a_real_column`
+in `src-tauri/src/lever/sync/seal.rs` now automates — every subject and component name in this
+table, checked against that table's real columns read out of a live database by
+`pragma_table_info`, with the empty subject marked as no column at all. That test is the durable
+half of this amendment: a subject naming a column its table lacks reddens at build time instead of
+on the wire.
+
+**Why correcting it is free RIGHT NOW, and what would make it expensive.** This is a change to an
+AAD-bound wire value — §1 and the block quoted in *Why these two* are exactly about that — and
+nothing about the correction makes it inherently safe. What makes it free is a fact about *when*:
+**no record has ever been pushed. This code has never run against a lever server.** There is no
+corpus to orphan, so the id changes cost nothing.
+
+AFTER a first push the same correction would be expensive, and the cost is named rather than
+implied: those sealed rows stay in lever's `(user_id, record_id)` slot under the OLD ids, each one
+authenticated under an AAD carrying the OLD id, so the client that wrote them can no longer decrypt
+them and can never remove them — lever has no delete verb and no GC. Every device would then hold a
+framing disagreement it cannot repair, and the old rows would keep counting against every pull's
+byte bound forever. The only honest remedy would be a second, wider convention carrying a version —
+which is the payload's `v` byte problem arriving on the identity side, and it exists precisely
+because it cannot be undone once rows exist.
+
+**The original row is preserved, not quietly rewritten.** It read, verbatim:
+
+```
+| `task_artifact` | `task_artifacts` | `space_path` | `task_id`, `key` | **composite PK `(task_id, key)`** — needs TWO components |
+```
+
+A corrected irreversible convention has to show that it was corrected and why; a row that silently
+changed shape leaves a future reader unable to tell a
+considered decision from a typo that was fixed in place.
 
 ### The arity rule, and why it is not a fixed 3
 
@@ -154,10 +225,10 @@ value, which is the failure this ADR exists to prevent.
 
 The variadic form is what makes the two empty-subject kinds (`session`, `stage`) and the two
 two-component kinds (`message`, `task_artifact`) expressible with ONE rule instead of two: a part is
-empty when the table has no scoping key for that kind, and there is one or two components when the
-table's unique key has one or two columns besides it. `split_record_id` enforces the arity that
-survives the join (`Malformed` below three parts), and `split_record_id ∘ record_id` round-trips for
-all six kinds — pinned inline, one case per row of the table above, because a three-part-only
+empty when the table has no separate scoping key for that kind, and there is one or two components
+when the table's unique key has one or two columns besides it. `split_record_id` enforces the arity
+that survives the join (`Malformed` below three parts), and `split_record_id ∘ record_id` round-trips
+for all six kinds — pinned inline, one case per row of the table above, because a three-part-only
 implementation passes a `session` test and fails three of the six.
 
 ### The delimiter: U+0001, and why `:`, `|` and `/` were rejected
@@ -304,6 +375,11 @@ says so.
 - **A tombstone never reaches lever's `record_id` namespace.** `schema::tombstone` takes
   `(kind, session_id)` and carries NO task, artifact or stage kind, so a delete of a Board row is
   local-only and pushes nothing — which is the one honest consequence of §2's table, since
-  `task_artifact` and `stage` take `space_path` as their subject and the function has no such
-  parameter. Extending it means widening its signature, and that is a decision for the task that
-  needs a Board delete, not an accident to be discovered from a missing row.
+  `task_artifact` and `stage` carry BOTH of their composite-PK columns in `components` and leave
+  their `subject` empty, so a delete would need those two columns and the function has no parameter
+  for either. (This row said `space_path` for both kinds before the `task_artifact` correction
+  above; the conclusion is unchanged and now rests on a truer premise — the Board kinds' missing
+  scoping key is what puts them outside `tombstone`'s signature, and a delete still cannot be
+  expressed by `(kind, session_id)` either way.) Extending it means widening its signature, and
+  that is a decision for the task that needs a Board delete, not an accident to be discovered from
+  a missing row.
