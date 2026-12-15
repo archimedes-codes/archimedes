@@ -1,5 +1,5 @@
 ---
-status: current
+status: retired
 last-verified: 2026-12-03
 verified-by: web research (penguin-mail, rusty-inbox, Fastmail OAuth2/JMAP RFCs, Rust crates) + codebase inspection + Path B design dialogue (2026-12-03)
 ---
