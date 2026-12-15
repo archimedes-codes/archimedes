@@ -1056,7 +1056,7 @@ mod tests {
 
         // The id's own bytes are in the AAD verbatim after the prefix, so the
         // multi-byte rune survived the encoding unchanged.
-        assert_eq!(&aad[5..5 + user_id.len()], &user_id.as_bytes()[..]);
+        assert_eq!(&aad[5..5 + user_id.len()], user_id.as_bytes());
     }
 
     /// The length prefixes stop the split collision: `("ab", "c")` and `("a", "bc")`
