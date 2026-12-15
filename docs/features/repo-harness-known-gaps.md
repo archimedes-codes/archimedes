@@ -38,16 +38,18 @@ ledgers under `scripts/` — plus the record of one stale instruction this repo 
 live here because the plan family that measured them (`docs/roadmap/`-deleted plans) is deleted on
 ship, and the card bodies that recorded them are not repo artifacts; per AGENTS.md's Docs rule a
 durable fact or accepted defect moves to `docs/features/` while the branch is open. Read this
-before "fixing" any of the **seven** below, and before concluding that a guard's green says anything
+before "fixing" any of the **eight** below, and before concluding that a guard's green says anything
 about the thing its comment claims. One of the first four (#3) is not a defect: it records a claim
 this file made, the measurement that refuted it, and the two smaller things that remain of it. The
-last three (#5), (#6), (#7) are what the widening of the walk to `crates/` left standing: two holes
-it exposes — a remainder that no number can gate, and a band the ratchet cannot see — and one
-measured defect in the instrument that reports the first of them, which (#5) depends on and inherits.
+last four (#5), (#6), (#7) and (#8) are what the widening of the walk to `crates/` left standing: two
+holes it exposes — a remainder that no number can gate, and a band the ratchet cannot see — one
+measured defect in the instrument that reports the first of them, which (#5) depends on and inherits,
+and one open threshold decision it shipped without settling, which (#8) records.
 
 **Stamps.** Gaps (#1)–(#4) were measured at `69d922ea` on 2026-12-11, which is what the front
 matter's `last-verified` records. Gaps (#5), (#6) and (#7) were measured at `a51160c6` on 2026-12-15
-and carry their stamp inside the section; **the front-matter date was deliberately NOT advanced**,
+and gap (#8) at `260a107e` on 2026-12-15, and all four carry their stamp inside the section;
+**the front-matter date was deliberately NOT advanced**,
 because nothing in (#1)–(#4) was re-verified on that date and bumping it would imply otherwise.
 
 ## `scripts/check-temp-dir-census.sh` cites a file that left the tree (#1)
@@ -502,10 +504,22 @@ decorating a `use` rather than a test module**:
   subagent_flow::{…}`.
 
 Three of the four are in `archimedes-codes-harness-worker`. Reproduce, keeping the hits whose next
-line is a `use` — **including `pub(super) use` and `pub(crate) use`**: a grep for a bare `use` matches
-only `tool_specs.rs`, two of the four files, because the other three sites carry a visibility
-qualifier (`pub(super)`, `pub(crate)`), and an exhaustiveness claim written from that
-grep disagrees with the tree by three files.
+line is a `use` — **including `pub(super) use` and `pub(crate) use`**: the awk block below admits both
+forms, and they are the only two of the five sites a bare-`use` grep can lose. This sentence once
+claimed that such a grep matched only `tool_specs.rs`, two of the four files, because "the other three
+sites carry a visibility qualifier," and both halves of that were wrong by measurement — re-run at
+`260a107e`, a bare-`use` grep (`^[[:space:]]*use`) finds **three sites across two files**,
+`tool_specs.rs` at `:3` and `:7` plus the unqualified `loop.rs:48`, and exactly **two** of the five
+sites carry a qualifier (`turn.rs:17`, `manager/mod.rs:42`). The grep that does return `tool_specs.rs`
+alone is the one that admits the visibility qualifier, which finds **five sites across four files** —
+the whole set, not a subset, so no grep can single out `tool_specs.rs` by dropping sites. Anchoring is
+NOT the discriminator here either, and the reading that reached for it was measured and rejected:
+**none of the five sites is indented**, all five sit at column 0, so an anchored `^use` variant returns
+the same three sites in the same two files as the bare form and admitting the qualifier at column 0
+restores all five. The lesson the sentence was reaching for survives, but attached to the right
+grep: an exhaustiveness claim written from the wrong one disagrees with the tree — by two files and
+two sites in this instance — and the awk block below is written so the five sites cannot be lost by
+the reader's grep rather than by the tree's.
 
 ```bash
 git ls-files -- 'crates/*.rs' | while read -r p; do
@@ -572,3 +586,88 @@ real split `264 + 1,121`). If `inline_test_split` has been taught to cut at a mo
 section is the stale one and should be deleted rather than re-quoted. Cross-link:
 `docs/research/file-size-ratchet-crate-blindspot.md`; the numerator in (#5) is measured with the
 defective instrument and inherits its defect.
+
+## The engine's 43 grandfathered ledger figures are frozen by measurement, not endorsed by the thresholds they were seeded against (#8)
+
+**Measured 2026-12-15 at `260a107e`.** Instruments below are the repo's own — `git ls-files`, the two
+size ledgers as committed, and `verdict_class`'s three arms read out of `scripts/check-file-size.sh`
+rather than paraphrased. No threshold was re-derived and no ledger was re-run to produce this section.
+
+**The provenance, in the research doc's own Q3 timeline.** Every threshold the ratchet runs on was
+decided in a window in which the engine was not in the tree at all:
+
+| Hash | Date | Event | `crates/` files |
+|---|---|---|---:|
+| `eb8ac18b` | 2026-11-05 | engine moved in as `fulcrum-core` — the only pre-guard appearance | 157 |
+| `820baf6b` | 2026-11-05 | engine **removed**, became a rev-pinned git dependency | 0 |
+| `22f61dd1` | 2026-11-17 | the ratchet is born: `HARD_GATE=1000`, `SEED_THRESHOLD=700`, both ledgers | 0 |
+| `1c302095` | 2026-11-22 | ADR 0112 + 0113 committed | 0 |
+| `d3e552ea` | 2026-11-23 | **`HARD_GATE` 1000 → 800**; `AGENTS.md`'s 600–800 band | 0 |
+| `265c2a6c` | 2026-12-14 | engine moves IN as seven `archimedes-codes-harness-*` members | 202 |
+
+`HARD_GATE=800` and `SEED_THRESHOLD=700` today are at `check-file-size.sh:253` and `:263`; the test
+class's `TEST_HARD_GATE` and `TEST_SEED_THRESHOLD` are both 1,000 at `:269-270`. The engine's rows
+are **35** in `scripts/file-size-baseline.txt` and **12** in
+`scripts/file-size-baseline-test.txt`, counted as `grep -c $'\tcrates/'` over each — **47** ledger
+rows the engine did not have before `265c2a6c`, which is the figure ADR 0112's 2026-12-15 amendment
+independently states. Of those 47, the **43** the research doc names — "widening without a
+simultaneous ledger reseed reddens CI on 43 files" — are the engine files this section is about.
+
+**What the research doc rules, and what this branch then did.** `docs/research/file-size-ratchet-
+crate-blindspot.md` says at its Gaps section: "**The threshold decision is unmade.** Nothing in this
+report decides whether 800/1,000 applies to engine code or must be re-derived. **A person must settle
+it** before (a) vs (b) can be chosen," and its Next step calls that question "the only fork that
+changes the shape of the fix." The branch then shipped the widen-and-reseed, which is option (a) only
+if 800/1,000 is defensible for engine code, and the fork was not settled first. The record that it
+was left open existed nowhere else in the repo when this section was written: a grep for the research
+doc's own phrasing of the unmade decision, `git grep -ln 'threshold decision is unmade' -- docs/`,
+returned the research doc alone, and `git grep -ln 'grandfather' -- docs/decisions/` returns nothing
+at all — no ADR accepts the engine's figures at 800/1,000. (The first of those two now also matches
+this section, because this section quotes it; the second does not, and that is the one worth
+re-running.) ADR 0112's 2026-12-15 amendment asserts the opposite of a problem where there
+is none: "**The thresholds and the dodge arithmetic are unchanged by the widening**," which is true of
+the VALUES and silent on whether they are RIGHT for a tree they were never derived from.
+
+**So the 43 figures are frozen, not endorsed.** Each was seeded by `--update` measuring the file as it
+happened to be on the day the walk reached `crates/`, and nothing in that act asked what the
+threshold should be for engine code. Read the ledger as "this file is recorded at N and may not
+grow," never as "N is where this file was judged acceptable."
+
+**Why it is not red.** Because no verdict ever reads `gate` for a file that has a ledger row.
+`verdict_class` (`check-file-size.sh:773`) walks its three arms in order: the exempt arm at `:857`
+compares `measured_count > gate`, the un-ledgered arm at `:877-885` also compares `measured_count >
+gate`, and the arm a baselined file reaches — `:887-891` — is this and only this:
+
+```bash
+    if ((measured_count > baseline_count)); then
+      n_here=$((n_here + 1))
+      split=""
+      ((report_split == 0)) && split="$(inline_test_split "$root/$path" "$measured_count")"
+      printf '  %s: %s > baseline %s%s — either shrink it or re-run with --update and justify it in the PR body\n' "$path" "$measured_count" "$baseline_count" "$split" >>"$violations_class"
+    fi
+```
+
+No occurrence of `gate` appears anywhere in `:887-891`. The engine's largest such file measures 789
+code lines (`crates/archimedes-codes-harness-core/src/provider_auth/budget.rs`, whose ledger row reads
+`789`), and it is green at 789 whether the gate is 800, 1,200 or unset; only a file the ledger does
+not have is ever compared against the gate. That is what makes the threshold question reversible
+rather than a blocker: a future decision that engine code needs different numbers is a `--update`
+re-run that rewrites the rows, and nothing is permanently blessed by having been seeded once.
+
+**Accepted, not fixed.** Settling the threshold is a decision for a person and not for this register,
+and proposing one here would be the same mistake in the other direction — a number written down by
+somebody who has not weighed the engine's test distribution would become the de facto answer by
+existing. What this section fixes is the record, not the number: the fork was open when the widening
+shipped, it is still open, and the green above must not be read as an endorsement of 800/1,000 for
+`crates/`. Whoever settles it owes ADR 0112 a fresh amendment, which is what its own amendment already
+demands of "a future card that wants to move a threshold," and owes the 43 rows a re-seed measured
+against whatever the settled numbers turn out to be.
+
+**Re-check:** `grep -c $'\tcrates/' scripts/file-size-baseline.txt scripts/file-size-baseline-test.txt`
+(expected: 35 and 12), then `verdict_class`'s three arms read at `:845-892` (expected: `gate` appears
+in the exempt arm at `:857` and in the un-ledgered arm at `:878`, and in the third arm at `:887-891`
+nowhere), then `git grep -ln 'grandfather' -- docs/decisions/` (expected: nothing). If an ADR ever
+settles the threshold for engine code, this section is the stale one and should be deleted rather than
+re-quoted. Cross-link: `docs/research/file-size-ratchet-crate-blindspot.md` (its Gaps section, items 1
+and 4); ADR 0112's 2026-12-15 amendment,
+`docs/decisions/0112-the-size-ratchet-governs-test-sources-as-their-own-class-gated-at-the-same-1000-code-lines.md:148`.
