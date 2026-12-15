@@ -423,6 +423,23 @@ const TAURI_PUBLIC_API = [
   "InteractiveRequestPayload",
   "InteractiveResponseDto",
   "KnownProvider",
+  // (card #115, plan D6) The lever notification signal's OUTCOME — what
+  // `leverNotify` answers with — and the two-value KIND it takes. Both added ON
+  // PURPOSE per this list's own header ("a name may only enter or leave this list
+  // on purpose, in a commit that says so"): the commit that registers
+  // `commands::lever::lever_notify` in `src-tauri/src/lib.rs` and re-exports its
+  // wrapper from `src/lib/tauri.ts`.
+  //
+  // TYPE-ONLY, so BOTH enter THIS list ALONE and NOT `TAURI_RUNTIME_API`: a type
+  // has no runtime key, and adding either there would fail that list's
+  // `Object.keys(mod)` assertion. The RUNTIME wrapper `leverNotify` enters BOTH
+  // lists, one entry below (the `getAutoGuards`/`AutoGuards` precedent). Both are
+  // named for the Rust side they mirror rather than with a `Dto` suffix, on the
+  // `SpaceRow` rule the board block states — `LeverNotifyOutcome` is the landed
+  // `Serialize` struct, and `LeverNotifyKind` is lever's own `notify.Kind`
+  // (`internal/notify/notifier.go`).
+  "LeverNotifyKind",
+  "LeverNotifyOutcome",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
   "listCompletionEntries",
@@ -448,6 +465,15 @@ const TAURI_PUBLIC_API = [
   "listenSubagentSessionStarted",
   "listenWindowState",
   "ListingDto",
+  // (card #115, plan D6) The lever notification wrapper — a RUNTIME value, so it
+  // enters `TAURI_RUNTIME_API` AND `TAURI_PUBLIC_API` in the commit that registers
+  // `commands::lever::lever_notify` and re-exports it from `src/lib/tauri.ts`
+  // (the `writeArtifact`/`Artifact` precedent). It adds exactly ONE TYPE name,
+  // `LeverNotifyOutcome`, and that one stays in `TAURI_PUBLIC_API` ALONE — a type
+  // has no runtime key, so adding it to THIS list would fail the
+  // `Object.keys(mod)` assertion below. The literal `invoke("lever_notify")` inside
+  // it is what `scripts/check-commands.sh` counts as the command's consumer.
+  "leverNotify",
   "listKnownProviders",
   "listModels",
   "listSessions",
@@ -726,6 +752,13 @@ const TAURI_RUNTIME_API = [
   // asks for. A RUNTIME value (a command wrapper, no payload), so it enters BOTH
   // lists; no TYPE name enters with it.
   "raiseAttentionWindow",
+  // (card #115, plan D6) The lever notification wrapper — a RUNTIME value, so it
+  // enters this list AND `TAURI_PUBLIC_API` in the commit that registers
+  // `commands::lever::lever_notify` in `src-tauri/src/lib.rs` and re-exports it
+  // from `src/lib/tauri.ts` (the `writeArtifact`/`Artifact` precedent: the ONE type
+  // name it traffics in, `LeverNotifyOutcome`, is TYPE-ONLY and lives in
+  // `TAURI_PUBLIC_API` alone, because a type has no runtime key).
+  "leverNotify",
   "linkSession",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",

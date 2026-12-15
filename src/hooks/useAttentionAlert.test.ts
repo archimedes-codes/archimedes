@@ -48,6 +48,12 @@ vi.mock("../lib/tauri", async () => {
     ...actual,
     attentionArm: logged("arm"),
     attentionDisarm: logged("disarm"),
+    // (card #115, plan D6) The lever signal. Stubbed for the same reason the two
+    // above are: this suite is about the LADDER, and the lever path has its own
+    // suite (`src/lib/leverNotifier.test.ts` + `src/lib/tauri.test.ts`). It resolves
+    // rather than rejects, because a rejection here would be an unhandled
+    // rejection in a test that asserts nothing about it.
+    leverNotify: vi.fn(() => Promise.resolve({ queued: true, reason: "queued" })),
   };
 });
 
