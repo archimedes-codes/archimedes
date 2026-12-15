@@ -311,27 +311,56 @@ mod tests {
         // `cwd` there would have been hidden by both session reads — the exclusion
         // meant to protect old Mail rows deleting the visibility of real work.
         //
-        // The fixture makes the sibling real and populated, so a wrong recovery is not
-        // merely a missing key but a key that claims someone else's directory.
-        let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
+        // ⚠ THE FIXTURE NESTS THE APP DATA DIR ONE LEVEL DOWN, AND THAT IS LOAD-BEARING
+        // ON THREE OSes, not a stylistic choice. The sibling this test is about has to be
+        // a directory the test can NAME, and naming it means naming the temp root —
+        // which is shared by every other test and by whatever else is on the machine, so
+        // a fixture at the root would plant `mail-workspace` beside someone else's work.
+        // Nesting also removes two ways this assertion can be wrong for reasons that have
+        // nothing to do with the code under test:
+        //
+        //   * macOS: `std::env::temp_dir()` is `/var/folders/…`, whose canonical form is
+        //     `/private/var/folders/…`. A `starts_with` against the un-canonicalized root
+        //     fails there while the code is perfectly correct — measured, the macOS leg of
+        //     CI reddened on exactly this.
+        //   * Windows: the runner hands out 8.3 short paths (`RUNNER~1`) where
+        //     `canonicalize` returns the long form, so a string-prefix test fails on
+        //     spelling alone.
+        //
+        // The comparison below is therefore made spelling-proof in BOTH directions rather
+        // than trusting either spelling to arrive.
+        let root = ScratchDir::in_env_temp("mail-workspace-", "outer");
+        let app_data = ScratchDir::in_dir(root.path(), "mail-workspace-", "appdata")
+            .expect("the fixture root accepts a child");
         let configured = mail_workspace_dir(app_data.path());
         std::fs::create_dir_all(&configured).unwrap();
         let stored = std::fs::canonicalize(&configured).unwrap();
         std::fs::remove_dir(&configured).unwrap();
 
         // A coding session's workspace, as a SIBLING of the app data dir — the directory
-        // a wrong recovery would have named.
-        let sibling = app_data
-            .path()
-            .parent()
-            .expect("a temp fixture has a parent")
-            .join("mail-workspace");
+        // a wrong recovery would have named. Created, so a wrong recovery is not merely a
+        // missing key but a key that claims a directory that exists.
+        let sibling = root.path().join(MAIL_WORKSPACE_DIR_NAME);
+        std::fs::create_dir_all(&sibling).unwrap();
 
         let keys = mail_workspace_cwd_keys(app_data.path())
             .expect("the exclusion survives a deleted directory");
-        let sibling_str = sibling.display().to_string();
+        let same_dir = |a: &Path, b: &Path| {
+            match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+                (Ok(x), Ok(y)) => x == y,
+                // Neither resolves, or only one does: fall back to a case-insensitive
+                // spelling compare, which is what a Windows short path needs.
+                _ => a
+                    .display()
+                    .to_string()
+                    .to_lowercase()
+                    .eq(&b.display().to_string().to_lowercase()),
+            }
+        };
         assert!(
-            !keys.contains(&sibling_str),
+            !keys
+                .iter()
+                .any(|k| same_dir(Path::new(k), sibling.as_path())),
             "the app data dir's SIBLING must never be a key - it is not this tenant's \
              workspace and a real coding session may live there: {keys:?}"
         );
@@ -342,10 +371,16 @@ mod tests {
             keys.iter().any(|k| Path::new(k) == stored.as_path()),
             "the canonical key must be the deleted workspace itself: {keys:?}"
         );
+        // Every key names a directory under the app data dir, never beside it. Compared
+        // as DIRECTORY identity, not as a string prefix: a prefix test reads `/tmp/x`
+        // against `/private/tmp/x` as unrelated, and `/tmp/mail-room` as inside
+        // `/tmp/mail`, which is the prefix trap `cwd_matches` exists to refuse.
+        let canonical_app_data = std::fs::canonicalize(app_data.path()).unwrap();
         for key in &keys {
             let path = Path::new(key);
             assert!(
-                path.starts_with(std::fs::canonicalize(app_data.path()).unwrap()),
+                same_dir(path.parent().unwrap_or(path), canonical_app_data.as_path())
+                    || same_dir(path, canonical_app_data.as_path()),
                 "every key must sit under the app data dir, never beside it: {key}"
             );
         }
