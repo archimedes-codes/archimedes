@@ -101,17 +101,20 @@ launch reaches too — `start_task_session_inner` in `src-tauri/src/commands/tas
 start_task_session` below it only adds the link write — so a default injected there covers board
 launches for free, while one injected at the `start_session` *command* would not.
 
-The cost that made it a decision rather than a task: three files in that path are BASELINED and
-therefore frozen at their recorded code-line count — a baselined file may not grow by even one — and
-they are exactly the files a per-Space default would touch: `src-tauri/src/agent/session/mod.rs`,
-`src/store/sessions.ts` and `src-tauri/src/lib.rs`, each frozen at its recorded code-line count in
+The cost that made it a decision rather than a task: THREE files in that path are frozen at a recorded
+figure and a per-Space default would touch all three — `src-tauri/src/agent/session/mod.rs`,
+`src/store/sessions.ts` and `src-tauri/src/lib.rs` — but the freezing reaches only the FIRST TWO: those
+two are BASELINED, so they are frozen at their recorded code-line count in
 `scripts/file-size-baseline.txt` (read the ledger rather than restating its numbers here — they move
-whenever a guard run re-stamps it). The third is the odd one out, and it is worth stating precisely
+whenever a guard run re-stamps it), and a baselined file may not grow by even one. The third is the odd
+one out, and it is worth stating precisely
 because the obvious reading is wrong: `lib.rs` has **no** row in that ledger — it measures 671 code
 lines, under the ratchet's production seed, so nothing there binds it — which makes `check-lib-size.sh`
 the live guard for it, not a formality: that script reads the ledger's recorded figure when it has one
 ("SO THE DEFAULT IS THE LEDGER'S RECORDED FIGURE, READ AT RUN TIME") and stamps its own `limit=800 #
-FALLBACK` when it has none, and a file with no row is exactly the "no ledger row" case. A new
+FALLBACK` when it has none, and a file with no row is exactly the "no ledger row" case — which is also
+the case `scripts/check-lib-size.sh`'s own header states BACKWARDS ("`lib.rs` HAS an entry, so that
+gate does not apply to it"), a stale claim of that script's and not this file's to correct. A new
 `#[tauri::command]` registration is one line more than a line that file may add. The three restricted
 tenants split the other way — **Chat, Task Assistant and Scratchpad** — and by two different mechanisms,
 not one: `SessionManager::assert_unrestricted_for_external_harness`
@@ -125,16 +128,29 @@ target — and **not** `try_start_external_session`,
 so the refusal is exact at those two doors rather than at session start; a per-Space default
 injected at the fork would have to route through the guard itself. Its doc comment states the reason
 the tenants are restricted: their "tool allowlists / file policies cannot be enforced by an external
-ACP process". **Chat and Task Assistant reach the seam** — their config write goes out as
-`setSessionConfigOption` (`src/lib/tauri/commands/sessions.ts`) from `useChat`'s `setConfigOption`
-action in `src/store/chat.ts` and from `src/store/scratchpad.ts`'s, against a Session of its own,
+ACP process". **Chat reaches the seam by config write alone, and Scratchpad by two doors** — the
+config write goes out as `setSessionConfigOption` (`src/lib/tauri/commands/sessions.ts`), and exactly
+THREE store actions call it: `useChat`'s `setConfigOption` (Chat) and `useChat`'s
+`setScratchpadConfigOption` — both in `src/store/chat.ts`, the former for a Session of Chat's own, the
+latter for its scratchpad Session — plus `useScratchpad`'s own `setConfigOption` in
+`src/store/scratchpad.ts`. Their UI reaches the write through `SessionConfigBlock`, mounted once
+outside its own test file by `SidePane`, which `ChatWorkspace` feeds from `useChat` and
+`ScratchpadWorkspace` from `useScratchpad`. **Task Assistant has neither door** —
+`useTaskAssistant` (`src/store/taskAssistant.ts`) carries no config-write action at all, its sidecar
+(`TaskAssistantSidecar`) mounts no `SessionConfigBlock`, and `start_task_assistant_session` in
+`src-tauri/src/agent/session/task_assistant.rs` reaches `SessionManager::establish_worker_session`
+directly, the shape below's Scratchpad case; it is
+restricted by the guard's refusal strings, not by any path into the seam. For the two that do write,
 `SessionManager::set_config_option` (`src-tauri/src/agent/session/mod.rs`) tries the external
 branch first — `SessionManager::try_set_config_option_external` in `src-tauri/src/agent/session/external/config.rs` —
 and the guard refuses there; the refusal on that branch is only reachable
 that way. No Rust crate names the command — a `--include='*.rs'` grep for it across `src-tauri/src` and
-`crates` prints 0 — because the Rust half is the `#[tauri::command] set_session_config_option` in
-`src-tauri/src/commands/sessions.rs`, registered in `src-tauri/src/lib.rs` and reached by wire name only.
-**Scratchpad is the other case** — it reaches `SessionManager::establish_worker_session` directly, from
+`crates` hits only the three places Rust must name its OWN half: the
+`#[tauri::command] set_session_config_option` in `src-tauri/src/commands/sessions.rs`, its wire-name
+literal in the `logged(..)` call beside it, and its registration in `src-tauri/src/lib.rs` — because
+the command is reached from the frontend by wire name only.
+**Scratchpad's session-start is the other case** — it reaches
+`SessionManager::establish_worker_session` directly, from
 `SessionManager::start_scratchpad_session` and from `SessionManager::start_chat_scratchpad_session`
 (`src-tauri/src/agent/session/scratchpad.rs`) and so never reaches the fork at all, and
 the guard's Scratchpad arm can fire only at those same two doors, not at session start. A per-Space default would
