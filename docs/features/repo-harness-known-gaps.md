@@ -636,7 +636,8 @@ grow," never as "N is where this file was judged acceptable."
 **Why it is not red.** Because no verdict ever reads `gate` for a file that has a ledger row.
 `verdict_class` (`check-file-size.sh:773`) walks its three arms in order: the exempt arm at `:857`
 compares `measured_count > gate`, the un-ledgered arm at `:877-885` also compares `measured_count >
-gate`, and the arm a baselined file reaches — `:887-891` — is this and only this:
+gate`, and the arm a baselined file reaches — the one whose condition is `((measured_count >
+baseline_count))`, at `:887-892` — is this and only this:
 
 ```bash
     if ((measured_count > baseline_count)); then
@@ -647,8 +648,17 @@ gate`, and the arm a baselined file reaches — `:887-891` — is this and only 
     fi
 ```
 
-No occurrence of `gate` appears anywhere in `:887-891`. The engine's largest such file measures 789
-code lines (`crates/archimedes-codes-harness-core/src/provider_auth/budget.rs`, whose ledger row reads
+The arm's own lines (`:887-892`) contain no read of `gate` at all, and that is the fact this section
+rests on — not an absence across the whole function. `verdict_class` (`:773-910`, closing at the `}`
+on `:910`) does contain the word elsewhere, and naming those places is stronger than the absence,
+because it says where the gate binds: it is assigned at `:784`, compared in the exempt
+arm's only test at `:857` and in the un-ledgered arm's only test at `:878`, and printed in both of
+those arms' violation messages (`:861`, `:882`) and in the red-run's class header at `:906`, plus a
+declaration at `:777` and prose at `:852` and `:896` and `:900`. The load-bearing subset is the two
+comparisons, and neither is reachable by a file that HAS a ledger row: the exempt arm has already
+`continue`d by `:863`, and the un-ledgered arm by `:885`. A file with a row reaches only the arm
+quoted above, whose single test is `measured_count > baseline_count`. The engine's largest such
+file measures 789 code lines (`crates/archimedes-codes-harness-core/src/provider_auth/budget.rs`, whose ledger row reads
 `789`), and it is green at 789 whether the gate is 800, 1,200 or unset; only a file the ledger does
 not have is ever compared against the gate. That is what makes the threshold question reversible
 rather than a blocker: a future decision that engine code needs different numbers is a `--update`
@@ -664,10 +674,12 @@ demands of "a future card that wants to move a threshold," and owes the 43 rows 
 against whatever the settled numbers turn out to be.
 
 **Re-check:** `grep -c $'\tcrates/' scripts/file-size-baseline.txt scripts/file-size-baseline-test.txt`
-(expected: 35 and 12), then `verdict_class`'s three arms read at `:845-892` (expected: `gate` appears
-in the exempt arm at `:857` and in the un-ledgered arm at `:878`, and in the third arm at `:887-891`
-nowhere), then `git grep -ln 'grandfather' -- docs/decisions/` (expected: nothing). If an ADR ever
-settles the threshold for engine code, this section is the stale one and should be deleted rather than
+(expected: 35 and 12), then `verdict_class`'s three arms read at `:845-892` (expected: `gate` is
+compared in the exempt arm at `:857` and in the un-ledgered arm at `:878` — the only two comparisons
+in the function — and in the baselined arm, the one whose condition is `((measured_count >
+baseline_count))`, it is compared nowhere), then `git grep -ln 'grandfather' -- docs/decisions/`
+(expected: nothing). If an ADR ever settles the threshold for engine code, this section is the stale
+one and should be deleted rather than
 re-quoted. Cross-link: `docs/research/file-size-ratchet-crate-blindspot.md` (its Gaps section, items 1
 and 4); ADR 0112's 2026-12-15 amendment,
 `docs/decisions/0112-the-size-ratchet-governs-test-sources-as-their-own-class-gated-at-the-same-1000-code-lines.md:148`.

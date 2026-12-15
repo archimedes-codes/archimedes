@@ -149,13 +149,13 @@
 # production files and this script's own earlier comment 298; both were measured at
 # earlier commits, and the `**` pathspecs the plan illustrates are not what this walk
 # runs — see THE WALK below. `--update` is the only authoritative source here.) The 50
-# production files over 700 are the 49 the instrument RECORDS
-# (`scripts/file-size-baseline.txt`) plus the ONE it EXEMPTS —
-# `src/lib/archimedes-film/scene.ts` 729 — which
-# is why the baseline has 49 lines and the census says 50: an exemption means
+# production files over 700 are the 48 the instrument RECORDS
+# (`scripts/file-size-baseline.txt`) plus the 2 it EXEMPTS —
+# `src/lib/archimedes-film/scene.ts` 729 and `src/lib/palettes/everforest.ts` 707 — which
+# is why the baseline has 48 lines and the census says 50: an exemption means
 # "not ratcheted", and an exempt file
 # that is not in the ledger is the only way to say that. (Verified in both directions:
-# neither exempt path appears in the ledger, and every one of the 49 rows measures over
+# neither exempt path appears in the ledger, and every one of the 48 rows measures over
 # the seed. The one row that was NOT exact — `src-tauri/src/agent/session/mod.rs`,
 # recorded at 1,506 while it measured 1,505, a ratchet row one ABOVE its measurement,
 # which lets the file grow one code line without reddening — IS now corrected: the

@@ -16,10 +16,15 @@
 #
 # A separate script rather than a per-file override in the ratchet,
 # because the ratchet is 1,500+ lines of census, ledgers and vacuity floors with a
-# fixture harness whose case at `check-file-size.test.sh:1700-1716` asserts both
-# ledgers are left byte-for-byte unchanged by a run. A per-file override is a new
-# CONCEPT in that script and would drag that harness along with it; this one has
-# no ledger to preserve and no walk to defend.
+# fixture harness whose LAST case — after every other one — asserts both
+# ledgers are left byte-for-byte unchanged by a run: it re-`cksum`s each baseline
+# and compares the digest against the one captured at the top of the file, then
+# asks `git status --porcelain` / `git diff --quiet` that both tracked paths are
+# clean. Cite that witness by what it asserts, not by a line number: this branch
+# grew the harness by 14 lines above it (1,726 -> 1,740), which already slid the
+# citation past the asserts and into the comment block above them. A per-file
+# override is a new CONCEPT in that script and would drag that harness along with
+# it; this one has no ledger to preserve and no walk to defend.
 #
 # THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 on review round 4's tree, the commit
 # the figures below are read AT being the one this stamp lands in. It used to describe
