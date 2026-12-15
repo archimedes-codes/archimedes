@@ -741,10 +741,19 @@ jobs:
       - name: Check the three version fields agree
         run: bash scripts/check-versions.sh
 
-      # The size ratchet on the real checkout: a production file crossing 1,000
-      # CODE lines is refused unless it is in `scripts/file-size-baseline.txt`, and
-      # any baselined file that grew by even one code line is refused. The silent
-      # failure it exists to catch is the one this plan's census actually hit — a
+      # The size ratchet on the real checkout, over TWO classes and since this change
+      # over four roots: `src-tauri/src`, `src-tauri/tests`, `src` and `crates`. A
+      # PRODUCTION file crossing 800 CODE lines is refused unless it is in
+      # `scripts/file-size-baseline.txt`; a TEST file — a `*.test.ts(x)` sibling or
+      # anything under a `tests/` directory — is refused at 1,000 against its own
+      # ledger, `scripts/file-size-baseline-test.txt`, which is why this step checks
+      # two ledgers and not one (ADR 0112). In both classes any baselined file that
+      # grew by even one code line is refused. (This comment said 1,000 for the
+      # production gate and named only the production ledger; both were stale before
+      # the walk was widened — `check-file-size.sh:252` has read HARD_GATE=800 since
+      # AGENTS.md moved 600-800 into the band).
+      #
+      # The silent failure it exists to catch is the one this plan's census actually hit — a
       # size claim argued from `wc -l` (117 files over 200) against a code-line
       # instrument (75), settled by hand because nothing could be re-run. It is a
       # LOOK-AT tripwire and NOT a defect threshold: subject count is still what
@@ -757,7 +766,7 @@ jobs:
       # Placed BEFORE the toolchain step below, which is the only step in this job
       # that needs a compiler: a guard that reads text files must not be queued
       # behind a rustup download it does not depend on.
-      - name: Check production file sizes against the baseline
+      - name: Check production and test file sizes against the baselines
         run: bash scripts/check-file-size.sh
 
       # Its premise proof, same as the census and command guards: a green run here

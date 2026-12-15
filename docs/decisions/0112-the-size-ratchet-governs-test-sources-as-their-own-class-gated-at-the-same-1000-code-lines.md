@@ -144,3 +144,34 @@ and `SEED_THRESHOLD=700`.)
   depends on any of these counts: the 1,000 gate, the 1,000 test seed, `FLOOR_FILES=250` and
   `FLOOR_OVER_BIG=1` are all unchanged by this drift, and the floors measure the combined walk, where
   each class clears 250 on its own.
+
+## Amendment (2026-12-15) — the re-measure command at `:141-142` needs a fourth root
+
+**AMENDED 2026-12-15 — the guard's walk gained a fourth root, and the only re-measure command this ADR
+gives no longer reproduces it.** `:141-142` tells a reader to re-measure with
+`git ls-files -z -- src-tauri/src src-tauri/tests src`; that pathspec is a **prefix** of the walk the
+guard performs today, so it still runs, still exits 0, and silently omits `crates/` — which is the
+failure mode the sentence itself warns about in another register: a command that looks authoritative and
+is not. The command to run now is
+`git ls-files -z -- src-tauri/src src-tauri/tests src crates`, still extension-filtered to
+`.rs`/`.ts`/`.tsx`, classified by `classify_file`, counted by `code_lines`
+(`scripts/check-file-size.sh:517`). Measured at this HEAD that four-root walk selects **1,093** files,
+**181** of them under `crates/` — the seven `crates/archimedes-codes-harness*` engine crates, which
+split 35 test / 146 production under `classify_file` and which the widening brought under the ratchet
+outright: **35** production engine files sit above the 700 seed and **12** test engine files above the
+1,000 test seed, so **47** engine files now hold a frozen ledger row they did not have before
+(`scripts/file-size-baseline.txt` and `scripts/file-size-baseline-test.txt` each carry them). The body above is **not** edited: per Decision 4 the ADR's prose is append-only,
+and its `:141-142` sentence keeps its value as the record of what the walk was when the ADR was written.
+Quote that command as "the three-root walk at `94af00d1`" and it stays true; quoted as today's
+instrument it under-counts by the whole engine tree.
+
+**The thresholds and the dodge arithmetic are unchanged by the widening.** Every number this ADR decided
+on — the 1,000 production gate, the 1,000 test seed and `TEST_HARD_GATE`, the `FLOOR_FILES=250` and
+`FLOOR_OVER_BIG=1` vacuity floors, and the relocation-dodge argument that the test class exists to close
+— was chosen against a *class* rule and a *per-file* bar, none of which the pathspec touches. Adding a
+root changes the denominator the floors measure and nothing else: the floors ask whether the metric read
+any file at all, and 1,093 cleared 250 by more than 584 ever did. The dodge argument is in fact
+*strengthened*, not merely unaffected — an engine crate that shed a long test body into a `tests/`
+directory outside `crates/` would previously have left the guard entirely, and now both ends of that move
+are inside the walk. Do **not** read this amendment as a re-tuning: nothing above moved, and a future
+card that wants to move a threshold owes this ADR a fresh amendment rather than a silent edit here.

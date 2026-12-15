@@ -39,7 +39,7 @@ files, all eight band cells, and the three raw-LOC counts below — reproduces a
 `94af00d1` (PR #215's squash on `main`, whose head was `2fb9a2a7`), and it is
 that commit, not this one, that they describe. The instrument is
 `scripts/check-file-size.sh`'s `code_lines` classifier run over
-`git ls-files -z -- src-tauri/src src-tauri/tests src` (extension-filtered to
+`git ls-files -z -- src-tauri/src src-tauri/tests src crates` (extension-filtered to
 `.rs`/`.ts`/`.tsx`, classified by `classify_file`); raw `wc -l` on these same files
 runs **a median 44 % larger** — measured 2026-12-03 across the 62 files at or above
 600 code lines at `94af00d1`, where the spread is wide (6 % to 122 %), so treat
@@ -49,6 +49,24 @@ convert with. The same stamp lives in
 the script today at `scripts/check-file-size.sh:89`, which names the PR head
 `2fb9a2a7`; `94af00d1` is the `main`-reachable squash, and a branch-local hash is
 not a citation anchor (ADR 0125 §2), so this file cites the squash.
+
+**The pathspec above gained `crates` on this change; the 584 below did not.** Every
+figure in this section is `94af00d1`'s, and at `94af00d1` the walk had three roots, so
+`crates` names the instrument **as it reads today** and not as it read then — a
+re-measure of that commit with today's script is not a re-measure of that commit. The
+walk as it stands now selects **1,093** files over the same extension filter, **181**
+of them under `crates/` (the seven `crates/archimedes-codes-harness*` engine crates).
+So 584 is a dated count of a three-root tree, not the current denominator, and the gap
+is the widened root rather than drift in the three it used to name.
+
+1,093 source files (`src`, `src-tauri/src`, `src-tauri/tests`, `crates`; `.rs`, `.ts`,
+`.tsx`) is what the walk selects **today**, and unlike the section below it is stated
+current rather than dated: **181** of the 1,093 are engine, **912** are the three
+pre-widening roots, and the 584 above is neither a subset reading of that denominator
+nor a re-measure of it. The band table below stays **584**'s — its cells are a
+cell-by-cell measurement of a three-root tree, were not recomputed over four roots, and
+the 584 was not rewritten into 1,093, because a figure in this file is only quotable
+with the stamp beside it.
 
 584 source files (`src`, `src-tauri/src`, `src-tauri/tests`; `.rs`, `.ts`,
 `.tsx`), split by whether the path is a test source:
