@@ -17,7 +17,7 @@ use rusqlite::params;
 use archimedes_codes_harness::clock::now_ms;
 
 use super::rows::{Artifact, ArtifactMeta};
-use super::{BoardError, Db};
+use super::{BoardError, Db, DbError};
 
 impl Db {
     // ── Task artifacts (issue #180, spec §1, ADR 0100) ───────────────────────
@@ -298,5 +298,164 @@ impl Db {
             }
         }
         Ok(grouped)
+    }
+
+    /// EVERY column of every `task_artifacts` row past `(task_id, key)`, paged —
+    /// the Lever total-sync read for the `task_artifact` kind.
+    ///
+    /// ⚠ RAW COLUMNS, and the payload is the reason more than usual here: `markdown`
+    /// is the ONE column in this corpus measured at 7.55 MB across 388 rows (lever's
+    /// figure for one machine), so the page bound is what keeps a single call from
+    /// holding every document a user has ever written. [`Artifact`] would carry all
+    /// five columns today, so nothing is dropped by a struct read — the raw form is
+    /// for the same two reasons the other five readers give (a column added later
+    /// syncs the day it lands) and for the third this table adds: `ArtifactMeta` vs
+    /// `Artifact` are TWO shapes over one table, and picking one would bake the
+    /// choice into the wire.
+    ///
+    /// THE COMPOSITE KEY IS THE CURSOR. `task_artifacts` has no surrogate key — its
+    /// primary key is `(task_id, key)` — so the keyset is
+    /// `task_id > ?1 OR (task_id = ?1 AND key > ?2)`, and `ORDER BY task_id, key`
+    /// walks the primary key's own order with no second sort. Note the ORDER differs
+    /// from `artifact_keys_for_space`'s `rowid ASC`: that read is per-card and wants
+    /// oldest-write-first WITHIN a card, this one is a global walk and must be total,
+    /// and `rowid` is not part of the primary key so paging on it would not be
+    /// keyset-stable.
+    ///
+    /// The exclusions are the two every read-all in this unit states: no
+    /// `is_subagent` column lives here (an artifact belongs to a card, and the
+    /// transcript exclusion is the engine's join), and `mail.db` is not in
+    /// `archimedes.db` at all — MEASURED, there is no `mail_sidecar` and no `mail.db`
+    /// code path in this repo — so the exclusion is a no-op today and a guard for
+    /// later: lever's v1 defers it (card #37).
+    pub fn task_artifacts_page_for_sync(
+        &self,
+        after_task_id: &str,
+        after_key: &str,
+        limit: i64,
+    ) -> Result<Vec<super::lever_sync::SyncRow<(String, String)>>, DbError> {
+        let page = super::lever_sync::clamp_page_rows(limit);
+        let sql = format!(
+            "SELECT {} FROM task_artifacts
+             WHERE task_id > ?1 OR (task_id = ?1 AND key > ?2)
+             ORDER BY task_id ASC, key ASC LIMIT ?3",
+            TASK_ARTIFACT_RAW_COLUMNS.join(", ")
+        );
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = guard.prepare(&sql)?;
+        let rows = stmt.query_and_then(params![after_task_id, after_key, page], |row| {
+            let task_id = row.get::<_, String>(0)?;
+            let key = row.get::<_, String>(1)?;
+            let mut cells: Vec<(String, serde_json::Value)> =
+                Vec::with_capacity(TASK_ARTIFACT_RAW_COLUMNS.len());
+            for (index, name) in TASK_ARTIFACT_RAW_COLUMNS.iter().enumerate() {
+                let value = super::lever_sync::cell(row, index)?;
+                cells.push(((*name).to_string(), value));
+            }
+            Ok(((task_id, key), cells))
+        })?;
+        rows.collect()
+    }
+}
+
+/// The `task_artifacts` table's FIVE columns IN DDL ORDER, with the composite
+/// primary key `(task_id, key)` leading because that pair is the page cursor. See
+/// [`Db::task_artifacts_page_for_sync`].
+pub(super) const TASK_ARTIFACT_RAW_COLUMNS: [&str; 5] =
+    ["task_id", "key", "markdown", "created_at", "updated_at"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EVERY column `task_artifacts` holds, on the COMPOSITE `(task_id, key)` keyset —
+    /// and the `markdown` cell travels whole, because it is the corpus's biggest
+    /// column and the one a page bound exists for.
+    #[test]
+    fn the_artifact_read_all_returns_every_column_and_pages_on_the_pair() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open(&path).expect("db opens");
+        let space = "/board-space/sync";
+        db.upsert_space(space, true).expect("upsert_space");
+        let card = db
+            .create_task(space, "One card", None, None)
+            .expect("create_task");
+        for key in ["plan", "notes", "review"] {
+            db.write_artifact(&card.id, key, &format!("# {key}"))
+                .expect("write_artifact");
+        }
+
+        let page = db
+            .task_artifacts_page_for_sync("", "", 2)
+            .expect("task_artifacts_page_for_sync");
+        assert_eq!(page.len(), 2, "one page, not every artifact");
+        assert_eq!(
+            page[0].0,
+            (card.id.clone(), "notes".to_string()),
+            "the key is the `(task_id, key)` pair, in the primary key's order"
+        );
+
+        let probe = rusqlite::Connection::open(&path).unwrap();
+        let mut stmt = probe
+            .prepare("SELECT name FROM pragma_table_info('task_artifacts')")
+            .unwrap();
+        let mut table_columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .collect();
+        table_columns.sort();
+        let mut read_columns: Vec<String> =
+            page[0].1.iter().map(|(name, _)| name.clone()).collect();
+        read_columns.sort();
+        assert_eq!(
+            read_columns, table_columns,
+            "the read must carry EVERY column `task_artifacts` holds"
+        );
+        let markdown = page[0]
+            .1
+            .iter()
+            .find(|(name, _)| name == "markdown")
+            .map(|(_, value)| value.clone());
+        assert_eq!(
+            markdown,
+            Some(serde_json::json!("# notes")),
+            "`markdown` travels whole — the payload is the reason this table's page \
+             bound matters more than any other's"
+        );
+
+        let tail = db
+            .task_artifacts_page_for_sync(&card.id, "notes", 10)
+            .expect("task_artifacts_page_for_sync");
+        assert_eq!(
+            tail.iter()
+                .map(|(key, _)| key.1.clone())
+                .collect::<Vec<String>>(),
+            vec!["plan".to_string(), "review".to_string()],
+            "the `key` half of the composite keyset resumes"
+        );
+        assert!(
+            db.task_artifacts_page_for_sync(&card.id, "zz", 10)
+                .expect("task_artifacts_page_for_sync")
+                .is_empty(),
+            "past the end the page is EMPTY"
+        );
+    }
+
+    /// The read is BOUNDED — the shared clamp, so a caller cannot ask for the whole
+    /// corpus with an absurd limit.
+    #[test]
+    fn the_artifact_read_all_is_bounded() {
+        assert_eq!(
+            super::super::lever_sync::clamp_page_rows(i64::MAX),
+            super::super::lever_sync::LEVER_SYNC_PAGE_ROWS,
+            "an absurd limit is the BOUND, not `no limit`"
+        );
+        assert_eq!(
+            super::super::lever_sync::clamp_page_rows(0),
+            1,
+            "`0` would be a page that returns nothing forever"
+        );
     }
 }

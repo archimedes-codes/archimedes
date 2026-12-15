@@ -16,7 +16,7 @@ use rusqlite::{params, Connection};
 
 use super::archive::{is_archive_slug, seed_archive_stage};
 use super::rows::{stage_row_from, StageRow, STAGE_COLUMNS};
-use super::{BoardError, Db};
+use super::{BoardError, Db, DbError};
 
 impl Db {
     // ── The configurable Stage (issue #179, spec §4/§4.1/§5, ADRs 0098 + 0099) ──
@@ -709,5 +709,234 @@ pub(super) fn missing_stage(conn: &Connection, space_path: &str, wanted: &str) -
     BoardError::MissingStage {
         wanted: wanted.to_string(),
         available: available_slugs(conn, space_path).unwrap_or_default(),
+    }
+}
+
+impl Db {
+    /// EVERY column of every `stages` row past `(space_path, slug)`, paged — the
+    /// Lever total-sync read for the `stage` kind.
+    ///
+    /// This method lives HERE and not in `board.rs`, which holds `list_stages`: the
+    /// `stages` TABLE's reads belong to the file named for it, and `board.rs`'s
+    /// `list_stages` is a board VIEW's read (one Space, the display order, the seed
+    /// contract). Two reads over one table with different subjects is the reason this
+    /// subject split exists, and a third reader of the same table joins the same
+    /// rule.
+    ///
+    /// ⚠ RAW COLUMNS, and the pair that proves it: [`STAGE_COLUMNS`] and
+    /// [`stage_row_from`] carry all twelve columns today, so a struct read would drop
+    /// nothing — but `StageRow` DECODES `next_slugs` and `next_outcomes` into
+    /// `Vec<String>` / `Vec<Option<String>>` through the two lenient decoders this
+    /// file also holds, and a lenient decode is a LOSSY one by construction (a cell a
+    /// foreign writer left mismatched survives as a shortened list). Syncing the
+    /// decoded form would ship a repair as if it were the user's data; the raw cell
+    /// ships what is stored. That is the sharpest instance in this corpus of why the
+    /// read is raw, and it is the reason the test below asserts on a raw cell.
+    ///
+    /// THE COMPOSITE KEY IS THE CURSOR: `(space_path, slug)` is the primary key, so
+    /// the keyset is `space_path > ?1 OR (space_path = ?1 AND slug > ?2)` and
+    /// `ORDER BY space_path, slug` walks the primary key's own order. NOT
+    /// `sort_order`/`slug`, which is `list_stages`' display order — a display order
+    /// is not total across Spaces and cannot page.
+    ///
+    /// `position_x` / `position_y` TRAVEL as raw cells. lever's design lists the stage
+    /// canvas coordinates under "client's boundary" (Machine-local settings: lever
+    /// "cannot enforce this and must not imply it does"), and that is a statement about
+    /// what the SERVER may enforce, not about what this read may carry — a raw read of
+    /// a table is the whole table, and dropping two columns here would make this the
+    /// one reader in the corpus that can silently lose one. Whether the engine seals
+    /// them is 6b's decision, taken with that citation in hand.
+    ///
+    /// The exclusions are the two every read-all in this unit states: no
+    /// `is_subagent` column lives here, and `mail.db` is not in `archimedes.db` at
+    /// all — MEASURED, there is no `mail_sidecar` and no `mail.db` code path in this
+    /// repo — so the exclusion is a no-op today and a guard for later: lever's v1
+    /// defers it (card #37).
+    pub fn stages_page_for_sync(
+        &self,
+        after_space_path: &str,
+        after_slug: &str,
+        limit: i64,
+    ) -> Result<Vec<super::lever_sync::SyncRow<(String, String)>>, DbError> {
+        let page = super::lever_sync::clamp_page_rows(limit);
+        let sql = format!(
+            "SELECT {} FROM stages
+             WHERE space_path > ?1 OR (space_path = ?1 AND slug > ?2)
+             ORDER BY space_path ASC, slug ASC LIMIT ?3",
+            STAGE_RAW_COLUMNS.join(", ")
+        );
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = guard.prepare(&sql)?;
+        let rows = stmt.query_and_then(params![after_space_path, after_slug, page], |row| {
+            let space_path = row.get::<_, String>(0)?;
+            let slug = row.get::<_, String>(1)?;
+            let mut cells: Vec<(String, serde_json::Value)> =
+                Vec::with_capacity(STAGE_RAW_COLUMNS.len());
+            for (index, name) in STAGE_RAW_COLUMNS.iter().enumerate() {
+                let value = super::lever_sync::cell(row, index)?;
+                cells.push(((*name).to_string(), value));
+            }
+            Ok(((space_path, slug), cells))
+        })?;
+        rows.collect()
+    }
+}
+
+/// The `stages` table's TWELVE columns IN DDL ORDER — the raw twin of
+/// [`STAGE_COLUMNS`], same names, same order, and a different CONTRACT: this list is
+/// the table's columns as STORED, so `next_slugs` and `next_outcomes` arrive as the
+/// raw JSON cells rather than as the leniently decoded `Vec`s `StageRow` holds. See
+/// [`Db::stages_page_for_sync`] for why that difference is the point.
+pub(super) const STAGE_RAW_COLUMNS: [&str; 12] = [
+    "space_path",
+    "slug",
+    "label",
+    "sort_order",
+    "on_enter",
+    "on_enter_skill",
+    "next_slugs",
+    "auto",
+    "prompt_prefix",
+    "position_x",
+    "position_y",
+    "next_outcomes",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EVERY column `stages` holds, RAW — including the two JSON columns as the cells
+    /// that are STORED rather than as the leniently decoded `Vec`s `StageRow` holds.
+    ///
+    /// This is the sharpest instance in the corpus of why the read is raw: the decode
+    /// is LOSSY by construction (a mismatched cell survives as a shortened list), so
+    /// syncing the decoded form would ship a repair as if it were the user's data.
+    /// The assertion below is on a cell that a lenient decode would have SHORTENED.
+    #[test]
+    fn the_stage_read_all_returns_every_raw_column() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open(&path).expect("db opens");
+        let space = "/board-space/sync";
+        db.create_stage(space, "todo", "To do", None)
+            .expect("create_stage");
+        // A second column, because `set_stage_next` refuses an edge that names a stage
+        // this Space does not have (`MissingStage`) — the transition has to point at a
+        // real column.
+        db.create_stage(space, "doing", "Doing", None)
+            .expect("create_stage");
+        let next: Vec<String> = vec!["doing".to_string()];
+        // `outcomes` must be INDEX-FOR-INDEX with `next_slugs` — the setter refuses a
+        // short list (`EdgeOutcomeCount`), so an empty slice is not the "no edge is
+        // labelled" spelling. One unlabelled edge is: `None` inside the slice, which is
+        // why the column's inner `Option` exists and why a `Vec<String>` could not
+        // spell it.
+        let outcomes: Vec<Option<String>> = vec![None];
+        db.set_stage_next(space, "todo", &next, &outcomes)
+            .expect("set_stage_next");
+
+        // TWO stages exist at this point (`todo` and the `doing` column the edge names)
+        // and both belong to `space`, so the first page carries both and the columns
+        // are read off `todo` by key rather than off index 0.
+        let page = db
+            .stages_page_for_sync("", "", 10)
+            .expect("stages_page_for_sync");
+        assert_eq!(page.len(), 2, "both of this Space's stages");
+        let todo = page
+            .iter()
+            .find(|(key, _)| key.1 == "todo")
+            .expect("the `todo` stage");
+        assert_eq!(
+            todo.0,
+            (space.to_string(), "todo".to_string()),
+            "the key is the `(space_path, slug)` pair"
+        );
+
+        let probe = rusqlite::Connection::open(&path).unwrap();
+        let mut stmt = probe
+            .prepare("SELECT name FROM pragma_table_info('stages')")
+            .unwrap();
+        let mut table_columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .collect();
+        table_columns.sort();
+        let mut read_columns: Vec<String> = todo.1.iter().map(|(name, _)| name.clone()).collect();
+        read_columns.sort();
+        assert_eq!(
+            read_columns, table_columns,
+            "the read must carry EVERY column `stages` holds — including the two canvas \
+             coordinates, which lever's design puts under \"client's boundary\" for what \
+             the SERVER may enforce and which are still this table's columns"
+        );
+
+        // The two JSON columns as STORED cells. A `StageRow` would hand back
+        // `Vec<String>` / `Vec<Option<String>>` and a mismatched cell would arrive
+        // shortened; the raw cell arrives exactly as written.
+        let cell = |name: &str| {
+            todo.1
+                .iter()
+                .find(|(cell_name, _)| cell_name == name)
+                .map(|(_, value)| value.clone())
+        };
+        // Both JSON columns are TEXT cells, so the raw read hands back the JSON as a
+        // STRING and the value is parsed by whoever needs it — which is the honest
+        // shape: a decode here would be a second copy of `lenient_next_slugs`, and a
+        // LOSSY one (that decoder shortens a mismatched list by design).
+        assert_eq!(
+            cell("next_slugs"),
+            Some(serde_json::json!("[\"doing\"]")),
+            "`next_slugs` travels as the STORED cell, text and all"
+        );
+        assert_eq!(
+            cell("next_outcomes"),
+            Some(serde_json::json!("[null]")),
+            "`next_outcomes` travels as the stored cell too, `null` INCLUDED — the inner \
+             `None` is \"this edge is unlabelled\", and a `Vec<String>` could not spell \
+             it, which is exactly the lossiness a struct read would ship as data"
+        );
+        assert_eq!(
+            cell("position_x"),
+            Some(serde_json::Value::Null),
+            "the canvas coordinates are carried, unset and NULL"
+        );
+
+        // Paged on the composite keyset, which is NOT `sort_order`/`slug` (a display
+        // order is not total across Spaces and cannot page). THREE rows at this point:
+        // `/board-space/other`'s `todo`, and `/board-space/sync`'s `todo` and `doing`.
+        db.create_stage("/board-space/other", "todo", "To do", None)
+            .expect("create_stage");
+        let all = db
+            .stages_page_for_sync("", "", 10)
+            .expect("stages_page_for_sync");
+        assert_eq!(
+            all.len(),
+            3,
+            "all three stages, across both Spaces, in primary-key order"
+        );
+        assert_eq!(
+            all[0].0 .0, "/board-space/other",
+            "the Space sorts first — `/board-space/o` < `/board-space/s`"
+        );
+        let tail = db
+            .stages_page_for_sync("/board-space/other", "todo", 10)
+            .expect("stages_page_for_sync");
+        assert_eq!(
+            tail.iter()
+                .map(|(key, _)| format!("{}:{}", key.0, key.1))
+                .collect::<Vec<String>>(),
+            vec![
+                "/board-space/sync:doing".to_string(),
+                "/board-space/sync:todo".to_string()
+            ],
+            "the `(space_path, slug)` keyset resumes across Spaces, in slug order"
+        );
+        assert_eq!(
+            super::super::lever_sync::clamp_page_rows(-1),
+            1,
+            "`-1` is clamped, because SQLite reads `LIMIT -1` as \"no limit\""
+        );
     }
 }
