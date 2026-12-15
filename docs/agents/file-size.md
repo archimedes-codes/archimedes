@@ -39,7 +39,7 @@ files, all eight band cells, and the three raw-LOC counts below — reproduces a
 `94af00d1` (PR #215's squash on `main`, whose head was `2fb9a2a7`), and it is
 that commit, not this one, that they describe. The instrument is
 `scripts/check-file-size.sh`'s `code_lines` classifier run over
-`git ls-files -z -- src-tauri/src src-tauri/tests src` (extension-filtered to
+`git ls-files -z -- src-tauri/src src-tauri/tests src crates` (extension-filtered to
 `.rs`/`.ts`/`.tsx`, classified by `classify_file`); raw `wc -l` on these same files
 runs **a median 44 % larger** — measured 2026-12-03 across the 62 files at or above
 600 code lines at `94af00d1`, where the spread is wide (6 % to 122 %), so treat
@@ -49,6 +49,24 @@ convert with. The same stamp lives in
 the script today at `scripts/check-file-size.sh:89`, which names the PR head
 `2fb9a2a7`; `94af00d1` is the `main`-reachable squash, and a branch-local hash is
 not a citation anchor (ADR 0125 §2), so this file cites the squash.
+
+**The pathspec above gained `crates` on this change; the 584 below did not.** Every
+figure in this section is `94af00d1`'s, and at `94af00d1` the walk had three roots, so
+`crates` names the instrument **as it reads today** and not as it read then — a
+re-measure of that commit with today's script is not a re-measure of that commit. The
+walk as it stands now selects **1,093** files over the same extension filter, **181**
+of them under `crates/` (the seven `crates/archimedes-codes-harness*` engine crates).
+So 584 is a dated count of a three-root tree, not the current denominator, and the gap
+is the widened root rather than drift in the three it used to name.
+
+1,093 source files (`src`, `src-tauri/src`, `src-tauri/tests`, `crates`; `.rs`, `.ts`,
+`.tsx`) is what the walk selects **today**, and unlike the section below it is stated
+current rather than dated: **181** of the 1,093 are engine, **912** are the three
+pre-widening roots, and the 584 above is neither a subset reading of that denominator
+nor a re-measure of it. The band table below stays **584**'s — its cells are a
+cell-by-cell measurement of a three-root tree, were not recomputed over four roots, and
+the 584 was not rewritten into 1,093, because a figure in this file is only quotable
+with the stamp beside it.
 
 584 source files (`src`, `src-tauri/src`, `src-tauri/tests`; `.rs`, `.ts`,
 `.tsx`), split by whether the path is a test source:
@@ -185,13 +203,13 @@ for the test book (item 1) — just not where a reader would look. The
 authoritative spelling is
 `LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`: figure numeric-descending, ties broken
 by path, and it is what `--update` writes every ledger with
-(`update_class_ledger`, `scripts/check-file-size.sh:664`; a second and a third
-ranking of freshly-measured data at `:798` and `:968` use the same shape). Five things follow from it.
+(`update_class_ledger`, `scripts/check-file-size.sh:665`; a second and a third
+ranking of freshly-measured data at `:799` and `:969` use the same shape). Five things follow from it.
 
 1. **The order is numeric-descending, and the guard never checks it — only one
    harness does, and only for one book.** Every `sort` in `check-file-size.sh`
-   ranks *freshly-measured* data (`:525` sorts the walk, `:664` and `:798` and
-   `:968` rank measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
+   ranks *freshly-measured* data (`:526` sorts the walk, `:665` and `:799` and
+   `:969` rank measurements); `grep -c '\bprev\b' scripts/check-file-size.sh` prints **0**
    at `69d922ea` — the script has no ordering variable at all — and
    `read_baseline` (`:567`) parses the ledger as a set — malformed lines refused —
 and never compares a row to the one above it. A hand-spliced or out-of-order ledger gets a perfectly green guard.
@@ -579,7 +597,7 @@ shape it wants — `## What refutes this` occurs four times (once in each of
    this file is the proof. `git show bd3650dc -- scripts/file-size-baseline.txt`
    contains `+721⇥src-tauri/src/commands/tasks.rs`, a first ledger entry, and
    nobody acted on it. (Read that precisely, because the easy wrong lesson is "the tool did it behind my back":
-   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:694-713`) and a plain check
+   the ledger is written **only** under `--update` (`scripts/check-file-size.sh:695-714`) and a plain check
    leaves it byte-identical, so that `+721` line is a deliberate run's output that was committed unread — the
    visibility was there, the decision was not.) So the asymmetry to design around is real: a **rise** past
    an existing entry reddens CI and does bite; a **first** entry is only a diff
