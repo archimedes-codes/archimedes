@@ -2181,10 +2181,27 @@ fn drain_function_body(source: &str) -> Option<&str> {
 /// be measuring the comment.
 ///
 /// Deliberately simple: it scans for the two comment openers and skips to end of line /
-/// to the closer. It does NOT track string or char literals, because the drain's own
-/// string literals contain no `//` or `/*` — and if one ever does, the arm-count
-/// assertion below fails loudly rather than passing silently, which is the direction a
-/// counting pin should err in.
+/// to the closer. It does NOT track string or char literals, and the truncation that
+/// omission can cause is SILENT — measured, not reasoned. A `//` inside a string
+/// literal makes the scan treat the rest of the line as a comment, and because this
+/// helper is also run over the WHOLE `bridge.rs` (its `include_str!` covers the test
+/// module too), one `//` in a literal past the drain would delete every brace past it.
+/// That does NOT redden the pin: planting `let _hint = "…https://example.invalid//x";`
+/// as the first statement of the drain's body left this test GREEN, arms and variants
+/// still `4 == 4`, because every arm head sits ABOVE the literal and so survives.
+/// A literal below the last arm WOULD cut the tail — legs (a) and (b) fail, and leg (c)
+/// reports the missing `start_row` / `let _ = respond` tokens — but by substring
+/// absence, for a reason no message connects to the literal that caused it.
+///
+/// WHAT ACTUALLY COVERS ARM DELETION IS THE COMPILER, not this pin. `bridge.rs`'s
+/// `drain_after_script` holds the crate's only exhaustive `match` on `HostRequest`, so a
+/// removed or shadowed arm is `error[E0004]: non-exhaustive patterns` at build time —
+/// verified directly: deleting the drain's `Fetch` arm fails the
+/// `archimedes-codes-harness-codemode` LIBRARY build with that exact error, before any
+/// test runs. (The exhaustive `match` in `run_script` is on `Step`, a LOCAL enum, so it
+/// does not cover a `HostRequest` arm and is not this defence.) Treat the compiler, not
+/// the counting below, as the load-bearing defence; this helper's job is only to keep
+/// prose out of a count.
 fn strip_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -2222,6 +2239,18 @@ fn strip_comments(source: &str) -> String {
 /// the drain's tail loop is a `select!` whose arms also end in `=>`, so a whole-body
 /// count would be measuring the cancellation tail as well as the `match`. The pattern
 /// is the enum path at the start of an arm, which is exactly what an arm is.
+///
+/// WHERE THE STRENGTH ACTUALLY IS — LEG (a), NOT THIS COUNT. Leg (a) (each variant the
+/// enum declares is named in the extracted region) is the load-bearing leg: it is the one
+/// that still asserts something when the EXTRACTION is corrupted. Leg (b) can be
+/// satisfied by one, because `drain_function_body` takes the FIRST `{` after the
+/// signature as the body's opener, so a balanced brace pair planted in that gap becomes
+/// "the body" and the region collapses. Measured with these helpers on a region collapsed
+/// to one line that still carries all four variant names: leg (b) computes `1 == 1` and
+/// PASSES — the whole count is per-variant substring tests over one string — while leg
+/// (a) is still asserting each name on its own. So read leg (b) as the finer grain (it
+/// separates "an arm vanished" from "two arms name one variant") and leg (a) as the leg
+/// that holds when the region it counts is no longer the drain.
 fn match_arm_heads(code: &str, variants: &[String]) -> usize {
     variants
         .iter()
