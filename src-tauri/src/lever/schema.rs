@@ -144,7 +144,7 @@ mod tests {
             (RecordKind::Stage, "\"stage\""),
         ];
         for (kind, spelling) in expected {
-            let raw = serde_json::to_string(kind).expect("a kind serialises");
+            let raw = serde_json::to_string(&kind).expect("a kind serialises");
             assert_eq!(raw, spelling, "the ADR §3 spelling for {kind:?}");
             let back: RecordKind = serde_json::from_str(&raw).expect("a kind deserialises");
             assert_eq!(back, kind, "{spelling} must read back as {kind:?}");

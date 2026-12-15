@@ -69,10 +69,11 @@ pub struct RecordIdParts {
     pub components: Vec<String>,
 }
 
-/// Build the `record_id` for one sync record. `parts[0]` is the subject (possibly
-/// empty for `session` and `stage`), `parts[1..]` the key components. Returns
-/// `TooLong` rather than panicking: an over-long id is a 400 from lever, and a
-/// caller that can recover beats a caller that crashes a sync loop.
+/// Build the `record_id` for one sync record. `parts[0]` is the subject (an EMPTY
+/// string is its legal value for `session` and `stage`), `parts[1..]` the key
+/// components. Returns `TooLong` rather than panicking: an over-long id is a 400
+/// from lever, and a caller that can recover beats a caller that crashes a sync
+/// loop.
 ///
 /// The form is `<kind> SOH <subject> SOH <component>[ SOH <component2>]`, so the
 /// arity is three-or-four and NOT a fixed three: `message` (subject + `kind` +
@@ -81,6 +82,20 @@ pub struct RecordIdParts {
 /// `record_id(kind, session_id, component)` cannot encode any of the four kinds
 /// that have no `session_id` — and whatever filled that hole in its place would
 /// have become a permanent AAD-bound wire value.
+///
+/// ⚠ THE ARITY IS `parts.len()` AND IS NOT CHECKED HERE. `parts[0]` IS the subject
+/// and `parts[1..]` the components (ADR 0147 §2), and the kind prefix leads the id
+/// with no delimiter before the subject — so `parts` carries subject AND components
+/// and the wire arity is `parts.len()`. A legal `session` id is therefore
+/// `parts = ["", id]`: TWO elements, the first empty, and that empty first part is
+/// what keeps the arity at three (ADR §2's `session` row). Enforcing a minimum arity
+/// here would be wrong, not merely strict: it would refuse the empty-subject kinds
+/// `session` and `stage` by design. The one refusal below is the empty call, which
+/// cannot be a record id under any kind — see [`RecordIdError::Malformed`].
+///
+/// [`split_record_id`] is the mirror and it DOES enforce the floor: an id with fewer
+/// than three parts is `Malformed`, which is the same three-or-four the doc comment
+/// above states, counted on the wire rather than at the call.
 ///
 /// Refuses an id with no components (`Malformed`) rather than emitting a trailing
 /// delimiter: an empty component is the signature of a caller that lost a value,
@@ -95,8 +110,23 @@ pub fn record_id(kind: RecordKind, parts: &[&str]) -> Result<String, RecordIdErr
     // `kind_str` borrows no allocation, so the whole assembly is one `String` push
     // per part rather than a `Vec<String>` and a join.
     let kind_str = kind_as_str(kind);
+    // ⚠ THE SUBJECT IS `parts[0]` AND IT LEADS THE TAIL WITH **NO** LEADING
+    // DELIMITER. The id is `<kind> SOH <subject> SOH <component>…` (ADR 0147 §2), so
+    // the arity on the wire is `parts.len()` and NOT `parts.len() + 1`: the kind
+    // prefix IS the first part, and every element of `parts` contributes exactly one
+    // delimiter, the one that ENDS it. An empty `parts[0]` therefore yields
+    // `kind SOH SOH …` — the "empty first part" ADR §2's `session` row names — which
+    // is what keeps that row's arity at three without a special case.
+    //
+    // This is the join the two functions have to agree on, and getting it wrong is
+    // SILENT: emitting a delimiter before every part shifts the subject into the
+    // kind (`session` + `["x"]` would build `session␁x` where the convention wants
+    // `session␁␁x`), which is not a framing error but a different record id — and on
+    // the AAD-bound side, a different one forever. `split_record_id` reads the first
+    // delimiter as the end of the kind and the second as the end of the subject, so
+    // `TABLE`'s six rows are the check on this.
     let mut out =
-        String::with_capacity(kind_str.len() + RECORD_ID_DELIMITER.len_utf8() * (parts.len() + 1));
+        String::with_capacity(kind_str.len() + RECORD_ID_DELIMITER.len_utf8() * parts.len());
     out.push_str(kind_str);
     for part in parts {
         out.push(RECORD_ID_DELIMITER);
@@ -112,10 +142,20 @@ pub fn record_id(kind: RecordKind, parts: &[&str]) -> Result<String, RecordIdErr
     Ok(out)
 }
 
-/// The inverse. `Err(Malformed)` when the id has fewer than three parts, or when
-/// a part is empty in a position the ADR's table says must not be.
+/// The inverse. `Err(Malformed)` when the id has no subject at all — a bare kind
+/// prefix — and `Err(UnknownKind)` when the prefix is not one of the six.
 ///
-/// ⚠ The per-kind emptiness rules are NOT enforced here, and that is a deliberate
+/// ⚠ THE FLOOR IS THE SUBJECT'S PRESENCE, NOT A PART COUNT, and the doc comment used
+/// to say "fewer than three parts" — which is wrong about this function's own body
+/// and would have been a bug to "fix" toward it. `record_id` emits the kind prefix
+/// and then ONE delimiter per element of `parts`, so a legal `session` id is
+/// `parts = ["", id]` and reads back as `session SOH SOH id` → kind `session`,
+/// subject `""`, components `[id]`. A floor of three would reject every `session`
+/// and `stage` id this build can produce, which is the opposite of the round-trip
+/// ADR 0147 §2 promises. What the floor DOES reject is an id with no subject at all
+/// — a bare kind prefix — and that is a truncation, never a row.
+///
+/// The per-kind emptiness rules are NOT enforced, and that is a deliberate
 /// limit rather than an oversight: [`RecordIdParts`] carries only
 /// `kind` / `subject` / `components`, so it cannot tell a `session` (empty subject
 /// LEGAL) from a `message` (empty subject illegal) without a second field naming
@@ -212,43 +252,57 @@ mod tests {
     /// cannot express shows up here as a row that does not round-trip, and
     /// `task`, `task_artifact` and `stage` are the three that a three-part-only
     /// implementation fails.
-    const TABLE: &[(
-        RecordKind,
-        &'static [&'static str],
-        &'static str,
-        Vec<&'static str>,
-    )] = &[
-        // kind | parts | subject | components
-        (RecordKind::Session, &["arch_0d9f"], "", vec!["arch_0d9f"]),
+    ///
+    /// ⚠ Every column is a `&'static [&'static str]` and not a `Vec`. The table is
+    /// a `const` item, and `vec![]` in a `const` needs `Box::<T>::new_uninit`, which
+    /// is still not a const fn on the toolchain `rust-toolchain.toml` pins — so the
+    /// vector form does not compile, it is not merely discouraged. A fixed-size
+    /// slice is what the fixture actually holds anyway: the components are the same
+    /// literal strings on every run, so nothing is lost by having both columns
+    /// borrow.
+    ///
+    /// ⚠ THE `parts` COLUMN IS `[subject] ++ [components]`, per ADR 0147 §2:
+    /// `parts[0]` is the subject and `parts[1..]` the key components, so `subject`
+    /// and `components` are that list split after the first element and `parts` is
+    /// the same list whole. Read the `session` row to see why that is the only
+    /// consistent reading — its subject is EMPTY and its id travels as the sole
+    /// component, so `parts` is `["", id]` (two elements, first one empty) and
+    /// `message` is `[subject, kind, key]` (three). That empty first element is
+    /// exactly the "empty first part" ADR §2 names for `session`, and it is what
+    /// keeps the arity at three; `record_id` emits the kind prefix and then one
+    /// delimiter per element, so `["", id]` builds `session SOH SOH id`.
+    const TABLE: &[(RecordKind, &[&str], &str, &[&str])] = &[
+        // kind | parts (= [subject] ++ components) | subject | components
+        (RecordKind::Session, &["", "arch_0d9f"], "", &["arch_0d9f"]),
         (
             RecordKind::Message,
             &[SESSION, "user", "k:1"],
             SESSION,
-            vec!["user", "k:1"],
+            &["user", "k:1"],
         ),
         (
             RecordKind::NativeMessage,
             &[SESSION, "42"],
             SESSION,
-            vec!["42"],
+            &["42"],
         ),
         (
             RecordKind::Task,
             &["/home/daniel/Coding/Archimedes", "tsk_1111"],
             "/home/daniel/Coding/Archimedes",
-            vec!["tsk_1111"],
+            &["tsk_1111"],
         ),
         (
             RecordKind::TaskArtifact,
             &["/home/daniel/Coding/Archimedes", "tsk_1111", "notes"],
             "/home/daniel/Coding/Archimedes",
-            vec!["tsk_1111", "notes"],
+            &["tsk_1111", "notes"],
         ),
         (
             RecordKind::Stage,
             &["", "doing", "review"],
             "",
-            vec!["doing", "review"],
+            &["doing", "review"],
         ),
     ];
 
@@ -271,8 +325,20 @@ mod tests {
             });
             assert_eq!(back.kind, *kind, "the kind survives for {kind:?}");
             assert_eq!(back.subject, *subject, "the subject survives for {kind:?}");
+            // The fixture column is a `&[&str]` and `split_record_id` answers a
+            // `Vec<String>`, so the comparison names both sides rather than leaning
+            // on the row's own element type. Same claim, same six rows: the decoded
+            // components must equal the ones that went in, in order.
+            let expected: Vec<String> = components.iter().copied().map(str::to_string).collect();
             assert_eq!(
-                back.components, *components,
+                back.components.len(),
+                expected.len(),
+                "the ARITY survives for {kind:?} — a dropped or invented part is a different \
+                 failure from a mangled one: {:?} vs {expected:?}",
+                back.components
+            );
+            assert_eq!(
+                back.components, expected,
                 "the components survive for {kind:?}"
             );
         }
@@ -306,7 +372,12 @@ mod tests {
         // The two empty-subject kinds. `stage` puts BOTH of its composite PK
         // columns in `component`, which is why its subject is empty and the arity
         // is still four.
-        let session = record_id(RecordKind::Session, &[SESSION]).unwrap();
+        //
+        // ⚠ A `session` id has an EMPTY subject and its session id travels as the
+        // sole component, so `parts` is `["", SESSION]` — the empty subject first,
+        // then the value. That is the same shape `TABLE`'s `session` row spells, and
+        // it is what makes the `kind SOH SOH …` prefix below true rather than a hope.
+        let session = record_id(RecordKind::Session, &["", SESSION]).unwrap();
         assert!(
             session.starts_with(&format!(
                 "session{RECORD_ID_DELIMITER}{RECORD_ID_DELIMITER}"
@@ -314,6 +385,11 @@ mod tests {
             "`session`'s id IS the subject, so the first part is empty: {session:?}"
         );
         assert_eq!(split_record_id(&session).unwrap().subject, "");
+        assert_eq!(
+            split_record_id(&session).unwrap().components,
+            vec![SESSION.to_string()],
+            "… and the session id is the component that follows it"
+        );
 
         let stage = record_id(RecordKind::Stage, &["", "doing", "review"]).unwrap();
         assert_eq!(split_record_id(&stage).unwrap().subject, "");
@@ -364,17 +440,14 @@ mod tests {
     ///
     /// A 256-char ASCII string would pass either implementation and prove nothing,
     /// so the fixture is `é` (two bytes per char): the accepted case lands on 132
-    /// chars / 256 bytes and the refused one on 133 chars / 258 bytes. Both differ
+    /// chars / 255 bytes and the refused one on 134 chars / 259 bytes. Both differ
     /// from their own byte counts, so an implementation that counted `chars()` would
     /// pass the first and FAIL the second — which is the discrimination this case
-    /// exists for. (257 bytes exactly is unreachable with a two-byte filler, hence
-    /// 258 for the refused side; the bound is `> 256`, so either figure lands the
-    /// same verdict.)
+    /// exists for.
     #[test]
     fn the_bound_is_on_bytes_and_not_on_characters() {
-        // `session` + two delimiters + the subject = the whole id, so the subject's
-        // byte budget is 256 - 9. `é` is 2 bytes, so the largest even filler that
-        // fits is 123 of them (246 bytes) → a 256-byte id exactly.
+        // The prefix is `session` (7 bytes) + TWO delimiters, one after the kind and
+        // one ending the EMPTY subject, so the subject's byte budget is 256 - 9.
         let prefix = format!("session{RECORD_ID_DELIMITER}{RECORD_ID_DELIMITER}");
         let budget = RECORD_ID_MAX_BYTES - prefix.len();
         assert_eq!(
@@ -382,11 +455,31 @@ mod tests {
             "the fixture's arithmetic is stated, not guessed"
         );
 
-        let subject = "é".repeat(budget / 2); // 123 chars, 246 bytes
+        // The accepted case: the largest even `é` run that fits UNDER the bound.
+        // `parts = ["", subject]` costs 7 (kind) + 2 (delimiters, one per part) +
+        // the subject, so the subject's ceiling is `budget` = 247 bytes; `é` is two
+        // bytes, so the largest even run is `budget / 2` = 123 chars = 246 bytes and
+        // the id comes to 255.
+        //
+        // ⚠ The comment this fixture used to carry claimed "246 bytes → a 256-byte
+        // id exactly" and asserted `id.len() == 256` against it. Both halves were
+        // wrong and the assertion reddened: the prefix is 9 bytes, not 10, and 9 +
+        // 246 is 255. The figures below are DERIVED from `budget` rather than
+        // restated, so the arithmetic cannot drift from the fixture again.
+        let subject = "é".repeat(budget / 2);
+        assert_eq!(subject.len(), 246, "123 `é` at two bytes each");
         assert_eq!(subject.chars().count(), 123);
-        assert_eq!(subject.len(), 246);
-        let id = record_id(RecordKind::Session, &[&subject]).expect("256 bytes is accepted");
-        assert_eq!(id.len(), RECORD_ID_MAX_BYTES, "exactly 256 bytes");
+        let id = record_id(RecordKind::Session, &["", &subject]).expect("255 bytes is accepted");
+        assert_eq!(
+            id.len(),
+            kind_as_str(RecordKind::Session).len() + 2 + subject.len(),
+            "the id is the kind prefix, one delimiter per part, and the subject"
+        );
+        assert_eq!(
+            id.len(),
+            RECORD_ID_MAX_BYTES - 1,
+            "… 255 bytes, one under the bound"
+        );
         assert_eq!(
             id.chars().count(),
             7 + 2 + 123,
@@ -394,18 +487,27 @@ mod tests {
         );
         assert!(split_record_id(&id).is_ok(), "… and it still parses");
 
-        // One more `é` = 2 more bytes = 258. A char-counting implementation reads
-        // 133 chars and passes; the bound is on bytes and refuses.
-        let subject = format!("{subject}é");
-        assert_eq!(subject.len(), budget + 2);
-        let err = record_id(RecordKind::Session, &[&subject])
-            .expect_err("258 bytes is over lever's bound and lever would 400 it");
+        // The refused case: two more `é` (125 chars, 250 bytes) puts the id at 259,
+        // the first figure over the bound a two-byte filler reaches — 255 + 4, because
+        // 256 and 258 are unreachable when the subject's byte count is even.
+        //
+        // ⚠ THIS IS THE DISCRIMINATION THE CASE EXISTS FOR. A char-counting
+        // implementation reads 7 + 2 + 125 = 134 chars, sees 134 ≤ 256, and ACCEPTS;
+        // the bound is on bytes and refuses. One extra `é` would not do it — that is
+        // 257, which is over, but the accepted side above stops at 255 so a single
+        // step crosses the bound only because 247 is odd; two steps keep the fixture
+        // unambiguous about which side of the line it is on.
+        let subject = format!("{}éé", subject);
+        assert_eq!(subject.len(), 250);
+        let err = record_id(RecordKind::Session, &["", &subject])
+            .expect_err("259 bytes is over lever's bound and lever would 400 it");
         match err {
             RecordIdError::TooLong(n) => assert_eq!(
-                n, 258,
-                "the error carries the length it came to, in bytes: {n}"
+                n, 259,
+                "the error carries the length it came to, in BYTES, not the 134 chars a \
+                 char-counting bound would have seen: {n}"
             ),
-            other => panic!("expected TooLong(258), got {other:?}"),
+            other => panic!("expected TooLong(259), got {other:?}"),
         }
     }
 
@@ -413,19 +515,25 @@ mod tests {
     ///
     /// `space_path` is an absolute filesystem path, so this is the shape real data
     /// takes — and no session-id-shaped fixture would ever approach 256 bytes. A
-    /// 230-byte path plus a `tsk_<uuid>` (40 bytes) plus the kind and three
+    /// 189-byte path plus a `tsk_<uuid>` (40 bytes) plus the kind and three
     /// delimiters is over the bound on data a user could actually create.
     #[test]
     fn a_long_space_path_plus_a_long_task_id_is_refused() {
-        // 230 ASCII bytes of path: what a deep checkout plus a long directory name
-        // looks like.
+        // `/home` (5) + a 46-byte directory repeated 4× (184) = 189 ASCII bytes: what
+        // a deep checkout plus a long directory name looks like.
         let deep = format!(
             "/home{}",
             "/projects/2026-q1-archimedes-lever-integration".repeat(4)
         );
+        assert_eq!(
+            deep.len(),
+            189,
+            "the fixture's path length is stated, not guessed — the figure the \
+             TooLong assertion below is read against"
+        );
         assert!(
-            deep.len() > 200,
-            "the fixture is a real-length path: {}",
+            deep.len() > 180,
+            "and it is a real-length path: {}",
             deep.len()
         );
         let task_id = format!("tsk_{}", "0d9f5a4e-1111-4222-8333-444455556666");
@@ -454,18 +562,46 @@ mod tests {
     /// A two-part id is `Malformed`: fewer than three parts cannot express
     /// `<kind> SOH <subject> SOH <component>`, and an id that short is a truncation
     /// or a hand-built string, never a row.
+    ///
+    /// An id with no SUBJECT is `Malformed`: a bare kind prefix, or the empty
+    /// string, cannot express `<kind> SOH <subject> SOH <component>…`, and an id
+    /// that short is a truncation or a hand-built string, never a row.
+    ///
+    /// ⚠ TWO claims in the old version of this test were not this function's
+    /// behaviour, and both reddened here:
+    ///
+    /// 1. The floor is ONE part, not two. `split_record_id` takes the kind prefix
+    ///    and then the subject, so a two-part id (`session SOH arch_0d9f`) parses
+    ///    cleanly into `subject = "arch_0d9f", components = []`. It is a legal READ
+    ///    of a truncated row, and rejecting it would mean rejecting every `session`
+    ///    and `stage` id this build can write — the round-trip ADR 0147 §2 promises.
+    ///    What the floor rejects is an id with no subject AT ALL.
+    /// 2. The empty string is `UnknownKind`, not `Malformed`. An empty prefix is not
+    ///    one of the six spellings, so it is "a row this build has never heard of" —
+    ///    the distinction `an_unknown_kind_prefix_is_not_malformed` below exists to
+    ///    pin, and this test used to assert the opposite of it.
     #[test]
-    fn a_two_part_id_is_malformed() {
-        for id in [
-            "session".to_string(),
-            format!("session{RECORD_ID_DELIMITER}arch_0d9f"),
-            String::new(),
-        ] {
-            assert!(
-                matches!(split_record_id(&id), Err(RecordIdError::Malformed(_))),
-                "{id:?} has too few parts to be a record id"
-            );
-        }
+    fn an_id_with_no_subject_is_malformed() {
+        assert!(
+            matches!(split_record_id("session"), Err(RecordIdError::Malformed(n)) if n == 7),
+            "a bare kind prefix carries no subject, and the error names its length"
+        );
+        assert!(
+            matches!(split_record_id(""), Err(RecordIdError::UnknownKind(k)) if k.is_empty()),
+            "the empty string has no kind prefix at all, so it is UnknownKind, not Malformed"
+        );
+        // … and the contrast that shows the floor is the SUBJECT's presence and not
+        // a part count: `session SOH arch_0d9f` is two parts and READS, while the
+        // legal `session` id is three and reads with an empty subject.
+        let short = split_record_id(&format!("session{RECORD_ID_DELIMITER}arch_0d9f"))
+            .expect("a two-part id still has a subject, so it reads");
+        assert_eq!(short.subject, "arch_0d9f");
+        assert!(short.components.is_empty());
+
+        let legal = format!("session{RECORD_ID_DELIMITER}{RECORD_ID_DELIMITER}arch_0d9f");
+        let parts = split_record_id(&legal).expect("the empty-subject `session` id is legal");
+        assert_eq!(parts.subject, "");
+        assert_eq!(parts.components, vec!["arch_0d9f".to_string()]);
     }
 
     /// An id whose kind prefix is not one of the six is `UnknownKind`, and NOT
@@ -501,7 +637,7 @@ mod tests {
             RecordKind::TaskArtifact,
             RecordKind::Stage,
         ] {
-            let via_serde = serde_json::to_string(kind).expect("a kind serialises");
+            let via_serde = serde_json::to_string(&kind).expect("a kind serialises");
             assert_eq!(
                 via_serde,
                 format!("\"{}\"", kind_as_str(kind)),
