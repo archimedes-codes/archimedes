@@ -748,6 +748,31 @@ pub fn run() {
             commands::attention::attention_arm,
             commands::attention::attention_disarm,
             commands::attention::play_alert_sound,
+            // The lever notification command (card #115, plan D6). ONE entry, and
+            // the whole Rust half of the two notification signals: the renderer
+            // decides WHEN a Session owes a "question" or a "finished" signal and
+            // relays that decision here, and this command holds no policy — it
+            // validates lever's two-value vocabulary, checks the Session id's shape,
+            // logs the Session id the plan says to log, and hands the send to the
+            // seam in `commands::lever`.
+            //
+            // It takes the managed `Arc<SessionManager>` for the Session id's sake:
+            // the read that proves an id names a Session this app HOLDS lives on the
+            // manager (the map is private to it), and that file is baselined at 1506
+            // code lines, so adding the method there would redden the size ratchet —
+            // see `session_id_is_wellformed` in `commands/lever.rs` for what the
+            // check does instead and what it leaves open. The state is already
+            // managed for the session commands above, so no new `app.manage(...)`
+            // line comes with this entry.
+            //
+            // ⚠ THE SEND IS NOT WIRED YET, and the reason is the wave's disjointness
+            // rule rather than an oversight: `crate::lever`'s HTTP client is built by
+            // another task in the SAME wave, so this file may not name it (see
+            // `commands/lever.rs`'s header for the three lines that install it).
+            // Until they land, a notify answers `lever_not_wired` — a refusal that
+            // names the missing registration, never a "queued" for a send that never
+            // happened.
+            commands::lever::lever_notify,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,

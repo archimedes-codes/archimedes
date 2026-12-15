@@ -2428,3 +2428,32 @@ export interface SearchProviderKeyDto {
   /** `SPECSTREAM_API_KEY` is set and non-blank, so the stored value is not in force. */
   hasEnvOverride: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// The lever notification signals (card #115, plan D6)
+// ---------------------------------------------------------------------------
+
+/**
+ * What `leverNotify` answers with (the landed `LeverNotifyOutcome`,
+ * `commands/lever.rs` — `rename_all = "camelCase"`, `Serialize`).
+ *
+ * BOTH FIELDS ARE ANSWERS, not a success and a failure: lever's two success
+ * statuses are `202 Accepted` (a queue row was written → `queued: true`) and
+ * `204 No Content` (accepted, nothing queued → `queued: false`). A `false` here
+ * is the recipient MISS on lever's side — no email value, an unverified address,
+ * or no such user — and lever answers a miss with 204 on purpose, because
+ * distinguishing its three causes would tell a caller which humans hold
+ * unverified addresses. A real failure is NOT this type: it is an IPC rejection
+ * carrying `{kind, message}` (ADR 0063), so a rejection is caught, not read.
+ *
+ * `reason` is the four-word vocabulary `commands/lever.rs`'s `reason` module
+ * names (`"queued"`, `"not_queued"`, `"failed"`) — never empty, and never
+ * load-bearing for control flow: it exists so a log line can tell the two
+ * statuses apart without re-reading the status.
+ */
+export interface LeverNotifyOutcome {
+  /** lever wrote a queue row (`202`). `false` is the recipient miss (`204`). */
+  queued: boolean;
+  /** The word saying why — `commands/lever.rs`'s `reason` vocabulary. */
+  reason: string;
+}

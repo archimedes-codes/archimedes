@@ -7,8 +7,15 @@ import {
   type AttentionLabelContext,
   type AttentionMemory,
   type AttentionSnapshot,
+  type AttentionTrigger,
 } from "../lib/attention";
-import { attentionArm, attentionDisarm } from "../lib/tauri";
+import {
+  leverNotifyDecisions,
+  type LeverNotifierInput,
+  type SessionTranscriptEvidence,
+} from "../lib/leverNotifier";
+import { attentionArm, attentionDisarm, leverNotify } from "../lib/tauri";
+import type { Message } from "../lib/sessionTypes";
 import { childGateKey, childGatesOf } from "./useChildGates";
 import { isInteractivePause, useInteractive } from "../store/interactive";
 import { usePermissions } from "../store/permissions";
@@ -93,6 +100,40 @@ function runPass(
 }
 
 /**
+ * The last row of a session's transcript, reduced to the two fields the false-finish
+ * guard reads (`lib/leverNotifier.ts`'s `SessionTranscriptEvidence`).
+ *
+ * THE TAIL IS THE DERIVATION, not an approximation of one: `messages[id]` is
+ * append-mostly — the reducer appends an agent row, mutates one in place on a
+ * streamed chunk, and only a Retraction drops rows — so the last element's `at`
+ * rises monotonically for the life of the array, and "did this session gain an
+ * assistant row during this turn" is exactly "did its last `at` rise, and is the
+ * new tail an assistant row".
+ *
+ * `undefined` for a session with NO key in the map is "not loaded", never "empty"
+ * (ADR 0073), and the guard reads it fail-closed: no transcript in this renderer
+ * means no evidence, so no signal. An EMPTY array is a loaded transcript with no
+ * rows, which is evidence of nothing rather than of absence — it yields
+ * `undefined` fields and the guard refuses it for the same reason.
+ */
+function transcriptEvidenceOf(messages: Message[] | undefined): SessionTranscriptEvidence {
+  const last = messages?.[messages.length - 1];
+  return { lastKind: last?.kind, lastAt: last?.at };
+}
+
+/** Every candidate session's transcript evidence, keyed by session id — ONE pass
+ *  over the same map the snapshot's `candidateOrder` was built from, so the two
+ *  cannot name different sessions. */
+function transcriptEvidenceFor(
+  messages: Record<string, Message[]>,
+  candidateOrder: readonly string[],
+): Record<string, SessionTranscriptEvidence> {
+  const out: Record<string, SessionTranscriptEvidence> = {};
+  for (const id of candidateOrder) out[id] = transcriptEvidenceOf(messages[id]);
+  return out;
+}
+
+/**
  * The attention alert's arm/disarm shell. Returns nothing: it owns no state
  * the UI renders, only the ref the countdown's memory lives in.
  */
@@ -107,6 +148,15 @@ export function useAttentionAlert(): void {
   const stalledMap = useSessions((s) => s.stalled);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const historySessions = useSessions((s) => s.historySessions);
+  // The lever notifier's ONE new read, and it is the false-finish guard's evidence
+  // (`lib/leverNotifier.ts`'s header gives the whole argument): a `settled` pulse
+  // notifies lever only if the session's transcript gained an assistant row, which
+  // is the fact that separates a turn that REPLIED from a send that was refused.
+  // Deliberately NOT folded into `snapshot` — the ladder's rule reads eight fields
+  // and a ninth it does not read would put this feature's evidence inside a rule
+  // it does not belong to. No STORE FIELD is added anywhere (the reason
+  // `leverNotifier.ts` is a pure function rather than a module-level trigger).
+  const messages = useSessions((s) => s.messages);
   const prompts = usePermissions((s) => s.prompts);
   const requests = useInteractive((s) => s.requests);
   const subagentEntries = useSubagents((s) => s.entries);
@@ -335,6 +385,16 @@ export function useAttentionAlert(): void {
     armedExpiresAt: null,
     spent: [],
   });
+  // The lever notifier's memory. ONE ref pair, and it is the LADDER'S memory being
+  // consulted rather than a second one: `leverNotifierDecisions` returns the
+  // `spent` set it owes after announcing, and this ref becomes that — so the two
+  // features cannot drift into disagreeing about which pause was already announced
+  // (the plan's rule: do not add a second `spent` set alongside the ladder's).
+  const leverSpentRef = useRef<AttentionTrigger[]>([]);
+  // The transcript evidence that belongs to `prevRef.current`, so the guard's pair
+  // is the pair `attentionCandidates` was handed. Written beside the snapshot in
+  // the pass effect below, which is the only place both exist at once.
+  const prevEvidenceRef = useRef<Record<string, SessionTranscriptEvidence> | undefined>(undefined);
 
   // Boot: cancel whatever the previous renderer left counting. A page reload
   // runs NO React cleanup (ADR 0039 says so outright) — so the disarm in the
@@ -380,7 +440,13 @@ export function useAttentionAlert(): void {
         delaySecs,
       },
     );
-    prevRef.current = snapshot;
+    // ⚠ `prevRef` is NOT written here any more — it is written once, beside
+    // `prevEvidenceRef`, DOWN IN THE LEVER BLOCK below. The ladder reads it through
+    // `attentionStep` above (so it is still the previous pass's snapshot at this
+    // point), and the two refs must move together or the false-finish guard would
+    // compare this pass's tail against this pass's own tail. Moving the write back
+    // up here would leave `prevTranscripts` one pass behind `prev` and silently
+    // widen the guard.
     memoryRef.current = memory;
 
     // The label names the state the decision was made on, so it is read from
@@ -412,6 +478,48 @@ export function useAttentionAlert(): void {
       sessions: [...sessions, ...historySessions],
       parents,
     });
+
+    // THE LEVER SIGNALS (card #115, plan D6), decided HERE and sent below.
+    //
+    // The decision is the pure function in `lib/leverNotifier.ts`; this is the
+    // impure half — the snapshot pair, the transcript evidence, the dedupe memory
+    // and the send. It sits INSIDE the pass effect rather than beside it for the
+    // reason that module's header gives: the snapshot and the dedupe memory both
+    // live here, and `attentionStep` does not expose the candidate list it decided
+    // on, so a free-standing trigger would have to re-derive all three.
+    //
+    // NOT gated on `enabled`. That flag gates the COUNTDOWN (ADR 0038's
+    // one-alert-at-a-time on this desktop), not a signal to the user's other
+    // devices, and the lever path gets its own switch when the settings task lands
+    // it. Gating on the wrong flag would silently mute one channel because of
+    // another's.
+    const evidence = transcriptEvidenceFor(messages, snapshot.candidateOrder);
+    const decisions = leverNotifyDecisions({
+      snapshot,
+      prev: prevRef.current,
+      prevTranscripts: prevEvidenceRef.current,
+      transcripts: evidence,
+      spent: leverSpentRef.current,
+    } satisfies LeverNotifierInput);
+    // The memory is written BEFORE the send: a signal that is in flight is a signal
+    // already announced, and awaiting first would let a second store write in
+    // between decide it twice.
+    leverSpentRef.current = decisions.spent;
+    // The evidence pair for the NEXT pass: `prevRef` and this are written together
+    // so the guard always compares the pair the ladder compared.
+    prevRef.current = snapshot;
+    prevEvidenceRef.current = evidence;
+    for (const { kind, sessionId } of decisions.requests) {
+      // A rejection is logged and swallowed, exactly as an attention alert that
+      // cannot be booked is (`logFailure` above): a signal nobody asked for must
+      // never break the chat. It is NOT retried — lever's delivery is
+      // at-least-once and a client cannot dedupe, so a retry here would be a second
+      // mail for one signal.
+      void leverNotify(kind, sessionId).catch((e: unknown) =>
+        console.error(`lever notify (${kind}) failed:`, e),
+      );
+    }
+
     // The dep array is EXACTLY the four values the rule reads (the enabled flag,
     // the delay and the sound, on top of the snapshot). The label's
     // sources are deliberately absent: an effect always runs with the closure of
@@ -419,6 +527,12 @@ export function useAttentionAlert(): void {
     // / `entries` re-renders this component anyway (all three are selected), so
     // the label is never stale — while adding them would run an extra pass for a
     // value no rule reads (e.g. a re-titled stored session).
+    //
+    // `messages` is NOT added either, and that is the same argument applied to the
+    // lever evidence: every write to it re-renders this component (it is selected),
+    // so the closure the effect runs with is never stale, and adding it would run
+    // an extra pass for a value the LADDER's rule does not read. The guard reads it
+    // only on a pass the ladder already owed.
   }, [snapshot, enabled, delaySecs, sound]);
 
   useEffect(() => {
