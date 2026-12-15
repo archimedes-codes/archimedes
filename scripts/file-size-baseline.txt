@@ -15,5 +15,5 @@
 905	src-tauri/src/commands/tray.rs
 797	src-tauri/src/commands/skill_remotes.rs
 756	src/components/chat/MessageList.tsx
-738	src-tauri/src/agent/session/chat_session.rs
+748	src-tauri/src/agent/session/chat_session.rs
 735	src-tauri/src/commands/tasks.rs

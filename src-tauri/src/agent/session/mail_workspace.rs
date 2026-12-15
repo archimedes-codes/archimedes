@@ -70,9 +70,15 @@ pub(super) fn mail_workspace_dir(app_data_dir: &Path) -> std::path::PathBuf {
 }
 
 /// Both spellings a stored Mail-Session row's `cwd` can carry, or `None` when the
-/// directory does not resolve on disk — the `cwd_keys` for the mail leg of the
-/// `list_sessions` tenant filter, and the twin of
+/// directory does not resolve on disk — the `cwd_keys` for a tenant filter's mail
+/// leg, and the twin of
 /// [`super::chat_workspace::chat_workspace_cwd_keys`].
+///
+/// `pub(crate)`, and only because the second filter site is outside this tree:
+/// [`SessionManager::mail_workspace_cwd_keys`] (`chat_session.rs`) is the door
+/// `commands/history.rs`'s recency read uses, exactly as its Chat twin is the door
+/// for the same read. Production callers do not name THIS function — both filter
+/// blocks go through the manager, so the app data dir keeps its one resolution.
 ///
 /// NON-CREATING, and the reason is stated in the module header: this is called from a
 /// boot-path list read, so the canonical half is a bare `canonicalize` and not an
@@ -90,7 +96,7 @@ pub(super) fn mail_workspace_dir(app_data_dir: &Path) -> std::path::PathBuf {
 /// the raw configured one is the backstop for a row written by a path that skipped
 /// canonicalization. A spelling that is not UTF-8 cannot have been stored in a
 /// `sessions.cwd` TEXT column in the first place, so skipping one is not a hole.
-pub(super) fn mail_workspace_cwd_keys(app_data_dir: &Path) -> Option<Vec<String>> {
+pub(crate) fn mail_workspace_cwd_keys(app_data_dir: &Path) -> Option<Vec<String>> {
     let canonical = std::fs::canonicalize(mail_workspace_dir(app_data_dir)).ok()?;
     let raw = mail_workspace_dir(app_data_dir);
     let mut keys = Vec::with_capacity(2);
@@ -123,6 +129,7 @@ pub(super) fn manager_mail_workspace_cwd_keys(app_data_dir: Option<&Path>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::SessionManager;
     use crate::test_support::ScratchDir;
 
     #[test]
@@ -179,6 +186,38 @@ mod tests {
         assert!(
             keys.len() <= 2,
             "two spellings at most, one per spelling: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn the_door_the_recency_read_goes_through_excludes_nobody_when_unwired() {
+        // The SAME rule as the test above, read through the door
+        // `commands/history.rs`'s recency filter is handed:
+        // `SessionManager::mail_workspace_cwd_keys()` answers `None` for a manager
+        // with no data dir wired, so the mail leg contributes an empty filter and the
+        // recency read excludes nobody rather than hiding every row on a guess.
+        // `list_sessions` reaches the same answer through its own
+        // `if let Some(app_data)` guard, and the two must not diverge: the surfaces
+        // agree on WHICH rows are Mail's or the exclusion is only half applied.
+        let manager = SessionManager::new(std::env::temp_dir());
+        assert_eq!(
+            manager.mail_workspace_cwd_keys(),
+            None,
+            "an unwired manager has no mail workspace to exclude"
+        );
+
+        let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
+        manager.attach_chat_workspace(app_data.path().to_path_buf());
+        assert_eq!(
+            manager.mail_workspace_cwd_keys(),
+            None,
+            "a wired manager whose directory is absent answers `None` - 'no Mail \
+             Session ever ran here' - and created nothing on the way to that answer"
+        );
+        assert!(
+            !mail_workspace_dir(app_data.path()).exists(),
+            "the recency read is a boot-path read and must not materialize the \
+             directory it is asking about"
         );
     }
 

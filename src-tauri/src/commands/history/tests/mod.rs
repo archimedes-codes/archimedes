@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use crate::agent::errors::HistoryError;
+use crate::agent::SessionManager;
 use crate::commands::history::{
     history_call, history_page, load_history_core, reorder_session_rows, session_recency_core,
     session_recency_rows, session_recency_rows_filtered, HistoryPage,
@@ -498,13 +499,14 @@ fn history_call_maps_a_dead_closure_to_a_history_error_and_keeps_the_db_kinds() 
 /// the frontend files them as the user's own. `tenant_filter.rs:72-74` and `:168-169`
 /// describe the rule the swallow was borrowed from — "an unwired tenant fails open on
 /// its own filter and excludes nobody" — and that rule is about a tenant that was
-/// never wired, which is `chat_cwd_keys == None` upstream. A tenant whose table
-/// refuses to be read has evidence the read could not fetch; conflating it with no
-/// evidence at all is the defect.
+/// never wired, which is an unwired manager answering `None` for that workspace's
+/// `cwd` keys upstream. A tenant whose table refuses to be read has evidence the read
+/// could not fetch; conflating it with no evidence at all is the defect.
 ///
 /// **WHAT THIS PIN COVERS IS ONE OF THOSE READS, AND THE NAME SAYS WHICH.**
-/// The fixture calls `session_recency_rows_filtered(&db, None)`, so
-/// `chat_cwd_keys` is `None`: the `chat_session_ids` filter is built with no cwd keys,
+/// The fixture calls `session_recency_rows_filtered(&db, None, None)`, so both
+/// `cwd_keys` parameters are `None`: the `chat_session_ids` filter is built with no
+/// cwd keys,
 /// so the ONLY id-set read this call reaches is `hidden_space_session_ids` — the drop
 /// below is on `scratchpad_sessions`, which is that read's second table. **Reverting
 /// `chat_session_ids`' `?` back to `unwrap_or_default()` would leave every assertion
@@ -545,7 +547,7 @@ fn a_wired_space_scoped_tenant_whose_marker_read_fails_is_an_error_and_not_an_em
     // table reddens the first assertion instead of leaving this one unproven: the
     // swallow answers `Ok`, which `expect_err` refuses by panicking rather than by
     // passing.
-    let err = session_recency_rows_filtered(&db, None)
+    let err = session_recency_rows_filtered(&db, None, None)
         .expect_err("a wired tenant whose evidence cannot be read is an error");
     assert!(
         matches!(err, DbError::Sqlite(_)),
@@ -563,7 +565,8 @@ fn a_wired_space_scoped_tenant_whose_marker_read_fails_is_an_error_and_not_an_em
 /// this fixture, so the exclusion must be EMPTY rather than an error, and every
 /// non-subagent row must still come back. A version that treated a missing workspace
 /// as "exclude everything" would return an empty recency map and the frontend would
-/// order every Space by nothing.
+/// order every Space by nothing. `mail_cwd_keys: None` is the same arm for the second
+/// leg — a manager with no data dir wired has no mail workspace to exclude either.
 #[tokio::test]
 async fn session_recency_core_answers_the_rows_session_recency_rows_does() {
     let dir = crate::test_support::ScratchDir::in_env_temp("history-recency-core-test-", "db");
@@ -584,7 +587,7 @@ async fn session_recency_core_answers_the_rows_session_recency_rows_does() {
     }
 
     let inline = session_recency_rows(&db).expect("inline recency read");
-    let offloaded = session_recency_core(db.clone(), None)
+    let offloaded = session_recency_core(db.clone(), None, None)
         .await
         .expect("the offloaded read answers");
     let ids: Vec<String> = offloaded.iter().map(|r| r.session_id.clone()).collect();
@@ -610,20 +613,21 @@ mod triggers;
 /// [`crate::storage::fold_cwd_exclusions`] /
 /// [`crate::storage::apply_tenant_exclusions`]. A refactor that silently widened or
 /// narrowed either surface would keep every single-tenant test green, because each
-/// of those tests hands the filter ONE tenant's evidence. This one seeds all three
-/// tenants at once, in the shapes each can arrive in — marked, and unmarked but
-/// sitting in its tenant's private workspace — and asserts the surviving set is
-/// EXACTLY the coding row.
+/// of those tests hands the filter ONE tenant's evidence. This one seeds all FOUR
+/// rows' worth of tenants at once, in the shapes each can arrive in — marked, and
+/// unmarked but sitting in its tenant's private workspace — and asserts the surviving
+/// set is EXACTLY the coding row.
 ///
 /// The unmarked-chat row is the load-bearing one: it is invisible to every id set,
 /// so it can only be dropped by the `cwd` fold. A fold that stopped working would
 /// leave it in the list and redden this assertion — and an unhidden Chat Session is
 /// a Chat Session the coding path can resume with `bash`.
 ///
-/// The Mail tenant's two rows left with the email surface (`MailService` is gone),
-/// which takes the ONLY `cwd`-fold tenant with a SECOND database's marker table. The
-/// chat rows still exercise the fold itself, so what the pin loses is the
-/// two-database asymmetry and not the mechanism.
+/// The Mail tenant's rows are here too, and they are the OTHER unmarked row: the
+/// email surface took its marker table (`MailService` is gone), so what is left of
+/// the two-database asymmetry is that Mail's leg has no id set to fail open on.
+/// `a_mail_workspace_row_is_hidden_from_the_recency_read_too` below is the pin that
+/// names that leg; this one keeps the four-tenant shape honest while it does.
 #[tokio::test]
 async fn the_generic_filter_reproduces_the_two_hand_copied_filters() {
     use crate::agent::SessionManager;
@@ -637,7 +641,8 @@ async fn the_generic_filter_reproduces_the_two_hand_copied_filters() {
     // the derivation. The directory is created first because the accessor is
     // non-creating (a read path must not materialize a workspace), and the Chat
     // START path is what normally creates it.
-    let sm = SessionManager::new(dir.to_path_buf());
+    let mut sm = SessionManager::new(dir.to_path_buf());
+    sm.attach_db(db.clone());
     sm.attach_chat_workspace(dir.to_path_buf());
     assert_eq!(
         sm.chat_workspace_cwd_keys(),
@@ -650,6 +655,18 @@ async fn the_generic_filter_reproduces_the_two_hand_copied_filters() {
          chat `cwd_keys` must not be empty here, or the chat rows are unhidden",
     );
     let chat_workspace = std::fs::canonicalize(dir.join("chat-workspace")).expect("chat ws");
+
+    // The Mail workspace's spellings come from the SAME manager, joined onto the
+    // SAME app data dir the way `lib.rs` wires it — the deleted Mail start path put
+    // `mail-workspace/` there while Mail Mode existed. Created by hand because
+    // nothing creates it any more and the accessors are non-creating on purpose.
+    let mail_workspace = dir.join("mail-workspace");
+    std::fs::create_dir_all(&mail_workspace).expect("mail workspace created");
+    let mail_cwd_keys = sm.mail_workspace_cwd_keys().expect(
+        "once the directory exists the manager reports both spellings — the filter's \
+         mail `cwd_keys` must not be empty here, or the mail rows are unhidden",
+    );
+    let canonical_mail_workspace = std::fs::canonicalize(&mail_workspace).expect("mail ws");
 
     let record = |id: &str, cwd: std::path::PathBuf| {
         db.record_session(&SessionInfo {
@@ -669,6 +686,7 @@ async fn the_generic_filter_reproduces_the_two_hand_copied_filters() {
     record("coding_row", space.clone());
     record("task_assistant_row", space.clone());
     record("unmarked_chat_row", chat_workspace.clone());
+    record("unmarked_mail_row", canonical_mail_workspace);
 
     // The markers, each in the store the tenant owns. The UNMARKED row gets no
     // marker at all — that absence is the scenario, not an oversight.
@@ -679,15 +697,217 @@ async fn the_generic_filter_reproduces_the_two_hand_copied_filters() {
     record("chat_row", chat_workspace.clone());
     db.record_chat_session("chat_row").expect("chat marker");
 
-    let ids: Vec<String> = session_recency_rows_filtered(&db, Some(chat_cwd_keys.as_slice()))
-        .expect("the filtered recency read")
-        .into_iter()
-        .map(|r| r.session_id)
-        .collect();
+    let ids: Vec<String> = session_recency_rows_filtered(
+        &db,
+        Some(chat_cwd_keys.as_slice()),
+        Some(mail_cwd_keys.as_slice()),
+    )
+    .expect("the filtered recency read")
+    .into_iter()
+    .map(|r| r.session_id)
+    .collect();
 
     assert_eq!(
         ids,
         vec!["coding_row".to_string()],
         "the generic filter must leave EXACTLY the coding row: {ids:?}"
+    );
+}
+
+/// THE MAIL LEG OF THE RECENCY READ (ADR 0132) — the surface `df477af0` left behind.
+///
+/// `SessionManager::list_sessions` stopped returning the rows a machine that ever used
+/// Mail Mode still holds in `archimedes.db`, and this read is the OTHER half of the
+/// same exclusion: the frontend keys the sidebar's membership off one and its
+/// ORDERING off this, and Settings → Detached sessions files whatever reaches it, so
+/// a mail-workspace row that survived HERE is a row a user can "Reopen Space" into
+/// (`mail-workspace/` as a tab) and "Clear all" out of the transcripts — the exact
+/// property ADR 0132's exclusion exists to keep, for rows the app can no longer
+/// create.
+///
+/// THE PREMISE IS THE ROWS. Two rows carry the mail workspace's `cwd` — the canonical
+/// spelling the deleted start path stored and the raw configured one as its backstop —
+/// plus one ordinary coding Session, and NONE of the three carries a marker: the
+/// `mail_sessions` table left with the email surface, so the `cwd` is the tenant's
+/// only evidence. All three are asserted in the table first, so an absence below is
+/// the filter's doing and not the fixture's.
+///
+/// WHAT MAKES IT DISCRIMINATING, and the reason it is worth more than the list-side
+/// twin of the same test: the FOURTH conjunct. `list_sessions` derives the mail leg
+/// itself, so the list-side test cannot go green with the leg unwired; this read takes
+/// the keys as a PARAMETER, so a caller that passes `None` here silently widens the
+/// recency surface against `list_sessions` and every other test stays green. Stubbing
+/// the leg out reddens the exclusion assertion and the parity assertion together —
+/// which is the wiring failure this file exists to catch, and it was verified by
+/// stubbing it in TWO places rather than argued: in this read's `TenantFilter` (the
+/// rows come back and both assertions fire) and in the manager door that supplies the
+/// keys (the `expect` on them fires before any read). `None` in, nobody out, is the
+/// last assertion in the test, so the same fixture pins the fail-open arm.
+///
+/// THE PARITY HALF IS THE OTHER HALF OF THAT: the surviving ids are asserted EQUAL to
+/// what `list_sessions` answers off the same manager and the same database, and the
+/// list-side pin (`a_mail_workspace_row_is_hidden_from_the_list_read_by_the_mail_leg`,
+/// `agent/session/tests/chat_isolation.rs`) is the mirror image. The two surfaces are
+/// allowed to compute the exclusion differently (this one folds `cwd` evidence into
+/// ids through `session_cwds()`, `is_subagent = 0` — see
+/// `storage/db/tenant_filter.rs`'s header for the asymmetry), but they may not
+/// DISAGREE about which rows are Mail's.
+#[tokio::test]
+async fn a_mail_workspace_row_is_hidden_from_the_recency_read_too() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("history-recency-mail-", "appdata");
+    let db = Arc::new(Db::open(&dir.join("archimedes.db")).expect("db should open"));
+
+    // THE STATE ON DISK, and it is not this test's to invent beyond creating the
+    // directory: the deleted Mail start path created `mail-workspace/` under the app
+    // data dir and canonicalized it before `record_session`, so a row that ever
+    // existed implies the directory does. `mail_workspace_cwd_keys` is non-creating on
+    // purpose, so the create has to happen here.
+    let mail_workspace = dir.join("mail-workspace");
+    std::fs::create_dir_all(&mail_workspace).expect("mail workspace created");
+    let canonical_mail_workspace = std::fs::canonicalize(&mail_workspace).expect("canonical");
+
+    let coding_space =
+        crate::test_support::ScratchDir::in_env_temp("history-recency-mail-", "space");
+    // THE MARKERLESS ROW, and the absence is the scenario: `mail_sessions` is gone, so
+    // nothing could write a marker for these two even if the test wanted to.
+    let record = |id: &str, cwd: std::path::PathBuf| {
+        db.record_session(&SessionInfo {
+            session_id: id.to_string(),
+            cwd,
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            is_subagent: false,
+            cost_usd: None,
+        })
+        .expect("record session");
+    };
+    record("legacy_mail_session", canonical_mail_workspace);
+    record("legacy_mail_session_raw_cwd", mail_workspace.clone());
+    record(
+        "ordinary_coding_session",
+        std::fs::canonicalize(coding_space.path()).expect("coding space canonical"),
+    );
+
+    // THE PREMISE, on its own and before the read under test: all three rows are in
+    // the TABLE and in the UNFILTERED recency read. Without this, an empty result
+    // would satisfy every absence assertion below.
+    let stored: Vec<String> = db
+        .list_sessions(true)
+        .expect("the table read")
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(
+        stored,
+        vec![
+            "legacy_mail_session",
+            "legacy_mail_session_raw_cwd",
+            "ordinary_coding_session"
+        ],
+        "the table holds all three rows - their absence from the reads below is the \
+         filter's doing and not the fixture's"
+    );
+    let unfiltered: Vec<String> = session_recency_rows(&db)
+        .expect("the unfiltered recency read")
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    assert_eq!(
+        unfiltered, stored,
+        "and the unfiltered recency read answers the same three - so a row missing \
+         from the filtered read below was excluded, not never written"
+    );
+
+    // THE MANAGER, wired the way `lib.rs` wires it: the SAME app data dir for both
+    // workspaces. This read takes its `cwd` keys as parameters, so the fixture asks
+    // the manager rather than re-deriving a path and testing a copy of the derivation.
+    let mut sm = SessionManager::new(dir.to_path_buf());
+    sm.attach_db(db.clone());
+    sm.attach_chat_workspace(dir.to_path_buf());
+    let [chat_cwd_keys, mail_cwd_keys] = sm.tenant_workspace_cwd_keys();
+    assert_eq!(
+        chat_cwd_keys, None,
+        "the premise of this test is the MAIL leg - no chat workspace exists here, so \
+         the chat leg contributes nothing and cannot be what hides these rows"
+    );
+    let mail_cwd_keys = mail_cwd_keys.expect(
+        "the manager reports the mail workspace's spellings once the directory exists - \
+         with `None` here the leg excludes nobody and the test proves nothing",
+    );
+
+    let ids: Vec<String> = session_recency_rows_filtered(
+        &db,
+        chat_cwd_keys.as_deref(),
+        Some(mail_cwd_keys.as_slice()),
+    )
+    .expect("the filtered recency read")
+    .into_iter()
+    .map(|r| r.session_id)
+    .collect();
+
+    // BOTH SPELLINGS, one row each. On this machine the two are the same path, so the
+    // absence below passes for either key alone; what it cannot pass for is a leg that
+    // matched ONE spelling on a machine where they differ (a redirected data dir, a
+    // symlinked home), and there the canonical-only variant hides the well-behaved row
+    // and lets the raw one through with nothing reddening.
+    assert!(
+        !ids.iter()
+            .any(|id| id == "legacy_mail_session" || id == "legacy_mail_session_raw_cwd"),
+        "a mail-workspace row with no marker must not reach the recency read either - \
+         the frontend orders the sidebar off this read and Settings -> Detached sessions \
+         files whatever reaches it, where Reopen Space opens `mail-workspace` as a tab \
+         and Clear all wipes its transcripts (ADR 0132): {ids:?}"
+    );
+    assert_eq!(
+        ids,
+        vec!["ordinary_coding_session".to_string()],
+        "the exclusion is the mail rows and nothing else - an ordinary coding Session in \
+         the same database is still the user's own, so this is not a read that returned \
+         nothing: {ids:?}"
+    );
+    assert!(
+        ids.len() < stored.len(),
+        "the read is SMALLER than the table it came from"
+    );
+
+    // THE PARITY WITH `list_sessions`, off the same manager and the same database: the
+    // two surfaces must answer the same ids, because a disagreement means one of them
+    // stopped reading a leg the other still reads.
+    let listed: Vec<String> = sm
+        .list_sessions(true)
+        .await
+        .expect("the list read succeeds")
+        .into_iter()
+        .map(|info| info.session_id)
+        .collect();
+    assert_eq!(
+        listed, ids,
+        "`list_sessions` and the recency read must exclude the same rows: {listed:?} vs \
+         {ids:?}"
+    );
+
+    // AND THE FAIL-OPEN CONTRAST THAT PROVES THE LEG IS NOT WHAT HIDES THEM: with the
+    // same three rows and NO keys handed in - an unwired manager's answer, or a caller
+    // that stopped passing the leg - the mail leg contributes nothing and the mail rows
+    // come back. A leg that hid them regardless of its input would be hiding on a
+    // guess, which empties the sidebar of every ordinary Session on a machine that
+    // never used Mail Mode.
+    let unwired: Vec<String> = session_recency_rows_filtered(&db, None, None)
+        .expect("the unwired read succeeds")
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    assert_eq!(
+        unwired,
+        vec![
+            "legacy_mail_session",
+            "legacy_mail_session_raw_cwd",
+            "ordinary_coding_session"
+        ],
+        "no keys in, nobody out - `None` is 'no Mail Session ever ran here', never \
+         'hide everything': {unwired:?}"
     );
 }

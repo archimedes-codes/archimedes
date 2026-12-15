@@ -252,12 +252,15 @@ mod tests {
             .into_iter()
             .map(|s| s.session_id)
             .collect();
-        let recency_ids: HashSet<String> =
-            session_recency_rows_filtered(&env.db, env.sm.chat_workspace_cwd_keys().as_deref())
-                .unwrap()
-                .into_iter()
-                .map(|r| r.session_id)
-                .collect();
+        let recency_ids: HashSet<String> = session_recency_rows_filtered(
+            &env.db,
+            env.sm.chat_workspace_cwd_keys().as_deref(),
+            env.sm.mail_workspace_cwd_keys().as_deref(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
 
         assert_eq!(listed_ids, recency_ids);
         assert!(listed_ids.contains(&coding.session_id));
@@ -349,12 +352,15 @@ mod tests {
 
         // The same answer from the recency read — the two surfaces must agree, since
         // the frontend keys the list off one and the ordering off the other.
-        let recency: Vec<String> =
-            session_recency_rows_filtered(&env.db, env.sm.chat_workspace_cwd_keys().as_deref())
-                .unwrap()
-                .into_iter()
-                .map(|r| r.session_id)
-                .collect();
+        let recency: Vec<String> = session_recency_rows_filtered(
+            &env.db,
+            env.sm.chat_workspace_cwd_keys().as_deref(),
+            env.sm.mail_workspace_cwd_keys().as_deref(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
         assert!(
             !recency.contains(&"orphaned_chat_row".to_string()),
             "the recency read must drop the unmarked chat-workspace row too: {recency:?}"
@@ -391,12 +397,15 @@ mod tests {
             None,
             "no app data dir wired means no chat workspace to exclude"
         );
-        let ids: Vec<String> =
-            session_recency_rows_filtered(&db, sm.chat_workspace_cwd_keys().as_deref())
-                .expect("the read succeeds")
-                .into_iter()
-                .map(|r| r.session_id)
-                .collect();
+        let ids: Vec<String> = session_recency_rows_filtered(
+            &db,
+            sm.chat_workspace_cwd_keys().as_deref(),
+            sm.mail_workspace_cwd_keys().as_deref(),
+        )
+        .expect("the read succeeds")
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
         assert_eq!(
             ids,
             vec!["ordinary_coding_row".to_string()],

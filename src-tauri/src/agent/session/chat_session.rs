@@ -279,6 +279,56 @@ impl SessionManager {
         super::chat_workspace::chat_workspace_cwd_keys(&app_data)
     }
 
+    /// The mail workspace's two `cwd` spellings — the mail leg's
+    /// [`crate::storage::TenantFilter::cwd_keys`], and the twin of
+    /// [`Self::chat_workspace_cwd_keys`] for the second filter site.
+    ///
+    /// The same door for the same reason, and it serves the same two readers:
+    /// `SessionManager::list_sessions` (inside this tree, which names
+    /// `super::mail_workspace::mail_workspace_cwd_keys` directly) and
+    /// `commands/history.rs::session_recency_rows_filtered` (outside it). One field,
+    /// one resolution: the app resolves the data directory exactly once in
+    /// `lib.rs`'s `setup()` and hands that value here, where the deleted Mail start
+    /// path joined `mail-workspace/` onto it while Mail Mode existed — which is why
+    /// one reader can reach both tenants' rows and no second plumbing is invented.
+    ///
+    /// `None` means what it means in
+    /// [`super::mail_workspace::mail_workspace_cwd_keys`]: no Mail Session ever ran
+    /// here (or no data dir was handed to the manager at all), so the leg excludes
+    /// NOBODY — never "exclude everything". That is the fail-open arm the recency
+    /// test in `commands/history/tests/mod.rs` pins.
+    ///
+    /// There is NO marker read here, deliberately: the tenant's `mail_sessions`
+    /// table left with the email surface, so the `cwd` is the whole evidence this
+    /// tenant has left, and the module header carries the reason.
+    pub(crate) fn mail_workspace_cwd_keys(&self) -> Option<Vec<String>> {
+        let app_data = self.chat_app_data_dir()?;
+        super::mail_workspace::mail_workspace_cwd_keys(&app_data)
+    }
+
+    /// Both tenants' private-workspace `cwd` spellings, ONE per entry — the whole
+    /// of what `commands/history.rs`'s recency filter hands its
+    /// [`crate::storage::TenantFilter`]s, so the command asks the manager once
+    /// rather than once per tenant.
+    ///
+    /// Chat first, then mail: the order `SessionManager::list_sessions`' filter
+    /// block pushes them in. Each entry is `None` unless that tenant's directory
+    /// resolves, which is "no Session of this tenant ever ran here" and NOT "hide
+    /// every row".
+    ///
+    /// The OUTSIDE door only. `list_sessions` does not read this — it is inside the
+    /// tree and calls the two helpers directly under its own `if let Some(app_data)`
+    /// — so the parity between the two surfaces is a property a test has to pin
+    /// rather than one the code shape gives away:
+    /// `a_mail_workspace_row_is_hidden_from_the_recency_read_too`
+    /// (`commands/history/tests/mod.rs`) asserts the two reads answer the same ids.
+    pub(crate) fn tenant_workspace_cwd_keys(&self) -> [Option<Vec<String>>; 2] {
+        [
+            self.chat_workspace_cwd_keys(),
+            self.mail_workspace_cwd_keys(),
+        ]
+    }
+
     /// Starts a fresh Chat Session in `<app_data_dir>/chat-workspace/`.
     ///
     /// The four narrowing overrides are the tenant, and each one closes a
