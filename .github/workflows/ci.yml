@@ -649,8 +649,9 @@ jobs:
         run: bash scripts/check-lib-size.test.sh
 
       # The guard itself, on the real checkout. It exists because `lib.rs` has ONE
-      # LINE OF HEADROOM under the number that binds it — the baseline rule at
-      # `check-file-size.sh:886-890`, not the 800 hard gate, which fires only for a
+      # LINE OF HEADROOM under the number that binds it — the baseline rule, the
+      # `measured_count > baseline_count` comparison inside `verdict_class` in
+      # `check-file-size.sh`, not the 800 hard gate, which fires only for a
       # file with no ledger entry — and NOTHING LOCAL POLICES IT: `make check` runs
       # `cargo fmt`, `cargo clippy`, `cargo test`, `pnpm build` and `pnpm test`, and
       # zero `scripts/*`. The ratchet's own harness does pin the real tree, but it is
@@ -750,8 +751,9 @@ jobs:
       # two ledgers and not one (ADR 0112). In both classes any baselined file that
       # grew by even one code line is refused. (This comment said 1,000 for the
       # production gate and named only the production ledger; both were stale before
-      # the walk was widened — `check-file-size.sh:252` has read HARD_GATE=800 since
-      # AGENTS.md moved 600-800 into the band).
+      # the walk was widened — the HARD_GATE=800 constant in the `THE NUMBERS` block of
+      # `check-file-size.sh`, read by `class_gate`'s production arm, has read 800
+      # since AGENTS.md moved 600-800 into the band).
       #
       # The silent failure it exists to catch is the one this plan's census actually hit — a
       # size claim argued from `wc -l` (117 files over 200) against a code-line
