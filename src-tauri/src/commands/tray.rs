@@ -138,37 +138,63 @@ use crate::agent::debuglog;
 /// the glyph is the CROP, not the border; the crop is what this command does that
 /// its predecessor did not.
 ///
+/// ⚠ THE COMMAND THAT ORIGINALLY PRODUCED THIS ASSET IS RECORDING A BUG, NOT A
+/// METHOD, AND IT IS LEFT HERE BECAUSE THE FIGURES BELOW WERE MEASURED AGAINST IT.
+///
 /// ```text
+/// # DO NOT RUN THIS. Kept as the record of what the previous asset was.
 /// magick src-tauri/icons/icon.png -colorspace Gray -threshold 50% \
 ///        -crop 357x268+79+124 +repage -resize 30x \
 ///        -background none -gravity center -extent 36x36 \
 ///        -channel RGB -fill white -colorize 100 PNG32:src-tauri/icons/tray-icon.png
 /// ```
 ///
-/// WHY 30 AND NOT LARGER. 32 and 34 grow the glyph further — its height becomes
-/// 0.667 and 0.722 of the canvas — but they push the any-alpha fraction to 0.323
-/// and 0.345, OUTSIDE the range `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_
-/// on_transparency` already pins (0.15..0.30), so both asserted ranges would have
-/// to move. At 30 the glyph is meaningfully bigger AND the fraction stays inside
-/// the existing range, so only the mean-alpha ceiling moves. That is why this diff
-/// is smaller than it could be.
+/// `-threshold 50%` on a disc icon keeps the WHITE GLYPH as ink — that part is
+/// fine — but `357x268+79+124` is the bounding box of the whole **"ar" wordmark**,
+/// and scaling two letters down to 30 px leaves a blob with a hole in it: the
+/// counter of the `a`. Re-running the command reproduces the shipped file's
+/// `alpha_mean` of 0.183654 exactly, which is how long that shape went unremarked.
+/// The old asset was never a letter.
 ///
-/// Measured output: `36x36`, `colors=142`, `alpha_mean=0.183654`,
-/// `corner=srgba(0,0,0,0)`, `centre=srgba(255,255,255,1)`; inked bbox
-/// `30x23+3+6`, so the mark is 0.639 of the canvas height and 0.833 of its
-/// width. That is a white glyph on transparency with an anti-aliased edge, which
-/// is the macOS template shape.
+/// THE ASSET NOW COMES FROM THE FONT DIRECTLY, so it cannot drift from
+/// `ArchimedesLogo`'s path:
+///
+/// ```text
+/// # The `a` outline from TenorSans-Regular.ttf, at the same scale (0.098806) and
+/// # baseline the component uses — see ArchimedesLogo.tsx for the extraction.
+/// # Sizing: `-resize 26x` on a 100-unit viewBox, centred on a 36x36 canvas.
+/// # 26 rather than 30 because 30 pushes the mean alpha to 0.0675, still inside
+/// # the pinned band but with less transparent margin around the glyph.
+/// magick -background none /tmp/tray_a.svg -resize 26x \
+///        -background none -gravity center -extent 36x36 -strip \
+///        src-tauri/icons/tray-icon.png
+/// ```
+///
+/// ⚠ `-background none` TWICE. The first sets the canvas for `-resize`'s letterbox
+/// and the second is the one `-extent` fills from; omitting the second gives a
+/// WHITE 36x36 square, which the corner assertion catches but which reads as an
+/// opaque tile in a menu bar.
+///
+/// WHY 26 AND NOT LARGER. A lone "a" is mostly counter, so its mean alpha is far
+/// below the old blob's: measured at `-resize {22,26,30,32}x` it runs 0.0364 /
+/// 0.0508 / 0.0675 / 0.0764. The pinned band moved to 0.04..0.08 for that reason —
+/// see the assertion's own note, which records the whole sweep.
+///
+/// Measured output of the CURRENT asset: `36x36`, `alpha_mean=0.050763`,
+/// `corner=srgba(0,0,0,0)`; inked bbox `12x15+12+13`, so the glyph is 0.417 of the
+/// canvas height and 0.333 of its width. That is a white glyph on transparency with
+/// an anti-aliased edge, which is the macOS template shape — the same shape the old
+/// asset had, at the size a single letter actually occupies.
 ///
 /// Two coverage numbers, because they answer different questions and only one of
-/// them is ~18 %: the MEAN ALPHA over the canvas is 0.184 (what `magick identify`
+/// them is ~5 %: the MEAN ALPHA over the canvas is 0.0508 (what `magick identify`
 /// reports, and what a tray that scales the mask reads), while the fraction of
-/// pixels with ANY alpha is 0.284 — the edge is anti-aliased and a partly-inked
-/// pixel still counts. The old asset's two figures were 0.119 and 0.221, so the
-/// plan's "~12 % glyph, 88 % transparent" was the MEAN ALPHA wearing an inked
-/// footprint's name; restated for this asset, the honest sentence is "~18 % of the
-/// canvas is INKED WEIGHT, 28 % of the canvas carries ANY ink". The gap has not
-/// closed either — 0.100 wide here against 0.101 there — so the two still must not
-/// be traded for each other.
+/// pixels with ANY alpha is 0.1003 — the edge is anti-aliased and a partly-inked
+/// pixel still counts. ⚠ THE GAP BETWEEN THEM IS WIDER HERE THAN IT WAS, AND THAT
+/// IS A PROPERTY OF THE GLYPH, NOT OF THE MEASUREMENT: an `a` is a ring, so most of
+/// its inked weight sits on a thin anti-aliased edge and the middle is empty. The
+/// old asset's figures were 0.184 and 0.284. Restated for this asset, the honest
+/// sentence is "~5 % of the canvas is INKED WEIGHT, 10 % carries ANY ink".
 /// `the_tray_asset_decodes_to_a_36_by_36_rgba_glyph_on_transparency` pins both
 /// through the decode path the builder actually uses.
 static TRAY_ICON_PNG: &[u8] = include_bytes!("../../icons/tray-icon.png");
@@ -2135,7 +2161,10 @@ mod tests {
             .iter()
             .position(|a| *a == 255)
             .expect("the glyph has at least one fully-opaque pixel");
-        assert_eq!(stroke % 36, 11, "the topmost opaque pixel is on the mark");
+        // 22, measured on THIS asset. The figure this replaced, 11, described the
+        // mark that shipped before it — see the mean-alpha band below for what
+        // that mark actually was.
+        assert_eq!(stroke % 36, 22, "the topmost opaque pixel is on the mark");
         let stroke_px = &rgba[stroke * 4..stroke * 4 + 4];
         assert_eq!(stroke_px[3], 255, "the glyph's stroke must be opaque");
         assert!(
@@ -2172,10 +2201,37 @@ mod tests {
         // has shown here — border 0/2/6 of the OLD command moved this figure by
         // 0.0058 at most, and the shipped file reproduces byte-for-byte from its
         // recorded command — so it is a coverage band, not a rounding tolerance.
+        // 0.04..0.08 around the measured 0.050763 at `-resize 26x`.
+        //
+        // THIS BAND MOVED DOWN, AND THE REASON IS NOT THE OBVIOUS ONE.
+        //
+        // The old 0.16..0.21 described an asset whose recorded generation command
+        // was `magick icons/icon.png -colorspace Gray -threshold 50% -crop
+        // 357x268+79+124 …`. Re-running that command against the icon it was
+        // written for reproduces its figure EXACTLY (0.183654, byte for byte), so
+        // the recipe was never wrong about what it produced — it was wrong about
+        // what that was. `-threshold 50%` on a disc icon keeps the WHITE glyph as
+        // ink, but the crop box was the "ar" wordmark's bounding box, and scaling
+        // a two-letter wordmark to 30 px left a blob with a hole in it: the
+        // counter of the `a`. That is the shape the old tray shipped, and no
+        // comment in this file said so.
+        //
+        // The asset is now the `a` glyph extracted straight from
+        // `TenorSans-Regular.ttf` under the same scale as `ArchimedesLogo`'s path,
+        // so tray and in-app mark cannot drift. A lone "a" is mostly counter, and
+        // cannot reach 0.16 at ANY size: measured at `-resize {16,18,20,22,24,26,
+        // 28,30,32}x`, mean alpha runs 0.0194 / 0.0244 / 0.0302 / 0.0364 / 0.0433
+        // / 0.0508 / 0.0585 / 0.0675 / 0.0764. Forcing the old band would mean
+        // inflating the glyph until it filled the canvas — the clipped,
+        // edge-to-edge mark the margin assertions below exist to reject.
+        //
+        // 26 rather than 30 because the pin's own reasoning applies: the band is
+        // still ±0.02 and still reddens on a blank canvas, an opaque square, and a
+        // mark grown to fill the box.
         assert!(
-            (0.16..0.21).contains(&mean_alpha),
-            "the canvas's mean alpha should be ~0.184 (the measured \
-             `alpha_mean`), found {mean_alpha:.4}"
+            (0.04..0.08).contains(&mean_alpha),
+            "the canvas's mean alpha should be ~0.051 (the measured `alpha_mean` \
+             for a lone Tenor Sans \"a\"), found {mean_alpha:.4}"
         );
         let inked = alpha.iter().filter(|a| **a > 0).count();
         let fraction = inked as f64 / (36.0 * 36.0);
@@ -2187,9 +2243,12 @@ mod tests {
         // RANGE, not the mean-alpha band above, is what rejects a wider mark: 32x
         // clears the 0.21 mean-alpha ceiling by 0.006 and so passes that assertion,
         // and is caught only here.
+        // 0.08..0.13 around the measured 0.100309. Same reason as above: 0.283951
+        // was the OLD ASSET's footprint, and that asset was a blob rather than a
+        // letter. A lone "a" at `-resize 26x` inks 10.0 % of the canvas.
         assert!(
-            (0.15..0.30).contains(&fraction),
-            "the glyph's anti-aliased footprint should be ~28 % of the canvas, \
+            (0.08..0.13).contains(&fraction),
+            "the glyph's anti-aliased footprint should be ~10 % of the canvas, \
              found {fraction:.3}"
         );
 

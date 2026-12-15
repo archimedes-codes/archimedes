@@ -1,6 +1,19 @@
 import { cn } from "./lib/utils";
 
-/** Vector "ar" wordmark extracted from Tenor Sans Regular (SIL OFL 1.1).
+/** Vector "a" wordmark extracted from Tenor Sans Regular (SIL OFL 1.1).
+ *
+ *  THE PATH IS EXTRACTED, NOT DRAWN. It is the actual `a` outline from
+ *  `TenorSans-Regular.ttf` — the same face the previous "ar" mark was taken
+ *  from — under the SAME scale (0.098806) and baseline (svg y=86) that mark
+ *  used, so the two sit at one font size rather than merely one box.
+ *
+ *  ⚠ WHICH MEANS IT IS SHORTER THAN THE "ar" IT REPLACED, AND THAT IS THE
+ *  POINT. The "ar" filled y 15.65..86 because its `r` has an ascender; an `a`
+ *  is an x-height letter and lands at y 35.51..87.19 at this size. Scaling it
+ *  UP to fill the old box would make it a different font size from every other
+ *  use of this face — the mark would no longer match the wordmark it stands for.
+ *  The glyph is centred on x=50 and left at its true proportions.
+ *
  *  Uses `currentColor` with a transparent background so it renders crisply at
  *  any DPI in both light and dark themes without a baked-in square backdrop. */
 export function ArchimedesLogo({ className }: { className?: string }) {
@@ -13,8 +26,7 @@ export function ArchimedesLogo({ className }: { className?: string }) {
       aria-label="Archimedes"
       className={cn("select-none pointer-events-none", className)}
     >
-      <path d="M32.71 15.65Q42.76 15.65 48.26 18.47Q53.77 21.3 56.32 25.84Q58.86 30.38 59.28 36.3Q59.69 42.22 59.69 48.42L59.69 86L48.54 86L48.54 79.25Q44.55 83.11 38.35 85.38Q32.16 87.65 25.96 87.65Q20.04 87.65 15.5 85.59Q10.95 83.52 7.93 80.22Q4.9 76.91 3.38 72.78Q1.87 68.65 1.87 64.39Q1.87 59.98 3.52 55.58Q5.17 51.17 8.48 47.66Q11.78 44.15 16.6 41.95Q21.42 39.74 27.61 39.74Q33.81 39.74 39.38 42.15Q44.96 44.56 48.54 48.97L48.54 43.05Q48.54 31.76 45.16 26.25Q41.79 20.75 32.84 20.75Q28.99 20.75 26.1 21.71Q23.21 22.67 20.94 24.39Q18.66 26.11 16.74 28.66Q14.81 31.21 12.88 34.37L5.72 27.22Q7.65 25.15 9.78 23.09Q11.92 21.02 15.02 19.37Q18.11 17.72 22.38 16.68Q26.65 15.65 32.71 15.65ZM48.54 58.74Q47.85 57.09 46.54 54.89Q45.23 52.68 43.17 50.62Q41.1 48.55 38.21 47.11Q35.32 45.66 31.33 45.66Q27.34 45.66 24.03 47.25Q20.73 48.83 18.46 51.38Q16.19 53.92 14.95 57.37Q13.71 60.81 13.71 64.52Q13.71 68.93 15.29 72.16Q16.87 75.4 19.35 77.67Q21.83 79.94 24.86 81.04Q27.89 82.15 30.64 82.15Q33.26 82.15 35.94 81.18Q38.63 80.22 41.03 78.5Q43.44 76.78 45.37 74.44Q47.3 72.1 48.54 69.34L48.54 58.74Z" />
-      <path d="M69.19 36.44L69.19 86L77.61 86L77.61 56.07Q77.61 52 78.56 49.18Q79.5 46.35 80.98 44.57Q82.47 42.78 84.25 41.99Q86.04 41.2 87.72 41.2Q90 41.2 91.94 42.68Q93.87 44.17 94.76 45.46L98.13 39.31Q97.24 38.12 96 37.33Q94.76 36.54 93.52 36.09Q92.28 35.65 91.24 35.5Q90.2 35.35 89.71 35.35Q85.54 35.35 82.77 37.63Q79.99 39.91 78.21 44.37L77.61 44.37L77.61 36.44L69.19 36.44Z" />
-    </svg>
+      <path d="M51.38 35.51Q58.6 35.51 62.55 37.54Q66.5 39.56 68.33 42.82Q70.16 46.08 70.45 50.33Q70.75 54.58 70.75 59.03V86H62.75V81.16Q59.88 83.93 55.43 85.56Q50.99 87.19 46.54 87.19Q42.29 87.19 39.03 85.7Q35.77 84.22 33.6 81.85Q31.42 79.48 30.34 76.51Q29.25 73.55 29.25 70.49Q29.25 67.33 30.44 64.16Q31.62 61 33.99 58.48Q36.36 55.96 39.82 54.38Q43.28 52.8 47.73 52.8Q52.17 52.8 56.18 54.53Q60.18 56.26 62.75 59.42V55.17Q62.75 47.07 60.33 43.12Q57.9 39.17 51.48 39.17Q48.72 39.17 46.64 39.86Q44.57 40.55 42.94 41.78Q41.31 43.02 39.92 44.85Q38.54 46.68 37.16 48.95L32.02 43.81Q33.4 42.33 34.93 40.85Q36.46 39.36 38.69 38.18Q40.91 36.99 43.97 36.25Q47.04 35.51 51.38 35.51ZM62.75 66.44Q62.25 65.25 61.31 63.67Q60.37 62.09 58.89 60.61Q57.41 59.12 55.34 58.09Q53.26 57.05 50.4 57.05Q47.53 57.05 45.16 58.19Q42.79 59.32 41.16 61.15Q39.53 62.98 38.64 65.45Q37.75 67.92 37.75 70.59Q37.75 73.75 38.88 76.07Q40.02 78.39 41.8 80.02Q43.58 81.65 45.75 82.44Q47.93 83.23 49.9 83.23Q51.78 83.23 53.71 82.54Q55.63 81.85 57.36 80.62Q59.09 79.38 60.47 77.7Q61.86 76.02 62.75 74.04Z" />
+</svg>
   );
 }
