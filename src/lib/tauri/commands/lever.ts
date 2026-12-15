@@ -21,14 +21,16 @@
  *   (the only record of which Session a signal was about) and checks it names a
  *   Session this app holds before anything is sent.
  *
- * ⚠ THE SEND IS NOT WIRED YET. `lever/client.rs` is built by a sibling task in
- * the same wave, so `commands/lever.rs` reaches the transport through a seam
- * (`Notifier` / `set_notifier`) and the registration is the wiring task's. Until
- * it lands, a notify REJECTS with `{kind: "lever_not_wired", message: …}` — an
- * unpaired device is refused out loud rather than answered "queued" for a send
- * that never happened. `src/lib/leverNotifier.ts` swallows a rejection the same
- * way an attention alert that cannot be booked is swallowed: a signal nobody
- * asked for must never break the chat.
+ * The send IS wired: `lever/notify.rs` installs an `impl Notifier` over
+ * `LeverClient::post_notification` from `lib.rs`'s `.setup()`. Two refusals
+ * remain and they are DIFFERENT states, not one:
+ * `{kind: "lever_not_paired"}` — this device has no stored credential, so there
+ * is no server to ask; and `{kind: "lever_not_wired"}` — the slot is empty
+ * (startup never ran, or a test cleared it). A device with lever DISABLED has
+ * nothing installed either, and `lib.rs` logs which of the three it is.
+ * `src/lib/leverNotifier.ts` swallows any rejection the same way an attention
+ * alert that cannot be booked is swallowed: a signal nobody asked for must never
+ * break the chat.
  */
 
 import { invoke } from "@tauri-apps/api/core";

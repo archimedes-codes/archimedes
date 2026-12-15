@@ -19,11 +19,11 @@
 // docs/decisions/0147-lever-client-record-identity-and-payload-schema.md and
 // the run record.
 //
-// FOUR lines, and deliberately not the six this feature will end up with:
-// `client`, `sync`, `settings` and `sync_loop` are declared by LATER tasks in
-// LATER waves, and each of them arrives with the file it names. `sync_loop` is
-// spelled that way and not `loop` because `loop` is a Rust keyword — `rustc`
-// rejects `pub mod loop;` with "expected identifier, found keyword".
+// EIGHT lines, and each arrived with the file it names — a `pub mod` written
+// before its module exists is a compile error, so no task may declare ahead of
+// itself. `sync_loop` is spelled that way and not `loop` because `loop` is a Rust
+// keyword — `rustc` rejects `pub mod loop;` with "expected identifier, found
+// keyword".
 pub mod client;
 pub mod crypto;
 pub mod ids;
