@@ -27,8 +27,8 @@ impl SessionManager {
         params: Value,
     ) {
         // A HOST TOOL call (ADR 0102 / issue #183 D1): the Worker's `HostTool`
-        // executor framed one call whose SUBSTANCE IS THE DESKTOP'S SQLite (or
-        // desktop-owned services such as Mail), and the Supervisor computes the
+        // executor framed one call whose SUBSTANCE IS THE DESKTOP'S SQLite, and the
+        // Supervisor computes the
         // answer HERE and never in the Worker — ADR 0025 makes this process the
         // sole SQLite writer.
         //
@@ -52,7 +52,6 @@ impl SessionManager {
         // Every path below that fails to answer records an always-on
         // `diagnostics` line.
         let db = self.driver.db.clone();
-        let mail = self.mail_service.get().cloned();
         let wm = self.worker_manager.get().cloned();
         let origin_for_exec = origin_id.clone();
         let is_sub = is_subagent;
@@ -75,7 +74,7 @@ impl SessionManager {
             // tool is and so cannot name a host tool's failure KIND.
             let result: Result<ToolResult, String> = match db {
                 Some(db) => {
-                    let ctx = HostToolContext { db, mail };
+                    let ctx = HostToolContext { db };
                     crate::agent::host_tools::run_with_ctx(
                         &ctx,
                         origin_for_exec.as_deref(),
@@ -148,76 +147,9 @@ fn task_reply_target(delivery_id: &str, is_subagent: bool, origin: Option<&str>)
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use serde_json::{json, Value};
-    use tempfile::TempDir;
-
     use super::*;
-    use crate::agent::events::EventSink;
-    use crate::agent::host_tools::{run_with_ctx, HostToolContext};
-    use crate::agent::persist::TranscriptPersister;
     use crate::agent::session::router::tests::manager_seeded;
-    use crate::agent::session::SessionManagerBuilder;
     use crate::agent::worker::client::WorkerInboundEvent;
-    use crate::mail::MailService;
-    use crate::storage::Db;
-
-    struct NoopSink;
-    impl EventSink for NoopSink {
-        fn emit(&self, _event: &str, _payload: Value) {}
-    }
-
-    #[tokio::test]
-    async fn builder_with_mail_service_wires_mail_into_session_manager_and_host_tool_context() {
-        let dir = TempDir::new().expect("temp dir");
-        let db = Arc::new(Db::open(&dir.path().join("archimedes.db")).expect("open db"));
-        let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
-        let mail = Arc::new(MailService::open(dir.path(), sink.clone()).expect("open mail"));
-        let persister = Arc::new(TranscriptPersister::new(db.clone()));
-
-        let (manager, _wm) = SessionManagerBuilder::new(
-            dir.path().to_path_buf(),
-            db.clone(),
-            sink.clone(),
-            persister.clone(),
-        )
-        .with_mail_service(mail.clone())
-        .build();
-
-        let wired = manager
-            .mail_service()
-            .expect("mail service should be wired onto SessionManager");
-        assert!(
-            Arc::ptr_eq(&wired, &mail),
-            "SessionManager::mail_service must return the exact Arc<MailService> passed to the builder"
-        );
-
-        let ctx = HostToolContext {
-            db: db.clone(),
-            mail: manager.mail_service(),
-        };
-        assert!(ctx.mail.as_ref().is_some_and(|m| Arc::ptr_eq(m, &mail)));
-        let res = run_with_ctx(
-            &ctx,
-            None,
-            false,
-            "list_board",
-            json!({ "space_path": "/test-space" }),
-        )
-        .await;
-        assert!(
-            res.is_ok(),
-            "list_board via run_with_ctx should succeed: {res:?}"
-        );
-
-        let (unwired_manager, _wm2) =
-            SessionManagerBuilder::new(dir.path().to_path_buf(), db, sink, persister).build();
-        assert!(
-            unwired_manager.mail_service().is_none(),
-            "SessionManager without with_mail_service must report None"
-        );
-    }
 
     // ── The host-tool answer that never arrives (ADR 0117) ───────────────────
     //

@@ -11,18 +11,13 @@ export interface LeftSidebarShellProps {
   primaryMode: AppMode;
   /** Forwarded to `ModeSwitcher`: explicit workspace mode order (Settings → Modes). */
   modeOrder?: readonly AppMode[] | null;
-  /** Forwarded to `ModeSwitcher`: whether the Mail segment exists at all. */
-  mailEnabled: boolean;
   /** Forwarded to `ModeSwitcher`: whether the Chat segment exists at all. */
   chatEnabled: boolean;
   /** Forwarded to `ModeSwitcher`: traffic-light dot for Spaces. */
   spacesIndicator?: ModeIndicator | null;
   /** Forwarded to `ModeSwitcher`: traffic-light dot for Chat. */
   chatIndicator?: ModeIndicator | null;
-  /** Forwarded to `ModeSwitcher`: traffic-light dot for Mail. */
-  mailIndicator?: ModeIndicator | null;
   onSelectSpaces: () => void;
-  onSelectMail: () => void;
   onSelectChat: () => void;
   onToggleSettings: () => void;
   children: ReactNode;
@@ -33,13 +28,10 @@ export default function LeftSidebarShell({
   currentView,
   primaryMode,
   modeOrder,
-  mailEnabled,
   chatEnabled,
   spacesIndicator,
   chatIndicator,
-  mailIndicator,
   onSelectSpaces,
-  onSelectMail,
   onSelectChat,
   onToggleSettings,
   children,
@@ -61,13 +53,10 @@ export default function LeftSidebarShell({
         currentView={currentView}
         primaryMode={primaryMode}
         modeOrder={modeOrder}
-        mailEnabled={mailEnabled}
         chatEnabled={chatEnabled}
         spacesIndicator={spacesIndicator}
         chatIndicator={chatIndicator}
-        mailIndicator={mailIndicator}
         onSelectSpaces={onSelectSpaces}
-        onSelectMail={onSelectMail}
         onSelectChat={onSelectChat}
         onToggleSettings={onToggleSettings}
       />

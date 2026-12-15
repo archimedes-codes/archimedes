@@ -5,8 +5,6 @@ import { useSessions } from "../store/sessions";
 import { useScratchpad } from "../store/scratchpad";
 import { useTaskAssistant } from "../store/taskAssistant";
 import { useChat } from "../store/chat";
-import { useMail } from "../store/mail";
-import { useMailAi } from "../store/mailAi";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
 import { useSubagents } from "../store/subagents";
@@ -24,15 +22,14 @@ import {
 export interface ModeIndicators {
   spaces: TrafficLightIndicator | null;
   chat: TrafficLightIndicator | null;
-  mail: TrafficLightIndicator | null;
 }
 
 export const resolveModeIndicator = resolveTrafficLight;
 
 /**
- * Derives traffic-light status dots for the three workspace modes (`spaces`,
- * `chat`, `mail`). Settings' own update dot is driven directly from
- * `updateStore` inside `ModeSwitcher`.
+ * Derives traffic-light status dots for the workspace modes (`spaces`, `chat`).
+ * Settings' own update dot is driven directly from `updateStore` inside
+ * `ModeSwitcher`.
  */
 export function useModeIndicators(
   mode: AppMode,
@@ -49,16 +46,6 @@ export function useModeIndicators(
   const chatAttachedIds = useChat((s) => s.attachedSessionIds);
   const chatActiveSessionId = useChat((s) => s.activeSessionId);
   const chatScratchpadId = useChat((s) => s.scratchpadSession?.sessionId ?? null);
-
-  const mailAiActiveId = useMailAi((s) => s.activeMailSessionId);
-  const mailAiSessions = useMailAi((s) => s.mailSessions);
-  const hasUnreadMail = useMail((s) =>
-    s.mailboxes.some(
-      (mb) =>
-        mb.role?.toLowerCase() === "inbox" &&
-        (mb.unreadThreads || mb.unreadEmails) > 0,
-    ),
-  );
 
   const prompts = usePermissions((s) => s.prompts);
   const requests = useInteractive((s) => s.requests);
@@ -98,13 +85,6 @@ export function useModeIndicators(
     return ids;
   }, [chatSessions, chatAttachedIds, chatActiveSessionId, chatScratchpadId]);
 
-  const mailIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (mailAiActiveId) ids.add(mailAiActiveId);
-    for (const sess of mailAiSessions) ids.add(sess.sessionId);
-    return ids;
-  }, [mailAiActiveId, mailAiSessions]);
-
   const childGates = useMemo(
     () => childGatesOf(subagentEntries, requests, prompts, null),
     [subagentEntries, requests, prompts],
@@ -116,8 +96,7 @@ export function useModeIndicators(
   const [unseenFinished, setUnseenFinished] = useState<{
     spaces: boolean;
     chat: boolean;
-    mail: boolean;
-  }>({ spaces: false, chat: false, mail: false });
+  }>({ spaces: false, chat: false });
 
   const prevInTurnRef = useRef<Record<string, boolean>>(inTurn);
 
@@ -141,9 +120,6 @@ export function useModeIndicators(
     const chatFinishedNow =
       activeWorkspaceMode !== "chat" &&
       anyFinishedForIds(chatIds, prev, inTurn, stopReasons);
-    const mailFinishedNow =
-      activeWorkspaceMode !== "mail" &&
-      anyFinishedForIds(mailIds, prev, inTurn, stopReasons);
 
     setUnseenFinished((curr) => {
       const nextSpaces =
@@ -152,17 +128,11 @@ export function useModeIndicators(
           : curr.spaces || spacesFinishedNow;
       const nextChat =
         activeWorkspaceMode === "chat" ? false : curr.chat || chatFinishedNow;
-      const nextMail =
-        activeWorkspaceMode === "mail" ? false : curr.mail || mailFinishedNow;
 
-      if (
-        nextSpaces === curr.spaces &&
-        nextChat === curr.chat &&
-        nextMail === curr.mail
-      ) {
+      if (nextSpaces === curr.spaces && nextChat === curr.chat) {
         return curr;
       }
-      return { spaces: nextSpaces, chat: nextChat, mail: nextMail };
+      return { spaces: nextSpaces, chat: nextChat };
     });
   }, [
     activeWorkspaceMode,
@@ -170,14 +140,12 @@ export function useModeIndicators(
     stopReasons,
     spacesIdsBySpace,
     chatIds,
-    mailIds,
     markSpacesFinished,
   ]);
 
   const spacesHasFinished =
     activeWorkspaceMode !== "spaces" && unseenFinished.spaces;
   const chatHasFinished = activeWorkspaceMode !== "chat" && unseenFinished.chat;
-  const mailHasFinished = activeWorkspaceMode !== "mail" && unseenFinished.mail;
 
   return {
     spaces: resolveModeIndicator({
@@ -189,11 +157,6 @@ export function useModeIndicators(
       actionNeeded: hasActionNeededForIds(chatIds, prompts, requests, childGates),
       working: isAnyWorkingForIds(chatIds, inTurn),
       hasNotification: chatHasFinished,
-    }),
-    mail: resolveModeIndicator({
-      actionNeeded: hasActionNeededForIds(mailIds, prompts, requests, childGates),
-      working: isAnyWorkingForIds(mailIds, inTurn),
-      hasNotification: hasUnreadMail || mailHasFinished,
     }),
   };
 }

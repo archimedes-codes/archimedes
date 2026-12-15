@@ -79,11 +79,6 @@ export function useAppShortcuts(): void {
           e.preventDefault();
           openNewSpaceDialog();
         }
-      } else if (mode === "mail") {
-        if (key === "j") {
-          e.preventDefault();
-          useAppMode.getState().toggleMailSidecar();
-        }
       }
       // NO `else`: Chat claims NO chord here, on purpose. ⌘N would start a CODING
       // session (the mode's whole point is that it is not one) and ⌘O would open the

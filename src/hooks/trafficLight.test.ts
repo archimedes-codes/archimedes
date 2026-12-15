@@ -14,8 +14,8 @@ import {
  * WHY ORANGE WAS REMOVED, measured rather than asserted: `bg/text/border-warning`
  * sits at 54 sites across 26 files (`grep -rnE '\b(bg|text|border)-warning\b' src
  * --include=*.ts --include=*.tsx`, tests and `src/styles/` excluded) carrying
- * context pressure, error banners, the todo `◉`, stalled sessions and mail
- * phishing warnings. A dot meaning "a person is needed" was one more reading
+ * context pressure, error banners, the todo `◉`, stalled sessions and
+ * permission warnings. A dot meaning "a person is needed" was one more reading
  * bolted onto an already-overloaded hue.
  *
  * WHY PRECEDENCE SURVIVES THE COLLAPSE. Collapsing to two colours does NOT mean

@@ -216,8 +216,8 @@ describe("useAppShortcuts (the ⌘N / ⌘O chord, app-wide)", () => {
     expect(getNewSpaceDialogOpen()).toBe(true);
   });
 
-  it("⌘N and ⌘O are ignored in mail mode", async () => {
-    useAppMode.getState().setMode("mail");
+  it("⌘N and ⌘O are ignored in chat mode", async () => {
+    useAppMode.getState().setMode("chat");
     renderHost(createElement("textarea", { "data-testid": TARGET }));
     const target = screen.getByTestId(TARGET);
 
@@ -227,21 +227,18 @@ describe("useAppShortcuts (the ⌘N / ⌘O chord, app-wide)", () => {
     expect(getNewSpaceDialogOpen()).toBe(false);
   });
 
-  it("⌘J toggles mailSidecarOpen in mail mode and is ignored in spaces mode", () => {
+  it("⌘J is claimed by no mode at all", () => {
+    // ⌘J belonged to the Mail sidecar toggle. Both the arm and its test went with
+    // the email surface; the pin stays as the record that no chord took its place,
+    // so a future `else if` cannot add one silently.
     renderHost(createElement("textarea", { "data-testid": TARGET }));
     const target = screen.getByTestId(TARGET);
 
-    // Ignored in spaces mode.
     expect(useAppMode.getState().mode).toBe("spaces");
     expect(fireEvent.keyDown(target, { key: "j", metaKey: true })).toBe(true);
-    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
 
-    // Toggles in mail mode.
-    useAppMode.getState().setMode("mail");
-    expect(fireEvent.keyDown(target, { key: "j", metaKey: true })).toBe(false);
-    expect(useAppMode.getState().mailSidecarOpen).toBe(true);
-
-    expect(fireEvent.keyDown(target, { key: "j", ctrlKey: true })).toBe(false);
-    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
+    useAppMode.getState().setMode("chat");
+    expect(fireEvent.keyDown(target, { key: "j", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(target, { key: "j", ctrlKey: true })).toBe(true);
   });
 });

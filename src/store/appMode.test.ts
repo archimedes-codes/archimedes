@@ -23,7 +23,7 @@ import { resetStores } from "../test/resetStores";
  * empty cell, with a green `tsc` and a plausible DOM. That is a green-build
  * blind spot, and a member pin is the cheap fix for it.
  *
- * `ALL_MODES` is typed `Record<AppMode, true>` and spells all three arms, so
+ * `ALL_MODES` is typed `Record<AppMode, true>` and spells every arm, so
  * BOTH directions fail to compile: add a member and this object is missing a key;
  * drop or rename one and its key here is excess. `appView.test.ts` is the
  * pattern this copies, and its header carries the longer argument.
@@ -33,7 +33,6 @@ import { resetStores } from "../test/resetStores";
  */
 const ALL_MODES = {
   spaces: true,
-  mail: true,
   chat: true,
 } satisfies Record<AppMode, true>;
 
@@ -44,33 +43,32 @@ beforeEach(() => {
 });
 
 describe("the AppMode union", () => {
-  it("enumerates the three modes the switcher renders", () => {
+  it("enumerates the two modes the switcher renders", () => {
     // Spelled out as a sorted list rather than only a length, so a failure names
-    // the member that appeared or vanished instead of reporting `3 !== 4`.
-    expect(MODE_NAMES).toEqual(["chat", "mail", "spaces"]);
+    // the member that appeared or vanished instead of reporting `2 !== 3`.
+    expect(MODE_NAMES).toEqual(["chat", "spaces"]);
   });
 
-  it("has exactly three members", () => {
+  it("has exactly two members", () => {
     // The count is the second half of the pin above: `ALL_MODES` is
     // `satisfies Record<AppMode, true>`, so a widened union is a COMPILE error
     // here, and this assertion is the runtime record of how many members that
     // compile-time object spells.
-    expect(MODE_NAMES).toHaveLength(3);
+    expect(MODE_NAMES).toHaveLength(2);
   });
 });
 
 describe("useAppMode", () => {
-  it("initialises with spaces mode, closed sidecar, null pendingSettingsSection, and 0 returnToWorkspaceNonce", () => {
+  it("initialises with spaces mode, null pendingSettingsSection, and 0 returnToWorkspaceNonce", () => {
     const state = useAppMode.getState();
     expect(state.mode).toBe("spaces");
-    expect(state.mailSidecarOpen).toBe(false);
     expect(state.pendingSettingsSection).toBeNull();
     expect(state.returnToWorkspaceNonce).toBe(0);
   });
 
   it("switches mode via setMode", () => {
-    useAppMode.getState().setMode("mail");
-    expect(useAppMode.getState().mode).toBe("mail");
+    useAppMode.getState().setMode("chat");
+    expect(useAppMode.getState().mode).toBe("chat");
     useAppMode.getState().setMode("spaces");
     expect(useAppMode.getState().mode).toBe("spaces");
   });
@@ -83,8 +81,8 @@ describe("useAppMode", () => {
 
     // The launch effect's path: moves the mode, records nothing, so a later
     // guard still sees "not chosen".
-    useAppMode.getState().applyLaunchMode("mail");
-    expect(useAppMode.getState().mode).toBe("mail");
+    useAppMode.getState().applyLaunchMode("chat");
+    expect(useAppMode.getState().mode).toBe("chat");
     expect(useAppMode.getState().modeChosen).toBe(false);
 
     // A deliberate navigation: records the choice.
@@ -94,22 +92,13 @@ describe("useAppMode", () => {
 
     // And it STAYS true — a choice made once must not decay back to "unchosen"
     // by simply navigating again.
-    useAppMode.getState().setMode("mail");
+    useAppMode.getState().setMode("chat");
     expect(useAppMode.getState().modeChosen).toBe(true);
   });
 
-  it("sets and toggles mailSidecarOpen", () => {
-    useAppMode.getState().setMailSidecarOpen(true);
-    expect(useAppMode.getState().mailSidecarOpen).toBe(true);
-    useAppMode.getState().toggleMailSidecar();
-    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
-    useAppMode.getState().toggleMailSidecar();
-    expect(useAppMode.getState().mailSidecarOpen).toBe(true);
-  });
-
   it("sets and clears pendingSettingsSection", () => {
-    useAppMode.getState().requestSettingsSection("email");
-    expect(useAppMode.getState().pendingSettingsSection).toBe("email");
+    useAppMode.getState().requestSettingsSection("modes");
+    expect(useAppMode.getState().pendingSettingsSection).toBe("modes");
     useAppMode.getState().clearPendingSettingsSection();
     expect(useAppMode.getState().pendingSettingsSection).toBeNull();
   });
@@ -122,132 +111,112 @@ describe("useAppMode", () => {
   });
 
   it("is restored by resetStores()", () => {
-    useAppMode.getState().setMode("mail");
-    useAppMode.getState().setMailSidecarOpen(true);
-    useAppMode.getState().requestSettingsSection("email");
+    useAppMode.getState().setMode("chat");
+    useAppMode.getState().requestSettingsSection("modes");
     useAppMode.getState().requestReturnToWorkspace();
 
     resetStores();
 
     expect(useAppMode.getState()).toEqual(useAppMode.getInitialState());
     expect(useAppMode.getState().mode).toBe("spaces");
-    expect(useAppMode.getState().mailSidecarOpen).toBe(false);
     expect(useAppMode.getState().pendingSettingsSection).toBeNull();
     expect(useAppMode.getState().returnToWorkspaceNonce).toBe(0);
   });
 });
 
 describe("modeForLaunch — which mode a launch opens in", () => {
-  it("opens in Mail when Mail is primary and enabled", () => {
-    expect(modeForLaunch("mail", true, true)).toBe("mail");
-  });
-
   it("opens in Chat when Chat is primary and enabled", () => {
-    // The third mode is a first-class launch target, not a special case bolted
-    // onto the Mail rule.
-    expect(modeForLaunch("chat", true, true)).toBe("chat");
+    expect(modeForLaunch("chat", true)).toBe("chat");
   });
 
-  it("opens in Spaces when Spaces is primary, and Mail is enabled", () => {
-    expect(modeForLaunch("spaces", true, true)).toBe("spaces");
-  });
-
-  it("opens in Spaces when Mail is DISABLED even though Mail is primary", () => {
-    // The reachable bad state: pick Mail as primary, then turn Mail off. Opening
-    // in Mail would land the person in a mode with NO segment in the switcher,
-    // i.e. no way back to Spaces from the rail. The toggle outranks the order.
-    expect(modeForLaunch("mail", false, true)).toBe("spaces");
+  it("opens in Spaces when Spaces is primary", () => {
+    expect(modeForLaunch("spaces", true)).toBe("spaces");
   });
 
   it("opens in Spaces when Chat is DISABLED even though Chat is primary", () => {
-    // The GENERALISED half of the same rule, pinned for the second mode: a
-    // disabled mode wins over a `primaryMode` naming it, for both of them.
-    expect(modeForLaunch("chat", true, false)).toBe("spaces");
+    // The reachable bad state: pick Chat as primary, then turn Chat off. Opening
+    // in Chat would land the person in a mode with NO segment in the switcher,
+    // i.e. no way back to Spaces from the rail. The toggle outranks the order.
+    expect(modeForLaunch("chat", false)).toBe("spaces");
   });
 
   it("opens in Spaces while settings are still loading (both undefined)", () => {
     // `settings === null` before `get_settings` resolves. Spaces is what every
     // launch did before this setting existed, so the loading state must not
     // flash a different mode.
-    expect(modeForLaunch(undefined, undefined, undefined)).toBe("spaces");
-    expect(modeForLaunch("mail", undefined, undefined)).toBe("mail");
-    expect(modeForLaunch("chat", undefined, undefined)).toBe("chat");
-    // An unknown `primaryMode` from a hand-edited settings.json is read VERBATIM
-    // by the backend (no clamping layer), so the use site treats anything
-    // OUTSIDE the three known values as Spaces rather than trusting the type.
-    expect(modeForLaunch("anything-else" as never, true, true)).toBe("spaces");
+    expect(modeForLaunch(undefined, undefined)).toBe("spaces");
+    expect(modeForLaunch("chat", undefined)).toBe("chat");
+  });
+
+  it("falls an unknown `primaryMode` back to Spaces — INCLUDING a stored \"mail\"", () => {
+    // THE FALLBACK IS DELIBERATE AND IS PINNED ON PURPOSE. A hand-edited
+    // `settings.json` is a real producer and there is no clamping layer, so a
+    // person whose file still says `"primaryMode": "mail"` reads that value into
+    // a type that no longer has the member — a type LIE on read. Without this
+    // fallback the launch would try to enter a mode with no segment, i.e. exactly
+    // the person this change must not strand. Anything OUTSIDE the known values
+    // is Spaces, judged here at the use site.
+    expect(modeForLaunch("mail" as never, true)).toBe("spaces");
+    expect(modeForLaunch("anything-else" as never, true)).toBe("spaces");
   });
 });
 
 describe("modeAfterSettingsChange — leaving a mode when its feature is switched off", () => {
-  it("holds the mode when Mail is still enabled", () => {
-    expect(modeAfterSettingsChange("mail", "mail", true, true)).toBe("mail");
-    expect(modeAfterSettingsChange("spaces", "mail", true, true)).toBe("spaces");
-  });
-
   it("holds the mode when Chat is still enabled", () => {
-    expect(modeAfterSettingsChange("chat", "chat", true, true)).toBe("chat");
-    expect(modeAfterSettingsChange("spaces", "chat", true, true)).toBe("spaces");
+    expect(modeAfterSettingsChange("chat", "chat", true)).toBe("chat");
+    expect(modeAfterSettingsChange("spaces", "chat", true)).toBe("spaces");
   });
 
-  it("moves out of Mail when Mail becomes disabled", () => {
-    // The store would otherwise keep reading "mail" while the segment is gone,
-    // so closing Settings would render the Mail pane with no way to leave it.
-    expect(modeAfterSettingsChange("mail", "spaces", false, true)).toBe("spaces");
-    expect(modeAfterSettingsChange("mail", "mail", false, true)).toBe("spaces");
-  });
-
-  it("moves out of Chat when Chat becomes disabled — the rule is not Mail-specific", () => {
-    // The pre-existing rule read `current !== "mail"`, so a widened union would
-    // have left a person sitting in Chat with no Chat segment to click. Same
-    // trap, second mode.
-    expect(modeAfterSettingsChange("chat", "spaces", true, false)).toBe("spaces");
-    expect(modeAfterSettingsChange("chat", "chat", true, false)).toBe("spaces");
-  });
-
-  it("leaves an unaffected mode alone when the OTHER mode is switched off", () => {
-    expect(modeAfterSettingsChange("chat", "spaces", false, true)).toBe("chat");
-    expect(modeAfterSettingsChange("mail", "spaces", true, false)).toBe("mail");
+  it("moves out of Chat when Chat becomes disabled", () => {
+    // The store would otherwise keep reading "chat" while the segment is gone,
+    // so closing Settings would render the Chat pane with no way to leave it.
+    expect(modeAfterSettingsChange("chat", "spaces", false)).toBe("spaces");
+    expect(modeAfterSettingsChange("chat", "chat", false)).toBe("spaces");
   });
 
   it("is a no-op in Spaces, so it cannot disturb an unrelated settings save", () => {
-    expect(modeAfterSettingsChange("spaces", "spaces", false, false)).toBe("spaces");
-    expect(modeAfterSettingsChange("spaces", "mail", undefined, undefined)).toBe("spaces");
+    expect(modeAfterSettingsChange("spaces", "spaces", false)).toBe("spaces");
+    expect(
+      modeAfterSettingsChange("spaces", "chat", undefined),
+    ).toBe("spaces");
   });
 
   it("uses explicit modeOrder when provided, picking the first enabled mode", () => {
-    expect(effectiveModeOrder(["chat", "mail", "spaces"], "spaces")).toEqual([
+    expect(effectiveModeOrder(["chat", "spaces"], "spaces")).toEqual([
       "chat",
-      "mail",
       "spaces",
     ]);
-    expect(effectiveModeOrder(["spaces", "mail", "chat"], "spaces")).toEqual([
+    expect(effectiveModeOrder(["spaces", "chat"], "spaces")).toEqual([
       "spaces",
-      "mail",
       "chat",
     ]);
     expect(effectiveModeOrder(["chat", "chat"], "spaces")).toEqual([
       "chat",
       "spaces",
-      "mail",
     ]);
-    expect(effectiveModeOrder(null, "spaces")).toEqual([
-      "spaces",
-      "chat",
-      "mail",
-    ]);
-    expect(effectiveModeOrder(null, "mail")).toEqual(["mail", "spaces", "chat"]);
+    expect(effectiveModeOrder(null, "spaces")).toEqual(["spaces", "chat"]);
+    expect(effectiveModeOrder(null, "chat")).toEqual(["chat", "spaces"]);
 
-    expect(
-      modeForLaunch("mail", false, true, ["mail", "chat", "spaces"]),
-    ).toBe("chat");
-    expect(
-      modeAfterSettingsChange("mail", "mail", false, true, [
-        "mail",
-        "chat",
-        "spaces",
-      ]),
-    ).toBe("chat");
+    expect(modeForLaunch("chat", false, ["chat", "spaces"])).toBe("spaces");
+    expect(modeAfterSettingsChange("chat", "chat", false, ["chat", "spaces"])).toBe(
+      "spaces",
+    );
+  });
+
+  it("DROPS a `modeOrder` entry outside the union instead of passing it through", () => {
+    // THE REASON THIS IS A TEST AND NOT OBVIOUS: `ModeSwitcher` looks each entry
+    // up in an exhaustive `Record<AppMode, Segment>`. An unknown entry surviving
+    // the filter would produce `undefined` in the segment array — a React key
+    // crash, not a missing button. A stored `"mail"` in `settings.json` is
+    // exactly that entry, and it is dropped here.
+    expect(effectiveModeOrder(["mail", "chat", "spaces"], "spaces")).toEqual([
+      "chat",
+      "spaces",
+    ]);
+    expect(effectiveModeOrder(["mail"], "spaces")).toEqual(["spaces", "chat"]);
+    // And the launch rule agrees: no segment, no launch into it.
+    expect(modeForLaunch("mail" as never, true, ["mail", "spaces"])).toBe(
+      "spaces",
+    );
   });
 });
-

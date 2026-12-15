@@ -37,7 +37,7 @@
    * not a status, and the two roles could not be re-hued independently. It is
    * ALSO not `--color-warning` — measured, not felt: `bg/text/border-warning`
    * sits at 54 sites across 26 files (context pressure, error banners, the todo
-   * `◉`, stalled sessions, mail phishing warnings), so the old orange `action`
+   * `◉`, stalled sessions, permission warnings), so the old orange `action`
    * dot was one more reading on an already-overloaded hue.
    *
    * DECLARED IN `@theme` ONLY, the same placement as `--color-icon-blue`, and

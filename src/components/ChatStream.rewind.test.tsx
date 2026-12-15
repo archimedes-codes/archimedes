@@ -5,7 +5,6 @@ import ChatStream from "./ChatStream";
 import { compactSession, resumeSession, rewindSession, sendPrompt } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
 import { useChat } from "../store/chat";
-import { useMailAi } from "../store/mailAi";
 import { useTaskAssistant } from "../store/taskAssistant";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
@@ -297,7 +296,6 @@ describe("ChatStream — sending overlaps the rewind (Greptile #255 P1)", () => 
 describe("rewind guard bookkeeping", () => {
   it("resets the chat stores between tests", () => {
     expect(useChat.getState().activeSessionId).toBeNull();
-    expect(useMailAi.getState().activeMailSessionId).toBeNull();
     expect(useTaskAssistant.getState().activeSessionBySpace).toEqual({});
   });
 });

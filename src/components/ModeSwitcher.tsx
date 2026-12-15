@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Code2, Mail, MessageSquare, SettingsIcon } from "lucide-react";
+import { Code2, MessageSquare, SettingsIcon } from "lucide-react";
 import type { AppView } from "../lib/appView";
 import { effectiveModeOrder, type AppMode } from "../store/appMode";
 import {
@@ -15,7 +15,7 @@ import {
 /** Traffic-light status dot for each mode switcher segment:
  *  - `"working"` (green): a session in this mode is actively running
  *  - `"attention"` (blue): a person is needed (question, permission, update) OR
- *    something happened (unread mail, a session finished while away)
+ *    something happened (a session finished while away)
  *
  *  Two states, not three: the old orange `"action"` was redundant (see
  *  `trafficLight.ts`'s docblock for the 54-site census) and merged into
@@ -55,23 +55,16 @@ export interface ModeSwitcherProps {
   /** Explicit workspace mode order (Settings → Modes). `null`/`undefined` falls
    *  back to `primaryMode`-first ordering. */
   modeOrder?: readonly AppMode[] | null;
-  /** Whether the Mail segment is offered at all (`settings.mailModeEnabled`). */
-  mailEnabled: boolean;
   /** Whether the Chat segment is offered at all (`settings.chatEnabled`).
-   *  REQUIRED rather than defaulted, for the reason the two props above are: a
+   *  REQUIRED rather than defaulted, for the reason the props around it are: a
    *  default here is a second copy of the backend's `default_true`, and the
    *  settings document is the only source that should decide. */
   chatEnabled: boolean;
-  /** Convenience fallback for Mail's blue dot when `mailIndicator` is omitted. */
-  unreadMailCount?: number;
   /** Traffic-light dot for Spaces (`working` / `attention`). */
   spacesIndicator?: ModeIndicator | null;
   /** Traffic-light dot for Chat (`working` / `attention`). */
   chatIndicator?: ModeIndicator | null;
-  /** Traffic-light dot for Mail (`working` / `attention`). */
-  mailIndicator?: ModeIndicator | null;
   onSelectSpaces: () => void;
-  onSelectMail: () => void;
   onSelectChat: () => void;
   onToggleSettings: () => void;
 }
@@ -85,7 +78,7 @@ const SEGMENT_INACTIVE =
 /** One rendered segment. `key` doubles as the accessible name so the label, the
  *  title and the test id can never drift apart from each other. */
 type Segment = {
-  key: "spaces" | "mail" | "chat" | "settings";
+  key: "spaces" | "chat" | "settings";
   label: string;
   active: boolean;
   onClick: () => void;
@@ -97,14 +90,10 @@ export default function ModeSwitcher({
   currentView,
   primaryMode,
   modeOrder,
-  mailEnabled,
   chatEnabled,
-  unreadMailCount,
   spacesIndicator = null,
   chatIndicator = null,
-  mailIndicator,
   onSelectSpaces,
-  onSelectMail,
   onSelectChat,
   onToggleSettings,
 }: ModeSwitcherProps) {
@@ -113,24 +102,16 @@ export default function ModeSwitcher({
     getUpdatePending,
   );
   const spacesActive = currentView !== "settings" && mode === "spaces";
-  const mailActive = currentView !== "settings" && mode === "mail";
   const chatActive = currentView !== "settings" && mode === "chat";
   const settingsActive = currentView === "settings";
-  const rawMailIndicator: ModeIndicator | null =
-    mailIndicator !== undefined
-      ? mailIndicator
-      : (unreadMailCount ?? 0) > 0
-        ? "attention"
-        : null;
   // The mode you are IN needs no dot: its own sidebar / tabs already show what
   // is happening there. Dots exist to report on the OTHER modes.
-  const resolvedMailIndicator = mailActive ? null : rawMailIndicator;
   const shownSpacesIndicator = spacesActive ? null : spacesIndicator;
   const shownChatIndicator = chatActive ? null : chatIndicator;
 
   // ORDER IS THE SETTING. When `modeOrder` is configured (Settings → Modes),
   // workspace modes follow that order verbatim; otherwise `primaryMode` goes
-  // FIRST and the remaining workspace modes follow `spaces, chat, mail`.
+  // FIRST and the remaining workspace modes follow `spaces, chat`.
   // Settings is LAST in every configuration — it is not a workspace mode.
   //
   // The workspace segments are emitted in that order rather than being
@@ -147,21 +128,6 @@ export default function ModeSwitcher({
         <ModeStatusDot
           indicator={shownSpacesIndicator}
           testId="spaces-mode-dot"
-        />
-      </span>
-    ),
-  };
-  const mail: Segment = {
-    key: "mail",
-    label: "Mail",
-    active: mailActive,
-    onClick: onSelectMail,
-    icon: (
-      <span className="relative flex size-4 shrink-0 items-center justify-center">
-        <Mail className="size-4" />
-        <ModeStatusDot
-          indicator={resolvedMailIndicator}
-          testId="mail-mode-dot"
         />
       </span>
     ),
@@ -209,13 +175,11 @@ export default function ModeSwitcher({
   // A partition states the rule and cannot drift with the engine.
   //
   // A `primaryMode` naming a mode that is not in the list (it is disabled, or it
-  // is a hand-edited value outside the three) matches nothing here, which is the
+  // is a hand-edited value outside the union) matches nothing here, which is the
   // correct outcome: with one workspace mode there is nothing to order.
-  const byKey: Record<AppMode, Segment> = { spaces, mail, chat };
+  const byKey: Record<AppMode, Segment> = { spaces, chat };
   const workspace: Segment[] = effectiveModeOrder(modeOrder, primaryMode)
-    .filter((key) =>
-      key === "mail" ? mailEnabled : key === "chat" ? chatEnabled : true,
-    )
+    .filter((key) => (key === "chat" ? chatEnabled : true))
     .map((key) => byKey[key]);
   const segments: Segment[] = [...workspace, settings];
 

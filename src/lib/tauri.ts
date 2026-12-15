@@ -241,45 +241,6 @@ export type {
   ChainStop,
 } from "./tauri/types";
 
-export type {
-  ProviderKind,
-  AuthKind,
-  AccountSyncStatus,
-  MailAccount,
-  EmailAddress,
-  MailIdentity,
-  Mailbox,
-  SmartCategory,
-  AuthHeaderResult,
-  MailAttachment,
-  MailMessage,
-  MailSpaceLinkState,
-  MailSpaceLinkSource,
-  MailSpaceLink,
-  SpaceMailRule,
-  MailThreadSummary,
-  MailThreadDetail,
-  DraftAttachment,
-  DraftInput,
-  SavedDraft,
-  OutboxStatus,
-  OutboxEntry,
-  MailMutation,
-  MailPreviewAction,
-  MailSettings,
-  DownloadedAttachment,
-  MailSyncUpdatedPayload,
-  MailAccountStatusPayload,
-  MailOutboxUpdatedPayload,
-  MailDraftReadyPayload,
-  MailSessionRecord,
-  ThreadSummaryResult,
-  TranslationResult,
-  PhishingCheckResult,
-  QuickDraftResult,
-  OpenSpaceSessionResult,
-} from "./tauri/mailTypes";
-
 export {
   startSession,
   sendPrompt,
@@ -507,47 +468,6 @@ export {
   raiseAttentionWindow,
 } from "./tauri/commands/window";
 
-export {
-  mailListAccounts,
-  mailListIdentities,
-  mailConnectFastmailOauth,
-  mailConnectApiToken,
-  mailDisconnectAccount,
-  mailSyncNow,
-  mailGetSettings,
-  mailSaveSettings,
-  mailListMailboxes,
-  mailListThreads,
-  mailGetThread,
-  mailSearch,
-  mailMutateMessages,
-  mailSaveDraft,
-  mailDeleteDraft,
-  mailGetDraft,
-  mailQueueSend,
-  mailCancelSend,
-  mailListOutbox,
-  mailDownloadAttachment,
-  mailUploadAttachment,
-  mailStartSession,
-  mailResumeSession,
-  mailListSessions,
-  mailSummarizeThread,
-  mailTranslateMessage,
-  mailCheckPhishing,
-  mailQuickDraftReply,
-  mailListSpaceLinks,
-  mailLinkThreadToSpace,
-  mailSetSpaceLinkState,
-  mailListSpaceRules,
-  mailSaveSpaceRule,
-  mailDeleteSpaceRule,
-  mailLinksForSpace,
-  mailLinksForTask,
-  mailOpenSpaceSession,
-  mailCreateTaskInSpace,
-} from "./tauri/commands/mail";
-
 export { getGitSummary } from "./tauri/commands/git";
 export type { GitDiffStat, GitSummary } from "./tauri/commands/git";
 
@@ -572,8 +492,4 @@ export {
   // clip. A RUNTIME value, so it enters both pinned API lists in
   // `tauriBarrel.test.ts`, as the wrapper above does.
   listenAttentionAlertSound,
-  listenMailSyncUpdated,
-  listenMailAccountStatus,
-  listenMailOutboxUpdated,
-  listenMailDraftReady,
 } from "./tauri/events";

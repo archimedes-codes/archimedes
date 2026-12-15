@@ -38,7 +38,6 @@ import McpSection, { type McpDraft } from "./McpSection";
 import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
 import WebSearchSection from "./WebSearchSection";
 import SessionsSection from "./SessionsSection";
-import EmailSection from "./EmailSection";
 import ChatSection from "./ChatSection";
 import ModesSection from "./ModesSection";
 import SettingsSidebar, {
@@ -382,8 +381,6 @@ export default function SettingsPage({
     <WebSearchSection settings={settings} onSave={update} />
   );
 
-  const emailSection = <EmailSection />;
-
   const modesSection = <ModesSection settings={settings} onSave={update} />;
 
   const chatSection = (
@@ -449,11 +446,9 @@ export default function SettingsPage({
                               ? sessionsSection
                               : section === "web-search"
                                 ? webSearchSection
-                                : section === "email"
-                                  ? emailSection
-                                  : section === "chat"
-                                    ? chatSection
-                                    : updatesSection}
+                                : section === "chat"
+                                  ? chatSection
+                                  : updatesSection}
           </div>
         </div>
       </section>

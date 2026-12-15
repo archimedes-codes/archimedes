@@ -121,7 +121,7 @@ export default function ChatSection({
         </SettingsGroupCard>
       </div>
 
-      {/* Card 2 — Opt-in capabilities beyond Chat's default read-only/web/board/mail set. */}
+      {/* Card 2 — Opt-in capabilities beyond Chat's default read-only/web/board set. */}
       <div data-testid="chat-capabilities-card">
         <SettingsGroupCard>
           <SettingsRow

@@ -22,10 +22,8 @@ const renderSwitcher = () =>
       mode="spaces"
       currentView="workspace"
       primaryMode="spaces"
-      mailEnabled
       chatEnabled
       onSelectSpaces={vi.fn()}
-      onSelectMail={vi.fn()}
       onSelectChat={vi.fn()}
       onToggleSettings={vi.fn()}
     />,

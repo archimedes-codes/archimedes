@@ -1,13 +1,15 @@
 //! Cross-resume isolation guards for the coding-session resume path.
 //!
-//! Mail Sessions (ADR 0132), Task Assistant sessions, Chat Sessions (ADR 0135)
-//! and Scratchpad sessions run with narrowed tool allowlists or their own
-//! start overrides. None of the four may be resumed through
-//! `SessionManager::resume_session` (which applies the full
+//! Task Assistant sessions, Chat Sessions (ADR 0135) and Scratchpad sessions run
+//! with narrowed tool allowlists or their own start overrides. None of the three
+//! may be resumed through `SessionManager::resume_session` (which applies the full
 //! coding toolset and registers the cwd as a Space).
 //!
+//! The Mail Sessions guard (ADR 0132) left with the email surface. Its shape is the
+//! one the others below copy, so the rule it carried is kept here:
+//!
 //! Every guard here takes TWO markers — the tenant's id set AND its private
-//! workspace `cwd` — for the reason `mail_session.rs` states: the marker row is
+//! workspace `cwd` — for the reason the Mail guard stated: the marker row is
 //! written AFTER the Worker session exists, so a crash between the two leaves a
 //! genuine narrowed Session with no marker, and a Session the coding path can resume
 //! is a Session with the full coding toolset. The Task Assistant guard is the one
@@ -32,43 +34,6 @@ use super::chat_workspace::chat_workspace_cwd_keys;
 use super::SessionManager;
 
 impl SessionManager {
-    /// Refuse to resume a Mail Session through the coding resume path (ADR 0132).
-    pub(super) async fn assert_not_mail_session(
-        &self,
-        session_id: &str,
-    ) -> Result<(), SessionError> {
-        let Some(mail) = self.mail_service.get().cloned() else {
-            return Ok(());
-        };
-        let db = self.driver.db.clone();
-        let id = session_id.to_string();
-        let rejected = tauri::async_runtime::spawn_blocking(move || -> bool {
-            if mail
-                .mail_sidecar_session_ids()
-                .map(|ids| ids.contains(&id))
-                .unwrap_or(false)
-            {
-                return true;
-            }
-            let Some(row) = db.as_ref().and_then(|db| db.session(&id).ok().flatten()) else {
-                return false;
-            };
-            mail.mail_workspace_cwd_keys()
-                .is_some_and(|keys| keys.matches(&row.cwd))
-        })
-        .await
-        .map_err(|join| SessionError::Io(join.to_string()))?;
-        if rejected {
-            return Err(SessionError::Command {
-                error: format!(
-                    "session `{session_id}` is an isolated Mail Session and cannot be resumed \
-                     with the coding toolset — resume it as a Mail Session instead"
-                ),
-            });
-        }
-        Ok(())
-    }
-
     /// Refuse to resume a Task Assistant session through the coding resume path.
     pub(super) async fn assert_not_task_assistant_session(
         &self,

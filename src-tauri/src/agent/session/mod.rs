@@ -66,7 +66,6 @@ mod config_options;
 mod external;
 mod host_dispatch;
 mod isolation;
-mod mail_session;
 mod naming;
 mod overrides;
 // The subagent parent link: the ONE place the DESKTOP writes
@@ -784,8 +783,6 @@ pub struct SessionManager {
     /// The Tauri AppHandle (the Supervisor-side headless renderer uses it to
     /// build hidden WebviewWindows on the platform main loop, Task 7).
     app_handle: Arc<OnceLock<tauri::AppHandle>>,
-    /// The desktop's `MailService` facade for Supervisor-side mail host tools.
-    pub(super) mail_service: Arc<OnceLock<Arc<crate::mail::MailService>>>,
     /// The app data dir the Chat tenant's `chat-workspace/` is joined onto —
     /// THE SAME `app_data_dir` the two fields above are handed, because the Chat
     /// workspace lives beside the crash logs and the one diagnostics log, and the
@@ -894,28 +891,17 @@ impl SessionManager {
             diagnostics_dir: Arc::new(OnceLock::new()),
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             app_handle: Arc::new(OnceLock::new()),
-            mail_service: Arc::new(OnceLock::new()),
             chat_app_data_dir: Arc::new(OnceLock::new()),
             acp_manager: Arc::new(crate::agent::acp::manager::AcpSessionManager::new()),
             pending_handoffs: Arc::new(StdMutex::new(HashSet::new())),
         }
     }
 
-    /// Return the wired [`crate::mail::MailService`], if configured on the builder.
-    pub fn mail_service(&self) -> Option<Arc<crate::mail::MailService>> {
-        self.mail_service.get().cloned()
-    }
-
-    /// Late-wire the desktop's [`crate::mail::MailService`] onto this manager.
-    pub fn attach_mail_service(&self, mail: Arc<crate::mail::MailService>) {
-        let _ = self.mail_service.set(mail);
-    }
-
     /// Late-wire the app data dir the Chat tenant joins `chat-workspace/` onto
     /// (ADR 0135).
     ///
     /// The `&self` mirror of `SessionManagerBuilder::with_chat_workspace`, and it
-    /// exists for the same reason [`Self::attach_mail_service`] does: the builder
+    /// exists for the same reason the late-wired directories do: the builder
     /// cannot set a catalog, so a fixture that needs a model catalog builds the
     /// manager through [`Self::new`] and late-wires everything else — and
     /// `chat_app_data_dir` is a private field those fixtures cannot reach.
@@ -1858,13 +1844,12 @@ impl SessionManager {
         // it maps to this family's own `SessionError`, NOT to `HistoryError`: the
         // two commands sit in different files and speak different wires, and the
         // error type is chosen by the WIRE, not by the file (ADR 0063).
-        let mail_service = self.mail_service.get().cloned();
         let chat_app_data = self.chat_app_data_dir();
         let rows = tauri::async_runtime::spawn_blocking(move || {
             let mut rows = db.list_sessions(include_archived)?;
             // ONE filter per narrowed tenant, and each tenant's filter carries TWO
             // independent markers. The id list is the primary one — it is what
-            // `record_mail_session` / `record_chat_session` writes. The `cwd` test is
+            // `record_chat_session` writes. The `cwd` test is
             // the backstop for the window in which that record does not exist: a
             // crash between `establish_worker_session` (which has already written the
             // `sessions` row) and the marker write leaves a narrowed Session with NO
@@ -1887,30 +1872,6 @@ impl SessionManager {
                 session_ids: db.hidden_space_session_ids()?,
                 cwd_keys: None,
             }];
-            if let Some(mail) = mail_service {
-                // Both spellings of the mail workspace, from the module that OWNS
-                // them (`mail::workspace`), in the `Vec<String>` form the filter
-                // takes. A `None` — the workspace does not resolve on disk — means "no
-                // Mail Session was ever started here", and the filter excludes nobody.
-                filters.push(TenantFilter {
-                    // `MailError` has NO conversion to or from `DbError` in either
-                    // direction, so the mapping is spelled here rather than left to
-                    // `?`: `DbError::Io` is `#[from] std::io::Error`
-                    // (`storage/db/errors.rs:12`), `std::io::Error::other(String)` is
-                    // the constructor `errors.rs:21` already uses, and a fourth
-                    // `DbError` variant is ruled out by `storage/db/advise.rs:490` —
-                    // "`DbError` STAYS three-variant, so no `From<DbError>` may be
-                    // added to it". The message names the read that failed, because
-                    // after the flatten at the end of this call the variant is all a
-                    // caller ever sees.
-                    session_ids: mail.mail_sidecar_session_ids().map_err(|e| {
-                        crate::storage::DbError::Io(std::io::Error::other(format!(
-                            "read mail sidecar session ids: {e}"
-                        )))
-                    })?,
-                    cwd_keys: mail.mail_workspace_cwd_key_list(),
-                });
-            }
             if let Some(app_data) = chat_app_data.as_deref() {
                 filters.push(TenantFilter {
                     // The same rule as the two reads above: a refused Chat marker
@@ -2045,8 +2006,8 @@ impl SessionManager {
     /// Returns [`SessionError::NotResumable`] when the stored row is
     /// missing (the UI shows the history-only banner instead).
     ///
-    /// **A Mail Session is refused here** — see [`Self::assert_not_mail_session`],
-    /// and its siblings for the Task Assistant, Chat and Scratchpad tenants.
+    /// A narrowed-tenant Session is refused here — see the sibling assertions for
+    /// the Task Assistant, Chat and Scratchpad tenants.
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -2059,7 +2020,6 @@ impl SessionManager {
         let cwd = std::fs::canonicalize(&cwd).map_err(|_| SessionError::FolderMissing {
             path: cwd.display().to_string(),
         })?;
-        self.assert_not_mail_session(session_id).await?;
         self.assert_not_task_assistant_session(session_id).await?;
         self.assert_not_chat_session(session_id).await?;
         self.assert_not_scratchpad_session(session_id).await?;

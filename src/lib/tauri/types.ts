@@ -1718,46 +1718,31 @@ export interface AppSettings {
   /** Attention alert sound: `"system" | "none" | "pop" | "chime" | "alert"`, plus any other string a hand-edited `settings.json` holds (read verbatim; anything unrecognisable plays nothing). Default `"pop"`. */
   attentionAlertSound: string;
   /**
-   * Whether the **Mail** segment is offered in the mode switcher at the top of the sidebar.
-   * ON by default (`default = "default_true"`), so a `settings.json` written
-   * before this key existed keeps showing the button the person is already
-   * using — Mail Mode shipped in this release, and a plain `#[serde(default)]`
-   * would read that same file as `false` and hide it on an upgrade nobody asked
-   * for.
-   *
-   * This is the ONE gate on entering Mail Mode: off, the segment is not
-   * rendered, the launch-mode effect cannot select it, and a **Space**'s
-   * linked-mail handoff is refused. Accounts and mail data are untouched, so
-   * this is a visibility switch, not a disable.
-   */
-  mailModeEnabled: boolean;
-  /**
    * Which mode the switcher renders FIRST and the app OPENS in. `"spaces"` is
-   * the default because that is what every launch has done since before Mail
-   * Mode existed, and `appMode` does not persist `mode` — without this key a
-   * Mail-first person would still land on Spaces every time.
+   * the default because that is what every launch has done, and `appMode` does
+   * not persist `mode` — without this key a Chat-first person would still land on
+   * Spaces every time.
    *
    * **Settings is always LAST** and is not a valid value here: this chooses
-   * between the three workspace modes only.
+   * between the workspace modes only.
    *
    * An inline union, the `theme` precedent in this same interface (a permissive
    * string on the wire, read verbatim, no clamping layer). Anything OUTSIDE the
-   * three known values means Spaces, and that judgement lives at the use site,
-   * so a hand-edited typo cannot fail the settings load.
+   * known values means Spaces, and that judgement lives at the use site, so a
+   * hand-edited typo — or a `"mail"` this build no longer offers — cannot fail
+   * the settings load.
    */
-  primaryMode: "spaces" | "mail" | "chat";
+  primaryMode: "spaces" | "chat";
   /**
    * Whether the **Chat** segment is offered in the mode switcher at the top of
-   * the sidebar. ON by default (`default = "default_true"`), the OPPOSITE of
-   * `mailModeEnabled`'s `false` — Mail is unusable without live JMAP
-   * credentials, so its button ships hidden, while Chat needs nothing (its
-   * workspace directory is created on first use and its tool allowlist is
-   * fixed). A feature that ships switched off is a feature that did not ship.
+   * the sidebar. ON by default (`default = "default_true"`), because Chat needs
+   * nothing to become usable (its workspace directory is created on first use and
+   * its tool allowlist is fixed).
    *
    * A `settings.json` written before this key existed reads as `true`, and that
-   * is safe for the same reason Mail's `false` is: a serde default is consulted
-   * ONLY for a missing key, so anyone who turns Chat off has `"chatEnabled":
-   * false` on disk — the field carries no `skip_serializing_if`.
+   * is safe: a serde default is consulted ONLY for a missing key, so anyone who
+   * turns Chat off has `"chatEnabled": false` on disk — the field carries no
+   * `skip_serializing_if`.
    *
    * The TypeScript mirror of the Rust `Settings::chat_enabled`
    * (`src-tauri/src/config/settings_types.rs`).
@@ -1768,7 +1753,7 @@ export interface AppSettings {
   chat: ChatSettings;
   /** Explicit ordering of workspace modes in the switcher (Settings → Modes).
    *  `null` falls back to `primaryMode`-first ordering. */
-  modeOrder: ("spaces" | "mail" | "chat")[] | null;
+  modeOrder: ("spaces" | "chat")[] | null;
   /** Linux-only compatibility env vars (Settings → General, Linux only). Mirror of
    *  Rust `Settings::linux`; applied at startup, so a change needs a restart.
    *  OPTIONAL here (the backend always serialises it) so the many hand-written

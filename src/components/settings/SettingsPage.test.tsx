@@ -81,7 +81,6 @@ const baseSettings: AppSettings = {
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
   attentionAlertSound: "pop",
-  mailModeEnabled: true,
   // `chatEnabled` shares the line below instead of taking its own: this file sits
   // at the size ratchet's recorded figure and that instrument counts CODE lines,
   // so a comment is free and a new value line would be a refused rise.
@@ -160,7 +159,7 @@ vi.mock("../../lib/tauri", async () => {
       // `chatEnabled` shares the line below instead of taking its own: this file
       // sits at the size ratchet's recorded figure and that instrument counts
       // CODE lines, so a comment is free and a new value line is a refused rise.
-      mailModeEnabled: true, chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null, closeToTray: false, startAtLogin: false,
+      chatEnabled: true, primaryMode: "spaces", chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } }, modeOrder: null, closeToTray: false, startAtLogin: false,
     }),
     // (ADR 0030) Whether THIS kernel can confine a shell (Landlock).
     // AVAILABLE by default so the existing tests keep their meaning (the
@@ -1076,17 +1075,6 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The Mail Mode rows (the switcher toggle + the primary-mode select) are tested
-// against `GeneralSection` DIRECTLY in `GeneralSection.test.tsx` — including
-// their position among the General rows, which that component owns. Nothing
-// page-specific is left to assert here: that the page renders GeneralSection's
-// rows and routes their saves is already pinned by the session-naming cases
-// below. They were not put here because this file is the
-// tree's largest `.tsx` and ADR 0113's ratchet prefers a per-subject sibling
-// over a growth in a baselined file.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // The session-naming rows (the port of pi's `/archimedes` naming controls):
 // the master switch + the model the title request uses. The thinking level
 // stays JSON-only by decision, so there is NO row for it. Both rows live in
@@ -1404,7 +1392,7 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
     // The section list, in sidebar order (the render chain's order is this).
     expect(buttons).toEqual([
       "General", "Appearance", "Models", "Agents", "Skills", "MCP", "Web search",
-      "Modes", "Spaces", "Chat", "Email", "Detached sessions", "Updates",
+      "Modes", "Spaces", "Chat", "Detached sessions", "Updates",
     ]);
   });
 

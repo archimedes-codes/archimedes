@@ -12,7 +12,7 @@ import { useInteractive, type InteractiveRequestData } from "../../store/interac
 /**
  * The universal transcript vertical rhythm (12px between every row — the
  * compact subagent transcript rhythm, shared by every transcript surface:
- * main chat, Chat mode, Subagent view, Mail Assistant, and Task Assistant).
+ * main chat, Chat mode, Subagent view, and Task Assistant).
  *
  * Defined in one place in both flex-gap (`gap-3`) and per-row top-padding
  * (`pt-3`) forms because `Virtuoso` wraps each item in its own container where
@@ -56,7 +56,7 @@ export interface TranscriptUnitRowProps {
  * standard `message-row` flex-column wrapper.
  *
  * Shared by BOTH `MessageList` (virtualized main chat & Chat mode) and
- * `TranscriptUnitList` (Subagent view, Mail Assistant, Task Assistant) so every
+ * `TranscriptUnitList` (Subagent view, Task Assistant) so every
  * transcript surface dispatches and styles rows identically.
  */
 export const TranscriptUnitRow = memo(function TranscriptUnitRow({
@@ -154,8 +154,8 @@ export interface TranscriptUnitListProps {
  * Non-virtualized transcript list built on `TranscriptUnitRow` with the shared
  * `TRANSCRIPT_ROW_GAP_CLASS` (`gap-3`) vertical rhythm.
  *
- * Used by `SubagentTranscript`, `MailSessionSidecar`, and
- * `TaskAssistantSidecar`; virtualized surfaces (`MessageList`) render
+ * Used by `SubagentTranscript` and `TaskAssistantSidecar`; virtualized surfaces
+ * (`MessageList`) render
  * `TranscriptUnitRow` directly inside `Virtuoso` with `TRANSCRIPT_ROW_TOP_CLASS`.
  */
 export const TranscriptUnitList = memo(function TranscriptUnitList({

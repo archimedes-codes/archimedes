@@ -65,8 +65,6 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
-mod mail;
-mod mail_spaces;
 mod search;
 mod session;
 
@@ -130,7 +128,7 @@ pub(crate) async fn run_with_ctx(
         .map_err(|e| e.to_string())
 }
 
-/// Convenience test entry delegating to [`run_with_ctx`] with `mail: None`.
+/// Convenience test entry delegating to [`run_with_ctx`].
 #[cfg(test)]
 pub(crate) async fn run(
     db: &std::sync::Arc<crate::storage::Db>,
@@ -139,10 +137,7 @@ pub(crate) async fn run(
     tool: &str,
     params: Value,
 ) -> Result<ToolResult, String> {
-    let ctx = HostToolContext {
-        db: db.clone(),
-        mail: None,
-    };
+    let ctx = HostToolContext { db: db.clone() };
     run_with_ctx(&ctx, origin, is_subagent, tool, params).await
 }
 
@@ -182,14 +177,6 @@ async fn exec(
         // the network, which is why it does not go through `spawn_host_call` — see
         // `search`'s header for the blocking-pool argument and the timeout budget.
         "specstream_search" => search::specstream_search(db, params).await,
-        "list_mailboxes" => mail::list_mailboxes(ctx, params).await,
-        "search_mail" => mail::search_mail(ctx, params).await,
-        "get_conversation" => mail::get_conversation(ctx, params).await,
-        "get_message_attachment" => mail::get_message_attachment(ctx, params).await,
-        "save_mail_draft" => mail::save_mail_draft(ctx, params).await,
-        "organize_mail" => mail::organize_mail(ctx, params).await,
-        "list_spaces_context" => mail_spaces::list_spaces_context(ctx, params).await,
-        "link_mail_to_space" => mail_spaces::link_mail_to_space(ctx, params).await,
         other => Err(HostToolError::Invalid {
             message: format!("`{other}` is not a host tool this Supervisor implements"),
         }),

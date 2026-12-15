@@ -179,7 +179,7 @@ mod tests {
             .map(|s| s.session_id)
             .collect();
         let recency_ids: HashSet<String> =
-            session_recency_rows_filtered(&db, None, sm.chat_workspace_cwd_keys().as_deref())
+            session_recency_rows_filtered(&db, sm.chat_workspace_cwd_keys().as_deref())
                 .unwrap()
                 .into_iter()
                 .map(|r| r.session_id)

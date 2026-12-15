@@ -13,7 +13,7 @@ import ChatSidebar from "./ChatSidebar";
  * below is a prop/store assertion, not an IPC one — the shape the barrel seam
  * prefers (the reading `TaskCard.test.tsx` and `workflowGraph.test.ts` carry in
  * `src/lib/tauriBarrel.test.ts`'s census notes). The actions are replaced with
- * `vi.fn()`s on the store instead, which is how `MailSessionSidecar.test.tsx`
+ * `vi.fn()`s on the store instead, which is how the session-sidecar tests
  * pins the same shape.
  */
 

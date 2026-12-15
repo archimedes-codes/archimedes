@@ -1,9 +1,12 @@
-//! The desktop's HOST TOOLS — the seventeen verbs the desktop owns: the nine
-//! board / artifact / Session / Search verbs (ADR 0102 / issue #183 D1's seven, plus
-//! `mark_done`, plus `specstream_search`), plus the eight Mail / Space-context verbs
-//! of ADR 0131 / ADR 0132.
+//! The desktop's HOST TOOLS — the verbs the desktop owns: the nine board /
+//! artifact / Session / Search verbs (ADR 0102 / issue #183 D1's seven, plus
+//! `mark_done`, plus `specstream_search`), plus `tag_task`.
 //!
-//! # What a host tool is, and why these seventeen are the ones
+//! THE EIGHT Mail / Space-context verbs of ADR 0131 / ADR 0132 are GONE with the
+//! email surface; this header keeps the record of the count it used to carry so a
+//! reader of an older doc is not left looking for them.
+//!
+//! # What a host tool is, and why these are the ones
 //!
 //! ADR 0102's rule: a tool whose substance acts on HOST state is a host tool; a tool
 //! whose substance the engine already confines (`bash` on the Space's files under the
@@ -18,12 +21,6 @@
 //! only tenant" false, which is exactly what ADR 0121 predicted and what `CONTEXT.md`
 //! says to amend when it happens.
 //!
-//! The other eight are Mail Mode: six draft-only Mail verbs (ADR 0131 — their
-//! substance is `MailService`, the Supervisor's second SQLite store and its only
-//! network egress, so none of them can be engine-side) and two Tier-2 Space-context
-//! verbs (`list_spaces_context`, `link_mail_to_space`). They join the same dispatch
-//! and the same envelope hop; what they do NOT join is the byte-identity rule
-//! `specs.rs` records, since no 0.7.0 Session ever saw any of the eight.
 //!
 //! # The ownership move this module is
 //!
@@ -46,15 +43,14 @@
 //! process of the SAME binary — so no desktop type crosses the boundary and ADR
 //! 0091's "the desktop drives; the crate never pulls" holds verbatim.
 //!
-//! # The model's surface: the same 26 names, plus ten
+//! # The model's surface: the same 26 names, plus four
 //!
 //! The 26 names a Session was advertised at 0.7.0 are the SAME 26 and their owners
 //! moved underneath; that invariance is what makes "the crate forgets Tasks exist" a
 //! safe claim, and `tests/worker_e2e.rs` re-verifies it against the real rendered
-//! `<tools>` section. The eleven verbs this repo wrote — `mark_done`,
-//! `specstream_search`, the six draft-only Mail verbs, the two Tier-2 Space
-//! verbs, and `tag_task` — are the ADDITIONS: names no 0.7.0 Session ever saw, appended after the
-//! seven, so the composed set is 37. None of them can be spelled like an engine verb:
+//! `<tools>` section. The verbs this repo wrote — `mark_done`, `specstream_search`,
+//! and `tag_task` — are the ADDITIONS: names no 0.7.0 Session ever saw, appended after
+//! the seven. None of them can be spelled like an engine verb:
 //! `host_entries` DROPS a host spec whose name `tool_specs()` already carries, and
 //! `web_search` in particular is one of the crate's 19, which is why the desktop's
 //! Search verb is `specstream_search`.
@@ -62,7 +58,7 @@
 //! # Two things this module does NOT do
 //!
 //!   * **It does not decide a host tool's ENABLED-ness.**
-//!     `commands/settings.rs::list_tools` composes this module's seventeen specs onto
+//!     `commands/settings.rs::list_tools` composes this module's specs onto
 //!     the crate's 19, so a host tool appears in the Settings checkbox list and can be
 //!     disabled through `enabled_tools` — ADR 0102 §2.3's second read site, closed by
 //!     D2. What is still NOT this module's business is the FILTER itself: `narrow`
@@ -84,12 +80,11 @@ mod specs;
 #[cfg(test)]
 mod tests;
 
-/// The eighteen host `ToolSpec`s — the desktop's half of the advertised tool surface.
+/// The host `ToolSpec`s — the desktop's half of the advertised tool surface.
 ///
 /// This is what rides `StartEnv::host_tools` on every Session's envelope, and the
 /// engine composes it onto its own 19 built-ins: nine core verbs (seven board /
-/// artifact, `mark_done`, `specstream_search`), the eight Mail / Space-context
-/// verbs of ADR 0131 / ADR 0132, and `tag_task`.
+/// artifact, `mark_done`, `specstream_search`), and `tag_task`.
 ///
 /// `pub` rather than `pub(crate)` for ONE reason outside the crate: an integration
 /// test that drives a real Worker has to build the SAME envelope production builds,
@@ -106,8 +101,6 @@ pub fn host_tool_specs() -> Vec<crate::agent::harness::ToolSpec> {
 /// Supervisor-side dependencies threaded into every host-tool executor.
 pub(crate) struct HostToolContext {
     pub db: std::sync::Arc<crate::storage::Db>,
-    /// Wired from `SessionManager`; consumed by mail host tools.
-    pub mail: Option<std::sync::Arc<crate::mail::MailService>>,
 }
 
 /// Run one host-tool call against the Supervisor's [`HostToolContext`], answering

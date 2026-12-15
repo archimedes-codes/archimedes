@@ -63,9 +63,9 @@ export type Message =
        * trusting this list: `grep -rnE '\.at\b' src --include=*.ts --include=*.tsx |
        * grep -v '\.test\.' | grep -vE '^[^:]+:[0-9]+: *(//|\*|/\*)'` prints every non-test,
        * comment-free `.at` read — anchored, not proven: it also prints a same-named field on
-       * another type (`App.tsx:187`'s stall payload, `SessionStalledBanner.tsx:85`,
-       * `store/mailAi.ts`'s mail rows). Subtract by reading, but the named list is NOT complete:
-       * of the 27 lines that grep prints (measured at this HEAD, 2026-12-09), 3 are those
+       * another type (`App.tsx:187`'s stall payload, `SessionStalledBanner.tsx:85`). Subtract
+       * by reading, but the named list is NOT complete: of the 27 lines that grep prints
+       * (measured at this HEAD, 2026-12-09), 3 are those
        * false positives and 16 are the named reads above, which leaves 6 further same-family
        * reads the list omits — `MessageBubble.tsx:453` (the `agent-text` branch passing `at` to
        * `<AgentText>`; the `:484` read the list names is the `tool-call` branch's),

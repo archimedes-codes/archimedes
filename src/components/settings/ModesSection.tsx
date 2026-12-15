@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { ArrowDown, ArrowUp, Code2, Mail, MessageSquare } from "lucide-react";
+import { ArrowDown, ArrowUp, Code2, MessageSquare } from "lucide-react";
 import type { AppSettings } from "@/lib/tauri";
 import {
   effectiveModeOrder,
@@ -35,13 +35,6 @@ const MODE_META: Record<AppMode, ModeMeta> = {
     switchLabel: "Spaces mode always enabled",
     icon: Code2,
   },
-  mail: {
-    label: "Mail",
-    description:
-      "Fastmail inbox, threads, and AI triage. Turning this off only hides the button — accounts, messages, and settings stay untouched.",
-    switchLabel: "Show Mail in the mode switcher",
-    icon: Mail,
-  },
   chat: {
     label: "Chat",
     description:
@@ -66,7 +59,6 @@ export default function ModesSection({
   const order = effectiveModeOrder(settings.modeOrder, settings.primaryMode);
   const launchMode = modeForLaunch(
     settings.primaryMode,
-    settings.mailModeEnabled,
     settings.chatEnabled,
     settings.modeOrder,
   );
@@ -97,12 +89,7 @@ export default function ModesSection({
           {order.map((modeKey, index) => {
             const meta = MODE_META[modeKey];
             const Icon = meta.icon;
-            const enabled =
-              modeKey === "mail"
-                ? settings.mailModeEnabled
-                : modeKey === "chat"
-                  ? settings.chatEnabled
-                  : true;
+            const enabled = modeKey === "chat" ? settings.chatEnabled : true;
             const isLaunch = modeKey === launchMode;
 
             return (
@@ -160,9 +147,7 @@ export default function ModesSection({
                         checked={enabled}
                         aria-label={meta.switchLabel}
                         onCheckedChange={(checked) =>
-                          modeKey === "mail"
-                            ? onSave({ mailModeEnabled: checked })
-                            : onSave({ chatEnabled: checked })
+                          onSave({ chatEnabled: checked })
                         }
                       />
                     )}

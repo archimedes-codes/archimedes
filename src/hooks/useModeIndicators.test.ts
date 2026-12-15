@@ -10,8 +10,6 @@ import { useSessions } from "../store/sessions";
 import { useChat } from "../store/chat";
 import { useScratchpad } from "../store/scratchpad";
 import { useTaskAssistant } from "../store/taskAssistant";
-import { useMail } from "../store/mail";
-import { useMailAi } from "../store/mailAi";
 import { usePermissions } from "../store/permissions";
 import { useInteractive } from "../store/interactive";
 import { useSubagents } from "../store/subagents";
@@ -74,10 +72,10 @@ describe("resolveModeIndicator", () => {
 describe("useModeIndicators", () => {
   it("returns null for all modes when idle", () => {
     const { result } = renderHook(() => useModeIndicators("spaces", "workspace"));
-    expect(result.current).toEqual({ spaces: null, chat: null, mail: null });
+    expect(result.current).toEqual({ spaces: null, chat: null });
   });
 
-  it("reports working (green) for active turns in Spaces, Spaces Scratchpad, Task Assistant, Chat, Chat Scratchpad, and Mail AI", () => {
+  it("reports working (green) for active turns in Spaces, Spaces Scratchpad, Task Assistant, Chat and Chat Scratchpad", () => {
     useSessions.setState({
       sessions: [makeSession("sp-1")],
       inTurn: {},
@@ -92,17 +90,14 @@ describe("useModeIndicators", () => {
       sessions: [{ sessionId: "chat-1", createdAt: 1000, title: "Chat", archived: false }],
       scratchpadSession: makeSession("chat-pad", "/chat"),
     });
-    useMailAi.setState({
-      activeMailSessionId: "mail-ai-1",
-    });
 
     const { result } = renderHook(() => useModeIndicators("spaces", "workspace"));
-    expect(result.current).toEqual({ spaces: null, chat: null, mail: null });
+    expect(result.current).toEqual({ spaces: null, chat: null });
 
     act(() => {
       useSessions.setState({ inTurn: { "sp-1": true } });
     });
-    expect(result.current).toEqual({ spaces: "working", chat: null, mail: null });
+    expect(result.current).toEqual({ spaces: "working", chat: null });
 
     act(() => {
       useSessions.setState({ inTurn: { "sp-pad": true } });
@@ -123,11 +118,6 @@ describe("useModeIndicators", () => {
       useSessions.setState({ inTurn: { "chat-pad": true } });
     });
     expect(result.current.chat).toBe("working");
-
-    act(() => {
-      useSessions.setState({ inTurn: { "mail-ai-1": true } });
-    });
-    expect(result.current.mail).toBe("working");
   });
 
   it("reports attention over working for permission prompts, interactive asks, and child gates", () => {
@@ -140,7 +130,7 @@ describe("useModeIndicators", () => {
     });
 
     const { result } = renderHook(() => useModeIndicators("spaces", "workspace"));
-    expect(result.current).toEqual({ spaces: "working", chat: "working", mail: null });
+    expect(result.current).toEqual({ spaces: "working", chat: "working" });
 
     // Interactive ask on Spaces session overrides working.
     act(() => {
@@ -286,49 +276,5 @@ describe("useModeIndicators", () => {
       });
     });
     expect(result.current.spaces).toBe("attention");
-  });
-
-  it("reports Mail unread as attention (blue) and lets Mail AI working outrank it", () => {
-    useMail.setState({
-      mailboxes: [
-        {
-          id: "mb-inbox",
-          accountId: "acc-1",
-          name: "Inbox",
-          role: "inbox",
-          parentId: null,
-          sortOrder: 0,
-          totalEmails: 5,
-          unreadEmails: 2,
-          totalThreads: 3,
-          unreadThreads: 2,
-        },
-      ],
-    });
-    useMailAi.setState({ activeMailSessionId: "mail-ai-1" });
-
-    const { result } = renderHook(() => useModeIndicators("mail", "workspace"));
-    expect(result.current.mail).toBe("attention");
-
-    act(() => {
-      useSessions.setState({ inTurn: { "mail-ai-1": true } });
-    });
-    expect(result.current.mail).toBe("working");
-
-    act(() => {
-      useInteractive.setState({
-        requests: {
-          "mail-ai-1": [
-            {
-              requestId: "req-m1",
-              method: "ask",
-              source: "native",
-              params: { question: "Send draft?" },
-            },
-          ],
-        },
-      });
-    });
-    expect(result.current.mail).toBe("attention");
   });
 });

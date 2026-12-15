@@ -33,7 +33,7 @@ const EMPTY_REQUESTS: InteractiveRequestData[] = [];
 
 /**
  * The Chat Mode's session rail — mounted inside `LeftSidebarShell` under the
- * `ModeSwitcher` (matching `MailSidebar` and `SpacesList`), deliberately
+ * `ModeSwitcher` (matching `SpacesList`), deliberately
  * separate from the Spaces session list while reusing the exact same
  * `SidebarSessionRow`, `SidebarArchivedSessionRow`, `CollapsibleArchivedSection`,
  * and `DeleteSessionDialog` components.

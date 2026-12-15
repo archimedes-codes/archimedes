@@ -77,7 +77,6 @@ vi.mock("../lib/tauri", async () => {
     listAgentDefinitionsForSpace: vi.fn(),
     listSpaceListing: vi.fn(),
     listCompletionEntries: vi.fn(),
-    mailLinksForTask: vi.fn().mockResolvedValue([]),
   };
 });
 

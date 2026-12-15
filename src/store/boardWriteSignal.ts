@@ -162,8 +162,8 @@ import { useTaskAssistant } from "./taskAssistant";
  * `resetBoardWriteSignal()` in a file-level `beforeEach`. That list is complete for what
  * raises NOW and is NOT a promise about the future: ANY test file that renders `<App />`
  * registers the very batcher callback that calls `noteBoardWriteFrame` — as
- * `src/App.test.tsx`, `src/App.workflows.test.tsx`, `src/App.mail.test.tsx` and
- * `src/App.updateCheck.test.tsx` all do today, none of them resetting — so such a file
+ * `src/App.test.tsx`, `src/App.workflows.test.tsx` and `src/App.updateCheck.test.tsx`
+ * all do today, none of them resetting — so such a file
  * CAN raise without ever importing this module, and must call `resetBoardWriteSignal()`
  * in a file-level `beforeEach` before it pushes a board-verb frame. Vitest isolates per
  * file, so the exposure is intra-file; it is dormant in those four only because none of
@@ -251,14 +251,15 @@ const listeners = new Set<() => void>();
  *     map is not decoration: `activeSessionBySpace` moves on a RESUME while a turn is
  *     still in flight, and then the record is all that is left.
  *
- *  A Mail Session deliberately gets NO third lookup. Its id is filtered out of the walk too,
- *  but unlike the sidecar there is nothing to resolve it FROM: `useMail` / `store/mailAi.ts`
- *  hold no per-Space map (`activeMailSessionId` is one id), and the Session's `cwd` is
- *  `mail_service.mail_workspace_dir()` — a directory no board can ever be keyed on, since the
- *  walk's `cwd` values are Space paths. The board a Mail Session writes is named only by a
- *  model-supplied `space_path` in a result payload this module refuses to read (see the payload
- *  section). It stays a documented residual in `docs/features/task-board-known-gaps.md` §2 item
- *  3, as does a Subagent's write.
+ *  A session belonging to NO Space deliberately gets no third lookup. Its id is
+ *  filtered out of the walk too, but unlike the sidecar there is nothing to resolve
+ *  it FROM: a tenant whose sessions are not Space-keyed holds no per-Space map, and
+ *  the Session's `cwd` is a tenant workspace directory — a directory no board can
+ *  ever be keyed on, since the walk's `cwd` values are Space paths. The board such a
+ *  session writes is named only by a model-supplied `space_path` in a result payload
+ *  this module refuses to read (see the payload section). It stays a documented
+ *  residual in `docs/features/task-board-known-gaps.md` §2 item 3, as does a
+ *  Subagent's write.
  *
  *  Both maps are read through `getState()` at PARK, so the Space the write is credited to
  *  never moves between the two frames — the rule the park-time lookup exists for. */

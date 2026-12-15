@@ -707,12 +707,13 @@ describe("the Space is resolved AT PARK", () => {
 
   it("an id in no list and no sidecar map still parks null and raises nothing", () => {
     // The fallback is ADDITIVE, and this is the case that proves it did not widen the
-    // `null` park into a guess: a Mail Session's `cwd` is the mail workspace directory
-    // and its id is filtered out of the walk too, and there is deliberately NO third
-    // lookup for it — `useMail` has no per-Space map, and the board a Mail Session
-    // writes is named by a model-supplied `space_path` in the result payload this module
-    // refuses to read. A Subagent id (`store/subagents.ts`, `SubagentEntry` carries no
-    // `cwd`) lands here for the same reason. Both stay documented residuals.
+    // `null` park into a guess: a session belonging to NO Space has a tenant
+    // workspace `cwd` and its id is filtered out of the walk too, and there is
+    // deliberately NO third lookup for it — such a tenant holds no per-Space map, and
+    // the board it writes is named by a model-supplied `space_path` in the result
+    // payload this module refuses to read. A Subagent id (`store/subagents.ts`,
+    // `SubagentEntry` carries no `cwd`) lands here for the same reason. Both stay
+    // documented residuals.
     const notify = vi.fn();
     const off = subscribeBoardWrite(notify);
 
