@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type {
   AgentDefinitionReportDto,
+  AgentFrontmatterNote,
   AppSettings,
   ModelDto,
 } from "@/lib/tauri";
@@ -206,5 +207,96 @@ describe("AgentsSection", () => {
       screen.getByRole("button", { name: "Remove ghost override" }),
     );
     expect(mockPatchAgentOverrides).toHaveBeenCalledWith({});
+  });
+
+  it("announces every describeNote reason, in the file's order, as its own sentence", () => {
+    // `describeNote` in `src/components/settings/AgentCard.tsx` is the only
+    // user-visible announcement of WHY a definition's frontmatter was not
+    // honoured, and this is the file that renders it (`AgentCard` has exactly one
+    // importer, `AgentsSection.tsx`). The case above reaches ONE arm through ONE
+    // fixture note; ADR 0144's *Honest limits* names the rest as unpinned. Seven
+    // inline literals, one per arm, in the order `describeNote` tests them.
+    //
+    // NO `note(kind, value)` HELPER. A helper takes the reason as a bare `string`
+    // behind an `as` cast, so a Rust-side rename or a new variant passes straight
+    // through it — the exact weakness this pin exists to close. The literals are
+    // spelled out, each one the serialised wire element, so the renderer's tagged
+    // key is what the compiler and this test both read.
+    mockUseAgentCatalog.mockReturnValue([
+      agentRow({
+        name: "explore",
+        // `shadowed` STAYS EMPTY (the `agentRow` default): the disclosure label is
+        // a THREE-WAY ternary (`notes.length > 0 && shadowed.length > 0` /
+        // `notes.length > 0` / else), so one shadowed loser would make the label
+        // `7 file notes · 1 shadowed` and the regex below would no longer be
+        // matching the WHOLE label.
+        shadowed: [],
+        frontmatterNotes: [
+          // 1. the `unknownKey` `in`-guard arm.
+          { unknownKey: "mode" },
+          // 2. the `unrecognizedToolKey` arm, verbatim tool name.
+          { unrecognizedToolKey: "grep_all" },
+          // 3-5. the three variants of the nested ternary inside the
+          // `unsupportedUnvalidatedMatcher` arm.
+          { unsupportedUnvalidatedMatcher: "bashPatternRules" },
+          { unsupportedUnvalidatedMatcher: "pathPatternRules" },
+          {
+            unsupportedUnvalidatedMatcher: "nonPathToolPatternRules",
+          },
+          // 6. the ternary's fall-through: a variant nobody has phrased yet, which
+          // is why the arm exists. It does not type-check UNLESS cast, because
+          // `AgentUnsupportedReason` is the CLOSED union the Rust enum is mirrored
+          // by, and the mirror in `src/lib/tauri/types.ts` is a hand-copy with no
+          // parity test — a new variant lands here as a `tsc` error before it can
+          // be announced. ONE cast on ONE literal in a test fixture is not the
+          // drift this pin exists to catch (a silent wrong sentence is), and it is
+          // why the sentence below is pinned rather than guessed.
+          {
+            unsupportedUnvalidatedMatcher: "futureReasonClass",
+          } as unknown as AgentFrontmatterNote,
+          // 7. the fall-through `return`: any note that names no known key.
+          { unknownAction: "maybe" },
+        ],
+      }),
+    ]);
+
+    render(
+      <AgentsSection
+        settings={settingsWith()}
+        models={MODELS}
+        tools={["read"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    // Notes are hidden until the disclosure is opened. A REGEX, not the literal
+    // label, so the separator wording can move without reddening an assertion
+    // that is about the sentences.
+    fireEvent.click(screen.getByRole("button", { name: /7 file notes/ }));
+
+    // ORDER, not membership. Read the note captions out of the DOM in document
+    // order — the renderer maps `frontmatterNotes` straight into sibling `<p>`
+    // captions inside the block the toggle heads, so document order IS fixture
+    // order — and compare the whole array. A SET of `getByText` calls passes with
+    // the arms wired to the wrong variants: arm 3's sentence is a near-substring
+    // of arm 4's under a loose regex and arm 5's is arm 4's plus a suffix, so
+    // nothing but the array can tell them apart (or notice a duplicated or a
+    // dropped row).
+    const notesBlock = screen
+      .getByRole("button", { name: /7 file notes/ })
+      .parentElement as HTMLElement;
+    const captions = Array.from(notesBlock.querySelectorAll("p")).map(
+      (p) => p.textContent,
+    );
+
+    expect(captions).toEqual([
+      "Unknown frontmatter key: mode",
+      "Unrecognised tool key: grep_all",
+      "Bash pattern rules are parsed but not enforced",
+      "Path pattern rules are parsed but not enforced",
+      "Pattern rules are parsed but not enforced — this tool takes no path",
+      "Unsupported matcher: futureReasonClass",
+      "Unknown permission action: maybe",
+    ]);
   });
 });
